@@ -222,6 +222,9 @@ public:
         ++m_.hl_gen;
         last_logits_ = nullptr;   // block_draft / mtp_window will reuse m_.ws.hl
         if (block_) {
+            // Near the end of the context window a full draft block cannot fit: skip drafting cleanly
+            // so the caller flushes pending state and decodes the remaining tokens one by one.
+            if (pos + m_.w.dflash.block > m_.o.max_context) return {Status::NotImplemented, ""};
             // the GDN commit runs beside the drafter (which reads none of its rows); the stream waits for it after
             // the drafter's work, so whatever comes next sees the committed state
             struct Join {
@@ -233,8 +236,8 @@ public:
             // a block's drafts cost about one pass at any count, so it offers all of them whatever was asked (a wide
             // block the whole window) and the policy picks the window from their chances
             n = wide_ ? max_window() - 1 : std::clamp(n, 1, max_window() - 1);
-            const int width = block_width(n);
-            if (pos + width > m_.o.max_context) return fail(m_.o.arch + ": no room for a draft block");
+            int width = block_width(n);
+            if (pos + width > m_.o.max_context) width = (int) (m_.o.max_context - pos);
             if (!block_draft(m_, st_, anchor, pos, width, err)) return fail(err);
             draft_rows_ = width;
             n_draft_ = std::min(width - 1, max_window() - 1);
@@ -267,6 +270,10 @@ public:
     Result draft_batch(model::ModelSession* const* peers, const int32_t* anchors, const int64_t* pos, const int* n,
                        int count) override {
         if (count <= 1 || !block_ || 2 * m_.w.dflash.block > kBatch) return ModelSession::draft_batch(peers, anchors, pos, n, count);
+        // Check context room before settling any session so a slot near max_context cleanly skips
+        // drafting instead of failing the whole batch window (which would terminate the serve loop).
+        for (int i = 0; i < count; ++i)
+            if (pos[i] + m_.w.dflash.block > m_.o.max_context) return {Status::NotImplemented, ""};
         ++m_.hl_gen;   // block_draft_batch below will reuse m_.ws.hl (invalidates every session's last_logits_)
         std::vector<Session*> ss((size_t) count);
         for (int i = 0; i < count; ++i) {
@@ -279,6 +286,13 @@ public:
             cudaEventRecord(ss[(size_t) i]->sync_ev_, ss[(size_t) i]->st_.stream);
             cudaStreamWaitEvent(s0, ss[(size_t) i]->sync_ev_, 0);
         }
+        struct JoinAll {
+            std::vector<Session*>& ss;
+            ~JoinAll() {
+                for (Session* s : ss)
+                    if (s) s->join_commit();
+            }
+        } join_all{ss};
         std::vector<BlockCtxSeg> ctx_segs;
         ctx_segs.reserve((size_t) count);
         for (int i = 0; i < count; ++i)
@@ -301,7 +315,7 @@ public:
         for (int i = 0; i < count; ++i) {
             nn[(size_t) i] = ss[(size_t) i]->wide_ ? share : std::clamp(n[i], 1, share);
             width[(size_t) i] = ss[(size_t) i]->block_width(nn[(size_t) i]);
-            if (pos[i] + width[(size_t) i] > m_.o.max_context) return fail(m_.o.arch + ": no room for a draft block");
+            if (pos[i] + width[(size_t) i] > m_.o.max_context) width[(size_t) i] = (int) (m_.o.max_context - pos[i]);
         }
         int total_rows = 0;
         for (int i = 0; i < count;) {
