@@ -53,7 +53,7 @@ int run(DraftPolicy& p, float stated, float q, int rounds, double (*c)(int)) {
 }
 }  // namespace
 
-int main() {
+int run_draft_policy_test() {
     std::printf("draft_policy_test\n");
     {
         DraftPolicy p(6);
@@ -151,6 +151,58 @@ int main() {
         const float sure[7] = {0.99f, 0.99f, 0.99f, 0.99f, 0.99f, 0.99f, 0.99f};
         check(!p.choose_window(sure, 7, 5, 4).lookup, "drafter vs lookup: a failing short copy loses to sure drafts");
     }
+    {   // may_verify: a draft it rules out is in no window of any later chances, and stopping there keeps the window
+        std::mt19937 rng(11);
+        std::uniform_real_distribution<float> u(0.0f, 1.0f);
+        bool sound = true, same = true;
+        int stops = 0, asked = 0;
+        for (int pass = 0; pass < 40; ++pass) {
+            DraftPolicy p(6);
+            const double row = 1.0 + 6.0 * u(rng);   // ms a row on top of a 15 ms round
+            for (int i = 0; i < 30 + pass * 7; ++i) {
+                float ch[5];
+                for (float& c : ch) c = u(rng);
+                const int t = p.window(ch, 5);
+                int a = 0;
+                while (a < t - 1 && u(rng) < ch[a]) ++a;
+                p.observe_window(ch, t, a, 15.0 + row * (t - 1));
+            }
+            for (int k = 0; k < 200; ++k) {
+                float ch[5];
+                for (float& c : ch) c = u(rng) < 0.3f ? 0.99f + 0.01f * u(rng) : u(rng);
+                const int n = 1 + k % 5;
+                for (int j = 0; j < n; ++j) {
+                    ++asked;
+                    if (p.may_verify(ch, j, n)) continue;
+                    ++stops;
+                    const int cut = p.window(ch, j);   // the drafts made before the stop
+                    for (int r = 0; r < 20; ++r) {
+                        float full[5];
+                        std::copy(ch, ch + 5, full);
+                        for (int i = j + 1; i < n; ++i) full[i] = r == 0 ? 1.0f : u(rng);
+                        const int t = p.window(full, n);
+                        sound = sound && t <= j + 1;
+                        same = same && t == cut;
+                    }
+                    break;
+                }
+            }
+        }
+        std::printf("  (may_verify stopped %d of %d asks)\n", stops, asked);
+        check(sound, "may_verify: a draft ruled out is in no window of any later chances");
+        check(same, "may_verify: the window of the drafts made is the full window");
+        check(stops > asked / 10, "may_verify: drafts are ruled out");
+        DraftPolicy p(6);
+        for (int i = 0; i < 100; ++i) {   // prose-like: a first draft at 0.6, a second at 0.45
+            const float ch[5] = {0.6f, 0.45f, 0.45f, 0.45f, 0.45f};
+            const int t = p.window(ch, 2);
+            p.observe_window(ch, t, i % 5 < 3 ? std::min(1, t - 1) : 0, 16.0 + 4.0 * (t - 1));
+        }
+        const float lo[2] = {0.6f, 0.2f};
+        check(p.window(lo, 2) <= 2 && !p.may_verify(lo, 1, 2), "may_verify: a weak second draft is not made");
+        const float none[1] = {0.0f};
+        check(!p.may_verify(none, 0, 0) && !p.may_verify(none, 5, 5), "may_verify: no draft past the drafts or the cap");
+    }
     {   // an untimed policy ignores round times: the same outcomes give the same picks whatever the clock said
         DraftPolicy fast(8, 0.03, false), slow(8, 0.03, false);
         std::mt19937 rng(7);
@@ -166,26 +218,19 @@ int main() {
         }
         check(same, "untimed: the picks do not depend on the round times");
     }
-    {   // flat_cost (dense GPU-resident model): T = 1..8 share one tile so moderate-confidence drafts take the full 8-row tile,
-        // without needlessly jumping into T = 9..16 when the 8th draft's joint probability does not pay for the second tile
-        DraftPolicy dense(DraftPolicy::kMaxT, 0.03, true, true);
-        const float prose[7] = {0.95f, 0.90f, 0.85f, 0.78f, 0.72f, 0.65f, 0.60f};
-        check(dense.window(prose, 7) == 8, "flat_cost: cold start takes full 8-row tile on prose drafts");
-        auto dense_cost = [](int t) { return t <= 8 ? 67.0 + 0.35 * (t - 1) : 71.5 + 0.45 * (t - 9); };
-        std::mt19937 rng(99);
-        std::uniform_real_distribution<float> u(0.0f, 1.0f);
-        int seen8 = 0;
-        for (int i = 0; i < 200; ++i) {
-            const int t = dense.window(prose, 7);
-            int a = 0;
-            while (a < t - 1 && u(rng) < prose[a]) ++a;
-            dense.observe_window(prose, t, a, dense_cost(t));
-            if (i >= 100 && t == 8) ++seen8;
-        }
-        check(seen8 >= 90, "flat_cost: steady-state prose keeps using the 8-row tile");
-        const float wide_prose[15] = {0.95f, 0.90f, 0.85f, 0.78f, 0.72f, 0.65f, 0.60f,
-                                      0.55f, 0.50f, 0.50f, 0.50f, 0.50f, 0.50f, 0.50f, 0.50f};
-        check(dense.window(wide_prose, 15) == 8, "flat_cost: low tail chance stays in NT=1 tile");
+    {   // resident vs spilled prior: on-card placement flattens unmeasured row cost; spilled matches the CPU-spilled shape
+        DraftPolicy def(DraftPolicy::kMaxT), res(DraftPolicy::kMaxT, 0.03, true, 0.0);
+        DraftPolicy spilled(DraftPolicy::kMaxT, 0.03, true, 0.45);
+        bool exact = true;
+        for (int t = 1; t <= DraftPolicy::kMaxT; ++t) exact = exact && def.cost_ms(t) == spilled.cost_ms(t);
+        check(exact, "spill prior: spilled off-card share matches the CPU-spilled shape");
+        check(res.cost_ms(1) == def.cost_ms(1) && res.cost_ms(8) < spilled.cost_ms(8),
+              "spill prior: on-card placement has a flatter unmeasured row cost than spilled");
+        const float block[4] = {0.78f, 0.50f, 0.81f, 0.97f};
+        check(res.window(block, 4) > spilled.window(block, 4),
+              "spill prior: non-monotonic block drafts take a wider window when resident");
+        const int learned = run(res, 0.6f, 0.6f, 300, ds_cost);
+        check(learned <= 3, "spill prior: measured round times still govern once observed");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;

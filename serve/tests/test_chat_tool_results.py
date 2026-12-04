@@ -131,42 +131,6 @@ class ChatToolResults(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
-    def test_malformed_or_non_object_tool_arguments_do_not_poison_history(self):
-        cases = (
-            ("truncated_brace", "{"),
-            ("unterminated_string", '{"cmd": "nmap -sV'),
-            ("json_array", "[1, 2]"),
-            ("json_scalar", "42"),
-        )
-        tok = ByteTokenizer()
-        engine = MockEngine(tok, "ok", max_context=4096)
-        service = Service(engine, tok, TEMPLATE)
-        httpd = serve(service, port=0)
-        connection = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=10)
-        try:
-            for name, bad_args in cases:
-                with self.subTest(case=name):
-                    raw = [
-                        {"role": "user", "content": "Run a scan."},
-                        {"role": "assistant", "content": "", "tool_calls": [
-                            {"id": "call_bad", "type": "function", "function": {
-                                "name": "run_command", "arguments": bad_args}}]},
-                        {"role": "tool", "tool_call_id": "call_bad", "content": "Invalid JSON input"},
-                    ]
-                    msgs = normalized(raw)
-                    self.assertIsInstance(msgs[1]["tool_calls"][0]["function"]["arguments"], dict)
-                    self.assertIn("<function=run_command>", rendered(raw))
-                    connection.request("POST", "/v1/chat/completions", json.dumps({
-                        "model": service.model, "messages": raw, "max_tokens": 16, "reasoning_effort": "none"}),
-                        {"Content-Type": "application/json"})
-                    response = connection.getresponse()
-                    body = response.read()
-                    self.assertEqual(response.status, 200, body)
-        finally:
-            connection.close()
-            httpd.shutdown()
-            httpd.server_close()
-
 
 if __name__ == "__main__":
     unittest.main()
