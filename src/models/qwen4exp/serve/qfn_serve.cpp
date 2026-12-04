@@ -39,6 +39,16 @@ int QfnEngine::init_slots() {
     rviews = std::vector<basalt::core::SessionState>((size_t) std::max(o.batch, 1));
     sviews.assign(stages.size(), std::vector<basalt::core::SessionState>((size_t) std::max(o.batch, 1)));
     vis_slot.assign((size_t) std::max(o.batch, 1), SlotVision{});
+    // Capture the solo verify graphs once on the slot-0 view before READY (avoiding both an unused &ss set and
+    // a first-request capture stall).
+    if (o.serve && stages.empty() && !bslot_ss.empty() && !solo_off_) {
+        make_view(rviews[0], 0);
+        if (!ver.warm_session(&rviews[0], err)) {
+            basalt::log::error("basalt serve", "capturing the solo verify windows failed: %s", err.c_str());
+            return 1;
+        }
+        solo_set_b_ = 0;
+    }
     commit_open = false;
     // the real MTP drafts in the batch windows (a draft K/V per slot)
     batch_spec = ((mtp_on && mtp.main_store() > 0) || df_on) && o.batch > 0;

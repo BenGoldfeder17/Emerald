@@ -204,8 +204,10 @@ int QfnEngine::init_verify() {
 int QfnEngine::capture_windows() {
 
     ver.graph_room = [this](uint64_t bytes, std::string& e) { return graph_room(bytes, e); };
-    // every solo window width's graph is captured before READY, not by the first request that needs it
-    if (o.serve && stages.empty() && !ver.warm_graphs(err)) {
+    // every solo window width's graph is captured before READY, not by the first request that needs it;
+    // when batch slots are active, init_slots warms the shared slot-0 solo view (&rviews[0]) once instead of
+    // warming an unused set on &ss here.
+    if (o.serve && stages.empty() && bslot_ss.empty() && !ver.warm_graphs(err)) {
         basalt::log::error("basalt serve", "capturing the verify windows failed: %s", err.c_str());
         return 1;
     }

@@ -82,13 +82,41 @@ Flow Request::read_prompt() {
         if (end > std::max(resume, root_at) && end < last) media_at = end;
     }
     limit_parts();
+    periodic_at.clear();
+    std::vector<int64_t> parts;
+    for (const int64_t to : {root_at, media_at, turn_at, n - 1})
+        if (to > read_from) parts.push_back(to);
+    // Periodic checkpoints at fixed grid multiples so different prompts sharing a long user-turn prefix
+    // (such as a pasted document) land on the exact same checkpoint boundary.
+    if (runtime_.o.prompt_cache > 0 && runtime_.o.prompt_cache_every > 0) {
+        const int64_t step = runtime_.o.prompt_cache_every;
+        const int64_t stop = turn_at > 0 ? turn_at : n - 1;
+        const int64_t min_gap = std::min<int64_t>(256, step / 4);
+        auto in_media = [&](int64_t pos) {
+            const int64_t id = ids[(size_t) pos];
+            return (runtime_.o.image_pad_id >= 0 && id == runtime_.o.image_pad_id) ||
+                   (runtime_.o.video_pad_id >= 0 && id == runtime_.o.video_pad_id);
+        };
+        auto near_existing = [&](int64_t pos) {
+            for (const int64_t p0 : parts)
+                if (std::abs(pos - p0) < min_gap) return true;
+            return false;
+        };
+        for (int64_t cut = (std::max<int64_t>(read_from, 0) / step + 1) * step; cut < stop; cut += step) {
+            if (cut <= read_from || in_media(cut) || near_existing(cut)) continue;
+            periodic_at.push_back(cut);
+            parts.push_back(cut);
+        }
+    }
+    std::sort(parts.begin(), parts.end());
+    parts.erase(std::unique(parts.begin(), parts.end()), parts.end());
     at = read_from;
     // the last window of the last windowed part carries the last prompt token too: the first generated
     // token is sampled from it, and the draft layer takes its rows like any accepted window
     fold_p0 = n - 1;
     defer_read = -1;
     prompt_parts_begin();
-    for (const int64_t to : {root_at, media_at, turn_at, n - 1}) {
+    for (const int64_t to : parts) {
         if (to <= at) continue;
         const Flow flow = read_to(to);
         if (flow == Flow::quit) break;   // stopped while reading: the rest of the request runs, and ends as cancelled
