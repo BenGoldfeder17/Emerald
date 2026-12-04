@@ -4,17 +4,39 @@
 
 Emerald is a local AI inference platform for RTX Spark laptops with the N1X chip, running Windows on Arm. It is built on the
 architecture of [Basalt](https://github.com/jesdga95/basalt), Jesús Gulfo's inference engine for NVIDIA Blackwell GPUs, and
-serves Qwen3.8-27B entirely on the laptop's GPU through an OpenAI-compatible API.
+serves **Qwen4-35B-A3B** (MoE, NVFP4) and **Qwen3.8-27B** (dense, NVFP4) natively on the laptop's GPU through OpenAI- and
+Anthropic-compatible APIs.
 
-Basalt itself targets Linux and Windows x64 with compute capability 12.0 (the RTX 50 desktop cards). Emerald brings that
-architecture to Windows on Arm and compute capability 12.1, and adds a prebuilt download, two new options and two of
-Basalt's Flash-Next options extended to the dense model, all measured on the N1X. The engine, its kernels, the server and
-the model packs are Basalt's work; see [Credits](#credits). Emerald is an independent project by
+Basalt upstream now includes Windows on Arm (`sm_121`) support and a unified pooled KV server (`--max-running`). Emerald tracks
+Basalt main for the RTX Spark N1X and adds two N1X-tuned engine options (`--gpu-wait` and `--embedding-gpu`) alongside measured
+laptop configurations for both packs. The engine, its kernels, the server and the model packs are Basalt's work; see
+[Credits](#credits). Emerald is an independent project by
 [BenGoldfeder17](https://github.com/BenGoldfeder17): it is not part of Basalt, and Basalt's author does not support it.
 The program and its commands keep Basalt's name (`basalt.exe`).
 
-Based on Basalt commit [`63cb68ad`](https://github.com/jesdga95/basalt/commit/63cb68ad471a443811ae171da0395bc3f1fc3ab5) of 2026-11-18. Basalt's own
+Based on Basalt commit [`f16feaf7`](https://github.com/jesdga95/basalt/commit/f16feaf794f3d8caa1887e9bfc076a8f355d7778) of 2026-12-04. Basalt's own
 documentation is kept in [`docs/`](docs/) and applies here except where this page says otherwise.
+
+## Qwen4-35B-A3B vs Qwen3.8-27B on the N1X
+
+Measured on an HP OmniBook X 14 (RTX Spark N1X, 28,672 MiB GPU carve-out, 34.7 GB Windows RAM, AC power, thinking off,
+`--kv int8`, `--gpu-wait lazy`):
+
+| | Qwen4-35B-A3B (`ctx 262k`, `max-running 4`) | Qwen3.8-27B (`ctx 131k`, `max-running 4`) |
+|---|---|---|
+| Essay, sampled | **88 to 93 tok/s** (temp 0.4) | 34 exact / 39 relaxed (temp 0.6, Nov build) |
+| Code, temperature 0 | **194 to 198 tok/s** | 69 to 70 tok/s (Nov build) |
+| Cold read, 8,800-token prompt | 2.8 to 2.9 s (~3,130 tok/s) | 2.65 to 2.9 s |
+| 70,000-token prompt (cold / cached follow-up) | **16.9 s** / **0.19 s** (70,454 reused) | — |
+| Time to first token of a tool call | 0.45 s | 0.4 s |
+| GPU memory after load | **22.2 GiB** (24.1 GiB at 70k conv) | **20.3 GiB** (`ctx 131k`, emb in RAM) / **22.7 GiB** (`ctx 65k`, `--embedding-gpu`) |
+| Host CPU while generating (`--gpu-wait lazy`) | **0.44 to 0.55 cores** (down from 1.06) | **0.44 cores** (down from ~1.0) |
+
+For Qwen4-35B-A3B on this 64 GB laptop, `"ram-reserve-mib": 4096` and `"resident-budget-gib": 6` cap the page-locked RAM copy
+of routed experts so Windows retains ~12–13 GB free RAM while keeping cold 70k prompt reads within 7% of an uncapped copy.
+For Qwen3.8-27B on the unified pooled engine, `"embedding-gpu": true` saves ~2.4 GiB of Windows RAM at contexts up to 65,536
+(`22.7 GiB` VRAM, `18.2 GB` free RAM); above 65,536 (such as `131,072`), leaving `"embedding-gpu"` off keeps ~8 GiB of VRAM
+headroom so the pooled KV cache fits inside the 28.7 GiB carve-out.
 
 ## Speed against LM Studio
 
@@ -35,8 +57,8 @@ context and thinking off, and each figure is the mean of two runs. More in [Meas
 
 | | |
 |---|---|
-| Works | Qwen3.8-27B (`Qwen3.8-27B-QUASAR-NVFP4.basalt`, with its DFlash 2 drafter): every weight on the GPU, context up to the model's 262,144 tokens, `basalt serve` with the OpenAI-compatible API, 4-slot concurrent batching with D2D prefix sharing and prefill/decode interleaving, tool calls, the conversation cache. |
-| Tested on ARM64 | CUDA kernel parity suites (`window_gemm`, `dense_ops`, `gdn_seg_split`, `checkpoint_transfer`), 27B checkpoint save/restore round-trip, 140 temperature-0 bit-exact comparisons, and 4,096-token KV accuracy + 14.5k needle-in-a-haystack checks. |
+| Works | **Qwen4-35B-A3B** (`Qwen4-35B-A3B-NVFP4.basalt`, DFlash 2 drafter, up to 262,144 context, elastic KV pool) and **Qwen3.8-27B** (`Qwen3.8-27B-QUASAR-NVFP4.basalt`, DFlash 2 drafter, up to 131,072 context on the 28.7 GiB GPU carve-out): `basalt serve` with OpenAI and Anthropic APIs, pooled concurrent batching (`--max-running`), tool calls, conversation cache, and `--gpu-wait lazy` on both paths. |
+| Tested on ARM64 | 97 CPU CTest suites (including `lazy_wait_test`, `qwen4exp_kv_batch_test`, `qwen4exp_meta_test`, `platform_system_test`), temperature-0 exactness checks (drafting on vs off and `--gpu-wait lazy` vs `auto`), live 70k-token Qwen4 prefix reuse, and live 27B `--embedding-gpu` / `--gpu-wait lazy` runs. |
 | Not available | Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash. They keep their experts in system RAM and compute them with x86 (AVX2, AVX-512) kernels; on ARM64 those kernels are stubs that stop with a message. [Other N1X projects](#other-n1x-projects-built-on-basalt) run Flash-Next. |
 | Not tested | Image and video input, more than one GPU, and the upstream BF16 perplexity gate. |
 
@@ -71,19 +93,28 @@ The model loads in about 12 seconds. The API is then at `http://127.0.0.1:8080/v
 If Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install Microsoft's
 [Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe).
 
-The download carries this `basalt_config.json`, the configuration used on the test laptop:
+The repository carries this `basalt_config.json`, the default Qwen4-35B-A3B configuration measured on the test laptop:
 
 ```json
 {
   "version": 2,
-  "models": [{ "model": "models/Qwen3.8-27B-QUASAR-NVFP4.basalt", "gpu": "0", "max-context": 32768, "kv": "int8" }],
+  "models": [
+    {
+      "model": "models/Qwen4-35B-A3B-NVFP4.basalt",
+      "gpu": "0",
+      "max-context": 262144,
+      "kv": "int8",
+      "fit-max-tokens": true,
+      "max-running": 4
+    }
+  ],
   "engine": {
     "vram-reserve-mib": 1024,
+    "ram-reserve-mib": 4096,
+    "resident-budget-gib": 6,
     "conversation-cache-mib": 2048,
     "conversation-cache-disk-mib": 8192,
-    "embedding-gpu": true,
-    "gpu-wait": "lazy",
-    "relaxed-drafting": 0.2
+    "gpu-wait": "lazy"
   },
   "server": { "host": "127.0.0.1", "port": 8080 }
 }
@@ -116,7 +147,7 @@ set "PATH=%CUDA_PATH%\bin;%CUDA_PATH%\bin\arm64;%PATH%"
 
 git clone https://github.com/BenGoldfeder17/Emerald emerald
 cd emerald
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBASALT_MODELS=qwen35 -DBASALT_CUDA_ARCH=121 ^
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DBASALT_MODELS=qwen35;qwen4exp" -DCMAKE_CUDA_ARCHITECTURES=121 ^
   "-DCMAKE_CUDA_COMPILER=%CUDA_PATH%/bin/nvcc.exe" "-DCUDAToolkit_ROOT=%CUDA_PATH%" ^
   "-DCUDAToolkit_LIBRARY_DIR=%CUDA_PATH%/lib/arm64"
 cmake --build build -j 6
@@ -126,10 +157,8 @@ The build takes about two minutes and the executables land in `bin\`. Then follo
 carries the same `basalt_config.json`, and with `%CUDA_PATH%\bin\arm64` on the path step 2 is not needed. Two build settings
 make it an N1X build:
 
-- `-DBASALT_CUDA_ARCH=121` builds for compute capability 12.1 (the default, 120, is Basalt's own target). The start refuses a
-  GPU of the other capability.
-- ARM64 is detected from the host: the x86 CPU kernels are left out and stubs stand in for them. Only the dense model has
-  been built and run, hence `-DBASALT_MODELS=qwen35`.
+- `-DCMAKE_CUDA_ARCHITECTURES=121` builds for compute capability 12.1 (the default, 120, is Basalt's desktop RTX 50 target).
+- `-DBASALT_MODELS=qwen35;qwen4exp` builds both Qwen3.8-27B and Qwen4-35B-A3B natively on Windows on Arm.
 
 ## Options for the N1X
 
