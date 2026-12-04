@@ -140,10 +140,9 @@ Result QfnEngine::solo_kept(int keep) {
 
 // the draft layer takes the window's rows and drafts on from the last row kept
 Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
-    (void) n;
     std::string e;
     solo_n_ = 0;
-    if (df_on) return solo_draft_block(anchor, pos);
+    if (df_on) return solo_draft_block(anchor, pos, n);
     if (!mtp_on) return {Status::NotImplemented, "this model has no drafter"};
     const int a = solo_kept_ - 1;
     if (pos != solo_pos_ + solo_kept_) return {Status::Error, "qwen4exp: drafts after a window the session did not keep"};
@@ -166,12 +165,12 @@ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
 }
 
 // the block drafter: the window's kept rows join its context, then one block from the anchor
-Result QfnEngine::solo_draft_block(int32_t anchor, int64_t pos) {
+Result QfnEngine::solo_draft_block(int32_t anchor, int64_t pos, int n) {
     std::string e, ce;
     if (pos != solo_pos_ + solo_kept_) return {Status::Error, "qwen4exp: drafts after a window the session did not keep"};
     const int sess = solo_b_ >= 0 ? solo_b_ : 0;
     const cudaStream_t s = ver.stream();
-    if (!dflash2.draft(sess, anchor, pos, s, e))
+    if (!dflash2.draft(sess, anchor, pos, s, e, n))
         return {Status::Error, e};
     const bool flushed = ver.commit_flush(ce);
     if (solo_hook_ != nullptr) (*solo_hook_)();

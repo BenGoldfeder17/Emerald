@@ -136,10 +136,10 @@ Result QfnSession::draft_begin(int32_t anchor, int64_t pos, int n) {
 // The next windows' drafts of the slots that go on, one slot at a time on its own draft K/V, beside the last window's
 // commit.  When not every slot can verify drafts (the window holds as many rows as slots), the slots likeliest to use
 // them draft and the others only advance their draft K/V.
-Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const int32_t* anchors, const int64_t* pos, const int*, int count) {
+Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const int32_t* anchors, const int64_t* pos, const int* n, int count) {
     constexpr int MR = basalt::kernels::kVerifyMaxT;
     QfnEngine& rt = e_;
-    if (count == 1 && static_cast<QfnSession*>(peers[0])->solo_now()) return rt.solo_draft(anchors[0], pos[0], 1);
+    if (count == 1 && static_cast<QfnSession*>(peers[0])->solo_now()) return rt.solo_draft(anchors[0], pos[0], n != nullptr ? n[0] : 0);
     if (!rt.batch_spec) return {Status::NotImplemented, "qwen4exp: the slots draft nothing"};
     if (count < 1 || count > MR) return {Status::Error, "qwen4exp: drafts for more slots than a window holds"};
     QfnSession* ss[MR] = {};
@@ -156,17 +156,32 @@ Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const 
         return ss[x1]->acc_ + 0.05 * (double) ss[x1]->since_draft_ > ss[x2]->acc_ + 0.05 * (double) ss[x2]->since_draft_;
     });
     const int nfull = std::min(count, MR - count);
-    if (rt.df_on) {   // the block drafter: each slot's kept rows join its context, then a block from its anchor
+    if (rt.df_on) {   // the block drafter: batch all drafting slots into one pass over the layers and one sync
         const cudaStream_t st = rt.ver.stream();
+        int b_sess[MR], b_want[MR], b_idx[MR];
+        int32_t b_anc[MR];
+        int64_t b_pos[MR];
+        int nb = 0;
         for (int ci = 0; ci < count; ++ci) {
             QfnSession& s = *ss[ord[ci]];
             s.n_dr_ = 0;
             if (ci < nfull) {
-                if (!rt.dflash2.draft(s.b_, anchors != nullptr ? anchors[ord[ci]] : rt.win_out[s.r0_ + s.kept_ - 1], pos[ord[ci]], st, err)) return {Status::Error, err};
-                s.n_dr_ = rt.dflash2.take(st, s.dr_, s.dp_, MR);
+                b_sess[nb] = s.b_;
+                b_anc[nb] = anchors != nullptr ? anchors[ord[ci]] : rt.win_out[s.r0_ + s.kept_ - 1];
+                b_pos[nb] = pos[ord[ci]];
+                b_want[nb] = n != nullptr ? n[ord[ci]] : 0;
+                b_idx[nb] = ord[ci];
+                ++nb;
                 s.since_draft_ = 0;
             } else {
                 ++s.since_draft_;
+            }
+        }
+        if (nb > 0) {
+            if (!rt.dflash2.draft_batch(b_sess, b_anc, b_pos, b_want, nb, st, err)) return {Status::Error, err};
+            for (int k = 0; k < nb; ++k) {
+                QfnSession& s = *ss[b_idx[k]];
+                s.n_dr_ = rt.dflash2.take_batch(k, st, s.dr_, s.dp_, MR);
             }
         }
         rt.bt_draft += std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
