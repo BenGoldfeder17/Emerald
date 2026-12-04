@@ -4,6 +4,7 @@
 
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -13,6 +14,7 @@
 #include "basalt/vision/preprocess.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -520,7 +522,7 @@ public:
                     return {};
                 }
                 if (cudaMemcpyAsync(&h_dtree_, st_.dtree, sizeof(kernels::DraftTree), cudaMemcpyDeviceToHost, st_.stream) != cudaSuccess ||
-                    cudaStreamSynchronize(st_.stream) != cudaSuccess)
+                    core::stream_sync(st_.stream, lazy_draft_) != cudaSuccess)
                     return fail(m_.o.arch + ": the UBTree drafter failed");
                 if (h_dtree_.n_nodes < 2 || h_dtree_.n_nodes > kWindow)
                     return fail(m_.o.arch + ": invalid UBTree node count");
@@ -561,7 +563,7 @@ public:
             }
             if (cudaMemcpyAsync(ids, st_.dids, (size_t) n * sizeof(int32_t), cudaMemcpyDeviceToHost, st_.stream) != cudaSuccess ||
                 cudaMemcpyAsync(conf, st_.dconf, (size_t) n * sizeof(float), cudaMemcpyDeviceToHost, st_.stream) != cudaSuccess ||
-                cudaStreamSynchronize(st_.stream) != cudaSuccess)
+                core::stream_sync(st_.stream, lazy_draft_) != cudaSuccess)
                 return fail(m_.o.arch + ": the block drafter failed");
             return {};
         }
@@ -573,7 +575,7 @@ public:
             return {};
         }
         if (cudaMemcpyAsync(h, st_.lp, (size_t) n_draft_ * kernels::kLogprobStride * sizeof(float), cudaMemcpyDeviceToHost,
-                            st_.stream) != cudaSuccess || cudaStreamSynchronize(st_.stream) != cudaSuccess)
+                            st_.stream) != cudaSuccess || core::stream_sync(st_.stream, lazy_draft_) != cudaSuccess)
             return fail(m_.o.arch + ": the drafter failed");
         for (int k = 0; k < n; ++k) {
             const float* r = h + (size_t) k * kernels::kLogprobStride;
@@ -654,7 +656,7 @@ public:
         if (r.logits && !use_tree) cudaMemcpyAsync(r.logits, st_.logits + (size_t) (T - 1) * g_.n_vocab, (size_t) g_.n_vocab * 4,
                                       cudaMemcpyDeviceToHost, st_.stream);
         cudaMemcpyAsync(h_picks_, st_.picks, (size_t) T * sizeof(int32_t), cudaMemcpyDeviceToHost, st_.stream);
-        if (cudaStreamSynchronize(st_.stream) != cudaSuccess) return fail(m_.o.arch + ": " + cudaGetErrorString(cudaGetLastError()));
+        if (core::stream_sync(st_.stream, lazy_decode_[(size_t) std::clamp(T, 0, kWindow)]) != cudaSuccess) return fail(m_.o.arch + ": " + cudaGetErrorString(cudaGetLastError()));
         if (use_tree) {
             int path[kWindow];
             int32_t out_tok[kWindow];
@@ -862,7 +864,7 @@ protected:
         cudaMemcpyAsync(h_picks_, st_.picks, (size_t) T * sizeof(int32_t), cudaMemcpyDeviceToHost, v.stream);
         if (batch_use_tree_) {
             batch_use_tree_ = false;
-            if (cudaStreamSynchronize(v.stream) != cudaSuccess) {
+            if (core::stream_sync(v.stream, lazy_decode_[(size_t) std::clamp(T, 0, kWindow)]) != cudaSuccess) {
                 err = m_.o.arch + ": " + cudaGetErrorString(cudaGetLastError());
                 return nullptr;
             }
@@ -1603,6 +1605,9 @@ private:
     size_t d_hist_cap_ = 0;
     std::vector<int> lp_scratch_;
     std::vector<std::unique_ptr<void, DevFree>> owned_;
+    /// --gpu-wait lazy: wait estimates for solo decode windows (by token count) and drafter passes.
+    std::array<core::LazyWait, kWindow + 1> lazy_decode_{};
+    core::LazyWait lazy_draft_{};
 };
 
 }  // namespace
