@@ -320,13 +320,19 @@ void sleep_precise(int64_t micros) {
     if (micros <= 0) return;
 #if defined(_WIN32)
     // a high-resolution waitable timer per thread (Windows 10 1803+): Sleep() rounds up to the system tick, 15.6 ms
-    thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
-                                                       TIMER_ALL_ACCESS);
-    if (timer != nullptr) {
+    struct PrecisionTimer {
+        HANDLE h = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
+                                          TIMER_ALL_ACCESS);
+        ~PrecisionTimer() {
+            if (h != nullptr) CloseHandle(h);
+        }
+    };
+    thread_local PrecisionTimer timer;
+    if (timer.h != nullptr) {
         LARGE_INTEGER due;
         due.QuadPart = -(micros * 10);   // relative, in 100 ns
-        if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
-            WaitForSingleObject(timer, INFINITE);
+        if (SetWaitableTimer(timer.h, &due, 0, nullptr, nullptr, FALSE)) {
+            WaitForSingleObject(timer.h, INFINITE);
             return;
         }
     }

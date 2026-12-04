@@ -48,8 +48,9 @@ inline cudaError_t stream_sync(cudaStream_t s, LazyWait& w, double max_ms = 500.
     const double sleep_ms = w.sleep_ms(max_ms);
     if (sleep_ms > 0.0) {
         basalt::platform::sleep_precise((int64_t) (sleep_ms * 1000.0));
-        overslept = cudaStreamQuery(s) == cudaSuccess;
-        if (!overslept) (void) cudaGetLastError();   // "not ready" is no error to keep
+        const cudaError_t q = cudaStreamQuery(s);
+        overslept = q == cudaSuccess;
+        if (q == cudaErrorNotReady) (void) cudaGetLastError();   // "not ready" is no error to keep
     }
     const cudaError_t e = cudaStreamSynchronize(s);
     w.observe(std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), overslept, max_ms);
