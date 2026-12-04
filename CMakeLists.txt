@@ -2180,6 +2180,12 @@ if(BUILD_TESTING)
   basalt_cpu_test(NAME spec_tests COMMAND spec_tests)
 endif()
 if(BUILD_TESTING)
+  # --gpu-wait lazy: the estimate of a GPU wait a host thread sleeps through (header-only, no GPU)
+  add_executable(lazy_wait_test tests/core/lazy_wait_test.cpp)
+  target_include_directories(lazy_wait_test PRIVATE include)
+  basalt_cpu_test(NAME lazy_wait_test COMMAND lazy_wait_test)
+endif()
+if(BUILD_TESTING)
   # header-only serve/program policy tests (CPU)
   add_executable(program_header_tests
     tests/program/program_header_suite_main.cpp
