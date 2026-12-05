@@ -34,6 +34,7 @@ import qwen4moe_spec as Q
 import tiktoken_tokenizer as TT
 
 NVFP4 = S.NVFP4
+MXFP8 = 46
 UNUSED, NORMAL, CONTROL, USER_DEFINED = 5, 1, 3, 4
 # The pre-tokenizer split of the qwen35 vocabulary as Hugging Face tokenizers writes it.
 QWEN35_HF_SPLIT = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"
@@ -171,6 +172,44 @@ def mxfp8_rows(codes: np.ndarray, scales: np.ndarray) -> np.ndarray:
     return np.concatenate([scales.reshape(rows, cols // 128, 4), codes.reshape(rows, cols // 128, 128)], axis=2).reshape(-1)
 
 
+def mxfp8_quantize(w: np.ndarray) -> bytes:
+    """A float matrix [rows, cols] (cols a multiple of 128) -> Basalt's MXFP8 blocks (type 46): per 32 values the
+    UE8M0 scale bringing the largest magnitude within 448, then E4M3 codes to nearest (ties to even, no -0)."""
+    w = np.asarray(w, dtype=np.float32)
+    rows, cols = w.shape
+    if cols % 128:
+        raise S.ConvertError(f"an MXFP8 matrix has a multiple of 128 columns, not {cols}")
+    b = w.reshape(rows, cols // 32, 32).astype(np.float64)
+    amax = np.abs(b).max(axis=2)
+    e = np.frexp(amax / 448.0)[1].astype(np.int64)
+    e = np.where(amax <= np.ldexp(448.0, e - 1), e - 1, e)
+    e = np.where(amax > np.ldexp(448.0, e), e + 1, e)
+    e = np.clip(np.where(amax > 0, e, -127), -127, 127)
+    scaled = np.ldexp(b, -e[:, :, None])
+    mag = e4m3_encode(np.abs(scaled))
+    codes = (mag | np.where((scaled < 0) & (mag > 0), 0x80, 0).astype(np.uint8)).reshape(rows, cols)
+    return mxfp8_rows(codes, (e + 127).astype(np.uint8)).tobytes()
+
+
+def parse_layers(text: str | None) -> list[int]:
+    """`--experts-mxfp8 0,5,10-12` -> [0, 5, 10, 11, 12]."""
+    out = []
+    for part in (text or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        lo_s, sep, hi_s = part.partition("-")
+        try:
+            lo = int(lo_s)
+            hi = int(hi_s) if sep else lo
+        except ValueError:
+            raise S.ConvertError(f"--experts-mxfp8: bad layer specifier {part!r}") from None
+        if lo < 0 or hi < lo:
+            raise S.ConvertError(f"--experts-mxfp8: invalid layer range {part!r}")
+        out += range(lo, hi + 1)
+    return out
+
+
 def csf_decode(fixed: np.ndarray, exceptions: np.ndarray) -> np.ndarray:
     """A CSF stream pair (Model Optimizer's compressed block scales) -> the UE4M3 scale bytes [rows, cols] it holds.
 
@@ -210,6 +249,7 @@ def _scales(ent) -> np.ndarray:
 def _expert_job(args):
     """Blobs of experts [s, s + n) of one layer: [gate | up | down] blocks, and for NVFP4 the FP32 scale tail."""
     entries, n = args[0], args[1]
+    fmt = args[2] if len(args) > 2 else NVFP4
     out = []
     for e in range(n):
         parts, tail = [], []
@@ -229,9 +269,12 @@ def _expert_job(args):
                     x = fp8_block_dequant(codes, sc, np.arange(rows), cols)
                 if not np.isfinite(x).all():
                     return f"an expert matrix with a non-finite value at {wp.name}+{wo}"
-                w, sc, s2 = nvfp4_quantize(x)
-                tail.append(s2)
-                parts.append(nvfp4_rows(w, sc))
+                if fmt == MXFP8:
+                    out.append(mxfp8_quantize(x))
+                else:
+                    w, sc, s2 = nvfp4_quantize(x)
+                    tail.append(s2)
+                    parts.append(nvfp4_rows(w, sc))
                 continue
             (wp, wo, wshape), sent, (tp, to) = ent
             w = np.fromfile(wp, dtype=np.uint8, count=wshape[0] * wshape[1], offset=wo).reshape(wshape)
@@ -243,6 +286,8 @@ def _expert_job(args):
                 return f"a UE4M3 scale with the sign bit set or NaN at {wp.name}+{wo}"
             tail.append(np.fromfile(tp, dtype="<f4", count=1, offset=to)[0])
             parts.append(nvfp4_rows(w, sc))
+        if fmt == MXFP8:
+            continue
         t = np.array(tail + [0.0], dtype="<f4")
         if not (np.isfinite(t).all() and (t[:3] > 0).all()):
             return f"a weight_scale_2 that is not finite and positive: {t[:3].tolist()}"
@@ -257,18 +302,29 @@ bounded_imap = S.bounded_imap
 class CheckpointExperts:
     """The `experts` section from the checkpoint's per-expert NVFP4 tensors (`input_scale` is not used), kept as
     NVFP4_PLANES blocks: codes and scales unchanged, the nibbles moved into 64-value blocks, and the FP32 scale tail
-    {s_gate, s_up, s_down, 0} per expert."""
+    {s_gate, s_up, s_down, 0} per expert. For BF16/FP8 checkpoints, layers in `mxfp8` are quantized to MXFP8 (type 46,
+    no tail) instead."""
 
     ROLES = ("gate_proj", "up_proj", "down_proj")
 
-    def __init__(self, ck: Checkpoint):
+    def __init__(self, ck: Checkpoint, mxfp8: frozenset[int] = frozenset()):
         tc = ck.text
         self.ck = ck
         self.n_layers, self.n_expert = int(tc["num_hidden_layers"]), int(tc["num_experts"])
         h, ff = int(tc["hidden_size"]), int(tc["moe_intermediate_size"])
+        mxfp8 = frozenset(mxfp8)
+        if not mxfp8 <= set(range(self.n_layers)):
+            raise S.ConvertError(f"--experts-mxfp8: layers {sorted(mxfp8 - set(range(self.n_layers)))} do not exist")
+        if mxfp8 and (h % 128 or ff % 128):
+            raise S.ConvertError(f"--experts-mxfp8 requires hidden_size ({h}) and moe_intermediate_size ({ff}) "
+                                 "to be multiples of 128")
         shapes = {"gate_proj": (ff, h), "up_proj": (ff, h), "down_proj": (h, ff)}
-        self.blob = 2 * ff * S.nvfp4_row_bytes(h) + h * S.nvfp4_row_bytes(ff) + S.NVFP4_TAIL
-        self.gu_type = self.d_type = NVFP4
+        nvfp4_blob = 2 * ff * S.nvfp4_row_bytes(h) + h * S.nvfp4_row_bytes(ff) + S.NVFP4_TAIL
+        mxfp8_blob = 2 * ff * (h // 128 * 132) + h * (ff // 128 * 132) if mxfp8 else 0
+        self.blob = nvfp4_blob
+        self.mxfp8 = sorted(mxfp8)
+        self.fmt = {l: MXFP8 if l in mxfp8 else NVFP4 for l in range(self.n_layers)}
+        self.gu_type = self.d_type = MXFP8 if len(mxfp8) == self.n_layers else NVFP4
         known = {f"{r}.{k}" for r in self.ROLES for k in ("weight", "weight_scale", "weight_scale_2", "input_scale",
                                                           "weight_scale" + CSF_FIXED, "weight_scale" + CSF_EXC,
                                                           "weight_scale_inv")}
@@ -279,6 +335,8 @@ class CheckpointExperts:
                                      f"{self.n_expert} experts)")
         self.entries, self.csf = [], False
         self.quantized = self._bf16_source(shapes)
+        if mxfp8 and not self.quantized:
+            raise S.ConvertError("--experts-mxfp8 requires a BF16 or FP8 checkpoint (this checkpoint's experts are already NVFP4)")
         self.source_form = None if not self.quantized else \
             "fp8" if any(ex[r][0] == "fp8b" for ex in self.quantized[0] for r in self.ROLES) else "bf16"
         for l in range(self.n_layers):
@@ -298,9 +356,13 @@ class CheckpointExperts:
                     ex.append(((w[0], w[1], w[3]), sc, (t[0], t[1])))
                 layer.append(ex)
             self.entries.append(layer)
-        self.layout = [(l, self.gu_type, self.d_type, l * self.blob * self.n_expert, self.blob)
-                       for l in range(self.n_layers)]
-        self.total = self.n_layers * self.n_expert * self.blob
+        self.layout, off = [], 0
+        for l in range(self.n_layers):
+            ty = self.fmt[l]
+            blob = mxfp8_blob if ty == MXFP8 else nvfp4_blob
+            self.layout.append((l, ty, ty, off, blob))
+            off += blob * self.n_expert
+        self.total = off
 
     def _bf16_source(self, shapes):
         """The experts of a BF16 checkpoint, to be quantized to NVFP4 here: per-expert `{e}.{role}.weight` BF16 matrices,
@@ -381,12 +443,13 @@ class CheckpointExperts:
 
     def jobs(self, group: int):
         for l in range(self.n_layers):
+            fmt = self.fmt[l]
             for s in range(0, self.n_expert, group):
                 n = min(group, self.n_expert - s)
-                yield self.entries[l][s:s + n], n
+                yield self.entries[l][s:s + n], n, fmt
 
     def chunks(self, pool, group: int | None = None, depth: int = 32):
-        for b in bounded_imap(pool, _expert_job, ((e, n) for e, n in self.jobs(group or 32)), depth):
+        for b in bounded_imap(pool, _expert_job, self.jobs(group or 32), depth):
             if isinstance(b, str):
                 raise S.ConvertError(b)
             yield b

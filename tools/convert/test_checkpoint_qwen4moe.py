@@ -24,12 +24,14 @@ FIXTURE = json.loads((Path(__file__).resolve().parent / "testdata" / "qwen4moe_t
 PREFIX = "model.language_model."
 
 
-def build(d: Path, variant: str = "base", seed: int = 0, drop=(), experts: str = "nvfp4"):
+def build(d: Path, variant: str = "base", seed: int = 0, drop=(), experts: str = "nvfp4", cfg_patch=None):
     """Writes the variant's checkpoint (config, tokenizer, one shard) and returns (spec, values of the BF16 tensors).
     `experts`: "nvfp4" (random codes), "bf16" (per-expert BF16 matrices), "fused" (transformers' fused BF16 tensors) or
     "fp8" / "fp8bf16" (Qwen's block FP8: E4M3 codes and 128 x 128 `weight_scale_inv` in F32 / BF16); the BF16 experts'
     values are in the returned dict, the FP8 ones' decoded values under their weight names."""
-    cfg = FIXTURE[variant]["config"]
+    cfg = dict(FIXTURE[variant]["config"])
+    if cfg_patch:
+        cfg.update(cfg_patch)
     spec = Q.Spec.from_text_config(cfg)
     rng = np.random.default_rng(seed)
     tens, vals = {}, {}
@@ -466,6 +468,83 @@ class Fp8PleTableRecordTest(unittest.TestCase):
     def test_a_scale_of_another_form_is_refused(self):
         with self.assertRaisesRegex(S.ConvertError, "BF16 or F32"):
             self.table("F16", "q8_0")   # refuse the scale by dtype, before reading its bytes
+
+
+class MixedPrecisionAndTrimFlagsTest(unittest.TestCase):
+    """--experts-mxfp8, standalone --dense-q8-0, and --no-mtp on Qwen4-MoE checkpoints."""
+
+    def test_mxfp8_quantize_round_trip(self):
+        rng = np.random.default_rng(7)
+        w = (rng.normal(size=(8, 256)) * 0.15).astype(np.float32)
+        raw = C.mxfp8_quantize(w)
+        self.assertEqual(len(raw), 8 * (256 // 128) * 132)
+        blk = np.frombuffer(raw, np.uint8).reshape(8, 2, 132)
+        sc = np.exp2(blk[..., :4].astype(np.float32) - 127.0)
+        codes = blk[..., 4:].reshape(8, 256)
+        got = C.E4M3[codes] * np.repeat(sc.reshape(8, 8), 32, axis=1)
+        rel = np.sqrt(((got - w) ** 2).mean() / (w ** 2).mean())
+        self.assertLess(rel, 0.03)
+
+    def test_mxfp8_layers_mixed_layout_and_refusals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d_nv = Path(tmp) / "nv"
+            d_nv.mkdir()
+            build(d_nv, experts="nvfp4", cfg_patch={"moe_intermediate_size": 128})
+            with self.assertRaisesRegex(S.ConvertError, "BF16 or FP8"):
+                C.CheckpointExperts(C.Checkpoint(d_nv), mxfp8=frozenset({0}))
+
+            d_small = Path(tmp) / "small"
+            d_small.mkdir()
+            build(d_small, experts="bf16")   # moe_intermediate_size=64 (not multiple of 128)
+            with self.assertRaisesRegex(S.ConvertError, "multiples of 128"):
+                C.CheckpointExperts(C.Checkpoint(d_small), mxfp8=frozenset({0}))
+
+            d_bf = Path(tmp) / "bf"
+            d_bf.mkdir()
+            spec, vals = build(d_bf, experts="bf16", cfg_patch={"moe_intermediate_size": 128})
+            with self.assertRaisesRegex(S.ConvertError, "do not exist"):
+                C.CheckpointExperts(C.Checkpoint(d_bf), mxfp8=frozenset({spec.layers}))
+
+            ex = C.CheckpointExperts(C.Checkpoint(d_bf), mxfp8=frozenset({0, 3}))
+            with multiprocessing.Pool(2) as pool:
+                data = b"".join(ex.chunks(pool, group=spec.experts))
+            self.assertEqual(len(data), ex.total)
+            lines = [l.split() for l in ex.layout_text().decode().splitlines() if not l.startswith("#")]
+            self.assertEqual([int(r[1]) for r in lines], [C.MXFP8, C.NVFP4, C.NVFP4, C.MXFP8])
+            self.assertEqual([int(r[2]) for r in lines], [C.MXFP8, C.NVFP4, C.NVFP4, C.MXFP8])
+            # Layer 0 expert 0 gate_proj matches mxfp8_quantize byte for byte
+            want_mx = C.mxfp8_quantize(vals[PREFIX + "layers.0.mlp.experts.0.gate_proj.weight"])
+            self.assertEqual(data[:len(want_mx)], want_mx)
+            # Layer 1 expert 0 gate_proj matches nvfp4_quantize byte for byte
+            off1 = int(lines[1][3])
+            codes, sc, _ = C.nvfp4_quantize(vals[PREFIX + "layers.1.mlp.experts.0.gate_proj.weight"])
+            want_nv = C.nvfp4_rows(codes, sc).tobytes()
+            self.assertEqual(data[off1:off1 + len(want_nv)], want_nv)
+
+    def test_convert_cli_mixed_mxfp8_dense_q8_and_no_mtp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d, out = Path(tmp) / "ck", Path(tmp) / "pack.basalt"
+            d.mkdir()
+            spec, _ = build(d, experts="fp8", cfg_patch={"moe_intermediate_size": 128})
+            # Drop a dummy mtp.* tensor in a sidecar to prove --no-mtp skips it without failing
+            write_safetensors(d / "mtp.safetensors", {"mtp.dummy": ("BF16", (4,), np.zeros(8, np.uint8).tobytes())})
+            tokenizer_files(d, spec.vocab)
+            run = subprocess.run([
+                sys.executable, str(Path(__file__).resolve().parent / "convert.py"),
+                "--checkpoint", str(d), "--out", str(out), "--workers", "2",
+                "--experts-mxfp8", "0,3", "--dense-q8-0", "--no-mtp",
+            ], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+            mf = ModelFile(str(out))
+            self.assertFalse([n for n in mf.names() if n.startswith("mtp/")])
+            meta = json.loads(mf.read("meta"))
+            self.assertIsNone(meta["mtp"])
+            self.assertEqual(meta["checkpoint"]["experts"]["format"], "nvfp4+mxfp8")
+            self.assertIn("layers 0, 3", meta["checkpoint"]["experts"]["experts_mxfp8"])
+            self.assertEqual(meta["checkpoint"]["dense"]["projections"], "Q8_0")
+            self.assertEqual(meta["tensors"]["blk.3.attn_q.weight"]["type"], "Q8_0")
+            layout_lines = [l.split() for l in mf.read("experts.layout").decode().splitlines() if not l.startswith("#")]
+            self.assertEqual([int(r[1]) for r in layout_lines], [46, 40, 40, 46])
 
 
 if __name__ == "__main__":
