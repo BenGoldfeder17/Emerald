@@ -4,96 +4,103 @@
 
 Emerald is a local AI inference platform for RTX Spark laptops with the N1X chip, running Windows on Arm. It is built on the
 architecture of [Basalt](https://github.com/jesdga95/basalt), Jesús Gulfo's inference engine for NVIDIA Blackwell GPUs, and
-serves **Qwen4-35B-A3B** (MoE, NVFP4) and **Qwen3.8-27B** (dense, NVFP4) natively on the laptop's GPU through OpenAI- and
+serves **Qwen4-35B-A3B** (MoE, NVFP4) and **Qwen3.8-27B** (dense, NVFP4) on the laptop's GPU through OpenAI- and
 Anthropic-compatible APIs.
 
-Basalt upstream now includes Windows on Arm (`sm_121`) support and a unified pooled KV server (`--max-running`). Emerald tracks
-Basalt main for the RTX Spark N1X and adds two N1X-tuned engine options (`--gpu-wait` and `--embedding-gpu`) alongside measured
-laptop configurations for both packs. The engine, its kernels, the server and the model packs are Basalt's work; see
-[Credits](#credits). Emerald is an independent project by
+Basalt now supports Windows on Arm and compute capability 12.1 itself. This source is Basalt main with two engine options
+added for the N1X (`--gpu-wait` and `--embedding-gpu`) and configurations measured on the laptop for both packs. The engine,
+its kernels, the server and the model packs are Basalt's work; see [Credits](#credits). Emerald is an independent project by
 [BenGoldfeder17](https://github.com/BenGoldfeder17): it is not part of Basalt, and Basalt's author does not support it.
 The program and its commands keep Basalt's name (`basalt.exe`).
 
 Based on Basalt commit [`f16feaf7`](https://github.com/jesdga95/basalt/commit/f16feaf794f3d8caa1887e9bfc076a8f355d7778) of 2026-12-04. Basalt's own
 documentation is kept in [`docs/`](docs/) and applies here except where this page says otherwise.
 
-## Qwen4-35B-A3B vs Qwen3.8-27B on the N1X
+**This page describes two things.** The source in this repository (December 2026) runs both models and has to be
+[built](#build-from-source): there is no prebuilt download of it yet. The prebuilt download on the Releases page is
+[Emerald 0.2.0 of November 2026](#the-november-releases-qwen38-27b-prebuilt), an older engine that runs Qwen3.8-27B only.
 
-Measured on an HP OmniBook X 14 (RTX Spark N1X, 28,672 MiB GPU carve-out, 34.7 GB Windows RAM, AC power, thinking off,
-`--kv int8`, `--gpu-wait lazy`):
+## Qwen4-35B-A3B and Qwen3.8-27B on the N1X
 
-| | Qwen4-35B-A3B (`ctx 262k`, `max-running 4`) | Qwen3.8-27B (`ctx 131k`, `max-running 4`) |
+Measured with this source on an HP OmniBook X 14 (RTX Spark N1X, 64 GB of unified memory of which 28,672 MiB are the GPU's
+and 34.7 GB are Windows'), on AC power, thinking off, `"kv": "int8"`, `"gpu-wait": "lazy"`, one request at a time except in the last row:
+
+| | Qwen4-35B-A3B (262,144 context) | Qwen3.8-27B (131,072 context) |
 |---|---|---|
-| Essay, sampled | **88 to 93 tok/s** (temp 0.4) | 34 exact / 39 relaxed (temp 0.6, Nov build) |
-| Code, temperature 0 | **194 to 198 tok/s** | 69 to 70 tok/s (Nov build) |
-| Cold read, 8,800-token prompt | 2.8 to 2.9 s (~3,130 tok/s) | 2.65 to 2.9 s |
-| 70,000-token prompt (cold / cached follow-up) | **16.9 s** / **0.19 s** (70,454 reused) | — |
-| Time to first token of a tool call | 0.45 s | 0.4 s |
-| GPU memory after load | **22.2 GiB** (24.1 GiB at 70k conv) | **20.3 GiB** (`ctx 131k`, emb in RAM) / **22.7 GiB** (`ctx 65k`, `--embedding-gpu`) |
-| Host CPU while generating (`--gpu-wait lazy`) | **0.44 to 0.55 cores** (down from 1.06) | **0.44 cores** (down from ~1.0) |
+| Essay, temperature 0.4 | 88 to 93 tok/s | 32 to 34 tok/s |
+| Code, temperature 0 | 194 to 198 tok/s | 74 to 75 tok/s |
+| First read of an 8,800-token prompt | 2.8 to 2.9 s | 2.6 s |
+| 70,000-token prompt: first read, then a follow-up in the same conversation | 16.9 s, then 0.19 s | not run |
+| Time to first token of a tool call | 0.45 s | 0.54 to 0.60 s |
+| GPU memory after load | 22,238 MiB (21.7 GiB); about 1,900 MiB more with a 70,000-token conversation | 20,282 MiB (19.8 GiB) |
+| Host CPU while generating | 0.55 of a core (1.06 without `gpu-wait lazy`) | 0.4 to 0.5 of a core (1.03 without) |
+| Four requests at once, all tokens together | 136 to 153 tok/s (four different requests), 169 to 180 (four code requests) | 71 to 72 tok/s (four different requests), 165 (four code requests) |
 
-For Qwen4-35B-A3B on this 64 GB laptop, `"ram-reserve-mib": 4096` and `"resident-budget-gib": 6` cap the page-locked RAM copy
-of routed experts so Windows retains ~12–13 GB free RAM while keeping cold 70k prompt reads within 7% of an uncapped copy.
-For Qwen3.8-27B on the unified pooled engine, `"embedding-gpu": true` saves ~2.4 GiB of Windows RAM at contexts up to 65,536
-(`22.7 GiB` VRAM, `18.2 GB` free RAM); above 65,536 (such as `131,072`), leaving `"embedding-gpu"` off keeps ~8 GiB of VRAM
-headroom so the pooled KV cache fits inside the 28.7 GiB carve-out.
-
-## Speed against LM Studio
-
-The same RTX Spark N1X laptop, the same prompts, Qwen3.8-27B in both:
-
-| | Emerald | LM Studio |
-|---|---|---|
-| Essay, temperature 0.6 | 39.1 tok/s | 24.1 tok/s |
-| Code, temperature 0 | 70.3 tok/s | 38.4 tok/s |
-| First read of an 8,800-token prompt | 2.9 s | 11.3 s |
-| Time to first token of a tool call | 0.4 s | 0.7 to 1.4 s |
-
-This compares speed, not answer quality: the two run different 4-bit forms of the model. Emerald ran the NVFP4 pack with
-Basalt's drafting and the config below; LM Studio ran the Q4_K_S GGUF on its llama.cpp CUDA runtime. Both had a 32,768-token
-context and thinking off, and each figure is the mean of two runs. More in [Measured on the N1X](#measured-on-the-n1x).
+- The essay figure moves 3 to 5 tok/s between runs of one setting, because it is sampled.
+- A second question about the same long document in a new conversation is read again from the start by this source
+  (2 to 3 s for 8,800 tokens). The November release answered that case in 0.3 s.
+- Answer quality was not measured here. For Qwen4-35B-A3B's rounding against BF16 see Basalt's
+  [precision page](docs/precision/qwen4-35b-a3b.md).
 
 ## Status
 
 | | |
 |---|---|
-| Works | **Qwen4-35B-A3B** (`Qwen4-35B-A3B-NVFP4.basalt`, DFlash 2 drafter, up to 262,144 context, elastic KV pool) and **Qwen3.8-27B** (`Qwen3.8-27B-QUASAR-NVFP4.basalt`, DFlash 2 drafter, up to 131,072 context on the 28.7 GiB GPU carve-out): `basalt serve` with OpenAI and Anthropic APIs, pooled concurrent batching (`--max-running`), tool calls, conversation cache, and `--gpu-wait lazy` on both paths. |
-| Tested on ARM64 | 97 CPU CTest suites (including `lazy_wait_test`, `qwen4exp_kv_batch_test`, `qwen4exp_meta_test`, `platform_system_test`), temperature-0 exactness checks (drafting on vs off and `--gpu-wait lazy` vs `auto`), live 70k-token Qwen4 prefix reuse, and live 27B `--embedding-gpu` / `--gpu-wait lazy` runs. |
-| Not available | Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash. They keep their experts in system RAM and compute them with x86 (AVX2, AVX-512) kernels; on ARM64 those kernels are stubs that stop with a message. [Other N1X projects](#other-n1x-projects-built-on-basalt) run Flash-Next. |
-| Not tested | Image and video input, more than one GPU, and the upstream BF16 perplexity gate. |
+| Works | **Qwen4-35B-A3B** (`Qwen4-35B-A3B-NVFP4.basalt`, DFlash 2 drafter, 262,144 context, four conversations at once) and **Qwen3.8-27B** (`Qwen3.8-27B-QUASAR-NVFP4.basalt`, DFlash 2 drafter, up to 131,072 context on a 28,672 MiB GPU share): `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache. |
+| Tested on ARM64 | Basalt's CPU test suite (97 tests, five x86-only ones disabled by Basalt on Arm64). At temperature 0, one request at a time: the same text with drafting on and off, and with `--gpu-wait lazy` and without, for an essay, code, a tool call and a JSON-schema request. A 70,000-token prompt and its follow-up. Four requests at once against each alone. |
+| Known difference | With several requests at once, Qwen4-35B-A3B's text at temperature 0 can differ from the same request alone, and from run to run (Basalt's `tools/batch_identity.py` reports it at four slots; Qwen3.8-27B gives the same text either way). It is a last-bit rounding difference between single and batched windows on GPUs with fewer than 160 SMs, which Basalt fixed in [`9c51e137`](https://github.com/jesdga95/basalt/commit/9c51e137b926d567547fd3631d9d7cbed003e5fe), after the commit this source is based on. With that commit applied on the test laptop the texts are the same again; it is not in this source yet. |
+| Not tested | Qwen3.8-Flash-Next (the same model part as Qwen4-35B-A3B, never loaded here), Basalt's other models (not built here), image and video input, more than one GPU, and the upstream BF16 perplexity gate. |
 
 Everything here was built and measured on one laptop. Please report problems with Emerald in this repository, not to Basalt.
 
-## Quick start with the prebuilt download
+## Build from source
 
-No compiler is needed. You need an RTX Spark laptop with the N1X chip running Windows 11 on Arm, a current NVIDIA driver
-(621.24 was used), an ARM64 Python 3.10 or newer, and about 25 GB of free disk for the model.
+You need an RTX Spark laptop with the N1X chip running Windows 11 on Arm, a current NVIDIA driver, an ARM64 Python 3.10 or
+newer, and:
 
-1. Download `emerald-v0.2.0-windows-arm64.zip` from [Releases](https://github.com/BenGoldfeder17/Emerald/releases/latest) and
-   unzip it. The executables are not code-signed.
-2. Add NVIDIA's cuBLAS library, which the engine loads at start. Download the `libcublas` archive from
-   <https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-arm64/> (13.8.0.4 was used) and copy
-   `cublas64_13.dll` and `cublasLt64_13.dll` from its `bin\arm64` folder into the unzipped folder's `bin`, beside `basalt.exe`.
-3. In a command prompt in the unzipped folder, set up the server's Python environment and download the model pack (21 GB)
-   from the Basalt author's Hugging Face repository:
+- Visual Studio 2026 Build Tools with the MSVC ARM64 toolset (19.51 was used) and a Windows SDK, CMake 3.24 or newer and Ninja.
+- The CUDA 13 toolkit for `windows-arm64`. NVIDIA publishes it as archives at
+  <https://developer.download.nvidia.com/compute/cuda/redist/>; no installer is needed. Release 13.4.2 was used, with these
+  packages unpacked into one folder so that their `bin`, `include` and `lib` directories merge: `cuda_nvcc`, `cuda_cudart`,
+  `cuda_crt`, `libnvvm`, `libnvptxcompiler`, `cccl`, `libcublas`, `libnvjitlink`, `cuda_nvrtc`, `cuda_nvml_dev`, `cuda_nvtx`
+  and `cuda_profiler_api`.
 
-   ```bat
-   py -3 -m venv .venv
-   .venv\Scripts\pip install -r requirements.txt huggingface_hub
-   .venv\Scripts\hf download jesdga/Qwen3.8-27B-Basalt Qwen3.8-27B-QUASAR-NVFP4.basalt --local-dir models
-   ```
+From a command prompt, with the CUDA folder at `C:\cuda-13.4.2` (change both paths to match your machine):
 
-4. Start it:
+```bat
+call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" arm64
+set "CUDA_PATH=C:\cuda-13.4.2"
+set "PATH=%CUDA_PATH%\bin;%CUDA_PATH%\bin\arm64;%PATH%"
 
-   ```bat
-   bin\basalt.exe serve --config basalt_config.json
-   ```
+git clone https://github.com/BenGoldfeder17/Emerald emerald
+cd emerald
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DBASALT_MODELS=qwen35;qwen4exp" -DCMAKE_CUDA_ARCHITECTURES=121 ^
+  "-DCMAKE_CUDA_COMPILER=%CUDA_PATH%/bin/nvcc.exe" "-DCUDAToolkit_ROOT=%CUDA_PATH%" ^
+  "-DCUDAToolkit_LIBRARY_DIR=%CUDA_PATH%/lib/arm64"
+cmake --build build -j 6
+```
 
-The model loads in about 12 seconds. The API is then at `http://127.0.0.1:8080/v1` and the web UI at `http://127.0.0.1:8080/`.
-If Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install Microsoft's
-[Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe).
+The build takes 15 to 20 minutes and the executables land in `bin\`. Two settings make it an N1X build:
 
-The repository carries this `basalt_config.json`, the default Qwen4-35B-A3B configuration measured on the test laptop:
+- `-DCMAKE_CUDA_ARCHITECTURES=121` builds for compute capability 12.1 (the default, 120, is Basalt's desktop RTX 50 target).
+- `-DBASALT_MODELS=qwen35;qwen4exp` builds the two model parts measured here: Qwen3.8-27B and Qwen4-35B-A3B.
+
+Then, in the same command prompt (it has the CUDA libraries on its path), set up the server's Python environment, download a
+pack from the Basalt author's Hugging Face repositories and start:
+
+```bat
+py -3 -m venv .venv
+.venv\Scripts\pip install -r requirements.txt huggingface_hub
+.venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir models
+bin\basalt.exe serve --config basalt_config.json
+```
+
+The Qwen4-35B-A3B pack is a 46 GB download, most of it a table that stays on the SSD. The model loads in about 20 seconds.
+The API is then at `http://127.0.0.1:8080/v1` and the web UI at `http://127.0.0.1:8080/`.
+
+## Configuration
+
+The repository's `basalt_config.json` is the Qwen4-35B-A3B configuration measured above:
 
 ```json
 {
@@ -120,65 +127,126 @@ The repository carries this `basalt_config.json`, the default Qwen4-35B-A3B conf
 }
 ```
 
+- **Context and conversations:** `max-context` is the context of one conversation and `max-running` the number of
+  conversations served at once. The memory for them grows as they are used: about 800 MiB of GPU memory per 70,000 tokens
+  held.
+- **Windows RAM:** with the engine's own defaults it page-locked 10 to 13 GiB of the model's experts in RAM on this laptop
+  and left Windows 3 GB; one start then failed its first request. `"ram-reserve-mib": 4096` with `"resident-budget-gib": 6`
+  caps that copy at 6 GiB and leaves Windows about 13 GB. A 70,000-token prompt is then read about 7% slower than with a
+  13 GiB copy; everyday speeds are the same. Do not raise `ram-reserve-mib` towards the free RAM: the engine also uses it
+  as a floor while serving and holds requests back when free RAM is below it.
+- **Qwen3.8-27B:** set `model` to `models/Qwen3.8-27B-QUASAR-NVFP4.basalt` (`hf download jesdga/Qwen3.8-27B-Basalt
+  Qwen3.8-27B-QUASAR-NVFP4.basalt --local-dir models`, 21 GB), `max-context` to 131072 and leave `resident-budget-gib`
+  out. On a 28,672 MiB GPU share the engine does not start this model at 262,144.
+- **A key the engine does not know stops the start.** `bin\basalt.exe --list-flags` prints the options a build accepts.
+- **Everything else:** Basalt's [configuration](docs/configuration/index.md), [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md)
+  and [Qwen3.8-27B](docs/models/qwen38-27b.md) pages.
+
+## Options added for the N1X
+
+Each is a command-line flag and, without the dashes, a key in the config's `engine` section. Both are off unless set.
+
+| Option | What it does | Measured on the N1X with this source |
+|---|---|---|
+| `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | Qwen4-35B-A3B: the engine's processes use 0.55 of a core while generating instead of 1.06, with the same text at temperature 0; code is 2% slower (194 against 198 tok/s). Qwen3.8-27B: 0.38 to 0.48 of a core instead of 1.03, and about 5% slower in one run each (essay 32.4 against 34.1 tok/s, code 74.6 against 78.8). |
+| `--embedding-gpu` | Qwen3.8-27B only: keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | At 65,536 context the model takes 22,709 MiB of GPU memory with it, and the text at temperature 0 is the same. At 131,072 with four conversations the start stops, 212 MiB short: leave it off above 65,536. |
+
+## The November releases: Qwen3.8-27B, prebuilt
+
+Emerald 0.1.0 and 0.2.0 were a port of an earlier Basalt to Windows on Arm, with changes of their own to its dense-model
+engine. Basalt has since added Windows on Arm support and a new server for the dense model, and the source above follows
+Basalt instead. The 0.2.0 engine's own batching, its periodic checkpoints and its relaxed-drafting option for the dense model
+are therefore not in this source. **Everything from here to [Other N1X projects](#other-n1x-projects-built-on-basalt)
+describes the 0.2.0 download** (tag [`v0.2.0`](https://github.com/BenGoldfeder17/Emerald/tree/v0.2.0)), not the source above.
+
+### Quick start with the prebuilt download
+
+No compiler is needed. You need an RTX Spark laptop with the N1X chip running Windows 11 on Arm, a current NVIDIA driver
+(621.24 was used), an ARM64 Python 3.10 or newer, and about 25 GB of free disk for the model.
+
+1. Download `emerald-v0.2.0-windows-arm64.zip` from [Releases](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.2.0) and
+   unzip it. The executables are not code-signed.
+2. Add NVIDIA's cuBLAS library, which the engine loads at start. Download the `libcublas` archive from
+   <https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-arm64/> (13.8.0.4 was used) and copy
+   `cublas64_13.dll` and `cublasLt64_13.dll` from its `bin\arm64` folder into the unzipped folder's `bin`, beside `basalt.exe`.
+3. In a command prompt in the unzipped folder, set up the server's Python environment and download the model pack (21 GB)
+   from the Basalt author's Hugging Face repository:
+
+   ```bat
+   py -3 -m venv .venv
+   .venv\Scripts\pip install -r requirements.txt huggingface_hub
+   .venv\Scripts\hf download jesdga/Qwen3.8-27B-Basalt Qwen3.8-27B-QUASAR-NVFP4.basalt --local-dir models
+   ```
+
+4. Start it:
+
+   ```bat
+   bin\basalt.exe serve --config basalt_config.json
+   ```
+
+The model loads in about 12 seconds. The API is then at `http://127.0.0.1:8080/v1` and the web UI at `http://127.0.0.1:8080/`.
+If Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install Microsoft's
+[Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe).
+
+The download carries its own `basalt_config.json`, the configuration used on the test laptop. The one in this repository is
+for the source above: do not use it with the download.
+
+```json
+{
+  "version": 2,
+  "models": [{ "model": "models/Qwen3.8-27B-QUASAR-NVFP4.basalt", "gpu": "0", "max-context": 32768, "kv": "int8" }],
+  "engine": {
+    "vram-reserve-mib": 1024,
+    "conversation-cache-mib": 2048,
+    "conversation-cache-disk-mib": 8192,
+    "embedding-gpu": true,
+    "gpu-wait": "lazy",
+    "relaxed-drafting": 0.2
+  },
+  "server": { "host": "127.0.0.1", "port": 8080 }
+}
+```
+
 - **GPU memory:** the N1X divides its unified memory between Windows and the GPU. On the test machine (64 GB) the GPU memory
   in use while generating, with the Windows desktop and other running apps included, was about 25 GiB at this 32,768-token
   context and about 32 GiB at the model's full 262,144 (`"max-context": 262144`), both with `"kv": "int8"`.
 - **Conversation cache:** the two `conversation-cache` entries keep earlier conversations in RAM and on disk, so returning
   to one does not read it again.
-- **Everything else:** Basalt's [configuration](docs/configuration/index.md) and [Qwen3.8-27B](docs/models/qwen38-27b.md) pages.
 
-## Build from source
+### Speed against LM Studio
 
-Besides the above you need:
+The same RTX Spark N1X laptop, the same prompts, Qwen3.8-27B in both:
 
-- Visual Studio 2026 Build Tools with the MSVC ARM64 toolset (19.51 was used) and a Windows SDK, CMake 3.24 or newer and Ninja.
-- The CUDA 13 toolkit for `windows-arm64`. NVIDIA publishes it as archives at
-  <https://developer.download.nvidia.com/compute/cuda/redist/>; no installer is needed. Release 13.4.2 was used, with these
-  packages unpacked into one folder so that their `bin`, `include` and `lib` directories merge: `cuda_nvcc`, `cuda_cudart`,
-  `cuda_crt`, `libnvvm`, `libnvptxcompiler`, `cccl`, `libcublas`, `libnvjitlink`, `cuda_nvrtc`, `cuda_nvml_dev`, `cuda_nvtx`
-  and `cuda_profiler_api`.
+| | Emerald 0.2.0 | LM Studio |
+|---|---|---|
+| Essay, temperature 0.6 | 39.1 tok/s | 24.1 tok/s |
+| Code, temperature 0 | 70.3 tok/s | 38.4 tok/s |
+| First read of an 8,800-token prompt | 2.9 s | 11.3 s |
+| Time to first token of a tool call | 0.4 s | 0.7 to 1.4 s |
 
-From a command prompt, with the CUDA folder at `C:\cuda-13.4.2` (change both paths to match your machine):
+This compares speed, not answer quality: the two run different 4-bit forms of the model. Emerald ran the NVFP4 pack with
+Basalt's drafting and the config above; LM Studio ran the Q4_K_S GGUF on its llama.cpp CUDA runtime. Both had a 32,768-token
+context and thinking off, and each figure is the mean of two runs.
 
-```bat
-call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsall.bat" arm64
-set "CUDA_PATH=C:\cuda-13.4.2"
-set "PATH=%CUDA_PATH%\bin;%CUDA_PATH%\bin\arm64;%PATH%"
+### Options in 0.2.0
 
-git clone https://github.com/BenGoldfeder17/Emerald emerald
-cd emerald
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DBASALT_MODELS=qwen35;qwen4exp" -DCMAKE_CUDA_ARCHITECTURES=121 ^
-  "-DCMAKE_CUDA_COMPILER=%CUDA_PATH%/bin/nvcc.exe" "-DCUDAToolkit_ROOT=%CUDA_PATH%" ^
-  "-DCUDAToolkit_LIBRARY_DIR=%CUDA_PATH%/lib/arm64"
-cmake --build build -j 6
-```
+`--prompt-cache-every` and `--relaxed-drafting` were Basalt options for Flash-Next only at the time; 0.2.0 extended them to
+the dense model. `gpu-wait`, `embedding-gpu` and `relaxed-drafting` are off unless set. The periodic checkpoints are on;
+`--prompt-cache-every 0` turns them off.
 
-The build takes about two minutes and the executables land in `bin\`. Then follow the quick start from step 3; the repository
-carries the same `basalt_config.json`, and with `%CUDA_PATH%\bin\arm64` on the path step 2 is not needed. Two build settings
-make it an N1X build:
-
-- `-DCMAKE_CUDA_ARCHITECTURES=121` builds for compute capability 12.1 (the default, 120, is Basalt's desktop RTX 50 target).
-- `-DBASALT_MODELS=qwen35;qwen4exp` builds both Qwen3.8-27B and Qwen4-35B-A3B natively on Windows on Arm.
-
-## Options for the N1X
-
-`--gpu-wait` and `--embedding-gpu` are new. `--prompt-cache-every` and `--relaxed-drafting` are Basalt options that Basalt
-has for Flash-Next only; Emerald extends them to the dense model. Each is a command-line flag and, without the dashes, a
-key in the config's `engine` section. `gpu-wait`, `embedding-gpu` and `relaxed-drafting` are off unless set. The periodic
-checkpoints are on for the dense model; `--prompt-cache-every 0` turns them off.
-
-| Option | What it does | Measured on the N1X |
+| Option | What it does | Measured on the N1X with 0.2.0 |
 |---|---|---|
 | `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | CPU use while generating falls from about 100% of one core to about 30%, at the same speed. `block` reaches 10% but is about 3.5% slower. |
 | `--embedding-gpu` | Keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM. The N1X's GPU memory is a pool of its own, so this frees RAM for Windows. | Windows available RAM 14.8 to 17.3 GB; same speed, identical greedy output. |
 | `--prompt-cache-every N` | The dense model also checkpoints every N fresh prompt tokens (default 8192), so a prompt that shares only part of a turn with an earlier one resumes from the last checkpoint. | A new question about an 8,800-token document already read: 2.7 s to 0.3 s. |
 | `--relaxed-drafting P` | For sampled requests, keeps a drafted token when the model gives it a probability of at least P. Greedy requests, added tokens and tool calls stay exact. | An essay with P 0.2 is about 15% faster at temperature 0.6 and 5% at 0.4. This is no longer exact sampling, and its effect on quality has not been measured. |
 
-## Measured on the N1X
+### Measured on the N1X with 0.2.0
 
 One RTX Spark N1X laptop with 64 GB of unified memory, 32,768-token context, `"kv": "int8"`, thinking off, two runs each.
-The first column is Emerald with none of its additions switched on, which behaves like Basalt itself. The second adds the periodic checkpoints and
-`relaxed-drafting 0.2` for the dense model. The third is LM Studio with the Q4_K_S GGUF of the same model.
+The first column is the engine with none of 0.2.0's additions switched on, which behaved like the Basalt of the time. The
+second adds the periodic checkpoints and `relaxed-drafting 0.2` for the dense model. The third is LM Studio with the Q4_K_S
+GGUF of the same model.
 
 | | Basalt's behaviour | With checkpoints and relaxed drafting | LM Studio |
 |---|---|---|---|
@@ -195,7 +263,7 @@ The first column is Emerald with none of its additions switched on, which behave
 - At the full 262,144-token context a 212,000-token prompt was read cold in 171 s and answered correctly; generation speed
   was the same as at 32,768.
 
-### Multi-slot concurrency and memory (v0.2.0 vs v0.1.0)
+#### Multi-slot concurrency and memory (v0.2.0 vs v0.1.0)
 
 v0.2.0 expands dense batching from 16 to 32 rows (`window_gemm`, `gdn_window`, `gqa_attn`, batched `attn_qk_prepare_segs`),
 CUDA-graphs the DFlash 2 drafter, fuses drafter glue ops and top-k `row_logprobs`, adds direct GPU-to-GPU slot prefix sharing
@@ -216,7 +284,7 @@ checkpoint pooling with an async pinned bounce buffer). All 140 temperature-0 ch
 *Upgrading from v0.1.0:* `kConversationFormat` was bumped from 2 to 3 for the INT8 drafter ring layout, so old disk-cache
 files are automatically dropped and rebuilt cleanly on first start.
 
-### Hardware roofline on the N1X (279 GB/s LPDDR5X, 48 SMs `sm_121a`, ~75 W)
+#### Hardware roofline on the N1X (279 GB/s LPDDR5X, 48 SMs `sm_121a`, ~75 W)
 
 | Stage / Kernel | Measured | % of Hardware Ceiling |
 |---|---:|---:|
@@ -226,7 +294,7 @@ files are automatically dropped and rebuilt cleanly on first start.
 | End-to-end solo decode | ~74 ms/round (~17.2 GB bus traffic) | **~82 – 85%** of DRAM peak |
 | Cold prefill (`1.9k – 8.8k` tok, ~54 GFLOP/tok) | 3,434 – 3,746 tok/s (~185 – 200 TFLOPS) | **~93 – 100%** of 75 W compute wall |
 
-### Long-context KV scaling and why Emerald stays on `--kv int8`
+#### Long-context KV scaling and why Emerald stays on `--kv int8`
 
 Live scaling on `Qwen3.8-27B` (131K context, `--kv fp16` vs `--kv int8`):
 
@@ -254,7 +322,8 @@ and ~1%–5% projected decode speed (while losing native INT8 tensor-core `P·V`
 
 ## Other N1X projects built on Basalt
 
-Emerald is not the only one. Two others were offered to Basalt, which does not take platforms its author cannot test:
+Emerald is not the only one. Two others were offered to Basalt as pull requests before Basalt had Windows on Arm support of
+its own:
 
 - [SolettaSolaris/basalt](https://github.com/SolettaSolaris/basalt/tree/arm64-n1x)
   ([pull request 230](https://github.com/jesdga95/basalt/pull/230)): Windows on Arm64 with NEON CPU kernels, so it also runs
@@ -263,24 +332,27 @@ Emerald is not the only one. Two others were offered to Basalt, which does not t
   ([pull request 450](https://github.com/jesdga95/basalt/pull/450)): Windows and Linux on Arm64 with NEON CPU kernels,
   Flash-Next and the 27B, measured on a 128 GB N1X.
 
-Both cover more of Basalt than Emerald does; for Flash-Next or Linux, use one of them. Emerald is for running Qwen3.8-27B on
-Windows with the least setup: a prebuilt download (neither of the others had one in November 2026), the N1X options above
-and measurements from a 64 GB laptop. It shares no code with either.
+For Flash-Next or Linux, use Basalt itself or one of them. Emerald has been run only with Qwen4-35B-A3B and Qwen3.8-27B on
+Windows; what it adds is the two options above, configurations measured on a 64 GB laptop and the November prebuilt
+download. It shares no code with either project.
 
 ## Credits
 
 - **Basalt** is the work of [Jesús Gulfo](https://github.com/jesdga95) and the
   [Basalt contributors](https://github.com/jesdga95/basalt/graphs/contributors): <https://github.com/jesdga95/basalt>,
-  [basalt.jgulfo.com](https://basalt.jgulfo.com). The architecture, the CUDA kernels, the drafting, the server and the model
-  packs used here are all theirs. If Emerald is useful to you, consider [sponsoring Basalt](https://github.com/sponsors/jesdga95).
+  [basalt.jgulfo.com](https://basalt.jgulfo.com). The architecture, the CUDA kernels, the drafting, the server, the Windows
+  on Arm support and the model packs used here are all theirs. If Emerald is useful to you, consider
+  [sponsoring Basalt](https://github.com/sponsors/jesdga95).
 - Basalt in turn builds on [Strata](https://github.com/Niko1221/Strata), [Infernix](https://github.com/Wallawalla47/Infernix),
   [ggml and llama.cpp](https://github.com/ggml-org/llama.cpp) and ideas from [NInfer](https://github.com/Neroued/ninfer);
   their licences are in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
-- The model is [Qwen](https://huggingface.co/Qwen)'s Qwen3.8-27B in
+- The models are [Qwen](https://huggingface.co/Qwen)'s. Qwen4-35B-A3B runs from the Basalt author's
+  [pack](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt), with
+  [RadixArk](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)'s DFlash 2 drafter. Qwen3.8-27B is in
   [QUASAR-QAT](https://huggingface.co/QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4)'s NVFP4 form, with
-  [z-lab](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)'s DFlash 2 drafter, under the licences on their cards.
-- Emerald itself (bringing Basalt's architecture to Windows on Arm and compute capability 12.1, the options above and the
-  prebuilt download) is by [BenGoldfeder17](https://github.com/BenGoldfeder17).
+  [z-lab](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)'s DFlash 2 drafter. All are under the licences on their cards.
+- Emerald itself (the two options above, the measured configurations and the November port and prebuilt download) is by
+  [BenGoldfeder17](https://github.com/BenGoldfeder17).
 
 ## License
 
