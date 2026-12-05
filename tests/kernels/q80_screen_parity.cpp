@@ -381,13 +381,13 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> vhw((size_t) VROWS * vrb);
         std::normal_distribution<float> gnd(0.f, 1.f);
         for (int r = 0; r < VROWS; ++r) {
-            for (int blk = 0; blk < vn / 32; ++blk) {
+            for (int b0 = 0; b0 < vn / 32; ++b0) {
                 float wv[32];
                 float am = 0.f;
                 for (int j = 0; j < 32; ++j) { wv[j] = gnd(rng); am = std::max(am, std::fabs(wv[j])); }
                 const float d = am > 0.f ? am / 127.f : 0.f;
                 const float id = d > 0.f ? 1.f / d : 0.f;
-                uint8_t* dst = vhw.data() + ((size_t) r * (vn / 32) + blk) * 34;
+                uint8_t* dst = vhw.data() + ((size_t) r * (vn / 32) + b0) * 34;
                 const __half dh = __float2half(d);
                 std::memcpy(dst, &dh, 2);
                 for (int j = 0; j < 32; ++j) dst[2 + j] = (uint8_t) (int8_t) std::clamp((int) std::lrintf(wv[j] * id), -127, 127);
@@ -409,19 +409,21 @@ int main(int argc, char** argv) {
         ck(cudaMalloc(&vcf, 4), "vcf");
         k::q80_screen_pack(vw, vn, VROWS, vsc, s, false);
         std::vector<float> hvx((size_t) VMAX * vn);
+        // Scale random activations to realistic head logit spread (sd ~ 2.4, matching tests 1..6: 2.4 / sqrt(2048) ~ 0.053)
+        // plus two planted rows (+20 and +18 logits) per column.
         for (int c = 0; c < VMAX; ++c) {
-            for (int j = 0; j < vn; ++j) hvx[(size_t) c * vn + j] = gnd(rng) * 0.25f;
+            for (int j = 0; j < vn; ++j) hvx[(size_t) c * vn + j] = gnd(rng) * 0.053f;
             const int r0 = (c * 503 + 17) % VROWS;
             const int r1 = (c * 997 + 41) % VROWS;
-            for (int blk = 0; blk < vn / 32; ++blk) {
-                const uint8_t* p0 = vhw.data() + ((size_t) r0 * (vn / 32) + blk) * 34;
-                const uint8_t* p1 = vhw.data() + ((size_t) r1 * (vn / 32) + blk) * 34;
+            for (int b0 = 0; b0 < vn / 32; ++b0) {
+                const uint8_t* p0 = vhw.data() + ((size_t) r0 * (vn / 32) + b0) * 34;
+                const uint8_t* p1 = vhw.data() + ((size_t) r1 * (vn / 32) + b0) * 34;
                 __half h0, h1;
                 std::memcpy(&h0, p0, 2); std::memcpy(&h1, p1, 2);
                 const float d0 = __half2float(h0), d1 = __half2float(h1);
                 for (int j = 0; j < 32; ++j)
-                    hvx[(size_t) c * vn + blk * 32 + j] += 0.04f * d0 * (float) (int8_t) p0[2 + j]
-                                                         + 0.03f * d1 * (float) (int8_t) p1[2 + j];
+                    hvx[(size_t) c * vn + b0 * 32 + j] += 0.010f * d0 * (float) (int8_t) p0[2 + j]
+                                                        + 0.009f * d1 * (float) (int8_t) p1[2 + j];
             }
         }
         ck(cudaMemcpy(vx, hvx.data(), hvx.size() * 4, cudaMemcpyHostToDevice), "vx up");
@@ -440,6 +442,7 @@ int main(int argc, char** argv) {
                 k::q80_screen_vhead(vsc, vw, vxq, vy, vn, VROWS, nc, vscr, s, nullptr, vkeep, false);
                 ck(cudaStreamSynchronize(s), "vhead sync");
                 ck(cudaMemcpy(hgot.data(), vy, (size_t) nc * VROWS * 4, cudaMemcpyDeviceToHost), "hgot");
+                int dcase = 0;
                 for (int c = 0; c < nc; ++c) {
                     const float* r = href.data() + (size_t) c * VROWS;
                     const float* g = hgot.data() + (size_t) c * VROWS;
@@ -452,8 +455,15 @@ int main(int argc, char** argv) {
                     std::partial_sort(gidx.begin(), gidx.begin() + check_k, gidx.end(),
                                       [&](int a0, int b0) { return g[a0] > g[b0] || (g[a0] == g[b0] && a0 < b0); });
                     for (int j = 0; j < check_k; ++j)
-                        if (gidx[j] != idx[j] || std::memcmp(&g[idx[j]], &r[idx[j]], 4) != 0) ++vdiff;
+                        if (gidx[j] != idx[j] || std::memcmp(&g[idx[j]], &r[idx[j]], 4) != 0) {
+                            if (dcase == 0)
+                                std::printf("  vhead kv=%d nc=%d c=%d j=%d ref=(%d,%.3f) got=(%d,%.3f) g[ref]=%.3f\n",
+                                            kv, nc, c, j, idx[j], r[idx[j]], gidx[j], g[gidx[j]], g[idx[j]]);
+                            ++dcase;
+                        }
                 }
+                if (dcase) std::printf("  vhead kv=%d nc=%d: %d/%d differ\n", kv, nc, dcase, nc * check_k);
+                vdiff += dcase;
             }
         }
         // also check col_from skipping early columns and full early exit
@@ -480,6 +490,76 @@ int main(int argc, char** argv) {
         std::printf("q80_screen_vhead (n_in=2048, ncols 1..32, keep 1/20/64/0, col_from): %s (%d differ)\n",
                     vdiff ? "FAIL" : "bitwise", vdiff);
         if (vdiff) fail = 1;
+        // also check q80p bit-plane head (planes = true) matches plain Q8_0 bit-for-bit
+        {
+            constexpr int VNB = 2048 / 32;
+            std::vector<uint8_t> vhwp(vhw.size());
+            for (int r = 0; r < VROWS; ++r) {
+                const uint8_t* srow = vhw.data() + (size_t) r * vrb;
+                uint8_t* drow = vhwp.data() + (size_t) r * vrb;
+                for (int b0 = 0; b0 < VNB; ++b0) {
+                    const uint8_t* sb = srow + (size_t) b0 * 34;
+                    uint16_t dh;
+                    std::memcpy(&dh, sb, 2);
+                    std::memcpy(drow + (size_t) b0 * 2, &dh, 2);
+                    uint8_t u[32];
+                    for (int i = 0; i < 32; ++i) u[i] = (uint8_t) sb[2 + i] ^ 0x80u;
+                    uint32_t nib[4], top[2], low[2];
+                    for (int p = 0; p < 4; ++p) {
+                        uint32_t x = 0;
+                        for (int j = 0; j < 4; ++j)
+                            x |= ((uint32_t) ((u[8 * p + j] >> 2) & 15u) |
+                                  ((uint32_t) ((u[8 * p + 4 + j] >> 2) & 15u) << 4)) << (8 * j);
+                        nib[p] = x;
+                    }
+                    for (int h0 = 0; h0 < 2; ++h0) {
+                        uint32_t t = 0, l = 0;
+                        for (int j = 0; j < 4; ++j)
+                            for (int kk = 0; kk < 4; ++kk) {
+                                const uint32_t v = u[16 * h0 + 4 * kk + j];
+                                t |= (v >> 6) << (8 * j + 2 * kk);
+                                l |= (v & 3u) << (8 * j + 2 * kk);
+                            }
+                        top[h0] = t;
+                        low[h0] = l;
+                    }
+                    std::memcpy(drow + 2 * VNB + (size_t) b0 * 16, nib, 16);
+                    std::memcpy(drow + 18 * VNB + (size_t) b0 * 8, top, 8);
+                    std::memcpy(drow + 26 * VNB + (size_t) b0 * 8, low, 8);
+                }
+            }
+            void *vwp = nullptr, *vscp = nullptr;
+            ck(cudaMalloc(&vwp, vhwp.size()), "vwp");
+            ck(cudaMemcpy(vwp, vhwp.data(), vhwp.size(), cudaMemcpyHostToDevice), "vwp up");
+            ck(cudaMalloc(&vscp, k::q80_screen_bytes(vn, VROWS)), "vscp");
+            k::q80_screen_pack(vwp, vn, VROWS, vscp, s, true);
+            int pdiff = 0;
+            for (int kv : {1, 64}) {
+                ck(cudaMemcpy(vkeep, &kv, 4, cudaMemcpyHostToDevice), "vkeep p");
+                for (int nc : {1, 8, 16, 32}) {
+                    k::q80_screen_vhead(vscp, vwp, vxq, vy, vn, VROWS, nc, vscr, s, nullptr, vkeep, true);
+                    ck(cudaStreamSynchronize(s), "vhead p sync");
+                    ck(cudaMemcpy(hgot.data(), vy, (size_t) nc * VROWS * 4, cudaMemcpyDeviceToHost), "hgot p");
+                    for (int c = 0; c < nc; ++c) {
+                        const float* r = href.data() + (size_t) c * VROWS;
+                        const float* g = hgot.data() + (size_t) c * VROWS;
+                        std::vector<int> idx(VROWS), gidx(VROWS);
+                        for (int i = 0; i < VROWS; ++i) idx[i] = gidx[i] = i;
+                        std::partial_sort(idx.begin(), idx.begin() + kv, idx.end(),
+                                          [&](int a0, int b0) { return r[a0] > r[b0] || (r[a0] == r[b0] && a0 < b0); });
+                        std::partial_sort(gidx.begin(), gidx.begin() + kv, gidx.end(),
+                                          [&](int a0, int b0) { return g[a0] > g[b0] || (g[a0] == g[b0] && a0 < b0); });
+                        for (int j = 0; j < kv; ++j)
+                            if (gidx[j] != idx[j] || std::memcmp(&g[idx[j]], &r[idx[j]], 4) != 0) ++pdiff;
+                    }
+                }
+            }
+            std::printf("q80_screen_vhead planes=true (q80p, n_in=2048, ncols 1/8/16/32, keep 1/64): %s (%d differ)\n",
+                        pdiff ? "FAIL" : "bitwise", pdiff);
+            if (pdiff) fail = 1;
+            cudaFree(vwp);
+            cudaFree(vscp);
+        }
         cudaFree(vw); cudaFree(vsc); cudaFree(vscr); cudaFree(vx); cudaFree(vxq);
         cudaFree(vy); cudaFree(vref); cudaFree(vkeep); cudaFree(vcf);
     }

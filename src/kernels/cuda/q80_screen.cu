@@ -597,8 +597,10 @@ __global__ void __launch_bounds__(128) q80_screen_vscore_kernel(const uint4* __r
             const unsigned m = __ballot_sync(0xffffffffu, run + suf >= keep);
             bin = row * 32 + 31 - __clz((int) m);
         }
-        if (lane == 0)
-            vs->thr[c] = bin > 0 ? (float) (bin - VHIST / 2) / VBIN - VDELTA : ninf;
+        if (lane == 0) {
+            const float delta = keep <= 1u ? VDELTA : 6.5f;
+            vs->thr[c] = bin > 0 ? (float) (bin - VHIST / 2) / VBIN - delta : ninf;
+        }
         for (int i = lane; i < VHIST; i += 32) vs->hist[c][i] = 0u;
     }
     if (tid == 0) vs->done_score = 0u;
@@ -773,8 +775,10 @@ __global__ void __launch_bounds__(128) q80_screen_vscore_mma_kernel(const uint4*
             const unsigned m = __ballot_sync(0xffffffffu, run + suf >= keep);
             bin = row * 32 + 31 - __clz((int) m);
         }
-        if (lane == 0)
-            vs->thr[c] = bin > 0 ? (float) (bin - VHIST / 2) / VBIN - VDELTA : ninf;
+        if (lane == 0) {
+            const float delta = keep <= 1u ? VDELTA : 6.5f;
+            vs->thr[c] = bin > 0 ? (float) (bin - VHIST / 2) / VBIN - delta : ninf;
+        }
         for (int i = lane; i < VHIST; i += 32) vs->hist[c][i] = 0u;
     }
     if (tid == 0) vs->done_score = 0u;
