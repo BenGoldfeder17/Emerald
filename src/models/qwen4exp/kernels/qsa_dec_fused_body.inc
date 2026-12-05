@@ -13,6 +13,8 @@ __device__ __forceinline__ float warp_sum(float value) {
 // IEEE single-precision operations without flush-to-zero, as a file built without fast math emits them
 __device__ __forceinline__ float abs_ieee(float x) { float y; asm("abs.f32 %0, %1;" : "=f"(y) : "f"(x)); return y; }
 __device__ __forceinline__ float max_ieee(float a, float b) { float y; asm("max.f32 %0, %1, %2;" : "=f"(y) : "f"(a), "f"(b)); return y; }
+__device__ __forceinline__ float min_ieee(float a, float b) { float y; asm("min.f32 %0, %1, %2;" : "=f"(y) : "f"(a), "f"(b)); return y; }
+__device__ __forceinline__ float sub_ieee(float a, float b) { float y; asm("sub.rn.f32 %0, %1, %2;" : "=f"(y) : "f"(a), "f"(b)); return y; }
 __device__ __forceinline__ float div_ieee(float a, float b) { float y; asm("div.rn.f32 %0, %1, %2;" : "=f"(y) : "f"(a), "f"(b)); return y; }
 
 // native_qsa.cu's norm<256> for one row of n_cols <= 256 (thread d holds column d, x = 0 past n_cols): the scale
@@ -221,6 +223,51 @@ __device__ __forceinline__ void append_q4_row(float x, int d, long long pos, int
     }
 }
 
+// kv_k8v5.cu's kv_append_k8v5_kernel for one row of one KV head (already rotated): Q8_0 K (34 B/block) and Q5_1 V
+// (24 B/block), using explicit IEEE instructions so the bits match kv_k8v5.cu (built without --use_fast_math).
+__device__ __forceinline__ void append_k8v5_row(float kx, float vx, int d, long long pos, int h, int n_kv_heads,
+                                                int page_size, const int32_t* table, uint8_t* k_q80, uint8_t* v_q51) {
+    const int lane = d & 31, b = d >> 5;
+    const long long page = (long long) table[pos / page_size];
+    if (page < 0) return;
+    const long long row = (page * n_kv_heads + h) * page_size + (pos % page_size);
+    {
+        float amax = abs_ieee(kx);
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) amax = max_ieee(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+        const uint16_t dk = f16_from_f32(div_ieee(amax, 127.0f));
+        const float dkf = f32_from_f16(dk);
+        int qk = 0;
+        if (dkf > 0.0f) {
+            qk = __float2int_rn(div_ieee(kx, dkf));
+            qk = qk < -127 ? -127 : (qk > 127 ? 127 : qk);
+        }
+        constexpr uint64_t k_row_bytes = kv8_key_bytes((uint64_t) HD);
+        kv8_store_q8(reinterpret_cast<block_q8_0_kv*>(k_q80 + (uint64_t) row * k_row_bytes) + b, lane, dk, (int8_t) qk);
+    }
+    {
+        float mn = vx, mx = vx;
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) {
+            mn = min_ieee(mn, __shfl_xor_sync(0xffffffffu, mn, o));
+            mx = max_ieee(mx, __shfl_xor_sync(0xffffffffu, mx, o));
+        }
+        const uint16_t dv = f16_from_f32(div_ieee(sub_ieee(mx, mn), 31.0f));
+        const uint16_t mv = f16_from_f32(mn);
+        const float dvf = f32_from_f16(dv), mvf = f32_from_f16(mv);
+        int qv = 0;
+        if (dvf > 0.0f) {
+            qv = __float2int_rn(div_ieee(sub_ieee(vx, mvf), dvf));
+            qv = qv < 0 ? 0 : (qv > 31 ? 31 : qv);
+        }
+        const uint32_t qh = __ballot_sync(0xffffffffu, (qv & 16) != 0);
+        const int qhi = __shfl_down_sync(0xffffffffu, qv, 16);
+        const uint8_t vbyte = (uint8_t) ((qv & 15) | ((qhi & 15) << 4));
+        constexpr uint64_t v_row_bytes = kv8_value_bytes((uint64_t) HD);
+        kv8_store_q5(reinterpret_cast<block_q5_1_kv*>(v_q51 + (uint64_t) row * v_row_bytes) + b, lane, dv, mv, qh, vbyte);
+    }
+}
+
 // One block per token and KV head, followed by a block for the indexer snapshot and appends.
 template <bool TAB, bool KV8>
 __device__ __forceinline__ void kv_post_dev(const QsaDecKvPost& a, int n, int n_kv, int page_size, const RopeArgs& ra,
@@ -245,6 +292,11 @@ __device__ __forceinline__ void kv_post_dev(const QsaDecKvPost& a, int n, int n_
             kp[d] = kv[0];
             append_q4_row(kv[0], d, pos, h, n_kv, page_size, a.page_table, a.k_q4, a.host.k_q4, a.kv_fp4);
             append_q4_row(kv[1], d, pos, h, n_kv, page_size, a.page_table, a.v_q4, a.host.v_q4, a.kv_fp4);
+        } else if (a.k_q80 != nullptr) {
+            float kv[] = {y, v};
+            fwht_row(kv, row, d);
+            kp[d] = kv[0];
+            append_k8v5_row(kv[0], kv[1], d, pos, h, n_kv, page_size, a.page_table, a.k_q80, a.v_q51);
         } else if (KV8) {
             kp[d] = y;
             append_q8_row(y, d, pos, h, n_kv, page_size, a.page_table, a.k_q, a.k_scale, a.host.k_q,

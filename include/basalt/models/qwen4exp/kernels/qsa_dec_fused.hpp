@@ -26,10 +26,13 @@ struct QsaDecKvPost {
     const int32_t* steps = nullptr;     ///< [n][kStepCount]: each row's cell at kStepPos
     int8_t *k_q = nullptr, *v_q = nullptr;
     uint16_t *k_scale = nullptr, *v_scale = nullptr;
-    /// q4_0 K/V (`--kv q4_0`): non-null switches the append from INT8 to packed Q4_0 after the rotation, in the
-    /// same launch. Mode 0 only (the streaming copy keeps the per-token path).
+    /// q4_0 / nvfp4 K/V (`--kv q4_0`, `--kv nvfp4`): non-null switches the append from INT8 to packed 4-bit blocks
+    /// after the rotation, in the same launch. Mode 0 only (the streaming copy keeps the per-token path).
     uint8_t *k_q4 = nullptr, *v_q4 = nullptr;
     bool kv_fp4 = false;                ///< when k_q4/v_q4 are non-null: NVFP4 (E2M1 + E4M3/16) instead of Q4_0
+    /// k8v5 K/V (`--kv k8v5`): non-null switches the append to rotated Q8_0 K + Q5_1 V blocks in the same launch
+    /// (mode 0 only).
+    uint8_t *k_q80 = nullptr, *v_q51 = nullptr;
     uint16_t *k_pool = nullptr, *v_pool = nullptr;  ///< FP16 pools when k_q is null (a resident FP16 batch window)
     const int32_t* page_table = nullptr;
     KvHostPools host;                   ///< the host copy, when the cache streams

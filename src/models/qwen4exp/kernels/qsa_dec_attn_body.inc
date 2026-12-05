@@ -77,13 +77,22 @@ __device__ __forceinline__ void cp_async8(void* smem, const void* gmem) {
 }
 __device__ __forceinline__ void cp_async_wait_all() { asm volatile("cp.async.commit_group;\ncp.async.wait_group 0;\n" ::); }
 
-// Shared chunk rows hold the pool's fp16, int8 or packed Q4_0 data. Only int8 stages separate scales.
+// Shared chunk rows hold the pool's fp16, int8, packed Q4_0/NVFP4 or K8V5 data. Only int8 stages separate scales.
 template <int KV_MODE> struct ChunkSmem {
     static constexpr int Q4_ROW = (HD / QK4_0) * sizeof(block_q4_0);
-    static constexpr int ROW = KV_MODE == 0 ? HD * 2 : (KV_MODE == 5 || KV_MODE == 6) ? Q4_ROW : HD;
-    static constexpr int NS = (KV_MODE == 5 || KV_MODE == 6) ? 1 : NSC;
-    alignas(16) unsigned char k[CHUNK][ROW];
-    alignas(16) unsigned char v[CHUNK][ROW];
+    static constexpr int K8_ROW = (HD / K8V5_BLOCK) * sizeof(block_q8_0_kv);   // 272 B (17 * 16)
+    static constexpr int V5_ROW = (HD / K8V5_BLOCK) * sizeof(block_q5_1_kv);   // 192 B (12 * 16)
+    static constexpr int K_ROW = KV_MODE == 0 ? HD * 2
+                               : (KV_MODE == 5 || KV_MODE == 6) ? Q4_ROW
+                               : KV_MODE == 7 ? K8_ROW
+                                              : HD;
+    static constexpr int V_ROW = KV_MODE == 0 ? HD * 2
+                               : (KV_MODE == 5 || KV_MODE == 6) ? Q4_ROW
+                               : KV_MODE == 7 ? V5_ROW
+                                              : HD;
+    static constexpr int NS = (KV_MODE == 5 || KV_MODE == 6 || KV_MODE == 7) ? 1 : NSC;
+    alignas(16) unsigned char k[CHUNK][K_ROW];
+    alignas(16) unsigned char v[CHUNK][V_ROW];
     alignas(16) uint16_t ks[CHUNK][NS];
     alignas(16) uint16_t vs[CHUNK][NS];
     float sp[G][CHUNK];        // scores
@@ -142,6 +151,12 @@ __device__ __forceinline__ void k8_from(const ChunkSmem<KV_MODE>& sm, int c, int
                 out[j] = (float) (nibble - 8) * sc;
             }
         }
+    } else if constexpr (KV_MODE == 7) {
+        const auto* blk = reinterpret_cast<const block_q8_0_kv*>(sm.k[c]) + d0 / K8V5_BLOCK;
+        const float sc = __half2float(__ushort_as_half(blk->d));
+        const int at = d0 & (K8V5_BLOCK - 1);
+#pragma unroll
+        for (int j = 0; j < 8; ++j) out[j] = (float) blk->qs[at + j] * sc;
     } else {
         const float sc = __half2float(__ushort_as_half(sm.ks[c][d0 / KV_Q8_GROUP]));
         const uint2 raw = *reinterpret_cast<const uint2*>(&sm.k[c][d0]);
@@ -154,8 +169,10 @@ __device__ __forceinline__ void k8_from(const ChunkSmem<KV_MODE>& sm, int c, int
 template <int KV_MODE, bool SEG>
 __device__ __forceinline__ void attn_chunk_dev(const AttnArgs& a, int chunk, int kvh, int qi, ChunkSmem<KV_MODE>& sm) {
     const QsaAttnPools pools = SEG ? a.tab.slots[a.tab.rows[qi].slot].pools() : a.p;
-    constexpr int ROW = ChunkSmem<KV_MODE>::ROW;
-    constexpr int PER = ROW / 16;
+    constexpr int K_ROW = ChunkSmem<KV_MODE>::K_ROW;
+    constexpr int V_ROW = ChunkSmem<KV_MODE>::V_ROW;
+    constexpr int K_PER = K_ROW / 16;
+    constexpr int V_PER = V_ROW / 16;
     const float* q = a.q + (size_t) qi * (size_t) (a.n_kv_heads * G) * HD;
     const int32_t* ids = a.ids + (size_t) qi * (size_t) a.cap;
     const int32_t* step = a.steps + (size_t) qi * kStepCount;
@@ -189,21 +206,40 @@ __device__ __forceinline__ void attn_chunk_dev(const AttnArgs& a, int chunk, int
     }
     __syncthreads();
     {
-        const unsigned char* kb = KV_MODE == 0 ? (const unsigned char*) pools.k_pool
-                               : (KV_MODE == 5 || KV_MODE == 6) ? (const unsigned char*) pools.k_q4
-                                                                : (const unsigned char*) pools.k_q;
-        const unsigned char* vb = KV_MODE == 0 ? (const unsigned char*) pools.v_pool
-                               : (KV_MODE == 5 || KV_MODE == 6) ? (const unsigned char*) pools.v_q4
-                                                                : (const unsigned char*) pools.v_q;
-        for (int i = t; i < CHUNK * PER; i += THREADS) {
-            const int c = i / PER, j = i % PER;
-            const long long r = sm.row[c];
-            if (r < 0) {   // a masked or missing cell's values are zero, so the value loop needs no branch
-                *reinterpret_cast<uint4*>(&sm.v[c][j * 16]) = make_uint4(0, 0, 0, 0);
-                continue;
+        if constexpr (KV_MODE == 7) {
+            const unsigned char* kb = (const unsigned char*) pools.k_q80;
+            const unsigned char* vb = (const unsigned char*) pools.v_q51;
+            for (int i = t; i < CHUNK * K_PER; i += THREADS) {
+                const int c = i / K_PER, j = i % K_PER;
+                const long long r = sm.row[c];
+                if (r >= 0) cp_async16(&sm.k[c][j * 16], kb + r * K_ROW + j * 16);
             }
-            cp_async16(&sm.k[c][j * 16], kb + r * ROW + j * 16);
-            cp_async16(&sm.v[c][j * 16], vb + r * ROW + j * 16);
+            for (int i = t; i < CHUNK * V_PER; i += THREADS) {
+                const int c = i / V_PER, j = i % V_PER;
+                const long long r = sm.row[c];
+                if (r < 0) {
+                    *reinterpret_cast<uint4*>(&sm.v[c][j * 16]) = make_uint4(0, 0, 0, 0);
+                    continue;
+                }
+                cp_async16(&sm.v[c][j * 16], vb + r * V_ROW + j * 16);
+            }
+        } else {
+            const unsigned char* kb = KV_MODE == 0 ? (const unsigned char*) pools.k_pool
+                                   : (KV_MODE == 5 || KV_MODE == 6) ? (const unsigned char*) pools.k_q4
+                                                                    : (const unsigned char*) pools.k_q;
+            const unsigned char* vb = KV_MODE == 0 ? (const unsigned char*) pools.v_pool
+                                   : (KV_MODE == 5 || KV_MODE == 6) ? (const unsigned char*) pools.v_q4
+                                                                    : (const unsigned char*) pools.v_q;
+            for (int i = t; i < CHUNK * K_PER; i += THREADS) {
+                const int c = i / K_PER, j = i % K_PER;
+                const long long r = sm.row[c];
+                if (r < 0) {   // a masked or missing cell's values are zero, so the value loop needs no branch
+                    *reinterpret_cast<uint4*>(&sm.v[c][j * 16]) = make_uint4(0, 0, 0, 0);
+                    continue;
+                }
+                cp_async16(&sm.k[c][j * 16], kb + r * K_ROW + j * 16);
+                cp_async16(&sm.v[c][j * 16], vb + r * V_ROW + j * 16);
+            }
         }
         if constexpr (KV_MODE == 1) {
             if (t < 2 * CHUNK) {
@@ -315,6 +351,17 @@ __device__ __forceinline__ void attn_chunk_dev(const AttnArgs& a, int chunk, int
                 v0 = (float) ((int) (bits & 15) - 8) * sc;
                 v1 = (float) ((int) (bits >> 4) - 8) * sc;
             }
+        } else if constexpr (KV_MODE == 7) {
+            const auto* blk = reinterpret_cast<const block_q5_1_kv*>(sm.v[c]) + (t / (K8V5_BLOCK / 2));
+            const float d_sc = __half2float(__ushort_as_half(blk->d));
+            const float m_sc = __half2float(__ushort_as_half(blk->m));
+            const uint32_t qh = *reinterpret_cast<const uint32_t*>(blk->qh);
+            const int e0 = (2 * t) & (K8V5_BLOCK - 1);
+            const int shift = e0 < 16 ? 0 : 4;
+            const int c0 = ((blk->qs[e0 & 15] >> shift) & 15) | (int) (((qh >> e0) & 1u) << 4);
+            const int c1 = ((blk->qs[(e0 + 1) & 15] >> shift) & 15) | (int) (((qh >> (e0 + 1)) & 1u) << 4);
+            v0 = d_sc * (float) c0 + m_sc;
+            v1 = d_sc * (float) c1 + m_sc;
         } else {
             const float sc = __half2float(__ushort_as_half(sm.vs[c][t / (KV_Q8_GROUP / 2)]));
             const ushort raw = *reinterpret_cast<const ushort*>(&sm.v[c][t * 2]);
@@ -719,7 +766,7 @@ __global__ void __launch_bounds__(THREADS) draft_merge(AttnArgs a) {
 // the int8 rows' block is small enough for two per multiprocessor: a decode window's chunk blocks (3 queries x 2 KV heads x
 // 33 chunks) then all run at once
 template <int KV_MODE, bool SEG>
-__global__ void __launch_bounds__(THREADS, KV_MODE == 1 ? 2 : 1) attn_chunk_v2(AttnArgs a) {
+__global__ void __launch_bounds__(THREADS, (KV_MODE == 1 || KV_MODE == 7) ? 2 : 1) attn_chunk_v2(AttnArgs a) {
     extern __shared__ __align__(16) unsigned char smem_raw[];
     pdl_launch_dependents();
     pdl_wait();
@@ -735,6 +782,8 @@ __global__ void __launch_bounds__(THREADS) attn_merge_v2(AttnArgs a) {
 
 bool a16(const void* p) { return ((uintptr_t) p & 15) == 0; }
 int kv_mode_of(const QsaAttnPools& p) {
+    if (p.k_q80 != nullptr || p.v_q51 != nullptr)   // --kv k8v5: rotated Q8_0 K + Q5_1 V (mode 7)
+        return (p.k_q80 != nullptr && p.v_q51 != nullptr && a16(p.k_q80) && a16(p.v_q51)) ? 7 : -1;
     if (p.k_q4 != nullptr || p.v_q4 != nullptr)   // --kv q4_0 / nvfp4: packed blocks, staged into the int8 rows (mode 5/6)
         return (p.k_q4 != nullptr && p.v_q4 != nullptr && a16(p.k_q4) && a16(p.v_q4) &&
                 ((uintptr_t) p.k_q4 & 7) == 0) ? (p.kv_fp4 ? 6 : 5) : -1;
@@ -795,7 +844,11 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
     cudaStream_t st = (cudaStream_t) stream;
     a.xq = a.attn_gated != nullptr ? xq : nullptr;
     const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
-    if (mode == 6) {   // NVFP4 stores rotated keys, so the unrotated draft path never uses it.
+    if (mode == 7) {   // K8V5 stores rotated keys, so the unrotated draft path never uses it.
+        constexpr size_t bytes = sizeof(ChunkSmem<7>);
+        opt_in<7>(attn_chunk_v2<7, false>, bytes);
+        launch_pdl(attn_chunk_v2<7, false>, grid, dim3(THREADS), bytes, st, a);
+    } else if (mode == 6) {   // NVFP4 stores rotated keys, so the unrotated draft path never uses it.
         constexpr size_t bytes = sizeof(ChunkSmem<6>);
         opt_in<6>(attn_chunk_v2<6, false>, bytes);
         launch_pdl(attn_chunk_v2<6, false>, grid, dim3(THREADS), bytes, st, a);
