@@ -514,7 +514,7 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
     if (head->type() == kGgmlQ8_0 && kernels::q80_screen_supported((int) n_embd_)) {   // screened through a 2-bit copy
         screen_scr_ = dev(kernels::q80_screen_topk_scratch_bytes(n_vocab, rows_max_), ok);
         if (head->vproxy() != nullptr) {   // share the head's already-packed 2-bit screen (zero extra VRAM)
-            screen_ = head->vproxy();
+            screen_ = const_cast<void*>(head->vproxy());
             if (!ok) { err = "dflash2: out of device memory for the head screen scratch"; return false; }
             return true;
         }
