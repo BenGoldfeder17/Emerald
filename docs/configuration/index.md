@@ -107,7 +107,9 @@ Command line `--name`; the Where column says which config block takes it.
 | --- | --- | --- | --- | --- |
 | `vram-reserve-mib` | engine | MiB, at least 256 (128 on Linux) | 700 (Flash-Next lowers to 300 on a card with too few slots; unset — 1 GiB — for Inkling-2-Mini) | VRAM kept free on the main card for graphs, scratch and the head. Raised to the floor the kernels need (four slots on Linux: at least 320). Inkling-2-Mini sizes its spill and sessions against the asked reserve and refuses a load that cannot meet it. |
 | `resident-experts` | engine | switch | on with a profile | Flash-Next only. Keep experts the GPU does not hold in page-locked RAM. Falls back to a file mapping when RAM is short. |
-| `resident-budget-gib` | engine | GiB | auto | At most N GiB of experts in RAM, hottest first. |
+| `resident-budget-gib` | engine | GiB | auto | At most N GiB of experts in RAM, hottest first. When every expert fits in VRAM on a single card with free-VRAM prompt buffers, no RAM expert copy or swap spares are allocated and this setting is a no-op. |
+| `gpu-wait` | engine | `auto`, `spin`, `yield`, `block`, `lazy` | `auto` | How host threads wait on GPU windows. `auto`/`spin`/`yield`/`block` set CUDA's device schedule flag; `lazy` sleeps through most of each predicted window (solo, batch, DFlash 2, and Qwen3.8-27B dense decode) before waiting, cutting host CPU usage on laptops without changing output. |
+| `embedding-gpu` | engine | switch | off | Qwen3.8-27B (`qwen35`) only. Keep the BF16 token embedding (~2.4 GiB) in main GPU VRAM instead of page-locked host RAM. |
 | `mmap-experts` | engine | switch | off | Flash-Next only. Use a file mapping instead of the RAM copy. The first rounds after a restart run slower while pages fault in, so drop them from benchmarks. |
 | `shared-expert-arena` | engine | file path | off | Flash-Next only. One shared file for the resident arena across processes (put it on `/dev/shm`). |
 | `expert-profile` | engine | file | `data/profiles/<arch>-<layers>x<experts>.prof` | Which experts start in VRAM. |
@@ -166,7 +168,7 @@ Unless `relaxed-drafting` is on, output is exactly plain decoding's.
 | --- | --- | --- | --- | --- |
 | `prompt-cache` | engine | integer | 6 | Conversation checkpoints a conversation keeps, about 118 MB of RAM each on Flash-Next. `0` reads every prompt from the start. |
 | `checkpoint-pool-mib` | engine | MiB | 4096 | Page-locked RAM the checkpoints of every slot share, held from start (never more than the slots can hold). The pool is capped by the host RAM available at start. Past it the least recently used checkpoint leaves. An asked pool below two checkpoints stops the start; one that the RAM cap leaves below two is turned off with a warning, and the start goes on without a pool. |
-| `prompt-cache-every` | engine | tokens | 16384 (`0` = off) | Flash-Next only. Also checkpoint every N freshly read tokens (RAM only). |
+| `prompt-cache-every` | engine | tokens | 16384 (`0` = off) | Qwen4-Exp / Flash-Next only. Also checkpoint every N freshly read tokens (RAM only). Lower to e.g. `8192` to save mid-prompt checkpoints for 8k–16k shared prompts across new conversations. |
 | `prompt-cache-root` | engine | tokens | 2048 (`0` = never) | Checkpoint the end of the system prompt when it is at least this long. |
 | `turn-token` | engine | token id | 248045 | The token that opens a chat turn; checkpoints go at the last one. |
 | `tail-role-token` | engine | token id | -1 (off) | A short trailing turn that opens with this token keeps the checkpoint in front of it. |
