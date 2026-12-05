@@ -15,8 +15,9 @@ constexpr bool dec_draft_par() { return true; }
 // Every hyper-connection read of those graphs (and the MLP read's router) as the one-kernel read, whose bits are
 // fused_gr_read_multi's.
 bool dec_draft_hcf() {
-    // the fused read is built for Flash-Next's widths
-    static const bool on = basalt::kernels::hc_fused_supported() && basalt::models::qwen4exp::shape_is_flash();
+    // the fused read is built for Flash-Next's and A3B's widths
+    static const bool on = basalt::kernels::hc_fused_supported() &&
+                           (basalt::models::qwen4exp::shape_is_flash() || basalt::models::qwen4exp::shape_is_a3b());
     return on;
 }
 
@@ -235,8 +236,9 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             }
             if (par_ && dec_draft_hcf()) {   // the read with its write folded in, and the router when it is native
                 HcFusedArgs h = hcf_args(fa.data(), T, xn_, (int) g_->n_embd);
-                if (g.n_expert == 512 && K == 10) {
+                if ((g.n_expert == 512 && K == 10) || (g.n_expert == 256 && K == 8)) {
                     h.w_router = bf16("mlp.gate.weight"); h.logits = logits_; h.ids = ids_; h.weights = w_;
+                    h.norm_topk = g.norm_topk;
                     routed = true;
                 }
                 hc_fused_read(h, cs);
