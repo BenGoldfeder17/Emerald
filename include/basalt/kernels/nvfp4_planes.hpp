@@ -51,6 +51,9 @@ void from_q8(const void* q8_blocks, int64_t rows, int64_t K, void* planes, float
 /// head, whose products only shape drafts.
 void from_f8(const void* codes, const float* row_scales, int64_t rows, int64_t K, void* planes, float* scale, void* stream);
 
+/// The same from a BF16 matrix (row-major [rows][K]), for a block drafter loaded from BF16 weights.
+void from_bf16(const void* bf16, int64_t rows, int64_t K, void* planes, float* scale, void* stream);
+
 /// The ggml NVFP4 blocks of a plane matrix, for products that read blocks (distinct buffers, `bytes` each).
 void to_blocks(const void* planes, int64_t rows, int64_t K, void* blocks, void* stream);
 

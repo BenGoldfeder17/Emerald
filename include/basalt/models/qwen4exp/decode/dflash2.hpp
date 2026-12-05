@@ -19,6 +19,7 @@
 // or the main sequence).  Every call runs on the stream it is given.
 #pragma once
 
+#include "basalt/core/lazy_wait.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
@@ -60,7 +61,7 @@ public:
     bool load(const FileRange& section, const Json& meta, const ModelGeometry& g, int sessions, std::string& err);
     /// The target's head (Q8_0 rows the native MMVQ takes) and its vocabulary.
     bool bind(const NativeHead* head, int64_t n_vocab, std::string& err);
-    bool on() const { return w_ != nullptr; }
+    bool on() const { return !L_.empty(); }
     const Dflash2Config& config() const { return c_; }
     int drafts() const { return c_.block - 1; }
 
@@ -114,11 +115,24 @@ private:
     void gemm(const Mat* const* w, const int64_t* rows, float* const* y, int n, int64_t K, const void* act, int T,
               const kernels::wgemm::Workspace& ws, cudaStream_t s) const;
     void* dev(size_t bytes, bool& ok);
+    void run_solo_pre(cudaStream_t s);
+    void run_solo_mid(int l, cudaStream_t s);
+    void run_solo_head(cudaStream_t s);
+    void run_batch_pre(int count, cudaStream_t s);
+    void run_batch_mid(int count, int l, cudaStream_t s);
+    void run_batch_head(int count, cudaStream_t s);
+
+    struct GraphSlot {
+        cudaGraphExec_t exec = nullptr;
+        bool warmed = false;
+    };
+    static constexpr int kGraphBatchMax = 4;
 
     Dflash2Config c_;
     int64_t n_embd_ = 0, n_vocab_ = 0, cap_ = 0;
     std::vector<void*> allocs_;
-    uint8_t* w_ = nullptr;   // the section's bytes on the device
+    std::vector<void*> host_allocs_;
+    uint64_t dev_bytes_ = 0;
     Mat fc_, sel_h_;
     const uint16_t *pred_ = nullptr, *succ_ = nullptr;
     float *hidden_norm_ = nullptr, *norm_ = nullptr;
@@ -153,6 +167,12 @@ private:
     int64_t att_cells_ = 0;
     int rows_max_ = 0;          // the rows the draft scratch holds (block x batch slots)
     bool batch_synced_ = true;
+    bool graphs_ = true;
+    GraphSlot g_pre_, g_head_;
+    std::vector<GraphSlot> g_mid_;
+    GraphSlot gb_pre_[kGraphBatchMax], gb_head_[kGraphBatchMax];
+    std::vector<GraphSlot> gb_mid_[kGraphBatchMax];
+    LazyWait lazy_solo_, lazy_batch_;
 };
 
 }  // namespace basalt::core
