@@ -13,8 +13,6 @@ __device__ __forceinline__ float warp_sum(float value) {
 // IEEE single-precision operations without flush-to-zero, as a file built without fast math emits them
 __device__ __forceinline__ float abs_ieee(float x) { float y; asm("abs.f32 %0, %1;" : "=f"(y) : "f"(x)); return y; }
 __device__ __forceinline__ float max_ieee(float a, float b) { float y; asm("max.f32 %0, %1, %2;" : "=f"(y) : "f"(a), "f"(b)); return y; }
-__device__ __forceinline__ float min_ieee(float a, float b) { float y; asm("min.f32 %0, %1, %2;" : "=f"(y) : "f"(a), "f"(b)); return y; }
-__device__ __forceinline__ float sub_ieee(float a, float b) { float y; asm("sub.rn.f32 %0, %1, %2;" : "=f"(y) : "f"(a), "f"(b)); return y; }
 __device__ __forceinline__ float div_ieee(float a, float b) { float y; asm("div.rn.f32 %0, %1, %2;" : "=f"(y) : "f"(a), "f"(b)); return y; }
 
 // native_qsa.cu's norm<256> for one row of n_cols <= 256 (thread d holds column d, x = 0 past n_cols): the scale
@@ -91,7 +89,9 @@ __device__ __forceinline__ void append_q8_row(float x, int d, long long pos, int
     __syncthreads();
 }
 
-// native_qsa_indexer.cu's append<TAB> for one row (pos_base 0)
+// native_qsa_indexer.cu's append<TAB> for one row (pos_base 0). Thread d < ID owns column d of the tail, the dead row and
+// the pooled rows (it alone reads and writes them), so the loads go out first and no barrier orders them; the RoPE angle
+// is taken before the norm's reduction.
 template <bool TAB>
 __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, const float* gamma, float epsilon,
                                                    float* tail, float* dead, float* pooled, int32_t* block_pos,
@@ -99,17 +99,37 @@ __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, co
     const int d = threadIdx.x;
     if (pos < 0 || pos >= max_cells) return;
     const int slot = pos % R;
-    float incoming = 0.0f;
+    const bool fold = pos == 0 || slot == R - 1;       // the row completes a block (or is the first)
+    float incoming = 0.0f, tl[R - 1] = {}, g = 0.0f, dd = 0.0f;
     if (d < ID) {
-        incoming = __half2float(__float2half_rn(raw[d]));
+        incoming = raw[d];
+        if (fold) {
+#pragma unroll
+            for (int j = 0; j < R - 1; ++j) tl[j] = tail[j * ID + d];
+            g = gamma[d];
+            if (pos != 0) dd = dead[d];
+        }
+    }
+    if (d < ID) {
+        incoming = __half2float(__float2half_rn(incoming));
         if (slot < R - 1) tail[slot * ID + d] = incoming;
     }
-    if (pos != 0 && slot != R - 1) return;
+    if (!fold) return;
+    const int b = pos / R;
+    const int rope_pos = pos == 0 ? 0 : R * b;
+    float c = 0.0f, sn = 0.0f;
+    if (d < ROT) {
+        const int pair = d % (ROT / 2);
+        if (!(TAB && rope_tab_cs(ra.rt, pos == 0 ? 0 : mrope_pos(ra.mtab, rope_pos + rope_off, pair), pair, c, sn))) {
+            const float theta_extrap = (pos == 0 ? 0 : mrope_pos(ra.mtab, rope_pos + rope_off, pair)) * powf(ra.theta_scale, float(pair));
+            rope_scaled_angle(theta_extrap, ra.freq_scale, ra.corr_low, ra.corr_high, ra.ext_factor, ra.mscale, pair, c, sn);
+        }
+    }
     float mean = 0.0f;
     if (d < ID) {
-        float sum = pos == 0 ? incoming : tail[d];
+        float sum = pos == 0 ? incoming : tl[0];
 #pragma unroll
-        for (int j = 1; j < R; ++j) sum = __fadd_rn(sum, pos == 0 || j == R - 1 ? incoming : tail[j * ID + d]);
+        for (int j = 1; j < R; ++j) sum = __fadd_rn(sum, pos == 0 || j == R - 1 ? incoming : tl[j]);
         mean = __fmaf_rn(0.25f, sum, 0.0f);
     }
     float square_sum = 0.0f;
@@ -121,25 +141,18 @@ __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, co
     square_sum = lane < THREADS / 32 ? partials[lane] : 0.0f;
     square_sum = warp_sum(square_sum);
     const float scale = rsqrtf(square_sum / ID + epsilon);
-    if (d < ID) values[d] = scale * mean * gamma[d];
+    if (d < ID) values[d] = scale * mean * g;
     __syncthreads();
     if (d < ID) {
-        const int b = pos / R;
-        const int rope_pos = pos == 0 ? 0 : R * b;
         float y = values[d];
         if (d < ROT) {
             const int pair = d % (ROT / 2);
-            float c, s;
-            if (!(TAB && rope_tab_cs(ra.rt, pos == 0 ? 0 : mrope_pos(ra.mtab, rope_pos + rope_off, pair), pair, c, s))) {
-                const float theta_extrap = (pos == 0 ? 0 : mrope_pos(ra.mtab, rope_pos + rope_off, pair)) * powf(ra.theta_scale, float(pair));
-                rope_scaled_angle(theta_extrap, ra.freq_scale, ra.corr_low, ra.corr_high, ra.ext_factor, ra.mscale, pair, c, s);
-            }
             const float a = values[pair], z = values[pair + ROT / 2];
-            y = d < ROT / 2 ? a * c - z * s : a * s + z * c;
+            y = d < ROT / 2 ? a * c - z * sn : a * sn + z * c;
         }
         pooled[std::size_t(b) * ID + d] = y;
         if (pos == 0) dead[d] = y;
-        else pooled[std::size_t(b + 1) * ID + d] = dead[d];
+        else pooled[std::size_t(b + 1) * ID + d] = dd;
         if (d == 0 && pos != 0) *block_pos = rope_pos;
     }
     __syncthreads();
@@ -223,51 +236,6 @@ __device__ __forceinline__ void append_q4_row(float x, int d, long long pos, int
     }
 }
 
-// kv_k8v5.cu's kv_append_k8v5_kernel for one row of one KV head (already rotated): Q8_0 K (34 B/block) and Q5_1 V
-// (24 B/block), using explicit IEEE instructions so the bits match kv_k8v5.cu (built without --use_fast_math).
-__device__ __forceinline__ void append_k8v5_row(float kx, float vx, int d, long long pos, int h, int n_kv_heads,
-                                                int page_size, const int32_t* table, uint8_t* k_q80, uint8_t* v_q51) {
-    const int lane = d & 31, b = d >> 5;
-    const long long page = (long long) table[pos / page_size];
-    if (page < 0) return;
-    const long long row = (page * n_kv_heads + h) * page_size + (pos % page_size);
-    {
-        float amax = abs_ieee(kx);
-#pragma unroll
-        for (int o = 16; o > 0; o >>= 1) amax = max_ieee(amax, __shfl_xor_sync(0xffffffffu, amax, o));
-        const uint16_t dk = f16_from_f32(div_ieee(amax, 127.0f));
-        const float dkf = f32_from_f16(dk);
-        int qk = 0;
-        if (dkf > 0.0f) {
-            qk = __float2int_rn(div_ieee(kx, dkf));
-            qk = qk < -127 ? -127 : (qk > 127 ? 127 : qk);
-        }
-        constexpr uint64_t k_row_bytes = kv8_key_bytes((uint64_t) HD);
-        kv8_store_q8(reinterpret_cast<block_q8_0_kv*>(k_q80 + (uint64_t) row * k_row_bytes) + b, lane, dk, (int8_t) qk);
-    }
-    {
-        float mn = vx, mx = vx;
-#pragma unroll
-        for (int o = 16; o > 0; o >>= 1) {
-            mn = min_ieee(mn, __shfl_xor_sync(0xffffffffu, mn, o));
-            mx = max_ieee(mx, __shfl_xor_sync(0xffffffffu, mx, o));
-        }
-        const uint16_t dv = f16_from_f32(div_ieee(sub_ieee(mx, mn), 31.0f));
-        const uint16_t mv = f16_from_f32(mn);
-        const float dvf = f32_from_f16(dv), mvf = f32_from_f16(mv);
-        int qv = 0;
-        if (dvf > 0.0f) {
-            qv = __float2int_rn(div_ieee(sub_ieee(vx, mvf), dvf));
-            qv = qv < 0 ? 0 : (qv > 31 ? 31 : qv);
-        }
-        const uint32_t qh = __ballot_sync(0xffffffffu, (qv & 16) != 0);
-        const int qhi = __shfl_down_sync(0xffffffffu, qv, 16);
-        const uint8_t vbyte = (uint8_t) ((qv & 15) | ((qhi & 15) << 4));
-        constexpr uint64_t v_row_bytes = kv8_value_bytes((uint64_t) HD);
-        kv8_store_q5(reinterpret_cast<block_q5_1_kv*>(v_q51 + (uint64_t) row * v_row_bytes) + b, lane, dv, mv, qh, vbyte);
-    }
-}
-
 // One block per token and KV head, followed by a block for the indexer snapshot and appends.
 template <bool TAB, bool KV8>
 __device__ __forceinline__ void kv_post_dev(const QsaDecKvPost& a, int n, int n_kv, int page_size, const RopeArgs& ra,
@@ -286,17 +254,30 @@ __device__ __forceinline__ void kv_post_dev(const QsaDecKvPost& a, int n, int n_
         rope_row<TAB>(row, a.pos_k[t * (a.pos_stride > 0 ? a.pos_stride : n_kv) + h], d, ra);
         const float y = row[d];
         const float v = a.vcur[((size_t) t * n_kv + h) * HD + d];
-        if (a.k_q4 != nullptr) {
+        if (a.k_q80 != nullptr) {
+            float kv[] = {y, v};
+            fwht_row(kv, row, d);
+            kp[d] = kv[0];
+            const int b32 = d / K8V5_BLOCK, lane = d % K8V5_BLOCK;
+            const long long blk = pos / page_size;
+            const long long page = (long long) __ldg(a.page_table + blk);
+            const long long rowp = (page * n_kv + h) * page_size + (pos % page_size);
+            const long long hrow = (blk * n_kv + h) * page_size + (pos % page_size);
+            uint16_t kd;
+            const int8_t kq = kv8_q8_lane(kv[0], kd);
+            if (page >= 0) kv8_store_q8(reinterpret_cast<block_q8_0_kv*>(a.k_q80 + (uint64_t) rowp * kv8_key_bytes(HD)) + b32, lane, kd, kq);
+            if (a.host.k_q80 != nullptr) kv8_store_q8(reinterpret_cast<block_q8_0_kv*>(a.host.k_q80 + (uint64_t) hrow * kv8_key_bytes(HD)) + b32, lane, kd, kq);
+            uint16_t vd, vm;
+            uint32_t vqh;
+            const uint8_t vbyte = kv8_q5_lane(kv[1], vd, vm, vqh);
+            if (page >= 0) kv8_store_q5(reinterpret_cast<block_q5_1_kv*>(a.v_q51 + (uint64_t) rowp * kv8_value_bytes(HD)) + b32, lane, vd, vm, vqh, vbyte);
+            if (a.host.v_q51 != nullptr) kv8_store_q5(reinterpret_cast<block_q5_1_kv*>(a.host.v_q51 + (uint64_t) hrow * kv8_value_bytes(HD)) + b32, lane, vd, vm, vqh, vbyte);
+        } else if (a.k_q4 != nullptr) {
             float kv[] = {y, v};
             fwht_row(kv, row, d);
             kp[d] = kv[0];
             append_q4_row(kv[0], d, pos, h, n_kv, page_size, a.page_table, a.k_q4, a.host.k_q4, a.kv_fp4);
             append_q4_row(kv[1], d, pos, h, n_kv, page_size, a.page_table, a.v_q4, a.host.v_q4, a.kv_fp4);
-        } else if (a.k_q80 != nullptr) {
-            float kv[] = {y, v};
-            fwht_row(kv, row, d);
-            kp[d] = kv[0];
-            append_k8v5_row(kv[0], kv[1], d, pos, h, n_kv, page_size, a.page_table, a.k_q80, a.v_q51);
         } else if (KV8) {
             kp[d] = y;
             append_q8_row(y, d, pos, h, n_kv, page_size, a.page_table, a.k_q, a.k_scale, a.host.k_q,
@@ -320,9 +301,9 @@ __device__ __forceinline__ void kv_post_dev(const QsaDecKvPost& a, int n, int n_
         }
         return;
     }
-    if (a.tail_snap != nullptr)
-        for (int i = d; i < (R - 1) * ID; i += THREADS) a.tail_snap[i] = a.tail[i];
-    __syncthreads();
+    // the tail as it was, a thread its own column (it alone writes that column below)
+    if (a.tail_snap != nullptr && d < ID)
+        for (int j = 0; j < R - 1; ++j) a.tail_snap[j * ID + d] = a.tail[j * ID + d];
     for (int t = 0; t < n; ++t) {
         const int pos = __ldg(a.steps + (size_t) t * kStepCount + kStepPos);
         // the slot's rows of the image position table: its rotary positions are staged as the table row, cell + offset
@@ -369,6 +350,7 @@ __global__ void __launch_bounds__(THREADS) kv_post_kernel(QsaDecKvPost a, int n,
 // the per-sequence fields of a post call, from a slot
 __device__ __forceinline__ void take_slot(QsaDecKvPost& a, const QsaSegSlot& sl) {
     a.k_q = sl.k_q; a.v_q = sl.v_q; a.k_scale = sl.k_scale; a.v_scale = sl.v_scale;
+    a.k_q80 = sl.k_q80; a.v_q51 = sl.v_q51;
     a.k_pool = sl.k_pool; a.v_pool = sl.v_pool; a.page_table = sl.page_table;
     a.host = sl.host; a.tail = sl.tail; a.dead = sl.dead; a.pooled = sl.pooled; a.block_pos = sl.block_pos;
     a.max_cells = sl.max_cells;
@@ -399,7 +381,7 @@ __global__ void __launch_bounds__(THREADS) kv_post_seg_kernel(QsaDecKvPost a, Qs
 
 template <bool TAB>
 __global__ void __launch_bounds__(THREADS) q_post_kernel(QsaDecQPost a, int n, int n_head, int idx_heads, RopeArgs ra) {
-    q_post_dev<TAB>(a, n, n_head, idx_heads, ra, blockIdx.x);
+    q_post_dev<TAB>(a, n, n_head, idx_heads, ra, blockIdx.x + (a.part == 2 ? n * n_head : 0));
 }
 
 RopeArgs rope_args(const RopeScaling& scaling) {
@@ -476,7 +458,8 @@ void qsa_dec_q_post(const QsaDecQPost& a, int n, const QsaShapes& s, const RopeS
         std::exit(1);
     }
     const RopeArgs ra = rope_args(scaling);
-    const unsigned blocks = (unsigned) (n * (s.n_head + (a.q_idx != nullptr ? s.idx_n_head : 0)));
+    const unsigned blocks = (unsigned) (n * ((a.part != 2 ? s.n_head : 0) + (a.q_idx != nullptr && a.part != 1 ? s.idx_n_head : 0)));
+    if (blocks == 0) return;
     if (ra.rt.cos != nullptr)
         q_post_kernel<true><<<blocks, THREADS, 0, (cudaStream_t) stream>>>(a, n, (int) s.n_head, (int) s.idx_n_head, ra);
     else

@@ -1,5 +1,6 @@
 #include "common.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
+#include "basalt/kernels/q80_screen.hpp"
 
 namespace basalt::core {
 
@@ -14,9 +15,8 @@ constexpr bool dec_draft_par() { return true; }
 // Every hyper-connection read of those graphs (and the MLP read's router) as the one-kernel read, whose bits are
 // fused_gr_read_multi's.
 bool dec_draft_hcf() {
-    // the fused read is built for Flash-Next's and A3B's widths
-    static const bool on = basalt::kernels::hc_fused_supported() &&
-                           (basalt::models::qwen4exp::shape_is_flash() || basalt::models::qwen4exp::shape_is_a3b());
+    // the fused read is built for Flash-Next's widths
+    static const bool on = basalt::kernels::hc_fused_supported() && basalt::models::qwen4exp::shape_is_flash();
     return on;
 }
 
@@ -235,9 +235,8 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             }
             if (par_ && dec_draft_hcf()) {   // the read with its write folded in, and the router when it is native
                 HcFusedArgs h = hcf_args(fa.data(), T, xn_, (int) g_->n_embd);
-                if ((g.n_expert == 512 && K == 10) || (g.n_expert == 256 && K == 8)) {
+                if (g.n_expert == 512 && K == 10) {
                     h.w_router = bf16("mlp.gate.weight"); h.logits = logits_; h.ids = ids_; h.weights = w_;
-                    h.norm_topk = g.norm_topk;
                     routed = true;
                 }
                 hc_fused_read(h, cs);
@@ -331,6 +330,11 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
         const bool sub = dvocab_ != nullptr;
         // the argmax drafts over the base rows only on tier 0
         const int64_t nv = sub ? (tier_ == 0 ? n_tier1_ : n_dvocab_) : n_vocab_;
+        if (T == 1 && screen_ != nullptr && diag_ == nullptr) {   // the screened whole vocabulary
+            basalt::kernels::q80_screen_top1(screen_, head_->weights(), xq_, (int) N, n_vocab_, screen_scr_, out_ids_, cs,
+                                             nullptr, probs_, head_->planes());
+            return true;
+        }
         // The head, its argmax and the argmax's probability in one launch (the probability's sum in
         // another order: last bits)
         if (T == 1 && sub && proxy_ != nullptr && nv == n_tier1_ && diag_ == nullptr &&
@@ -348,13 +352,15 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             q5k_head_top1(sub ? dhead_ : head_->weights(), xq_, head_logits_, (int) N, (int) nv, sub ? dvocab_ : nullptr,
                           out_ids_, probs_, top_scratch_, cs))
             return true;
-        if (rows_mapped_ && head_->type() == GGML_Q8_0)   // the subset's rows of the main head: the bits of a copy's rows
+        if (q4_ != nullptr)   // the Q4 proposal head (the subset's rows, or the whole vocabulary)
+            native_mmvq(2, q4_, xq_, head_logits_, (int) N, (int) nv, T, cs);
+        else if (rows_mapped_ && head_->type() == GGML_Q8_0)   // the subset's rows of the main head: the bits of a copy's rows
             q80_mmvq_rows(head_->weights(), dvocab_, xq_, head_logits_, (int) N, (int) nv, cs);
         else if (rows_mapped_)
             native_q6_k_mmvq_rows(head_->weights(), dvocab_, xq_, head_logits_, (int) N, (int) nv, cs);
         else if (head_->type() == 13 && q5k_head_supported((int) N, T))   // the same bits
             q5k_head_mmvq(sub ? dhead_ : head_->weights(), xq_, head_logits_, (int) N, (int) nv, T, cs);
-        else if (head_->planes())   // the whole head, in bit planes (a Q8_0 head's rows are always read by the map)
+        else if (head_->planes() && !sub)   // the whole head, in bit planes (a subset's rows are a Q8_0 copy or the map)
             q80p_mmvq(head_->weights(), xq_, head_logits_, (int) N, (int) nv, T, cs);
         else
             native_mmvq(head_->type(), sub ? dhead_ : head_->weights(), xq_, head_logits_, (int) N, (int) nv, T, cs);

@@ -460,7 +460,21 @@ private:
     bool move_routed_below(int64_t first, const char* why, std::string& e,
                            const std::vector<serve_loans::LentEntry>* lent_out = nullptr);
     bool kv_drain(std::string& e);
+    /// The device the batch windows of a card with host-planned experts take at the start (see warm_host_planned_graphs).
+    static constexpr uint64_t kHostPlannedWarmBytes = 64ull << 20;
+    void warm_host_planned_graphs();
+    void warm_solo_graphs();
     bool graph_room(uint64_t bytes, std::string& e);
+    /// The batch windows' graphs captured at the start, so no round captures (QfnSession::window_rows_class trims a
+    /// round's draft rows down to a captured count): every row count up to kBatchGraphDense, then multiples of
+    /// kBatchGraphStep up to the verifier's rows, while the VRAM left stays above the reserve.
+    static constexpr int kBatchGraphDense = 64, kBatchGraphStep = 16;
+    bool batch_graphs_warm = false;
+    void warm_batch_graphs();
+    /// Slot 0 reads two internal prompts through the real read path, one a full chunk and a one-row tail, one of an odd half chunk, so the
+    /// first request pays no lazy module load or cuBLAS algorithm pick at its chunks' shapes.  The slot, its cells and the
+    /// loan end as after any request.
+    void warm_prompt_path(QfnSession& s);
     bool cache_regrow(std::string& e);
     bool peer_take(const std::vector<int32_t>& off, std::string& e);
     void peer_due_lent(std::vector<std::pair<int32_t, int32_t>>& lent);
@@ -488,7 +502,7 @@ private:
     bool solo_off_ = false;
     basalt::model::Result solo_kept(int keep);
     basalt::model::Result solo_draft(int32_t anchor, int64_t pos, int n);
-    basalt::model::Result solo_draft_block(int32_t anchor, int64_t pos, int n);
+    basalt::model::Result solo_draft_block(int32_t anchor, int64_t pos);
     basalt::model::Result solo_draft_end(int32_t* ids, float* conf, int max_n, int& n);
     basalt::model::Result solo_bias(const float* bias);
     basalt::model::Result slot_bias(int b, const float* bias);
@@ -503,6 +517,14 @@ private:
     int solo_n_ = 0, solo_chain_ = 0, solo_kept_ = 1;
     bool solo_own_ = false;
     basalt::core::DraftCumAdapt solo_cum_{};
+    // --exp mtp_rule=1: the cost-aware draft rule (DraftRule) for the solo windows' chains and windows
+    bool solo_rule_on_ = false;
+    bool solo_skip_on_ = false;   // mtp_skip: a round makes no drafts when the rule expects none to pay
+    bool solo_skipped_ = false;   // the last solo round made none (its rows wait in the drafter's store)
+    basalt::core::DraftRuleAdapt solo_rule_{};
+    basalt::core::DraftRule solo_rule_now_{};   // the rule the last chain ran by
+    std::chrono::steady_clock::time_point solo_w0_{};
+    int64_t solo_dpos_ = -1;   // where the last timed draft started (the window after it starts there)
     // ---- what a slot's session asks of the engine (qfn_slots.cpp)
     basalt::core::SessionState& slot_state(int b);
     bool zero_slot(int b, std::string& e);

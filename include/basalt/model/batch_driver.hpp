@@ -7,7 +7,6 @@
 // session that cannot batch (batch_ready false) has the batch's windows run in turn.
 #pragma once
 
-#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/graph.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/adapter.hpp"
@@ -17,7 +16,6 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <optional>
@@ -57,8 +55,6 @@ struct BatchShared {
     static constexpr uint8_t kSeenOnce = 1, kGraphless = 2;
     GraphLru<uint8_t> seen{kSeen};
     bool graph_short_noted = false;
-    /// --gpu-wait lazy: per-row-count wait estimates for batched decode windows.
-    std::array<core::LazyWait, 129> lazy_batch_{};
 };
 
 class BatchSession : public ModelSession {
@@ -171,7 +167,7 @@ public:
             if (head[(size_t) i] > 0 && (picks[(size_t) i] = ss[(size_t) i]->batch_draw(v, i, err)) == nullptr)
                 return {Status::Error, who + ": " + err};
         }
-        const cudaError_t synced = core::stream_sync(st, sh.lazy_batch_[(size_t) std::clamp(w.rows, 0, 128)]);
+        const cudaError_t synced = cudaStreamSynchronize(st);
         end.open = false;
         if (!batch_end(synced) || synced != cudaSuccess)
             return {Status::Error, who + (synced == cudaSuccess ? ": the window was stopped" : ": the batch window failed")};

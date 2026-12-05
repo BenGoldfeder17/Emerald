@@ -1,6 +1,5 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
 #include "context.hpp"
 
 namespace basalt::models::qwen4exp::generate {
@@ -97,7 +96,10 @@ int resident_plan(Context& context) {
     // but never below 8192.  A bare `auto` is cut back once the RAM complement is built (below) to what the lend can
     // fund, and again to the fewest-equal-chunks cap when a prompt is read; without the resident RAM mode there is no
     // complement to size it from, so it stays at 8192.
-    const int64_t kMaxAutoChunk = basalt::kernels::cpu::expert_layout().max_blob > (3u << 19) ? 65536 : 16384;
+    // On one card a chunk past 16384 tokens costs more than it saves (the loan it needs refills after the prompt, and the
+    // refill is the PCIe link's); cards in a mode of their own (gpu-mode peer, layer split) keep their own sizing.
+    const int64_t kMaxAutoChunk = o.gpus.cards.size() <= 1 ? 16384
+                                  : basalt::kernels::cpu::expert_layout().max_blob > (3u << 19) ? 65536 : 16384;
     int64_t auto_ceiling = std::max<int64_t>(8192, std::min<int64_t>(o.prefill_auto_max, o.max_context));
     if (o.prefill_auto_fit && !o.resident_cpu_experts) auto_ceiling = 8192;
     // The peer tiers' fill (gpu-mode peer, the shared driver over TierPeers): 0, or the start's exit code.  With
@@ -175,29 +177,10 @@ int resident_plan(Context& context) {
         }
         if (!ok) return fatal_start_error("out of host memory for the prompt path's and the checkpoints' buffers");
     }
-    // Single-GPU all-resident fast path: when every expert sits in VRAM and free VRAM holds own prompt buffers
-    // (at least a 4K-token chunk beyond the reserve and late allocations), prompts run in free VRAM with zero
-    // cache loans and zero upfront RAM copy of already-VRAM-resident experts.
-    bool all_resident_own_prompt = false;
-    if (stages.empty() && o.peer_devices.empty() && expert_total_bytes > 0 && cache_fill_bytes >= expert_total_bytes) {
-        size_t fb = 0, tb = 0;
-        if (basalt::core::gpu_mem_info(&fb, &tb) == cudaSuccess) {
-            const uint64_t reserve_est = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + (1536ull << 20);
-            const uint64_t own_4k = basalt::prefill::Prefill::bytes_needed(g, ss, 4096);
-            if ((uint64_t) fb > reserve_est && (uint64_t) fb - reserve_est >= own_4k) {
-                all_resident_own_prompt = true;
-                basalt::log::info("basalt generate",
-                                  "all experts resident in VRAM with %.2f GiB free: prompt path uses free VRAM (no RAM copy)",
-                                  (double) fb / 1073741824.0);
-            }
-        } else {
-            (void) cudaGetLastError();
-        }
-    }
     // the GPU cache's last slots are lent to the prompt path (and the elastic KV): their experts are kept in RAM too
     int64_t lend_from = -1;
     int64_t lend_chunk = o.prefill_chunk;
-    if (!all_resident_own_prompt && o.prefill_chunk > 0 && d_res != nullptr && xcache.slots() > 0) {
+    if (o.prefill_chunk > 0 && d_res != nullptr && xcache.slots() > 0) {
         int64_t chunk = o.prefill_chunk;
         const int64_t k = serve_loans::plan_lend(chunk, xcache, g, ss, o.prefill_auto, auto_ceiling,
                                                 (int) auto_lend_pct);
@@ -220,7 +203,7 @@ int resident_plan(Context& context) {
     }
     // the elastic KV's tail keeps its experts in RAM too (a slot lent to the KV becomes a CPU miss read from RAM),
     // below it the prompt path's lend region as before: the RAM decides how far down that goes, as it does today
-    if (!all_resident_own_prompt && kv_tail_slots > 0)
+    if (kv_tail_slots > 0)
         lend_from = lend_from >= 0 ? std::max<int64_t>(0, lend_from - kv_tail_slots) : xcache.slots() - kv_tail_slots;
     // ---- the start-up picks for the settings the user left out (peer-exclusive, resident RAM, pool affinity and
     // size): one pure rule over what this machine and pack have, so a given setting is never replaced.  The pool is
@@ -232,9 +215,7 @@ int resident_plan(Context& context) {
         bp::AutoInputs in;
         in.ram_total = basalt::platform::total_physical_memory();
         // the container-aware reading (a memory cap below the machine's RAM), the one the RAM copy is checked against
-        in.ram_available = basalt::platform::available_memory();
-        if (basalt::platform::HostMemory hm; basalt::platform::host_available_memory(hm) && hm.available > 0)
-            in.ram_available = in.ram_available > 0 ? std::min(in.ram_available, hm.available) : hm.available;
+        in.ram_available = o.resident_pin ? basalt::platform::pinnable_memory() : basalt::platform::available_memory();
         in.peer = o.peer_devices.size() == 1 && o.resident_cpu_experts;   // peer-exclusive: one tier card
         in.serve = o.serve;
         in.worker_cores = (int) topo.worker_cores.size();

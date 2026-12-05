@@ -24,6 +24,7 @@ constexpr float kRoutePriorBare = 0.5f;  // --route-prior alone: on the log prob
 bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& code) {
     if (model::parse_rope_flag(a, args, o.rope)) {}
     else if (model::parse_route_flag(a, args, o.route, code)) {}
+    else if (a == "--prompt-cache-every") o.prompt_cache_every = std::max(0LL, std::atoll(args.next("--prompt-cache-every")));
     else if (a == "--dump-residual") o.dump_residual = args.next("--dump-residual");
     else if (a == "--dump-mixed") o.dump_mixed = args.next("--dump-mixed");
     else if (a == "--dump-routing") o.dump_routing = args.next("--dump-routing");
@@ -64,7 +65,6 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--adapt-every") { o.adapt_every = std::atoi(args.next("--adapt-every")); o.adapt_every_given = true; }
     else if (a == "--adapt-decay") { o.adapt_decay = (float) std::atof(args.next("--adapt-decay")); o.adapt_decay_set = true; }
     else if (a == "--prefill-cpu-share") o.prefill_cpu_share = std::atof(args.next("--prefill-cpu-share"));
-    else if (a == "--prefill-mmq") o.prefill_mmq = true;
     else if (a == "--relaxed-drafting") {   // the value is optional: a number in (0, 1] when one follows
         o.relaxed_drafting = kRelaxedDraftingDefault;
         if (args.peek() != nullptr) {

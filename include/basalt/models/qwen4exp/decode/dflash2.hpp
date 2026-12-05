@@ -13,16 +13,17 @@
 // candidates does not change with the row's log-sum-exp, so their raw logits stand for their log probabilities), and the
 // selector's rank-`rank` bilinear walk (candidate_path) picks one path through them, each draft with its chance.
 //
-// Linear projections (fc, q/k/v/o, gate/up/down) convert to NVFP4 planes at load when shapes fit (128x64), shrinking VRAM
-// and DRAM traffic; the selector codebooks live in mapped host RAM; solo draft stages capture into CUDA graphs and wait
-// via --gpu-wait lazy; multi-slot rounds batch all active slots in one pass over the layers.
+// Projections run on the window gemm as the pack stores them: BF16 as in the checkpoint, or rounded by the converter (q,
+// k, v, o and the MLP's NVFP4 planes, the others Q8_0, read as Q8 planes); drafts only, every draft is verified exactly.
+// The head is the target's own.  One ring set per session (a batch slot
+// or the main sequence).  Every call runs on the stream it is given.
 #pragma once
 
-#include "basalt/core/lazy_wait.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 
+#include <algorithm>
 #include <cuda_runtime.h>
 
 #include <cstdint>
@@ -40,7 +41,8 @@ struct Dflash2Config {
     float theta = 0.0f, eps = 1e-6f;
     std::vector<int> targets;   ///< zero-based ids of the target layers it taps (each through the next layer's block input), in the fc's order
     /// meta.dflash2 of a pack, checked against the target's widths; false with `err` when it cannot run.
-    static bool from_meta(const Json& meta, const ModelGeometry& g, Dflash2Config& out, std::string& err);
+    static bool from_meta(const Json& meta, const ModelGeometry& g, uint64_t section_bytes, Dflash2Config& out,
+                          std::string& err);
 };
 
 class Dflash2Drafter {
@@ -58,7 +60,7 @@ public:
     bool load(const FileRange& section, const Json& meta, const ModelGeometry& g, int sessions, std::string& err);
     /// The target's head (Q8_0 rows the native MMVQ takes) and its vocabulary.
     bool bind(const NativeHead* head, int64_t n_vocab, std::string& err);
-    bool on() const { return !L_.empty(); }
+    bool on() const { return w_ != nullptr; }
     const Dflash2Config& config() const { return c_; }
     int drafts() const { return c_.block - 1; }
 
@@ -80,23 +82,27 @@ public:
     bool commit_window(const int* sess, const int* row0, const int* n, const int64_t* pos, int count, cudaStream_t s,
                        std::string& err);
     /// A block from `anchor` at `pos` for session `sess`: its drafts land in pinned memory, read by `take` once `s` has run.
-    /// `want_drafts` > 0 caps the draft rows scored by the head/selector to [1, block - 1].
-    bool draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s, std::string& err, int want_drafts = 0);
-    /// The last draft's tokens and chances (at most max_n); syncs `s` via --gpu-wait.
+    bool draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s, std::string& err);
+    /// The last draft's tokens and chances (block - 1 of them, at most max_n); syncs `s`.
     int take(cudaStream_t s, int32_t* ids, float* conf, int max_n);
-
-    /// Batched drafting for `count` active sessions in one pass over the drafter layers and one sync.
-    bool draft_batch(const int* sess, const int32_t* anchors, const int64_t* pos, const int* want, int count,
-                     cudaStream_t s, std::string& err);
-    /// Reads slot `slot_idx`'s drafts from the last `draft_batch` (syncs `s` once on the first call).
-    int take_batch(int slot_idx, cudaStream_t s, int32_t* ids, float* conf, int max_n);
+    /// Blocks for `count` sessions in one pass (count <= kBatchSlots): session sess[i]'s block from anchor[i] at pos[i]
+    /// takes rows [i * block, +block) of every projection, its own rings in the attention.  The drafts land in pinned
+    /// memory, read by `take_batch` once `s` has run.
+    static constexpr int kBatchSlots = 64;
+    /// The slots one pass takes: the projections' activation quantize holds at most kPassRows rows (a block each).
+    static constexpr int kPassRows = 320;
+    int pass_slots() const { return std::max(1, std::min(kBatchSlots, kPassRows / c_.block)); }
+    bool draft_batch(const int* sess, const int32_t* anchor, const int64_t* pos, int count, cudaStream_t s, std::string& err);
+    /// Session i's drafts of the last draft_batch (block - 1 of them, at most max_n); the first call syncs `s`.
+    int take_batch(int i, cudaStream_t s, int32_t* ids, float* conf, int max_n);
 
     double ms_draft = 0;
     int64_t rounds = 0;
 
 private:
+    /// A projection as the window gemm reads it: BF16 rows, Q8 planes or NVFP4 planes (`scale` its FP32 multiplier).
     struct Mat {
-        const void* w = nullptr;
+        const uint8_t* w = nullptr;
         const float* scale = nullptr;
         kernels::wgemm::Format fmt = kernels::wgemm::Format::Bf16;
     };
@@ -105,24 +111,14 @@ private:
         float *attn_norm = nullptr, *post_norm = nullptr, *q_norm = nullptr, *k_norm = nullptr, *base_a = nullptr, *base_f = nullptr;
     };
     struct Ring { uint16_t *k = nullptr, *v = nullptr; };
-
-    void gemm_mat(const Mat* m, const int64_t* rows, float* const* y, int n, int64_t K, const void* act, int T,
-                  const kernels::wgemm::Workspace& ws, cudaStream_t s) const;
-    void swiglu_mlp(const Layer& D, const void* act_in, float* y_out, int T, const kernels::wgemm::Workspace& ws,
-                    void* act_h, float* g, float* u, float* h, cudaStream_t s) const;
-    void run_stage_pre(cudaStream_t s) const;
-    void run_stage_mid(int l, cudaStream_t s) const;
-    void run_stage_head(int D1, cudaStream_t s) const;
-    bool ensure_batch(std::string& err);
+    void gemm(const Mat* const* w, const int64_t* rows, float* const* y, int n, int64_t K, const void* act, int T,
+              const kernels::wgemm::Workspace& ws, cudaStream_t s) const;
     void* dev(size_t bytes, bool& ok);
-
-    static constexpr int kBatchSlots = 8;
 
     Dflash2Config c_;
     int64_t n_embd_ = 0, n_vocab_ = 0, cap_ = 0;
-    uint64_t dev_bytes_ = 0;
     std::vector<void*> allocs_;
-    std::vector<void*> host_allocs_;
+    uint8_t* w_ = nullptr;   // the section's bytes on the device
     Mat fc_, sel_h_;
     const uint16_t *pred_ = nullptr, *succ_ = nullptr;
     float *hidden_norm_ = nullptr, *norm_ = nullptr;
@@ -142,45 +138,21 @@ private:
     static constexpr int kStages = 4;
     Lane lane_[2];
     cudaStream_t own_ = nullptr;   // lane 1's stream
-    void *act_ = nullptr, *act_h_ = nullptr;
+    void* act_ = nullptr;
     float *xn_ = nullptr, *kb_ = nullptr, *vb_ = nullptr;
     float *x_ = nullptr, *bh_ = nullptr, *dyn_ = nullptr, *q_ = nullptr, *qo_ = nullptr, *ao_ = nullptr, *tmp_ = nullptr;
     float *g_ = nullptr, *u_ = nullptr, *h_ = nullptr, *att_scr_ = nullptr, *logits_ = nullptr, *lp_ = nullptr, *lp_scr_ = nullptr;
     float* selh_ = nullptr;
     void* hq_ = nullptr;
-    const void* screen_ = nullptr;   // the head's 2-bit copy (shared with NativeHead::vproxy when present, else owned in allocs_)
-    void* screen_scr_ = nullptr;
+    void *screen_ = nullptr, *screen_scr_ = nullptr;   // the head's 2-bit copy and its scratch (a Q8_0 head)
     int32_t *tok_ = nullptr, *pos3_ = nullptr, *picks_ = nullptr, *ids_ = nullptr;
     int64_t sel_rows_ = 0;
     float* conf_ = nullptr;
     int32_t *h_meta_ = nullptr, *h_ids_ = nullptr;   // pinned
     float* h_conf_ = nullptr;
     int64_t att_cells_ = 0;
-
-    // Solo CUDA graphs (shared across all sessions: session rings only enter attn_qk_prepare / gqa_window_attn_segs).
-    bool graphs_ = true;
-    cudaGraphExec_t g_pre_ = nullptr;
-    std::vector<cudaGraphExec_t> g_mid_;
-    std::vector<cudaGraphExec_t> g_head_;
-    int last_d1_ = 0;
-    LazyWait lazy_wait_;
-
-    // Multi-slot batched draft scratch (allocated lazily on first count > 1 batch).
-    struct BatchScratch {
-        bool ready = false;
-        void *act = nullptr, *act_h = nullptr, *hq = nullptr;
-        float *x = nullptr, *xn = nullptr, *bh = nullptr, *dyn = nullptr;
-        float *q = nullptr, *kb = nullptr, *vb = nullptr, *qo = nullptr, *ao = nullptr, *tmp = nullptr;
-        float *g = nullptr, *u = nullptr, *h = nullptr, *att_scr = nullptr;
-        float *selh = nullptr, *lp = nullptr, *logits = nullptr, *lp_scr = nullptr;
-        int32_t *tok = nullptr, *pos3 = nullptr, *ids = nullptr;
-        float* conf = nullptr;
-        int32_t *h_tok = nullptr, *h_pos3 = nullptr, *h_ids = nullptr;
-        float* h_conf = nullptr;
-        int n = 0;
-        bool synced = true;
-        int d1[kBatchSlots] = {};
-    } batch_;
+    int rows_max_ = 0;          // the rows the draft scratch holds (block x batch slots)
+    bool batch_synced_ = true;
 };
 
 }  // namespace basalt::core

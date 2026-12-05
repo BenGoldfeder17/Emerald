@@ -49,6 +49,12 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         err = "verify: the batch segment staging failed";
         return false;
     }
+    segf_cap_ = (int) std::min<int64_t>(max_t_, S);
+    if (!mapped((size_t) segf_cap_ * sizeof(basalt::kernels::SegRow), (void**) &h_segf_, (void**) &m_segf_)) {
+        err = "verify: the batch segment head staging failed";
+        return false;
+    }
+    for (int i = 0; i < segf_cap_; ++i) { h_segf_[i] = basalt::kernels::SegRow{}; h_segf_[i].j = 1; }
     using namespace basalt::kernels;
     if (!mapped((size_t) (basalt::kernels::kQsaSegMaxRows + kVerifyMaxT) * sizeof(QsaSeg), (void**) &h_qseg_, (void**) &m_qseg_)) {
         err = "verify: the batch QSA table staging failed";
@@ -67,25 +73,26 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         for (int64_t m = 0; m < l; ++m) qi += is_qsa_layer(*g_, m) ? 1 : 0;
         for (SessionState* x : slots) {
             const QsaState& st = x->qsa_states[qi];
-            if (st.kv_mode > 1 || st.kv_rot || st.kv_hybrid || st.kv_k8v5 || st.kv_q4) {
-                err = "verify: batch windows need INT8 K/V without rotation, resident or streamed (--kv int8)";
+            if (st.kv_mode > 1 || (st.kv_rot && !st.kv_k8v5) || st.kv_hybrid || st.kv_q4) {
+                err = "verify: batch windows need INT8, K8V5 or resident FP16 K/V";
                 return false;
             }
-            // FP16 is supported by the batch chain only resident: the streamed resolve copies INT8 pools.
-            if (!st.kv_int8 && st.kv_mode != 0) {
+            // FP16 is supported by the batch chain only resident: the streamed resolve copies INT8 or K8V5 pools.
+            if (!st.kv_int8 && !st.kv_k8v5 && st.kv_mode != 0) {
                 err = "verify: a batch window's FP16 K/V must be resident (drop --kv-resident)";
                 return false;
             }
-            if (st.kv_int8 && st.kv_mode == 1 && st.n_slots < basalt::kernels::kKvStreamMinSlots) {
+            if ((st.kv_int8 || st.kv_k8v5) && st.kv_mode == 1 && st.n_slots < basalt::kernels::kKvStreamMinSlots) {
                 err = "verify: a streamed slot holds too few pages for the resolve; raise --kv-resident";
                 return false;
             }
-            batch_stream_ = batch_stream_ || (st.kv_int8 && st.kv_mode == 1);
+            batch_stream_ = batch_stream_ || ((st.kv_int8 || st.kv_k8v5) && st.kv_mode == 1);
         }
     }
     const uint64_t a = ((uint64_t) S * CB * 4 + 255) & ~255ull;
     const uint64_t b = (a + (uint64_t) S * std::max<int64_t>(nQ, 1) * TS * 4 + 255) & ~255ull;
-    const uint64_t b2 = (b + (uint64_t) max_t_ * sizeof(basalt::kernels::SegRow) + 255) & ~255ull;
+    const uint64_t b1 = (b + (uint64_t) max_t_ * sizeof(basalt::kernels::SegRow) + 255) & ~255ull;
+    const uint64_t b2 = (b1 + (uint64_t) segf_cap_ * sizeof(basalt::kernels::SegRow) + 255) & ~255ull;
     const uint64_t b3 = (b2 + (uint64_t) (basalt::kernels::kQsaSegMaxRows + kVerifyMaxT) * sizeof(QsaSeg) + 255) & ~255ull;
     const uint64_t HSb = (uint64_t) NG_HIST * ple_hc_dim() * sizeof(float);
     const uint64_t b4 = (b3 + (uint64_t) S * sizeof(float*) + 255) & ~255ull;
@@ -98,6 +105,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
     commitb_ = (int32_t*) d;
     tail_snap_b_ = (float*) ((uint8_t*) d + a);
     segb_ = (basalt::kernels::SegRow*) ((uint8_t*) d + b);
+    segf_ = (basalt::kernels::SegRow*) ((uint8_t*) d + b1);
     d_qrows_ = (QsaSeg*) ((uint8_t*) d + b2);
     d_qsegs_ = d_qrows_ + basalt::kernels::kQsaSegMaxRows;
     d_ple_slots_ = (float**) ((uint8_t*) d + b3);
@@ -117,7 +125,8 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
                 const QsaState& st = slots[(size_t) i]->qsa_states[qi];
                 QsaSegSlot& e = hs[(size_t) i];
                 e.k_pool = st.k_pool; e.v_pool = st.v_pool; e.k_q = st.k_q; e.v_q = st.v_q;
-                e.k_scale = st.k_scale; e.v_scale = st.v_scale; e.page_table = st.page_table; e.host = st.host;
+                e.k_scale = st.k_scale; e.v_scale = st.v_scale; e.k_q80 = st.k_q80; e.v_q51 = st.v_q51;
+                e.page_table = st.page_table; e.host = st.host;
                 if (st.kv_mode == 1) e.map = st.map;   // a resident slot keeps the null map the resolve skips
                 e.tail = st.idx_tail; e.dead = st.idx_dead; e.pooled = st.idx_pooled;
                 e.tail_snap = tail_snap_b_ + ((size_t) i * nQ + qi) * TS;

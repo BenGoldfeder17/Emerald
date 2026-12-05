@@ -133,12 +133,8 @@ protected:
     int64_t turn_at{};
     int64_t root_at{};
     int64_t media_at{};
-    std::vector<int64_t> periodic_at{};
-    bool is_periodic(int64_t to) const {
-        return std::find(periodic_at.begin(), periodic_at.end(), to) != periodic_at.end();
-    }
-    /// Whether the read stops at `to` with a conversation checkpoint: the root, the end of the last picture, the turn, or a periodic cut.
-    bool part_checkpoint(int64_t to) const { return to == turn_at || to == root_at || to == media_at || is_periodic(to); }
+    /// Whether the read stops at `to` with a conversation checkpoint: the root, the end of the last picture, the turn.
+    bool part_checkpoint(int64_t to) const { return to == turn_at || to == root_at || to == media_at; }
     int64_t at{};
     int64_t fold_p0{};
     /// A batch admission's short prompt part that its slot reads in the batch windows (BSlot::pend): its first position,

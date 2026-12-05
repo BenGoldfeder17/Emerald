@@ -23,6 +23,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace basalt {
@@ -115,7 +116,6 @@ struct LoadRequest {
     RouteFlags route;                 ///< the lossy routing flags, for a model that takes them (route_flags.hpp)
     int64_t kv_resident = 0;          ///< --kv-resident: K/V cells per attention layer kept in VRAM (0: all)
     bool kv_pool = true;              ///< --kv-pool: a model with a KV pool backs every session's cells from it (false: each its own, fixed)
-    bool embedding_gpu = false;       ///< --embedding-gpu: a dense model keeps its token embedding on the main card, not in page-locked RAM
     int diag_rows = 0;                ///< diagnostic: rows of one forward call of a prompt (0: the model's own chunk)
     bool diag_mtp_drafter = false;    ///< diagnostic: a dense pack's MTP layer drafts even where it also has a block drafter
 };
@@ -194,13 +194,21 @@ public:
         (void) slots;
         return batch_rows();
     }
+    /// The most rows at or below `rows` a window of this model runs from a graph captured ahead (at least the slots' one
+    /// row each when `rows` holds them): the planner trims draft rows down to it, so a round never captures. `rows` itself:
+    /// every row count is captured ahead, or captures on first use.
+    virtual int window_rows_class(int rows) const { return rows; }
     /// True: the engine shapes this model's rounds by what they measured (serve's batch_plan.hpp): it cuts a round's windows into
-    /// groups (GroupPolicy) and lets a round run one row a slot, without drafts (SpecPolicy), or one slot while the others wait
-    /// (SerialPolicy), where that gave more tokens a ms.
+    /// groups (GroupPolicy) and lets a round run one row a slot, without drafts (SpecPolicy), where that gave more tokens a ms.
     /// For a model whose cost a row is not smooth in a window's rows (a device-planned tail that holds a few rows). False keeps
     /// main's rounds: one group up to batch_rows(), the cheapest a row where one wide window reads the weights once, and
     /// drafts every round (a model whose windows' bits depend on its drafter having seen every window keeps false).
     virtual bool measured_rounds() const { return false; }
+    /// A model whose batch rounds always draft and give every slot its whole draft window within round_rows(): no
+    /// round without drafts, no per-slot or per-round draft share below what round_rows() holds.
+    virtual bool full_draft_windows() const { return false; }
+    /// The routed experts a layer has and a token picks (0, 0: a dense model), for the round's draft cost model.
+    virtual std::pair<int, int> routed_experts() const { return {0, 0}; }
     /// The windows reqs[0..n) of the distinct sessions[0..n) (sessions of one model, this one among them) as one batch, the
     /// model's weights read once: each session ends as after its own decode_window(reqs[i]). The windows' rows total at most
     /// batch_rows().

@@ -1,5 +1,5 @@
 #include "basalt/core/device_copy.hpp"
-#include "basalt/core/gpu_wait.hpp"
+#include "basalt/core/diag.hpp"
 #include "common.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "expert_plan.hpp"
@@ -23,6 +23,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -89,6 +90,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
             return false;
         }
         if (v->next_ == nullptr && served) served();
+        if (v->next_ == nullptr && !v->commit_early(err)) return false;
         if (!v->run_end(v->next_ == nullptr ? out : nullptr, err)) {
             release_from(v->next_, one_card ? v->next_ : nullptr);
             return false;
@@ -102,6 +104,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
 bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string& err, cudaEvent_t after) {
     using namespace basalt::kernels;
     if (!commit_flush(err)) return false;
+    if (early_) { err = "verify: commit_early committed a window the session never kept"; return false; }
     const OnDevice on_device(device_);
     last_batch_ = false;
     if (T < 1 || T > solo_max_t()) { err = "verify: window size out of range"; return false; }
@@ -118,7 +121,13 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     decode_events().record(DecodeEvents::kRunEntry, cs_, 1);
     if (!staged_) stage_inputs(T, tokens, pos0);
     staged_ = false;
-    const bool do_ple = ss.ple.ready() && ple_stage();
+    const bool ple_on = ss.ple.ready() && ple_stage();
+    static const bool ple_check = basalt::core::exp_flag("ple_dev", 0) == 2;   // both gathers, compared at the end
+    const bool do_ple = ple_on && (ple_dev_ == nullptr || ple_check);   // the host's gather
+    if (ple_on && ple_dev_ != nullptr) {
+        h_pprev_[0] = ss.ple_prev[0];
+        h_pprev_[1] = ss.ple_prev[1];
+    }
     fl_.ple_rows.resize((size_t) kVerifyMaxT * PLE_N_HEADS);
     uint32_t* const ple_rows = fl_.ple_rows.data();
     if (do_ple) {
@@ -162,6 +171,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         return false;
     }
     const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[T] : exec_[T], cs_);
+    in_place_run_ = T == 1 ? (ar_off_ ? 1 : 0) : -1;
     if (next_ == nullptr) dev.record(DecodeEvents::kVerifyPost, cs_);
     ms_launch += ms_since(tl);
     if (le != cudaSuccess) {
@@ -185,10 +195,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         SamplerParams sp = sampling_;
         sp.counter = (uint64_t) pos0;
         if (sampled) { sp.top_ids = m_top_; sp.n_top = kTopIds; }
-        const bool pen = hist_d_ != nullptr && sp.penalty_last_n > 0 &&
-                         (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f);
-        const bool need_exact = (sampled && sampler_list_len(sp.top_k, (int) n_vocab_) > kSamplerNarrowMax) || biased || pen;
-        if (need_exact && !exact_head_rows(T, err)) {
+        if (sampler_list_len(sp.top_k, (int) n_vocab_) > kSamplerNarrowMax && sampled && !exact_head_rows(T, err)) {
             release_gpu_waits(5000);
             (void) peer_released();
             return false;
@@ -398,8 +405,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     // then releases every verifier's GPU waits (release_live_verifiers) before it ends the engine, so no spin kernel
     // outlives the process - which could leave the GPU in a lost state.  The wait itself stays a blocking sync: polling
     // with cudaStreamQuery here would cost decode time (a core calling the driver beside the expert workers).
-    // --gpu-wait lazy sleeps through most of the wait a window of T tokens has taken so far, then waits the same way.
-    const cudaError_t se = basalt::core::stream_sync(cs_, lazy_solo_[(size_t) std::clamp(T, 0, 64)]);
+    const cudaError_t se = cudaStreamSynchronize(cs_);
     gm.mark(-1);
     const bool dm_ok = dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;
@@ -409,6 +415,17 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     }
     if (se != cudaSuccess) { err = std::string("verify: ") + cudaGetErrorString(se); return false; }
     if (!ar_plan_intact(err)) return false;
+    if (fl_.do_ple && ple_dev_ != nullptr) {   // --exp ple_dev=2: the device's rows against the host's
+        const size_t nf = (size_t) T * (size_t) g.n_embd;
+        std::vector<float> dv(nf);
+        basalt::core::device_copy(dv.data(), ple_, nf * 4, cudaMemcpyDeviceToHost);
+        size_t bad = 0, first = nf;
+        for (size_t i = 0; i < nf; ++i)
+            if (std::memcmp(&dv[i], &h_ple_[i], 4) != 0) { ++bad; if (first == nf) first = i; }
+        if (bad > 0)
+            basalt::log::warn("basalt ple", "check: T %d pos %lld prev %d %d tok0 %d: %zu of %zu differ, first %zu (%g vs %g)", T,
+                              (long long) pos0, h_pprev_[0], h_pprev_[1], h_tok_[0], bad, nf, first, dv[first], h_ple_[first]);
+    }
     constexpr int64_t wstat_every = 200;   // windows per report
     if (dm_ != nullptr && dm_->wstat != nullptr && (dm_->wstat_t += T, ++dm_->wstat_windows == wstat_every)) {
         // --wait-stats: the last wstat_every windows' counters
@@ -440,10 +457,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
         SamplerParams sp = sampling_;
         sp.counter = (uint64_t) pos0;
         if (sampled) { sp.top_ids = m_top_; sp.n_top = kTopIds; }
-        const bool pen = hist_d_ != nullptr && sp.penalty_last_n > 0 &&
-                         (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f);
-        const bool need_exact = (sampled && sampler_list_len(sp.top_k, (int) n_vocab_) > kSamplerNarrowMax) || biased || pen;
-        if (need_exact && !exact_head_rows(T, err))
+        if (sampler_list_len(sp.top_k, (int) n_vocab_) > kSamplerNarrowMax && sampled && !exact_head_rows(T, err))
             return false;
         sample_tokens_probe(head_logits_, T, (int) n_vocab_, hist_d_, hist_len_, sp, m_out_, probe ? m_q_ : nullptr,
                             probe ? T - 1 : 0, probe ? m_qp_ : nullptr, cs_);

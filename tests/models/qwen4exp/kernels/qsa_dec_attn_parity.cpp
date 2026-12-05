@@ -4,7 +4,6 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/native_qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_k8v5.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
@@ -114,37 +113,6 @@ int main(int argc, char** argv) {
     auto dequant_fp4 = [&](int plane, size_t row, int d) {
         return nvfp4::value_of(fp4[plane][row * q4_blocks + d / k::QK4_0], d % k::QK4_0);
     };
-    // K8V5 (mode 7): 34-byte Q8_0 K blocks + 24-byte Q5_1 V blocks.
-    const int k8v5_blocks = D / k::K8V5_BLOCK;
-    std::mt19937 k8v5_rng(23);
-    std::vector<k::block_q8_0_kv> k80(rows * k8v5_blocks);
-    std::vector<k::block_q5_1_kv> v51(rows * k8v5_blocks);
-    for (auto& b : k80) {
-        b.d = f16(ud(k8v5_rng));
-        for (auto& qv : b.qs) qv = (int8_t) ((int) (k8v5_rng() % 255) - 127);
-    }
-    for (auto& b : v51) {
-        b.d = f16(ud(k8v5_rng));
-        b.m = f16(nd(k8v5_rng) * 0.5f);
-        for (auto& qh : b.qh) qh = (uint8_t) k8v5_rng();
-        for (auto& qs : b.qs) qs = (uint8_t) k8v5_rng();
-    }
-    auto* k80_pool = reinterpret_cast<uint8_t*>(dalloc<k::block_q8_0_kv>(k80.size()));
-    auto* v51_pool = reinterpret_cast<uint8_t*>(dalloc<k::block_q5_1_kv>(v51.size()));
-    up(reinterpret_cast<k::block_q8_0_kv*>(k80_pool), k80);
-    up(reinterpret_cast<k::block_q5_1_kv*>(v51_pool), v51);
-    auto dequant_k8v5 = [&](int plane, size_t row, int d) {
-        const int e = d % k::K8V5_BLOCK;
-        if (plane == 0) {
-            const auto& b = k80[row * k8v5_blocks + d / k::K8V5_BLOCK];
-            return (double) b.qs[e] * __half2float(__ushort_as_half(b.d));
-        }
-        const auto& b = v51[row * k8v5_blocks + d / k::K8V5_BLOCK];
-        uint32_t qh = 0;
-        for (int i = 0; i < 4; ++i) qh |= (uint32_t) b.qh[i] << (8 * i);
-        const int code = ((b.qs[e & 15] >> (e < 16 ? 0 : 4)) & 15) | (int) (((qh >> e) & 1u) << 4);
-        return (double) __half2float(__ushort_as_half(b.d)) * code + __half2float(__ushort_as_half(b.m));
-    };
     std::vector<int32_t> table(pages);
     for (int i = 0; i < pages; ++i) table[i] = i;
     std::shuffle(table.begin(), table.end(), rng);
@@ -176,7 +144,6 @@ int main(int argc, char** argv) {
         if (mode == 1) { a.k_q = p.kq; a.v_q = p.vq; a.k_scale = p.ks; a.v_scale = p.vs; }
         else if (mode == 5) { a.k_q4 = q4_pool[0]; a.v_q4 = q4_pool[1]; }
         else if (mode == 6) { a.k_q4 = fp4_pool[0]; a.v_q4 = fp4_pool[1]; a.kv_fp4 = true; }
-        else if (mode == 7) { a.k_q80 = k80_pool; a.v_q51 = v51_pool; }
         else { a.k_pool = p.kp; a.v_pool = p.vp; }
         return a;
     };
@@ -234,12 +201,10 @@ int main(int argc, char** argv) {
         if (bad || gbad) ++g_fail;
         std::printf("%-34s mode %d cap %5d nq %d: %s (attn %zu / gated %zu of %zu differ, max |d| %.3g)\n", label, mode, cap,
                     n_q, bad || gbad ? "FAIL" : "bitwise", bad, gbad, n, maxd);
-        if (mode == 5 || mode == 6 || mode == 7) {
+        if (mode == 5 || mode == 6) {
             const auto hq = down(q, n);
             auto deq = [&](int plane, size_t row, int d) {
-                return mode == 7 ? dequant_k8v5(plane, row, d)
-                     : mode == 6 ? dequant_fp4(plane, row, d)
-                                 : dequant_q4(plane, row, d);
+                return mode == 6 ? dequant_fp4(plane, row, d) : dequant_q4(plane, row, d);
             };
             double max_ref = 0.0, max_error = 0.0, rel_l2 = 0.0, ref_l2 = 0.0;
             size_t batch_diff = 0;
@@ -289,8 +254,7 @@ int main(int argc, char** argv) {
             const bool ok = batch_diff == 0 && max_error <= 1e-5 * std::max(max_ref, 1e-6);
             if (!ok) ++g_fail;
             std::printf("   %s CPU: max abs %.3g | relative L2 %.3g | solo vs batched %zu differ | %s\n",
-                        mode == 7 ? "K8V5" : (mode == 6 ? "NVFP4" : "Q4_0"), max_error,
-                        std::sqrt(rel_l2 / std::max(ref_l2, 1e-30)), batch_diff,
+                        mode == 6 ? "NVFP4" : "Q4_0", max_error, std::sqrt(rel_l2 / std::max(ref_l2, 1e-30)), batch_diff,
                         ok ? "ok" : "FAIL");
         }
         if (bench) {
@@ -300,7 +264,6 @@ int main(int argc, char** argv) {
             double bytes = 0;
             for (int i = 0; i < n_q; ++i)
                 bytes += (double) w[i] * H * (mode == 1 ? (2.0 * D + 2.0 * (D / 64) * 2) :
-                         mode == 7 ? (double) k::kv_k8v5_bytes_per_head(D) :
                          (mode == 5 || mode == 6) ? 2.0 * k::kv_q4_bytes_per_head(D) : 4.0 * D) + 4.0 * w[i];
             float ms_ref = 0, ms_new = 0;
             for (int rep = 0; rep < 2; ++rep) {
@@ -354,10 +317,6 @@ int main(int argc, char** argv) {
     run_case(6, cap, 3, {63, 64, 65}, false, true, true, "chunk edges");
     run_case(6, cap, 5, {cap, 1700, 900, 300, 2000}, true, false, true, "masked pages");
     run_case(6, cap, 8, {cap, cap, cap, cap, cap, cap, cap, cap}, false, false, true, "T=8 full");
-    run_case(7, cap, 1, {1}, false, true, false, "first cell");
-    run_case(7, cap, 3, {63, 64, 65}, false, true, true, "chunk edges");
-    run_case(7, cap, 5, {cap, 1700, 900, 300, 2000}, true, false, true, "masked pages");
-    run_case(7, cap, 8, {cap, cap, cap, cap, cap, cap, cap, cap}, false, false, true, "T=8 full");
 
     // ---- the draft layer's wide window (qsa_dec_attn takes tensor-core chunks of up to 256 cells there, not bitwise):
     // against the reference batch kernel and a double-precision CPU reference

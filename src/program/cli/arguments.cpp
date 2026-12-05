@@ -3,7 +3,6 @@
 #include "tokens.hpp"
 
 #include "basalt/core/diag.hpp"
-#include "basalt/core/gpu_wait.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/flags.hpp"
@@ -111,11 +110,6 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
         else if (a == "--gpu") o.gpu = next("--gpu");
         else if (a == "--gpu-mode") o.gpu_mode = next("--gpu-mode");
         else if (a == "--gpu-share") o.gpu_share = next("--gpu-share");
-        else if (a == "--gpu-wait") {
-            o.gpu_wait = next("--gpu-wait");
-            basalt::core::GpuWait w;
-            if (!basalt::core::parse_gpu_wait(o.gpu_wait, w)) { basalt::log::error("basalt", "--gpu-wait: auto, spin, yield, block or lazy"); return 2; }
-        }
         else if (a == "--gpu-plan") o.gpu_plan = true;
         else if (a == "--diag-gpu-cut") o.diag_gpu_cut = std::atoi(next("--diag-gpu-cut"));
         else if (a == "--ppl-base") o.ppl_base = next("--ppl-base");
@@ -220,7 +214,6 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
             else o.conversation_cache_slots = (int) number;
         }
         else if (a == "--prompt-cache-root") o.prompt_cache_root = std::max(0LL, std::atoll(next("--prompt-cache-root")));
-        else if (a == "--prompt-cache-every") o.prompt_cache_every = std::max(0LL, std::atoll(next("--prompt-cache-every")));
         else if (a == "--stall-seconds") o.stall_seconds = std::atoi(next("--stall-seconds"));
         else if (a == "--turn-token") { o.turn_token = std::atoll(next("--turn-token")); o.turn_token_given = true; }
         else if (a == "--tail-role-token") o.tail_role_token = std::atoll(next("--tail-role-token"));

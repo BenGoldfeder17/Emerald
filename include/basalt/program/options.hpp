@@ -79,10 +79,6 @@ struct CommonOptions {
     /// a request that sets one of them to more than off is refused, naming the flag.
     bool more_samplers = false;
     bool kv_pool = true;               ///< --kv-pool on|off: a model with a KV pool backs every slot's cells from it (off: each slot's own, fixed)
-    /// --embedding-gpu (the qwen35 dense models): the BF16 token embedding (2.4 GiB for Qwen3.8-27B) on the main card
-    /// instead of page-locked RAM. On an integrated GPU with its own memory (RTX Spark N1X under Windows) that gives
-    /// the system its RAM back; on a discrete card it costs VRAM for nothing.
-    bool embedding_gpu = false;
     /// --serve runs up to this many sequences at once, one token each per batch window (0 = off).  A request
     /// sent as `BGEN <slot> <max_new> ...` reads its prompt and its first token through the usual path, then
     /// continues in slot <slot> of the batch windows (`BT <slot> <id> [<id> ...]` lines, then `BDONE <slot> ...`).
@@ -102,9 +98,6 @@ struct CommonOptions {
     /// --gpu, --gpu-mode, --gpu-share: the cards this run uses, what they do together and their shares (gpu_select.hpp);
     /// empty = GPU 0 alone.  --gpu-plan prints the choice and exits.
     std::string gpu, gpu_mode, gpu_share;
-    /// --gpu-wait auto|spin|yield|block|lazy: how a host thread waits for the GPU (core/gpu_wait.hpp). auto is CUDA's
-    /// own choice, which spins a core for the whole of every wait when cores outnumber contexts.
-    std::string gpu_wait = "auto";
     basalt::model::GpuCards gpus;      ///< the cards chosen, main first, with their mode and shares (set by cli::select_gpus)
     bool gpu_plan = false;
     std::string arch;                  ///< the --model file's architecture
@@ -172,8 +165,6 @@ struct CommonOptions {
     /// --serve: a prompt read from token 0 is also checkpointed at its first turn boundary - the end of the system
     /// prompt, which every chat of the same client shares - when that is at least N tokens (0 = never)
     int64_t prompt_cache_root = 2048;
-    /// --serve: also keep a checkpoint every N freshly read prompt tokens (0 = only at turn/root/media boundaries)
-    int64_t prompt_cache_every = 16384;
     /// --serve: the token that opens a chat turn (the pack's own, or --turn-token).  The last one in a prompt is where the chat's
     /// history ends and the new assistant turn begins, which is the checkpoint the next request can reuse.
     int64_t turn_token = -1;

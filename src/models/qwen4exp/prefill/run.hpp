@@ -78,6 +78,7 @@ struct Prefill::Run::Chunk {
     bool inputs();
     bool ple_land();
     bool ple_layer(int64_t l);
+    bool ple_rows();
     bool start_stream();
     bool publish_route(int64_t layer);
     bool layer(int64_t l);
@@ -85,7 +86,7 @@ struct Prefill::Run::Chunk {
     bool qsa(const core::LayerView& v);
     bool moe(int64_t l, const core::LayerView& v);
     bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
-                       const core::WeightRef* wsu, const core::WeightRef* wsd);
+                       const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done);
     int finish();
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }
     void copy_ahead(int64_t L);
@@ -93,7 +94,11 @@ struct Prefill::Run::Chunk {
     void wait_issued(size_t k) {
         while (a_issued.load(std::memory_order_acquire) <= k) std::this_thread::yield();
     }
-    void give_back(size_t upto) { a_consumed.store(upto, std::memory_order_release); }
+    void give_back(size_t upto) {
+        // flush the compute stream so release events reach the copy engine before the issuer reuses those slots
+        (void) cudaStreamQuery(m.cs);
+        a_consumed.store(upto, std::memory_order_release);
+    }
     Run& run;
     decltype(Run::m)& m = run.m;
     decltype(Run::g)& g = run.g;

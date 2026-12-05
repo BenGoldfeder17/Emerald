@@ -17,7 +17,6 @@
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
-#include "basalt/models/qwen4exp/shape.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -53,13 +52,11 @@ int main(int argc, char** argv) {
     bool tol = false;
     int stamp_reps = 1;
     bool check_only = false;   // --check-only: stop after the output checks (for the sanitizers)
-    bool a3b = false;          // --a3b: Qwen4-35B-A3B shape (2048 / 256 / 256 experts / top-8)
     int rot = 0, rotpad = 0, stress = 0;   // --rot N: the timing and stamp runs cycle through N weight sets (every read starts with its matrices out of L2)
     std::string block_list = "2:4,2:100,2:165,6:4,6:100,8:169";
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--tol") tol = true;
-        else if (a == "--a3b") a3b = true;
         else if (a == "--stamp-reps" && i + 1 < argc) stamp_reps = std::max(1, std::atoi(argv[++i]));
         else if (a == "--rot" && i + 1 < argc) rot = std::max(0, std::atoi(argv[++i]));
         else if (a == "--rotpad" && i + 1 < argc) rotpad = std::atoi(argv[++i]);
@@ -68,7 +65,6 @@ int main(int argc, char** argv) {
         else if (a == "--block" && i + 1 < argc) block_list = argv[++i];
         else pos.push_back(a);
     }
-    if (a3b) basalt::models::qwen4exp::active_shape_index_ref() = basalt::models::qwen4exp::kA3bShape;
     const int iters = pos.size() > 0 ? std::atoi(pos[0].c_str()) : 200;
     const int t_lo = pos.size() > 1 ? std::atoi(pos[1].c_str()) : 1, t_hi = pos.size() > 2 ? std::atoi(pos[2].c_str()) : 8;
     if (!K::hc_fused_supported()) {
@@ -76,7 +72,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     K::fused_gr_check();
-    const int N = a3b ? 2048 : 2560, HC = 4, D = N * HC, LR = a3b ? 256 : 320, NE = a3b ? 256 : 512, KT = a3b ? 8 : 10, TM = 8;
+    const int N = 2560, HC = 4, D = N * HC, LR = 320, NE = 512, KT = 10, TM = 8;
     std::mt19937 rng(11);
     std::normal_distribution<float> nd(0.f, 1.f);
     auto fill = [&](std::vector<float>& v, float sc) { for (auto& x : v) x = sc * nd(rng); };
@@ -89,7 +85,7 @@ int main(int argc, char** argv) {
     for (auto& x : wi) x = bf16(0.02f * nd(rng));
     for (auto& x : wr) x = bf16(0.05f * nd(rng));
     // a few exact ties in the router rows: two experts with the same weights
-    std::memcpy(wr.data() + (size_t) 77 * N, wr.data() + (size_t) (NE - 55) * N, (size_t) N * 2);
+    std::memcpy(wr.data() + (size_t) 77 * N, wr.data() + (size_t) 300 * N, (size_t) N * 2);
 
     struct Out {
         float *R, *xn, *lo, *rs, *io, *mix, *logits, *w;
@@ -199,11 +195,10 @@ int main(int argc, char** argv) {
             K::fused_gr_read_multi(a, T, x.xn, s);
             if (router) {
                 K::bf16_gemv_fp32_mmvf_multi(x.mix, N, dwr, x.logits, NE, N, NE, T, s);
-                K::native_router_multi(x.logits, x.ids, x.w, T, NE, KT, s);
+                K::native_router_multi(x.logits, x.ids, x.w, T, 512, 10, s);
             }
         } else {
             K::HcFusedArgs a;
-            a.n_embd = N;
             const WSet w = wcur >= 0 ? ws[wcur] : WSet{dwd, dwu, dwi, dwr};
             a.T = T; a.R = x.R; a.R_out = x.R; a.apply = apply; a.bo_prev = dbo; a.inj_prev = dinj;
             a.w_norm = dwn; a.w_down = w.wd; a.w_up = w.wu; a.w_inject = inject ? w.wi : nullptr;
@@ -411,7 +406,6 @@ int main(int argc, char** argv) {
                 reset(1);
                 Out& x = o[1];
                 K::HcFusedArgs a;
-                a.n_embd = N;
                 a.T = T; a.R = x.R; a.R_out = x.R; a.apply = true; a.bo_prev = dbo; a.inj_prev = dinj;
                 a.w_norm = dwn; a.w_down = dwd; a.w_up = dwu; a.w_inject = dwi;
                 a.lo = x.lo; a.rs = x.rs; a.inject_out = x.io; a.mixed = x.mix; a.xn = x.xn;
@@ -437,9 +431,9 @@ int main(int argc, char** argv) {
             const bool bad = std::memcmp(v[0].data(), v[1].data(), v[0].size() * 4) != 0 ||
                              std::memcmp(q[0].data(), q[1].data(), q[0].size()) != 0 ||
                              std::memcmp(qr.data(), q[1].data(), qr.size()) != 0 ||
-                             cnt[0] != K::hc_fused_pub_arrivals(N) || cnt[1] != 1u || cnt[2] != 1u ||
+                             cnt[0] != K::hc_fused_pub_arrivals() || cnt[1] != 1u || cnt[2] != 1u ||
                              (!by_t[T].empty() && std::memcmp(v[1].data(), by_t[T].data(), v[1].size() * 4) != 0);
-            if (bad) std::printf("T %d: a counting read differs (counts %u of %u, %u, %u)\n", T, cnt[0], K::hc_fused_pub_arrivals(N), cnt[1],
+            if (bad) std::printf("T %d: a counting read differs (counts %u of %u, %u, %u)\n", T, cnt[0], K::hc_fused_pub_arrivals(), cnt[1],
                                  cnt[2]);
             pbad += bad;
         }
@@ -508,7 +502,6 @@ int main(int argc, char** argv) {
             cudaMemset(dgs, 0xee, TM * 4);
             Out& x = o[1];
             K::HcFusedArgs a;
-            a.n_embd = N;
             a.T = T; a.R = x.R; a.R_out = x.R; a.apply = true; a.bo_prev = dbo; a.inj_prev = dinj;
             a.w_norm = dwn; a.w_down = dwd; a.w_up = dwu; a.w_inject = dwi;
             a.lo = x.lo; a.rs = x.rs; a.inject_out = x.io; a.mixed = x.mix; a.xn = x.xn;

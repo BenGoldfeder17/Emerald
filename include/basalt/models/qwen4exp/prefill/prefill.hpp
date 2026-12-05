@@ -98,8 +98,11 @@ public:
     static void set_pinned_share(double share);
 
     /// The chunk size from which every expert streams (below it only the routed experts are staged and the peer card
-    /// computes the rows of its own); before init, which sizes the buffers by it.
-    static constexpr int64_t kStreamAllMinDefault = 6144;
+    /// computes the rows of its own); before init, which sizes the buffers by it.  One card: every expert is routed
+    /// from a few hundred tokens on, so streaming them all costs the same as staging the routed ones and spares each
+    /// layer's host sync.  With a second card (kStreamAllMinPeer) the chunks below it keep the peer's share.
+    static constexpr int64_t kStreamAllMinDefault = 2048;
+    static constexpr int64_t kStreamAllMinPeer = 6144;
     static void set_stream_all_min(int64_t tokens);
 
     /// The streamed ring's depth for the layouts made from now on (`relayout`, `bytes_needed`, `ring_slots_for`); at
@@ -108,9 +111,6 @@ public:
     /// The ring depth of the current layout.
     int ring_depth() const;
     static double pinned_share();
-    /// Opt-in: force W4A8 MMQ instead of W4A4 FP4 activation quantization during prefill for NVFP4 packs.
-    static void set_prefill_mmq(bool on);
-    static bool prefill_mmq();
 
     /// Device bytes `init` needs for a chunk of `chunk` tokens (what a borrowed region must hold).
     static uint64_t bytes_needed(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk);

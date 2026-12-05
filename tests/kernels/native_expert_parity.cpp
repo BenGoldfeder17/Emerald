@@ -517,9 +517,9 @@ std::vector<uint8_t> synthetic_nvfp4_blob(const cpu::NativeFmt& f, int seed) {
         }
         ggml_quantize_chunk(GGML_TYPE_NVFP4, w.data(), dst, 0, rows, cols);
     };
-    quant(sgu, f.n_ff, f.n_embd, blob.data());
-    quant(sgu, f.n_ff, f.n_embd, blob.data() + f.up_off);
-    quant(sd, f.n_embd, f.n_ff, blob.data() + f.down_off);
+    quant(sgu, FF, H, blob.data());
+    quant(sgu, FF, H, blob.data() + f.up_off);
+    quant(sd, H, FF, blob.data() + f.down_off);
     const float tail[4] = {sgu, sgu, sd, 0.f};
     std::memcpy(blob.data() + f.bytes - f.tail, tail, sizeof tail);
     return blob;
@@ -647,7 +647,6 @@ int check_nvfp4_multi(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob,
 int check_nvfp4_cpu(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int seed, const std::string& label,
                     cudaStream_t s) {
     int failures = 0;
-    const int64_t H = f.n_embd, FF = f.n_ff;
     float sc[4];
     std::memcpy(sc, blob.data() + f.bytes - f.tail, sizeof sc);
     std::mt19937 rng(11 + seed);
@@ -794,7 +793,6 @@ int gpu_nvfp4(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, const s
               const std::vector<float>& ref, const std::vector<float>& got_c, cudaStream_t s) {
     namespace K = basalt::kernels;
     int failures = 0;
-    const int64_t H = f.n_embd, FF = f.n_ff;
     if (!K::native_expert_supported(f.gu_type, f.d_type, H, FF)) {
         std::printf("          gpu: NVFP4 is not a pair the GPU expert kernels take  FAIL\n");
         return 1;
@@ -1363,6 +1361,7 @@ int check_q8_embd_hot(cudaStream_t s) {
     const int32_t edge[] = {0, 1, (int32_t) NHOT - 1, (int32_t) NHOT, (int32_t) NHOT + 1, (int32_t) V - 1};
     for (int64_t i = 0; i < NT; ++i)
         tok[(size_t) i] = i < 6 ? edge[i] : (int32_t) (i % 2 ? rng() % NHOT : rng() % V);
+    tok.back() = edge[3];
     int32_t* dtok = nullptr;
     float *da = nullptr, *db = nullptr;
     cudaMalloc((void**) &dtok, tok.size() * 4);
@@ -1384,6 +1383,35 @@ int check_q8_embd_hot(cudaStream_t s) {
     }
     std::printf("q8_0 embedding, %lld hot rows: %lld gathered rows, %zu differ from the mapped-only gather, %zu from ggml\n",
                 (long long) NHOT, (long long) NT, vs_mapped, vs_ref);
+    // Repeat the verified short gather across the grid.y limit, including both hot and cold ids in the tail.
+    constexpr int64_t long_rows = 65537;
+    std::vector<int32_t> long_ids((size_t) long_rows);
+    for (int64_t r = 0; r < long_rows; ++r) long_ids[(size_t) r] = tok[(size_t) r % NT];
+    int32_t* dlong_ids = nullptr;
+    float* dlong = nullptr;
+    size_t vs_short = 0;
+    bool long_ok = cudaMalloc((void**) &dlong_ids, long_ids.size() * sizeof(int32_t)) == cudaSuccess &&
+                   cudaMalloc((void**) &dlong, (size_t) (long_rows * H) * sizeof(float)) == cudaSuccess &&
+                   cudaMemcpy(dlong_ids, long_ids.data(), long_ids.size() * sizeof(int32_t),
+                              cudaMemcpyHostToDevice) == cudaSuccess;
+    if (long_ok) {
+        basalt::kernels::iq_embed_rows(kQ80, mapped, rb, dlong_ids, long_rows, H, dlong, s, hot, NHOT);
+        long_ok = cudaStreamSynchronize(s) == cudaSuccess;
+        for (int64_t r = 0; long_ok && r < long_rows; r += NT) {
+            const int64_t count = (std::min)(NT, long_rows - r);
+            const size_t bytes = (size_t) (count * H) * sizeof(float);
+            long_ok = cudaMemcpy(b.data(), dlong + r * H, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+            if (long_ok && std::memcmp(b.data(), a.data(), bytes) != 0) ++vs_short;
+        }
+    }
+    cudaFree(dlong_ids);
+    cudaFree(dlong);
+    if (long_ok) {
+        std::printf("q8_0 embedding: %lld rows, %zu blocks differ from the short gathers\n",
+                    (long long) long_rows, vs_short);
+    } else {
+        std::printf("q8_0 embedding: long gather failed\n");
+    }
     // per call: fresh ids each call (a hit in L2 would hide the PCIe read), rows 1 and 3
     cudaEvent_t e0, e1;
     cudaEventCreate(&e0);
@@ -1416,7 +1444,7 @@ int check_q8_embd_hot(cudaStream_t s) {
     cudaEventDestroy(e1);
     cudaFree(hot); cudaFree(dtok); cudaFree(da); cudaFree(db);
     cudaFreeHost(host);
-    return vs_mapped || vs_ref ? 1 : 0;
+    return vs_mapped || vs_ref || !long_ok || vs_short ? 1 : 0;
 }
 
 // The AVX-512 Q8_K activation quantizer against ggml's reference quantizer: every byte of every block equal, on

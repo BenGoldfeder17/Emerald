@@ -348,7 +348,7 @@ __device__ __forceinline__ void expert_stream_stage(int block, int blocks, int t
     }
     if (i0 >= i1) return;
     __syncthreads();   // the barriers' init seen
-    constexpr bool kInt8 = TY == 40 && (GU || K == 512);   // NVFP4 gate/up (and K=512 down): v1's exact sub-block dots
+    constexpr bool kInt8 = TY == 40 && GU;   // NVFP4 gate/up: v1's exact sub-block dots
     std::conditional_t<kInt8, NvCols<K, CT>, MxCols<K, CT>> x;
     int held_e = -1, gi = 0;
     for (int i = i0, k = 0; i < i1; ++i, ++k) {
