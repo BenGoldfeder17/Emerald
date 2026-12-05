@@ -127,7 +127,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     const bool read_q8 = dec_hc && hc_fused_q8_rows_ok();
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
     const bool router_multi = w_router != nullptr && native_router_supported(NE, K);
-    const bool router_hc = router_multi && NE == 512 && K == 10;   // the fused hc read's router is built for 512 experts, 10 picks
+    const bool router_hc = router_multi && ((NE == 512 && K == 10) || (NE == 256 && K == 8));
     // the GDN mixer split by key head: the layer's q8_1 rows and a doorbell for the peer's key heads; in a batch
     // window CUDA0 runs the whole layer and the doorbell only passes
     const bool gs_ring = dm && v_.gs_nk0_ > 0 && !is_qsa_layer(g, l);
@@ -236,6 +236,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     if (ple_side && l == 0 && !ple_fork()) return false;   // after layer 0's middle: no mid chain before layer 1's join
     stamp(l, 16);
     bool routed = false;   // the fused read ran the router too
+    bool nat_xq_done = false;   // the fused read wrote nat_xq_ (q8_1 rows) too
     const bool sh_fork = !v_.prof_on_ && v_.sh_cs_ != nullptr && v_.ev_fork_ != nullptr &&
                          v_.ev_join_ != nullptr;
     cudaStream_t sh_stream = sh_fork ? (v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_) : cs;
@@ -261,10 +262,16 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             if (router_hc) {
                 h.w_router = (const uint16_t*) w_router->data;
                 h.logits = v_.logits_; h.ids = v_.ids_; h.weights = v_.w_;
+                h.norm_topk = g.norm_topk;
                 if (glue_on) {   // the ring's block starts with the read and follows its counts
                     h.xq = v_.nat_xq_;
                     h.pub_ctr = v_.dm_->pub + 4 * (l - v_.lb_);
                     h.next_early = true;
+                } else if (!dm && hc_fused_q8_rows_ok() && basalt::kernels::cpu::expert_layout().native &&
+                           basalt::kernels::cpu::expert_layout().fmt[(size_t) l].gu_act !=
+                               basalt::kernels::cpu::kNativeActF32) {
+                    h.xq = v_.nat_xq_;
+                    nat_xq_done = true;
                 }
                 if (sh_read) {
                     h.w_gate_sh = (const uint16_t*) w_gi->data;
@@ -359,7 +366,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         if (glue_on) {   // the ring's work inside post's gate/up launch, released by the read's counts
             glue_ring = ra;
             glue_ring.mode = 2; glue_ring.kinds = true;
-            glue_ring.pub_ctr = v_.dm_->pub + 4 * r; glue_ring.pub_target = hc_fused_pub_arrivals();
+            glue_ring.pub_ctr = v_.dm_->pub + 4 * r; glue_ring.pub_target = hc_fused_pub_arrivals((int) N);
             ring_fork = false;
         } else if (pk_ring) {   // the ring beside, CUDA0's plan and rows here
             cudaEventRecord(v_.ev_ring_, cs);
@@ -427,7 +434,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         if (sh_fork) cudaEventRecord(v_.ev_join_, sh_stream);
         }
     }
-    if (dm) {}   // the route kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call reads mixed_, which stays live until post
+    if (dm || nat_xq_done) {}   // the route/read kernel wrote nat_xq_ (q8_1 rows); a float-row layer's grouped call reads mixed_, which stays live until post
     else if (basalt::kernels::cpu::expert_layout().native)
         native_expert_act_rows(basalt::kernels::cpu::expert_layout().fmt[(size_t) l], xm, n, v_.nat_xq_, cs);
     else
