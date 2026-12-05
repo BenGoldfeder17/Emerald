@@ -1167,8 +1167,13 @@ template <bool GATE> struct Shape {
     static constexpr int smem = kStages * stage + epi + 2 * kStages * 8;
 };
 
+struct alignas(64) TmaDesc {
+    unsigned long long w[16];
+};
+static_assert(sizeof(TmaDesc) == sizeof(CUtensorMap), "a descriptor argument is the descriptor's size");
+
 struct Maps {
-    CUtensorMap w[kMaxBatch];
+    TmaDesc w[kMaxBatch];
 };
 
 struct Args {
@@ -1264,7 +1269,7 @@ __global__ __launch_bounds__(Shape<GATE>::threads, 1) void kernel(const __grid_c
             job(task, j, tp, rb);
             const int row0 = a.bounds[j], cnt = a.bounds[j + 1] - row0, first = tp * S::kCols;
             const int ntiles = min(S::bt, (cnt - first + kTileTokens - 1) / kTileTokens);
-            const CUtensorMap* wm = &maps.w[j];
+            const CUtensorMap* wm = reinterpret_cast<const CUtensorMap*>(&maps.w[j]);
             const uint8_t* code[S::bt * 2] = {};
             const uint8_t* scale[S::bt * 2] = {};
             const uint8_t* a_src = nullptr;
@@ -1473,13 +1478,15 @@ template <bool GATE> void launch(const Args& a, int map_rows, size_t w_off, int6
         }
         const cuuint64_t dim[2] = {row_bytes, (cuuint64_t) map_rows}, str[1] = {row_bytes};
         const cuuint32_t box[2] = {(cuuint32_t) kStepBytes, (cuuint32_t) S::features}, es[2] = {1, 1};
-        if (f(&maps.w[j], CU_TENSOR_MAP_DATA_TYPE_UINT8, 2, const_cast<uint8_t*>(base), dim, str, box, es,
+        CUtensorMap tm{};
+        if (f(&tm, CU_TENSOR_MAP_DATA_TYPE_UINT8, 2, const_cast<uint8_t*>(base), dim, str, box, es,
               CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_NONE,
               GATE ? CU_TENSOR_MAP_L2_PROMOTION_L2_128B : CU_TENSOR_MAP_L2_PROMOTION_NONE,
               CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE) != CUDA_SUCCESS) {
             basalt::log::error("basalt", "prefill fp4: expert tensor map failed");
             std::exit(1);
         }
+        std::memcpy(&maps.w[j], &tm, sizeof tm);
     }
     static std::atomic<int> sms[64];
     int dev = 0;
