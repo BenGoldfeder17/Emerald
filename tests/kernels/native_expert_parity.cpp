@@ -517,9 +517,9 @@ std::vector<uint8_t> synthetic_nvfp4_blob(const cpu::NativeFmt& f, int seed) {
         }
         ggml_quantize_chunk(GGML_TYPE_NVFP4, w.data(), dst, 0, rows, cols);
     };
-    quant(sgu, FF, H, blob.data());
-    quant(sgu, FF, H, blob.data() + f.up_off);
-    quant(sd, H, FF, blob.data() + f.down_off);
+    quant(sgu, f.n_ff, f.n_embd, blob.data());
+    quant(sgu, f.n_ff, f.n_embd, blob.data() + f.up_off);
+    quant(sd, f.n_embd, f.n_ff, blob.data() + f.down_off);
     const float tail[4] = {sgu, sgu, sd, 0.f};
     std::memcpy(blob.data() + f.bytes - f.tail, tail, sizeof tail);
     return blob;
@@ -647,6 +647,7 @@ int check_nvfp4_multi(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob,
 int check_nvfp4_cpu(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, int seed, const std::string& label,
                     cudaStream_t s) {
     int failures = 0;
+    const int64_t H = f.n_embd, FF = f.n_ff;
     float sc[4];
     std::memcpy(sc, blob.data() + f.bytes - f.tail, sizeof sc);
     std::mt19937 rng(11 + seed);
@@ -793,6 +794,7 @@ int gpu_nvfp4(const cpu::NativeFmt& f, const std::vector<uint8_t>& blob, const s
               const std::vector<float>& ref, const std::vector<float>& got_c, cudaStream_t s) {
     namespace K = basalt::kernels;
     int failures = 0;
+    const int64_t H = f.n_embd, FF = f.n_ff;
     if (!K::native_expert_supported(f.gu_type, f.d_type, H, FF)) {
         std::printf("          gpu: NVFP4 is not a pair the GPU expert kernels take  FAIL\n");
         return 1;
