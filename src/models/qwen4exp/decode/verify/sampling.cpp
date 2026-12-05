@@ -8,6 +8,7 @@
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/kernels/q80_screen.hpp"
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/logprobs.hpp"
@@ -54,10 +55,20 @@ int Verifier::head_keep() const {
 }
 
 void Verifier::set_head_keep(int keep) {
+    using namespace basalt::kernels;
     // the window records the two-stage head only where it ends the model, without the head split
-    const bool on = head_keep_d_ != nullptr && le_ >= g_->n_layers && (hs_rows_ == 0 || hs_two_);
-    head_screened_ = on && keep > 0;
-    if (!on || keep == head_keep_set_) return;
+    const bool q80s_on = head_ != nullptr && head_->loaded() && head_->type() == 8 && head_->vproxy() != nullptr &&
+                         vhead_scratch_ != nullptr && le_ >= g_->n_layers && hs_rows_ == 0 && g_ != nullptr &&
+                         q80_screen_vhead_supported((int) g_->n_embd, (int) n_vocab_, last_t_);
+    const bool q80p_on = !q80s_on && head_keep_d_ != nullptr && head_ != nullptr && head_->planes() &&
+                         le_ >= g_->n_layers && (hs_rows_ == 0 || hs_two_) && last_t_ <= kVerifySegMaxT;
+    const bool q6k_on = !q80s_on && !q80p_on && head_ != nullptr && head_->loaded() && head_->type() == 14 &&
+                        head_->vproxy() != nullptr && vhead_scratch_ != nullptr && le_ >= g_->n_layers &&
+                        hs_rows_ == 0 && g_ != nullptr &&
+                        q6k_vhead_supported((int) g_->n_embd, (int) n_vocab_, last_t_);
+    head_screened_ = q80s_on || (q80p_on && keep > 0) || q6k_on;
+    const bool write_keep = head_keep_d_ != nullptr && (q80s_on || q80p_on);
+    if (!write_keep || keep == head_keep_set_) return;
     cudaMemsetAsync(head_keep_d_, keep, 1, cs_);   // the low byte: the value is 0..64, the rest of the word is 0
     head_keep_set_ = keep;
 }
@@ -66,7 +77,13 @@ void Verifier::set_head_keep(int keep) {
 bool Verifier::head_exact_again() const {
     if (!head_screened_) return true;
     const OnDevice on_device(device_);
-    basalt::kernels::q80p_mmvq(head_->weights(), xq_, head_logits_, (int) g_->n_embd, (int) n_vocab_, last_t_, cs_);
+    const int N = (int) g_->n_embd;
+    if (head_->planes())
+        basalt::kernels::q80p_mmvq(head_->weights(), xq_, head_logits_, N, (int) n_vocab_, last_t_, cs_);
+    else if (head_->type() == 14 && basalt::kernels::q6k_head_supported(N, last_t_))
+        basalt::kernels::q6k_head_mmvq(head_->weights(), xq_, head_logits_, N, (int) n_vocab_, last_t_, cs_);
+    else
+        basalt::kernels::native_mmvq(head_->type(), head_->weights(), xq_, head_logits_, N, (int) n_vocab_, last_t_, cs_);
     head_screened_ = false;
     return cudaPeekAtLastError() == cudaSuccess;
 }
@@ -78,13 +95,18 @@ bool Verifier::exact_head_rows(int T, std::string& err) {
         err = "verify head: the exact pass failed";
         return false;
     }
-    if (head_ == nullptr || !head_->loaded() || head_->type() != 14 || vhead_scratch_ == nullptr || hs_rows_ > 0 ||
-        g_ == nullptr || !q6k_vhead_supported((int) g_->n_embd, (int) n_vocab_, T))
+    const bool q6k = head_ != nullptr && head_->loaded() && head_->type() == 14 &&
+                     q6k_vhead_supported((int) g_->n_embd, (int) n_vocab_, T);
+    const bool q80s = head_ != nullptr && head_->loaded() && head_->type() == 8 &&
+                      head_->vproxy() != nullptr && q80_screen_vhead_supported((int) g_->n_embd, (int) n_vocab_, T);
+    if ((!q6k && !q80s) || vhead_scratch_ == nullptr || hs_rows_ > 0 || g_ == nullptr)
         return true;                         // this window's head was exact
     const OnDevice on_device(device_);
     const int N = (int) g_->n_embd;
     try {
-        if (q6k_head_supported(N, T))
+        if (head_->planes())
+            q80p_mmvq(head_->weights(), xq_, head_logits_, N, (int) n_vocab_, T, cs_);
+        else if (q6k && q6k_head_supported(N, T))
             q6k_head_mmvq(head_->weights(), xq_, head_logits_, N, (int) n_vocab_, T, cs_);
         else
             native_mmvq(head_->type(), head_->weights(), xq_, head_logits_, N, (int) n_vocab_, T, cs_);

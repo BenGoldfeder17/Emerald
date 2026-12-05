@@ -11,9 +11,11 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
-#include <cstdint>
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <cstdlib>
+#include <mutex>
 
 namespace basalt::kernels {
 namespace {
@@ -444,6 +446,600 @@ __global__ void __launch_bounds__(512) q80_screen_topk_kernel(const Q80B* __rest
     }
 }
 
+// ---- verify-window screened Q8_0 head (all rows approximate into y, top-64+ rescored with native_mmvq's bits)
+
+constexpr int VHIST = 1024;          // bins per column of the tile-maximum histogram
+constexpr float VBIN = 8.0f;         // bins per logit unit, centred on zero
+constexpr int VRESCORE = 512;        // threads of a rescoring block
+constexpr int VLIST = 8 * VRESCORE;  // per-block list: two scan steps of 4 rows per thread
+constexpr float VDELTA = 5.0f;       // safety margin below the keep-th largest 32-row tile maximum (matches px::kDelta)
+constexpr int VKEEP = 64;            // the sampler's widest narrow list
+constexpr int VMAXCOLS = kTopCols;   // up to 32 columns in one sweep of the 2-bit copy
+
+struct VScratch {   // the scoring kernel's last block leaves its part zeroed for the next call
+    unsigned hist[VMAXCOLS][VHIST];
+    float thr[VMAXCOLS];
+    unsigned done_score;
+};
+
+template <int N_IN, int NC>
+__global__ void __launch_bounds__(128) q80_screen_vscore_kernel(const uint4* __restrict__ wq,
+                                                                const uint32_t* __restrict__ sc,
+                                                                const px::X81* __restrict__ x, float* __restrict__ y,
+                                                                int n_rows, VScratch* __restrict__ vs,
+                                                                const int* __restrict__ col_from,
+                                                                const int* __restrict__ keep_d) {
+    constexpr int kNw4 = px::nw4(N_IN), NW = kNw4 / 4, NB = N_IN / 32;
+    static_assert(N_IN % 256 == 0 && NB <= 128 && NC >= 1 && NC <= 8, "rows of whole uint4 quarters");
+    __shared__ __align__(16) int xi[NC][N_IN / 4];
+    __shared__ float xs[NC][NB], xdd[NC][NB];
+    __shared__ float red[4][NC][32];
+    __shared__ bool last;
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int n_tiles = (int) px::tiles(n_rows);
+    int tile = (int) blockIdx.x;
+    uint4 w[NW];
+    uint32_t s[NW];
+    if (tile < n_tiles) {   // constant data: read before the wait
+        const size_t base = ((size_t) tile * kNw4 + warp * NW) * 32 + lane;
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            w[j] = __ldcs(wq + base + (size_t) j * 32);
+            s[j] = __ldcs(sc + base + (size_t) j * 32);
+        }
+    }
+    pdl_wait();
+    // no column's pick is used: every block leaves at once (no histogram entry, so the scratch stays clear)
+    if (col_from != nullptr && *(volatile const int*) col_from >= NC) return;
+    for (int i = tid; i < NC * (N_IN / 4); i += 128) {
+        const int c = i / (N_IN / 4), e = i % (N_IN / 4);
+        xi[c][e] = reinterpret_cast<const int*>(x[c * NB + e / 8].qs)[e % 8];
+    }
+    for (int i = tid; i < NC * NB; i += 128) {
+        const int c = i / NB, b = i % NB;
+        const int* q = reinterpret_cast<const int*>(x[c * NB + b].qs);
+        int sum = 0;
+#pragma unroll
+        for (int k = 0; k < 8; ++k) sum = DP4A(0x01010101, q[k], sum);
+        const float d8 = __low2float(x[c * NB + b].ds);
+        xdd[c][b] = d8;
+        xs[c][b] = d8 * (float) sum;
+    }
+    __syncthreads();
+    const float ninf = __int_as_float(0xff800000);
+    for (; tile < n_tiles; tile += (int) gridDim.x) {
+        float acc[NC];
+#pragma unroll
+        for (int c = 0; c < NC; ++c) acc[c] = 0.0f;
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            const int w4 = warp * NW + j;
+            const uint32_t ww[4] = {w[j].x, w[j].y, w[j].z, w[j].w};
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const int g = 2 * w4 + h;
+                const float sg = __half2float(__ushort_as_half((unsigned short) (h ? (s[j] >> 16) : (s[j] & 0xffff))));
+#pragma unroll
+                for (int c = 0; c < NC; ++c) {
+                    int P = 0;
+#pragma unroll
+                    for (int q = 0; q < 2; ++q) {
+                        const uint32_t v = ww[2 * h + q];
+                        const int4 x0 = *reinterpret_cast<const int4*>(&xi[c][g * 8 + q * 4]);
+                        P = DP4A((int) (v & 0x03030303u), x0.x, P);
+                        P = DP4A((int) ((v >> 2) & 0x03030303u), x0.y, P);
+                        P = DP4A((int) ((v >> 4) & 0x03030303u), x0.z, P);
+                        P = DP4A((int) ((v >> 6) & 0x03030303u), x0.w, P);
+                    }
+                    acc[c] += sg * (xdd[c][g] * (float) P - 1.5f * xs[c][g]);
+                }
+            }
+        }
+#pragma unroll
+        for (int c = 0; c < NC; ++c) red[warp][c][lane] = acc[c];
+        __syncthreads();
+        const int row = tile * 32 + lane;
+        for (int c = warp; c < NC; c += 4) {
+            const float v = ((red[0][c][lane] + red[1][c][lane]) + red[2][c][lane]) + red[3][c][lane];
+            if (row < n_rows) y[(size_t) c * n_rows + row] = v;
+            float tm = row < n_rows ? v : ninf;
+#pragma unroll
+            for (int o = 16; o; o >>= 1) tm = fmaxf(tm, __shfl_xor_sync(0xffffffffu, tm, o));
+            if (lane == 0 && tm > ninf) {
+                const int bin = min(VHIST - 1, max(0, (int) floorf(tm * VBIN) + VHIST / 2));
+                atomicAdd(&vs->hist[c][bin], 1u);
+            }
+        }
+        __syncthreads();
+        const int nt = tile + (int) gridDim.x;
+        if (nt < n_tiles) {
+            const size_t base = ((size_t) nt * kNw4 + warp * NW) * 32 + lane;
+#pragma unroll
+            for (int j = 0; j < NW; ++j) {
+                w[j] = __ldcs(wq + base + (size_t) j * 32);
+                s[j] = __ldcs(sc + base + (size_t) j * 32);
+            }
+        }
+    }
+    __syncthreads();
+    if (tid == 0) {
+        __threadfence();
+        last = atomicAdd(&vs->done_score, 1u) == gridDim.x - 1;
+    }
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    const unsigned keep = (keep_d != nullptr && *(volatile const int*) keep_d > 0)
+                              ? (unsigned) min(VKEEP, *(volatile const int*) keep_d)
+                              : (unsigned) VKEEP;
+    for (int c = warp; c < NC; c += 4) {
+        unsigned v[VHIST / 32], tot[VHIST / 32];
+#pragma unroll
+        for (int i = 0; i < VHIST / 32; ++i) v[i] = __ldcg(&vs->hist[c][i * 32 + lane]);
+#pragma unroll
+        for (int i = 0; i < VHIST / 32; ++i) tot[i] = __reduce_add_sync(0xffffffffu, v[i]);
+        unsigned run = 0, row_v = 0;
+        int row = -1;
+#pragma unroll
+        for (int i = VHIST / 32 - 1; i >= 0; --i)
+            if (row < 0) {
+                if (run + tot[i] >= keep) { row = i; row_v = v[i]; }
+                else run += tot[i];
+            }
+        int bin = -1;
+        if (row >= 0) {
+            unsigned suf = row_v;
+#pragma unroll
+            for (int o = 1; o < 32; o <<= 1) {
+                const unsigned u = __shfl_down_sync(0xffffffffu, suf, o);
+                if (lane + o < 32) suf += u;
+            }
+            const unsigned m = __ballot_sync(0xffffffffu, run + suf >= keep);
+            bin = row * 32 + 31 - __clz((int) m);
+        }
+        if (lane == 0)
+            vs->thr[c] = bin > 0 ? (float) (bin - VHIST / 2) / VBIN - VDELTA : ninf;
+        for (int i = lane; i < VHIST; i += 32) vs->hist[c][i] = 0u;
+    }
+    if (tid == 0) vs->done_score = 0u;
+}
+
+// Wide verify-window score (9..32 columns in one sweep of the 2-bit copy): uses the same int8 m16n8k32 MMA group
+// loop as q80_screen_score_cols_kernel (bitwise identical group order to DP4A) so 3-4 slot batch windows read the
+// 2-bit copy once instead of falling back to the unscreened head.
+template <int N_IN>
+__global__ void __launch_bounds__(128) q80_screen_vscore_mma_kernel(const uint4* __restrict__ wq,
+                                                                    const uint32_t* __restrict__ sc,
+                                                                    const px::X81* __restrict__ x, float* __restrict__ y,
+                                                                    int nc, int n_rows, VScratch* __restrict__ vs,
+                                                                    const int* __restrict__ col_from,
+                                                                    const int* __restrict__ keep_d) {
+    constexpr int kNw4 = px::nw4(N_IN), NW = kNw4 / 4, NB = N_IN / 32;
+    static_assert(N_IN % 256 == 0 && NB <= 128, "rows of whole uint4 quarters");
+    __shared__ __align__(16) float xs[NB][kTopCols], xdd[NB][kTopCols];
+    __shared__ float red[4][kTopCols][32];
+    __shared__ bool last;
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int n_tiles = (int) px::tiles(n_rows);
+    int tile = (int) blockIdx.x;
+    uint4 w[NW];
+    uint32_t s[NW];
+    if (tile < n_tiles) {
+        const size_t base = ((size_t) tile * kNw4 + warp * NW) * 32 + lane;
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            w[j] = __ldcs(wq + base + (size_t) j * 32);
+            s[j] = __ldcs(sc + base + (size_t) j * 32);
+        }
+    }
+    pdl_wait();
+    if (col_from != nullptr && *(volatile const int*) col_from >= nc) return;
+    for (int i = tid; i < nc * NB; i += 128) {
+        const int c = i / NB, b = i % NB;
+        const int* q = reinterpret_cast<const int*>(x[c * NB + b].qs);
+        int sum = 0;
+#pragma unroll
+        for (int k = 0; k < 8; ++k) sum = DP4A(0x01010101, q[k], sum);
+        const float d8 = __low2float(x[c * NB + b].ds);
+        xdd[b][c] = d8;
+        xs[b][c] = d8 * (float) sum;
+    }
+    for (int i = tid + nc * NB; i < kTopCols * NB; i += 128) {
+        const int c = i / NB, b = i % NB;
+        xdd[b][c] = 0.0f;
+        xs[b][c] = 0.0f;
+    }
+    __syncthreads();
+    const int r = lane >> 2, t = lane & 3;
+    const float ninf = __int_as_float(0xff800000);
+    for (; tile < n_tiles; tile += (int) gridDim.x) {
+        float acc[kTopGroups][4][2][2];
+#pragma unroll
+        for (int cg = 0; cg < kTopGroups; ++cg)
+#pragma unroll
+            for (int a4 = 0; a4 < 4; ++a4)
+                for (int i = 0; i < 2; ++i) acc[cg][a4][i][0] = acc[cg][a4][i][1] = 0.0f;
+#pragma unroll
+        for (int j = 0; j < NW; ++j) {
+            const int w4 = warp * NW + j;
+#pragma unroll
+            for (int h = 0; h < 2; ++h) {
+                const int g = 2 * w4 + h;
+                const uint32_t wa = h ? w[j].z : w[j].x, wb = h ? w[j].w : w[j].y;
+                uint32_t a[2][4];
+                float sg[2][2];
+#pragma unroll
+                for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+                    for (int i = 0; i < 2; ++i) {
+                        const int src = 16 * mi + 8 * i + r;
+                        const uint32_t v0 = __shfl_sync(0xffffffffu, wa, src), v1 = __shfl_sync(0xffffffffu, wb, src);
+                        a[mi][i] = (v0 >> (2 * t)) & 0x03030303u;
+                        a[mi][2 + i] = (v1 >> (2 * t)) & 0x03030303u;
+                        const uint32_t sw = __shfl_sync(0xffffffffu, s[j], src);
+                        sg[mi][i] = __half2float(__ushort_as_half((unsigned short) (h ? (sw >> 16) : (sw & 0xffff))));
+                    }
+#pragma unroll
+                for (int cg = 0; cg < kTopGroups; ++cg) {
+                    const int col = cg * 8 + r;
+                    int bw0 = 0, bw1 = 0;
+                    if (col < nc) {
+                        const int* q = reinterpret_cast<const int*>(x[col * NB + g].qs);
+                        bw0 = __ldg(q + t);
+                        bw1 = __ldg(q + 4 + t);
+                    }
+                    const float2 dd = *reinterpret_cast<const float2*>(&xdd[g][cg * 8 + 2 * t]);
+                    const float2 xx = *reinterpret_cast<const float2*>(&xs[g][cg * 8 + 2 * t]);
+#pragma unroll
+                    for (int mi = 0; mi < 2; ++mi) {
+                        int d0 = 0, d1 = 0, d2 = 0, d3 = 0;
+                        asm volatile("mma.sync.aligned.m16n8k32.row.col.s32.u8.s8.s32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                                     : "+r"(d0), "+r"(d1), "+r"(d2), "+r"(d3)
+                                     : "r"(a[mi][0]), "r"(a[mi][1]), "r"(a[mi][2]), "r"(a[mi][3]), "r"(bw0), "r"(bw1));
+                        acc[cg][mi * 2][0][0] += sg[mi][0] * (dd.x * (float) d0 - 1.5f * xx.x);
+                        acc[cg][mi * 2][0][1] += sg[mi][0] * (dd.y * (float) d1 - 1.5f * xx.y);
+                        acc[cg][mi * 2][1][0] += sg[mi][1] * (dd.x * (float) d2 - 1.5f * xx.x);
+                        acc[cg][mi * 2][1][1] += sg[mi][1] * (dd.y * (float) d3 - 1.5f * xx.y);
+                    }
+                }
+            }
+        }
+#pragma unroll
+        for (int mi = 0; mi < 2; ++mi)
+#pragma unroll
+            for (int i = 0; i < 2; ++i)
+#pragma unroll
+                for (int cc = 0; cc < 2; ++cc)
+#pragma unroll
+                    for (int cg = 0; cg < kTopGroups; ++cg)
+                        red[warp][cg * 8 + 2 * t + cc][16 * mi + 8 * i + r] = acc[cg][mi * 2][i][cc];
+        __syncthreads();
+        const int row = tile * 32 + lane;
+        for (int c = warp; c < nc; c += 4) {
+            const float v = ((red[0][c][lane] + red[1][c][lane]) + red[2][c][lane]) + red[3][c][lane];
+            if (row < n_rows) y[(size_t) c * n_rows + row] = v;
+            float tm = row < n_rows ? v : ninf;
+#pragma unroll
+            for (int o = 16; o; o >>= 1) tm = fmaxf(tm, __shfl_xor_sync(0xffffffffu, tm, o));
+            if (lane == 0 && tm > ninf) {
+                const int bin = min(VHIST - 1, max(0, (int) floorf(tm * VBIN) + VHIST / 2));
+                atomicAdd(&vs->hist[c][bin], 1u);
+            }
+        }
+        __syncthreads();
+        const int nt = tile + (int) gridDim.x;
+        if (nt < n_tiles) {
+            const size_t base = ((size_t) nt * kNw4 + warp * NW) * 32 + lane;
+#pragma unroll
+            for (int j = 0; j < NW; ++j) {
+                w[j] = __ldcs(wq + base + (size_t) j * 32);
+                s[j] = __ldcs(sc + base + (size_t) j * 32);
+            }
+        }
+    }
+    __syncthreads();
+    if (tid == 0) {
+        __threadfence();
+        last = atomicAdd(&vs->done_score, 1u) == gridDim.x - 1;
+    }
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    const unsigned keep = (keep_d != nullptr && *(volatile const int*) keep_d > 0)
+                              ? (unsigned) min(VKEEP, *(volatile const int*) keep_d)
+                              : (unsigned) VKEEP;
+    for (int c = warp; c < nc; c += 4) {
+        unsigned v[VHIST / 32], tot[VHIST / 32];
+#pragma unroll
+        for (int i = 0; i < VHIST / 32; ++i) v[i] = __ldcg(&vs->hist[c][i * 32 + lane]);
+#pragma unroll
+        for (int i = 0; i < VHIST / 32; ++i) tot[i] = __reduce_add_sync(0xffffffffu, v[i]);
+        unsigned run = 0, row_v = 0;
+        int row = -1;
+#pragma unroll
+        for (int i = VHIST / 32 - 1; i >= 0; --i)
+            if (row < 0) {
+                if (run + tot[i] >= keep) { row = i; row_v = v[i]; }
+                else run += tot[i];
+            }
+        int bin = -1;
+        if (row >= 0) {
+            unsigned suf = row_v;
+#pragma unroll
+            for (int o = 1; o < 32; o <<= 1) {
+                const unsigned u = __shfl_down_sync(0xffffffffu, suf, o);
+                if (lane + o < 32) suf += u;
+            }
+            const unsigned m = __ballot_sync(0xffffffffu, run + suf >= keep);
+            bin = row * 32 + 31 - __clz((int) m);
+        }
+        if (lane == 0)
+            vs->thr[c] = bin > 0 ? (float) (bin - VHIST / 2) / VBIN - VDELTA : ninf;
+        for (int i = lane; i < VHIST; i += 32) vs->hist[c][i] = 0u;
+    }
+    if (tid == 0) vs->done_score = 0u;
+}
+
+template <int N_IN, bool PL>
+__global__ void __launch_bounds__(VRESCORE) q80_screen_vrescore_kernel(const Q80B* __restrict__ head,
+                                                                       const Q81B* __restrict__ x, float* __restrict__ y,
+                                                                       int n_out, int ncols,
+                                                                       const VScratch* __restrict__ vs,
+                                                                       const int* __restrict__ col_from) {
+    constexpr int NB = N_IN / 32;
+    extern __shared__ __align__(16) int4 xe[];   // [ncols][NB * 4], then VLIST uint32 entries
+    uint32_t* list = reinterpret_cast<uint32_t*>(xe + (size_t) ncols * NB * 4);
+    __shared__ float thr[8];
+    __shared__ unsigned count;
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    pdl_wait();
+    const int cf = col_from != nullptr ? max(0, *(volatile const int*) col_from) : 0;
+    if (cf >= ncols) return;
+    for (int i = tid; i < ncols * NB * 4; i += blockDim.x) {
+        const int col = i / (NB * 4), sub = i - col * (NB * 4);
+        const Q81B* blk = x + (size_t) col * NB + sub / 4;
+        const int* q8 = reinterpret_cast<const int*>(blk->qs) + 2 * (sub % 4);
+        const unsigned dsb = __ldg(reinterpret_cast<const unsigned*>(&blk->ds));
+        xe[i] = make_int4(__ldg(q8), __ldg(q8 + 1),
+                          __float_as_int(__low2float(*reinterpret_cast<const half2*>(&dsb))), 0);
+    }
+    if (tid < ncols) thr[tid] = __ldcg(&vs->thr[tid]);
+    if (tid == 0) count = 0u;
+    __syncthreads();
+    const int n4 = n_out / 4;
+    const int total = ncols * n4;
+    constexpr int step = VRESCORE;
+    for (int i0 = cf * n4 + (int) blockIdx.x * step; i0 < total; i0 += (int) gridDim.x * step) {
+        const int i = i0 + tid;
+        unsigned m = 0u;
+        int col = 0, r4 = 0;
+        if (i < total) {
+            col = i / n4;
+            r4 = i - col * n4;
+            const float4 v = __ldcg(reinterpret_cast<const float4*>(y + (size_t) col * n_out) + r4);
+            const float th = thr[col];
+            m = (v.x >= th ? 1u : 0u) | (v.y >= th ? 2u : 0u) | (v.z >= th ? 4u : 0u) | (v.w >= th ? 8u : 0u);
+        }
+        const int cnt = __popc(m);
+        int pre = cnt;
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int u = __shfl_up_sync(0xffffffffu, pre, o);
+            if (lane >= o) pre += u;
+        }
+        const int wtot = __shfl_sync(0xffffffffu, pre, 31);
+        bool full = false;
+        if (wtot > 0) {
+            unsigned base = 0;
+            if (lane == 31) base = atomicAdd(&count, (unsigned) wtot);
+            base = __shfl_sync(0xffffffffu, base, 31);
+            full = base + (unsigned) wtot > (unsigned) (VLIST - 4 * step);
+            base += (unsigned) (pre - cnt);
+            for (int b = 0; b < 4; ++b)
+                if (m & (1u << b)) list[base++] = ((uint32_t) col << 24) | (uint32_t) (4 * r4 + b);
+        }
+        if (__syncthreads_or(full) || i0 + (int) gridDim.x * step >= total) {
+            const unsigned n = count;
+            if (n > 0) {
+                Q80Row<NB> cur, nxt;
+                if ((unsigned) warp < n) {
+                    const uint32_t e0 = list[warp];
+                    q80_row_load<NB, PL>(head + (size_t) (e0 & 0xffffffu) * NB, lane, cur);
+                }
+                for (unsigned c = (unsigned) warp; c < n; c += VRESCORE / 32) {
+                    const uint32_t e = list[c];
+                    if (c + (VRESCORE / 32) < n) {
+                        const uint32_t en = list[c + (VRESCORE / 32)];
+                        q80_row_load<NB, PL>(head + (size_t) (en & 0xffffffu) * NB, lane, nxt);
+                    }
+                    const int row = (int) (e & 0xffffffu), cc = (int) (e >> 24);
+                    const float v = q80_row_dot<NB>(cur, xe + (size_t) cc * NB * 4, lane);
+                    if (lane == 0) y[(size_t) cc * n_out + row] = v;
+                    cur = nxt;
+                }
+            }
+            __syncthreads();
+            if (tid == 0) count = 0u;
+            __syncthreads();
+        }
+    }
+}
+
+// Per-column rescore for wide windows (9..32 columns): blockIdx.y selects the column so each block holds only one
+// column's xe[NB * 4] (~4 KiB) in shared memory.
+template <int N_IN, bool PL>
+__global__ void __launch_bounds__(VRESCORE) q80_screen_vrescore_col_kernel(const Q80B* __restrict__ head,
+                                                                           const Q81B* __restrict__ x,
+                                                                           float* __restrict__ y, int n_out,
+                                                                           const VScratch* __restrict__ vs,
+                                                                           const int* __restrict__ col_from) {
+    constexpr int NB = N_IN / 32;
+    __shared__ __align__(16) int4 xe[NB * 4];
+    __shared__ uint32_t list[VLIST];
+    __shared__ unsigned count;
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, col = (int) blockIdx.y;
+    pdl_wait();
+    const int cf = col_from != nullptr ? max(0, *(volatile const int*) col_from) : 0;
+    if (col < cf) return;
+    const Q81B* xc = x + (size_t) col * NB;
+    for (int i = tid; i < NB * 4; i += blockDim.x) {
+        const Q81B* blk = xc + i / 4;
+        const int* q8 = reinterpret_cast<const int*>(blk->qs) + 2 * (i % 4);
+        const unsigned dsb = __ldg(reinterpret_cast<const unsigned*>(&blk->ds));
+        xe[i] = make_int4(__ldg(q8), __ldg(q8 + 1),
+                          __float_as_int(__low2float(*reinterpret_cast<const half2*>(&dsb))), 0);
+    }
+    const float th = __ldcg(&vs->thr[col]);
+    if (tid == 0) count = 0u;
+    __syncthreads();
+    float* yc = y + (size_t) col * n_out;
+    const int n4 = n_out / 4;
+    constexpr int step = VRESCORE;
+    for (int i0 = (int) blockIdx.x * step; i0 < n4; i0 += (int) gridDim.x * step) {
+        const int r4 = i0 + tid;
+        unsigned m = 0u;
+        if (r4 < n4) {
+            const float4 v = __ldcg(reinterpret_cast<const float4*>(yc) + r4);
+            m = (v.x >= th ? 1u : 0u) | (v.y >= th ? 2u : 0u) | (v.z >= th ? 4u : 0u) | (v.w >= th ? 8u : 0u);
+        }
+        const int cnt = __popc(m);
+        int pre = cnt;
+#pragma unroll
+        for (int o = 1; o < 32; o <<= 1) {
+            const int u = __shfl_up_sync(0xffffffffu, pre, o);
+            if (lane >= o) pre += u;
+        }
+        const int wtot = __shfl_sync(0xffffffffu, pre, 31);
+        bool full = false;
+        if (wtot > 0) {
+            unsigned base = 0;
+            if (lane == 31) base = atomicAdd(&count, (unsigned) wtot);
+            base = __shfl_sync(0xffffffffu, base, 31);
+            full = base + (unsigned) wtot > (unsigned) (VLIST - 4 * step);
+            base += (unsigned) (pre - cnt);
+            for (int b = 0; b < 4; ++b)
+                if (m & (1u << b)) list[base++] = (uint32_t) (4 * r4 + b);
+        }
+        if (__syncthreads_or(full) || i0 + (int) gridDim.x * step >= n4) {
+            const unsigned n = count;
+            if (n > 0) {
+                Q80Row<NB> cur, nxt;
+                if ((unsigned) warp < n) q80_row_load<NB, PL>(head + (size_t) list[warp] * NB, lane, cur);
+                for (unsigned c = (unsigned) warp; c < n; c += VRESCORE / 32) {
+                    const uint32_t row = list[c];
+                    if (c + (VRESCORE / 32) < n)
+                        q80_row_load<NB, PL>(head + (size_t) list[c + (VRESCORE / 32)] * NB, lane, nxt);
+                    const float v = q80_row_dot<NB>(cur, xe, lane);
+                    if (lane == 0) yc[row] = v;
+                    cur = nxt;
+                }
+            }
+            __syncthreads();
+            if (tid == 0) count = 0u;
+            __syncthreads();
+        }
+    }
+}
+
+template <int N_IN>
+size_t vrescore_smem(int ncols) {
+    return (size_t) ncols * (N_IN / 32) * 4 * sizeof(int4) + VLIST * sizeof(uint32_t);
+}
+
+template <int N_IN>
+int vscore_grid(int n_out) {
+    static std::atomic<int> grid_max[64];
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) dev = 0;
+    int gm = grid_max[dev].load(std::memory_order_acquire);
+    if (gm == 0) {
+        int sms = 0, per_sm = 0;
+        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q80_screen_vscore_kernel<N_IN, 8>, 128, 0);
+        gm = (sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1);
+        grid_max[dev].store(gm, std::memory_order_release);
+    }
+    const int tiles = (int) px::tiles(n_out);
+    return tiles < gm ? tiles : gm;
+}
+
+template <int N_IN>
+int vscore_mma_grid(int n_out) {
+    static std::atomic<int> grid_max[64];
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) dev = 0;
+    int gm = grid_max[dev].load(std::memory_order_acquire);
+    if (gm == 0) {
+        int sms = 0, per_sm = 0;
+        cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, q80_screen_vscore_mma_kernel<N_IN>, 128, 0);
+        gm = (sms > 0 ? sms : 1) * (per_sm > 0 ? per_sm : 1);
+        grid_max[dev].store(gm, std::memory_order_release);
+    }
+    const int tiles = (int) px::tiles(n_out);
+    return tiles < gm ? tiles : gm;
+}
+
+template <int N_IN, int NC>
+void launch_vscore(const void* screen, const void* x, float* y, int n_out, VScratch* vs, const int* col_from,
+                   const int* keep_d, cudaStream_t s) {
+    const unsigned grid = (unsigned) vscore_grid<N_IN>(n_out);
+    const uint4* wq = (const uint4*) screen;
+    const uint32_t* sc = (const uint32_t*) px::scales(const_cast<void*>(screen), n_out, N_IN);
+    launch_pdl(q80_screen_vscore_kernel<N_IN, NC>, dim3(grid), dim3(128), 0, s, wq, sc, (const px::X81*) x, y, n_out,
+               vs, col_from, keep_d);
+}
+
+template <int N_IN, bool PL>
+void launch_vhead(const void* screen, const void* head_q8_0, const void* x_q8_1, float* y, int n_out, int ncols,
+                  void* scratch, cudaStream_t s, const int* col_from, const int* keep_d) {
+    VScratch* vs = (VScratch*) scratch;
+    static int sms[64] = {};
+    static std::atomic<bool> ready[64];
+    static std::mutex mu;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) dev = 0;
+    if (!ready[dev].load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (!ready[dev].load(std::memory_order_relaxed)) {
+            cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev);
+            const cudaError_t ae = cudaFuncSetAttribute(q80_screen_vrescore_kernel<N_IN, PL>,
+                                                        cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                                        (int) vrescore_smem<N_IN>(8));
+            if (ae != cudaSuccess) {
+                basalt::log::error("basalt", "q80_screen_vhead: %s", cudaGetErrorString(ae));
+                std::exit(1);
+            }
+            if (sms[dev] <= 0) sms[dev] = 1;
+            ready[dev].store(true, std::memory_order_release);
+        }
+    }
+    if (ncols <= 8) {
+        switch (ncols) {
+            case 1: launch_vscore<N_IN, 1>(screen, x_q8_1, y, n_out, vs, col_from, keep_d, s); break;
+            case 2: launch_vscore<N_IN, 2>(screen, x_q8_1, y, n_out, vs, col_from, keep_d, s); break;
+            case 3: launch_vscore<N_IN, 3>(screen, x_q8_1, y, n_out, vs, col_from, keep_d, s); break;
+            case 4: launch_vscore<N_IN, 4>(screen, x_q8_1, y, n_out, vs, col_from, keep_d, s); break;
+            case 5: launch_vscore<N_IN, 5>(screen, x_q8_1, y, n_out, vs, col_from, keep_d, s); break;
+            case 6: launch_vscore<N_IN, 6>(screen, x_q8_1, y, n_out, vs, col_from, keep_d, s); break;
+            case 7: launch_vscore<N_IN, 7>(screen, x_q8_1, y, n_out, vs, col_from, keep_d, s); break;
+            default: launch_vscore<N_IN, 8>(screen, x_q8_1, y, n_out, vs, col_from, keep_d, s); break;
+        }
+        launch_pdl(q80_screen_vrescore_kernel<N_IN, PL>, dim3((unsigned) sms[dev]), dim3(VRESCORE),
+                   vrescore_smem<N_IN>(ncols), s, (const Q80B*) head_q8_0, (const Q81B*) x_q8_1, y, n_out, ncols,
+                   (const VScratch*) vs, col_from);
+    } else {
+        const unsigned grid = (unsigned) vscore_mma_grid<N_IN>(n_out);
+        const uint4* wq = (const uint4*) screen;
+        const uint32_t* sc = (const uint32_t*) px::scales(const_cast<void*>(screen), n_out, N_IN);
+        launch_pdl(q80_screen_vscore_mma_kernel<N_IN>, dim3(grid), dim3(128), 0, s, wq, sc, (const px::X81*) x_q8_1, y,
+                   ncols, n_out, vs, col_from, keep_d);
+        const unsigned bpc = (unsigned) std::max(1, (sms[dev] * 2 + ncols - 1) / ncols);
+        launch_pdl(q80_screen_vrescore_col_kernel<N_IN, PL>, dim3(bpc, (unsigned) ncols), dim3(VRESCORE), 0, s,
+                   (const Q80B*) head_q8_0, (const Q81B*) x_q8_1, y, n_out, (const VScratch*) vs, col_from);
+    }
+}
+
 void check(const char* what) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -566,6 +1162,31 @@ void q80_screen_topk(const void* screen, const void* head_q8_0, const void* x_q8
         launch_pdl(q80_screen_topk_kernel<3072, false>, dim3((unsigned) ncols), dim3(512), 0, s, (const Q80B*) head_q8_0,
                    (const Q81B*) x_q8_1, tiles, (const float2*) cand, k, out, stride);
     check("q80_screen_topk");
+}
+
+bool q80_screen_vhead_supported(int n_in, int n_out, int ncols) noexcept {
+    return q80_screen_supported(n_in) && n_out > 0 && (n_out & 3) == 0 && n_out <= (1 << 24) && ncols >= 1 &&
+           ncols <= VMAXCOLS;
+}
+
+size_t q80_screen_vhead_scratch_bytes() noexcept { return sizeof(VScratch); }
+
+void q80_screen_vhead(const void* screen, const void* head_q8_0, const void* x_q8_1, float* y, int n_in, int n_out,
+                      int ncols, void* scratch, void* stream, const int* col_from, const int* keep_d, bool planes) {
+    if (!q80_screen_vhead_supported(n_in, n_out, ncols) || !screen || !head_q8_0 || !x_q8_1 || !y || !scratch) {
+        basalt::log::error("basalt", "q80_screen_vhead: unsupported shape (n_in %d, n_out %d, ncols %d)", n_in, n_out,
+                           ncols);
+        std::exit(1);
+    }
+    check_planes(n_in, planes, "q80_screen_vhead");
+    const cudaStream_t s = (cudaStream_t) stream;
+    if (n_in == 2048 && planes)
+        launch_vhead<2048, true>(screen, head_q8_0, x_q8_1, y, n_out, ncols, scratch, s, col_from, keep_d);
+    else if (n_in == 2048)
+        launch_vhead<2048, false>(screen, head_q8_0, x_q8_1, y, n_out, ncols, scratch, s, col_from, keep_d);
+    else
+        launch_vhead<3072, false>(screen, head_q8_0, x_q8_1, y, n_out, ncols, scratch, s, col_from, keep_d);
+    check("q80_screen_vhead");
 }
 
 }  // namespace basalt::kernels

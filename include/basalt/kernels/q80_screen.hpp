@@ -36,4 +36,18 @@ size_t q80_screen_topk_scratch_bytes(int64_t n_rows, int ncols);
 void q80_screen_topk(const void* screen, const void* head_q8_0, const void* x_q8_1, int n_in, int64_t n_rows, int ncols,
                      int k, void* scratch, float* out, int stride, void* stream, bool planes = false);
 
+/// Whether the verify-window screened Q8_0 head supports this shape (ncols in 1..32, n_out a positive multiple of 4).
+bool q80_screen_vhead_supported(int n_in, int n_out, int ncols) noexcept;
+/// Scratch bytes for q80_screen_vhead (zeroed before the first call; each call leaves it clear for the next).
+size_t q80_screen_vhead_scratch_bytes() noexcept;
+/// Verify-window screened Q8_0 head: sweeps the 2-bit `screen` once for all `ncols` columns (1..32) to write
+/// approximate logits into `y` [ncols][n_out], finds each column's `keep`-th largest 32-row tile maximum minus a
+/// safety margin (default 64 when `keep_d` is null or `*keep_d <= 0`), and rescores every qualifying row with
+/// native_mmvq's exact one-column Q8_0 arithmetic (plain or q80p bit-planes when `planes` is true).  `col_from`
+/// (device pointer, optional): columns below `*col_from` skip exact rescoring (and if `*col_from >= ncols`, the
+/// launch exits early).
+void q80_screen_vhead(const void* screen, const void* head_q8_0, const void* x_q8_1, float* y, int n_in, int n_out,
+                      int ncols, void* scratch, void* stream, const int* col_from = nullptr,
+                      const int* keep_d = nullptr, bool planes = false);
+
 }  // namespace basalt::kernels

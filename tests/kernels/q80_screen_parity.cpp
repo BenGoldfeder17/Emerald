@@ -372,6 +372,117 @@ int main(int argc, char** argv) {
         }
         cudaFree(flush);
     }
+    // 7. verify-window screened Q8_0 head (1..32 columns, both DP4A 1..8 and MMA 9..32 paths)
+    {
+        constexpr int VROWS = 16384;
+        constexpr int VMAX = 32;
+        const int vn = 2048;
+        const size_t vrb = (size_t) (vn / 32) * 34;
+        std::vector<uint8_t> vhw((size_t) VROWS * vrb);
+        std::normal_distribution<float> gnd(0.f, 1.f);
+        for (int r = 0; r < VROWS; ++r) {
+            for (int blk = 0; blk < vn / 32; ++blk) {
+                float wv[32];
+                float am = 0.f;
+                for (int j = 0; j < 32; ++j) { wv[j] = gnd(rng); am = std::max(am, std::fabs(wv[j])); }
+                const float d = am > 0.f ? am / 127.f : 0.f;
+                const float id = d > 0.f ? 1.f / d : 0.f;
+                uint8_t* dst = vhw.data() + ((size_t) r * (vn / 32) + blk) * 34;
+                const __half dh = __float2half(d);
+                std::memcpy(dst, &dh, 2);
+                for (int j = 0; j < 32; ++j) dst[2 + j] = (uint8_t) (int8_t) std::clamp((int) std::lrintf(wv[j] * id), -127, 127);
+            }
+        }
+        void *vw = nullptr, *vsc = nullptr, *vscr = nullptr, *vxq = nullptr;
+        float *vx = nullptr, *vy = nullptr, *vref = nullptr;
+        int *vkeep = nullptr, *vcf = nullptr;
+        ck(cudaMalloc(&vw, vhw.size()), "vw");
+        ck(cudaMemcpy(vw, vhw.data(), vhw.size(), cudaMemcpyHostToDevice), "vw up");
+        ck(cudaMalloc(&vsc, k::q80_screen_bytes(vn, VROWS)), "vsc");
+        ck(cudaMalloc(&vscr, k::q80_screen_vhead_scratch_bytes()), "vscr");
+        ck(cudaMemset(vscr, 0, k::q80_screen_vhead_scratch_bytes()), "vscr zero");
+        ck(cudaMalloc(&vx, (size_t) VMAX * vn * 4), "vx");
+        ck(cudaMalloc(&vxq, k::native_q8_1_bytes(vn, VMAX)), "vxq");
+        ck(cudaMalloc(&vy, (size_t) VMAX * VROWS * 4), "vy");
+        ck(cudaMalloc(&vref, (size_t) VMAX * VROWS * 4), "vref");
+        ck(cudaMalloc(&vkeep, 4), "vkeep");
+        ck(cudaMalloc(&vcf, 4), "vcf");
+        k::q80_screen_pack(vw, vn, VROWS, vsc, s, false);
+        std::vector<float> hvx((size_t) VMAX * vn);
+        for (int c = 0; c < VMAX; ++c) {
+            for (int j = 0; j < vn; ++j) hvx[(size_t) c * vn + j] = gnd(rng) * 0.25f;
+            const int r0 = (c * 503 + 17) % VROWS;
+            const int r1 = (c * 997 + 41) % VROWS;
+            for (int blk = 0; blk < vn / 32; ++blk) {
+                const uint8_t* p0 = vhw.data() + ((size_t) r0 * (vn / 32) + blk) * 34;
+                const uint8_t* p1 = vhw.data() + ((size_t) r1 * (vn / 32) + blk) * 34;
+                __half h0, h1;
+                std::memcpy(&h0, p0, 2); std::memcpy(&h1, p1, 2);
+                const float d0 = __half2float(h0), d1 = __half2float(h1);
+                for (int j = 0; j < 32; ++j)
+                    hvx[(size_t) c * vn + blk * 32 + j] += 0.04f * d0 * (float) (int8_t) p0[2 + j]
+                                                         + 0.03f * d1 * (float) (int8_t) p1[2 + j];
+            }
+        }
+        ck(cudaMemcpy(vx, hvx.data(), hvx.size() * 4, cudaMemcpyHostToDevice), "vx up");
+        k::native_quantize_q8_1(vx, vxq, vn, VMAX, s);
+        for (int c = 0; c < VMAX; ++c)
+            k::native_mmvq(8, vw, (const char*) vxq + (size_t) c * k::native_q8_1_bytes(vn, 1),
+                           vref + (size_t) c * VROWS, vn, VROWS, 1, s);
+        std::vector<float> href((size_t) VMAX * VROWS), hgot((size_t) VMAX * VROWS);
+        ck(cudaStreamSynchronize(s), "vref sync");
+        ck(cudaMemcpy(href.data(), vref, href.size() * 4, cudaMemcpyDeviceToHost), "href");
+        int vdiff = 0;
+        for (int kv : {1, 20, 64, 0}) {
+            const int check_k = kv > 0 ? kv : 64;
+            ck(cudaMemcpy(vkeep, &kv, 4, cudaMemcpyHostToDevice), "vkeep");
+            for (int nc : {1, 2, 4, 8, 9, 16, 32}) {
+                k::q80_screen_vhead(vsc, vw, vxq, vy, vn, VROWS, nc, vscr, s, nullptr, vkeep, false);
+                ck(cudaStreamSynchronize(s), "vhead sync");
+                ck(cudaMemcpy(hgot.data(), vy, (size_t) nc * VROWS * 4, cudaMemcpyDeviceToHost), "hgot");
+                for (int c = 0; c < nc; ++c) {
+                    const float* r = href.data() + (size_t) c * VROWS;
+                    const float* g = hgot.data() + (size_t) c * VROWS;
+                    std::vector<int> idx(VROWS);
+                    for (int i = 0; i < VROWS; ++i) idx[i] = i;
+                    std::partial_sort(idx.begin(), idx.begin() + check_k, idx.end(),
+                                      [&](int a0, int b0) { return r[a0] > r[b0] || (r[a0] == r[b0] && a0 < b0); });
+                    std::vector<int> gidx(VROWS);
+                    for (int i = 0; i < VROWS; ++i) gidx[i] = i;
+                    std::partial_sort(gidx.begin(), gidx.begin() + check_k, gidx.end(),
+                                      [&](int a0, int b0) { return g[a0] > g[b0] || (g[a0] == g[b0] && a0 < b0); });
+                    for (int j = 0; j < check_k; ++j)
+                        if (gidx[j] != idx[j] || std::memcmp(&g[idx[j]], &r[idx[j]], 4) != 0) ++vdiff;
+                }
+            }
+        }
+        // also check col_from skipping early columns and full early exit
+        {
+            const int kv = 1, cf = 3;
+            ck(cudaMemcpy(vkeep, &kv, 4, cudaMemcpyHostToDevice), "vkeep cf");
+            ck(cudaMemcpy(vcf, &cf, 4, cudaMemcpyHostToDevice), "vcf");
+            k::q80_screen_vhead(vsc, vw, vxq, vy, vn, VROWS, 8, vscr, s, vcf, vkeep, false);
+            ck(cudaStreamSynchronize(s), "vhead cf sync");
+            ck(cudaMemcpy(hgot.data(), vy, (size_t) 8 * VROWS * 4, cudaMemcpyDeviceToHost), "hgot cf");
+            for (int c = cf; c < 8; ++c) {
+                const float* r = href.data() + (size_t) c * VROWS;
+                const float* g = hgot.data() + (size_t) c * VROWS;
+                const int br = (int) (std::max_element(r, r + VROWS) - r);
+                const int bg = (int) (std::max_element(g, g + VROWS) - g);
+                if (bg != br || std::memcmp(&g[br], &r[br], 4) != 0) ++vdiff;
+            }
+            const int cf_all = 8;
+            ck(cudaMemcpy(vcf, &cf_all, 4, cudaMemcpyHostToDevice), "vcf all");
+            k::q80_screen_vhead(vsc, vw, vxq, vy, vn, VROWS, 8, vscr, s, vcf, vkeep, false);
+            k::q80_screen_vhead(vsc, vw, vxq, vy, vn, VROWS, 8, vscr, s, nullptr, vkeep, false);
+            ck(cudaStreamSynchronize(s), "vhead post-skip sync");
+        }
+        std::printf("q80_screen_vhead (n_in=2048, ncols 1..32, keep 1/20/64/0, col_from): %s (%d differ)\n",
+                    vdiff ? "FAIL" : "bitwise", vdiff);
+        if (vdiff) fail = 1;
+        cudaFree(vw); cudaFree(vsc); cudaFree(vscr); cudaFree(vx); cudaFree(vxq);
+        cudaFree(vy); cudaFree(vref); cudaFree(vkeep); cudaFree(vcf);
+    }
     ck(cudaGetLastError(), "end");
     free_head(h);
     std::printf("%s\n", fail ? "q80_screen_parity: FAIL" : "q80_screen_parity: OK");

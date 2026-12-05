@@ -17,6 +17,7 @@
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/q80_screen.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
@@ -271,13 +272,16 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         sh_gate_ = b.take<float>(T * (uint64_t) g.ffn_width());
         sh_up_ = b.take<float>(T * (uint64_t) g.ffn_width()); sh_g_ = b.take<float>(T + 4);
         head_logits_ = b.take<float>(T * (uint64_t) n_vocab_);
-        if (head_ != nullptr && head_->vproxy() != nullptr) {
-            vhead_scratch_ = b.take<uint8_t>(basalt::kernels::q6k_vhead_scratch_bytes());
-            head_from_d_ = b.take<int32_t>(4);
-        }
-        if (head_ != nullptr && head_->planes()) {
-            vhead_scratch_ = b.take<uint8_t>(basalt::kernels::q80p_vhead_scratch_bytes());
-            head_keep_d_ = b.take<int32_t>(1);
+        if (head_ != nullptr && (head_->vproxy() != nullptr || head_->planes())) {
+            size_t vs = 0;
+            if (head_->vproxy() != nullptr)
+                vs = std::max(vs, std::max(basalt::kernels::q6k_vhead_scratch_bytes(),
+                                           basalt::kernels::q80_screen_vhead_scratch_bytes()));
+            if (head_->planes()) vs = std::max(vs, basalt::kernels::q80p_vhead_scratch_bytes());
+            vhead_scratch_ = b.take<uint8_t>(vs);
+            if (head_->vproxy() != nullptr) head_from_d_ = b.take<int32_t>(4);
+            if (head_->planes() || (head_->type() == 8 && head_->vproxy() != nullptr))
+                head_keep_d_ = b.take<int32_t>(1);
         }
         hist_snap_ = b.take<float>(T * HS);
         ple_win_ = b.take<float>(2 * T * HC * N);

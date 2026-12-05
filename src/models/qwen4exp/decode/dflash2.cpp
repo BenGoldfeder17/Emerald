@@ -512,8 +512,13 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string& 
     bool ok = true;
     const int B = c_.block;
     if (head->type() == kGgmlQ8_0 && kernels::q80_screen_supported((int) n_embd_)) {   // screened through a 2-bit copy
-        screen_ = dev(kernels::q80_screen_bytes((int) n_embd_, n_vocab), ok);
         screen_scr_ = dev(kernels::q80_screen_topk_scratch_bytes(n_vocab, rows_max_), ok);
+        if (head->vproxy() != nullptr) {   // share the head's already-packed 2-bit screen (zero extra VRAM)
+            screen_ = head->vproxy();
+            if (!ok) { err = "dflash2: out of device memory for the head screen scratch"; return false; }
+            return true;
+        }
+        screen_ = dev(kernels::q80_screen_bytes((int) n_embd_, n_vocab), ok);
         if (!ok) { err = "dflash2: out of device memory for the head's 2-bit copy"; return false; }
         kernels::q80_screen_pack(head->weights(), (int) n_embd_, n_vocab, screen_, nullptr, head->planes());
         if (cudaDeviceSynchronize() != cudaSuccess) { err = "dflash2: the head's 2-bit copy failed"; return false; }

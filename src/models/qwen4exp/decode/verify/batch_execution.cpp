@@ -12,6 +12,8 @@
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+#include "basalt/kernels/q80_screen.hpp"
+#include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
@@ -171,7 +173,23 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
         return false;
     }
     order_after_commit();
-    set_head_keep(0);   // the slots sample with their own parameters: every row exact
+    int batch_keep = 0;
+    if (head_ != nullptr && head_->type() == 8 && head_->vproxy() != nullptr && hs_rows_ == 0 &&
+        basalt::kernels::q80_screen_vhead_supported((int) g.n_embd, (int) n_vocab_, R)) {
+        batch_keep = 1;
+        for (int t = 0; t < R; ++t) {
+            const basalt::kernels::SamplerParams& sp = slot_sp_[(size_t) last_rows_[t]];
+            const bool pen = bh_d_ != nullptr && sp.penalty_last_n > 0 &&
+                             (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f);
+            if (pen || sp.logit_bias != nullptr) { batch_keep = 0; break; }
+            if (!sp.greedy && sp.temperature > 0.0f) {
+                const int n = basalt::kernels::sampler_list_len(sp.top_k, (int) n_vocab_);
+                if (n > basalt::kernels::kQ80pKeepMax) { batch_keep = 0; break; }
+                if (n > batch_keep) batch_keep = n;
+            }
+        }
+    }
+    set_head_keep(batch_keep);
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
     const cudaError_t le = cudaGraphLaunch(exec_bm_[bkey(R)], cs_);
     if (le != cudaSuccess) {
@@ -306,13 +324,16 @@ bool Verifier::commit_slots_end(std::string& err) {
 }
 
 bool Verifier::sample_rows(int S, std::string& err) {
-    bool any = false, wide = false;
+    bool any = false, need_exact = false;
     for (int t = 0; t < S; ++t) {
         const basalt::kernels::SamplerParams& sp = slot_sp_[(size_t) last_rows_[t]];
-        wide = wide || (!sp.greedy && sp.temperature > 0.0f &&
-                        basalt::kernels::sampler_list_len(sp.top_k, (int) n_vocab_) > basalt::kernels::kSamplerNarrowMax);
+        const bool pen = bh_d_ != nullptr && sp.penalty_last_n > 0 &&
+                         (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f);
+        need_exact = need_exact || pen || sp.logit_bias != nullptr ||
+                     (!sp.greedy && sp.temperature > 0.0f &&
+                      basalt::kernels::sampler_list_len(sp.top_k, (int) n_vocab_) > basalt::kernels::kSamplerNarrowMax);
     }
-    if (wide && !exact_head_rows(S, err)) return false;
+    if (need_exact && !exact_head_rows(S, err)) return false;
     // one launch for the sampled rows: each row its own slot's params and position, as its one-row call had
     std::vector<basalt::kernels::SamplerParams> rows((size_t) S);
     bool pen_any = false;
