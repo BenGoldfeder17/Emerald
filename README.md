@@ -7,38 +7,53 @@ architecture of [Basalt](https://github.com/jesdga95/basalt), Jesús Gulfo's inf
 serves **Qwen4-35B-A3B** (MoE, NVFP4) and **Qwen3.8-27B** (dense, NVFP4) on the laptop's GPU through OpenAI- and
 Anthropic-compatible APIs.
 
-Basalt now supports Windows on Arm and compute capability 12.1 itself. This source is Basalt main with two engine options
-added for the N1X (`--gpu-wait` and `--embedding-gpu`) and configurations measured on the laptop for both packs. The engine,
-its kernels, the server and the model packs are Basalt's work; see [Credits](#credits). Emerald is an independent project by
-[BenGoldfeder17](https://github.com/BenGoldfeder17): it is not part of Basalt, and Basalt's author does not support it.
-The program and its commands keep Basalt's name (`basalt.exe`).
+Basalt now supports Windows on Arm and compute capability 12.1 itself. This source is Basalt main with, on top of it: two
+engine options for the N1X (`--gpu-wait` and `--embedding-gpu`), engine work on the Qwen4-35B-A3B part that was measured on
+the laptop ([what Emerald adds](#what-emerald-adds-to-basalt)), and configurations measured on the laptop for both packs.
+The engine, its kernels, the server and the model packs are Basalt's work; see [Credits](#credits). Emerald is an
+independent project by [BenGoldfeder17](https://github.com/BenGoldfeder17): it is not part of Basalt, and Basalt's author
+does not support it. The program and its commands keep Basalt's name (`basalt.exe`).
 
-Based on Basalt commit [`f16feaf7`](https://github.com/jesdga95/basalt/commit/f16feaf794f3d8caa1887e9bfc076a8f355d7778) of 2026-12-04. Basalt's own
+Based on Basalt commit [`f16feaf7`](https://github.com/jesdga95/basalt/commit/f16feaf794f3d8caa1887e9bfc076a8f355d7778) of 2026-12-04, with Basalt's later fix
+[`9c51e137`](https://github.com/jesdga95/basalt/commit/9c51e137b926d567547fd3631d9d7cbed003e5fe) applied. Basalt's own
 documentation is kept in [`docs/`](docs/) and applies here except where this page says otherwise.
 
-**This page describes two things.** The source in this repository (December 2026) runs both models and has to be
-[built](#build-from-source): there is no prebuilt download of it yet. The prebuilt download on the Releases page is
-[Emerald 0.2.0 of November 2026](#the-november-releases-qwen38-27b-prebuilt), an older engine that runs Qwen3.8-27B only.
+**Emerald 0.3.0** (December 2026) is this source, with a [prebuilt download](#quick-start-prebuilt-030) for both models.
+The [November releases](#the-november-releases-qwen38-27b-prebuilt), 0.1.0 and 0.2.0, were an older engine that runs
+Qwen3.8-27B only; their section is kept below.
 
 ## Qwen4-35B-A3B and Qwen3.8-27B on the N1X
 
-Measured with this source on an HP OmniBook X 14 (RTX Spark N1X, 64 GB of unified memory of which 28,672 MiB are the GPU's
-and 34.7 GB are Windows'), on AC power, thinking off, `"kv": "int8"`, `"gpu-wait": "lazy"`, one request at a time except in the last row:
+Measured with this source on an HP OmniBook X 14 (RTX Spark N1X, 64 GB of unified memory), on AC power, thinking off,
+`"kv": "int8"`, `"gpu-wait": "lazy"`, one request at a time except where a row says otherwise:
 
 | | Qwen4-35B-A3B (262,144 context) | Qwen3.8-27B (131,072 context) |
 |---|---|---|
-| Essay, temperature 0.4 | 88 to 93 tok/s | 32 to 34 tok/s |
-| Code, temperature 0 | 194 to 198 tok/s | 74 to 75 tok/s |
-| First read of an 8,800-token prompt | 2.8 to 2.9 s | 2.6 s |
-| 70,000-token prompt: first read, then a follow-up in the same conversation | 16.9 s, then 0.19 s | not run |
-| Time to first token of a tool call | 0.45 s | 0.54 to 0.60 s |
-| GPU memory after load | 22,238 MiB (21.7 GiB); about 1,900 MiB more with a 70,000-token conversation | 20,282 MiB (19.8 GiB) |
-| Host CPU while generating | 0.55 of a core (1.06 without `gpu-wait lazy`) | 0.4 to 0.5 of a core (1.03 without) |
-| Four requests at once, all tokens together | 136 to 153 tok/s (four different requests), 169 to 180 (four code requests) | 71 to 72 tok/s (four different requests), 165 (four code requests) |
+| Essay, temperature 0.4 | 98 to 112 tok/s | 32 to 34 tok/s |
+| Code, temperature 0 | 205 to 240 tok/s, most runs 232 to 240 | 75 to 77 tok/s |
+| First read of an 8,800-token prompt | 2.2 to 2.9 s | 2.6 to 3.1 s |
+| 70,000-token prompt: first read, then a follow-up in the same conversation | 16.0 s, then 0.16 to 0.18 s | not run |
+| Time to first token of a tool call | 0.49 s, 0.23 s when the prompt was seen before | 0.54 to 0.60 s |
+| GPU memory after load | 21,574 MiB (21.1 GiB); about 700 MiB more with a 70,000-token conversation | 20,282 MiB (19.8 GiB) |
+| Windows RAM free after load, of 34.7 GB | 17.3 to 17.5 GB | not measured with this source |
+| Host CPU while generating | 0.4 to 0.6 of a core | 0.4 to 0.5 of a core (1.03 without `gpu-wait lazy`) |
+| GPU power while generating | 48 to 55 W | 41 to 46 W |
+| Four requests at once, all tokens together | 181 to 183 tok/s (four different requests), 232 (four code requests) | 74 to 75 tok/s (four different requests), 167 (four code requests) |
+| Text at temperature 0, requests at once against each alone | the same | the same |
 
-- The essay figure moves 3 to 5 tok/s between runs of one setting, because it is sampled.
+- **When and how.** The Qwen4-35B-A3B speed, read, tool-call, CPU and power rows are of 2026-12-05: three runs, the laptop's
+  GPU share at 37,376 MiB (Windows 26.2 GB), the server set to two conversations at once and a desktop app open on it. The
+  memory rows, the two at-once rows and the Qwen3.8-27B column are of 2026-12-04: GPU share 28,672 MiB (Windows 34.7 GB),
+  four conversations at once, mostly one run each. The Qwen3.8-27B column was run on the commit before the last one,
+  which changes only the Qwen4 part.
+- The essay figure moves between runs of one setting, because it is sampled; the first run after an idle spell was the
+  slowest for essay and code alike.
+- On Qwen4-35B-A3B one code request already fills each pass through the model with its own drafted tokens, so several code
+  requests at once produce about what one produces alone (232 tok/s together against 205 to 240), each getting its share.
+  Running requests at once saves waiting in a queue there, not time. Qwen3.8-27B does gain: 167 tok/s together against 75
+  to 77 alone.
 - A second question about the same long document in a new conversation is read again from the start by this source
-  (2 to 3 s for 8,800 tokens). The November release answered that case in 0.3 s.
+  (2.2 to 2.3 s for 8,800 tokens). The November release answered that case in 0.3 s.
 - Answer quality was not measured here. For Qwen4-35B-A3B's rounding against BF16 see Basalt's
   [precision page](docs/precision/qwen4-35b-a3b.md).
 
@@ -47,11 +62,44 @@ and 34.7 GB are Windows'), on AC power, thinking off, `"kv": "int8"`, `"gpu-wait
 | | |
 |---|---|
 | Works | **Qwen4-35B-A3B** (`Qwen4-35B-A3B-NVFP4.basalt`, DFlash 2 drafter, 262,144 context, four conversations at once) and **Qwen3.8-27B** (`Qwen3.8-27B-QUASAR-NVFP4.basalt`, DFlash 2 drafter, up to 131,072 context on a 28,672 MiB GPU share): `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache. |
-| Tested on ARM64 | Basalt's CPU test suite (97 tests, five x86-only ones disabled by Basalt on Arm64). At temperature 0, one request at a time: the same text with drafting on and off, and with `--gpu-wait lazy` and without, for an essay, code, a tool call and a JSON-schema request. A 70,000-token prompt and its follow-up. Four requests at once against each alone. |
-| Known difference | With several requests at once, Qwen4-35B-A3B's text at temperature 0 can differ from the same request alone, and from run to run (Basalt's `tools/batch_identity.py` reports it at four slots; Qwen3.8-27B gives the same text either way). It is a last-bit rounding difference between single and batched windows on GPUs with fewer than 160 SMs, which Basalt fixed in [`9c51e137`](https://github.com/jesdga95/basalt/commit/9c51e137b926d567547fd3631d9d7cbed003e5fe), after the commit this source is based on. With that commit applied on the test laptop the texts are the same again; it is not in this source yet. |
+| Tested on ARM64 | Basalt's CPU test suite (97 tests, five x86-only ones disabled by Basalt on Arm64). At temperature 0, one request at a time: the same text with drafting on and off, and with `--gpu-wait lazy` and without, for an essay, code, a tool call and a JSON-schema request. Seeded sampling and schema- or tool-constrained requests (9 cases) against the engine before Emerald's Qwen4 work: identical. A 70,000-token prompt and its follow-up; three 193,000-token conversations answering at once. Requests at once against each alone: the same text, through the server (12 of 12 requests, on two days) and with Basalt's `tools/batch_identity.py` at two and four slots. |
+| Changed in 0.3.0 | Earlier December source gave Qwen4-35B-A3B a text at temperature 0 that could differ between a request alone and the same request beside others: a last-bit rounding difference between single and batched windows on GPUs with fewer than 160 SMs. Basalt fixed it in [`9c51e137`](https://github.com/jesdga95/basalt/commit/9c51e137b926d567547fd3631d9d7cbed003e5fe), which is in this source. The fix changes the single window, so a request alone at temperature 0 does not give the text it gave with the earlier source. |
 | Not tested | Qwen3.8-Flash-Next (the same model part as Qwen4-35B-A3B, never loaded here), Basalt's other models (not built here), image and video input, more than one GPU, and the upstream BF16 perplexity gate. |
 
 Everything here was built and measured on one laptop. Please report problems with Emerald in this repository, not to Basalt.
+
+## Quick start (prebuilt 0.3.0)
+
+No compiler is needed. You need an RTX Spark laptop with the N1X chip running Windows 11 on Arm, a current NVIDIA driver, an
+ARM64 Python 3.10 or newer, and about 50 GB of free disk for the Qwen4-35B-A3B pack.
+
+1. Download `emerald-v0.3.0-windows-arm64.zip` from [Releases](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.3.0)
+   and unzip it. The executables are not code-signed.
+2. Add NVIDIA's cuBLAS library, which the engine loads at start. Download the `libcublas` archive from
+   <https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-arm64/> and copy `cublas64_13.dll` and
+   `cublasLt64_13.dll` from its `bin\arm64` folder into the unzipped folder's `bin`, beside `basalt.exe`.
+3. In a command prompt in the unzipped folder, set up the server's Python environment and download the model pack (46 GB)
+   from the Basalt author's Hugging Face repository:
+
+   ```bat
+   py -3 -m venv .venv
+   .venv\Scripts\pip install -r requirements.txt huggingface_hub
+   .venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir models
+   ```
+
+4. Start it:
+
+   ```bat
+   bin\basalt.exe serve --config basalt_config.json
+   ```
+
+The model loads in 15 to 20 seconds. The API is then at `http://127.0.0.1:8080/v1` and the web UI at
+`http://127.0.0.1:8080/`. If Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install Microsoft's
+[Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe). The download's `basalt_config.json` is the
+one in this repository ([Configuration](#configuration)); for Qwen3.8-27B see the note there.
+
+Coming from 0.2.0: the config keys changed with Basalt's new server. `parallel` is now `max-running`, `max-context` is the
+context of one conversation instead of a total shared by the slots, and a key the engine does not know stops the start.
 
 ## Build from source
 
@@ -128,13 +176,14 @@ The repository's `basalt_config.json` is the Qwen4-35B-A3B configuration measure
 ```
 
 - **Context and conversations:** `max-context` is the context of one conversation and `max-running` the number of
-  conversations served at once. The memory for them grows as they are used: about 800 MiB of GPU memory per 70,000 tokens
+  conversations served at once. The memory for them grows as they are used: about 700 MiB of GPU memory per 70,000 tokens
   held.
-- **Windows RAM:** with the engine's own defaults it page-locked 10 to 13 GiB of the model's experts in RAM on this laptop
-  and left Windows 3 GB; one start then failed its first request. `"ram-reserve-mib": 4096` with `"resident-budget-gib": 6`
-  caps that copy at 6 GiB and leaves Windows about 13 GB. A 70,000-token prompt is then read about 7% slower than with a
-  13 GiB copy; everyday speeds are the same. Do not raise `ram-reserve-mib` towards the free RAM: the engine also uses it
-  as a floor while serving and holds requests back when free RAM is below it.
+- **Windows RAM:** this source keeps no copy of the model's experts in RAM when all of them fit in GPU memory, which they
+  do on the N1X at both GPU shares tried (28,672 and 37,376 MiB). Windows then keeps 17.3 to 17.5 GB of 34.7 free after
+  the load. Before this change the engine's defaults page-locked 10 to 13 GiB of experts in RAM here and left Windows
+  3 GB. `resident-budget-gib` caps that copy where one is still made (a GPU share too small for all the experts) and does
+  nothing otherwise. Do not raise `ram-reserve-mib` towards the free RAM: the engine also uses it as a floor while serving
+  and holds requests back when free RAM is below it.
 - **Qwen3.8-27B:** set `model` to `models/Qwen3.8-27B-QUASAR-NVFP4.basalt` (`hf download jesdga/Qwen3.8-27B-Basalt
   Qwen3.8-27B-QUASAR-NVFP4.basalt --local-dir models`, 21 GB), `max-context` to 131072 and leave `resident-budget-gib`
   out. On a 28,672 MiB GPU share the engine does not start this model at 262,144.
@@ -142,22 +191,66 @@ The repository's `basalt_config.json` is the Qwen4-35B-A3B configuration measure
 - **Everything else:** Basalt's [configuration](docs/configuration/index.md), [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md)
   and [Qwen3.8-27B](docs/models/qwen38-27b.md) pages.
 
-## Options added for the N1X
+## What Emerald adds to Basalt
+
+### Options for the N1X
 
 Each is a command-line flag and, without the dashes, a key in the config's `engine` section. Both are off unless set.
 
-| Option | What it does | Measured on the N1X with this source |
+| Option | What it does | Measured on the N1X |
 |---|---|---|
-| `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | Qwen4-35B-A3B: the engine's processes use 0.55 of a core while generating instead of 1.06, with the same text at temperature 0; code is 2% slower (194 against 198 tok/s). Qwen3.8-27B: 0.38 to 0.48 of a core instead of 1.03, and about 5% slower in one run each (essay 32.4 against 34.1 tok/s, code 74.6 against 78.8). |
-| `--embedding-gpu` | Qwen3.8-27B only: keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | At 65,536 context the model takes 22,709 MiB of GPU memory with it, and the text at temperature 0 is the same. At 131,072 with four conversations the start stops, 212 MiB short: leave it off above 65,536. |
+| `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | Qwen4-35B-A3B: the engine's processes use 0.55 of a core while generating instead of 1.06, with the same text at temperature 0; code is 2% slower (194 against 198 tok/s, before the work below). Qwen3.8-27B: 0.38 to 0.48 of a core instead of 1.03, and about 5% slower in one run each (essay 32.4 against 34.1 tok/s, code 74.6 against 78.8). |
+| `--embedding-gpu` | Qwen3.8-27B only: keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | At 65,536 context the model takes 22,709 MiB of GPU memory with it, and the text at temperature 0 is the same. At 131,072 with four conversations on a 28,672 MiB GPU share the start stops, 212 MiB short: leave it off above 65,536 there. |
+
+### Engine work on the Qwen4-35B-A3B part (0.3.0)
+
+Ten commits on Basalt's Qwen4 code and its server, measured together on the laptop. "Before" is Basalt `f16feaf7` with the two
+options above, which was this repository's source until 0.3.0. Both columns: 2026-12-04, GPU share 28,672 MiB, Windows
+34.7 GB, four conversations at once, one run each unless a range is given.
+
+| Qwen4-35B-A3B | Before | With the ten commits |
+|---|---|---|
+| Essay, temperature 0.4 | 88 to 93 tok/s | 113 tok/s |
+| Code, temperature 0 | 194 to 198 tok/s | 243 tok/s |
+| Windows RAM free after load | 11.0 to 12.2 GB | 17.3 to 17.5 GB |
+| GPU memory after load | 22,062 to 22,110 MiB | 21,574 MiB |
+| Four code requests at once, all tokens together | 169 to 180 tok/s | 228 tok/s |
+| Four different requests at once, all tokens together | 136 to 153 tok/s | 166 to 177 tok/s |
+| Three 193,000-token conversations answering at once, plus a code request | 63 s; one conversation dropped for lack of RAM and read again | 9.3 s; none dropped |
+| Read of a 193,000-token prompt | 50.2 to 51.8 s | 48.3 to 50.3 s |
+| Text at temperature 0, seeded sampling, schema- and tool-constrained requests | reference | identical |
+
+What they change:
+
+- **Memory.** No copy of the experts in RAM when all of them are in GPU memory, and prompt reads keep their buffers in free
+  GPU memory instead of borrowing room from the expert cache. This is what frees the 5 to 6 GB of Windows RAM and lets
+  long conversations be kept instead of dropped.
+- **Conversations and slots.** The server continues a conversation in its own slot when a checkpoint covers at least half
+  of what the slot holds, instead of reading it again from the start in another slot.
+- **Drafting.** The DFlash 2 drafter's projections are held as NVFP4, its passes are captured as CUDA graphs, and several
+  conversations draft in one pass.
+- **Output head.** A 2-bit copy of the head scores every token first, and the likeliest ones (at least the top 64, with a
+  safety margin) are then computed exactly. Greedy output, and sampled output with top-k 20, 40 and 100, were identical to
+  the unscreened head in the 9 cases above. Tokens outside the exactly computed set keep approximate scores, so sampling
+  with no top-k limit may differ from the unscreened head (Qwen4-35B-A3B's own default is top-k 20).
+- **Kernels.** The expert router and the experts' input quantization run as one kernel, as do the `k8v5` attention append
+  and read (`--kv k8v5` is experimental and was not measured here). The last commit, grouped expert kernels for the
+  2,048 by 512 shape, showed no gain beyond the spread between runs.
+- **New flags, not measured here.** `--prefill-mmq` forces the 4-bit-weight, 8-bit-activation path for prompt reads; the
+  converter takes `--experts-mxfp8`, `--no-mtp` and `--dense-q8-0` on its own for Qwen4 checkpoints.
+
+Basalt's fix `9c51e137` came on top of the ten; the figures in the first table of this page are with it. Basalt has since
+done some of the same things on its own main branch (the NVFP4 drafter, `k8v5` in batch windows); this source is based on
+`f16feaf7` and does not have Basalt's versions.
 
 ## The November releases: Qwen3.8-27B, prebuilt
 
 Emerald 0.1.0 and 0.2.0 were a port of an earlier Basalt to Windows on Arm, with changes of their own to its dense-model
 engine. Basalt has since added Windows on Arm support and a new server for the dense model, and the source above follows
 Basalt instead. The 0.2.0 engine's own batching, its periodic checkpoints and its relaxed-drafting option for the dense model
-are therefore not in this source. **Everything from here to [Other N1X projects](#other-n1x-projects-built-on-basalt)
-describes the 0.2.0 download** (tag [`v0.2.0`](https://github.com/BenGoldfeder17/Emerald/tree/v0.2.0)), not the source above.
+are therefore not in this source or in 0.3.0. **Everything from here to
+[Other N1X projects](#other-n1x-projects-built-on-basalt) describes the 0.2.0 download** (tag
+[`v0.2.0`](https://github.com/BenGoldfeder17/Emerald/tree/v0.2.0)), not the source above or the 0.3.0 download.
 
 ### Quick start with the prebuilt download
 
@@ -188,8 +281,8 @@ The model loads in about 12 seconds. The API is then at `http://127.0.0.1:8080/v
 If Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install Microsoft's
 [Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe).
 
-The download carries its own `basalt_config.json`, the configuration used on the test laptop. The one in this repository is
-for the source above: do not use it with the download.
+The 0.2.0 download carries its own `basalt_config.json`, the configuration used on the test laptop. The one in this
+repository is for the source above and 0.3.0: do not use it with the 0.2.0 download.
 
 ```json
 {
@@ -333,8 +426,8 @@ its own:
   Flash-Next and the 27B, measured on a 128 GB N1X.
 
 For Flash-Next or Linux, use Basalt itself or one of them. Emerald has been run only with Qwen4-35B-A3B and Qwen3.8-27B on
-Windows; what it adds is the two options above, configurations measured on a 64 GB laptop and the November prebuilt
-download. It shares no code with either project.
+Windows; what it adds is the two options and the Qwen4 engine work above, configurations measured on a 64 GB laptop and
+the prebuilt downloads. It shares no code with either project.
 
 ## Credits
 
@@ -351,8 +444,8 @@ download. It shares no code with either project.
   [RadixArk](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)'s DFlash 2 drafter. Qwen3.8-27B is in
   [QUASAR-QAT](https://huggingface.co/QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4)'s NVFP4 form, with
   [z-lab](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)'s DFlash 2 drafter. All are under the licences on their cards.
-- Emerald itself (the two options above, the measured configurations and the November port and prebuilt download) is by
-  [BenGoldfeder17](https://github.com/BenGoldfeder17).
+- Emerald itself (the two options and the Qwen4 engine work above, the measured configurations, the November port and the
+  prebuilt downloads) is by [BenGoldfeder17](https://github.com/BenGoldfeder17).
 
 ## License
 
