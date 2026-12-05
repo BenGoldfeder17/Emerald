@@ -170,13 +170,14 @@ def add_dflash2(a, source_record=None) -> None:
                          int(kv["qwen4exp.block_count"]))
     if source_record is not None:
         meta.setdefault("sources", []).append(source_record(src))
-    with tempfile.NamedTemporaryFile(dir=pack.parent, prefix=".dflash2-", suffix=".bin") as tmp:
-        write_section(src, rec["tensors"], tmp)
-        tmp.flush()
-        rec["bytes"] = tmp.tell()
+    with tempfile.TemporaryDirectory(dir=pack.parent, prefix=".dflash2-") as td:
+        tmp_path = Path(td) / "section.bin"
+        with open(tmp_path, "wb") as tmp:
+            write_section(src, rec["tensors"], tmp)
+            rec["bytes"] = tmp.tell()
         meta["dflash2"] = rec
         try:
-            append_section(str(pack), SECTION, tmp.name, json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), a.undo_dir)
+            append_section(str(pack), SECTION, str(tmp_path), json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), a.undo_dir)
         except (ValueError, FileExistsError) as e:
             die(str(e))
     m = ModelFile(str(pack))
