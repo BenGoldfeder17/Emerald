@@ -301,13 +301,16 @@ bool Verifier::commit_slots_end(std::string& err) {
 }
 
 bool Verifier::sample_rows(int S, std::string& err) {
-    bool any = false, wide = false;
+    bool any = false, need_exact = false;
     for (int t = 0; t < S; ++t) {
         const basalt::kernels::SamplerParams& sp = slot_sp_[(size_t) last_rows_[t]];
-        wide = wide || (!sp.greedy && sp.temperature > 0.0f &&
-                        basalt::kernels::sampler_list_len(sp.top_k, (int) n_vocab_) > basalt::kernels::kSamplerNarrowMax);
+        const bool pen = bh_d_ != nullptr && sp.penalty_last_n > 0 &&
+                         (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f);
+        need_exact = need_exact || pen || sp.logit_bias != nullptr ||
+                     (!sp.greedy && sp.temperature > 0.0f &&
+                      basalt::kernels::sampler_list_len(sp.top_k, (int) n_vocab_) > basalt::kernels::kSamplerNarrowMax);
     }
-    if (wide && !exact_head_rows(S, err)) return false;
+    if (need_exact && !exact_head_rows(S, err)) return false;
     for (int t = 0; t < S; ++t) {
         basalt::kernels::SamplerParams sp = slot_sp_[(size_t) last_rows_[t]];
         const bool pen = bh_d_ != nullptr && sp.penalty_last_n > 0;
