@@ -34,6 +34,7 @@ namespace detail {
 int64_t g_stream_all_min = Prefill::kStreamAllMinDefault;
 int g_ring_depth = kPrefillRingDeep;
 double g_pinned_share = 1.0;
+bool g_prefill_mmq = false;
 // Whether the fused experts' buffers apply: a streamed chunk of a pack the fused kernels cover.
 bool fused_ring() {
     if (!fused::enabled()) return false;
@@ -154,6 +155,7 @@ struct MoeBufs { size_t gu, h, xq, hq; };
 // An NVFP4 pack's prompt experts run on the FP4 tensor cores: the activation planes, token scales and tile tables sit
 // in Xq (the layer's token planes) and Hq (H planes).
 bool fp4_pack() {
+    if (g_prefill_mmq) return false;
     static const bool any = [] {
         const auto& lay = basalt::kernels::cpu::expert_layout();
         if (!lay.native) return false;
@@ -172,6 +174,7 @@ size_t fp4_h_bytes(size_t rows) {
 }
 // Every layer's experts are NVFP4 on the FP4 path, so a chunk of FP4_MIN_TOKENS or more never runs MMQ.
 bool fp4_every_layer() {
+    if (g_prefill_mmq) return false;
     static const bool all = [] {
         const auto& lay = basalt::kernels::cpu::expert_layout();
         const MmqPlan& mp = mmq_plan();
@@ -399,6 +402,8 @@ void Prefill::set_cpu_share(double share) { impl_->cpu_share_now = std::max(0.0,
 void Prefill::set_ring_depth(int slots) { g_ring_depth = std::max(STAGE + 1, std::min(slots, kPrefillRingDeep)); }
 int Prefill::ring_depth() const { return impl_->ring; }
 double Prefill::pinned_share() { return g_pinned_share; }
+void Prefill::set_prefill_mmq(bool on) { g_prefill_mmq = on; }
+bool Prefill::prefill_mmq() { return g_prefill_mmq; }
 
 namespace { constexpr uint64_t kSizingSlack = 8u << 20; }   // alignment slack of a borrowed region
 

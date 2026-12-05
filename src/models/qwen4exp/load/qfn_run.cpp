@@ -20,6 +20,8 @@ namespace basalt::models::qwen4exp {
 
 int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     using namespace basalt::models::qwen4exp::generate;
+    basalt::prefill::Prefill::set_prefill_mmq(o.prefill_mmq);
+    if (o.prefill_mmq) basalt::log::info("basalt generate", "prefill: W4A8 MMQ forced (--prefill-mmq)");
     Context context;
     std::string& ppl_base = o.ppl_base;
     std::string& ppl_out = o.ppl_out;

@@ -108,6 +108,9 @@ public:
     /// The ring depth of the current layout.
     int ring_depth() const;
     static double pinned_share();
+    /// Opt-in: force W4A8 MMQ instead of W4A4 FP4 activation quantization during prefill for NVFP4 packs.
+    static void set_prefill_mmq(bool on);
+    static bool prefill_mmq();
 
     /// Device bytes `init` needs for a chunk of `chunk` tokens (what a borrowed region must hold).
     static uint64_t bytes_needed(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk);
