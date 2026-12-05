@@ -333,7 +333,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     // cannot gate: the merge reads the attention output in the rotated domain, and the gate is a function of the
     // un-rotated one. It takes the same chunks and the caller gates after the rotation.
     gated_merge = !st.kv_rot && !st.kv_hybrid && qsa_dec_attn_supported(pools, s);
-    chunk_attn = gated_merge || (fused_q4 && qsa_dec_attn_supported(pools, s));
+    chunk_attn = gated_merge || ((fused_q4 || st.kv_k8v5) && qsa_dec_attn_supported(pools, s));
     attn_q8 = gated_merge;
     PdlScope pa(pdl);   // the chunks after the top-k, the merge after them
     if (chunk_attn)
