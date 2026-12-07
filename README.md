@@ -14,10 +14,12 @@ The engine, its kernels, the server and the model packs are Basalt's work; see [
 independent project by [BenGoldfeder17](https://github.com/BenGoldfeder17): it is not part of Basalt, and Basalt's author
 does not support it. The program and its commands keep Basalt's name (`basalt.exe`).
 
-Based on Basalt `q4-speed` ([`56cffa99`](https://github.com/jesdga95/basalt/commit/56cffa99241c8503d64ec9831e91bb3d9c734d43)) merged with Basalt `main` ([`0a603b55`](https://github.com/jesdga95/basalt/commit/0a603b553c8f9531212be52755cb6df5def20c33)) of 2026-12-05. Basalt's own
+Based on Basalt `v0.7.1` / `main` ([`d1e70565`](https://github.com/jesdga95/basalt/commit/d1e705657282426285634133be22a46c61b8d1ed)) of 2026-12-06. Basalt's own
 documentation is kept in [`docs/`](docs/) and applies here except where this page says otherwise.
 
-**Emerald 0.4.0** (December 2026) is this source, with a [prebuilt download](#quick-start-prebuilt-040) for both models.
+**Emerald 0.4.1** (December 2026) is this source, with a [prebuilt download](#quick-start-prebuilt-041) for both models. It
+fixes `v0.4.0`'s Qwen4 pack-format mismatch so the official 34.38 GB Basalt 0.7.0/0.7.1 pack on Hugging Face
+(`jesdga/Qwen4-35B-A3B-Basalt`, `--revision 8d5b2768`) loads out of the box.
 The [November releases](#the-november-releases-qwen38-27b-prebuilt), 0.1.0 and 0.2.0, were an older engine that runs
 Qwen3.8-27B only; their section is kept below.
 
@@ -27,64 +29,68 @@ Measured with this source on an HP OmniBook X 14 (RTX Spark N1X, 64 GB of unifie
 26.2 GB), on AC power, thinking off, `"kv": "int8"`, `"gpu-wait": "lazy"`, four conversations at once (`"max-running": 4`),
 one request at a time except where a row says otherwise:
 
-| | Qwen4-35B-A3B (262,144 context, 36.2 GB `dense_i8` pack) | Qwen3.8-27B (131,072 context) |
+| | Qwen4-35B-A3B (262,144 context, 34.38 GB Basalt 0.7.1 pack) | Qwen3.8-27B (131,072 context) |
 |---|---|---|
-| Pack size on disk | 36.2 GB (calibrated NVFP4 + `dense_i8` + `IQ4_NL` PLE) | 21.1 GB |
-| Start to ready (cold) | 16.7 s | 8.6 s |
-| Essay, temperature 0.4 | 98 to 103 tok/s (temperature 0: 109 tok/s) | 35.0 tok/s |
-| Code, temperature 0 | 209 to 213 tok/s | 89.9 tok/s |
-| Cold read of an 8,900-token prompt | 2.0 s first >4k read (4,381 tok/s) | 2.6 to 2.9 s |
-| 70,400-token cold prompt: first read, then follow-up | 9.9 s (7,117 tok/s), then 0.17 s | not run |
-| 193,500-token cold prompt | 29.3 to 30.4 s (6,373 to 6,612 tok/s) | not run |
-| Three 193,000-token conversations answering at once + code | 6.4 s (201 tok/s, 0 experts evicted, peak 29,471 MiB) | not run |
-| GPU memory after load | 22,437 MiB (21.9 GiB) | 20,135 MiB (19.7 GiB) |
-| Host CPU while generating | 0.39 to 0.55 of a core | 0.39 to 0.47 of a core |
-| GPU power while generating | 47 to 50 W | 43 to 46 W |
-| Four requests at once, all tokens together | 185 to 187 tok/s (4 different), **369 tok/s** (4 code) | 77 to 79 tok/s (4 different), 165 tok/s (4 code) |
+| Pack size on disk | 34.38 GB (calibrated NVFP4 + `dense_i8` + `head_i8` + FP8 HC + `IQ4_NL` PLE) | 21.1 GB |
+| Start to ready (cold) | 15.7 to 18.3 s | 8.6 s |
+| Essay, temperature 0.4 | 87 to 92 tok/s (temperature 0: 95 to 102 tok/s) | 34.1 tok/s |
+| Code, temperature 0 | 190 to 204 tok/s | 88.9 tok/s |
+| Cold read of an 8,843-token prompt | 2.1 s first read (4,387 tok/s), 1.24 s warmed (7,140 tok/s) | 2.73 s |
+| 70,400-token cold prompt: first read, then follow-up | 11.1 s (6,321 tok/s), then 0.17 s | not run |
+| 193,500-token cold prompt | 29.6 to 31.0 s (6,247 to 6,545 tok/s) | not run |
+| Three 193,000-token conversations answering at once + code | 6.0 s (**217 tok/s**, 0 experts evicted, peak 29,614 MiB) | not run |
+| GPU memory after load | 22,589 MiB (22.1 GiB) | 20,502 MiB (20.0 GiB) |
+| Host CPU while generating | 0.38 to 0.56 of a core | 0.41 to 0.48 of a core |
+| GPU power while generating | 38 to 47 W | 49 to 50 W |
+| Four requests at once, all tokens together | **191 to 194 tok/s** (4 different), **368 tok/s** (4 code) | 74 to 77 tok/s (4 different), **167 tok/s** (4 code) |
 | Text at temperature 0, requests at once against each alone | the same (12/12 + `batch_identity.py` at 2 & 4 slots) | the same (12/12) |
 
-- **Against Emerald 0.3.0 (same laptop, same 37,376 MiB GPU share):** 0.4.0 runs 70k cold prefill **1.62× faster** (9.9 s vs
-  16.0 s), 193k cold prefill **1.65× faster** (29.3–30.4 s vs 48.3–50.3 s), four concurrent code requests **+52–62% faster**
-  (369 vs 228–243 tok/s), three 193k conversations answering at once **+45% faster** (6.4 s with 0 experts evicted vs 9.3 s
-  with 615 evicted), Qwen3.8-27B code **+13.5% faster** (89.9 vs 79.2 tok/s) in 489 MiB less VRAM, and cuts the Qwen4 pack
-  from 46.2 GB to 36.2 GB with calibrated NVFP4 + 8-bit `dense_i8` dense projections. Solo Qwen4 code is ~7–9% below 0.3.0
-  (209–213 vs 229–240 tok/s) strictly because `dense_i8` reads 8-bit dense weights (1.0 B/weight) instead of 0.3.0's 6-bit
-  `Q6_K` (0.82 B/weight).
-- **When and how.** Measured 2026-12-05: three consecutive `bench_q4.py` runs for Qwen4 essay/code/CPU/power, one full
-  salted cold prefill pass each at 8.9k / 70.4k / 193.5k, one `held_test.py` (3×193k + code), one `concurrent_test.py` (4
-  mixed × 2 + 4 code), `batch_identity.py` (2 & 4 slots), and one full pass for Qwen3.8-27B.
-- Answer quality was not measured independently here. For Qwen4-35B-A3B's calibrated NVFP4 + `dense_i8` + `IQ4_NL` rounding
-  against BF16 see Basalt's [precision page](docs/precision/qwen4-35b-a3b.md).
+- **Against Emerald 0.4.0 and 0.3.0 (same laptop, same 37,376 MiB GPU share):** 0.4.1 rebases onto finalized Basalt `v0.7.1`,
+  supporting the official **34.38 GB** HF pack (`FP8` hyper-connections + exact `head_i8` with PDL top-k + rebuilt `IQ4_NL`
+  PLE, 1.83 GB smaller than 0.4.0's pre-0.7.0 local `hc8` pack and 11.8 GB smaller than 0.3.0's 46.2 GB pack). Compared to
+  0.4.0, multi-slot workloads are faster: `batch_identity.py` reaches **182.5 tok/s** at 2 slots (+8%) and **226.2 tok/s**
+  at 4 slots (+6%), 4 mixed requests reach **191–194 tok/s** (+3.5%), and 3×193k + code finishes in **6.0 s / 217 tok/s**
+  (+8%, 0 experts evicted). Solo essay/code is ~5–8% below 0.4.0 (87–92 / 190–204 vs 98–103 / 209–213 tok/s) because 0.4.1
+  runs Basalt 0.7.1's exact full-vocab int8 head (`head_i8`, exact even with unrestricted sampling) rather than 0.4.0's 2-bit
+  screened `Q8_0` head.
+- **When and how.** Measured 2026-12-06 against the official HF pack (`--revision 8d5b2768`, SHA-256 `82d6bdee...`): two
+  `bench_q4.py` passes for Qwen4 essay/code/CPU/power, one salted cold prefill pass each at 70.4k and 193.5k (`long_test.py`),
+  one `held_test.py` (3×193k + code), one `concurrent_test.py` (4 mixed × 2 + 4 code), `exact_test.py` (4/4) and
+  `sampling_test.py` (9/9) vs `--spec 0`, `batch_identity.py` (2 & 4 slots), and one full pass for Qwen3.8-27B.
+- Answer quality was not measured independently here. For Qwen4-35B-A3B's calibrated NVFP4 + `dense_i8` + `head_i8` + `IQ4_NL`
+  rounding against BF16 see Basalt's [precision page](docs/precision/qwen4-35b-a3b.md).
 
 ## Status
 
 | | |
 |---|---|
-| Works | **Qwen4-35B-A3B** (36.2 GB `dense_i8` `Qwen4-35B-A3B-NVFP4.basalt`, DFlash 2 drafter, 262,144 context, four conversations at once) and **Qwen3.8-27B** (`Qwen3.8-27B-QUASAR-NVFP4.basalt`, DFlash 2 drafter, up to 131,072 context): `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache. |
-| Tested on ARM64 | Basalt's CPU test suite (`ctest -L cpu -LE avx512`: 100 of 100 pass; five x86-only tests disabled by Basalt on Arm64). CUDA kernel parity: `q80_screen_parity` (plain `Q8_0` and `q80p` bit-planes, 1..32 cols, `keep 1/20/64/0`, `col_from`, 0 diffs) and `hc_fused_parity` (0 diffs, 0 stuck reads). End-to-end exactness on Qwen4: `exact_test.py` (4/4) and `sampling_test.py` (9/9, top-k 20/40/100, JSON schemas, multi-tool) identical against `--spec 0`; `batch_identity.py` **BATCH IDENTICAL** at 2 and 4 slots; `concurrent_test.py` 12/12 identical on both Qwen4 and 27B; 70.4k and 193.5k cold reads and three 193k conversations answering at once. |
-| Changed in 0.4.0 | Rebased on Basalt `q4-speed` + `main` of 2026-12-05. **Requires the updated 36.2 GB `dense_i8` Qwen4 pack** from `jesdga/Qwen4-35B-A3B-Basalt` (upstream `q4-speed` dropped non-`dense_i8` batched prefill, so the older 46.2 GB 0.3.0 pack will not read prompts >64 tokens in 0.4.0). |
+| Works | **Qwen4-35B-A3B** (official 34.38 GB Basalt 0.7.0/0.7.1 `Qwen4-35B-A3B-NVFP4.basalt`, `--revision 8d5b2768`, SHA-256 `82d6bdee...`, DFlash 2 drafter, 262,144 context, four conversations at once) and **Qwen3.8-27B** (`Qwen3.8-27B-QUASAR-NVFP4.basalt`, DFlash 2 drafter, up to 131,072 context): `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache. |
+| Tested on ARM64 | Basalt's CPU test suite (`ctest -L cpu -LE avx512`: 102 of 102 pass; six x86-only tests disabled by Basalt on Arm64). End-to-end exactness on Qwen4 (34.38 GB pack): `exact_test.py` (4/4) and `sampling_test.py` (9/9, top-k 20/40/100, JSON schemas, multi-tool) identical against `--spec 0`; `batch_identity.py` **BATCH IDENTICAL** at 2 slots (182.5 tok/s) and 4 slots (226.2 tok/s); `concurrent_test.py` 12/12 identical on both Qwen4 and 27B; 70.4k and 193.5k cold reads and three 193k conversations answering at once (0 experts evicted). |
+| Changed in 0.4.1 | Rebased on Basalt `v0.7.1` / `main` (`d1e70565`, 2026-12-06). **Fixes `v0.4.0`'s `hc8` pack-format mismatch:** natively loads the official **34.38 GB** FP8 hyper-connection + `head_i8` + `IQ4_NL` Qwen4 pack on Hugging Face (`jesdga/Qwen4-35B-A3B-Basalt`, pinned to `--revision 8d5b2768`). |
 | Not tested | Qwen3.8-Flash-Next (the same model part as Qwen4-35B-A3B, never loaded here), Basalt's other models (not built here), image and video input, more than one GPU, and the upstream BF16 perplexity gate. |
 
 Everything here was built and measured on one laptop. Please report problems with Emerald in this repository, not to Basalt.
 
-## Quick start (prebuilt 0.4.0)
+## Quick start (prebuilt 0.4.1)
 
 No compiler is needed. You need an RTX Spark laptop with the N1X chip running Windows 11 on Arm, a current NVIDIA driver, an
-ARM64 Python 3.10 or newer, and about 40 GB of free disk for the Qwen4-35B-A3B pack.
+ARM64 Python 3.10 or newer, and about 38 GB of free disk for the Qwen4-35B-A3B pack.
 
-1. Download `emerald-v0.4.0-windows-arm64.zip` from [Releases](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.4.0)
+1. Download `emerald-v0.4.1-windows-arm64.zip` from [Releases](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.4.1)
    and unzip it. The executables are not code-signed.
 2. Add NVIDIA's cuBLAS library, which the engine loads at start. Download the `libcublas` archive from
    <https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-arm64/> and copy `cublas64_13.dll` and
    `cublasLt64_13.dll` from its `bin\arm64` folder into the unzipped folder's `bin`, beside `basalt.exe`.
-3. In a command prompt in the unzipped folder, set up the server's Python environment and download the updated 36.2 GB model
-   pack from the Basalt author's Hugging Face repository:
+3. In a command prompt in the unzipped folder, set up the server's Python environment and download the **34.38 GB** Basalt
+   0.7.0/0.7.1 model pack from the Basalt author's Hugging Face repository (pinned to revision `8d5b2768`):
 
    ```bat
    py -3 -m venv .venv
    .venv\Scripts\pip install -r requirements.txt huggingface_hub
-   .venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir models
+   .venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --revision 8d5b2768 --local-dir models
    ```
+
+   Expected file: `34,384,266,513` bytes, SHA-256 `82d6bdee6ec49ecf56ba38c55265d698d0954070ca8089c368820c14bfdd9371`.
 
 4. Start it:
 
@@ -92,14 +98,17 @@ ARM64 Python 3.10 or newer, and about 40 GB of free disk for the Qwen4-35B-A3B p
    bin\basalt.exe serve --config basalt_config.json
    ```
 
-The model loads in about 17 seconds. The API is then at `http://127.0.0.1:8080/v1` and the web UI at
+The model loads in about 16 to 18 seconds. The API is then at `http://127.0.0.1:8080/v1` and the web UI at
 `http://127.0.0.1:8080/`. If Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install Microsoft's
 [Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe). The download's `basalt_config.json` is the
 one in this repository ([Configuration](#configuration)); for Qwen3.8-27B see the note there.
 
-**Coming from 0.3.0:** re-download `Qwen4-35B-A3B-NVFP4.basalt` (36.2 GB, calibrated NVFP4 + `dense_i8` + `IQ4_NL` PLE). The
-earlier 46.2 GB pack from 0.3.0 has no `dense_i8` section and will fail on batched prefill (>64 tokens). Coming from 0.2.0:
-`parallel` is now `max-running`, `max-context` is per conversation, and unknown config keys stop the start.
+**Coming from 0.4.0 or 0.3.0:**
+- If you already downloaded the **34.38 GB** `Qwen4-35B-A3B-NVFP4.basalt` from `jesdga/Qwen4-35B-A3B-Basalt` (SHA-256
+  `82d6bdee...`) and hit `v0.4.0`'s missing `hc8` error, **keep that file** — just upgrade to `emerald-v0.4.1-windows-arm64.zip`.
+- If you still have the older 46.2 GB (0.3.0) or 36.2 GB pre-0.7.0 (`hc8`) pack, re-download using the pinned `--revision 8d5b2768`
+  command above.
+- Coming from 0.2.0: `parallel` is now `max-running`, `max-context` is per conversation, and unknown config keys stop the start.
 
 ## Build from source
 
@@ -139,12 +148,12 @@ pack from the Basalt author's Hugging Face repositories and start:
 ```bat
 py -3 -m venv .venv
 .venv\Scripts\pip install -r requirements.txt huggingface_hub
-.venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir models
+.venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --revision 8d5b2768 --local-dir models
 bin\basalt.exe serve --config basalt_config.json
 ```
 
-The Qwen4-35B-A3B pack is a 36.2 GB download, most of it an `IQ4_NL` n-gram table that stays on the SSD. The model loads in
-about 17 seconds. The API is then at `http://127.0.0.1:8080/v1` and the web UI at `http://127.0.0.1:8080/`.
+The Qwen4-35B-A3B pack is a **34.38 GB** download (`34,384,266,513` bytes, SHA-256 `82d6bdee6ec49ecf56ba38c55265d698d0954070ca8089c368820c14bfdd9371`), most of it an `IQ4_NL` n-gram table that stays on the SSD. The model loads in
+about 16 to 18 seconds. The API is then at `http://127.0.0.1:8080/v1` and the web UI at `http://127.0.0.1:8080/`.
 
 ## Configuration
 
@@ -202,26 +211,28 @@ Each is a command-line flag and, without the dashes, a key in the config's `engi
 | `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | Qwen4-35B-A3B: the engine's processes use 0.55 of a core while generating instead of 1.06, with the same text at temperature 0; code is 2% slower (194 against 198 tok/s, before the work below). Qwen3.8-27B: 0.38 to 0.48 of a core instead of 1.03, and about 5% slower in one run each (essay 32.4 against 34.1 tok/s, code 74.6 against 78.8). |
 | `--embedding-gpu` | Qwen3.8-27B only: keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | At 65,536 context the model takes 22,709 MiB of GPU memory with it, and the text at temperature 0 is the same. At 131,072 with four conversations on a 28,672 MiB GPU share the start stops, 212 MiB short: leave it off above 65,536 there. |
 
-### Engine work on top of Basalt `q4-speed` (0.4.0)
+### Engine work on top of Basalt 0.7.1 (0.4.1)
 
-In 0.4.0 Emerald moves to Basalt's `q4-speed` + `main` base (which adds `dense_i8` int8-row prefill/decode projections,
-calibrated NVFP4 expert rounding, `IQ4_NL` PLE tables, pre-rounded NVFP4 DFlash 2, and `/metrics` Prometheus instrumentation)
-and layers Emerald's N1X work cleanly on top:
+In 0.4.1 Emerald rebases onto finalized Basalt `v0.7.1` / `main` (`d1e70565`), which natively brings:
+- **Finalized 34.38 GB pack format:** FP8 (E4M3 + BF16 scale) hyper-connections (replacing the pre-0.7.0 `hc8` section),
+  `dense_i8` int8-row prefill/decode projections, exact int8 LM head (`head_i8` with PDL top-k, replacing 0.4.0's 2-bit
+  screened `Q8_0` head), calibrated NVFP4 experts, signed-least-squares `IQ4_NL` n-gram table, and pre-rounded NVFP4 DFlash 2.
+- **Upstream 0.7.1 decode & batching improvements:** single-launch split attention and PDL tails in DFlash 2, solo early
+  commit overlap, lazy per-slot DFlash 2 context rings, and 64-byte aligned TMA descriptors for MSVC.
 
-- **2-bit screened verify LM head (`q80_screen_vhead`, 1..32 cols):** runs across both solo (`1..8` cols, DP4A) and 2–4 slot
-  batched windows (`9..32` cols, `m16n8k32` MMA), supports `q80p` bit-planes, and shares the 2-bit proxy buffer with the
-  DFlash 2 drafter (**-134 MiB VRAM**). Drops the 2-slot `--profile` `head` stage from **2.71 ms to 0.63 ms/window (-77%)**,
-  lifting solo essay from 91 to 98–103 tok/s (109 temp-0), solo code from 199 to 209–213 tok/s, and 4-slot `batch_identity`
-  from 200 to 214 tok/s, while staying bitwise identical to `--spec 0` across greedy and `top_k` 20/40/100 sampling.
-- **Fused A3B HC router (`256/8`):** fuses the 256-expert top-8 router into `hc_fused_read` for `T <= 8` while preserving
-  `hc_fused_read_wide` for `T > 8`.
-- **Fast startup on compact GPUs (`<80` SMs):** caps startup `warm_prompt_path` chunking to 4,096 tokens so cold start/wake
-  drops from **32.5 s to 16.7 s** (`warm_prompt_path`: 1.6 s vs 18 s).
+On top of Basalt `v0.7.1`, Emerald 0.4.1 carries its N1X-specific stack cleanly:
+
+- **`--gpu-wait lazy` across every wait path:** solo verify, batch verify, DFlash 2 solo & batch draft syncs, and Qwen3.8-27B
+  dense decode & drafting (keeping host CPU at **0.38–0.56 cores** while generating on laptop AC power).
+- **`--embedding-gpu` (Qwen3.8-27B):** optional VRAM placement of the 2.4 GiB token embedding table.
+- **Fast startup on compact GPUs (`<80` SMs):** caps startup `warm_prompt_path` chunking to 4,096 tokens (via `cudaGetDevice`),
+  keeping cold start at **15.7–18.3 s** (`warm_prompt_path`: 1.7 s).
 - **All-resident RAM skip & slot reuse:** skips the redundant RAM expert copy and swap spares when all 10,240 experts fit in
-  VRAM (keeping 3×193k + code `held_test` at **6.4 s / 201 tok/s** with **0 experts evicted**), and keeps returning
-  conversations in their own slot when a checkpoint covers >=50% of held context.
-- **Windows / MSVC fixes:** 64-byte aligned `TmaDesc` in `moe_fp4` for MSVC ARM64, Windows temporary-file close ordering in
-  `convert.py`, and fused mode-7 `k8v5` QSA decode attention.
+  VRAM (`0.00 GiB` RAM copy; 3×193k + code `held_test` at **6.0 s / 217 tok/s** with **0 experts evicted**), and keeps
+  returning conversations in their own slot when a checkpoint covers >=50% of held context.
+- **Windows / build fixes:** Windows NTSTATUS / Ctrl+C child exit-code handling in `src/platform/process.cpp` (`child_wait` and
+  `exec_replacing`), temporary-file close ordering in `tools/convert/dflash2_attach.py`, and missing generated
+  `basalt_version.h` include in `community_row_test`.
 
 ### Earlier 0.3.0 engine work (archived reference)
 
@@ -269,9 +280,9 @@ done some of the same things on its own main branch (the NVFP4 drafter, `k8v5` i
 Emerald 0.1.0 and 0.2.0 were a port of an earlier Basalt to Windows on Arm, with changes of their own to its dense-model
 engine. Basalt has since added Windows on Arm support and a new server for the dense model, and the source above follows
 Basalt instead. The 0.2.0 engine's own batching, its periodic checkpoints and its relaxed-drafting option for the dense model
-are therefore not in this source or in 0.4.0. **Everything from here to
+are therefore not in this source or in 0.4.1. **Everything from here to
 [Other N1X projects](#other-n1x-projects-built-on-basalt) describes the 0.2.0 download** (tag
-[`v0.2.0`](https://github.com/BenGoldfeder17/Emerald/tree/v0.2.0)), not the source above or the 0.4.0 download.
+[`v0.2.0`](https://github.com/BenGoldfeder17/Emerald/tree/v0.2.0)), not the source above or the 0.4.1 download.
 
 ### Quick start with the prebuilt download
 
@@ -303,7 +314,7 @@ If Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install
 [Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe).
 
 The 0.2.0 download carries its own `basalt_config.json`, the configuration used on the test laptop. The one in this
-repository is for the source above and 0.4.0: do not use it with the 0.2.0 download.
+repository is for the source above and 0.4.1: do not use it with the 0.2.0 download.
 
 ```json
 {
