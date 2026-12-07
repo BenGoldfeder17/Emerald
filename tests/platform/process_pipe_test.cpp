@@ -7,6 +7,7 @@
 #include "basalt/platform/system.hpp"
 
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -75,6 +76,16 @@ int main(int argc, char** argv) {
         basalt::platform::install_crash_handler();
         basalt::core::progress_at("decode", 17, 64);
         std::abort();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--exit-ctrlc") == 0) {
+#if defined(_WIN32)
+        std::_Exit((int) 0xC000013Au);
+#else
+        std::_Exit(130);
+#endif
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--exit-neg") == 0) {
+        std::_Exit(-1);
     }
     using namespace basalt::platform;
     const std::string self = module_path();
@@ -194,5 +205,29 @@ int main(int argc, char** argv) {
               "crash handler logs SIGABRT and stage to stderr");
     }
     std::remove(abort_log.c_str());
+
+    // high-bit / negative exit statuses on Windows never masquerade as child_wait timeout (-1) or exec_replacing failure
+    check(spawn_and_wait({self, "--exit-ctrlc"}) == 130, "STATUS_CONTROL_C_EXIT maps to 130 in child_wait");
+    check(spawn_and_wait({self, "--exit-neg"}) > 0, "negative exit status maps to positive non-zero in child_wait");
+    const std::string exec_log = temp_dir() + "/basalt_process_exec_test.err";
+    PipedChild exec_child;
+    std::string exec_err;
+    check(spawn_piped({self, "--exec", self, "--exit-ctrlc"}, exec_log, exec_child, exec_err), "exec_replacing child starts: " + exec_err);
+    if (exec_child.in_fd >= 0) {
+        const int rc = child_wait(exec_child.child, 10000);
+        check(rc == 130, "exec_replacing forwards child Ctrl+C exit without falling through");
+        close_fd(exec_child.in_fd);
+        close_fd(exec_child.out_fd);
+        child_close(exec_child.child);
+        std::ifstream ef(exec_log);
+        std::string eline;
+        std::getline(ef, eline);
+        check(eline.empty(), "exec_replacing leaves stderr clean on NTSTATUS child exit");
+    }
+    std::remove(exec_log.c_str());
+    errno = 0;
+    check(exec_replacing({temp_dir() + "/basalt_no_such_program_xyz"}) == -1 && errno == ENOENT,
+          "exec_replacing returns -1 with ENOENT when program is missing");
+
     return failures ? 1 : 0;
 }
