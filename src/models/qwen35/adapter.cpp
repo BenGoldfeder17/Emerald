@@ -143,10 +143,6 @@ public:
             cudaFree(b.base);
         }
         if (embd_) cudaFreeHost(embd_);
-        if (embd_dev_) {
-            const core::OnDevice on(embd_device_);
-            cudaFree(embd_dev_);
-        }
         if (experts_dev_) cudaFree(experts_dev_);
     }
 
@@ -266,47 +262,28 @@ private:
         if (split_at_ == 0 && req.gpus.cards.size() > 1 && !plan_stage(gg, g, req.gpus, err)) return false;
         dense::Weights w;
         const int H = g.n_embd;
-        // the token embedding stays in page-locked host memory (or, with --embedding-gpu, on the main card); the kernels
-        // read the rows they need through a device pointer either way
+        // the token embedding stays in page-locked host memory; the kernels read the rows they need
         const TensorInfo* te = need(gg, "token_embd.weight", kTypeBf16, (int64_t) H * g.n_vocab, err);
         if (!te) return false;
-        const uint64_t embd_bytes = tensor_payload_bytes(*te);
-        if (req.embedding_gpu) {
-            if (cudaMalloc(&embd_dev_, embd_bytes) != cudaSuccess) {
-                (void) cudaGetLastError();
-                err = "out of device memory for the token embedding (--embedding-gpu)";
-                return false;
-            }
+        if (cudaHostAlloc(&embd_, tensor_payload_bytes(*te), cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
+            err = "out of page-locked memory for the token embedding";
+            return false;
+        }
+        {   // read into the page-locked host memory with the rest
             core::LoadItem it;
             it.file = plan_file_;
             it.off = gg.data_start() + te->offset;
-            it.bytes = embd_bytes;
-            it.dev = embd_dev_;
-            cudaGetDevice(&embd_device_);
-            it.device = embd_device_;
-            plan_.add(it);
-            w.embd = (const uint16_t*) embd_dev_;
-        } else {
-            if (cudaHostAlloc(&embd_, embd_bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
-                err = "out of page-locked memory for the token embedding";
-                return false;
-            }
-            {   // read into the page-locked host memory with the rest
-                core::LoadItem it;
-                it.file = plan_file_;
-                it.off = gg.data_start() + te->offset;
-                it.bytes = embd_bytes;
-                it.host = (uint8_t*) embd_;
-                plan_.add(it);   // (the token embedding is host memory: never the stage's)
-            }
-            void* dev_embd = nullptr;
-            if (cudaHostGetDevicePointer(&dev_embd, embd_, 0) != cudaSuccess) {
-                (void) cudaGetLastError();
-                err = "cannot map page-locked memory for the token embedding";
-                return false;
-            }
-            w.embd = (const uint16_t*) dev_embd;
+            it.bytes = tensor_payload_bytes(*te);
+            it.host = (uint8_t*) embd_;
+            plan_.add(it);   // (the token embedding is host memory: never the stage's)
         }
+        void* dev_embd = nullptr;
+        if (cudaHostGetDevicePointer(&dev_embd, embd_, 0) != cudaSuccess) {
+            (void) cudaGetLastError();
+            err = "cannot map page-locked memory for the token embedding";
+            return false;
+        }
+        w.embd = (const uint16_t*) dev_embd;
         w.out_norm = floats(gg, "output_norm.weight", H, err);
         if (!w.out_norm || !linear(gg, "output", g.n_vocab, H, w.head, err)) return false;
         const int AQ = g.n_head * g.head_dim, KV = g.n_kv * g.head_dim;
@@ -386,14 +363,13 @@ private:
         }
         size_t free_b = 0, total_b = 0;
         basalt::core::gpu_mem_info(&free_b, &total_b);
-        if (embd_dev_) dev_bytes_ += embd_bytes;   // on the card with the rest
-        basalt::log::info("basalt qwen35", "%zu tensors, %.2f GiB on the GPU, %.2f GiB of embedding %s; %.2f GiB free", n_tensors_,
-                          (double) dev_bytes_ / 1073741824.0, (double) embd_bytes / 1073741824.0,
-                          embd_dev_ ? "on the GPU (--embedding-gpu)" : "in page-locked RAM", (double) free_b / 1073741824.0);
+        basalt::log::info("basalt qwen35", "%zu tensors, %.2f GiB on the GPU, %.2f GiB of embedding in page-locked RAM; "
+                          "%.2f GiB free", n_tensors_, (double) dev_bytes_ / 1073741824.0, (double) tensor_payload_bytes(*te) / 1073741824.0,
+                          (double) free_b / 1073741824.0);
         if (split_at_ > 0 && !many)
             basalt::log::info("basalt qwen35", "layer split: %.2f GiB of layers %d-%d on CUDA%d", (double) peer_bytes_ / 1073741824.0, split_at_,
                               g.n_layers - 1, req.gpus.cards[1].device);
-        o.host_embedding_bytes = embd_dev_ ? 0 : embd_bytes;
+        o.host_embedding_bytes = tensor_payload_bytes(*te);
         o.gpu_weight_bytes = dev_bytes_ + peer_bytes_;
         o.layer_end = split_at_;
         if (o.vision) {
@@ -851,9 +827,7 @@ private:
     size_t n_tensors_ = 0;
     uint64_t dev_bytes_ = 0;
     void* embd_ = nullptr;
-    void* embd_dev_ = nullptr;           // --embedding-gpu: the token embedding on the main card instead
-    int embd_device_ = 0;                // device on which embd_dev_ was allocated
-    bool moe_ = false;                  // the pack is qwen35moe: routed-expert layers
+    bool moe_ = false;                   // the pack is qwen35moe: routed-expert layers
     uint8_t* experts_dev_ = nullptr;     // every layer's routed experts (the drafter layer's after them)
     uint64_t layer_bytes_ = 0;           // one layer's
     core::LoadPlan plan_;                // the model's reads, for the start's one pass
@@ -907,7 +881,6 @@ public:
         if (model::parse_rope_flag(a, args, o.rope)) {}
         else if (a == "--spec") { o.spec = std::atoi(args.next("--spec")); o.spec_given = true; }
         else if (a == "--kv") o.kv = args.next("--kv");
-        else if (a == "--embedding-gpu") o.embedding_gpu = true;
         else if (a == "--kv-resident") o.kv_resident = std::atoll(args.next("--kv-resident"));
         else if (a == "--suffix-draft") o.suffix_draft = std::max(0, std::atoi(args.next("--suffix-draft")));
         else if (a == "--draft-log") basalt::core::diagnostics().draft_log = args.next("--draft-log");
@@ -969,7 +942,6 @@ private:
         const core::Json* t = file.meta().get("tensors");
         return t != nullptr && (t->get("mtp.fc.weight") != nullptr || t->get("dflash.fc.0.weight") != nullptr);
     }
-    const char* model_name(const core::Json&) const override { return moe_ ? "Qwen3.6-35B-A3B" : "Qwen3.8-27B"; }
     bool moe_;
 };
 

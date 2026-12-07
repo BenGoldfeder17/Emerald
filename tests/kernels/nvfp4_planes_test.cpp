@@ -6,9 +6,7 @@
 
 #include <cuda_runtime.h>
 
-#include <cmath>
 #include <cstdio>
-#include <cstring>
 #include <random>
 #include <vector>
 
@@ -52,48 +50,8 @@ int main() {
     std::vector<uint8_t> back(blk.size());
     cudaMemcpy(back.data(), d_b2, back.size(), cudaMemcpyDeviceToHost);
     const bool round = back == blk;
-    // from_bf16: quantize a known BF16 matrix, decode back, verify bounded E2M1 error and finite scale
-    std::vector<uint16_t> h_bf16((size_t) rows * (size_t) K);
-    std::uniform_real_distribution<float> dist(-2.0f, 2.0f);
-    for (auto& h : h_bf16) {
-        const float v = dist(rng);
-        uint32_t u;
-        std::memcpy(&u, &v, 4);
-        h = (uint16_t) (u >> 16);
-    }
-    void* d_bf16 = nullptr;
-    float* d_scale = nullptr;
-    cudaMalloc(&d_bf16, h_bf16.size() * 2);
-    cudaMalloc(&d_scale, sizeof(float));
-    cudaMemcpy(d_bf16, h_bf16.data(), h_bf16.size() * 2, cudaMemcpyHostToDevice);
-    p::from_bf16(d_bf16, rows, K, d_p, d_scale, nullptr);
-    float gs = 0.0f;
-    cudaMemcpy(&gs, d_scale, sizeof(float), cudaMemcpyDeviceToHost);
-    cudaMemcpy(pl.data(), d_p, pl.size(), cudaMemcpyDeviceToHost);
-    double sum_sq = 0.0, ref_sq = 0.0;
-    for (int64_t r = 0; r < rows; ++r)
-        for (int64_t k = 0; k < K; ++k) {
-            uint32_t u = (uint32_t) h_bf16[(size_t) (r * K + k)] << 16;
-            float orig = 0.0f;
-            std::memcpy(&orig, &u, 4);
-            const uint8_t byte = pl[(size_t) (r * (K / 2) + k / 2)];
-            const int code = (k & 1) ? byte >> 4 : byte & 15;
-            const uint8_t sc = pl[p::scale_offset(rows, K) + (size_t) p::scale_index(r, k / 16, K)];
-            const float got = e2m1[code] * basalt::ue4m3_to_fp32_half(sc) * 2.0f * gs;
-            const double d = (double) got - (double) orig;
-            sum_sq += d * d;
-            ref_sq += (double) orig * (double) orig;
-        }
-    const double rel_rmse = std::sqrt(sum_sq / ref_sq);
-    const bool bf16_ok = std::isfinite(gs) && gs > 0.0f && rel_rmse < 0.12;
-    cudaFree(d_bf16);
-    cudaFree(d_scale);
-    cudaFree(d_b);
-    cudaFree(d_p);
-    cudaFree(d_b2);
-    const bool ok = bad == 0 && round && bf16_ok && cudaGetLastError() == cudaSuccess;
-    std::printf("nvfp4 planes from ggml blocks: %s (%d values differ); back to blocks: %s; from_bf16 rel_rmse=%.4f %s\n",
-                bad == 0 ? "same values" : "WRONG  FAIL", bad, round ? "bitwise" : "DIFFER  FAIL", rel_rmse,
-                bf16_ok ? "OK" : "FAIL");
+    const bool ok = bad == 0 && round && cudaGetLastError() == cudaSuccess;
+    std::printf("nvfp4 planes from ggml blocks: %s (%d values differ); back to blocks: %s\n",
+                bad == 0 ? "same values" : "WRONG  FAIL", bad, round ? "bitwise" : "DIFFER  FAIL");
     return ok ? 0 : 1;
 }

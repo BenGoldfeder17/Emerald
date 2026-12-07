@@ -50,6 +50,12 @@ struct Prefill::Impl {
     // the MoE half's combine, left to the next hc read (hc_read's cb) instead of written to bo; comb.Dm null: none
     HcCombine comb;
     float* mixed32(int64_t T, void* stream);
+    // the BF16 hyper-connection matrices' rows (a pack without int8 or FP8 ones): the normed rows' BF16 image, the
+    // bottleneck's, the gated rows
+    uint16_t *xn16 = nullptr, *lo16 = nullptr;
+    float* gated = nullptr;
+    float* nat = nullptr;   // a native GGUF projection's FP32 products (Gemm::native_bf16)
+    uint16_t* yn = nullptr;   // the GDN norm's BF16 rows for a native out projection
     uint16_t* bo = nullptr;   // BF16 rows: the attention half's and the MoE half's output, read by the hyper-connection write
     // GDN
     uint16_t *qkv = nullptr, *z = nullptr, *y = nullptr;   // BF16: the recurrence's input rows and its output before the norm
@@ -139,6 +145,7 @@ struct Prefill::Impl {
     float* ple_emb = nullptr;
     std::vector<float> ple_pageable[2];      // the fallback when no more RAM can be pinned
     float* ple_emb_host[2] = {};             // pinned, double-buffered: the next chunk's rows are read while this
+    cudaEvent_t ple_go = nullptr;            // the compute stream's point the side upload of the rows starts after
     cudaEvent_t ple_copied[2] = {};          // one runs; the event marks that buffer's upload done
     std::vector<uint32_t> ple_rows[2];
     float* ple_norm = nullptr;

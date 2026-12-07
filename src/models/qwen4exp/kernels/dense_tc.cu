@@ -1121,6 +1121,7 @@ __global__ void __launch_bounds__(NW * 32) dense_tc_wide_nb_kernel(PairMat m0, P
         // the layout's Q chunk roles, so the tree runs in its own registers and the warps never wait on each other
         for (int cg = wp; cg < ngroups; cg += NW) {
             const int nc = min(8, ncols - cg * 8);
+            const int gcl = min(g, nc - 1);
             const uint8_t* xg = x + (size_t) cg * 8 * xrow;
             float acc[4][Q][4];
 #pragma unroll
@@ -1139,20 +1140,15 @@ __global__ void __launch_bounds__(NW * 32) dense_tc_wide_nb_kernel(PairMat m0, P
 #pragma unroll
                         for (int i4 = 0; i4 < 4; ++i4) {
                             const int k = 16 * u + 4 * hb + i4;
-                            uint32_t b0 = 0, b1 = 0;
-                            if (g < nc) {
-                                const uint8_t* xb = xg + ((size_t) g * nb32 + k) * kQ81;
-                                b0 = __ldg(reinterpret_cast<const unsigned int*>(xb + 4) + t);
-                                b1 = __ldg(reinterpret_cast<const unsigned int*>(xb + 20) + t);
-                            }
+                            // columns past nc read the last column's data: they only feed output columns that are not stored
+                            const uint8_t* xb = xg + ((size_t) gcl * nb32 + k) * kQ81;
+                            const uint32_t b0 = __ldg(reinterpret_cast<const unsigned int*>(xb + 4) + t);
+                            const uint32_t b1 = __ldg(reinterpret_cast<const unsigned int*>(xb + 20) + t);
                             float d8[2];
 #pragma unroll
-                            for (int e = 0; e < 2; ++e) {
-                                const int col = 2 * t + e;
-                                d8[e] = col < nc ? __low2float(__ldg(reinterpret_cast<const half2*>(
-                                                       xg + ((size_t) col * nb32 + k) * kQ81)))
-                                                 : 0.0f;
-                            }
+                            for (int e = 0; e < 2; ++e)
+                                d8[e] = __low2float(__ldg(reinterpret_cast<const half2*>(
+                                    xg + ((size_t) min(2 * t + e, nc - 1) * nb32 + k) * kQ81)));
                             int d[4];
                             mma_k32(d, ld32(rowA + 32 * k + 4 * t), ld32(rowB + 32 * k + 4 * t),
                                     ld32(rowA + 32 * k + 16 + 4 * t), ld32(rowB + 32 * k + 16 + 4 * t), b0, b1);
@@ -1405,15 +1401,19 @@ void launch_one(const void* w, const void* x, float* y, int n_in, int n_out, int
         opt_in_check(cudaFuncSetAttribute(dense_tc_one_kernel<TYPE, NW>, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024), "dense_tc_one");
         attr[dev].store(true, std::memory_order_release);
     }
-    // the tiles split by rows over up to twice the SMs: fewer bytes a block, so the copies land sooner
+    // the tiles split by rows over the blocks the SMs hold at once: fewer bytes a block, so the copies land sooner.
+    // Every part still runs the whole tile's mma and column loads, so parts past one wave only add a second wave.
+    const int smem = one_smem_bytes<TYPE, NW>(n_in);
+    int occ = 0;
+    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, dense_tc_one_kernel<TYPE, NW>, NW * 32, smem);
+    if (occ < 1) occ = 1;
     const int ntiles = (n_out + 15) / 16;
     int split = 1;
     // (a one-column window keeps a block a tile: the split's extra blocks only cost it)
     if (ncols > 1)
-        while (split < 8 && ntiles * split * 2 <= 2 * sm_count()) split *= 2;
-    launch_pdl(dense_tc_one_kernel<TYPE, NW>, dim3((unsigned) (ntiles * split)), dim3(NW * 32),
-               (size_t) one_smem_bytes<TYPE, NW>(n_in), s, (const uint8_t*) w, (const uint8_t*) x, y, n_in, n_out,
-               ncols, split);
+        while (split < 8 && ntiles * split * 2 <= occ * sm_count()) split *= 2;
+    launch_pdl(dense_tc_one_kernel<TYPE, NW>, dim3((unsigned) (ntiles * split)), dim3(NW * 32), (size_t) smem, s,
+               (const uint8_t*) w, (const uint8_t*) x, y, n_in, n_out, ncols, split);
 }
 
 // The layout follows the shape alone (never the column count): where every 16-row tile has a block of its own and fits
@@ -1566,6 +1566,11 @@ static void dense_tc_tile(int type, const void* w, const void* x, float* y, int 
 // A window of more columns than one mma takes runs in tiles of kMaxCols columns, each column its own dots (the weights
 // come from L2 after the first tile): a column's bits do not depend on its tile.
 void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_out, int ncols, void* stream) {
+    // int8-row weights: every window width in dense_sk's tiles, so a row's bits do not depend on the window it is in
+    if (type == kNativeI8Row && dense_sk_supported(n_in, ncols, n_out, 0, w, nullptr, x)) {
+        dense_sk(w, y, n_out, nullptr, nullptr, 0, x, n_in, ncols, stream);
+        return;
+    }
     if (ncols > kMaxCols && wide_ok(type, w, x, n_in) && dense_tc_supported(type, n_in, n_out, w)) {
         launch_wide_one(w, x, y, n_in, n_out, ncols, (cudaStream_t) stream);
         const cudaError_t e = cudaGetLastError();
@@ -1640,7 +1645,10 @@ static void dense_tc_pair_tile(int t0, const void* w0, float* y0, int n_out0, in
 
 void dense_tc_pair(int t0, const void* w0, float* y0, int n_out0, int t1, const void* w1, float* y1, int n_out1,
                    const void* x_q8_1, int n_in, int ncols, void* stream) {
-    // a pair of int8-row matrices past kMaxCols columns: the wide launch over both, dense_tc_pair_block's tree
+    if (t0 == kNativeI8Row && t1 == kNativeI8Row && dense_sk_supported(n_in, ncols, n_out0, n_out1, w0, w1, x_q8_1)) {
+        dense_sk(w0, y0, n_out0, w1, y1, n_out1, x_q8_1, n_in, ncols, stream);
+        return;
+    }
     if (ncols > kMaxCols && t0 == kNativeI8Row && t1 == kNativeI8Row && wide_ok(t0, w0, x_q8_1, n_in) &&
         wide_ok(t1, w1, x_q8_1, n_in) && dense_tc_pair_supported(t0, t1, n_in)) {
         const PairMat m0{(const uint8_t*) w0, y0, t0, n_out0}, m1{(const uint8_t*) w1, y1, t1, n_out1};

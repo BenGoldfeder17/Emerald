@@ -44,7 +44,5 @@ inline int shape_index() { return active_shape_index_ref(); }
 inline const Shape& active_shape() { return kShapes[shape_index()]; }
 /// Flash-Next's shape: the fast paths built for its widths only (the fused hyper-connection read, the mid chain) key on this.
 inline bool shape_is_flash() { return shape_index() == kFlashShape; }
-/// Qwen4-35B-A3B's shape (2048 wide, hc_lr 256, 256 experts / top-8).
-inline bool shape_is_a3b() { return shape_index() == kA3bShape; }
 
 }  // namespace basalt::models::qwen4exp

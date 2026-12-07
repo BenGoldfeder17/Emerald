@@ -1167,14 +1167,17 @@ template <bool GATE> struct Shape {
     static constexpr int smem = kStages * stage + epi + 2 * kStages * 8;
 };
 
-struct alignas(64) TmaDesc {
+// The maps as kernel-argument bytes at the 64-byte boundary the hardware needs: CUtensorMap's own alignment is stricter
+// than a by-value argument can carry on every host compiler (MSVC)
+struct alignas(64) MapBytes {
     unsigned long long w[16];
 };
-static_assert(sizeof(TmaDesc) == sizeof(CUtensorMap), "a descriptor argument is the descriptor's size");
+static_assert(sizeof(MapBytes) == sizeof(CUtensorMap), "a map argument is the descriptor's size");
 
 struct Maps {
-    TmaDesc w[kMaxBatch];
+    MapBytes w[kMaxBatch];
 };
+static_assert(sizeof(CUtensorMap) == 16 * sizeof(unsigned long long), "a map slot is the descriptor's size");
 
 struct Args {
     const uint8_t* blob[kMaxBatch];
@@ -1478,15 +1481,13 @@ template <bool GATE> void launch(const Args& a, int map_rows, size_t w_off, int6
         }
         const cuuint64_t dim[2] = {row_bytes, (cuuint64_t) map_rows}, str[1] = {row_bytes};
         const cuuint32_t box[2] = {(cuuint32_t) kStepBytes, (cuuint32_t) S::features}, es[2] = {1, 1};
-        CUtensorMap tm{};
-        if (f(&tm, CU_TENSOR_MAP_DATA_TYPE_UINT8, 2, const_cast<uint8_t*>(base), dim, str, box, es,
+        if (f(reinterpret_cast<CUtensorMap*>(&maps.w[j]), CU_TENSOR_MAP_DATA_TYPE_UINT8, 2, const_cast<uint8_t*>(base), dim, str, box, es,
               CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_NONE,
               GATE ? CU_TENSOR_MAP_L2_PROMOTION_L2_128B : CU_TENSOR_MAP_L2_PROMOTION_NONE,
               CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE) != CUDA_SUCCESS) {
             basalt::log::error("basalt", "prefill fp4: expert tensor map failed");
             std::exit(1);
         }
-        std::memcpy(&maps.w[j], &tm, sizeof tm);
     }
     static std::atomic<int> sms[64];
     int dev = 0;

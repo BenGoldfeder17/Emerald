@@ -1,6 +1,5 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/diag.hpp"
-#include "basalt/core/gpu_wait.hpp"
 #include "common.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "expert_plan.hpp"
@@ -137,8 +136,8 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
             ngram_rows(&tokens[t], prev, 1, ss.ple.consts, ple_rows + t * PLE_N_HEADS);
             prev[0] = prev[1];
             prev[1] = tokens[t];
-            ss.ple.table->prefetch_rows(ple_rows + t * PLE_N_HEADS);
         }
+        ss.ple.table->prefetch_batch(ple_rows, (size_t) T);
     }
     std::atomic_thread_fence(std::memory_order_seq_cst);
     gm.mark(12);
@@ -196,10 +195,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         SamplerParams sp = sampling_;
         sp.counter = (uint64_t) pos0;
         if (sampled) { sp.top_ids = m_top_; sp.n_top = kTopIds; }
-        const bool pen = hist_d_ != nullptr && sp.penalty_last_n > 0 &&
-                         (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f);
-        const bool need_exact = (sampled && sampler_list_len(sp.top_k, (int) n_vocab_) > kSamplerNarrowMax) || biased || pen;
-        if (need_exact && !exact_head_rows(T, err)) {
+        if (sampler_list_len(sp.top_k, (int) n_vocab_) > kSamplerNarrowMax && sampled && !exact_head_rows(T, err)) {
             release_gpu_waits(5000);
             (void) peer_released();
             return false;
@@ -208,6 +204,11 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
                             probe ? T - 1 : 0, probe ? m_qp_ : nullptr, cs_);
     }
     (void) cudaStreamQuery(cs_);
+    if (taps_hook_) {
+        const std::function<void()> f = std::move(taps_hook_);
+        taps_hook_ = nullptr;
+        f();
+    }
     if (auto f = take_post_launch()) f();
     gm.mark(15);
     fl_.T = T;
@@ -409,8 +410,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     // then releases every verifier's GPU waits (release_live_verifiers) before it ends the engine, so no spin kernel
     // outlives the process - which could leave the GPU in a lost state.  The wait itself stays a blocking sync: polling
     // with cudaStreamQuery here would cost decode time (a core calling the driver beside the expert workers).
-    // --gpu-wait lazy sleeps through most of the wait a window of T tokens has taken so far, then waits the same way.
-    const cudaError_t se = basalt::core::stream_sync(cs_, lazy_solo_[(size_t) std::clamp(T, 0, 64)]);
+    const cudaError_t se = cudaStreamSynchronize(cs_);
     gm.mark(-1);
     const bool dm_ok = dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;
@@ -462,10 +462,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
         SamplerParams sp = sampling_;
         sp.counter = (uint64_t) pos0;
         if (sampled) { sp.top_ids = m_top_; sp.n_top = kTopIds; }
-        const bool pen = hist_d_ != nullptr && sp.penalty_last_n > 0 &&
-                         (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f);
-        const bool need_exact = (sampled && sampler_list_len(sp.top_k, (int) n_vocab_) > kSamplerNarrowMax) || biased || pen;
-        if (need_exact && !exact_head_rows(T, err))
+        if (sampler_list_len(sp.top_k, (int) n_vocab_) > kSamplerNarrowMax && sampled && !exact_head_rows(T, err))
             return false;
         sample_tokens_probe(head_logits_, T, (int) n_vocab_, hist_d_, hist_len_, sp, m_out_, probe ? m_q_ : nullptr,
                             probe ? T - 1 : 0, probe ? m_qp_ : nullptr, cs_);

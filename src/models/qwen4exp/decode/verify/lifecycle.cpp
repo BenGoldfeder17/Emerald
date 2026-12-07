@@ -1,5 +1,6 @@
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
+#include "basalt/models/qwen4exp/shape.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -17,7 +18,6 @@
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
-#include "basalt/kernels/q80_screen.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
@@ -85,6 +85,7 @@ Verifier::~Verifier() {
     if (lz_s_) cudaStreamDestroy(lz_s_);
     if (lz_fork_) cudaEventDestroy(lz_fork_);
     if (lz_join_) cudaEventDestroy(lz_join_);
+    if (df_taps_ev_) cudaEventDestroy(df_taps_ev_);
     if (sh_cs_) cudaStreamDestroy(sh_cs_);
     if (sh_hi_) cudaStreamDestroy(sh_hi_);
     if (sh_hi2_) cudaStreamDestroy(sh_hi2_);
@@ -272,16 +273,13 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         sh_gate_ = b.take<float>(T * (uint64_t) g.ffn_width());
         sh_up_ = b.take<float>(T * (uint64_t) g.ffn_width()); sh_g_ = b.take<float>(T + 4);
         head_logits_ = b.take<float>(T * (uint64_t) n_vocab_);
-        if (head_ != nullptr && (head_->vproxy() != nullptr || head_->planes())) {
-            size_t vs = 0;
-            if (head_->vproxy() != nullptr)
-                vs = std::max(vs, std::max(basalt::kernels::q6k_vhead_scratch_bytes(),
-                                           basalt::kernels::q80_screen_vhead_scratch_bytes()));
-            if (head_->planes()) vs = std::max(vs, basalt::kernels::q80p_vhead_scratch_bytes());
-            vhead_scratch_ = b.take<uint8_t>(vs);
-            if (head_->vproxy() != nullptr) head_from_d_ = b.take<int32_t>(4);
-            if (head_->planes() || (head_->type() == 8 && head_->vproxy() != nullptr))
-                head_keep_d_ = b.take<int32_t>(1);
+        if (head_ != nullptr && head_->vproxy() != nullptr) {
+            vhead_scratch_ = b.take<uint8_t>(basalt::kernels::q6k_vhead_scratch_bytes());
+            head_from_d_ = b.take<int32_t>(4);
+        }
+        if (head_ != nullptr && head_->planes()) {
+            vhead_scratch_ = b.take<uint8_t>(basalt::kernels::q80p_vhead_scratch_bytes());
+            head_keep_d_ = b.take<int32_t>(1);
         }
         hist_snap_ = b.take<float>(T * HS);
         ple_win_ = b.take<float>(2 * T * HC * N);
@@ -349,7 +347,10 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         int sms = 0;
         cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_ >= 0 ? device_ : 0);
         fin_blocks_ = sms;
-        mid_max_t_ = sms < 160 ? basalt::kernels::kMidChainMaxT : 4;
+        // Qwen4-35B-A3B's windows of five to eight rows take the mid chain on every card (bitwise the three kernels it
+        // replaces there, and faster); Flash-Next's keep them at 160 SMs or more
+        mid_max_t_ = sms < 160 || basalt::models::qwen4exp::shape_index() == basalt::models::qwen4exp::kA3bShape
+                         ? basalt::kernels::kMidChainMaxT : 4;
         gdn_in_place_ = basalt::core::exp_flag("gdn_in_place", 1) != 0;
         mid_rec_flags_ = basalt::core::exp_flag("mid_rec_flags", 0) != 0;
     }

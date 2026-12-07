@@ -2,11 +2,10 @@
 
 DIR holds the drafter's model.safetensors (a DFlash2DraftModel's BF16 tensors: fc, hidden_norm, norm, five layers with
 their two grouped convolutions, the candidate selector) and its config.json.  The section holds the tensors the engine
-reads, rounded for its decode windows: q, k, v, o and the MLP's projections to NVFP4_PLANES (checkpoint.nvfp4_quantize: per
-matrix amax / (6 x 448), per 16 values a UE4M3 scale; the codes, then the scales in 128-row tiles), fc, the convolutions'
-kernel projections and the selector's projection to Q8_0, the rest BF16 as stored.  The drafter only shapes drafts (each
-is verified exactly), so its rounding changes speed, never output.  meta.dflash2 records each tensor's type, where it lies
-(offsets from the start of the section) and an NVFP4 matrix's FP32 scale, and the settings the engine runs it by: the
+reads, rounded for its decode windows as NInfer's Qwen4 recipe rounds them: fc, q, k, v, o and the MLP's projections to
+Q8_0 (one FP16 scale per 32 values), the convolutions' kernel projections, the selector's projection and the rest BF16 as
+stored.  The drafter only shapes drafts (each is verified exactly), so its rounding changes speed, never output.
+meta.dflash2 records each tensor's type, where it lies (offsets from the start of the section), and the settings the engine runs it by: the
 block width, the mask token, the target layers whose completed outputs it reads, the sliding window, the attention's
 causality and the selector's rank and candidates.  The embedding and the head are the target's.  No other section moves,
 and --roll-back restores the pack bit for bit.
@@ -29,6 +28,18 @@ def die(msg: str):
     raise SystemExit(f"convert: {msg}")
 
 
+def rope_theta(cfg: dict) -> float:
+    """The drafter's RoPE base. transformers 5 writes rope_theta and rope_type under rope_parameters; older configs
+    keep rope_theta at the top level and rope_type under rope_scaling."""
+    rope = cfg.get("rope_scaling") or cfg.get("rope_parameters") or {}
+    if float(cfg.get("partial_rotary_factor", 1.0)) != 1.0 or rope.get("rope_type", "default") != "default":
+        die("the engine runs plain RoPE over the whole head")
+    theta = cfg.get("rope_theta") or rope.get("rope_theta")
+    if not theta:
+        die("config.json gives no rope_theta")
+    return float(theta)
+
+
 def wanted(layers: int) -> set[str]:
     """The tensor names the engine reads."""
     names = {"fc.weight", "hidden_norm.weight", "norm.weight", "candidate_selector.hidden_projection.weight",
@@ -43,34 +54,24 @@ def wanted(layers: int) -> set[str]:
     return names
 
 
-FP4 = ("self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight", "self_attn.o_proj.weight",
-       "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight")
-Q8 = ("fc.weight", "candidate_selector.hidden_projection.weight", "attention_conv.kernel_projection.weight",
-      "mlp_conv.kernel_projection.weight")
+Q8 = ("fc.weight", "self_attn.q_proj.weight", "self_attn.k_proj.weight", "self_attn.v_proj.weight",
+      "self_attn.o_proj.weight", "mlp.gate_proj.weight", "mlp.up_proj.weight", "mlp.down_proj.weight")
 
 
 def stored_type(name: str, shape: list[int]) -> str:
-    """The type a drafter tensor is stored as: NVFP4_PLANES needs rows in 128s and columns in 64s, Q8_0 columns in 32s."""
-    if len(shape) == 2 and name.endswith(FP4) and shape[0] % 128 == 0 and shape[1] % 64 == 0:
-        return "NVFP4_PLANES"
+    """The type a drafter tensor is stored as: Q8_0 needs columns in 32s."""
     if len(shape) == 2 and name.endswith(Q8) and shape[1] % 32 == 0:
         return "Q8_0"
     return "BF16"
 
 
 def round_tensor(name: str, raw: np.ndarray, shape: list[int]) -> tuple[bytes, str, float | None]:
-    """A BF16 tensor's bytes as stored in the section, its type and an NVFP4 matrix's FP32 scale."""
-    import checkpoint as C
+    """A BF16 tensor's bytes as stored in the section and its type."""
     import model_sections as S
-    from checkpoint_qwen35 import nvfp4_scale_tiles
     kind = stored_type(name, shape)
     if kind == "BF16":
         return raw.tobytes(), kind, None
-    w = S._bf16_to_f32(raw).reshape(shape)
-    if kind == "Q8_0":
-        return S.q8_0(w), kind, None
-    codes, scales, s2 = C.nvfp4_quantize(w)
-    return codes.tobytes() + nvfp4_scale_tiles(scales).tobytes(), kind, float(s2)
+    return S.q8_0(S._bf16_to_f32(raw).reshape(shape)), kind, None
 
 
 def write_section(path: Path, tensors: dict, out) -> None:
@@ -117,8 +118,7 @@ def dflash2_record(path: Path, cfg: dict, hidden: int, vocab: int, n_layers: int
     types = cfg.get("layer_types") or []
     if len(types) != layers or any(t != "sliding_attention" for t in types):
         die("the engine runs sliding-window layers only")
-    if float(cfg.get("partial_rotary_factor", 1.0)) != 1.0 or (cfg.get("rope_scaling") or {}).get("rope_type", "default") != "default":
-        die("the engine runs plain RoPE over the whole head")
+    theta = rope_theta(cfg)
     targets = [int(x) for x in dc["target_layer_ids"]]
     if not targets or any(not 0 <= t < n_layers - 1 for t in targets):
         die(f"target layers {targets} do not fit the target's {n_layers} layers")
@@ -142,7 +142,7 @@ def dflash2_record(path: Path, cfg: dict, hidden: int, vocab: int, n_layers: int
         "target_layers": targets, "window": int(cfg["sliding_window"]), "causal": bool(cfg.get("is_causal", False)),
         "heads": int(cfg["num_attention_heads"]), "kv_heads": int(cfg["num_key_value_heads"]),
         "head_dim": int(cfg["head_dim"]), "ff": int(cfg["intermediate_size"]),
-        "rope_theta": float(cfg["rope_theta"]), "eps": float(cfg.get("rms_norm_eps", 1e-6)),
+        "rope_theta": theta, "eps": float(cfg.get("rms_norm_eps", 1e-6)),
         "conv_group": int(dc["conv_group_size"]), "rank": int(dc["selector_rank"]), "top_k": int(dc["selector_top_k"]),
         "tensors": {k: v for k, v in tensors.items() if k in want},
     }
@@ -170,14 +170,13 @@ def add_dflash2(a, source_record=None) -> None:
                          int(kv["qwen4exp.block_count"]))
     if source_record is not None:
         meta.setdefault("sources", []).append(source_record(src))
-    with tempfile.TemporaryDirectory(dir=pack.parent, prefix=".dflash2-") as td:
-        tmp_path = Path(td) / "section.bin"
-        with open(tmp_path, "wb") as tmp:
-            write_section(src, rec["tensors"], tmp)
-            rec["bytes"] = tmp.tell()
+    with tempfile.NamedTemporaryFile(dir=pack.parent, prefix=".dflash2-", suffix=".bin") as tmp:
+        write_section(src, rec["tensors"], tmp)
+        tmp.flush()
+        rec["bytes"] = tmp.tell()
         meta["dflash2"] = rec
         try:
-            append_section(str(pack), SECTION, str(tmp_path), json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), a.undo_dir)
+            append_section(str(pack), SECTION, tmp.name, json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), a.undo_dir)
         except (ValueError, FileExistsError) as e:
             die(str(e))
     m = ModelFile(str(pack))

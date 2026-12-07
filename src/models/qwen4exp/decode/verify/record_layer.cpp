@@ -152,8 +152,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     const bool read_q8 = dec_hc && hc_fused_q8_rows_ok();
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
     const bool router_multi = w_router != nullptr && native_router_supported(NE, K);
-    const bool router_hc = router_multi && ((NE == 512 && K == 10) ||
-                                            (NE == 256 && K == 8 && n <= kVerifySegMaxT));   // fused hc read's router (keep hc_fused_read_wide for T > 8 on A3B)
+    const bool router_hc = router_multi && NE == 512 && K == 10;   // the fused hc read's router is built for 512 experts, 10 picks
     // the GDN mixer split by key head: the layer's q8_1 rows and a doorbell for the peer's key heads; in a batch
     // window CUDA0 runs the whole layer and the doorbell only passes
     const bool gs_ring = dm && v_.gs_nk0_ > 0 && !is_qsa_layer(g, l);
@@ -319,7 +318,6 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             if (router_hc) {
                 h.w_router = (const uint16_t*) w_router->data;
                 h.logits = v_.logits_; h.ids = v_.ids_; h.weights = v_.w_;
-                h.norm_topk = g.norm_topk;
                 if (glue_on) {   // the ring's block starts with the read and follows its counts
                     h.xq = v_.nat_xq_;
                     h.pub_ctr = v_.dm_->pub + 4 * (l - v_.lb_);
@@ -437,7 +435,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         if (glue_on) {   // the ring's work inside post's gate/up launch, released by the read's counts
             glue_ring = ra;
             glue_ring.mode = 2; glue_ring.kinds = true;
-            glue_ring.pub_ctr = v_.dm_->pub + 4 * r; glue_ring.pub_target = hc_fused_pub_arrivals((int) N);
+            glue_ring.pub_ctr = v_.dm_->pub + 4 * r; glue_ring.pub_target = hc_fused_pub_arrivals();
             ring_fork = false;
         } else if (pk_ring) {   // the ring beside, CUDA0's plan and rows here
             cudaEventRecord(v_.ev_ring_, cs);

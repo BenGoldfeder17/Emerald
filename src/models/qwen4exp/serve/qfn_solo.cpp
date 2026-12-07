@@ -19,28 +19,28 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
     if (solo_bound_ != nullptr && solo_b_ == b) return true;
     if (!commit_settle(e) || !ver.wait_commit(e)) return false;
     // the slot's own state under the solo windows: a view carrying it, slot 0's too (bound to the solo session itself, a slot-0
-    // window differs from the same window in a batch); the slots share one set of solo graphs, captured once and pointed at
-    // the slot that runs alone now
+    // window differs from the same window in a batch)
     if (solo_bound_ != nullptr) solo_leave(e);
     make_view(rviews[(size_t) b], b);
     basalt::core::SessionState* view = &rviews[(size_t) b];
-    if (solo_set_b_ < 0) {
-        // the session's solo graphs take device memory: with the elastic KV they come out of the expert cache, as a batch window's do
+    // each slot that runs alone keeps its own set of solo graphs, up to kSoloSets of them (a slot past that takes the least
+    // recently used slot's set, pointed at it); a set takes device memory: with the elastic KV it comes out of the expert
+    // cache, as a batch window's does
+    if (!ver.has_solo_set(view)) {
+        constexpr int kSoloSets = 4;
         constexpr uint64_t kSoloGraphBytes = 48ull << 20;
-        size_t fb = 0, tb = 0;
-        basalt::core::gpu_mem_info(&fb, &tb);
-        const bool room = kv_floor > 0 || (int64_t) fb >= ((int64_t) o.vram_reserve_mib << 20) + (int64_t) kSoloGraphBytes + (208ll << 20);
-        if (!room || !graph_room(kSoloGraphBytes, e) || !ver.warm_session(view, e)) {
+        const int sets = ver.solo_set_count();
+        bool fresh = sets < kSoloSets;
+        if (fresh) {
+            size_t fb = 0, tb = 0;
+            basalt::core::gpu_mem_info(&fb, &tb);
+            fresh = (kv_floor > 0 || (int64_t) fb >= ((int64_t) o.vram_reserve_mib << 20) + (int64_t) kSoloGraphBytes + (208ll << 20)) &&
+                    graph_room(kSoloGraphBytes, e);
+        }
+        if ((!fresh && sets == 0) || !ver.warm_session(view, e, fresh)) {
             if (!e.empty()) basalt::log::warn("basalt serve", "slot %d's solo windows: %s", b, e.c_str());
             return false;
         }
-        solo_set_b_ = b;
-    } else if (solo_set_b_ != b) {
-        if (!ver.warm_session(view, e)) {
-            basalt::log::warn("basalt serve", "slot %d's solo windows: %s", b, e.c_str());
-            return false;
-        }
-        solo_set_b_ = b;
     }
     if (!ver.bind_session(view, e) || (mtp_on && batch_spec && !mtp.use_store(b, e))) return false;
     if (mtp_on) mtp.set_ple_session(view);
@@ -49,7 +49,7 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
     return true;
 }
 
-// The solo windows' graphs (the slots share one set) captured at the start, the first conversation's room for them made
+// The first slot's solo windows' graphs captured at the start, the first conversation's room for them made
 // then, so no prompt's first window waits on them: the same graphs the first window would capture.
 void QfnEngine::warm_solo_graphs() {
     if (!solo_enter(0, 0)) return;
@@ -59,7 +59,10 @@ void QfnEngine::warm_solo_graphs() {
 
 // the batch windows run again: the verifier on the stage's own session, the PLE window the solo commits advanced back in the slot
 void QfnEngine::solo_leave(std::string& e) {
-    if (solo_bound_ == nullptr) return;
+    if (solo_bound_ == nullptr) {   // without slot sessions the windows ran on the main session: their commit lands now
+        if (solo()) (void) ver.wait_commit(e);
+        return;
+    }
     (void) ver.wait_commit(e);
     if (solo_bound_ != &ss) {
         basalt::core::SessionState& t = slot_state(solo_b_);
@@ -77,6 +80,7 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
     constexpr int MR = basalt::kernels::kVerifySegMaxT;
     std::string e;
     if (r.n_tokens < 1 || r.n_tokens > MR) return {Status::Error, "a window of " + std::to_string(r.n_tokens) + " rows"};
+    if (!df_rings(b, e)) return {kv_short ? Status::Refused : Status::Error, e};
     if (r.pos == 0 && (!commit_settle(e) || !ver.wait_commit(e) || !zero_slot(b, e))) return {Status::Error, e};
     if (r.pos == 0 && solo_bound_ != nullptr && solo_bound_ != &ss) make_view(*solo_bound_, b);   // (zeroed: the view's PLE window too)
     if (bslot_ss.empty()) {   // a start without slots has no round to run these
@@ -122,10 +126,24 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
     drive.d.layers = 0;
     drive.d.experts = 0;
     drive.d.failed = false;
-    if (!ver.run(r.n_tokens, r.tokens, r.pos, win_pool_fn, win_pool_user, solo_out, e) || drive.d.failed) {
+    // the block drafter's commit of the window's rows starts from the graph's taps event, beside the window's head
+    solo_early_ = false;
+    solo_early_err_.clear();
+    if (df_on && ver.df_taps_event() != nullptr) {
+        const int sess = solo_b_ >= 0 ? solo_b_ : 0, n = r.n_tokens;
+        const int64_t pos = r.pos;
+        ver.set_taps_hook([this, sess, n, pos] {
+            solo_early_ = dflash2.commit_after(ver.df_taps_event(), sess, n, pos, ver.stream(), solo_early_err_);
+            if (!solo_early_ && solo_early_err_.empty()) solo_early_err_ = "dflash2: the early commit failed";
+        });
+    }
+    const bool ran = ver.run(r.n_tokens, r.tokens, r.pos, win_pool_fn, win_pool_user, solo_out, e);
+    ver.set_taps_hook(nullptr);
+    if (!ran || drive.d.failed) {
         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
         return {Status::Error, e};
     }
+    if (!solo_early_err_.empty()) return {Status::Error, solo_early_err_};
     solo_T_ = r.n_tokens;
     solo_pos_ = r.pos;
     solo_own_ = r.drawn_drafts;
@@ -147,7 +165,8 @@ Result QfnEngine::solo_kept(int keep) {
         if (ver.row_logprobs(0, 1, solo_out, 1, lp, true)) solo_rule_.top1 = expf(lp[3]);
     }
     // the block drafter's context takes every window's kept rows, drafted after or not
-    if (df_on && !dflash2.commit(0, solo_b_ >= 0 ? solo_b_ : 0, 0, keep, solo_pos_, ver.stream(), e)) return {Status::Error, e};
+    if (df_on && !solo_early_ && !dflash2.commit(0, solo_b_ >= 0 ? solo_b_ : 0, 0, keep, solo_pos_, ver.stream(), e))
+        return {Status::Error, e};
     if (!ver.commit_defer(keep, e)) return {Status::Error, e};
     return {};
 }

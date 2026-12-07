@@ -1,6 +1,5 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
 #include "context.hpp"
 
 namespace basalt::models::qwen4exp::generate {
@@ -97,9 +96,12 @@ int resident_plan(Context& context) {
     // but never below 8192.  A bare `auto` is cut back once the RAM complement is built (below) to what the lend can
     // fund, and again to the fewest-equal-chunks cap when a prompt is read; without the resident RAM mode there is no
     // complement to size it from, so it stays at 8192.
-    // On one card a chunk past 16384 tokens costs more than it saves (the loan it needs refills after the prompt, and the
-    // refill is the PCIe link's); cards in a mode of their own (gpu-mode peer, layer split) keep their own sizing.
-    const int64_t kMaxAutoChunk = o.gpus.cards.size() <= 1 ? 16384
+    // On one card that holds every expert in VRAM a chunk past 16384 tokens costs more than it saves: the loan it needs
+    // refills after the prompt, and the refill is the PCIe link's.  When experts stream from RAM, every chunk streams
+    // them again, so fewer, longer chunks read faster and that card keeps the larger cap; so do cards in a mode of their
+    // own (gpu-mode peer, layer split).
+    const bool experts_in_vram = cache_fill_bytes >= expert_total_bytes;
+    const int64_t kMaxAutoChunk = o.gpus.cards.size() <= 1 && experts_in_vram ? 16384
                                   : basalt::kernels::cpu::expert_layout().max_blob > (3u << 19) ? 65536 : 16384;
     int64_t auto_ceiling = std::max<int64_t>(8192, std::min<int64_t>(o.prefill_auto_max, o.max_context));
     if (o.prefill_auto_fit && !o.resident_cpu_experts) auto_ceiling = 8192;
@@ -146,7 +148,8 @@ int resident_plan(Context& context) {
     const bool adapt_fast_on = o.serve && o.adapt_every > 0 && o.adapt_swaps > 0;
     // ---- the host buffers serving takes at its peak, before the RAM copy reads the free memory: RAM held for the prompt
     // path's two PLE row buffers and a layer split's hand-off buffers at the largest chunk a prompt may be read in, and
-    // the checkpoint pool every chain shares (--checkpoint-pool-mib)
+    // the solo chain's checkpoints (--prompt-cache, within --checkpoint-pool-mib); the serve start adds the slots'
+    // checkpoints to that pool from the RAM the copy leaves
     {
         const int64_t chunk_max = o.prefill_auto ? auto_ceiling : o.prefill_chunk;
         bool ok = true;
@@ -160,7 +163,7 @@ int resident_plan(Context& context) {
             size_t bytes = basalt::core::conversation_checkpoint_bytes(ss, g);   // a checkpoint: every stage's part
             for (size_t i = 0; i < stages.size(); ++i) bytes += basalt::core::conversation_checkpoint_bytes(stages[i]->ss, g);
             const size_t pool = basalt::program::conv_cache::pool_checkpoints((uint64_t) o.checkpoint_pool_mib << 20, bytes,
-                                                                              o.prompt_cache, o.batch);
+                                                                              o.prompt_cache, 0);
             if (pool == 0)
                 return fatal_start_error("--checkpoint-pool-mib " + std::to_string(o.checkpoint_pool_mib) +
                                          " fits fewer than two checkpoints of this model (" +
@@ -178,29 +181,10 @@ int resident_plan(Context& context) {
         }
         if (!ok) return fatal_start_error("out of host memory for the prompt path's and the checkpoints' buffers");
     }
-    // Single-GPU all-resident fast path: when every expert sits in VRAM and free VRAM holds own prompt buffers
-    // (at least a 4K-token chunk beyond the reserve and late allocations), prompts run in free VRAM with zero
-    // cache loans and zero upfront RAM copy of already-VRAM-resident experts.
-    bool all_resident_own_prompt = false;
-    if (stages.empty() && o.peer_devices.empty() && expert_total_bytes > 0 && cache_fill_bytes >= expert_total_bytes) {
-        size_t fb = 0, tb = 0;
-        if (basalt::core::gpu_mem_info(&fb, &tb) == cudaSuccess) {
-            const uint64_t reserve_est = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + (1536ull << 20);
-            const uint64_t own_4k = basalt::prefill::Prefill::bytes_needed(g, ss, 4096);
-            if ((uint64_t) fb > reserve_est && (uint64_t) fb - reserve_est >= own_4k) {
-                all_resident_own_prompt = true;
-                basalt::log::info("basalt generate",
-                                  "all experts resident in VRAM with %.2f GiB free: prompt path uses free VRAM (no RAM copy)",
-                                  (double) fb / 1073741824.0);
-            }
-        } else {
-            (void) cudaGetLastError();
-        }
-    }
     // the GPU cache's last slots are lent to the prompt path (and the elastic KV): their experts are kept in RAM too
     int64_t lend_from = -1;
     int64_t lend_chunk = o.prefill_chunk;
-    if (!all_resident_own_prompt && o.prefill_chunk > 0 && d_res != nullptr && xcache.slots() > 0) {
+    if (o.prefill_chunk > 0 && d_res != nullptr && xcache.slots() > 0) {
         int64_t chunk = o.prefill_chunk;
         const int64_t k = serve_loans::plan_lend(chunk, xcache, g, ss, o.prefill_auto, auto_ceiling,
                                                 (int) auto_lend_pct);
@@ -223,7 +207,7 @@ int resident_plan(Context& context) {
     }
     // the elastic KV's tail keeps its experts in RAM too (a slot lent to the KV becomes a CPU miss read from RAM),
     // below it the prompt path's lend region as before: the RAM decides how far down that goes, as it does today
-    if (!all_resident_own_prompt && kv_tail_slots > 0)
+    if (kv_tail_slots > 0)
         lend_from = lend_from >= 0 ? std::max<int64_t>(0, lend_from - kv_tail_slots) : xcache.slots() - kv_tail_slots;
     // ---- the start-up picks for the settings the user left out (peer-exclusive, resident RAM, pool affinity and
     // size): one pure rule over what this machine and pack have, so a given setting is never replaced.  The pool is

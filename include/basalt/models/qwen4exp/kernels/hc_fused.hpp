@@ -64,8 +64,6 @@ struct HcFusedArgs {
     void* xq_sh = nullptr;
     const void* pf[4] = {nullptr, nullptr, nullptr, nullptr};
     size_t pf_bytes[4] = {0, 0, 0, 0};
-    /// When w_router is non-null: whether to normalize the selected top-K routing weights (matches native_router_multi).
-    bool norm_topk = true;
     /// let the next kernel in at the start (its blocks take the SMs this read's blocks leave)
     bool next_early = false;
     /// A read with a router and xq may also count its progress for a kernel that starts before it ends (device, three
@@ -96,7 +94,7 @@ bool hc8_enabled();
 /// Whether a read writes HcFusedArgs::xq.
 bool hc_fused_q8_rows_ok();
 /// The arrivals a read adds to HcFusedArgs::pub_ctr[0] (its router items').
-unsigned hc_fused_pub_arrivals(int n_embd = 2560);
+unsigned hc_fused_pub_arrivals();
 /// Quantize the bf16 matrix w [rows][cols] (cols a multiple of 32) to an 8-bit copy on the current device, once per
 /// pointer, outside any stream capture.  The engine loads the model file's copies (hc8_register); this quantizer is the
 /// tests' and the reference tools/convert/hc8.py matches bit for bit.  A row's scales start every (cols / 32 rounded up to 8) f16; the copy and its

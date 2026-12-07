@@ -145,7 +145,7 @@ inline std::vector<std::vector<size_t>> batch_groups(const std::vector<int>& row
 
 /// How a round's windows are cut into groups, by what the rounds measured: a model's cost a row is not smooth in the group's
 /// rows (a device-planned tail that holds a few rows, an attention tile, a kernel that runs a wide window in tiles), and the
-/// engine does not know where it bends. For each class of a round's total rows (4, 8, 12, 16, 24, 32, 48 and more) every number
+/// engine does not know where it bends. For each class of a round's total rows (see klass) every number
 /// of near-equal groups (1..4) keeps a running mean of the rows a millisecond of the round's windows took; a round takes the
 /// number that has run fastest (a split only when it beats one group by kClear), a number never run is tried now and then, and every 24th round of the class tries the next number
 /// so the means follow the state (the experts' placement, the slots' lengths) the measurements were made in. A retry that leaves
@@ -154,13 +154,14 @@ inline std::vector<std::vector<size_t>> batch_groups(const std::vector<int>& row
 /// are cheaper splits.
 class GroupPolicy {
 public:
-    static constexpr int kClasses = 8, kArms = 4;
+    static constexpr int kClasses = 15, kArms = 4;
     GroupPolicy() {
         for (int k = 0; k < kClasses; ++k) due_[k] = wait_[k] = kRefreshEvery;
     }
-    /// The row-count class of a round: 4, 8, 12, 16, 24, 32, 48 rows and more.
+    /// The row-count class of a round: 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 160, 192, 224, 256 rows and more (a run's ramp,
+    /// its slots joining, passes through the classes its steady rounds do not share).
     static int klass(int rows) {
-        static constexpr int up[kClasses - 1] = {4, 8, 12, 16, 24, 32, 48};
+        static constexpr int up[kClasses - 1] = {4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 160, 192, 224, 256};
         int k = 0;
         while (k < kClasses - 1 && rows > up[k]) ++k;
         return k;
@@ -177,7 +178,12 @@ public:
         int k = 1;
         const int64_t r = ++rounds_[key];
         last_retry_ = false;
-        if (n_[key][1] >= kMinSamples) {
+        if (probe_left_ > 0 && probe_key_ == key) {   // a probe of a number whose mean was old: it holds for a few rounds
+            k = probe_k_;
+            last_retry_ = --probe_left_ == 0;
+        } else if (n_[key][1] >= kMinSamples) {
+            probe_left_ = 0;
+            probe_stale_ = false;
             // one window unless a split measured clearly faster: every window repeats its fixed costs (the drafter's
             // screen, the plan, the commit, the launches), which a near tie leaves unmeasured
             double best = value_[key][1] * (1.0 + kClear);
@@ -190,8 +196,23 @@ public:
                 k = unmeasured;
             } else if (r >= due_[key]) {   // the next number: its mean follows the state too
                 last_best_ = k;
-                k = k % kmax + 1;
+                // every other number in turn (the retry after the best's is not always the same one: a number the retries
+                // skipped keeps a mean from a past state, a transient one included, and is never measured again)
+                int a = probe_[key];
+                do { a = a % kmax + 1; } while (a == k);
+                probe_[key] = a;
+                k = a;
                 last_retry_ = true;
+                // a number last measured long ago is measured again over a few rounds, which replace its old mean (one
+                // round at a rate of kRate would take a dozen retries, each waiting longer, to move it)
+                if (rounds_[key] - seen_[key][a] > 3 * kRefreshEvery && n_[key][a] > 0) {
+                    probe_stale_ = true;
+                    probe_key_ = key;
+                    probe_k_ = a;
+                    probe_left_ = kProbeRounds - 1;
+                    probe_seen_ = 0;
+                    last_retry_ = probe_left_ == 0;
+                }
             }
         }
         auto g = k == 1 ? std::move(one) : batch_groups(rows, (total + k - 1) / k, max_segs);
@@ -206,7 +227,13 @@ public:
         const double v = (double) rows / ms;
         double& val = value_[last_key_][last_arms_];
         int& n = n_[last_key_][last_arms_];
-        val = n == 0 ? v : val + kRate * (v - val);
+        if (probe_stale_) {
+            val = ++probe_seen_ == 1 ? v : val + (v - val) / (double) probe_seen_;
+            if (probe_left_ == 0) probe_stale_ = false;
+        } else {
+            val = n == 0 ? v : val + kRate * (v - val);
+        }
+        seen_[last_key_][last_arms_] = rounds_[last_key_];
         if (n < 1 << 20) ++n;
         if (last_retry_) {   // a number clearly behind the fastest waits longer for its next retry
             const double best = value_[last_key_][last_best_];
@@ -227,7 +254,7 @@ public:
             out += b;
             taken_[a] = 0;
         }
-        out += "; rows a ms by round class (4,8,12,16,24,32,48,64) and groups:";
+        out += "; rows a ms by round class (4,8,12,16,24,32,48,64,96,128,160,192,224,256) and groups:";
         for (int k = 0; k < kClasses; ++k) {
             bool any = false;
             for (int a = 1; a <= kArms; ++a) any = any || n_[k][a] > 0;
@@ -244,13 +271,17 @@ public:
     }
 private:
     static constexpr double kRate = 0.15, kClear = 0.05;
-    static constexpr int kMinSamples = 3;
+    static constexpr int kMinSamples = 3, kProbeRounds = 2;
     static constexpr int64_t kRefreshEvery = 24, kBackoffMax = 16;
     double value_[kClasses][kArms + 1] = {};
     int n_[kClasses][kArms + 1] = {};
     int64_t round_ = 0;
     int64_t rounds_[kClasses] = {};   ///< the class's rounds, its next retry and the wait before the one after
     int64_t due_[kClasses], wait_[kClasses];
+    int probe_[kClasses] = {};   ///< the class's last retried number
+    int64_t seen_[kClasses][kArms + 1] = {};   ///< the class's round of each number's last measurement
+    int probe_left_ = 0, probe_key_ = 0, probe_k_ = 1, probe_seen_ = 0;   ///< a probe of an old mean in progress
+    bool probe_stale_ = false;
     int64_t taken_[kArms + 1] = {};
     int last_key_ = 0, last_arms_ = 0, last_best_ = 1;
     bool last_retry_ = false;
