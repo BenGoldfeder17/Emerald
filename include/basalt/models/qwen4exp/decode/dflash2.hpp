@@ -25,6 +25,7 @@
 
 #include "basalt/kernels/q8_mma.hpp"
 
+#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2_vocab.hpp"
@@ -205,6 +206,8 @@ private:
     int64_t att_cells_ = 0;
     int rows_max_ = 0;          // the rows the draft scratch holds (block x batch slots)
     bool batch_synced_ = true;
+    LazyWait lazy_draft_{};
+    LazyWait lazy_batch_{};
 };
 
 }  // namespace basalt::core

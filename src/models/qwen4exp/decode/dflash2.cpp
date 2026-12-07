@@ -942,7 +942,7 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
 
 int Dflash2Drafter::take_batch(int i, cudaStream_t s, int32_t* ids, float* conf, int max_n) {
     if (!batch_synced_) {
-        cudaStreamSynchronize(s);
+        (void) stream_sync(s, lazy_batch_);
         batch_synced_ = true;
     }
     const int D1 = drafts(), n = std::min(D1, max_n);
@@ -952,7 +952,7 @@ int Dflash2Drafter::take_batch(int i, cudaStream_t s, int32_t* ids, float* conf,
 }
 
 int Dflash2Drafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n) {
-    cudaStreamSynchronize(s);
+    (void) stream_sync(s, lazy_draft_);
     const int n = std::min(drafts(), max_n);
     std::copy(h_ids_, h_ids_ + n, ids);
     std::copy(h_conf_, h_conf_ + n, conf);
