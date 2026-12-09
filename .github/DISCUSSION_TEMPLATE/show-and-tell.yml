@@ -1,0 +1,53 @@
+title: "[Benchmark] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share an **Emerald benchmark run**, hardware/BIOS memory-split result, custom build, or project running on Emerald.
+        - **Benchmarks:** Keep `[Benchmark]` at the start of the title so your run can be listed in the **Recent benchmarks** table on the [main page](https://github.com/BenGoldfeder17/Emerald#recent-benchmarks) and [`BENCHMARKS.md`](https://github.com/BenGoldfeder17/Emerald/blob/main/BENCHMARKS.md) under your GitHub username.
+        - **Other builds & projects:** Remove `[Benchmark]` from the title if you are sharing a general project or setup rather than a benchmark row.
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware & GPU share
+      description: "Laptop or machine model, chip, total unified RAM, and BIOS GPU carve-out (plus OS/CUDA if custom)."
+      placeholder: "HP OmniBook X 14 (RTX Spark N1X, 64 GB unified / 37,376 MiB GPU, Win11 Arm)"
+    validations:
+      required: true
+
+  - type: input
+    id: build
+    attributes:
+      label: Emerald build
+      description: "Release tag or commit hash (plus any branch, PR, or experimental flags)."
+      placeholder: "v0.4.1 (e9bd45e)"
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: Model & pack
+      description: "Model name, .basalt pack size or HF revision, context length, and --kv mode."
+      placeholder: "`Qwen4-35B-A3B` (34.38 GB Basalt 0.7.1 pack, 262K ctx, `--kv int8`)"
+    validations:
+      required: false
+
+  - type: input
+    id: results
+    attributes:
+      label: Headline results
+      description: "Concise one-line summary for the main-page table (solo tok/s, 4-slot tok/s, prefill tok/s, VRAM). Leave blank if pasting a basalt-bench --community JSON block below."
+      placeholder: "Essay 87–92 tok/s, code 190–204 tok/s, 4× code 368 tok/s, 193.5K cold read 6,247–6,545 tok/s"
+    validations:
+      required: false
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Full numbers, config & notes
+      description: "Full basalt-bench table, basalt-bench --community JSON output, basalt_config.json, power/thermal notes, or reproduction commands."
+      placeholder: "Paste full benchmark output, config, or notes here..."
+    validations:
+      required: false
