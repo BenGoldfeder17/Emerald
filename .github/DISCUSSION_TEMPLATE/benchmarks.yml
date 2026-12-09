@@ -1,0 +1,50 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share an Emerald benchmark run on RTX Spark N1X or other Blackwell hardware. Keep the summary fields short so your row fits cleanly in the [main-page table](https://github.com/BenGoldfeder17/Emerald#recent-benchmarks) and [`BENCHMARKS.md`](https://github.com/BenGoldfeder17/Emerald/blob/main/BENCHMARKS.md), and put full tables or config files in the notes box below.
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware & GPU share
+      description: "Machine or chip and BIOS GPU carve-out."
+      placeholder: "HP OmniBook X 14, 37.4 GiB GPU"
+    validations:
+      required: true
+
+  - type: input
+    id: build
+    attributes:
+      label: Emerald build
+      description: "Release version or short commit/variant."
+      placeholder: "0.4.1"
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: Model & pack
+      description: "Model name (put pack revision and flags in the notes section below)."
+      placeholder: "Qwen4-35B-A3B"
+    validations:
+      required: true
+
+  - type: input
+    id: results
+    attributes:
+      label: Headline results
+      description: "Short tok/s summary (solo decode, 4-slot, prefill). Optional if pasting a basalt-bench --community JSON block below."
+      placeholder: "87–92 essay, 190–204 code, 368 (4×), 6,321 prefill"
+    validations:
+      required: false
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Full numbers, config & notes
+      description: "Full basalt-bench table, basalt-bench --community JSON output, basalt_config.json, pack revision, power/thermal notes, or reproduction commands."
+      placeholder: "Paste full benchmark output, config, or notes here..."
+    validations:
+      required: false
