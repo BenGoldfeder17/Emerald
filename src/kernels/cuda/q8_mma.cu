@@ -21,6 +21,9 @@ __device__ __forceinline__ unsigned smem_addr(const void* p) { return (unsigned)
 __device__ __forceinline__ void cp_async_cg(void* dst, const void* src, int bytes) {
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n" ::"r"(smem_addr(dst)), "l"(src), "r"(bytes));
 }
+__device__ __forceinline__ void cp_async_cg_256(void* dst, const void* src) {
+    asm volatile("cp.async.cg.shared.global.L2::256B [%0], [%1], 16;\n" ::"r"(smem_addr(dst)), "l"(src));
+}
 __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
 __device__ __forceinline__ void cp_wait_all() { asm volatile("cp.async.wait_group 0;\n" ::); }
 __device__ __forceinline__ void ldmatrix_x4(unsigned& a, unsigned& b, unsigned& c, unsigned& d, unsigned addr) {
@@ -181,6 +184,7 @@ __global__ __launch_bounds__(Cfg::kThreads, Cfg::kMinBlocksPerSm) void q8_a16_mm
     // (a programmatic dependent: the first weights stage before the wait, the activations after it)
     stage_w(0);
     pdl_wait();
+    pdl_launch_dependents();
     stage_x(0, 0);
     cp_commit();
 
@@ -363,8 +367,8 @@ __global__ __launch_bounds__(S::kThreads) void q8_sliced_kernel(const __nv_bfloa
         for (int row_item = 0; row_item < S::kRowsPerLoaderWarp; ++row_item) {
             const int row = (warp / loader_warps) * S::kRowsPerLoaderWarp + row_item;
             for (int chunk = lane + (warp % loader_warps) * 32; chunk < kGroupK / 16; chunk += loader_warps * 32)
-                cp_async_cg(&shared.staging.codes[row][(chunk ^ (row & 7)) * 16],
-                            codes + (int64_t) (cta_row0 + row) * k + group_k0 + chunk * 16, 16);
+                cp_async_cg_256(&shared.staging.codes[row][(chunk ^ (row & 7)) * 16],
+                                codes + (int64_t) (cta_row0 + row) * k + group_k0 + chunk * 16);
         }
         if constexpr (SharedScales) {
             constexpr int chunk_bytes = S::kScaleBytesPerRow >= 16 ? 16 : 8;
@@ -388,6 +392,7 @@ __global__ __launch_bounds__(S::kThreads) void q8_sliced_kernel(const __nv_bfloa
     for (int ni = 0; ni < kNt; ++ni) acc[ni][0] = acc[ni][1] = acc[ni][2] = acc[ni][3] = 0.0f;
     stage_codes(0);
     pdl_wait();
+    pdl_launch_dependents();
     stage_x(0);
     cp_commit();
     cp_wait_all();

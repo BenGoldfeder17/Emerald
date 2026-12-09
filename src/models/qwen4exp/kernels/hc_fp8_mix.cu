@@ -372,7 +372,7 @@ struct SmallDownSchedule : Fp8A8TmaMmaSchedule<Columns, Sg::kSmallRows, 128, Col
 // before the wait (a programmatic launch loads them during the combine), the combine's codes after it.
 template <class Sg, int Columns>
 __global__ __launch_bounds__(SmallDownSchedule<Sg, Columns>::kThreads, 1) void down_small(
-    const __grid_constant__ Fp8TmaDescriptors maps, float* partials) {
+    const __grid_constant__ Fp8TmaDescriptors maps, float* partials, int m) {
     if (threadIdx.x == 0) trigger_dependents();
     using S = SmallDownSchedule<Sg, Columns>;
     constexpr int Rows = S::kBlockRows, K = S::kBlockK, Stages = S::kStages;
@@ -443,8 +443,10 @@ __global__ __launch_bounds__(SmallDownSchedule<Sg, Columns>::kThreads, 1) void d
             auto* out = Sg::kTokenMajorPartials
                             ? partials + ((token0 + token) * Sg::kSegmentPartitions + part) * Sg::kRank + row + r
                             : partials + blockIdx.x * Columns * Rows + token * Rows + r;
-            *reinterpret_cast<float2*>(out) = make_float2(sum[mt][mr][0], sum[mt][mr][1]);
-            *reinterpret_cast<float2*>(out + 8 * TokenStride) = make_float2(sum[mt][mr][2], sum[mt][mr][3]);
+            if (token0 + token < m)
+                *reinterpret_cast<float2*>(out) = make_float2(sum[mt][mr][0], sum[mt][mr][1]);
+            if (token0 + token + 8 < m)
+                *reinterpret_cast<float2*>(out + 8 * TokenStride) = make_float2(sum[mt][mr][2], sum[mt][mr][3]);
         }
     }
 }
@@ -1197,9 +1199,9 @@ void launch_encoded_segments(const Read& r, Scratch s, cudaStream_t stream, bool
     const int bytes = prepare_shared<D::kSharedBytes, kernel, true>();
     const dim3 grid(G::kRank / D::kBlockRows * Sg::kSegmentPartitions, div_up(m, T));
     if (dependent)
-        FP8_TMA_CUDA_CHECK(launch_dependent({grid, dim3(D::kThreads), std::size_t(bytes), stream}, kernel, maps, s.partials));
+        FP8_TMA_CUDA_CHECK(launch_dependent({grid, dim3(D::kThreads), std::size_t(bytes), stream}, kernel, maps, s.partials, m));
     else
-        kernel<<<grid, D::kThreads, bytes, stream>>>(maps, s.partials);
+        kernel<<<grid, D::kThreads, bytes, stream>>>(maps, s.partials, m);
     FP8_TMA_CUDA_CHECK(cudaGetLastError());
     // The reduction consumes only partials and controls: its output replaces down's codes.
     const int controls = down_control_elements<Sg>(m, Inject);

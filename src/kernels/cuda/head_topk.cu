@@ -29,7 +29,7 @@ __device__ __forceinline__ void cp_async_ca(void* dst, const void* src, int byte
     asm volatile("cp.async.ca.shared.global [%0], [%1], 16, %2;\n" ::"r"(smem_addr(dst)), "l"(src), "r"(bytes));
 }
 __device__ __forceinline__ void cp_async_cg(void* dst, const void* src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" ::"r"(smem_addr(dst)), "l"(src));
+    asm volatile("cp.async.cg.shared.global.L2::256B [%0], [%1], 16;\n" ::"r"(smem_addr(dst)), "l"(src));
 }
 __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::); }
 __device__ __forceinline__ void cp_wait_all() { asm volatile("cp.async.wait_group 0;\n" ::); }
@@ -289,6 +289,7 @@ __global__ __launch_bounds__(kMergeThreads, 2) void reduce_kernel(const uint64_t
     __shared__ typename MergeSort::TempStorage sort_storage;
     uint64_t keys[kMergeItems];
     pdl_wait();
+    pdl_launch_dependents();
 #pragma unroll
     for (int item = 0; item < kMergeItems; ++item) {
         const int p = tid * kMergeItems + item;
@@ -311,6 +312,7 @@ __global__ __launch_bounds__(kMergeThreads, 2) void final_merge_kernel(const uin
     const int column = (int) blockIdx.x;
     uint64_t keys[kMergeItems];
     pdl_wait();
+    pdl_launch_dependents();
 #pragma unroll
     for (int item = 0; item < kMergeItems; ++item) {
         const int rank = (int) threadIdx.x * kMergeItems + item;
@@ -395,7 +397,10 @@ __global__ __launch_bounds__(kSlicedWarps * 32, 2) void topk_sliced_kernel(const
         };
         float accumulators[kTokenMmas][4] = {};
         stage_codes(0);   // the codes and row ids are the head's (constant): staged before the producer's rows land (PDL)
-        if (row_tile == 0) pdl_wait();
+        if (row_tile == 0) {
+            pdl_wait();
+            pdl_launch_dependents();
+        }
         stage_activation(0);
         cp_commit();
         cp_wait_all();

@@ -816,6 +816,7 @@ __global__ void candidate_pairs_kernel(const float* __restrict__ lp_rows, int st
                                        const uint16_t* __restrict__ pred, const uint16_t* __restrict__ succ, int rank,
                                        const int32_t* __restrict__ anchor, float* __restrict__ pairs, SelectorRows sel) {
     pdl_wait();
+    pdl_launch_dependents();
     const int kp = blockIdx.x, p = blockIdx.y, lane = threadIdx.x & 31, warp = threadIdx.x >> 5, warps = blockDim.x >> 5;
     if (p == 0 && kp > 0) return;
     const int32_t prev = p == 0 ? *anchor : __float_as_int(lp_rows[(size_t) (p - 1) * stride + 2 + 2 * kp]);
