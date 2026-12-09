@@ -32,13 +32,20 @@ bool Verifier::refresh_ar(std::string& err) {
     return true;
 }
 
-// --exp ple_dev, decided before the first graph that reads PLE rows: they gather on the device or copy the host's
+// --exp ple_dev (auto-on under --ple-io vram), decided before the first graph that reads PLE rows:
+// they gather on the device or copy the host's
 void Verifier::pick_ple_dev() {
     if (ple_dev_tried_ || ss_ == nullptr || !ss_->ple.ready() || !ple_stage()) return;
     ple_dev_tried_ = true;
-    if (basalt::core::exp_flag("ple_dev", 0) == 0) return;
+    const bool is_vram = ss_->ple.table != nullptr && ss_->ple.table->mode() == basalt::kernels::PleIo::Vram;
+    if (basalt::core::exp_flag("ple_dev", is_vram ? 1 : 0) == 0) return;
     std::string why;
-    ple_dev_ = basalt::kernels::ple_dev_get(*ss_->ple.table, ss_->ple.consts, why);
+    const basalt::kernels::PleDev* d = basalt::kernels::ple_dev_get(*ss_->ple.table, ss_->ple.consts, why);
+    if (d != nullptr && d->device >= 0 && d->device != device_) {
+        basalt::log::warn("basalt ple", "device gather off on CUDA%d: VRAM table lives on CUDA%d", device_, d->device);
+        return;
+    }
+    ple_dev_ = d;
     if (ple_dev_ == nullptr) basalt::log::warn("basalt ple", "device gather off: %s", why.c_str());
 }
 

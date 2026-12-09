@@ -21,6 +21,7 @@ struct Options : CommonOptions {
     /// The VRAM the start's plan left free beside the reserve for what the first requests allocate (cache_size); 0 when
     /// the expert cache's size was given.
     int64_t first_request_bytes = 0;
+    bool ple_io_given = false;         ///< --ple-io explicitly passed on the command line
     int64_t ple_row_cache = 1 << 20;   ///< bounded row cache (rows of 90 B); 0 disables
     int ple_inflight = 256;   // the prompt path reads a chunk's rows at once, so the SSD stays busy
     double ple_delay_us = 0;           ///< fault injection: every row read completes no earlier than this

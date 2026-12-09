@@ -17,17 +17,27 @@ struct PleDev {
     uint64_t n_rows = 0;
     uint32_t row_bytes = 0;
     int hd = 0, fmt = -1, exl3_k = 0;
+    int device = -1;                   ///< GPU ordinal when in VRAM (-1: host-mapped, portable across GPUs)
     const float* bias = nullptr;       ///< EXL3: 16 x hd, device
     const float* mul1 = nullptr;       ///< EXL3: 1021 values, device
     PleConsts consts{};
 };
 
 /// The table registered once per process (it lives as long as the process's table).  Null when the table is not in
-/// host memory, its format has no device decode, or the registration fails - the host gather then stays.
+/// host memory or VRAM, its format has no device decode, or the registration fails - the host gather then stays.
 const PleDev* ple_dev_get(const PleTable& table, const PleConsts& consts, std::string& why);
+
+/// Drops the cached PleDev entry if it points at `base` (called when a VRAM-backed PleTable closes).
+void ple_dev_release(const uint8_t* base);
 
 /// Rows of T tokens into `out` (T x 16 x hd floats, head-slowest per token, as PleTable::gather_batch).  Token t's
 /// predecessors are prev2 (oldest first) followed by tokens[0 .. t).
 void ple_dev_gather(const PleDev& d, const int32_t* tokens, const int32_t* prev2, int T, float* out, void* stream);
+
+/// Decodes `n_rows` explicit row indices (`rows[0..n_rows)`, device-readable) into `out` (`n_rows * d.hd` floats).
+void ple_dev_gather_rows(const PleDev& d, const uint32_t* rows, size_t n_rows, float* out, void* stream);
+
+/// Synchronous host fallback for a VRAM-backed table: uploads `h_rows`, decodes on GPU, and copies `h_out` back.
+bool ple_dev_gather_rows_host(const PleDev& d, const uint32_t* h_rows, size_t n_rows, float* h_out, std::string& err);
 
 }  // namespace basalt::kernels

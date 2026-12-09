@@ -54,6 +54,33 @@ bool Prefill::Run::ple_gather(int64_t c0, int buf, std::string& e) {
 bool Prefill::Run::Chunk::ple_land(bool side) {
     if (!ple_pending) return true;
     ple_pending = false;
+    if (ple_dev != nullptr) {
+        const auto tp = Clock::now();
+        if (cudaEventSynchronize(m.ple_copied[ple_buf]) != cudaSuccess) {
+            err = std::string("prefill: PLE device gather sync failed: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        auto at = [&](int64_t i) { return i < 2 ? prev0[i] : (int32_t) tokens[i - 2]; };
+        int32_t* h_in = reinterpret_cast<int32_t*>(m.ple_emb_host[ple_buf]);
+        h_in[0] = at(c0);
+        h_in[1] = at(c0 + 1);
+        for (int64_t t = 0; t < T; ++t) h_in[2 + t] = (int32_t) tokens[c0 + t];
+        int32_t* d_in = reinterpret_cast<int32_t*>(m.region);
+        if (cudaMemcpyAsync(d_in, h_in, (size_t) (T + 2) * sizeof(int32_t), cudaMemcpyHostToDevice, m.cs) != cudaSuccess ||
+            cudaEventRecord(m.ple_copied[ple_buf], m.cs) != cudaSuccess) {
+            err = std::string("prefill: PLE token upload failed: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        try {
+            basalt::kernels::ple_dev_gather(*ple_dev, d_in + 2, d_in, (int) T, m.ple_emb, m.cs);
+        } catch (const std::exception& e) {
+            err = std::string("prefill: ") + e.what();
+            return false;
+        }
+        ple_buf ^= 1;
+        owner.stats_.ms_ple += ms_since(tp);
+        return true;
+    }
     const auto tp = Clock::now();
     if (!ple_next.get()) {
         err = ple_next_err;

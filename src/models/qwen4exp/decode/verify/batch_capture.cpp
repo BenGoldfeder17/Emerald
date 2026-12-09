@@ -17,6 +17,7 @@ namespace basalt::core {
 using namespace verify_detail;
 
 bool Verifier::capture_batch(int R, std::string& err) {
+    pick_ple_dev();
     const uint64_t key = bkey(R);
     cudaGraphExec_t& ex = exec_bm_[key];
     if (ex != nullptr) return true;

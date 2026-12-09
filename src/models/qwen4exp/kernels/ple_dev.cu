@@ -18,36 +18,8 @@ __device__ __forceinline__ int exl3_bytesum_dev(uint32_t state) {
     return (int) ((x & 0xff) + ((x >> 8) & 0xff) + ((x >> 16) & 0xff) + (x >> 24));
 }
 
-// one block per (head, token), one thread per value
-__global__ void __launch_bounds__(PLE_HEAD_DIM) ple_dev_gather_kernel(PleDev d, const int32_t* __restrict__ tokens,
-                                                                      const int32_t* __restrict__ prev2,
-                                                                      float* __restrict__ out) {
-    const int h = blockIdx.x, t = blockIdx.y, hd = d.hd;
-    __shared__ uint32_t s_row;
-    __shared__ uint16_t s_w[(PLE_ROW_BYTES_MAX + 1) / 2];
-    if (threadIdx.x == 0) {
-        // the token's predecessors, oldest first: prev2, then the window's earlier tokens
-        int32_t p[2];
-        for (int s = 0; s < 2; ++s) {
-            const int j = t - 2 + s;   // index into the window; negative reads prev2
-            p[s] = j >= 0 ? tokens[j] : *(const volatile int32_t*) (prev2 + 2 + j);
-        }
-        int64_t ctx[NGRAM_SIZE];
-        ctx[0] = tokens[t];
-        bool cut = false;
-        for (int s = 1; s < NGRAM_SIZE; ++s) {
-            const int32_t v = cut ? TOKEN_NULL : p[(NGRAM_SIZE - 1) - s];
-            cut = cut || v < 0 || v == d.consts.eos;
-            ctx[s] = cut ? d.consts.eos : v;
-        }
-        const int n = h / HEADS_PER_NGRAM + 2;
-        uint64_t mixed = (uint64_t) ctx[0] * d.consts.mult[0];
-        for (int j = 1; j < n; ++j) mixed ^= (uint64_t) ctx[j] * d.consts.mult[j];
-        s_row = (uint32_t) (mixed % d.consts.vocab[h] + d.consts.offset[h]);
-    }
-    __syncthreads();
-    const uint32_t row = s_row;
-    float* const o = out + ((size_t) t * PLE_N_HEADS + h) * hd;
+__device__ __forceinline__ void ple_dev_decode_row(const PleDev& d, uint32_t row, uint16_t* s_w, float* o) {
+    const int hd = d.hd;
     if (row >= d.n_rows) {   // read_row: an out-of-range row reads as zeros
         if ((int) threadIdx.x < hd) o[threadIdx.x] = 0.0f;
         return;
@@ -91,18 +63,81 @@ __global__ void __launch_bounds__(PLE_HEAD_DIM) ple_dev_gather_kernel(PleDev d, 
     o[i] = v;
 }
 
+// one block per (head, token), one thread per value (strided in y for T > 32768)
+__global__ void __launch_bounds__(PLE_HEAD_DIM) ple_dev_gather_kernel(PleDev d, const int32_t* __restrict__ tokens,
+                                                                      const int32_t* __restrict__ prev2,
+                                                                      int T, float* __restrict__ out) {
+    const int h = blockIdx.x, hd = d.hd;
+    __shared__ uint32_t s_row;
+    __shared__ uint16_t s_w[(PLE_ROW_BYTES_MAX + 1) / 2];
+    for (int t = (int) blockIdx.y; t < T; t += (int) gridDim.y) {
+        if (threadIdx.x == 0) {
+            // the token's predecessors, oldest first: prev2, then the window's earlier tokens
+            int32_t p[2];
+            for (int s = 0; s < 2; ++s) {
+                const int j = t - 2 + s;   // index into the window; negative reads prev2
+                p[s] = j >= 0 ? tokens[j] : *(const volatile int32_t*) (prev2 + 2 + j);
+            }
+            int64_t ctx[NGRAM_SIZE];
+            ctx[0] = tokens[t];
+            bool cut = false;
+            for (int s = 1; s < NGRAM_SIZE; ++s) {
+                const int32_t v = cut ? TOKEN_NULL : p[(NGRAM_SIZE - 1) - s];
+                cut = cut || v < 0 || v == d.consts.eos;
+                ctx[s] = cut ? d.consts.eos : v;
+            }
+            const int n = h / HEADS_PER_NGRAM + 2;
+            uint64_t mixed = (uint64_t) ctx[0] * d.consts.mult[0];
+            for (int j = 1; j < n; ++j) mixed ^= (uint64_t) ctx[j] * d.consts.mult[j];
+            s_row = (uint32_t) (mixed % d.consts.vocab[h] + d.consts.offset[h]);
+        }
+        __syncthreads();
+        ple_dev_decode_row(d, s_row, s_w, out + ((size_t) t * PLE_N_HEADS + h) * hd);
+        __syncthreads();
+    }
+}
+
+// one block per requested row index (strided in x for large counts)
+__global__ void __launch_bounds__(PLE_HEAD_DIM) ple_dev_gather_rows_kernel(PleDev d, const uint32_t* __restrict__ rows,
+                                                                           size_t n_rows, float* __restrict__ out) {
+    __shared__ uint16_t s_w[(PLE_ROW_BYTES_MAX + 1) / 2];
+    for (size_t idx = (size_t) blockIdx.x; idx < n_rows; idx += (size_t) gridDim.x) {
+        ple_dev_decode_row(d, rows[idx], s_w, out + idx * (size_t) d.hd);
+        __syncthreads();
+    }
+}
+
 std::mutex g_mu;
 PleDev g_dev;
 const uint8_t* g_base = nullptr;
 bool g_failed = false;
 
+std::mutex g_host_mu;
+cudaStream_t g_host_stream = nullptr;
+int g_host_dev = -1;
+uint32_t* g_host_rows = nullptr;
+float* g_host_out = nullptr;
+size_t g_host_cap_rows = 0;
+size_t g_host_cap_floats = 0;
+
 }  // namespace
+
+void ple_dev_release(const uint8_t* base) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (base == nullptr || g_base != base) return;
+    if (g_dev.bias != nullptr) cudaFree((void*) g_dev.bias);
+    if (g_dev.mul1 != nullptr) cudaFree((void*) g_dev.mul1);
+    g_dev = PleDev{};
+    g_base = nullptr;
+    g_failed = false;
+}
 
 const PleDev* ple_dev_get(const PleTable& table, const PleConsts& consts, std::string& why) {
     std::lock_guard<std::mutex> lk(g_mu);
     PleHostView v;
     if (!table.host_view(v)) {
-        why = std::string("the table (") + table.format() + (table.mode() == PleIo::Mmap ? ", in memory" : ", read from the SSD") +
+        why = std::string("the table (") + table.format() +
+              (table.mode() == PleIo::Vram ? ", in VRAM" : table.mode() == PleIo::Mmap ? ", in memory" : ", read from the SSD") +
               ") has no device decode";
         return nullptr;
     }
@@ -115,7 +150,7 @@ const PleDev* ple_dev_get(const PleTable& table, const PleConsts& consts, std::s
     if (g_failed) { why = "the table's registration failed earlier"; return nullptr; }
     const auto t0 = std::chrono::steady_clock::now();
     const size_t page = 4096;
-    // a table held in RAM by its registration with the driver is read through that one; any other is registered here
+    // a table held in VRAM or registered RAM is read directly through v.device; any other host table is registered here
     const bool held = v.device != nullptr;
     const uintptr_t b0 = held ? (uintptr_t) v.data : (uintptr_t) v.data & ~(uintptr_t) (page - 1);
     const uintptr_t b1 = ((uintptr_t) v.data + (size_t) v.n_rows * v.row_bytes + page - 1) & ~(uintptr_t) (page - 1);
@@ -141,11 +176,15 @@ const PleDev* ple_dev_get(const PleTable& table, const PleConsts& consts, std::s
     g_dev.hd = v.hd;
     g_dev.fmt = v.fmt;
     g_dev.exl3_k = v.exl3_k;
+    g_dev.device = v.vram ? v.device_id : -1;
     g_dev.bias = bias;
     g_dev.mul1 = mul1;
     g_dev.consts = consts;
     g_base = v.data;
-    if (held)
+    if (v.vram)
+        basalt::log::info("basalt ple", "device gather: reads the %.2f GiB table directly from CUDA%d VRAM",
+                          (double) (v.n_rows * (uint64_t) v.row_bytes) / 1073741824.0, v.device_id);
+    else if (held)
         basalt::log::info("basalt ple", "device gather: reads the %.1f GiB table through the registration that holds it in RAM",
                           (double) (b1 - b0) / (1u << 30));
     else
@@ -157,9 +196,91 @@ const PleDev* ple_dev_get(const PleTable& table, const PleConsts& consts, std::s
 
 void ple_dev_gather(const PleDev& d, const int32_t* tokens, const int32_t* prev2, int T, float* out, void* stream) {
     if (T < 1 || d.rows == nullptr) throw std::invalid_argument("ple_dev_gather: no table or no tokens");
-    ple_dev_gather_kernel<<<dim3(PLE_N_HEADS, (unsigned) T), PLE_HEAD_DIM, 0, (cudaStream_t) stream>>>(d, tokens, prev2, out);
+    const unsigned gy = T > 32768 ? 32768u : (unsigned) T;
+    ple_dev_gather_kernel<<<dim3(PLE_N_HEADS, gy), PLE_HEAD_DIM, 0, (cudaStream_t) stream>>>(d, tokens, prev2, T, out);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) throw std::runtime_error(std::string("ple_dev_gather: ") + cudaGetErrorString(e));
+}
+
+void ple_dev_gather_rows(const PleDev& d, const uint32_t* rows, size_t n_rows, float* out, void* stream) {
+    if (n_rows == 0) return;
+    if (d.rows == nullptr) throw std::invalid_argument("ple_dev_gather_rows: no table");
+    const unsigned gx = n_rows > 65535u ? 65535u : (unsigned) n_rows;
+    ple_dev_gather_rows_kernel<<<gx, PLE_HEAD_DIM, 0, (cudaStream_t) stream>>>(d, rows, n_rows, out);
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) throw std::runtime_error(std::string("ple_dev_gather_rows: ") + cudaGetErrorString(e));
+}
+
+bool ple_dev_gather_rows_host(const PleDev& d, const uint32_t* h_rows, size_t n_rows, float* h_out, std::string& err) {
+    if (n_rows == 0) return true;
+    if (d.rows == nullptr) { err = "ple_dev_gather_rows_host: no table"; return false; }
+    std::lock_guard<std::mutex> lk(g_host_mu);
+    int prev_dev = -1;
+    (void) cudaGetDevice(&prev_dev);
+    const int target_dev = d.device >= 0 ? d.device : (prev_dev >= 0 ? prev_dev : 0);
+    const bool switched = prev_dev >= 0 && prev_dev != target_dev;
+    if (switched && cudaSetDevice(target_dev) != cudaSuccess) {
+        err = std::string("ple_dev_gather_rows_host: cudaSetDevice: ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    }
+    auto restore = [&] { if (switched) (void) cudaSetDevice(prev_dev); };
+    if (g_host_stream != nullptr && g_host_dev != target_dev) {
+        cudaStreamDestroy(g_host_stream); g_host_stream = nullptr;
+        if (g_host_rows) { cudaFree(g_host_rows); g_host_rows = nullptr; g_host_cap_rows = 0; }
+        if (g_host_out) { cudaFree(g_host_out); g_host_out = nullptr; g_host_cap_floats = 0; }
+    }
+    if (g_host_stream == nullptr) {
+        if (cudaStreamCreateWithFlags(&g_host_stream, cudaStreamNonBlocking) != cudaSuccess) {
+            err = std::string("ple_dev_gather_rows_host: stream: ") + cudaGetErrorString(cudaGetLastError());
+            restore();
+            return false;
+        }
+        g_host_dev = target_dev;
+    }
+    // Chunk very large host gathers so fallback scratch stays bounded (~16 MiB)
+    constexpr size_t kMaxChunk = 32768;
+    const size_t need_rows = n_rows < kMaxChunk ? n_rows : kMaxChunk;
+    const size_t need_floats = need_rows * (size_t) d.hd;
+    if (need_rows > g_host_cap_rows) {
+        if (g_host_rows) cudaFree(g_host_rows);
+        g_host_rows = nullptr; g_host_cap_rows = 0;
+        if (cudaMalloc(&g_host_rows, need_rows * sizeof(uint32_t)) != cudaSuccess) {
+            err = std::string("ple_dev_gather_rows_host: rows alloc: ") + cudaGetErrorString(cudaGetLastError());
+            restore();
+            return false;
+        }
+        g_host_cap_rows = need_rows;
+    }
+    if (need_floats > g_host_cap_floats) {
+        if (g_host_out) cudaFree(g_host_out);
+        g_host_out = nullptr; g_host_cap_floats = 0;
+        if (cudaMalloc(&g_host_out, need_floats * sizeof(float)) != cudaSuccess) {
+            err = std::string("ple_dev_gather_rows_host: out alloc: ") + cudaGetErrorString(cudaGetLastError());
+            restore();
+            return false;
+        }
+        g_host_cap_floats = need_floats;
+    }
+    for (size_t off = 0; off < n_rows; off += kMaxChunk) {
+        const size_t k = (n_rows - off) < kMaxChunk ? (n_rows - off) : kMaxChunk;
+        cudaError_t e = cudaMemcpyAsync(g_host_rows, h_rows + off, k * sizeof(uint32_t), cudaMemcpyHostToDevice, g_host_stream);
+        if (e == cudaSuccess) {
+            const unsigned gx = k > 65535u ? 65535u : (unsigned) k;
+            ple_dev_gather_rows_kernel<<<gx, PLE_HEAD_DIM, 0, g_host_stream>>>(d, g_host_rows, k, g_host_out);
+            e = cudaGetLastError();
+        }
+        if (e == cudaSuccess)
+            e = cudaMemcpyAsync(h_out + off * (size_t) d.hd, g_host_out, k * (size_t) d.hd * sizeof(float),
+                                cudaMemcpyDeviceToHost, g_host_stream);
+        if (e == cudaSuccess) e = cudaStreamSynchronize(g_host_stream);
+        if (e != cudaSuccess) {
+            err = std::string("ple_dev_gather_rows_host: ") + cudaGetErrorString(e);
+            restore();
+            return false;
+        }
+    }
+    restore();
+    return true;
 }
 
 }  // namespace basalt::kernels

@@ -129,12 +129,12 @@ void exl3_ring_dequant_row(const uint8_t* row, int k, const float* bias160, floa
 
 /// How the table's rows are read. `Direct` is the default: 4 KiB reads from the SSD (platform::DirectFile),
 /// so the table never occupies the process's memory. `Mmap` is the earlier memory-mapped path, kept as the
-/// A/B arm; it returns the same bytes.
+/// A/B arm; it returns the same bytes. `Vram` holds the table directly in GPU VRAM (zero host RAM, zero SSD reads).
 ///
 /// The table is a section of the model file, which the expert source maps and the loaders read. Direct mode drops
 /// its own mapping after the header parse, and its reader opens the file as one mapped elsewhere, so those views do
 /// not serialize its reads (see DirectFile::open).
-enum class PleIo { Direct, Mmap };
+enum class PleIo { Direct, Mmap, Vram };
 
 struct PleIoOptions {
     PleIo mode = PleIo::Direct;
@@ -170,13 +170,15 @@ void ple_gather_set_capture_delay_us(double us);
 /// What a device gather needs of a table held in host memory (PleTable::host_view): the rows, their format, and an
 /// EXL3 table's codebook by byte sum and head biases, so the GPU decodes exactly what `read_row` returns.
 struct PleHostView {
-    const uint8_t* data = nullptr;   ///< row r at data + r * row_bytes
-    const uint8_t* device = nullptr; ///< `data` as a card reads it, when the table's hold registered it with the driver
+    const uint8_t* data = nullptr;   ///< row r at data + r * row_bytes (or device pointer when vram is true)
+    const uint8_t* device = nullptr; ///< `data` as a card reads it, when held in registered RAM or GPU VRAM
     uint64_t n_rows = 0;
     uint32_t row_bytes = 0;
     int hd = 0;
     int fmt = -1;                    ///< 0 IQ4_NL, 1 EXL3, 2 Q8_0 (other formats have no device decode)
     int exl3_k = 0;
+    bool vram = false;               ///< true when `device` lives in GPU VRAM (--ple-io vram)
+    int device_id = -1;              ///< GPU ordinal when `vram` is true (-1: host-mapped, portable)
     const float* head_bias = nullptr;   ///< EXL3: 16 x hd
     const float* mul1_by_sum = nullptr; ///< EXL3: 1021 values
 };
@@ -237,6 +239,13 @@ public:
     /// True when the table is staged in an anonymous RAM region (`--ple-io ram`'s backing), locked or not.
     bool ram_staged() const;
     uint64_t rows() const;
+    /// Total byte size of the n-gram table (rows * row_bytes).
+    uint64_t table_bytes() const;
+    /// Promotes an open table into free VRAM on the current CUDA device, leaving at least `min_free_bytes` free.
+    /// Queues the file read into `reads` (or runs a local loader when `reads` is null). Returns false with empty `err`
+    /// and a human-readable `note` when the table does not fit or its format has no device decode (keeping the current
+    /// mode); returns false with non-empty `err` only on a fatal load error.
+    bool promote_vram(core::LoadPlan* reads, uint64_t min_free_bytes, std::string& err, std::string* note = nullptr);
     /// Values per row (the table's ne0: n_embd / 16, 160 for Flash-Next); a gathered token is 16 rows of it.
     int head_dim() const;
     /// "IQ4_NL", "Q5_0", "Q5_1", "Q8_0", "BF16" or "EXL3R_<K>".

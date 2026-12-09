@@ -70,8 +70,11 @@ bool Verifier::WindowRecorder::pre(size_t k) {
     bool pending = k > 0 ? !steps[k - 1].materialize && !cvec().covers(steps[k - 1].layer) : l > 0 && !cvec().covers(l - 1);
     if (comb_def && !(dec_hc && pending && !(l == 1 && ple_on))) flush_comb();
     if (l == 1 && ple_on) {
-        if (!ple_side && v_.ple_dev_ != nullptr && !v_.batch_rec_) {   // --exp ple_dev: no host rows to wait for
-            ple_dev_gather(*v_.ple_dev_, v_.tok_, v_.m_pprev_, (int) T, v_.ple_, cs);
+        if (!ple_side && v_.ple_dev_ != nullptr) {   // device gather (--ple-io vram / --exp ple_dev): no host wait
+            if (v_.batch_rec_)
+                ple_dev_gather_rows(*v_.ple_dev_, (const uint32_t*) v_.m_ple_, (size_t) T * PLE_N_HEADS, v_.ple_, cs);
+            else
+                ple_dev_gather(*v_.ple_dev_, v_.tok_, v_.m_pprev_, (int) T, v_.ple_, cs);
         } else if (!ple_side) {
             if (v_.lb_ == 1) {
                 if (!v_.batch_rec_) wait_flag_ge(v_.m_flag_ + 8, 1, cs);
