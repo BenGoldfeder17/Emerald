@@ -23,6 +23,7 @@
 #include "basalt/kernels/fp8_tma/fp8_gemm.cuh"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/q8_1_finite.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 #include "hc_fp8_mix_internal.hpp"
 
@@ -640,6 +641,240 @@ __global__ __launch_bounds__(128, 2) void grouped_up_kernel(const std::uint8_t* 
     A8UpEpilogue<>::template finish<S, true>(output, shared, sum, row_begin, 0, load);
 }
 
+struct HcQ81Block {
+    half2 ds;
+    int8_t qs[32];
+};
+static_assert(sizeof(HcQ81Block) == 36);
+
+// Bit-identical to native_quantize_q8_1 (which builds with --use_fast_math: div.approx.ftz.f32).
+__device__ __forceinline__ float hc_div_approx_ftz(float a, float b) {
+    float r;
+    asm("div.approx.ftz.f32 %0, %1, %2;" : "=f"(r) : "f"(a), "f"(b));
+    return r;
+}
+__device__ __forceinline__ void hc_q8_1_store_native(float xi, HcQ81Block* __restrict__ y, int ib, int lane) {
+    float amax = fabsf(xi), sum = xi;
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+        sum += __shfl_xor_sync(0xffffffffu, sum, o);
+    }
+    const float d = q8_1_finite(hc_div_approx_ftz(amax, 127.0f));
+    int8_t q = 0;
+    if (amax != 0.0f) {
+        const float v = roundf(hc_div_approx_ftz(xi, d));
+        q = (int8_t) (v > 127.0f ? 127.0f : v < -127.0f ? -127.0f : v);
+    }
+    y[ib].qs[lane] = q;
+    if (lane == 0) y[ib].ds = q8_1_ds(d, sum);
+}
+
+template <class Sg, int Tokens>
+struct GroupedUpQ8Schedule : GroupedUpSchedule<Sg, Tokens> {
+    using Base = GroupedUpSchedule<Sg, Tokens>;
+    static_assert(Sg::kRank == Sg::kUpGroup);
+    static constexpr int kXBytes = Tokens * Sg::kUpGroup;               // 4096
+    static constexpr int kWBytes = 32 * Sg::kUpGroup;                   // 8192 per stage
+    static constexpr int kScaleOffset = kXBytes + 2 * kWBytes;          // 20480
+    static constexpr int kRowScaleOffset = kScaleOffset + Tokens * 4;   // 20544 (64 B x 2)
+    static constexpr int kNormOffset = kRowScaleOffset + 2 * 32 * 2;    // 20672 (1024 B x 2)
+    static constexpr int kEpiOffset = kNormOffset + 2 * Tokens * 32 * 2;// 22720 (2048 B)
+    static constexpr int kQbufOffset = kEpiOffset + Tokens * 32 * 4;    // 24768 (2048 B)
+    static constexpr int kSharedBytes = kQbufOffset + Tokens * 32 * 4;  // 26816
+};
+
+// Same up projection as grouped_up_kernel over 4 consecutive 32-row sub-tiles (32 output features = 1 Q8_1 block per CTA),
+// fusing native_quantize_q8_1 directly into the epilogue (bitwise identical to grouped_up_kernel + native_quantize_q8_1).
+template <class Sg, int Tokens, bool Latent>
+__global__ __launch_bounds__(128, 2) void grouped_up_q8_kernel(const std::uint8_t* input, const float* input_scales,
+                                                               const std::uint8_t* weights, const Bf* weight_scales,
+                                                               UpOutput output, HcQ81Block* __restrict__ xq,
+                                                               const float* latent, const float* staged,
+                                                               float* updated) {
+    using S = GroupedUpQ8Schedule<Sg, Tokens>;
+    constexpr int Rows = 32, Group = Sg::kUpGroup, Threads = S::kThreads;
+    static_assert(Sg::kRank == Group && Tokens == 16);
+    auto* shared = shared_storage<S::kSharedBytes>();
+    auto* x = shared;
+    auto* w_base = shared + S::kXBytes;
+    auto* scales = reinterpret_cast<float*>(shared + S::kScaleOffset);
+    auto* row_scales_base = reinterpret_cast<Bf*>(shared + S::kRowScaleOffset);
+    auto* norm_base = reinterpret_cast<Bf*>(shared + S::kNormOffset);
+    auto* epi_buf = shared + S::kEpiOffset;
+    auto* qbuf = reinterpret_cast<float*>(shared + S::kQbufOffset);
+
+    const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
+    const int blk32 = (int) blockIdx.x;
+    const int base_row = blk32 * 128;
+    const int c0 = Latent ? 0 : (int) blockIdx.y * Tokens;
+    if constexpr (!Latent) {
+        input += (std::size_t) c0 * Sg::kRank;
+        input_scales += (std::size_t) c0;
+        output.z += (std::int64_t) c0 * Sg::kTotal;
+        output.x += (std::int64_t) c0 * Sg::kWidth;
+        output.columns = min(Tokens, output.columns - c0);
+    }
+
+    const auto stage_weight = [&](int slot, int row_begin) {
+        auto* w = w_base + slot * S::kWBytes;
+        auto* rs = row_scales_base + slot * 32;
+#pragma unroll
+        for (int i = 0; i < Rows * (Group / 16) / Threads; ++i) {
+            const int row = tid / (Group / 16) + i * Threads / (Group / 16);
+            const int k = tid % (Group / 16) * 16;
+            const int parent = row / (Rows / 4) * Sg::kWidth + row_begin / 4 + row % (Rows / 4);
+            cp_async<16, Cache::cg>(w + row * Group + fp8_mma_shared_byte<S>(row, k),
+                                    weights + parent * Sg::kRank + k);
+        }
+        if (tid < Sg::kStreams)
+            cp_async<16, Cache::ca>(rs + tid * (Rows / Sg::kStreams),
+                                    weight_scales + tid * Sg::kWidth + row_begin / Sg::kStreams);
+    };
+    const auto stage_norm = [&](int slot, int row_begin) {
+        auto* norm = norm_base + slot * Tokens * 32;
+        if (tid < Tokens * Sg::kStreams) {
+            const int token = tid / Sg::kStreams, stream = tid % Sg::kStreams;
+            const bool valid = token < output.columns;
+            cp_async_zfill<16, Cache::ca>(
+                norm + A8UpEpilogue<>::template at<Tokens>(stream * (Rows / Sg::kStreams), token),
+                output.z + std::int64_t(valid ? token : 0) * Sg::kTotal + stream * Sg::kWidth + row_begin / Sg::kStreams,
+                valid ? 16 : 0);
+        }
+    };
+
+    // Sub-tile 0 weights are constant: stage before wait.
+    stage_weight(0, base_row);
+    cp_commit();
+    if (tid == 0) trigger_dependents();
+    wait_for_dependencies();
+
+    if constexpr (!Latent) {
+#pragma unroll
+        for (int i = 0; i < Tokens * (Group / 16) / Threads; ++i) {
+            const int row = tid / (Group / 16) + i * Threads / (Group / 16);
+            const int k = tid % (Group / 16) * 16;
+            const bool valid = row < output.columns;
+            cp_async_zfill<16, Cache::ca>(x + row * Group + fp8_mma_shared_byte<S>(row, k),
+                                          input + (valid ? row : 0) * Sg::kRank + k, valid ? 16 : 0);
+        }
+        if (tid < Tokens / 4) {
+            const int bytes = min(16, max(0, (output.columns - tid * 4) * 4));
+            cp_async_zfill<16, Cache::ca>(scales + tid * 4, input_scales + (bytes ? tid * 4 : 0), bytes);
+        }
+    }
+    stage_norm(0, base_row);
+    cp_commit();
+
+    if constexpr (Latent) {
+        static_assert(2 * Threads == Sg::kRank);
+        __shared__ float maxima[Threads / 32];
+        for (int t = 0; t < output.columns; ++t) {
+            const float v0 = latent[t * Sg::kRank + tid], v1 = latent[t * Sg::kRank + Threads + tid];
+            const float m = warp_max(fmaxf(fabsf(v0), fabsf(v1)));
+            if (lane == 0) maxima[warp] = m;
+            __syncthreads();
+            float maximum = maxima[0];
+#pragma unroll
+            for (int i = 1; i < Threads / 32; ++i) maximum = fmaxf(maximum, maxima[i]);
+            const float scale = maximum > 0 ? maximum / 448.F : 0.F;
+            const float inverse = scale > 0 ? 1.F / scale : 0.F;
+            x[t * Group + fp8_mma_shared_byte<S>(t, tid)] = __nv_cvt_float_to_fp8(v0 * inverse, __NV_SATFINITE, __NV_E4M3);
+            x[t * Group + fp8_mma_shared_byte<S>(t, Threads + tid)] =
+                __nv_cvt_float_to_fp8(v1 * inverse, __NV_SATFINITE, __NV_E4M3);
+            if (tid == 0) scales[t] = scale;
+            __syncthreads();
+        }
+        if (staged != nullptr) {
+            for (int idx = tid; idx < 128 * output.columns; idx += Threads) {
+                const int t = idx / 128, stream = (idx % 128) / 32, f = idx % 32;
+                const std::int64_t at = std::int64_t(t) * Sg::kTotal + stream * Sg::kWidth + blk32 * 32 + f;
+                updated[at] = staged[at];
+            }
+        }
+    }
+
+    const int wr = warp % S::kWarpsRows, wt = warp / S::kWarpsRows;
+#pragma unroll
+    for (int sub = 0; sub < 4; ++sub) {
+        const int slot = sub & 1;
+        const int row_begin = base_row + sub * 32;
+        if (sub + 1 < 4) {
+            stage_weight(slot ^ 1, base_row + (sub + 1) * 32);
+            stage_norm(slot ^ 1, base_row + (sub + 1) * 32);
+            cp_commit();
+            cp_wait<1>();
+        } else {
+            cp_wait<0>();
+        }
+        __syncthreads();
+
+        float value[S::kMmaTokens][S::kMmaRows][4]{};
+        fp8_mma_compute_stage<S>(x, w_base + slot * S::kWBytes, value, warp, lane);
+        float sum[S::kMmaTokens][S::kMmaRows][4]{};
+#pragma unroll
+        for (int mt = 0; mt < S::kMmaTokens; ++mt) {
+            const int token = wt * S::kWarpTokens + mt * 16 + lane / 4;
+            const float s0 = scales[token];
+            const float s1 = scales[token + 8];
+#pragma unroll
+            for (int mr = 0; mr < S::kMmaRows; ++mr) {
+                sum[mt][mr][0] = fmaf(value[mt][mr][0], s0, 0.0f);
+                sum[mt][mr][1] = fmaf(value[mt][mr][1], s0, 0.0f);
+                sum[mt][mr][2] = fmaf(value[mt][mr][2], s1, 0.0f);
+                sum[mt][mr][3] = fmaf(value[mt][mr][3], s1, 0.0f);
+            }
+        }
+        const Bf* norm = norm_base + slot * Tokens * 32;
+        const Bf* rs = row_scales_base + slot * 32;
+        float* c = reinterpret_cast<float*>(epi_buf);
+#pragma unroll
+        for (int mt = 0; mt < S::kMmaTokens; ++mt) {
+            const int t = wt * S::kWarpTokens + mt * 16 + (lane >> 2);
+#pragma unroll
+            for (int mr = 0; mr < S::kMmaRows; ++mr) {
+                const int r = wr * S::kWarpRows + mr * 8 + 2 * (lane & 3);
+                const auto& v = sum[mt][mr];
+                if (t < output.columns) {
+                    const float2 zn = __bfloat1622float2(load_vec<Pair>(norm + A8UpEpilogue<>::template at<Tokens>(r, t)));
+                    const float2 ws = __bfloat1622float2(*reinterpret_cast<const Pair*>(rs + r));
+                    *reinterpret_cast<float2*>(c + A8UpEpilogue<>::template at<Tokens>(r, t)) =
+                        make_float2(sigmoid(v[0] * ws.x) * zn.x, sigmoid(v[1] * ws.y) * zn.y);
+                }
+                if (t + 8 < output.columns) {
+                    const float2 zn = __bfloat1622float2(load_vec<Pair>(norm + A8UpEpilogue<>::template at<Tokens>(r, t + 8)));
+                    const float2 ws = __bfloat1622float2(*reinterpret_cast<const Pair*>(rs + r));
+                    *reinterpret_cast<float2*>(c + A8UpEpilogue<>::template at<Tokens>(r, t + 8)) =
+                        make_float2(sigmoid(v[2] * ws.x) * zn.x, sigmoid(v[3] * ws.y) * zn.y);
+                }
+            }
+        }
+        __syncthreads();
+        for (int tile = warp; tile < Tokens / 8; tile += Threads / 32) {
+            const int t = tile * 8 + (lane >> 2), d = 2 * (lane & 3);
+            if (t < output.columns) {
+                float2 s4{0, 0};
+#pragma unroll
+                for (int s = 0; s < 4; ++s) {
+                    const auto v2 = *reinterpret_cast<const float2*>(c + A8UpEpilogue<>::template at<Tokens>(s * 8 + d, t));
+                    s4.x += v2.x;
+                    s4.y += v2.y;
+                }
+                const float2 out2 = make_float2(s4.x * .25F, s4.y * .25F);
+                *reinterpret_cast<float2*>(output.x + std::int64_t(t) * G::kWidth + row_begin / 4 + d) = out2;
+                *reinterpret_cast<float2*>(qbuf + t * 32 + sub * 8 + d) = out2;
+            }
+        }
+        __syncthreads();
+    }
+
+    // All 32 consecutive features for each token are in qbuf[t][0..31]: emit the Q8_1 block inline.
+    for (int t = warp; t < output.columns; t += Threads / 32) {
+        const float xi = qbuf[t * 32 + lane];
+        hc_q8_1_store_native(xi, xq, (c0 + t) * (G::kWidth / 32) + blk32, lane);
+    }
+}
+
 // ---- m <= 2: the stream route ---------------------------------------------------------------------------------------
 //
 // The encoded route's arithmetic at a few tokens in two kernels, so a token's bits do not depend on its window's size:
@@ -906,17 +1141,34 @@ void launch_stream_down(const Read& r, Mode mode, Scratch s, cudaStream_t stream
 }
 
 // a programmatic dependent of the down kernel, or (`plain`) a plain launch
-void launch_stream_up(const Read& r, Mode mode, Scratch s, cudaStream_t stream, bool plain) {
+void launch_stream_up(const Read& r, Mode mode, Scratch s, cudaStream_t stream, bool plain, void* xq = nullptr) {
     const int m = r.in.columns;
     const bool stage = stream_stages(r, mode);
     const float* values = s.partials;
     using Sg = Segment<16, 16>;
+    const UpOutput output{s.normalized, r.mixed, m};
+    const float* staged = stage ? s.staged : nullptr;
+    if (xq != nullptr) {
+        using S = GroupedUpQ8Schedule<Sg, 16>;
+        constexpr auto kernel = grouped_up_q8_kernel<Sg, 16, true>;
+        const int bytes = prepare_shared<S::kSharedBytes, kernel>();
+        const dim3 grid(G::kTotal / 128);
+        if (plain)
+            kernel<<<grid, S::kThreads, bytes, stream>>>((const std::uint8_t*) nullptr, (const float*) nullptr, r.up.codes,
+                                                         reinterpret_cast<const Bf*>(r.up.scales), output,
+                                                         static_cast<HcQ81Block*>(xq), values, staged, r.in.R_out);
+        else
+            FP8_TMA_CUDA_CHECK(launch_dependent({grid, dim3(S::kThreads), std::size_t(bytes), stream}, kernel,
+                                                (const std::uint8_t*) nullptr, (const float*) nullptr, r.up.codes,
+                                                reinterpret_cast<const Bf*>(r.up.scales), output,
+                                                static_cast<HcQ81Block*>(xq), values, staged, r.in.R_out));
+        FP8_TMA_CUDA_CHECK(cudaGetLastError());
+        return;
+    }
     using S = GroupedUpSchedule<Sg, 16>;
     constexpr auto kernel = grouped_up_kernel<Sg, 16, true>;
     const int bytes = prepare_shared<S::kSharedBytes, kernel>();
     const dim3 grid(G::kTotal / S::kBlockRows);
-    const UpOutput output{s.normalized, r.mixed, m};
-    const float* staged = stage ? s.staged : nullptr;
     if (plain)
         kernel<<<grid, S::kThreads, bytes, stream>>>((const std::uint8_t*) nullptr, (const float*) nullptr, r.up.codes,
                                                      reinterpret_cast<const Bf*>(r.up.scales), output, values, staged,
@@ -928,9 +1180,9 @@ void launch_stream_up(const Read& r, Mode mode, Scratch s, cudaStream_t stream, 
     FP8_TMA_CUDA_CHECK(cudaGetLastError());
 }
 
-void launch_stream(const Read& r, Mode mode, Scratch s, cudaStream_t stream) {
+void launch_stream(const Read& r, Mode mode, Scratch s, cudaStream_t stream, void* xq = nullptr) {
     launch_stream_down(r, mode, s, stream);
-    launch_stream_up(r, mode, s, stream, false);
+    launch_stream_up(r, mode, s, stream, false, xq);
 }
 
 // `dependent`: down_small starts during the combine (its weight tiles load while the combine runs); otherwise it is a
@@ -957,7 +1209,7 @@ void launch_encoded_segments(const Read& r, Scratch s, cudaStream_t stream, bool
                                    s.controls + controls, r.inject_out, m));
 }
 
-void launch_encoded(const Read& r, Mode mode, Scratch s, cudaStream_t stream, bool dependent_down) {
+void launch_encoded(const Read& r, Mode mode, Scratch s, cudaStream_t stream, bool dependent_down, void* xq = nullptr) {
     const int m = r.in.columns;
     const bool inject = r.inject != nullptr;
     with_mode(mode, [&]<Mode M>() {
@@ -981,6 +1233,17 @@ void launch_encoded(const Read& r, Mode mode, Scratch s, cudaStream_t stream, bo
     const UpOutput output{s.normalized, r.mixed, m};
     // the up product in tiles of 16 columns (blockIdx.y), for every window width the same kernel and bits a column
     using Sg = Segment<16, 16>;
+    if (xq != nullptr) {
+        using S = GroupedUpQ8Schedule<Sg, 16>;
+        constexpr auto kernel = grouped_up_q8_kernel<Sg, 16, false>;
+        const int bytes = prepare_shared<S::kSharedBytes, kernel>();
+        FP8_TMA_CUDA_CHECK(launch_dependent({dim3(G::kTotal / 128, (unsigned) div_up(m, 16)), dim3(S::kThreads),
+                                             std::size_t(bytes), stream},
+                                            kernel, ucodes, uscales, r.up.codes, reinterpret_cast<const Bf*>(r.up.scales),
+                                            output, static_cast<HcQ81Block*>(xq), (const float*) nullptr,
+                                            (const float*) nullptr, (float*) nullptr));
+        return;
+    }
     using S = GroupedUpSchedule<Sg, 16>;
     constexpr auto kernel = grouped_up_kernel<Sg, 16, false>;
     const int bytes = prepare_shared<S::kSharedBytes, kernel>();
@@ -1032,10 +1295,9 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     if (!prepare_read(a, r, mode)) return false;
     const Scratch s = scratch();
     if (a.T <= kStreamColumns)
-        launch_stream(r, mode, s, stream);
+        launch_stream(r, mode, s, stream, a.xq);
     else
-        launch_encoded(r, mode, s, stream, true);
-    if (a.xq != nullptr) native_quantize_q8_1(a.mixed, a.xq, a.n_embd, a.T, stream);
+        launch_encoded(r, mode, s, stream, true, a.xq);
     FP8_TMA_CUDA_CHECK(cudaGetLastError());
     return true;
 }
