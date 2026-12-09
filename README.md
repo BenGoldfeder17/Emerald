@@ -25,17 +25,15 @@ Qwen3.8-27B only; their section is kept below.
 
 ## Recent benchmarks
 
-Recent runs on RTX Spark N1X hardware, showing the measured throughput and who ran each benchmark. Share your own benchmark runs, BIOS GPU memory-split comparisons, and tuning notes in **[Discussions](https://github.com/BenGoldfeder17/Emerald/discussions)** (**[submit a benchmark](https://github.com/BenGoldfeder17/Emerald/discussions/new?category=benchmarks)** · **[full log & guide](BENCHMARKS.md)**).
+Recent runs on RTX Spark N1X hardware. Post your own runs and hardware notes in [Discussions](https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks) ([submit a benchmark](https://github.com/BenGoldfeder17/Emerald/discussions/new?category=benchmarks) · [how to measure](BENCHMARKS.md)).
 
 <!-- BENCHMARKS:START -->
-| Date | By | Hardware & GPU share | Build | Model & pack | Headline results | Source |
-|---|---|---|---|---|---|---|
-| 2026-12-08 | [@StefanoMarchesi](https://github.com/StefanoMarchesi) | RTX Spark N1X (Win11 Arm, 44 GiB GPU, CUDA 13.5.1) | v0.4.1 (`e9bd45e`) + Looped Adapter | `Qwen4-35B-A3B` (34.38 GB NVFP4, `--kv int8`, `ckpt_best_alesha_v3`) | Base `basalt-bench`: `pp16384` **5,287–5,388**, `tg struct` **263–278**, `tg conv` **110–115**, `tg prose` **88–91 tok/s** (API 64K 4-slot code: **165.7** solo / **317.8 tok/s** 4×, AIME25 27/30); 2-pass loop: `tg struct` **214** / API **126.5** solo, **245.6 tok/s** 4× (AIME25 27/30) | [PR #1](https://github.com/BenGoldfeder17/Emerald/pull/1) |
-| 2026-12-06 | [@BenGoldfeder17](https://github.com/BenGoldfeder17) | HP OmniBook X 14 (RTX Spark N1X, 64 GB unified / 37,376 MiB GPU, Win11 Arm) | v0.4.1 (`e9bd45e`) | `Qwen4-35B-A3B` (34.38 GB Basalt 0.7.1 pack, rev `8d5b2768`, 262K ctx, `--kv int8`) | Essay **87–92 tok/s** (temp 0: 95–102), code **190–204 tok/s**, 4-mixed **191–194** / 4× code **368 tok/s**, 193.5K cold read **6,247–6,545 tok/s**, 3×193K+code **217 tok/s** | [Discussion #3](https://github.com/BenGoldfeder17/Emerald/discussions/3) · [v0.4.1](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.4.1) |
-| 2026-12-06 | [@BenGoldfeder17](https://github.com/BenGoldfeder17) | HP OmniBook X 14 (RTX Spark N1X, 64 GB / 37,376 MiB GPU) | v0.4.1 (`e9bd45e`) | `Qwen3.8-27B` (21.1 GB QUASAR NVFP4, 131K ctx, `--kv int8`) | Essay **34.1 tok/s**, code **88.9 tok/s**, 4-mixed **74–77** / 4× code **167 tok/s**, 8.8K cold read **2.73 s** (20.0 GiB VRAM) | [v0.4.1](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.4.1) |
-| 2026-12-05 | [@BenGoldfeder17](https://github.com/BenGoldfeder17) | HP OmniBook X 14 (RTX Spark N1X, 64 GB / 37,376 MiB GPU) | v0.4.0 (`483270a`) | `Qwen4-35B-A3B` (36.21 GB `hc8` + screened `Q8_0` head, 262K ctx, `--kv int8`) | Essay **98–103 tok/s**, code **209–213 tok/s**, 4-mixed **191–193** / 4× code **369–386 tok/s**, 70.4K cold read **7,117 tok/s** | [v0.4.0](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.4.0) |
-| 2026-12-05 | [@BenGoldfeder17](https://github.com/BenGoldfeder17) | HP OmniBook X 14 (RTX Spark N1X, 64 GB / 28,672 & 37,376 MiB GPU) | v0.3.0 (`cc78ab9`) | `Qwen4-35B-A3B` (46.2 GB pack, 262K ctx, `--kv int8`) | Essay **111–113 tok/s**, code **229–243 tok/s**, 4-mixed **178–184** / 4× code **243 tok/s**, 3×193K+code **9.3 s** | [v0.3.0](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.3.0) |
-| 2026-11-23 | [@BenGoldfeder17](https://github.com/BenGoldfeder17) | HP OmniBook X 14 (RTX Spark N1X, 64 GB / 38,400 MiB GPU) | v0.2.0 (`0a3d670`) | `Qwen3.8-27B` (21.1 GB QUASAR NVFP4, 32K–131K ctx, `--kv int8`) | Essay **39.1 tok/s**, code **70.3 tok/s**, 4× code **164–168 tok/s** (0.31 J/tok), 1.9K–8.8K prefill **3,434–3,746 tok/s** | [v0.2.0](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.2.0) |
+| Date | By | Hardware | Model | Speed (tok/s) | Run |
+|---|---|---|---|---|---|
+| 2026-12-08 | [@StefanoMarchesi](https://github.com/StefanoMarchesi) | RTX Spark N1X, 44 GiB GPU | Qwen4-35B-A3B (0.4.1) | 88–91 prose, 263–278 struct, 318 (4×), 5,338 prefill | [PR #1](https://github.com/BenGoldfeder17/Emerald/pull/1) |
+| 2026-12-08 | [@StefanoMarchesi](https://github.com/StefanoMarchesi) | RTX Spark N1X, 44 GiB GPU | Qwen4-35B-A3B (0.4.1, 2× loop) | 71 prose, 214 struct, 246 (4×), 3,875 prefill | [PR #1](https://github.com/BenGoldfeder17/Emerald/pull/1) |
+| 2026-12-06 | [@BenGoldfeder17](https://github.com/BenGoldfeder17) | HP OmniBook X 14, 37.4 GiB GPU | Qwen4-35B-A3B (0.4.1) | 87–92 essay, 190–204 code, 368 (4×), 6,321 prefill | [#3](https://github.com/BenGoldfeder17/Emerald/discussions/3) |
+| 2026-12-06 | [@BenGoldfeder17](https://github.com/BenGoldfeder17) | HP OmniBook X 14, 37.4 GiB GPU | Qwen3.8-27B (0.4.1) | 34.1 essay, 88.9 code, 167 (4×), 3,239 prefill | [0.4.1](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.4.1) |
 <!-- BENCHMARKS:END -->
 
 ## Qwen4-35B-A3B and Qwen3.8-27B on the N1X

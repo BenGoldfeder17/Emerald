@@ -1,17 +1,15 @@
-title: "[Benchmark] "
 body:
   - type: markdown
     attributes:
       value: |
-        Share an **Emerald benchmark run**, BIOS GPU memory-split comparison, or model pack / adapter measurement.
-        Posts in **Benchmarks** are collected into the **Recent benchmarks** table on the [main page](https://github.com/BenGoldfeder17/Emerald#recent-benchmarks) and [`BENCHMARKS.md`](https://github.com/BenGoldfeder17/Emerald/blob/main/BENCHMARKS.md) under your GitHub username.
+        Share an Emerald benchmark run on RTX Spark N1X or other Blackwell hardware. Keep the summary fields short so your row fits cleanly in the [main-page table](https://github.com/BenGoldfeder17/Emerald#recent-benchmarks) and [`BENCHMARKS.md`](https://github.com/BenGoldfeder17/Emerald/blob/main/BENCHMARKS.md), and put full tables or config files in the notes box below.
 
   - type: input
     id: hardware
     attributes:
       label: Hardware & GPU share
-      description: "Laptop or machine model, chip, total unified RAM, and BIOS GPU carve-out (plus OS/CUDA if custom)."
-      placeholder: "HP OmniBook X 14 (RTX Spark N1X, 64 GB unified / 37,376 MiB GPU, Win11 Arm)"
+      description: "Machine or chip and BIOS GPU carve-out."
+      placeholder: "HP OmniBook X 14, 37.4 GiB GPU"
     validations:
       required: true
 
@@ -19,8 +17,8 @@ body:
     id: build
     attributes:
       label: Emerald build
-      description: "Release tag or commit hash (plus any branch, PR, or experimental flags)."
-      placeholder: "v0.4.1 (e9bd45e)"
+      description: "Release version or short commit/variant."
+      placeholder: "0.4.1"
     validations:
       required: true
 
@@ -28,8 +26,8 @@ body:
     id: model
     attributes:
       label: Model & pack
-      description: "Model name, .basalt pack size or HF revision, context length, and --kv mode."
-      placeholder: "`Qwen4-35B-A3B` (34.38 GB Basalt 0.7.1 pack, 262K ctx, `--kv int8`)"
+      description: "Model name (put pack revision and flags in the notes section below)."
+      placeholder: "Qwen4-35B-A3B"
     validations:
       required: true
 
@@ -37,8 +35,8 @@ body:
     id: results
     attributes:
       label: Headline results
-      description: "Concise one-line summary for the main-page table (solo tok/s, 4-slot tok/s, prefill tok/s, VRAM). Optional if pasting a basalt-bench --community JSON block below."
-      placeholder: "Essay 87–92 tok/s, code 190–204 tok/s, 4× code 368 tok/s, 193.5K cold read 6,247–6,545 tok/s"
+      description: "Short tok/s summary (solo decode, 4-slot, prefill). Optional if pasting a basalt-bench --community JSON block below."
+      placeholder: "87–92 essay, 190–204 code, 368 (4×), 6,321 prefill"
     validations:
       required: false
 
@@ -46,7 +44,7 @@ body:
     id: details
     attributes:
       label: Full numbers, config & notes
-      description: "Full basalt-bench table, basalt-bench --community JSON output, basalt_config.json, power/thermal notes, or reproduction commands."
+      description: "Full basalt-bench table, basalt-bench --community JSON output, basalt_config.json, pack revision, power/thermal notes, or reproduction commands."
       placeholder: "Paste full benchmark output, config, or notes here..."
     validations:
       required: false

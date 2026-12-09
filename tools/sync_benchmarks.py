@@ -60,10 +60,11 @@ SECTION_HEADING = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(?:\[bot\])?$")
 TITLE_PREFIX_RE = re.compile(r"^\s*(?:\[benchmarks?\]|benchmarks?\s*:)\s*", re.IGNORECASE)
+SEMVER_PREFIX_RE = re.compile(r"^v(\d+\.\d+(?:\.\d+)?)\b")
 
 
-def sanitize_cell(text: str, max_len: int = 180) -> str:
-    """Neutralizes untrusted markup, links, HTML, and pipe delimiters for a Markdown table cell."""
+def sanitize_cell(text: str, max_len: int = 85) -> str:
+    """Returns plain, single-line cell text with uniform typography and escaped delimiters."""
     if not text:
         return ""
     s = text.strip()
@@ -75,13 +76,12 @@ def sanitize_cell(text: str, max_len: int = 180) -> str:
     s = MD_IMAGE.sub(r"\1", s)
     s = MD_LINK.sub(r"\1", s)
     s = BARE_URL.sub("", s)
+    # Strip inline code and bold markers so table cells keep clean, uniform typography.
+    s = s.replace("`", "").replace("**", "").replace("__", "")
     s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     s = re.sub(r"\s+", " ", s).strip()
     if len(s) > max_len:
-        s = s[: max_len - 1].rstrip() + "…"
-    # Keep inline code spans balanced so an odd backtick never swallows table pipe delimiters.
-    if s.count("`") % 2 == 1:
-        s += "`"
+        s = s[: max_len - 1].rstrip(" ,;·") + "…"
     s = s.replace("|", r"\|")
     return s
 
@@ -101,7 +101,7 @@ def first_meaningful_line(section_body: str) -> str:
         if line.startswith("|") and "---" in line:
             break
         lines.append(line)
-        if len(" ".join(lines)) >= 200:
+        if len(" ".join(lines)) >= 140:
             break
     return " ".join(lines)
 
@@ -114,8 +114,7 @@ def parse_sections(body: str) -> dict[str, str]:
         heading = match.group(1).strip().lower()
         start = match.end()
         end = matches[idx + 1].start() if idx + 1 < len(matches) else len(body)
-        chunk = body[start:end].strip()
-        out[heading] = chunk
+        out[heading] = body[start:end].strip()
     return out
 
 
@@ -148,55 +147,53 @@ def summarize_community_json(obj: dict) -> tuple[str, str, str, str, str]:
     gpu_parts = []
     for g in gpus[:2]:
         if isinstance(g, dict) and g.get("name"):
-            vram = f" ({g['vram_gib']} GiB)" if g.get("vram_gib") else ""
+            vram = f", {g['vram_gib']} GiB GPU" if g.get("vram_gib") else ""
             gpu_parts.append(f"{g['name']}{vram}")
-    hw_bits = []
     if gpu_parts:
-        hw_bits.append(" + ".join(gpu_parts))
-    if obj.get("cpu"):
-        hw_bits.append(str(obj["cpu"]))
-    if obj.get("ram_gib"):
-        hw_bits.append(f"{obj['ram_gib']} GiB RAM")
-    if obj.get("os"):
-        hw_bits.append(str(obj["os"]))
-    hardware = ", ".join(hw_bits) or "Custom setup"
-
-    ver = str(obj.get("engine_version") or "").strip()
-    commit = str(obj.get("commit") or "").strip()[:10]
-    if ver and commit:
-        build = f"{ver} (`{commit}`)"
-    elif commit:
-        build = f"`{commit}`"
-    elif ver:
-        build = ver
+        hardware = " + ".join(gpu_parts)
+    elif obj.get("cpu"):
+        hardware = str(obj["cpu"])
     else:
-        build = "basalt-bench"
+        hardware = "Custom setup"
 
-    model_name = str(obj.get("model") or "Unknown")
-    quant = str(obj.get("quant") or "").strip()
-    kv = str(obj.get("kv") or "").strip()
-    qual = ", ".join(x for x in (quant, f"`--kv {kv}`" if kv else "") if x)
-    model = f"`{model_name}` ({qual})" if qual else f"`{model_name}`"
+    ver = SEMVER_PREFIX_RE.sub(r"\1", str(obj.get("engine_version") or "").strip())
+    commit = str(obj.get("commit") or "").strip()[:7]
+    build = ver or commit
 
-    res_parts = [f"decode **{obj['decode_tps']} tok/s**"]
-    sub = []
-    if obj.get("decode_struct_tps"):
-        sub.append(f"struct {obj['decode_struct_tps']}")
-    if obj.get("decode_conv_tps"):
-        sub.append(f"conv {obj['decode_conv_tps']}")
+    model = str(obj.get("model") or "Unknown")
+
+    parts: list[str] = []
     if obj.get("decode_prose_tps"):
-        sub.append(f"prose {obj['decode_prose_tps']}")
-    if sub:
-        res_parts[0] += f" ({', '.join(sub)})"
+        parts.append(f"{obj['decode_prose_tps']} prose")
+    if obj.get("decode_struct_tps"):
+        parts.append(f"{obj['decode_struct_tps']} struct")
+    elif obj.get("decode_tps"):
+        parts.append(f"{obj['decode_tps']} decode")
+    if obj.get("decode_conv_tps") and len(parts) < 2:
+        parts.append(f"{obj['decode_conv_tps']} conv")
     if obj.get("prefill_16k_tps"):
-        res_parts.append(f"pp16k **{obj['prefill_16k_tps']} tok/s**")
-    if obj.get("prefill_64k_tps"):
-        res_parts.append(f"pp64k **{obj['prefill_64k_tps']} tok/s**")
-    results = ", ".join(res_parts)
+        parts.append(f"{round(float(obj['prefill_16k_tps'])):,} prefill")
+    results = ", ".join(parts) or f"{obj['decode_tps']} decode"
     return date, hardware, build, model, results
 
 
-def parse_discussion_node(node: dict, extra_sources: dict[int, str]) -> dict | None:
+def combine_model_and_build(model_raw: str, build_raw: str) -> str:
+    model = sanitize_cell(model_raw, max_len=36)
+    build = SEMVER_PREFIX_RE.sub(r"\1", sanitize_cell(build_raw, max_len=20))
+    if not model:
+        return build or "See run"
+    if not build or build.lower() in model.lower():
+        return model
+    return sanitize_cell(f"{model} ({build})", max_len=45)
+
+
+def strip_trailing_unit(speed_text: str) -> str:
+    """Removes redundant 'tok/s' clutter inside cells since the column header specifies (tok/s)."""
+    s = re.sub(r"\s*tok/s\b", "", speed_text, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", s).strip(" ,;")
+
+
+def parse_discussion_node(node: dict) -> dict | None:
     """Converts a GraphQL Discussion node into a benchmark row dict, or None if not a benchmark."""
     if not isinstance(node, dict):
         return None
@@ -223,10 +220,10 @@ def parse_discussion_node(node: dict, extra_sources: dict[int, str]) -> dict | N
     has_title_tag = bool(TITLE_PREFIX_RE.match(title))
     has_form_benchmark = bool(sec_model and sec_results)
     is_benchmark = (
-        has_title_tag
+        cat_slug in {"benchmark", "benchmarks"}
+        or has_title_tag
         or "benchmark" in labels
         or "benchmarks" in labels
-        or cat_slug in {"benchmark", "benchmarks"}
         or has_form_benchmark
         or comm_json is not None
     )
@@ -238,13 +235,10 @@ def parse_discussion_node(node: dict, extra_sources: dict[int, str]) -> dict | N
         j_date, j_hw, j_build, j_model, j_res = summarize_community_json(comm_json)
 
     clean_title = TITLE_PREFIX_RE.sub("", title).strip()
-    hardware = sanitize_cell(sec_hardware or j_hw or clean_title or "RTX Spark N1X", max_len=120)
-    build = sanitize_cell(sec_build or j_build or "main", max_len=90)
-    model = sanitize_cell(sec_model or j_model or "See thread", max_len=120)
-    results = sanitize_cell(
-        sec_results or j_res or first_meaningful_line(body) or clean_title,
-        max_len=240,
-    )
+    hardware = sanitize_cell(sec_hardware or j_hw or clean_title or "RTX Spark N1X", max_len=42)
+    model_col = combine_model_and_build(sec_model or j_model, sec_build or j_build)
+    raw_results = sec_results or j_res or first_meaningful_line(body) or clean_title
+    results = sanitize_cell(strip_trailing_unit(raw_results), max_len=80)
 
     date = created_at
     for candidate_date in (sec_date.strip(), j_date.strip()):
@@ -262,9 +256,7 @@ def parse_discussion_node(node: dict, extra_sources: dict[int, str]) -> dict | N
 
     if not url.startswith("https://github.com/"):
         url = f"https://github.com/BenGoldfeder17/Emerald/discussions/{number}"
-    source_md = f"[Discussion #{number}]({url})"
-    if number in extra_sources:
-        source_md = f"{source_md} · {extra_sources[number]}"
+    source_md = f"[#{number}]({url})"
 
     return {
         "id": f"discussion-{number}",
@@ -273,8 +265,7 @@ def parse_discussion_node(node: dict, extra_sources: dict[int, str]) -> dict | N
         "sort_order": 1000 + number,
         "author_md": author_md,
         "hardware": hardware,
-        "build": build,
-        "model": model,
+        "model": model_col,
         "results": results,
         "source_markdown": source_md,
     }
@@ -303,12 +294,12 @@ def fetch_discussions_graphql(repo: str, token: str) -> list[dict]:
 
 def render_table(rows: list[dict]) -> str:
     lines = [
-        "| Date | By | Hardware & GPU share | Build | Model & pack | Headline results | Source |",
-        "|---|---|---|---|---|---|---|",
+        "| Date | By | Hardware | Model | Speed (tok/s) | Run |",
+        "|---|---|---|---|---|---|",
     ]
     for r in rows:
         lines.append(
-            f"| {r['date']} | {r['author_md']} | {r['hardware']} | {r['build']} | {r['model']} | {r['results']} | {r['source_markdown']} |"
+            f"| {r['date']} | {r['author_md']} | {r['hardware']} | {r['model']} | {r['results']} | {r['source_markdown']} |"
         )
     return "\n".join(lines)
 
@@ -323,15 +314,12 @@ def replace_between_markers(text: str, replacement_block: str, path_label: str) 
     return f"{before}\n{replacement_block}\n{after}"
 
 
-def load_baselines(path: Path) -> tuple[list[dict], dict[int, str]]:
+def load_baselines(path: Path) -> list[dict]:
     data = json.loads(path.read_text(encoding="utf-8"))
     entries = data.get("entries") or []
     rows: list[dict] = []
-    extra_sources: dict[int, str] = {}
     for item in entries:
         disc_num = item.get("discussion_number")
-        if isinstance(disc_num, int) and item.get("extra_source_markdown"):
-            extra_sources[disc_num] = str(item["extra_source_markdown"])
         login = str(item["author"]).strip()
         author_url = str(item.get("author_url") or f"https://github.com/{login}")
         rows.append(
@@ -341,14 +329,13 @@ def load_baselines(path: Path) -> tuple[list[dict], dict[int, str]]:
                 "date": str(item["date"]),
                 "sort_order": int(item.get("sort_order", 0)),
                 "author_md": f"[@{login}]({author_url})",
-                "hardware": str(item["hardware"]).replace("|", r"\|"),
-                "build": str(item["build"]).replace("|", r"\|"),
-                "model": str(item["model"]).replace("|", r"\|"),
-                "results": str(item["results"]).replace("|", r"\|"),
+                "hardware": sanitize_cell(str(item["hardware"]), max_len=45),
+                "model": sanitize_cell(str(item["model"]), max_len=45),
+                "results": sanitize_cell(str(item["results"]), max_len=85),
                 "source_markdown": str(item["source_markdown"]),
             }
         )
-    return rows, extra_sources
+    return rows
 
 
 def main() -> int:
@@ -367,7 +354,7 @@ def main() -> int:
     readme_path = root / "README.md"
     benchmarks_path = root / "BENCHMARKS.md"
 
-    baseline_rows, extra_sources = load_baselines(baselines_path)
+    baseline_rows = load_baselines(baselines_path)
     discussion_nodes: list[dict] = []
 
     if args.discussions_json:
@@ -392,7 +379,7 @@ def main() -> int:
     live_rows: list[dict] = []
     seen_discussion_numbers: set[int] = set()
     for node in discussion_nodes:
-        parsed = parse_discussion_node(node, extra_sources)
+        parsed = parse_discussion_node(node)
         if parsed is not None:
             live_rows.append(parsed)
             seen_discussion_numbers.add(parsed["discussion_number"])
