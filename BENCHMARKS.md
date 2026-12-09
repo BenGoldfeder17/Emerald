@@ -4,10 +4,10 @@ Community and release benchmarks measured on **RTX Spark N1X** (`sm_121`, Window
 
 Share your own benchmark run, BIOS unified-memory split, custom pack, or adapter experiment in **[GitHub Discussions](https://github.com/BenGoldfeder17/Emerald/discussions)**:
 
-- **[Submit a benchmark in Show and tell](https://github.com/BenGoldfeder17/Emerald/discussions/new?category=show-and-tell)** — pre-filled with the `[Benchmark]` template.
+- **[Submit a benchmark in Benchmarks](https://github.com/BenGoldfeder17/Emerald/discussions/new?category=benchmarks)** — pre-filled with the `[Benchmark]` template.
 - **[Discussions overview & guide](https://github.com/BenGoldfeder17/Emerald/discussions/2)** — hardware notes, memory splits, and tuning discussions.
 
-Threads posted with `[Benchmark]` at the start of their title (or labeled `benchmark`) are collected into this file and the **Recent benchmarks** table on the [main page](README.md#recent-benchmarks) via `tools/sync_benchmarks.py`, crediting the GitHub author who ran each benchmark.
+Threads posted in **Benchmarks** (or with `[Benchmark]` at the start of their title / labeled `benchmark`) are collected into this file and the **Recent benchmarks** table on the [main page](README.md#recent-benchmarks) via `tools/sync_benchmarks.py`, crediting the GitHub author who ran each benchmark.
 
 ## All recorded benchmarks
 
@@ -38,7 +38,7 @@ Before measuring on an RTX Spark N1X laptop:
 bin\basalt-bench.exe --model models\Qwen4-35B-A3B-NVFP4.basalt -t conv,struct,prose -p 16384 --seed 1 -- --kv int8 --ram-reserve-mib 4096
 ```
 
-You can paste the summary table into the **Show and tell** form, or run `bin\basalt-bench.exe --community --submitter YOUR_GITHUB_HANDLE --model models\Qwen4-35B-A3B-NVFP4.basalt` and paste the printed JSON block directly into a `[Benchmark]` discussion body (the sync script extracts `decode_tps`, `decode_struct_tps`, `decode_conv_tps`, `decode_prose_tps`, and `prefill_16k_tps` from that JSON automatically).
+You can paste the summary table into the **Benchmarks** form, or run `bin\basalt-bench.exe --community --submitter YOUR_GITHUB_HANDLE --model models\Qwen4-35B-A3B-NVFP4.basalt` and paste the printed JSON block directly into a benchmark discussion body (the sync script extracts `decode_tps`, `decode_struct_tps`, `decode_conv_tps`, `decode_prose_tps`, and `prefill_16k_tps` from that JSON automatically).
 
 ### Option 2: `basalt.exe serve` end-to-end API throughput
 

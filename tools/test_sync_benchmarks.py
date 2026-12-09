@@ -17,22 +17,43 @@ class SyncBenchmarksTests(unittest.TestCase):
             "title": "Benchmarks, N1X hardware runs, and tuning notes",
             "url": "https://github.com/BenGoldfeder17/Emerald/discussions/2",
             "createdAt": "2026-12-08T23:59:26Z",
-            "body": "### Sharing a benchmark\n\nOpen Show and tell to share runs.",
+            "body": "### Sharing a benchmark\n\nOpen Benchmarks to share runs.",
             "author": {"login": "BenGoldfeder17", "url": "https://github.com/BenGoldfeder17"},
             "category": {"slug": "announcements", "name": "Announcements"},
             "labels": {"nodes": []},
         }
         self.assertIsNone(sb.parse_discussion_node(node, {}))
 
-    def test_ignores_non_benchmark_show_and_tell_post(self) -> None:
+    def test_parses_any_thread_in_benchmarks_category(self) -> None:
         node = {
             "number": 10,
-            "title": "Built a local voice assistant on Emerald",
+            "title": "ASUS ProArt N1X 64 GB — Qwen4-35B-A3B",
             "url": "https://github.com/BenGoldfeder17/Emerald/discussions/10",
+            "createdAt": "2026-12-08T20:00:00Z",
+            "body": (
+                "### Hardware & GPU share\n\nASUS ProArt PZ14 (RTX Spark N1X, 64 GB / 38 GiB GPU)\n\n"
+                "### Emerald build\n\nv0.4.1\n\n"
+                "### Model & pack\n\n`Qwen4-35B-A3B` (34.38 GB)\n\n"
+                "### Headline results\n\nCode 198 tok/s solo, 362 tok/s 4x"
+            ),
+            "author": {"login": "alice", "url": "https://github.com/alice"},
+            "category": {"slug": "benchmarks", "name": "Benchmarks"},
+            "labels": {"nodes": []},
+        }
+        row = sb.parse_discussion_node(node, {})
+        assert row is not None
+        self.assertEqual(row["author_md"], "[@alice](https://github.com/alice)")
+        self.assertIn("198 tok/s", row["results"])
+
+    def test_ignores_general_non_benchmark_post(self) -> None:
+        node = {
+            "number": 11,
+            "title": "Built a local voice assistant on Emerald",
+            "url": "https://github.com/BenGoldfeder17/Emerald/discussions/11",
             "createdAt": "2026-12-08T20:00:00Z",
             "body": "### Hardware & GPU share\n\nHP OmniBook X 14\n\n### Emerald build\n\nv0.4.1\n\n### Model & pack\n\n_No response_\n\n### Headline results\n\n_No response_",
             "author": {"login": "alice", "url": "https://github.com/alice"},
-            "category": {"slug": "show-and-tell", "name": "Show and tell"},
+            "category": {"slug": "general", "name": "General"},
             "labels": {"nodes": []},
         }
         self.assertIsNone(sb.parse_discussion_node(node, {}))
@@ -51,7 +72,7 @@ class SyncBenchmarksTests(unittest.TestCase):
                 "### Measured date\n\n2026-12-06"
             ),
             "author": {"login": "BenGoldfeder17", "url": "https://github.com/BenGoldfeder17"},
-            "category": {"slug": "show-and-tell", "name": "Show and tell"},
+            "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": [{"name": "benchmark"}]},
         }
         extra = {3: "[v0.4.1](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.4.1)"}
@@ -77,7 +98,7 @@ class SyncBenchmarksTests(unittest.TestCase):
                 '"decode_conv_tps":118.0,"decode_prose_tps":90.5}\n```'
             ),
             "author": {"login": "bob-n1x", "url": "https://github.com/bob-n1x"},
-            "category": {"slug": "general", "name": "General"},
+            "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": []},
         }
         row = sb.parse_discussion_node(node, {})

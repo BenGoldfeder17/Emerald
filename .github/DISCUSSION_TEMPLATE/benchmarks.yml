@@ -3,9 +3,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Share an **Emerald benchmark run**, hardware/BIOS memory-split result, custom build, or project running on Emerald.
-        - **Benchmarks:** Keep `[Benchmark]` at the start of the title so your run can be listed in the **Recent benchmarks** table on the [main page](https://github.com/BenGoldfeder17/Emerald#recent-benchmarks) and [`BENCHMARKS.md`](https://github.com/BenGoldfeder17/Emerald/blob/main/BENCHMARKS.md) under your GitHub username.
-        - **Other builds & projects:** Remove `[Benchmark]` from the title if you are sharing a general project or setup rather than a benchmark row.
+        Share an **Emerald benchmark run**, BIOS GPU memory-split comparison, or model pack / adapter measurement.
+        Posts in **Benchmarks** are collected into the **Recent benchmarks** table on the [main page](https://github.com/BenGoldfeder17/Emerald#recent-benchmarks) and [`BENCHMARKS.md`](https://github.com/BenGoldfeder17/Emerald/blob/main/BENCHMARKS.md) under your GitHub username.
 
   - type: input
     id: hardware
@@ -32,13 +31,13 @@ body:
       description: "Model name, .basalt pack size or HF revision, context length, and --kv mode."
       placeholder: "`Qwen4-35B-A3B` (34.38 GB Basalt 0.7.1 pack, 262K ctx, `--kv int8`)"
     validations:
-      required: false
+      required: true
 
   - type: input
     id: results
     attributes:
       label: Headline results
-      description: "Concise one-line summary for the main-page table (solo tok/s, 4-slot tok/s, prefill tok/s, VRAM). Leave blank if pasting a basalt-bench --community JSON block below."
+      description: "Concise one-line summary for the main-page table (solo tok/s, 4-slot tok/s, prefill tok/s, VRAM). Optional if pasting a basalt-bench --community JSON block below."
       placeholder: "Essay 87–92 tok/s, code 190–204 tok/s, 4× code 368 tok/s, 193.5K cold read 6,247–6,545 tok/s"
     validations:
       required: false

@@ -25,7 +25,7 @@ Qwen3.8-27B only; their section is kept below.
 
 ## Recent benchmarks
 
-Recent runs on RTX Spark N1X hardware, showing the measured throughput and who ran each benchmark. Share your own benchmark runs, BIOS GPU memory-split comparisons, and tuning notes in **[Discussions](https://github.com/BenGoldfeder17/Emerald/discussions)** (**[submit a benchmark](https://github.com/BenGoldfeder17/Emerald/discussions/new?category=show-and-tell)** · **[full log & guide](BENCHMARKS.md)**).
+Recent runs on RTX Spark N1X hardware, showing the measured throughput and who ran each benchmark. Share your own benchmark runs, BIOS GPU memory-split comparisons, and tuning notes in **[Discussions](https://github.com/BenGoldfeder17/Emerald/discussions)** (**[submit a benchmark](https://github.com/BenGoldfeder17/Emerald/discussions/new?category=benchmarks)** · **[full log & guide](BENCHMARKS.md)**).
 
 <!-- BENCHMARKS:START -->
 | Date | By | Hardware & GPU share | Build | Model & pack | Headline results | Source |

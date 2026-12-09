@@ -2,8 +2,8 @@
 """Syncs benchmark discussions from GitHub Discussions into README.md and BENCHMARKS.md.
 
 Reads verified baseline entries from docs/community/emerald-baselines.json, merges any
-benchmark threads from GitHub Discussions (matched by a [Benchmark] title prefix, the
-`benchmark` label, a `benchmarks` category slug, filled Show-and-tell benchmark fields,
+benchmark threads from GitHub Discussions (matched by the `benchmarks` category slug,
+a `[Benchmark]` title prefix, the `benchmark` label, filled benchmark form fields,
 or an embedded `basalt-bench --community` JSON block), and rewrites the Markdown tables
 between <!-- BENCHMARKS:START --> and <!-- BENCHMARKS:END -->.
 """
