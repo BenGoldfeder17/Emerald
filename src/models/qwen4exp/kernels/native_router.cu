@@ -114,6 +114,7 @@ __launch_bounds__(kResidentPlanMax, 1)
 __global__ void route_plan(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
                            int n_tok, ResidentPlanArgs p) {
     pdl_wait();
+    pdl_launch_dependents();
     for (int t = (int) threadIdx.y; t < n_tok; t += (int) blockDim.y)
         route_row<REG, KT, NORM>(logits + (size_t) t * (REG * 32), ids + (size_t) t * KT, weights + (size_t) t * KT,
                                  threadIdx.x);

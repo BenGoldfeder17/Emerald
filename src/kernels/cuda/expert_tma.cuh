@@ -24,10 +24,11 @@ constexpr int kTmaGroupF32 = 80;                    ///< bytes of a staged FP32 
 /// the FP32 rows themselves (16-value groups at kTmaGroupF32 bytes) and rounds them to f16 as it reads them, the bits
 /// expert_rows gives. KS: the values of k a stage carries (the stage size shapes the copies, not the order a row's products
 /// are summed in).
-template<int K, int CW_, int TT_, int NS_, bool F32_ = false, int KS_ = 256, int PW_ = 1>
+template<int K, int CW_, int TT_, int NS_, bool F32_ = false, int KS_ = 256, int PW_ = 1, bool L2_256_ = false>
 struct TmaCfg {
     static constexpr int CW = CW_, TT = TT_, NS = NS_, ROWS = 16 * CW_, PW = PW_, NT = 32 * (CW_ + PW_);
     static constexpr bool F32 = F32_;
+    static constexpr bool L2_256 = L2_256_;
     static constexpr int KS = KS_, RS = KS_ / 64 * 36;      ///< bytes of a weight row's stage
     static constexpr int ROWB = K / 64 * 36;                ///< bytes of a weight row
     static constexpr int KC = K / KS_;
@@ -167,7 +168,10 @@ __device__ __forceinline__ int produce_item(uint8_t* smem, uint64_t* full, uint6
 #pragma unroll 4
         for (int id = lane + 32 * pw; id < WN; id += 32 * C::PW) {
             const int r = id / WP, pc = id - r * WP;
-            cp_async16(W + r * C::RS + 16 * pc, rowbase(r) + q * C::RS + 16 * pc);
+            if constexpr (C::L2_256)
+                cp_async16_256(W + r * C::RS + 16 * pc, rowbase(r) + q * C::RS + 16 * pc);
+            else
+                cp_async16(W + r * C::RS + 16 * pc, rowbase(r) + q * C::RS + 16 * pc);
         }
         if (q == 0) before_act(gi);
         // the activations: 32 16-byte pieces an entry (64 FP32: piece p of group p / 4 at its 16 p % 4 bytes)
