@@ -360,9 +360,10 @@ int QfnSession::own_window(const float* chance, int n) const {
     if (solo_now() && e_.solo_rule_on_ && !e_.df_on && !e_.dm_on) return basalt::core::DraftRuleAdapt::window(e_.solo_rule_now_, chance, n, cap);
     int T = 1;
     const basalt::core::DraftCumAdapt& cum = solo_now() ? e_.solo_cum_ : cum_;
-    // DMTP has already paid for both T1 and the parallel block. Keep more of
-    // that block when the extra verification rows cost less than another round.
-    const float threshold = e_.dm_on ? 0.65f * cum.th() : cum.th();
+    // DMTP and all-VRAM-resident DFlash 2 have already paid for the full parallel
+    // draft block; keeping more drafts pays when extra verification rows stay in VRAM.
+    const float threshold = (e_.dm_on || (e_.df_on && solo_now() && basalt::core::draft_cum_cpu_mb() <= 0.0f))
+                                ? 0.65f * cum.th() : cum.th();
     while (T < cap && T - 1 < n && basalt::core::draft_keep(cum.table, chance, T - 1, threshold)) ++T;
     return T;
 }
