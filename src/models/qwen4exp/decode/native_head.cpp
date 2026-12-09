@@ -3,6 +3,7 @@
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/model_file.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -36,6 +37,9 @@ bool NativeHead::plan_bytes(const std::vector<std::string>& shards, const ModelF
             return false;
         }
         out = basalt::kernels::w8a8_plane_bytes((long long) n->u64(), (int) in->u64());
+        if (exp_flag("i8_vhead", 1) != 0 &&
+            basalt::kernels::i8_vhead_supported((int) in->u64(), (int) n->u64(), 1))
+            out += basalt::kernels::i8_vproxy_bytes((int) in->u64(), (int64_t) n->u64());
         return true;
     }
     try {
@@ -161,6 +165,16 @@ bool NativeHead::load_i8(const ModelFile& mf, int64_t n_in, int64_t n_out, LoadP
     sc.dev = static_cast<uint8_t*>(p) + ((codes + 15) & ~15ull);
     reads.add(sc);
     i8_ = p;
+    if (exp_flag("i8_vhead", 1) != 0 && basalt::kernels::i8_vhead_supported(n_in_, n_out_, 1)) {
+        const size_t pb = basalt::kernels::i8_vproxy_bytes(n_in_, n_out_);
+        size_t free_b = 0, total_b = 0;
+        if (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b > pb + (512ull << 20)) {
+            if (cudaMalloc(&vproxy_, pb) != cudaSuccess) {
+                vproxy_ = nullptr;
+                cudaGetLastError();
+            }
+        }
+    }
     return true;
 }
 
@@ -176,12 +190,24 @@ bool NativeHead::finish(std::string& err) {
         planes_ = true;
     }
     if (vproxy_ != nullptr) {   // packed once from the landed rows
-        basalt::kernels::q6k_vproxy_pack(weights_, n_in_, n_out_, vproxy_, nullptr);
-        if (cudaDeviceSynchronize() != cudaSuccess) {
-            cudaFree(vproxy_);
-            vproxy_ = nullptr;
+        if (i8_ != nullptr) {
+            basalt::kernels::i8_vproxy_pack(i8_, n_in_, n_out_, vproxy_, nullptr);
+            if (cudaDeviceSynchronize() != cudaSuccess) {
+                cudaFree(vproxy_);
+                vproxy_ = nullptr;
+            }
+            cudaGetLastError();
+            if (vproxy_ != nullptr)
+                basalt::log::info("basalt", "native head: packed exact 6-bit screening proxy (%.1f MiB)",
+                                  (double) basalt::kernels::i8_vproxy_bytes(n_in_, n_out_) / (1024.0 * 1024.0));
+        } else {
+            basalt::kernels::q6k_vproxy_pack(weights_, n_in_, n_out_, vproxy_, nullptr);
+            if (cudaDeviceSynchronize() != cudaSuccess) {
+                cudaFree(vproxy_);
+                vproxy_ = nullptr;
+            }
+            cudaGetLastError();
         }
-        cudaGetLastError();
     }
     return true;
 }

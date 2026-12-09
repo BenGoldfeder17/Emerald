@@ -23,6 +23,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
+#include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
@@ -194,8 +195,9 @@ uint64_t Verifier::carve(uint8_t* base, const ModelGeometry& g, const SessionSta
         vhead_scratch_ = b.take<uint8_t>(basalt::kernels::q6k_vhead_scratch_bytes());
         head_from_d_ = b.take<int32_t>(4);
     }
-    if (head_ != nullptr && head_->planes_planned()) {
-        vhead_scratch_ = b.take<uint8_t>(basalt::kernels::q80p_vhead_scratch_bytes());
+    if (head_ != nullptr && (head_->planes_planned() || head_->i8_vproxy() != nullptr)) {
+        vhead_scratch_ = b.take<uint8_t>(std::max(basalt::kernels::q80p_vhead_scratch_bytes(),
+                                                  basalt::kernels::i8_vhead_scratch_bytes()));
         head_keep_d_ = b.take<int32_t>(1);
     }
     hist_snap_ = b.take<float>(T * HS);

@@ -6,6 +6,7 @@
 // Here on the int8 mma (m16n8k32 s8, int32 accumulators: exact over any K the models have).
 #include "basalt/prefill/i8_gemm.hpp"
 #include "basalt/prefill/i8_rows.cuh"
+#include "basalt/kernels/pdl.hpp"
 
 #include <cuda.h>
 #include <cuda_bf16.h>
@@ -419,14 +420,19 @@ __global__ void __launch_bounds__(GV_WARPS * 32) gemv_kernel(const __grid_consta
     while (si + 1 < p.nseg && row >= p.seg[si].rows) { row -= p.seg[si].rows; ++si; }
     const Seg sg = p.seg[si];
     if (row >= sg.rows) return;
-    const int64_t wrow = sg.ids != nullptr ? (int64_t) max(__ldg(sg.ids + row), 0) : row;
-    const int8_t* wr = reinterpret_cast<const int8_t*>(p.tm[1 + si].w[0]) + wrow * K;
+    const int8_t* base_w = reinterpret_cast<const int8_t*>(p.tm[1 + si].w[0]);
     const int8_t* a = static_cast<const int8_t*>(act);
+    // pre-load first weight vector before pdl_wait when row mapping is direct (weights are constant)
+    const int4 wv0 = (sg.ids == nullptr && lane * 16 < K) ? __ldg(reinterpret_cast<const int4*>(base_w + row * K + lane * 16))
+                                                          : make_int4(0, 0, 0, 0);
+    basalt::kernels::pdl_wait();
+    const int64_t wrow = sg.ids != nullptr ? (int64_t) max(__ldg(sg.ids + row), 0) : row;
+    const int8_t* wr = base_w + wrow * K;
     int sum[T];
 #pragma unroll
     for (int t = 0; t < T; ++t) sum[t] = 0;
     for (int64_t off = lane * 16; off < K; off += 512) {
-        const int4 wv = __ldg(reinterpret_cast<const int4*>(wr + off));
+        const int4 wv = (sg.ids == nullptr && off == lane * 16) ? wv0 : __ldg(reinterpret_cast<const int4*>(wr + off));
 #pragma unroll
         for (int t = 0; t < T; ++t)
             if (t < p.ntok) {
@@ -819,10 +825,10 @@ void gemv_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
     const unsigned grid = (unsigned) ((rows + GV_WARPS - 1) / GV_WARPS);
     const cudaStream_t st = (cudaStream_t) stream;
     switch (tokens) {
-    case 1: gemv_kernel<1><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols); break;
-    case 2: gemv_kernel<2><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols); break;
-    case 3: case 4: gemv_kernel<4><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols); break;
-    default: gemv_kernel<8><<<grid, GV_WARPS * 32, 0, st>>>(p, act, w_cols); break;
+    case 1: basalt::kernels::launch_pdl(gemv_kernel<1>, dim3(grid), dim3(GV_WARPS * 32), 0, st, p, act, w_cols); break;
+    case 2: basalt::kernels::launch_pdl(gemv_kernel<2>, dim3(grid), dim3(GV_WARPS * 32), 0, st, p, act, w_cols); break;
+    case 3: case 4: basalt::kernels::launch_pdl(gemv_kernel<4>, dim3(grid), dim3(GV_WARPS * 32), 0, st, p, act, w_cols); break;
+    default: basalt::kernels::launch_pdl(gemv_kernel<8>, dim3(grid), dim3(GV_WARPS * 32), 0, st, p, act, w_cols); break;
     }
     ck("gemv");
 }

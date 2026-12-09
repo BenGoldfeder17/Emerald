@@ -67,6 +67,16 @@ void w8a8_head(const void* plane, int n_in, int n_out, const void* x_q8_1, int n
 void w8a8_head_rows(const void* plane, int n_in, int n_out, const int32_t* ids, int n_rows, const void* x_q8_1, int ncols,
                     float* y, void* stream);
 
+/// Exact two-stage W8A8 head using a 4-bit per-row proxy with provable Cauchy-Schwarz residual L2 bounds.
+/// For keep in 1..64, every row in the exact top-keep has the bit-identical logit of w8a8_head, while every pruned row
+/// holds its upper bound (strictly below the K-th exact logit).  For keep == 0, every row is scored exactly.
+bool i8_vhead_supported(int n_in, int n_out, int ncols) noexcept;
+std::size_t i8_vproxy_bytes(int n_in, int64_t n_out) noexcept;
+std::size_t i8_vhead_scratch_bytes() noexcept;
+void i8_vproxy_pack(const void* plane, int n_in, int64_t n_out, void* proxy, void* stream);
+void w8a8_vhead(const void* plane, const void* proxy, int n_in, int n_out, const void* x_q8_1, int ncols, float* y,
+                const int* keep_d, void* scratch, void* stream);
+
 /// The 16-byte aligned `bytes` at w into L2 (bulk prefetches), as a kernel on the stream that lets the next kernel in
 /// at once and ends after the kernel before it.
 void dense_tc_l2_prefetch(const void* w, std::size_t bytes, void* stream);
