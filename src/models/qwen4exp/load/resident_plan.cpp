@@ -186,6 +186,7 @@ int resident_plan(Context& context) {
     // (at least a 4K-token chunk beyond the reserve and late allocations), prompts run in free VRAM with zero
     // cache loans and zero upfront RAM copy of already-VRAM-resident experts.
     bool all_resident_own_prompt = false;
+    uint64_t own_prompt_elastic_room = 0;
     if (stages.empty() && o.peer_devices.empty() && expert_total_bytes > 0 && cache_fill_bytes >= expert_total_bytes) {
         size_t fb = 0, tb = 0;
         if (basalt::core::gpu_mem_info(&fb, &tb) == cudaSuccess) {
@@ -193,6 +194,8 @@ int resident_plan(Context& context) {
             const uint64_t own_4k = basalt::prefill::Prefill::bytes_needed(g, ss, 4096);
             if ((uint64_t) fb > reserve_est && (uint64_t) fb - reserve_est >= own_4k) {
                 all_resident_own_prompt = true;
+                // xcache.elastic_bytes() already includes vram_reserve_mib and kGraphHeadroom; ~512 MiB loads after resident_plan
+                own_prompt_elastic_room = (uint64_t) fb > (512ull << 20) ? (uint64_t) fb - (512ull << 20) : 0;
                 basalt::log::info("basalt generate",
                                   "all experts resident in VRAM with %.2f GiB free: prompt path uses free VRAM (no RAM copy)",
                                   (double) fb / 1073741824.0);
@@ -226,9 +229,24 @@ int resident_plan(Context& context) {
         }
     }
     // the elastic KV's tail keeps its experts in RAM too (a slot lent to the KV becomes a CPU miss read from RAM),
-    // below it the prompt path's lend region as before: the RAM decides how far down that goes, as it does today
-    if (!all_resident_own_prompt && kv_tail_slots > 0)
-        lend_from = lend_from >= 0 ? std::max<int64_t>(0, lend_from - kv_tail_slots) : xcache.slots() - kv_tail_slots;
+    // below it the prompt path's lend region as before: the RAM decides how far down that goes, as it does today.
+    // When every expert is in VRAM and free VRAM holds own prompt buffers, only the elastic KV bytes beyond that
+    // remaining free VRAM room can spill into the cache's tail slots.
+    int64_t eff_kv_tail_slots = kv_tail_slots;
+    if (all_resident_own_prompt && eff_kv_tail_slots > 0) {
+        const uint64_t need = (uint64_t) std::max<int64_t>(0, xcache.elastic_bytes());
+        if (need <= own_prompt_elastic_room) {
+            eff_kv_tail_slots = 0;
+        } else if (xcache.valid()) {
+            const int64_t spill =
+                (int64_t) std::min<uint64_t>((uint64_t) xcache.full_bytes(), need - own_prompt_elastic_room);
+            eff_kv_tail_slots = std::min<int64_t>(
+                eff_kv_tail_slots, xcache.full_slots() - xcache.slots_within(xcache.full_bytes() - spill));
+        }
+    }
+    if (eff_kv_tail_slots > 0)
+        lend_from = lend_from >= 0 ? std::max<int64_t>(0, lend_from - eff_kv_tail_slots)
+                                   : xcache.slots() - eff_kv_tail_slots;
     // ---- the start-up picks for the settings the user left out (peer-exclusive, resident RAM, pool affinity and
     // size): one pure rule over what this machine and pack have, so a given setting is never replaced.  The pool is
     // built here, with the picks.

@@ -224,6 +224,14 @@ Each is a command-line flag and, without the dashes, a key in the config's `engi
 | `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | Qwen4-35B-A3B: the engine's processes use 0.55 of a core while generating instead of 1.06, with the same text at temperature 0; code is 2% slower (194 against 198 tok/s, before the work below). Qwen3.8-27B: 0.38 to 0.48 of a core instead of 1.03, and about 5% slower in one run each (essay 32.4 against 34.1 tok/s, code 74.6 against 78.8). |
 | `--embedding-gpu` | Qwen3.8-27B only: keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | At 65,536 context the model takes 22,709 MiB of GPU memory with it, and the text at temperature 0 is the same. At 131,072 with four conversations on a 28,672 MiB GPU share the start stops, 212 MiB short: leave it off above 65,536 there. |
 
+### Experimental options
+
+Off by default (zero overhead and identical output unless passed on the command line or in `basalt_config.json`):
+
+| Option | What it does | Notes |
+|---|---|---|
+| `--loop-adapter PATH` (`--loop-passes N`) | Qwen4-35B-A3B only (experimental, from [PR #1](https://github.com/BenGoldfeder17/Emerald/pull/1) / Basalt `#1845`): loads a looped-adapter `.safetensors` + `.json` checkpoint (such as [`sliderforthewin/Looped-Qwen4-35B-A3B`](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B)) and repeats core layers 12–27 `N` times per token (`2` = 56 visits, `3` = 72 visits) using the resident weights. | Can be passed directly to `basalt.exe serve --config basalt_config.json --loop-adapter PATH --loop-passes 2` or under `"engine"` / `"models"` in `basalt_config.json`. See [`docs/precision/looped-adapter.md`](docs/precision/looped-adapter.md). |
+
 ### Engine work on top of Basalt 0.7.1 (0.4.1)
 
 In 0.4.1 Emerald rebases onto finalized Basalt `v0.7.1` / `main` (`d1e70565`), which natively brings:
