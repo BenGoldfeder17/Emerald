@@ -170,6 +170,16 @@ private:
     /// One pass of draft_batch: its sessions are slots out0 .. out0 + count - 1 of the call.
     bool draft_pass(const int* sess, const int32_t* anchor, const int64_t* pos, int count, int out0, cudaStream_t s,
                     std::string& err, const kernels::CandidateDraw* draws = nullptr);
+    struct Lane;
+    void destroy_graphs();
+    bool capture_solo(int sess, std::string& err);
+    bool capture_commit(int sess, int n, std::string& err);
+    cudaGraphExec_t get_batch_graph(const int* sess, int count, std::string& err);
+    void record_solo_body(int sess, const int32_t* pos3, const int32_t* pos_dev, int64_t pos_host, int64_t min_pos,
+                          const kernels::CandidateDraw& draw, const kernels::CandidateDraw* draw_dev, cudaStream_t s);
+    void record_commit_body(Lane& ln, int sess, int row0, int n, const int32_t* pos_dev, int64_t pos_host, cudaStream_t s);
+    void record_batch_body(const int* sess, const int64_t* pos_host, const int64_t* min_pos, int count, int out0,
+                           const int32_t* pos3, const int32_t* pos_dev, const kernels::CandidateDraw* d_draws, cudaStream_t s);
 
     Dflash2Config c_;
     int64_t n_embd_ = 0, n_vocab_ = 0, cap_ = 0;
@@ -198,6 +208,7 @@ private:
         float *ctx = nullptr, *kb = nullptr, *vb = nullptr;   // kb / vb: the K and V rows of kv_layers' layers at once
         int32_t* pos3 = nullptr;
         int32_t* h_pos = nullptr;   // pinned, a ring of kStages * rows rows: the commits between two syncs fit in it
+        int32_t* m_pos = nullptr;   // device view of h_pos when mapped
         int64_t at = 0;
         kernels::wgemm::Workspace ws;
     };
@@ -237,9 +248,30 @@ private:
     float* conf_ = nullptr;
     int32_t *h_meta_ = nullptr, *h_ids_ = nullptr;   // pinned
     float* h_conf_ = nullptr;
+    int32_t *m_meta_ = nullptr, *m_ids_ = nullptr;   // mapped device views
+    float* m_conf_ = nullptr;
+    kernels::CandidateDraw* m_draws_ = nullptr;
     int64_t att_cells_ = 0;
     int rows_max_ = 0;          // the rows the draft scratch holds (block x batch slots)
     bool batch_synced_ = true;
+    static constexpr int kCommitGraphMaxN = 8;
+    static constexpr int kBatchGraphMaxSlots = 8;
+    static constexpr int kBatchGraphCacheMax = 16;
+    struct BatchGraph {
+        int count = 0;
+        int sess[kBatchGraphMaxSlots] = {};
+        cudaGraphExec_t exec = nullptr;
+        uint64_t used = 0;
+    };
+    std::vector<cudaGraphExec_t> g_solo_;                        // [session] full solo draft graph
+    std::vector<std::vector<cudaGraphExec_t>> g_commit_;         // [session][n] solo lane-0 commit graph (1..kCommitGraphMaxN)
+    std::vector<BatchGraph> g_batch_;                            // LRU cache for batch draft passes (out0 == 0, count <= 8)
+    uint64_t g_batch_tick_ = 0;
+    bool solo_warmed_ = false;
+    bool commit_warmed_ = false;
+    bool batch_warmed_ = false;
+    bool graphs_off_ = false;
+    bool early_pending_ = false;
     LazyWait lazy_draft_{};
     LazyWait lazy_batch_{};
 };

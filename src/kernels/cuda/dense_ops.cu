@@ -835,8 +835,10 @@ __global__ void candidate_pairs_kernel(const float* __restrict__ lp_rows, int st
 __global__ void candidate_walk_kernel(const float* __restrict__ lp_rows, int stride, int top,
                                       const int32_t* __restrict__ anchor, int n, const float* __restrict__ pairs,
                                       int32_t* __restrict__ ids, float* __restrict__ conf, CandidateDraw draw,
-                                      const float* __restrict__ u_scale, const float* __restrict__ c_scale) {
+                                      const float* __restrict__ u_scale, const float* __restrict__ c_scale,
+                                      const CandidateDraw* __restrict__ draw_dev = nullptr) {
     pdl_wait();
+    if (draw_dev != nullptr) draw = *draw_dev;
     __shared__ float score[64];
     __shared__ int32_t prev_s;
     __shared__ int prev_k;
@@ -1205,7 +1207,8 @@ void dyn_conv2_bf16(const float* x, const float* dyn, int64_t ld_dyn, const floa
 
 void candidate_path(const float* lp_rows, int stride, int top, const float* h, const uint16_t* pred, const uint16_t* succ,
                     int rank, const int32_t* anchor, int n, int32_t* ids, float* conf, const CandidateDraw& draw,
-                    void* stream, const float* u_scale, const float* c_scale, float* pairs, const SelectorRows& sel) {
+                    void* stream, const float* u_scale, const float* c_scale, float* pairs, const SelectorRows& sel,
+                    const CandidateDraw* draw_dev) {
     if (n <= 0) return;
     if (top <= 0 || top > 64 || rank <= 0 || rank % 32 || rank > 1024) {
         basalt::log::error("basalt", "candidate_path: %d candidates of rank %d", top, rank);
@@ -1216,10 +1219,10 @@ void candidate_path(const float* lp_rows, int stride, int top, const float* h, c
         launch_pdl(candidate_pairs_kernel, dim3((unsigned) top, (unsigned) n), dim3((unsigned) (std::min(top, 32) * 32)), 0, st,
                    lp_rows, stride, top, h, pred, succ, rank, anchor, pairs, sel);
         launch_pdl(candidate_walk_kernel, dim3(1), dim3(32), 0, st, lp_rows, stride, top, anchor, n, (const float*) pairs, ids,
-                   conf, draw, u_scale, c_scale);
+                   conf, draw, u_scale, c_scale, draw_dev);
     } else {
         candidate_path_kernel<<<1, rank, 0, st>>>(lp_rows, stride, top, h, pred, succ, rank, anchor, n, ids, conf, draw,
-                                                  u_scale, c_scale, 0, 0, 0, 0, sel);
+                                                  u_scale, c_scale, 0, 0, 0, 0, sel, draw_dev);
     }
     check("candidate_path");
 }
