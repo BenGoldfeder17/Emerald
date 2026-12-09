@@ -149,9 +149,6 @@ int cache_size(Context& context) {
         // that allocates it; the CUDA runtime's own memory (graphs, streams, kernel modules) has no shape and is
         // counted as measured (qfn_runtime.hpp).
         int64_t late_b = 0, first_b = 0;
-        // the looped adapter's passes: their bridges, states and staging are allocated after the cache too
-        if (o.serve && basalt::core::loop_runs(context.loop, 0, g.n_layers))
-            late_b += loop_late_bytes(o, g, context.loop->config(), context.loop->max_rank(), !multi_gpu);
         const bool batch_windows = o.serve && o.batch >= 2 && slot0_is_solo;
         const bool slot_windows = !bslot_ss.empty() && cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident);
         // the verify window's arena as init lays it out for windows of `rows` rows

@@ -231,7 +231,7 @@ if(_qwen4exp_cuobjdump)
   set(_qwen4exp_kernel_archives
     core kernels kernels_tile window_gemm fp8_tma mmq
     prefill_i8 prefill_q8 prefill_fp4 prefill_mxfp8 vision_cuda
-    model_qwen4exp_kernels model_qwen4exp_hc_fp8_mix model_qwen4exp_prefill model_qwen4exp_moe_fused)
+    model_loop_kernels model_qwen4exp_kernels model_qwen4exp_hc_fp8_mix model_qwen4exp_prefill model_qwen4exp_moe_fused)
   set(_qwen4exp_stack_inputs)
   foreach(_archive IN LISTS _qwen4exp_kernel_archives)
     list(APPEND _qwen4exp_stack_inputs "$<TARGET_FILE:${_archive}>")
@@ -1576,7 +1576,6 @@ set_tests_properties(model_registry_test PROPERTIES TIMEOUT 60)
 # writing a community run file under docs/community/runs: formatting cases, and a byte comparison with
 # tools/check_benchmarks.py (python3)
 add_executable(community_row_test tests/program/community_row_test.cpp)
-target_include_directories(community_row_test PRIVATE ${CMAKE_BINARY_DIR}/generated)
 target_link_libraries(community_row_test PRIVATE engine_session platform warnings)
 target_include_directories(community_row_test PRIVATE ${CMAKE_BINARY_DIR}/generated)
 basalt_embed_manifest(community_row_test)
