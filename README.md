@@ -66,6 +66,9 @@ one request at a time except where a row says otherwise:
   - Default `0.5.67` (auto `--ple-io vram` when >=12.5 GiB VRAM remains): **`conv` 146.1 tok/s (+24.8%)**, **`struct` 303.6–305.9 tok/s (+11.3%–12.1%)**, **`prose` 110.5–110.8 tok/s (+32.3%–32.7%)**, **weighted decode 227.3–228.5 tok/s (+19.0%–19.6%)**, **`pp16384` 7,110–7,346 tok/s (+22.8%–26.9%)** over 0.4.1 (`117.1 / 272.8 / 83.5 / 191.0 / 5,788 tok/s`).
   - Opt-in `--exp dflash2_nvfp4=1`: **`147.8 conv (+26.3%)`**, **`306.5 struct (+12.4%)`**, **`113.2 prose (+35.6%)`**, **`230.4` weighted (+20.7%)**, **`7,349.5` pp16384 (+27.0%)** — `GREEDY IDENTICAL` vs 0.4.1.
   - With `--ple-io direct` (zero extra VRAM for the n-gram table): **`123.7 conv (+5.7%)`**, **`290.7 struct (+6.6%)`**, **`90.9 prose (+8.9%)`**, **`204.5` weighted (+7.1%)**, **`6,066` pp16384 (+4.8%)**.
+  - The ABBA's candidate was Emerald's N1X performance stack on the 0.4.1 base, before the rebase onto Basalt `v0.7.2` +
+    `main` (PR #4). One run of this source's engine (`c42588fe`; later commits change only docs and `.github`) with the same
+    command and default options gave `conv` 142.4, `struct` 301.1, `prose` 110.6 and `pp16384` 7,415 tok/s.
 - **Against Emerald 0.4.0 and 0.3.0 (same laptop, same 37,376 MiB GPU share):** 0.4.1 rebases onto finalized Basalt `v0.7.1`,
   supporting the official **34.38 GB** HF pack (`FP8` hyper-connections + exact `head_i8` with PDL top-k + rebuilt `IQ4_NL`
   PLE, 1.83 GB smaller than 0.4.0's pre-0.7.0 local `hc8` pack and 11.8 GB smaller than 0.3.0's 46.2 GB pack). Compared to
