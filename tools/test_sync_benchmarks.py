@@ -119,6 +119,10 @@ class SyncBenchmarksTests(unittest.TestCase):
         self.assertNotIn("**", cleaned)
         self.assertIn(r"\|", cleaned)
 
+    def test_strips_what_the_page_would_autolink(self) -> None:
+        cleaned = sb.sanitize_cell("181 code www.evil.example/x, 147 prose mailto:a@evil.example ftp://evil.example", max_len=180)
+        self.assertEqual(cleaned, "181 code 147 prose")
+
 
 if __name__ == "__main__":
     unittest.main()
