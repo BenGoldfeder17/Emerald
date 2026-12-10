@@ -30,7 +30,7 @@ bin\basalt-bench.exe --model models\Qwen4-35B-A3B-NVFP4.basalt -t conv,struct,pr
 bin\basalt-bench.exe --community --model models\Qwen4-35B-A3B-NVFP4.basalt --submitter YourName --power-label W
 ```
 
-`W` is your system's power limit in watts: the N1X is an integrated GPU whose driver reports none, so the bench asks for it before it starts. It prints a table and a `COMMUNITY ROW`; paste that row into your thread as a `json` code block and the table above takes its figures from it. The 0.5.67 download cannot write this row (it stops at the end with `NVML could not read the GPU`): use a later download or a build of this source.
+`W` is your system's power limit in watts: the N1X is an integrated GPU whose driver reports none, so the bench asks for it before it starts. It prints a table and a `COMMUNITY ROW`; paste that row into your thread as a `json` code block and the table above takes its figures from it. This needs 0.5.68 or newer: the 0.5.67 download stops at the end with `NVML could not read the GPU`.
 
 **`basalt.exe serve` HTTP API** (solo and 4-slot concurrent throughput):
 

@@ -17,12 +17,13 @@ does not support it. The program and its commands keep Basalt's name (`basalt.ex
 Based on Basalt `v0.7.2` / `main` ([`fcc315e7`](https://github.com/jesdga95/basalt/commit/fcc315e7004ff7433ffe7cd444da321ccb4713fc)) of 2026-12-09. Basalt's own
 documentation is kept in [`docs/`](docs/) and applies here except where this page says otherwise.
 
-**Emerald 0.5.67** (December 2026) is this source, with a [prebuilt download](#quick-start-prebuilt-0567) for both models. It
+**Emerald 0.5.68** (December 2026) is this source, with a [prebuilt download](#quick-start-prebuilt-0568) for both models. It
 rebases onto Basalt `v0.7.2` + `main` (`fcc315e7`, carrying over the experimental looped adapter from PR #1 via PR #4 by
 [@StefanoMarchesi](https://github.com/StefanoMarchesi)) and adds a zero-quality-loss RTX Spark N1X (`sm_121a`, 48 SMs)
 kernel and runtime stack that lifts `Qwen4-35B-A3B-NVFP4` by **+24.8% `conv`**, **+11.3%–12.1% `struct`**, **+32.3%
 `prose`**, **+19.0%–19.6% weighted decode**, and **+22.8%–26.9% `pp16384` prefill** over 0.4.1 (`GREEDY IDENTICAL` across
-solo, 4-slot batching, and opt-in NVFP4 drafting).
+solo, 4-slot batching, and opt-in NVFP4 drafting). 0.5.68 keeps 0.5.67's engine and makes `basalt-bench --community` work
+on the N1X; the speed figures on this page were measured with 0.5.67.
 The [November releases](#the-november-releases-qwen38-27b-prebuilt), 0.1.0 and 0.2.0, were an older engine that runs
 Qwen3.8-27B only; their section is kept below.
 
@@ -93,16 +94,17 @@ one request at a time except where a row says otherwise:
 | Works | **Qwen4-35B-A3B** (official 34.38 GB Basalt 0.7.0/0.7.1 `Qwen4-35B-A3B-NVFP4.basalt`, `--revision 8d5b2768`, SHA-256 `82d6bdee...`, DFlash 2 drafter, 262,144 context, four conversations at once) and **Qwen3.8-27B** (`Qwen3.8-27B-QUASAR-NVFP4.basalt`, DFlash 2 drafter, up to 131,072 context): `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache. |
 | Tested on ARM64 | Basalt's CPU test suite (`ctest -L cpu -LE avx512`: 102 of 102 pass; six x86-only tests disabled by Basalt on Arm64). End-to-end exactness on Qwen4 (34.38 GB pack): `exact_test.py` (4/4) and `sampling_test.py` (9/9, top-k 20/40/100, JSON schemas, multi-tool) identical against `--spec 0`; `batch_identity.py` **BATCH IDENTICAL** at 2 slots (182.5 tok/s) and 4 slots (226.2 tok/s); `concurrent_test.py` 12/12 identical on both Qwen4 and 27B; 70.4k and 193.5k cold reads and three 193k conversations answering at once (0 experts evicted). |
 | Changed in 0.5.67 | Rebased on Basalt `v0.7.2` / `main` (`fcc315e7`, 2026-12-09, via [PR #4](https://github.com/BenGoldfeder17/Emerald/pull/4) by [@StefanoMarchesi](https://github.com/StefanoMarchesi), carrying over the experimental looped adapter and `jesdga95/basalt#1795` tool-call fix), plus Emerald's 48-SM N1X performance stack (`head_i8` exact 6-bit bit-plane screening, single-graph DFlash 2 + opt-in `dflash2_nvfp4=1`, 48-SM `mid_chain` QKV-first split, fused `hc_fp8_mix` Q8_1 up kernel, 32-row 3-stage NVFP4 `moe_tile` + `.L2::256B` prefetch + early PDL, auto VRAM-resident PLE GPU gather, all-resident DFlash 2 `0.65x` parallel-block threshold, and `dmtp` `--gpu-wait lazy`). |
+| Changed in 0.5.68 | `basalt-bench --community` writes its row on the N1X under Windows: the bench takes the runtime's word for an integrated GPU, records its carve-out as the GPU's memory and asks for `--power-label W` before it starts. `basalt-device` ships in `bin\`, so `--hardware` and `--community` measure the host-to-device copy speed from the download. The engine is 0.5.67's. |
 | Not tested | Qwen3.8-Flash-Next (the same model part as Qwen4-35B-A3B, never loaded here), Basalt's other models (not built here), image and video input, more than one GPU, and the upstream BF16 perplexity gate. |
 
 The release figures above were measured on one laptop; community runs on other N1X configurations live in [Discussions](https://github.com/BenGoldfeder17/Emerald/discussions) and [`BENCHMARKS.md`](BENCHMARKS.md). Please report problems with Emerald in this repository, not to Basalt.
 
-## Quick start (prebuilt 0.5.67)
+## Quick start (prebuilt 0.5.68)
 
 No compiler is needed. You need an RTX Spark laptop with the N1X chip running Windows 11 on Arm, a current NVIDIA driver, an
 ARM64 Python 3.10 or newer, and about 38 GB of free disk for the Qwen4-35B-A3B pack.
 
-1. Download `emerald-v0.5.67-windows-arm64.zip` from [Releases](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.5.67)
+1. Download `emerald-v0.5.68-windows-arm64.zip` from [Releases](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.5.68)
    and unzip it. The executables are not code-signed.
 2. Add NVIDIA's cuBLAS library, which the engine loads at start. Download the `libcublas` archive from
    <https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-arm64/> and copy `cublas64_13.dll` and
@@ -129,10 +131,10 @@ The model loads in about 16 to 18 seconds. The API is then at `http://127.0.0.1:
 [Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe). The download's `basalt_config.json` is the
 one in this repository ([Configuration](#configuration)); for Qwen3.8-27B see the note there.
 
-**Coming from 0.4.1, 0.4.0 or 0.3.0:**
+**Coming from 0.5.67, 0.4.1, 0.4.0 or 0.3.0:**
 - If you already have the **34.38 GB** `Qwen4-35B-A3B-NVFP4.basalt` from `jesdga/Qwen4-35B-A3B-Basalt` (SHA-256
-  `82d6bdee...`), from 0.4.1 or from hitting `v0.4.0`'s missing `hc8` error, **keep that file** — just upgrade to
-  `emerald-v0.5.67-windows-arm64.zip`.
+  `82d6bdee...`), from 0.5.67, 0.4.1 or from hitting `v0.4.0`'s missing `hc8` error, **keep that file** — just upgrade to
+  `emerald-v0.5.68-windows-arm64.zip`.
 - If you still have the older 46.2 GB (0.3.0) or 36.2 GB pre-0.7.0 (`hc8`) pack, re-download using the pinned `--revision 8d5b2768`
   command above.
 - Coming from 0.2.0: `parallel` is now `max-running`, `max-context` is per conversation, and unknown config keys stop the start.
@@ -329,9 +331,9 @@ done some of the same things on its own main branch (the NVFP4 drafter, `k8v5` i
 Emerald 0.1.0 and 0.2.0 were a port of an earlier Basalt to Windows on Arm, with changes of their own to its dense-model
 engine. Basalt has since added Windows on Arm support and a new server for the dense model, and the source above follows
 Basalt instead. The 0.2.0 engine's own batching, its periodic checkpoints and its relaxed-drafting option for the dense model
-are therefore not in this source or in 0.5.67. **Everything from here to
+are therefore not in this source or in 0.5.68. **Everything from here to
 [Other N1X projects](#other-n1x-projects-built-on-basalt) describes the 0.2.0 download** (tag
-[`v0.2.0`](https://github.com/BenGoldfeder17/Emerald/tree/v0.2.0)), not the source above or the 0.5.67 download.
+[`v0.2.0`](https://github.com/BenGoldfeder17/Emerald/tree/v0.2.0)), not the source above or the 0.5.68 download.
 
 ### Quick start with the prebuilt download
 
@@ -363,7 +365,7 @@ If Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install
 [Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe).
 
 The 0.2.0 download carries its own `basalt_config.json`, the configuration used on the test laptop. The one in this
-repository is for the source above and 0.5.67: do not use it with the 0.2.0 download.
+repository is for the source above and 0.5.68: do not use it with the 0.2.0 download.
 
 ```json
 {
