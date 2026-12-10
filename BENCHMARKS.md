@@ -22,6 +22,14 @@ Plug into AC power with the Windows power mode set to **Best performance**, stop
 bin\basalt-bench.exe --model models\Qwen4-35B-A3B-NVFP4.basalt -t conv,struct,prose -p 16384 --seed 1 -- --kv int8 --ram-reserve-mib 4096
 ```
 
+**The community preset** (the same three decode fixtures plus a 16K and a 64K prefill on every machine, each measured cold; about two minutes):
+
+```bat
+bin\basalt-bench.exe --community --model models\Qwen4-35B-A3B-NVFP4.basalt --submitter YourName --power-label W
+```
+
+`W` is your system's power limit in watts: the N1X is an integrated GPU whose driver reports none, so the bench asks for it before it starts. It prints a table and a `COMMUNITY ROW`; paste that row into your thread as a `json` code block and the table above takes its figures from it. The 0.5.67 download cannot write this row (it stops at the end with `NVML could not read the GPU`): use a later download or a build of this source.
+
 **`basalt.exe serve` HTTP API** (solo and 4-slot concurrent throughput):
 
 ```bat
