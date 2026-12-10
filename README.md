@@ -19,11 +19,13 @@ documentation is kept in [`docs/`](docs/) and applies here except where this pag
 
 **Emerald 0.5.68** (December 2026) is this source, with a [prebuilt download](#quick-start-prebuilt-0568) for both models. It
 rebases onto Basalt `v0.7.2` + `main` (`fcc315e7`, carrying over the experimental looped adapter from PR #1 via PR #4 by
-[@StefanoMarchesi](https://github.com/StefanoMarchesi)) and adds a zero-quality-loss RTX Spark N1X (`sm_121a`, 48 SMs)
-kernel and runtime stack that lifts `Qwen4-35B-A3B-NVFP4` by **+24.8% `conv`**, **+11.3%–12.1% `struct`**, **+32.3%
-`prose`**, **+19.0%–19.6% weighted decode**, and **+22.8%–26.9% `pp16384` prefill** over 0.4.1 (`GREEDY IDENTICAL` across
-solo, 4-slot batching, and opt-in NVFP4 drafting). 0.5.68 keeps 0.5.67's engine and makes `basalt-bench --community` work
-on the N1X; the speed figures on this page were measured with 0.5.67.
+[@StefanoMarchesi](https://github.com/StefanoMarchesi)) and adds an RTX Spark N1X (`sm_121a`, 48 SMs) kernel and runtime
+stack that makes `Qwen4-35B-A3B-NVFP4` about **19% faster** than 0.4.1 in Basalt's decode benchmark (token-weighted over
+its three fixtures: **+24.8% `conv`**, **+11.3% `struct`**, **+32.3% `prose`**) and reads a 16K prompt **+22.8%** faster,
+two-run averages. An independent tester measured **+17%** across real agent sessions
+([#7](https://github.com/BenGoldfeder17/Emerald/discussions/7)). Greedy output is identical to 0.4.1 in Basalt's identity
+check (alone, at 4 slots and with the opt-in NVFP4 drafter); that is not a quality benchmark. 0.5.68 keeps 0.5.67's engine
+and makes `basalt-bench --community` work on the N1X; the speed figures on this page were measured with 0.5.67.
 The [November releases](#the-november-releases-qwen38-27b-prebuilt), 0.1.0 and 0.2.0, were an older engine that runs
 Qwen3.8-27B only; their section is kept below.
 
@@ -66,12 +68,16 @@ one request at a time except where a row says otherwise:
 | Text at temperature 0, requests at once against each alone | the same (12/12 + `batch_identity.py` at 2 & 4 slots) | the same (12/12) |
 
 - **Emerald 0.5.67 vs 0.4.1 (ABBA on the same laptop, same 37,376 MiB GPU share, `basalt-bench -t conv,struct,prose -p 16384 --seed 42`, `--kv int8 --gpu-wait lazy --max-running 4 --vram-reserve-mib 1024`):**
-  - Default `0.5.67` (auto `--ple-io vram` when >=12.5 GiB VRAM remains): **`conv` 146.1 tok/s (+24.8%)**, **`struct` 303.6–305.9 tok/s (+11.3%–12.1%)**, **`prose` 110.5–110.8 tok/s (+32.3%–32.7%)**, **weighted decode 227.3–228.5 tok/s (+19.0%–19.6%)**, **`pp16384` 7,110–7,346 tok/s (+22.8%–26.9%)** over 0.4.1 (`117.1 / 272.8 / 83.5 / 191.0 / 5,788 tok/s`).
+  - Default `0.5.67` (auto `--ple-io vram` when >=12.5 GiB VRAM remains): **`conv` 146.1 tok/s (+24.8%)**, **`struct` 303.6–305.9 tok/s (+11.3%–12.1%)**, **`prose` 110.5–110.8 tok/s (+32.3%–32.7%)**, **weighted decode 227.3–228.5 tok/s (+19.0%–19.6%)**, **`pp16384` 7,110–7,346 tok/s (+22.8%–26.9%)** over 0.4.1 (`117.1 / 272.8 / 83.5 / 191.0 / 5,788 tok/s`). Each range runs from the two-run average to the better run; the lower runs were 301.2 `struct`, 110.1 `prose` and 6,874 `pp16384`.
   - Opt-in `--exp dflash2_nvfp4=1`: **`147.8 conv (+26.3%)`**, **`306.5 struct (+12.4%)`**, **`113.2 prose (+35.6%)`**, **`230.4` weighted (+20.7%)**, **`7,349.5` pp16384 (+27.0%)** — `GREEDY IDENTICAL` vs 0.4.1.
   - With `--ple-io direct` (zero extra VRAM for the n-gram table): **`123.7 conv (+5.7%)`**, **`290.7 struct (+6.6%)`**, **`90.9 prose (+8.9%)`**, **`204.5` weighted (+7.1%)**, **`6,066` pp16384 (+4.8%)**.
   - The ABBA's candidate was Emerald's N1X performance stack on the 0.4.1 base, before the rebase onto Basalt `v0.7.2` +
     `main` (PR #4). One run of this source's engine (`c42588fe`; later commits change only docs and `.github`) with the same
     command and default options gave `conv` 142.4, `struct` 301.1, `prose` 110.6 and `pp16384` 7,415 tok/s.
+  - In community use: +17% writing speed over 0.4.1 across three OpenCode sessions on a 128 GB ProArt P16
+    ([#7](https://github.com/BenGoldfeder17/Emerald/discussions/7)). Three unseeded runs of the community preset on two
+    laptops gave 136 to 150 `conv`, 304 to 308 `struct` and 111 to 127 `prose`, so a single unseeded `conv` or `prose`
+    figure moves by about 10%.
 - **Against Emerald 0.4.0 and 0.3.0 (same laptop, same 37,376 MiB GPU share):** 0.4.1 rebases onto finalized Basalt `v0.7.1`,
   supporting the official **34.38 GB** HF pack (`FP8` hyper-connections + exact `head_i8` with PDL top-k + rebuilt `IQ4_NL`
   PLE, 1.83 GB smaller than 0.4.0's pre-0.7.0 local `hc8` pack and 11.8 GB smaller than 0.3.0's 46.2 GB pack). Compared to
