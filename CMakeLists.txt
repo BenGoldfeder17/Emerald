@@ -893,6 +893,7 @@ target_link_libraries(core PUBLIC model_file artifact platform warnings ${_gpu_r
 
 add_executable(basalt-device src/models/qwen4exp/plan/device_main.cpp)
 target_link_libraries(basalt-device PRIVATE core)
+basalt_ship_to_bin(basalt-device)   # basalt-bench runs it from beside itself
 
 if(BASALT_MODEL_QWEN4EXP)
 add_executable(basalt-load src/models/qwen4exp/plan/load_main.cpp)

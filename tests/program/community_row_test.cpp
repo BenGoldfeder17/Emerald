@@ -211,6 +211,16 @@ int main(int argc, char** argv) {
     check(links.size() == 2 && links[0].second == 55.3 && normalize_bus_id(links[1].first) == normalize_bus_id("00000000:03:00.0"),
           "parse_link_rates keeps the good lines, bus ids compare across domain widths");
 
+    // the probe's integrated GPUs: their own lines beside the copy speeds, matched to the bus id another API spells
+    {
+        const std::string probe = "pcie_h2d 000F:01:00.0 123.2\nintegrated 000F:01:00.0\npcie_h2d 0000:02:00.0 55.3\nintegrated\n";
+        const auto integrated = parse_integrated(probe);
+        check(integrated.size() == 1 && integrated[0] == "000F:01:00.0", "parse_integrated keeps the lines that name a bus id");
+        check(parse_link_rates(probe).size() == 2, "parse_link_rates reads past the integrated lines");
+        check(has_bus_id(integrated, "0000000f:01:00.0") && !has_bus_id(integrated, "0000:02:00.0") && !has_bus_id({}, "000F:01:00.0"),
+              "has_bus_id compares across domain widths and letter case");
+    }
+
     // the setup rule: a row with no figure of its own matches (an old row lacks cpu), a different system does not
     {
         CommunityRow old = plain_row();

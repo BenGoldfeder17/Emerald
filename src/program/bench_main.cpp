@@ -74,6 +74,8 @@ namespace {
 // Without --engine / --fixtures: the install's own (an unpacked release has them beside this program), else the build's.
 std::string engine_default() { return default_engine(basalt::platform::module_path(), BASALT_BENCH_ENGINE); }
 std::string fixtures_default() { return default_fixtures(basalt::platform::install_root(), BASALT_BENCH_FIXTURES); }
+// The device probe, found the same way: beside this program, else the build's.
+std::string device_default() { return default_program(basalt::platform::module_path(), "basalt-device", BASALT_BENCH_DEVICE); }
 
 std::string fmt(const char* f, ...) {
     va_list ap;
@@ -301,8 +303,9 @@ void usage(const std::string& engine) {
         "                     prefill_64k_tps = engine tokens/s of those requests; the row also records the CPU, the RAM read speed and, per GPU, the\n"
         "                     PCIe link (maximum generation and width) and the pinned host-to-device copy speed, measured before the engine starts; decode_tps = tokens / decode time\n"
         "                     summed over conv, struct and prose (token-weighted); the per-fixture decode speeds, acceptance and draft length and the engine\n"
-        "                     arguments are recorded too. Needs NVML for the GPU names, VRAM and enforced power limits. Only\n"
-        "                     --model, --submitter, --community-dir, --fixtures, --logs and --print-command may be given with it:\n"
+        "                     arguments are recorded too. Needs NVML for the GPU names, VRAM and enforced power limits; an\n"
+        "                     integrated GPU, whose power limit NVML does not read, needs --power-label W. Only --model,\n"
+        "                     --submitter, --community-dir, --fixtures, --logs, --print-command and that label may be given with it:\n"
         "                     any other option or engine flag would make rows incomparable and is refused\n"
         "  --submitter NAME   the name shown in the table, written into the row (required with --community)\n"
         "  --community-dir DIR  the community folder the run file is written under, DIR/runs/MODEL/ID.json (default: docs/community\n"
@@ -715,6 +718,7 @@ struct Hardware {
     std::string cpu;
     double ram_gbps = 0;
     std::vector<std::pair<std::string, double>> h2d;   // PCI bus id as the runtime spells it, GB/s
+    std::vector<std::string> integrated;               // the bus ids the runtime calls integrated GPUs
 };
 
 Hardware measure_hardware() {
@@ -722,10 +726,25 @@ Hardware measure_hardware() {
     const basalt::platform::CpuInfo c = basalt::platform::cpu_info();
     h.cpu = basalt::program::cpu_label(c.name, c.physical_cores);
     h.ram_gbps = basalt::program::measure_ram_read_gbps();
-    const std::string dev = BASALT_BENCH_DEVICE;
+    const std::string dev = device_default();
     if (!dev.empty() && fs::exists(dev))
-        if (const auto out = basalt::platform::capture_output({dev, "--link-rates"}, false)) h.h2d = basalt::program::parse_link_rates(*out);
+        if (const auto out = basalt::platform::capture_output({dev, "--link-rates"}, false)) {
+            h.h2d = basalt::program::parse_link_rates(*out);
+            h.integrated = basalt::program::parse_integrated(*out);
+        }
     return h;
+}
+
+// Whether the GPU at `bus_id` is integrated: the runtime's word for it, and any card NVML gives no memory size. An
+// integrated GPU with memory of its own has a size in NVML, so the size alone does not tell.
+bool integrated_gpu(const Hardware& h, const std::string& bus_id, const Nvml::Snap& s) {
+    return basalt::program::has_bus_id(h.integrated, bus_id) || s.vram_gib <= 0;
+}
+
+// Why a community row of the integrated GPU at `bus_id` cannot be written without a power label.
+std::string integrated_power_refusal(const std::string& bus_id) {
+    return "the GPU at " + bus_id + " is integrated and NVML reads no power limit for it: pass --power-label W "
+           "with the system's power limit";
 }
 
 double h2d_of(const Hardware& h, const std::string& bus_id) {
@@ -751,9 +770,9 @@ std::string hardware_text(const Hardware& h, const std::vector<std::pair<std::st
     for (const auto& c : cards) {
         const double g = h2d_of(h, c.first);
         const std::string link = pcie_text(c.second);
-        // an integrated GPU (NVML gives it no memory size) has no PCIe link, whatever NVML answers for one
-        const std::string where = c.second.vram_gib <= 0 ? std::string("integrated")
-                                                         : "PCIe " + (link.empty() ? std::string("unknown") : link);
+        // an integrated GPU has no PCIe link, whatever NVML answers for one
+        const std::string where = integrated_gpu(h, c.first, c.second) ? std::string("integrated")
+                                                                       : "PCIe " + (link.empty() ? std::string("unknown") : link);
         t += "  GPU   " + short_card(c.second.name) + "  " + where +
              (g > 0 ? fmt("  host-to-device %.1f GB/s", g) : std::string("  host-to-device not measured")) + "\n";
     }
@@ -1028,6 +1047,11 @@ int main(int argc, char** argv) {
         if (hw.cpu.empty()) basalt::log::warn("basalt-bench", "the CPU could not be read; the row has no cpu");
         if (hw.ram_gbps <= 0) basalt::log::warn("basalt-bench", "the RAM read speed could not be measured (needs 3 GiB free); the row has no ram_gbps");
         if (hw.h2d.empty()) basalt::log::warn("basalt-bench", "the host-to-device copy speed could not be measured; the rows' gpus have no h2d_gbps");
+        // an integrated GPU's row needs its power stated: refused before the runs rather than after them
+        if (!hw.integrated.empty() && std::atof(o.power_label.c_str()) <= 0) {
+            basalt::log::error("basalt-bench", "cannot write the community row: %s", integrated_power_refusal(hw.integrated[0]).c_str());
+            return 1;
+        }
     }
     std::vector<Nvml::Snap> gpus_start;
     for (size_t i = 0; i < nvml.count(); ++i) gpus_start.push_back(nvml.snap(i));
@@ -1426,7 +1450,7 @@ int main(int argc, char** argv) {
         power = fmt("%.0f W", std::atof(smi->c_str()));
     }
     // an integrated GPU has no power limit NVML reads (the system's is not the GPU's): no warning, the table says unknown
-    const bool primary_integrated = have_primary && primary.vram_gib <= 0;
+    const bool primary_integrated = have_primary && integrated_gpu(hw, primary_bus, primary);
     if (power == "unknown" && !primary_integrated)
         basalt::log::warn("basalt-bench", "the power limit could not be read; pass --power-label W");
 
@@ -1538,16 +1562,15 @@ int main(int argc, char** argv) {
                 gpu_err = "NVML could not read the GPU at " + id;
                 break;
             }
-            // NVML gives an integrated GPU no memory size and no power limit: its memory is the machine's, and
-            // its power is the submitter's to state, since the SoC's limit is not the GPU's
-            const bool integrated = g.vram_gib <= 0;
+            // NVML reads no power limit for an integrated GPU: its power is the submitter's to state, since the SoC's
+            // limit is not the GPU's. Its memory is its own where NVML gives it a size, else the machine's.
+            const bool integrated = integrated_gpu(hw, id, g);
             if (integrated) {
-                g.vram_gib = (double) ram_b / (double) (1ull << 30);
+                if (g.vram_gib <= 0) g.vram_gib = (double) ram_b / (double) (1ull << 30);
                 g.power_enforced_w = o.power_label.empty() ? -1 : std::atof(o.power_label.c_str());
                 g.pcie_gen = g.pcie_width = -1;   // no PCIe link: NVML's answer for one is not a link
                 if (g.power_enforced_w <= 0) {
-                    gpu_err = "the GPU at " + id + " is integrated and NVML reads no power limit for it: pass --power-label W "
-                              "with the system's power limit";
+                    gpu_err = integrated_power_refusal(id);
                     break;
                 }
             }

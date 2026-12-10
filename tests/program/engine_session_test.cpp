@@ -105,6 +105,13 @@ int main(int argc, char** argv) {
         const std::string got = basalt::program::default_engine(bench, built);
         check(got == (top / "bin" / "basalt.exe").string(), "the engine beside the program, with its suffix", got);
         check(basalt::program::default_engine("", built) == built, "a program that cannot name itself: the build's");
+        const std::string built_device = "/build/basalt-device";
+        check(basalt::program::default_program(bench, "basalt-device", built_device) == built_device,
+              "no device probe beside the program: the build's");
+        std::ofstream((top / "bin" / "basalt-device.exe").string()) << "x";
+        fs::permissions(top / "bin" / "basalt-device.exe", fs::perms::owner_all);
+        const std::string device = basalt::program::default_program(bench, "basalt-device", built_device);
+        check(device == (top / "bin" / "basalt-device.exe").string(), "the device probe beside the program, with its suffix", device);
         check(basalt::program::default_fixtures(top.string(), "/build/data/bench") == "/build/data/bench",
               "no data/bench in the install: the build's fixtures");
         fs::create_directories(top / "data" / "bench");

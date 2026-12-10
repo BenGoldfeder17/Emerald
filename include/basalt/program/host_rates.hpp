@@ -18,7 +18,13 @@ double measure_ram_read_gbps();
 /// speed, the bus id as printed. Other lines are ignored.
 std::vector<std::pair<std::string, double>> parse_link_rates(const std::string& text);
 
+/// The bus ids `basalt-device --link-rates` names as integrated GPUs: its "integrated BUS_ID" lines, the ids as printed.
+std::vector<std::string> parse_integrated(const std::string& text);
+
 /// A PCI bus id lower-cased with its leading zeros dropped, so ids spelled with different domain widths compare equal.
 std::string normalize_bus_id(const std::string& id);
+
+/// Whether `ids` holds `bus_id`, compared as normalize_bus_id spells them.
+bool has_bus_id(const std::vector<std::string>& ids, const std::string& bus_id);
 
 }  // namespace basalt::program
