@@ -245,7 +245,7 @@ Each is a command-line flag and, without the dashes, a key in the config's `engi
 | Option | What it does | Measured on the N1X |
 |---|---|---|
 | `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | Qwen4-35B-A3B: the engine's processes use 0.55 of a core while generating instead of 1.06, with the same text at temperature 0; code is 2% slower (194 against 198 tok/s, before the work below). Qwen3.8-27B: 0.38 to 0.48 of a core instead of 1.03, and about 5% slower in one run each (essay 32.4 against 34.1 tok/s, code 74.6 against 78.8). |
-| `--embedding-gpu` | Qwen3.8-27B only: keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | At 65,536 context the model takes 22,709 MiB of GPU memory with it, and the text at temperature 0 is the same. At 131,072 with four conversations on a 28,672 MiB GPU share the start stops, 212 MiB short: leave it off above 65,536 there. |
+| `--embedding-gpu` | Qwen3.8-27B and Qwen4-35B-A3B (one GPU): keeps the token embedding (2.4 GiB BF16; 515 MiB Q8_0) in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | Qwen3.8-27B: at 65,536 context the model takes 22,709 MiB of GPU memory with it, and the text at temperature 0 is the same. At 131,072 with four conversations on a 28,672 MiB GPU share the start stops, 212 MiB short: leave it off above 65,536 there. Qwen4-35B-A3B on a 32 GiB GPU share (4 slots, 262,144 context, `--kv nvfp4`): GPU memory after the start 23,066 to 23,578 MiB, and the text at temperature 0 is the same. |
 
 ### Experimental options
 
@@ -282,7 +282,8 @@ On top of Basalt `v0.7.1`, Emerald 0.4.1 carries its N1X-specific stack cleanly:
 
 - **`--gpu-wait lazy` across every wait path:** solo verify, batch verify, DFlash 2 solo & batch draft syncs, and Qwen3.8-27B
   dense decode & drafting (keeping host CPU at **0.38–0.56 cores** while generating on laptop AC power).
-- **`--embedding-gpu` (Qwen3.8-27B):** optional VRAM placement of the 2.4 GiB token embedding table.
+- **`--embedding-gpu` (Qwen3.8-27B and Qwen4-35B-A3B):** optional VRAM placement of the token embedding table (2.4 GiB
+  BF16; 515 MiB Q8_0).
 - **Fast startup on compact GPUs (`<80` SMs):** caps startup `warm_prompt_path` chunking to 4,096 tokens (via `cudaGetDevice`),
   keeping cold start at **15.7–18.3 s** (`warm_prompt_path`: 1.7 s).
 - **All-resident RAM skip & slot reuse:** skips the redundant RAM expert copy and swap spares when all 10,240 experts fit in
@@ -420,7 +421,7 @@ the dense model. `gpu-wait`, `embedding-gpu` and `relaxed-drafting` are off unle
 | Option | What it does | Measured on the N1X with 0.2.0 |
 |---|---|---|
 | `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | CPU use while generating falls from about 100% of one core to about 30%, at the same speed. `block` reaches 10% but is about 3.5% slower. |
-| `--embedding-gpu` | Keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM. The N1X's GPU memory is a pool of its own, so this frees RAM for Windows. | Windows available RAM 14.8 to 17.3 GB; same speed, identical greedy output. |
+| `--embedding-gpu` | Keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM. The N1X's GPU memory is a pool of its own, so this frees RAM for Windows. Qwen4-35B-A3B takes it too (515 MiB Q8_0 table). | Windows available RAM 14.8 to 17.3 GB; same speed, identical greedy output. Qwen4-35B-A3B (0.5.0, 32 GiB share, `--ple-io direct`, 4 slots): decode 193 tok/s with one request and 250–253 with two, against 193–194 and 255 without it (within run-to-run spread); identical greedy output. |
 | `--prompt-cache-every N` | The dense model also checkpoints every N fresh prompt tokens (default 8192), so a prompt that shares only part of a turn with an earlier one resumes from the last checkpoint. | A new question about an 8,800-token document already read: 2.7 s to 0.3 s. |
 | `--relaxed-drafting P` | For sampled requests, keeps a drafted token when the model gives it a probability of at least P. Greedy requests, added tokens and tool calls stay exact. | An essay with P 0.2 is about 15% faster at temperature 0.6 and 5% at 0.4. This is no longer exact sampling, and its effect on quality has not been measured. |
 

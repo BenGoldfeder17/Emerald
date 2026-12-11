@@ -87,9 +87,9 @@ struct CommonOptions {
     /// a request that sets one of them to more than off is refused, naming the flag.
     bool more_samplers = false;
     bool kv_pool = true;               ///< --kv-pool on|off: a model with a KV pool backs every slot's cells from it (off: each slot's own, fixed)
-    /// --embedding-gpu (the qwen35 dense models): the BF16 token embedding (2.4 GiB for Qwen3.8-27B) on the main card
-    /// instead of page-locked RAM. On an integrated GPU with its own memory (RTX Spark N1X under Windows) that gives
-    /// the system its RAM back; on a discrete card it costs VRAM for nothing.
+    /// --embedding-gpu (qwen35 and qwen4exp, one GPU): the token embedding (BF16 2.4 GiB for Qwen3.8-27B, Q8_0 515 MiB
+    /// for Qwen4-35B-A3B) on the main card instead of page-locked RAM. On an integrated GPU with its own memory
+    /// (RTX Spark N1X under Windows) that gives the system its RAM back; on a discrete card it costs VRAM for nothing.
     bool embedding_gpu = false;
     /// --serve runs up to this many sequences at once, one token each per batch window (0 = off).  A request
     /// sent as `BGEN <slot> <max_new> ...` reads its prompt and its first token through the usual path, then
