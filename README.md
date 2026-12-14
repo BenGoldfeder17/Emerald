@@ -17,7 +17,9 @@ does not support it. The program and its commands keep Basalt's name (`basalt.ex
 Based on Basalt `v0.7.2` / `main` ([`fcc315e7`](https://github.com/jesdga95/basalt/commit/fcc315e7004ff7433ffe7cd444da321ccb4713fc)) of 2026-12-09. Basalt's own
 documentation is kept in [`docs/`](docs/) and applies here except where this page says otherwise.
 
-**Emerald 0.5.68** (December 2026) is this source, with a [prebuilt download](#quick-start-prebuilt-0568) for both models. It
+**Emerald 0.5.68** (December 2026) is the current [prebuilt download](#quick-start-prebuilt-0568) for both models (`main` also
+adds `--embedding-gpu` for Qwen4-35B-A3B from [PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5) by
+[@StefanoMarchesi](https://github.com/StefanoMarchesi), not yet in the 0.5.68 zip). It
 rebases onto Basalt `v0.7.2` + `main` (`fcc315e7`, carrying over the experimental looped adapter from PR #1 via PR #4 by
 [@StefanoMarchesi](https://github.com/StefanoMarchesi)) and adds an RTX Spark N1X (`sm_121a`, 48 SMs) kernel and runtime
 stack that makes `Qwen4-35B-A3B-NVFP4` about **19% faster** than 0.4.1 in Basalt's decode benchmark (token-weighted over
@@ -73,7 +75,7 @@ one request at a time except where a row says otherwise:
   - Opt-in `--exp dflash2_nvfp4=1`: **`147.8 conv (+26.3%)`**, **`306.5 struct (+12.4%)`**, **`113.2 prose (+35.6%)`**, **`230.4` weighted (+20.7%)**, **`7,349.5` pp16384 (+27.0%)** — `GREEDY IDENTICAL` vs 0.4.1.
   - With `--ple-io direct` (zero extra VRAM for the n-gram table): **`123.7 conv (+5.7%)`**, **`290.7 struct (+6.6%)`**, **`90.9 prose (+8.9%)`**, **`204.5` weighted (+7.1%)**, **`6,066` pp16384 (+4.8%)**.
   - The ABBA's candidate was Emerald's N1X performance stack on the 0.4.1 base, before the rebase onto Basalt `v0.7.2` +
-    `main` (PR #4). One run of this source's engine (`c42588fe`; later commits change only docs and `.github`) with the same
+    `main` (PR #4). One run of the 0.5.67/0.5.68 engine (`c42588fe`) with the same
     command and default options gave `conv` 142.4, `struct` 301.1, `prose` 110.6 and `pp16384` 7,415 tok/s.
   - In community use: +17% writing speed over 0.4.1 across three OpenCode sessions on a 128 GB ProArt P16
     ([#7](https://github.com/BenGoldfeder17/Emerald/discussions/7)). Three unseeded runs of the community preset on two
@@ -245,7 +247,7 @@ Each is a command-line flag and, without the dashes, a key in the config's `engi
 | Option | What it does | Measured on the N1X |
 |---|---|---|
 | `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | Qwen4-35B-A3B: the engine's processes use 0.55 of a core while generating instead of 1.06, with the same text at temperature 0; code is 2% slower (194 against 198 tok/s, before the work below). Qwen3.8-27B: 0.38 to 0.48 of a core instead of 1.03, and about 5% slower in one run each (essay 32.4 against 34.1 tok/s, code 74.6 against 78.8). |
-| `--embedding-gpu` | Qwen3.8-27B and Qwen4-35B-A3B (one GPU): keeps the token embedding (2.4 GiB BF16; 515 MiB Q8_0) in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | Qwen3.8-27B: at 65,536 context the model takes 22,709 MiB of GPU memory with it, and the text at temperature 0 is the same. At 131,072 with four conversations on a 28,672 MiB GPU share the start stops, 212 MiB short: leave it off above 65,536 there. Qwen4-35B-A3B on a 32 GiB GPU share (4 slots, 262,144 context, `--kv nvfp4`): GPU memory after the start 23,066 to 23,578 MiB, and the text at temperature 0 is the same. |
+| `--embedding-gpu` | Qwen3.8-27B and Qwen4-35B-A3B (one GPU; Qwen4-35B-A3B added on `main` in [PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5), not in the 0.5.68 zip): keeps the token embedding (2.4 GiB BF16; 515 MiB Q8_0) in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | Qwen3.8-27B: at 65,536 context the model takes 22,709 MiB of GPU memory with it, and the text at temperature 0 is the same. At 131,072 with four conversations on a 28,672 MiB GPU share the start stops, 212 MiB short: leave it off above 65,536 there. Qwen4-35B-A3B on a 32 GiB GPU share (4 slots, 262,144 context, `--kv nvfp4`, `--ple-io direct`): GPU memory after start 23,066 to 23,578 MiB, decode 193 tok/s (1 request) and 250–253 (2 requests) vs 193–194 and 255 without it (within run-to-run spread), identical text at temperature 0. On borderline GPU shares (~34–37 GiB) using auto `--ple-io vram`, check that the extra 515 MiB does not push the n-gram table back to SSD. |
 
 ### Experimental options
 
@@ -267,7 +269,7 @@ In 0.5.67 Emerald rebases onto Basalt `v0.7.2` / `main` (`fcc315e7`, incorporati
   - Prefill `moe_fp4` & `window_gemm`: `.L2::256B` streaming weight prefetch.
 - **DFlash 2 single-graph capture, early PDL & all-VRAM-resident window sizing:** captures solo, commit, and batch DFlash 2 passes as single CUDA graphs, keeps 1-stage 4–5 CTA/SM occupancy with `.L2::256B` + `pdl_launch_dependents()` (`head_topk`, `q8_mma`, `candidate_pairs`), extends Basalt's lossless `0.65x` parallel-block draft threshold to solo all-VRAM-resident DFlash 2, and adds opt-in `--exp dflash2_nvfp4=1`.
 - **Auto VRAM-resident PLE n-gram table (`--ple-io vram` / `auto`):** when >=12.5 GiB free VRAM remains after loading experts, stages the 10.73 GiB `IQ4_NL` PLE table directly in VRAM with GPU gather for solo decode, batched decode, and prefill (falls back cleanly to `--ple-io direct` on smaller GPU carve-outs).
-- **Carried forward from 0.4.1 / PR #1:** `--gpu-wait lazy` across every wait path (including `dmtp`), `--embedding-gpu` (Qwen3.8-27B), `<80 SM` 4,096-token startup prompt warm-up cap, all-resident RAM expert skip & slot reuse, Windows NTSTATUS exit-code handling, and experimental `--loop-adapter` / `--loop-passes`.
+- **Carried forward from 0.4.1 / PR #1:** `--gpu-wait lazy` across every wait path (including `dmtp`), `--embedding-gpu` (Qwen3.8-27B; extended to Qwen4-35B-A3B on `main` in [PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5)), `<80 SM` 4,096-token startup prompt warm-up cap, all-resident RAM expert skip & slot reuse, Windows NTSTATUS exit-code handling, and experimental `--loop-adapter` / `--loop-passes`.
 
 ### Engine work on top of Basalt 0.7.1 (0.4.1)
 
@@ -282,8 +284,7 @@ On top of Basalt `v0.7.1`, Emerald 0.4.1 carries its N1X-specific stack cleanly:
 
 - **`--gpu-wait lazy` across every wait path:** solo verify, batch verify, DFlash 2 solo & batch draft syncs, and Qwen3.8-27B
   dense decode & drafting (keeping host CPU at **0.38–0.56 cores** while generating on laptop AC power).
-- **`--embedding-gpu` (Qwen3.8-27B and Qwen4-35B-A3B):** optional VRAM placement of the token embedding table (2.4 GiB
-  BF16; 515 MiB Q8_0).
+- **`--embedding-gpu` (Qwen3.8-27B):** optional VRAM placement of the 2.4 GiB token embedding table.
 - **Fast startup on compact GPUs (`<80` SMs):** caps startup `warm_prompt_path` chunking to 4,096 tokens (via `cudaGetDevice`),
   keeping cold start at **15.7–18.3 s** (`warm_prompt_path`: 1.7 s).
 - **All-resident RAM skip & slot reuse:** skips the redundant RAM expert copy and swap spares when all 10,240 experts fit in
@@ -421,7 +422,7 @@ the dense model. `gpu-wait`, `embedding-gpu` and `relaxed-drafting` are off unle
 | Option | What it does | Measured on the N1X with 0.2.0 |
 |---|---|---|
 | `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | CPU use while generating falls from about 100% of one core to about 30%, at the same speed. `block` reaches 10% but is about 3.5% slower. |
-| `--embedding-gpu` | Keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM. The N1X's GPU memory is a pool of its own, so this frees RAM for Windows. Qwen4-35B-A3B takes it too (515 MiB Q8_0 table). | Windows available RAM 14.8 to 17.3 GB; same speed, identical greedy output. Qwen4-35B-A3B (0.5.0, 32 GiB share, `--ple-io direct`, 4 slots): decode 193 tok/s with one request and 250–253 with two, against 193–194 and 255 without it (within run-to-run spread); identical greedy output. |
+| `--embedding-gpu` | Keeps the token embedding (2.4 GiB) in GPU memory instead of page-locked system RAM. The N1X's GPU memory is a pool of its own, so this frees RAM for Windows. | Windows available RAM 14.8 to 17.3 GB; same speed, identical greedy output. |
 | `--prompt-cache-every N` | The dense model also checkpoints every N fresh prompt tokens (default 8192), so a prompt that shares only part of a turn with an earlier one resumes from the last checkpoint. | A new question about an 8,800-token document already read: 2.7 s to 0.3 s. |
 | `--relaxed-drafting P` | For sampled requests, keeps a drafted token when the model gives it a probability of at least P. Greedy requests, added tokens and tool calls stay exact. | An essay with P 0.2 is about 15% faster at temperature 0.6 and 5% at 0.4. This is no longer exact sampling, and its effect on quality has not been measured. |
 
