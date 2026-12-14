@@ -125,7 +125,7 @@ Command line `--name`; the Where column says which config block takes it.
 | `resident-experts` | engine | switch | on with a profile | Flash-Next only. Keep experts the GPU does not hold in page-locked RAM. Falls back to a file mapping when RAM is short. |
 | `resident-budget-gib` | engine | GiB | auto | At most N GiB of experts in RAM, hottest first. When every expert fits in VRAM on a single card with free-VRAM prompt buffers, no RAM expert copy or swap spares are allocated and this setting is a no-op. |
 | `gpu-wait` | engine | `auto`, `spin`, `yield`, `block`, `lazy` | `auto` | How host threads wait on GPU windows. `auto`/`spin`/`yield`/`block` set CUDA's device schedule flag; `lazy` sleeps through most of each predicted window (solo, batch, DFlash 2, and Qwen3.8-27B dense decode) before waiting, cutting host CPU usage on laptops without changing output. |
-| `embedding-gpu` | engine | switch | off | Qwen3.8-27B (`qwen35`) only. Keep the BF16 token embedding (~2.4 GiB) in main GPU VRAM instead of page-locked host RAM. |
+| `embedding-gpu` | engine | switch | off | Qwen3.8-27B (`qwen35`) and Qwen4-35B-A3B (`qwen4exp`), one GPU only. Keep the token embedding (BF16 ~2.4 GiB; Q8_0 515 MiB) in main GPU VRAM instead of page-locked host RAM. |
 | `mmap-experts` | engine | switch | off | Flash-Next only. Use a file mapping instead of the RAM copy. The first rounds after a restart run slower while pages fault in, so drop them from benchmarks. |
 | `shared-expert-arena` | engine | file path | off | Flash-Next only. One shared file for the resident arena across processes (put it on `/dev/shm`). |
 | `expert-profile` | engine | file | `data/profiles/<arch>-<layers>x<experts>.prof` | Which experts start in VRAM. |
