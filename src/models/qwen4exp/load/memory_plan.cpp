@@ -540,37 +540,45 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
 
     // the host: the experts the cards do not hold once the full context's KV has taken its slots run from RAM, from a
     // page-locked copy the start sizes up to the whole expert set (the cache's complement, the prompt path's loans and the
-    // adaptive swaps' spares); the start refuses a machine whose RAM cannot hold every expert (weights)
-    p.host.experts = n_experts - on_gpus_full;
-    p.host.expert_bytes = experts_bytes;
+    // adaptive swaps' spares). On one card where every expert fits in VRAM and free VRAM holds own prompt buffers, Emerald
+    // skips the RAM expert copy completely (`all_resident_own_prompt` in resident_plan.cpp).
+    const bool all_vram = !split && !peer && !p.cards.empty() && p.cards[0].experts >= n_experts;
+    uint64_t own_4k = 0;
+    uint64_t free_after = 0;
+    if (all_vram) {
+        core::SessionState tmp_ss;
+        core::prompt_session_carve(g, want, g.n_expert_used, reinterpret_cast<void*>(uint64_t{1} << 20), tmp_ss, 0, -1);
+        own_4k = prefill::Prefill::bytes_needed(g, tmp_ss, 4096);
+        delete[] tmp_ss.qsa_states;
+        const uint64_t used = p.cards[0].weights + p.cards[0].workspace + p.cards[0].kv + p.cards[0].expert_bytes;
+        free_after = p.cards[0].free > used ? p.cards[0].free - used : 0;
+    }
+    const uint64_t reserve_est = ((uint64_t) std::max<int64_t>(0, reserve.mib) * kMiB) + (1536ull * kMiB);
     p.host.pinned += checkpoints;
     if (const uint64_t ple = tensor_bytes(tensors, "per_layer_token_embd.weight"); ple > 0) {
-        const bool all_vram = !split && !peer && !p.cards.empty() && p.cards[0].experts >= n_experts;
         const bool want_vram = ask.req.ple_io == "vram" ||
                                ((!o.ple_io_given || ask.req.ple_io == "auto") && o.serve && o.ple_delay_us <= 0 && all_vram);
         p.host.ple_mode = ask.req.ple_io;
         if (ask.req.ple_io == "ram") {
             p.host.ple = ple;
         } else if (want_vram && !p.cards.empty()) {
-            const uint64_t reserve_est = ((uint64_t) std::max<int64_t>(0, reserve.mib) * kMiB) + (1536ull * kMiB);
-            core::SessionState tmp_ss;
-            core::prompt_session_carve(g, want, g.n_expert_used, reinterpret_cast<void*>(uint64_t{1} << 20), tmp_ss, 0, -1);
-            const uint64_t own_4k = all_vram ? prefill::Prefill::bytes_needed(g, tmp_ss, 4096) : 0;
-            delete[] tmp_ss.qsa_states;
-            const uint64_t used = p.cards[0].weights + p.cards[0].workspace + p.cards[0].kv + p.cards[0].expert_bytes;
-            const uint64_t free_after = p.cards[0].free > used ? p.cards[0].free - used : 0;
-            if (free_after >= ple + reserve_est + own_4k) {
-                p.cards[0].weights += core::cuda_malloc_bytes(ple);
+            const uint64_t ple_alloc = core::cuda_malloc_bytes(ple);
+            if (free_after >= ple_alloc + reserve_est + own_4k) {
+                p.cards[0].weights += ple_alloc;
+                free_after -= ple_alloc;
                 p.host.ple_mode = "vram";
             } else if (ask.req.ple_io == "auto" || !o.ple_io_given) {
                 p.host.ple_mode = "direct";
             }
         }
     }
+    const bool all_resident_own_prompt = all_vram && free_after >= reserve_est + own_4k;
+    p.host.experts = n_experts - on_gpus_full;
+    p.host.expert_bytes = all_resident_own_prompt && p.host.experts == 0 ? 0 : experts_bytes;
     p.host.available = ask.host_available;
 
-    if (p.why.empty() && !o.mmap_experts && experts_bytes > ask.host_available) {
-        p.why = "the experts need " + std::to_string(experts_bytes >> 30) + " GiB of RAM, " +
+    if (p.why.empty() && !o.mmap_experts && p.host.expert_bytes > ask.host_available) {
+        p.why = "the experts need " + std::to_string(p.host.expert_bytes >> 30) + " GiB of RAM, " +
                 std::to_string(ask.host_available >> 30) + " GiB is available";
     }
 }
