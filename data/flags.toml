@@ -82,6 +82,9 @@ gpu-mode.flag = {value = "MODE", type = "string"}
 gpu-mode.help = "what two or more GPUs do together, required with them: peer (the main card runs\nevery layer and the others help), split (the layers are divided) or tensor"
 gpu-share.flag = {value = "A,B,..", type = "string"}
 gpu-share.help = "the cards' relative shares, one positive number per card in the order of --gpu\n(like 3,1); not with one card"
+gpu-wait.flag = {value = "MODE", type = "choice", choices = ["auto", "spin", "yield", "block", "lazy"], default = "auto", error = "--gpu-wait: auto, spin, yield, block or lazy"}
+gpu-wait.help = "how a host thread waits for the GPU: auto (CUDA default), spin, yield,\nblock, or lazy (sleep most of each predicted wait, then let CUDA finish)"
+gpu-wait.doc = {type = "`auto`, `spin`, `yield`, `block`, `lazy`", default = "`auto`", text = "How a host thread waits for the GPU. `auto` uses CUDA's default (spins a CPU core while waiting); `lazy` sleeps through ~85% of each predicted decode/draft wait using a high-resolution timer and lets CUDA finish the tail, cutting CPU spin with no measured decode-speed cost; `block` sleeps via CUDA blocking sync."}
 gpu-plan.help = "print the GPU choice as one JSON line and exit (no model needed)"
 gpu-plan.doc = {binary = "engine", default = "", text = "Print the `--gpu`, `--gpu-mode` and `--gpu-share` choice as JSON, with what the start would place on each card and in RAM ([the memory section](gpus.md#what-fits-the-plans-memory-section)), and exit."}
 plan-reclaim-mib.flag = {value = "CARD:MIB,..", type = "custom"}

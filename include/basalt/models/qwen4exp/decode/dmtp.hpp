@@ -17,6 +17,7 @@
 // scoring is skipped.
 #pragma once
 
+#include "basalt/core/lazy_wait.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2_vocab_map.hpp"
@@ -242,6 +243,7 @@ private:
     bool case_dumped_ = false;
     void case_note(int lane, int row0, int n, int64_t pos, cudaStream_t s);
     void case_write(int64_t pos);
+    LazyWait lazy_draft_{};
 };
 
 }  // namespace basalt::core

@@ -22,6 +22,7 @@
 #pragma once
 
 #include "basalt/core/decode_host_timing.hpp"
+#include "basalt/core/lazy_wait.hpp"
 #include <functional>
 #include <cstdio>
 
@@ -930,6 +931,7 @@ private:
     float *ple_key_ = nullptr, *ple_val_ = nullptr;   // the PLE key / value projections: T * HC * N, T * N
     void* ple_q8_ = nullptr;     // a native PLE key's q8_1 rows: native_q8_1_bytes(N, T)
     int64_t cap_ = 0, max_blocks_ = 0, attn_scratch_floats_ = 0;
+    std::array<basalt::core::LazyWait, 65> lazy_solo_{}, lazy_batch_{};
 };
 
 static_assert(Verifier::batch_graph_bucket(1, 256) == 1 && Verifier::batch_graph_bucket(32, 256) == 32);

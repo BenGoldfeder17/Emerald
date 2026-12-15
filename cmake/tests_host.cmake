@@ -12,6 +12,11 @@ basalt_cpu_test(NAME platform_memory_test COMMAND platform_memory_test)
 add_executable(gpu_mem_info_test tests/core/gpu_mem_info_test.cpp)
 target_link_libraries(gpu_mem_info_test PRIVATE core ${_gpu_runtime_target})
 basalt_cpu_test(NAME gpu_mem_info_test COMMAND gpu_mem_info_test)
+# --gpu-wait lazy estimator (CPU only).
+add_executable(lazy_wait_test tests/core/lazy_wait_test.cpp)
+target_link_libraries(lazy_wait_test PRIVATE core warnings)
+basalt_embed_manifest(lazy_wait_test)
+basalt_cpu_test(NAME lazy_wait_test COMMAND lazy_wait_test)
 
 # A path carried as UTF-8 reaching the OS intact: the seam in both directions, and a path past 260 chars
 # (longPathAware). The program also runs itself as a child with a non-ASCII name as one argument, which is how a

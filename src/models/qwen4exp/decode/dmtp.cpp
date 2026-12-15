@@ -4,6 +4,7 @@
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/elementwise.hpp"
@@ -551,7 +552,7 @@ bool DmtpDrafter::draft_core(int sess, const float* emb, const float* h_mtp, int
 }
 
 int DmtpDrafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n) {
-    cudaStreamSynchronize(s);
+    (void) stream_sync(s, lazy_draft_);
     if (case_dumped_) {   // the stream is synced: the case's rows are on the host
         case_write(case_at_pos_);
         case_dumped_ = false;

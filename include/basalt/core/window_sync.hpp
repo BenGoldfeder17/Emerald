@@ -8,6 +8,7 @@
 
 #include <cuda_runtime.h>
 
+#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/window_clock.hpp"
 
 namespace basalt::core::window_sync {
@@ -16,6 +17,12 @@ namespace basalt::core::window_sync {
 inline cudaError_t host_sync(cudaStream_t s) {
     window_clock::Timer t(window_clock::Part::gpu_wait);
     return cudaStreamSynchronize(s);
+}
+
+/// a stream synchronize using --gpu-wait lazy when active, timed as gpu_wait
+inline cudaError_t host_sync(cudaStream_t s, LazyWait& w, double max_ms = 500.0) {
+    window_clock::Timer t(window_clock::Part::gpu_wait);
+    return stream_sync(s, w, max_ms);
 }
 
 /// an event synchronize, timed as gpu_wait

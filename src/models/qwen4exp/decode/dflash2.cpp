@@ -4,6 +4,7 @@
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/dense_ops.hpp"
@@ -782,7 +783,7 @@ bool Dflash2Drafter::take_batch(uint64_t gen, int i, cudaStream_t s, int32_t* id
     }
     if (!batch_synced_) {
         scratch_in_flight_ = false;
-        batch_failed_ = !draft_ok(cudaStreamSynchronize(s), err);
+        batch_failed_ = !draft_ok(stream_sync(s, lazy_batch_), err);
         if (batch_failed_) return false;
         batch_synced_ = true;
     }
@@ -796,7 +797,7 @@ bool Dflash2Drafter::take_batch(uint64_t gen, int i, cudaStream_t s, int32_t* id
 bool Dflash2Drafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n, int& out_n, std::string& err) {
     out_n = 0;
     scratch_in_flight_ = false;
-    if (!draft_ok(cudaStreamSynchronize(s), err)) return false;
+    if (!draft_ok(stream_sync(s, lazy_draft_), err)) return false;
     const int n = std::min(drafts(), max_n);
     std::copy(h_ids_, h_ids_ + n, ids);
     std::copy(h_conf_, h_conf_ + n, conf);
