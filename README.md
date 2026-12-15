@@ -14,14 +14,13 @@ The engine, its kernels, the server and the model packs are Basalt's work; see [
 independent project by [BenGoldfeder17](https://github.com/BenGoldfeder17): it is not part of Basalt, and Basalt's author
 does not support it. The program and its commands keep Basalt's name (`basalt.exe`).
 
-Based on Basalt `v0.7.2` / `main` ([`fcc315e7`](https://github.com/jesdga95/basalt/commit/fcc315e7004ff7433ffe7cd444da321ccb4713fc)) of 2026-12-09. Basalt's own
+Based on Basalt `v0.8.0` ([`bb70ebec`](https://github.com/jesdga95/basalt/commit/bb70ebecd1eb7615221bd458f9b0357fb923d13e)) of 2026-12-15. Basalt's own
 documentation is kept in [`docs/`](docs/) and applies here except where this page says otherwise.
 
-**Emerald 0.5.68** (December 2026) is the current [prebuilt download](#quick-start-prebuilt-0568) for both models (`main` also
-adds `--embedding-gpu` for Qwen4-35B-A3B from [PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5) by
-[@StefanoMarchesi](https://github.com/StefanoMarchesi), not yet in the 0.5.68 zip). It
-rebases onto Basalt `v0.7.2` + `main` (`fcc315e7`, carrying over the experimental looped adapter from PR #1 via PR #4 by
-[@StefanoMarchesi](https://github.com/StefanoMarchesi)) and adds an RTX Spark N1X (`sm_121a`, 48 SMs) kernel and runtime
+**Emerald 0.5.68** (December 2026) is the current [prebuilt download](#quick-start-prebuilt-0568) for both models. On
+`main`, Emerald now rebases onto **Basalt `v0.8.0`** (`bb70ebec`) and integrates `--embedding-gpu` for Qwen4-35B-A3B from
+[PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5) by [@StefanoMarchesi](https://github.com/StefanoMarchesi) (not
+yet in the 0.5.68 zip). 0.5.67/0.5.68 introduced Emerald's RTX Spark N1X (`sm_121a`, 48 SMs) kernel and runtime
 stack that makes `Qwen4-35B-A3B-NVFP4` about **19% faster** than 0.4.1 in Basalt's decode benchmark (token-weighted over
 its three fixtures: **+24.8% `conv`**, **+11.3% `struct`**, **+32.3% `prose`**) and reads a 16K prompt **+22.8%** faster,
 two-run averages. An independent tester measured **+17%** across real agent sessions
@@ -78,9 +77,11 @@ one request at a time except where a row says otherwise:
     `main` (PR #4). One run of the 0.5.67/0.5.68 engine (`c42588fe`) with the same
     command and default options gave `conv` 142.4, `struct` 301.1, `prose` 110.6 and `pp16384` 7,415 tok/s.
   - In community use: +17% writing speed over 0.4.1 across three OpenCode sessions on a 128 GB ProArt P16
-    ([#7](https://github.com/BenGoldfeder17/Emerald/discussions/7)). Three unseeded runs of the community preset on two
-    laptops gave 136 to 150 `conv`, 304 to 308 `struct` and 111 to 127 `prose`, so a single unseeded `conv` or `prose`
-    figure moves by about 10%.
+    ([#7](https://github.com/BenGoldfeder17/Emerald/discussions/7)). Unseeded runs of the community preset across
+    N1X laptops ([#6](https://github.com/BenGoldfeder17/Emerald/discussions/6),
+    [#8](https://github.com/BenGoldfeder17/Emerald/discussions/8),
+    [#9](https://github.com/BenGoldfeder17/Emerald/discussions/9)) span roughly 136 to 164 `conv`, 304 to 319 `struct`
+    and 111 to 127 `prose`, so a single unseeded `conv` or `prose` figure moves by about 10%.
 - **Against Emerald 0.4.0 and 0.3.0 (same laptop, same 37,376 MiB GPU share):** 0.4.1 rebases onto finalized Basalt `v0.7.1`,
   supporting the official **34.38 GB** HF pack (`FP8` hyper-connections + exact `head_i8` with PDL top-k + rebuilt `IQ4_NL`
   PLE, 1.83 GB smaller than 0.4.0's pre-0.7.0 local `hc8` pack and 11.8 GB smaller than 0.3.0's 46.2 GB pack). Compared to
@@ -103,6 +104,7 @@ one request at a time except where a row says otherwise:
 | Works | **Qwen4-35B-A3B** (official 34.38 GB Basalt 0.7.0/0.7.1 `Qwen4-35B-A3B-NVFP4.basalt`, `--revision 8d5b2768`, SHA-256 `82d6bdee...`, DFlash 2 drafter, 262,144 context, four conversations at once) and **Qwen3.8-27B** (`Qwen3.8-27B-QUASAR-NVFP4.basalt`, DFlash 2 drafter, up to 131,072 context): `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache. |
 | Tested on ARM64 | Basalt's CPU test suite (`ctest -L cpu -LE avx512`: 102 of 102 pass; six x86-only tests disabled by Basalt on Arm64). End-to-end exactness on Qwen4 (34.38 GB pack): `exact_test.py` (4/4) and `sampling_test.py` (9/9, top-k 20/40/100, JSON schemas, multi-tool) identical against `--spec 0`; `batch_identity.py` **BATCH IDENTICAL** at 2 slots (182.5 tok/s) and 4 slots (226.2 tok/s); `concurrent_test.py` 12/12 identical on both Qwen4 and 27B; 70.4k and 193.5k cold reads and three 193k conversations answering at once (0 experts evicted). |
 | Changed in 0.5.67 | Rebased on Basalt `v0.7.2` / `main` (`fcc315e7`, 2026-12-09, via [PR #4](https://github.com/BenGoldfeder17/Emerald/pull/4) by [@StefanoMarchesi](https://github.com/StefanoMarchesi), carrying over the experimental looped adapter and `jesdga95/basalt#1795` tool-call fix), plus Emerald's 48-SM N1X performance stack (`head_i8` exact 6-bit bit-plane screening, single-graph DFlash 2 + opt-in `dflash2_nvfp4=1`, 48-SM `mid_chain` QKV-first split, fused `hc_fp8_mix` Q8_1 up kernel, 32-row 3-stage NVFP4 `moe_tile` + `.L2::256B` prefetch + early PDL, auto VRAM-resident PLE GPU gather, all-resident DFlash 2 `0.65x` parallel-block threshold, and `dmtp` `--gpu-wait lazy`). |
+| Changed on `main` (Basalt 0.8.0) | Rebased on Basalt `v0.8.0` (`bb70ebec`, 2026-12-15): `basalt doctor`, `basalt config check`, `--kv-pool` (`on\|full\|N`), `--gpu-plan` memory planning, static CUDA runtime (cuBLAS loads on first use), `pyproject.toml`/`uv.lock`, upstream compact integrated-GPU NVFP4 bulk MoE tiles (`#2324`), exact int8 LM head screening (`#2417`), and fused `hc_fp8_mix` Q8_1 up kernel (`#2225`). Carries forward Emerald's N1X stack (`--gpu-wait`, `--embedding-gpu` incl. PR #5 for Qwen4-35B-A3B, auto `--ple-io vram`, all-resident RAM skip, 50% checkpoint slot reuse, 48-SM `mid_chain`/QSA/L2/DFlash 2 solo-graph tuning, Windows NTSTATUS & integrated-GPU bench, and experimental `--loop-adapter`). |
 | Changed in 0.5.68 | `basalt-bench --community` writes its row on the N1X under Windows: the bench takes the runtime's word for an integrated GPU, records its carve-out as the GPU's memory and asks for `--power-label W` before it starts. `basalt-device` ships in `bin\`, so `--hardware` and `--community` measure the host-to-device copy speed from the download. The engine is 0.5.67's. |
 | Not tested | Qwen3.8-Flash-Next (the same model part as Qwen4-35B-A3B, never loaded here), Basalt's other models (not built here), image and video input, more than one GPU, and the upstream BF16 perplexity gate. |
 
@@ -150,8 +152,8 @@ one in this repository ([Configuration](#configuration)); for Qwen3.8-27B see th
 
 ## Build from source
 
-You need an RTX Spark laptop with the N1X chip running Windows 11 on Arm, a current NVIDIA driver, an ARM64 Python 3.10 or
-newer, and:
+You need an RTX Spark laptop with the N1X chip running Windows 11 on Arm, a current NVIDIA driver, an ARM64 Python 3.12 or
+newer (or `uv`), and:
 
 - Visual Studio 2026 Build Tools with the MSVC ARM64 toolset (19.51 was used) and a Windows SDK, CMake 3.24 or newer and Ninja.
 - The CUDA 13 toolkit for `windows-arm64`. NVIDIA publishes it as archives at
@@ -180,13 +182,14 @@ The build takes 15 to 20 minutes and the executables land in `bin\`. Two setting
 - `-DCMAKE_CUDA_ARCHITECTURES=121` builds for compute capability 12.1 (the default, 120, is Basalt's desktop RTX 50 target).
 - `-DBASALT_MODELS=qwen35;qwen4exp` builds the two model parts measured here: Qwen3.8-27B and Qwen4-35B-A3B.
 
-Then, in the same command prompt (it has the CUDA libraries on its path), set up the server's Python environment, download a
+Then, in the same command prompt (it has the CUDA libraries on its path), set up the server's Python environment (`pyproject.toml` / `uv.lock`, created automatically if `uv` is installed during CMake builds), download a
 pack from the Basalt author's Hugging Face repositories and start:
 
 ```bat
-py -3 -m venv .venv
-.venv\Scripts\pip install -r requirements.txt huggingface_hub
+uv sync
+.venv\Scripts\pip install huggingface_hub
 .venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --revision 8d5b2768 --local-dir models
+bin\basalt.exe config check basalt_config.json
 bin\basalt.exe serve --config basalt_config.json
 ```
 
@@ -234,7 +237,9 @@ The repository's `basalt_config.json` is the Qwen4-35B-A3B configuration measure
 - **Qwen3.8-27B:** set `model` to `models/Qwen3.8-27B-QUASAR-NVFP4.basalt` (`hf download jesdga/Qwen3.8-27B-Basalt
   Qwen3.8-27B-QUASAR-NVFP4.basalt --local-dir models`, 21 GB), `max-context` to 131072 and leave `resident-budget-gib`
   out. On a 28,672 MiB GPU share the engine does not start this model at 262,144.
-- **A key the engine does not know stops the start.** `bin\basalt.exe --list-flags` prints the options a build accepts.
+- **A key the engine does not know stops the start.** `bin\basalt.exe --list-flags` prints the options a build accepts,
+  `bin\basalt.exe config check basalt_config.json` validates a config file offline, and `bin\basalt.exe doctor` checks the
+  driver, GPU, Python environment, and cuBLAS libraries.
 - **Everything else:** Basalt's [configuration](docs/configuration/index.md), [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md)
   and [Qwen3.8-27B](docs/models/qwen38-27b.md) pages.
 
@@ -256,6 +261,14 @@ Off by default (zero overhead and identical output unless passed on the command 
 | Option | What it does | Notes |
 |---|---|---|
 | `--loop-adapter PATH` (`--loop-passes N`) | Qwen4-35B-A3B only (experimental, from [PR #1](https://github.com/BenGoldfeder17/Emerald/pull/1) / Basalt `#1845`): loads a looped-adapter `.safetensors` + `.json` checkpoint (such as [`sliderforthewin/Looped-Qwen4-35B-A3B`](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B)) and repeats core layers 12–27 `N` times per token (`2` = 56 visits, `3` = 72 visits) using the resident weights. | Can be passed directly to `basalt.exe serve --config basalt_config.json --loop-adapter PATH --loop-passes 2` or under `"engine"` / `"models"` in `basalt_config.json`. See [`docs/precision/looped-adapter.md`](docs/precision/looped-adapter.md). |
+
+### Engine work on top of Basalt 0.8.0 (`main`)
+
+On `main`, Emerald rebases onto **Basalt `v0.8.0`** (`bb70ebec`, 2026-12-15), adopting upstream's 808 commits since `v0.7.2` — including `basalt doctor`, `basalt config check`, `--kv-pool` (`on|full|N`), `--gpu-plan` memory planning, static CUDA runtime with lazy cuBLAS loading, single-source `data/flags.toml`, `pyproject.toml`/`uv.lock`, upstream's compact integrated-GPU NVFP4 bulk MoE tiles (`#2324`), exact int8 LM head screening (`#2417`), and fused `hc_fp8_mix` Q8_1 up kernel (`#2225`) — while keeping Emerald's N1X additions cleanly integrated:
+- **`--gpu-wait` (`auto|spin|yield|block|lazy`):** registered in `data/flags.toml` and wired across Qwen3.8-27B dense decode/draft, Qwen4-35B-A3B solo/batch verify, DFlash 2, and DMTP.
+- **`--embedding-gpu` (Qwen3.8-27B & Qwen4-35B-A3B via [PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5)):** keeps the token embedding in VRAM instead of pinned RAM, with `--gpu-plan` VRAM/RAM accounting for both architectures.
+- **Auto VRAM-resident PLE n-gram table (`--ple-io auto|vram`) & all-resident RAM skip:** places the 10.73 GiB `IQ4_NL` PLE table in VRAM when >=12.5 GiB remains after loading experts, skips redundant RAM expert copies when every expert fits in VRAM, accounts for VRAM PLE in `--gpu-plan`, and pads bucketed batch-graph PLE indices safely on `v0.8.0`.
+- **48-SM N1X tuning & platform fixes:** `<80`-SM 4,096-token startup warm-up cap, 48-SM `mid_chain` QKV-first split, `N=2048` QSA early PDL, `.L2::256B` streaming hints, DFlash 2 solo graph capture, 50% checkpoint slot reuse, Windows NTSTATUS child exit codes, Windows integrated-GPU `basalt-bench --community` + `basalt-device` packaging, and experimental `--loop-adapter` / `--loop-passes`.
 
 ### Engine work on top of Basalt 0.7.2 (0.5.67)
 
