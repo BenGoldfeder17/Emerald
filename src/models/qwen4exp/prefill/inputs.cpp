@@ -26,8 +26,8 @@ bool Prefill::Run::Chunk::inputs() {
     // a chunk whose PLE gather is done (read ahead during the previous chunk) lands its rows here too, ahead of the expert
     // stream's copies: queued after them on the one H2D engine, the rows' upload would wait for all the experts they
     // started (the first chunk's gather is still running: its rows land before layer 1)
-    if (ple_on && ple_pending && ple_next.valid() && ple_next.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
-        !ple_land(true))
+    if (ple_on && ple_dev == nullptr && ple_pending && ple_next.valid() &&
+        ple_next.wait_for(std::chrono::seconds(0)) == std::future_status::ready && !ple_land(true))
         return false;
     // ---- embeddings, broadcast to the four streams - or, in a later stage of a layer split, the rows the
     // previous stage handed on
@@ -111,7 +111,7 @@ bool Prefill::Run::Chunk::inputs() {
     // ---- the PLE rows of the whole chunk, one batched SSD request on a thread (see ple_gather).  A later chunk's
     // were read ahead during the previous chunk; the first chunk's are read beside layer 0 - they are needed from
     // layer 1 on, and gathering them here first would leave the GPU idle for the whole read
-    if (ple_on && !ple_next.valid())
+    if (ple_on && ple_dev == nullptr && !ple_next.valid())
         ple_next = std::async(std::launch::async, [&run = run, c0 = c0, b = ple_buf] {
             return run.ple_gather(c0, b, run.ple_next_err);
         });

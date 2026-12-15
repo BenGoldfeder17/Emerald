@@ -53,7 +53,7 @@ int vision(Context& context) {
         {
             pio.keepalive_ms = 40.0;
             pio.keepalive_window_s = 60.0;
-            if (pio.mode != basalt::kernels::PleIo::Direct) pio.keepalive_ms = 0;
+            if (pio.mode != basalt::kernels::PleIo::Direct || o.ple_io == "vram") pio.keepalive_ms = 0;
         }
         if (!ple_table.open(o.model, err, pio)) {
             return fatal_start_error(err);
@@ -78,7 +78,7 @@ int vision(Context& context) {
         if (pio.keepalive_ms > 0)
             basalt::log::info("basalt generate", "the SSD is kept awake while rows are read: one page of the table after "
                                  "%.0f ms without a read, until %.0f s after the last request ", pio.keepalive_ms, pio.keepalive_window_s);
-        else if (pio.mode == basalt::kernels::PleIo::Direct)
+        else if (pio.mode == basalt::kernels::PleIo::Direct && o.ple_io != "vram")
             basalt::log::info("basalt generate", "SSD keep-alive off: the SSD may fall asleep between reads");
         const basalt::core::WeightRef* wk = wt.find("blk.1.ple_key.weight");
         const basalt::core::WeightRef* wv = wt.find("blk.1.ple_value.weight");

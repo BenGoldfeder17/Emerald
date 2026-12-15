@@ -1,5 +1,6 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "context.hpp"
 #include "pin_plan.hpp"
@@ -189,10 +190,59 @@ int resident_plan(Context& context) {
         }
         if (!ok) return fatal_start_error("out of host memory for the prompt path's and the checkpoints' buffers");
     }
+    // --ple-io vram (and default auto under --serve when every expert already fits in VRAM with headroom):
+    // place the n-gram table in free GPU VRAM after the expert cache is sized and filled so it never steals
+    // slots from experts; loaded in the start's one pass with zero host RAM footprint.
+    uint64_t ple_vram_pending = 0;
+    uint64_t fb_before_ple = 0;
+    const bool all_experts_vram = stages.empty() && o.peer_devices.empty() && expert_total_bytes > 0 &&
+                                  cache_fill_bytes >= expert_total_bytes;
+    const bool ple_vram_explicit = o.ple_io == "vram";
+    const bool ple_vram_auto = (!o.ple_io_given || o.ple_io == "auto") && o.serve && o.ple_delay_us <= 0 && all_experts_vram;
+    if ((ple_vram_explicit || ple_vram_auto) && context.ple_table != nullptr && context.ple_table->is_open()) {
+        size_t fb0 = 0, tb0 = 0;
+        if (basalt::core::gpu_mem_info(&fb0, &tb0) == cudaSuccess) fb_before_ple = (uint64_t) fb0;
+        else (void) cudaGetLastError();
+        const uint64_t reserve_est = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + (1536ull << 20);
+        const uint64_t own_4k = all_experts_vram ? basalt::prefill::Prefill::bytes_needed(g, ss, 4096) : 0;
+        std::string note;
+        if (!context.ple_table->promote_vram(context.reads, reserve_est + own_4k, err, &note)) {
+            if (!err.empty()) return fatal_start_error(err);
+            if (ple_vram_explicit) basalt::log::warn("basalt generate", "%s", note.c_str());
+        } else {
+            ple_vram_pending = context.ple_table->table_bytes();
+            basalt::log::info("basalt generate", "%s%s", ple_vram_auto ? "auto " : "", note.c_str());
+        }
+    }
+    // Single-GPU all-resident fast path: when every expert sits in VRAM and free VRAM holds own prompt buffers
+    // (at least a 4K-token chunk beyond the reserve and late allocations), prompts run in free VRAM with zero
+    // cache loans and zero upfront RAM copy of already-VRAM-resident experts.
+    bool all_resident_own_prompt = false;
+    uint64_t own_prompt_elastic_room = 0;
+    if (all_experts_vram) {
+        size_t fb = 0, tb = 0;
+        if (basalt::core::gpu_mem_info(&fb, &tb) == cudaSuccess) {
+            uint64_t fb_eff = (uint64_t) fb;
+            if (ple_vram_pending > 0 && fb_before_ple > ple_vram_pending)
+                fb_eff = std::min<uint64_t>(fb_eff, fb_before_ple - ple_vram_pending);
+            const uint64_t reserve_est = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + (1536ull << 20);
+            const uint64_t own_4k = basalt::prefill::Prefill::bytes_needed(g, ss, 4096);
+            if (fb_eff > reserve_est && fb_eff - reserve_est >= own_4k) {
+                all_resident_own_prompt = true;
+                // xcache.elastic_bytes() already includes vram_reserve_mib and kGraphHeadroom; ~512 MiB loads after resident_plan
+                own_prompt_elastic_room = fb_eff > (512ull << 20) ? fb_eff - (512ull << 20) : 0;
+                basalt::log::info("basalt generate",
+                                  "all experts resident in VRAM with %.2f GiB free: prompt path uses free VRAM (no RAM copy)",
+                                  (double) fb_eff / 1073741824.0);
+            }
+        } else {
+            (void) cudaGetLastError();
+        }
+    }
     // the GPU cache's last slots are lent to the prompt path (and the elastic KV): their experts are kept in RAM too
     int64_t lend_from = -1;
     int64_t lend_chunk = o.prefill_chunk;
-    if (o.prefill_chunk > 0 && d_res != nullptr && xcache.slots() > 0) {
+    if (!all_resident_own_prompt && o.prefill_chunk > 0 && d_res != nullptr && xcache.slots() > 0) {
         int64_t chunk = o.prefill_chunk;
         const int64_t k = serve_loans::plan_lend(chunk, xcache, g, ss, o.prefill_auto, auto_ceiling,
                                                 (int) auto_lend_pct);
@@ -214,9 +264,24 @@ int resident_plan(Context& context) {
         }
     }
     // the elastic KV's tail keeps its experts in RAM too (a slot lent to the KV becomes a CPU miss read from RAM),
-    // below it the prompt path's lend region as before: the RAM decides how far down that goes, as it does today
-    if (kv_tail_slots > 0)
-        lend_from = lend_from >= 0 ? std::max<int64_t>(0, lend_from - kv_tail_slots) : xcache.slots() - kv_tail_slots;
+    // below it the prompt path's lend region as before: the RAM decides how far down that goes, as it does today.
+    // When every expert is in VRAM and free VRAM holds own prompt buffers, only the elastic KV bytes beyond that
+    // remaining free VRAM room can spill into the cache's tail slots.
+    int64_t eff_kv_tail_slots = kv_tail_slots;
+    if (all_resident_own_prompt && eff_kv_tail_slots > 0) {
+        const uint64_t need = (uint64_t) std::max<int64_t>(0, xcache.elastic_bytes());
+        if (need <= own_prompt_elastic_room) {
+            eff_kv_tail_slots = 0;
+        } else if (xcache.valid()) {
+            const int64_t spill =
+                (int64_t) std::min<uint64_t>((uint64_t) xcache.full_bytes(), need - own_prompt_elastic_room);
+            eff_kv_tail_slots = std::min<int64_t>(
+                eff_kv_tail_slots, xcache.full_slots() - xcache.slots_within(xcache.full_bytes() - spill));
+        }
+    }
+    if (eff_kv_tail_slots > 0)
+        lend_from = lend_from >= 0 ? std::max<int64_t>(0, lend_from - eff_kv_tail_slots)
+                                   : xcache.slots() - eff_kv_tail_slots;
     // ---- the start-up picks for the settings the user left out (peer-exclusive, resident RAM, pool affinity and
     // size): one pure rule over what this machine and pack have, so a given setting is never replaced.  The pool is
     // built here, with the picks.

@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <string>
 
 namespace basalt::core {
@@ -139,11 +140,18 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     }
     for (int sg = S; sg < segf_cap_; ++sg) { h_segf_[sg] = SegRow{}; h_segf_[sg].j = 1; }   // no segment: its blocks exit
     ple_defer_n_ = 0;
-    if (do_ple && Rb > R) std::fill(h_ple_ + (size_t) R * (size_t) g.n_embd, h_ple_ + (size_t) Rb * (size_t) g.n_embd, 0.0f);
-    if (do_ple && ar_on() && lb_ == 0) {   // gathered once the graph is launched (run_slot_segs)
-        ple_defer_keys_.assign(ple_rows, ple_rows + (size_t) R * PLE_N_HEADS);
-        ple_defer_n_ = (size_t) R;
-    } else if (do_ple && !ss_->ple.table->gather_batch(ple_rows, (size_t) R, h_ple_, err)) return false;
+    if (do_ple && ple_dev_ != nullptr) {   // device gather inside the batch graph reads the row ids from m_ple_
+        auto* ids = reinterpret_cast<uint32_t*>(h_ple_);
+        std::memcpy(ids, ple_rows, (size_t) R * PLE_N_HEADS * sizeof(uint32_t));
+        if (Rb > R)
+            std::fill(ids + (size_t) R * PLE_N_HEADS, ids + (size_t) Rb * PLE_N_HEADS, 0u);
+    } else {
+        if (do_ple && Rb > R) std::fill(h_ple_ + (size_t) R * (size_t) g.n_embd, h_ple_ + (size_t) Rb * (size_t) g.n_embd, 0.0f);
+        if (do_ple && ar_on() && lb_ == 0) {   // gathered once the graph is launched (run_slot_segs)
+            ple_defer_keys_.assign(ple_rows, ple_rows + (size_t) R * PLE_N_HEADS);
+            ple_defer_n_ = (size_t) R;
+        } else if (do_ple && !ss_->ple.table->gather_batch(ple_rows, (size_t) R, h_ple_, err)) return false;
+    }
     *(volatile uint32_t*) h_seq_ = 0;
     *(volatile uint32_t*) h_flag_ = 0;
     *(volatile uint32_t*) h_flagA_ = 0;

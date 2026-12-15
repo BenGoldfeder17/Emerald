@@ -545,8 +545,27 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     p.host.expert_bytes = experts_bytes;
     p.host.pinned += checkpoints;
     if (const uint64_t ple = tensor_bytes(tensors, "per_layer_token_embd.weight"); ple > 0) {
+        const bool all_vram = !split && !peer && !p.cards.empty() && p.cards[0].experts >= n_experts;
+        const bool want_vram = ask.req.ple_io == "vram" ||
+                               ((!o.ple_io_given || ask.req.ple_io == "auto") && o.serve && o.ple_delay_us <= 0 && all_vram);
         p.host.ple_mode = ask.req.ple_io;
-        if (ask.req.ple_io == "ram") p.host.ple = ple;
+        if (ask.req.ple_io == "ram") {
+            p.host.ple = ple;
+        } else if (want_vram && !p.cards.empty()) {
+            const uint64_t reserve_est = ((uint64_t) std::max<int64_t>(0, reserve.mib) * kMiB) + (1536ull * kMiB);
+            core::SessionState tmp_ss;
+            core::prompt_session_carve(g, want, g.n_expert_used, reinterpret_cast<void*>(uint64_t{1} << 20), tmp_ss, 0, -1);
+            const uint64_t own_4k = all_vram ? prefill::Prefill::bytes_needed(g, tmp_ss, 4096) : 0;
+            delete[] tmp_ss.qsa_states;
+            const uint64_t used = p.cards[0].weights + p.cards[0].workspace + p.cards[0].kv + p.cards[0].expert_bytes;
+            const uint64_t free_after = p.cards[0].free > used ? p.cards[0].free - used : 0;
+            if (free_after >= ple + reserve_est + own_4k) {
+                p.cards[0].weights += core::cuda_malloc_bytes(ple);
+                p.host.ple_mode = "vram";
+            } else if (ask.req.ple_io == "auto" || !o.ple_io_given) {
+                p.host.ple_mode = "direct";
+            }
+        }
     }
     p.host.available = ask.host_available;
 

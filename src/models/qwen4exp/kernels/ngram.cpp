@@ -2,13 +2,16 @@
 //
 // See include/basalt/models/qwen4exp/kernels/ngram.hpp for the semantics, the rival readings, and the note on MADV_RANDOM.
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
+#include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/artifact/dequant.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/ram_table.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/ngram/ple_reader.hpp"
+#include <cuda_runtime.h>
 
 #include <cerrno>
 #include <cmath>
@@ -174,6 +177,11 @@ struct PleTable::Impl {
     // Direct mode: the mapping above is released after the header parse and every row comes
     // from an SSD read into `raw` (see PleReader).
     PleIo mode = PleIo::Mmap;
+    std::string source_path;
+    uint64_t table_offset = 0;
+    uint8_t* vram = nullptr;
+    int vram_dev = 0;
+    mutable const PleDev* vram_dev_view = nullptr;
     basalt::ngram::PleReader reader;
     basalt::core::RamTable ram;   // --ple-io ram: the table whole in memory
     // `ring_mu` guards the single-token slot (ticket, pending, rows) and the prefetch ring (n_prefetch,
@@ -342,10 +350,12 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         close();
         return false;
     }
+    impl_->source_path = gguf_path;
+    impl_->table_offset = impl_->file->data_start() + t->offset;
     if (io.mode == PleIo::Direct) {
         // The parse above is the validated source of the offset; the mapping itself is not kept, so no page of
         // the table can enter this process's working set or the file cache through it.
-        const uint64_t table_offset = impl_->file->data_start() + t->offset;
+        const uint64_t table_offset = impl_->table_offset;
         const uint64_t n_rows = impl_->n_rows;
         delete impl_->file;
         impl_->file = nullptr;
@@ -362,7 +372,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         // --ple-io ram: the table whole in anonymous memory on 2 MiB pages, held in RAM (core::RamTable, as
         // DeepSeek-V4.1 and Hy4-flash keep theirs) instead of a 4 KiB-stuck file view.  Its bytes come with the
         // start's pass (io.reads), or with a pass of their own here.
-        const uint64_t table_offset = impl_->file->data_start() + t->offset;
+        const uint64_t table_offset = impl_->table_offset;
         const uint64_t n_rows = impl_->n_rows;
         delete impl_->file;
         impl_->file = nullptr;
@@ -384,7 +394,103 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         impl_->data = impl_->ram.data();
         impl_->locked = impl_->ram.held();
     }
+    if (io.mode == PleIo::Vram) {
+        impl_->mode = PleIo::Mmap;
+        std::string note;
+        if (!promote_vram(io.reads, 0, err, &note)) {
+            if (err.empty()) err = note.empty() ? "cannot place n-gram table in VRAM" : note;
+            close();
+            return false;
+        }
+        return true;
+    }
     impl_->mode = io.mode;
+    return true;
+}
+
+uint64_t PleTable::table_bytes() const { return impl_->n_rows * (uint64_t) impl_->rb; }
+
+bool PleTable::promote_vram(core::LoadPlan* reads, uint64_t min_free_bytes, std::string& err, std::string* note) {
+    err.clear();
+    if (impl_->mode == PleIo::Vram && impl_->vram != nullptr) return true;
+    if (impl_->n_rows == 0 || impl_->source_path.empty()) {
+        if (note) *note = "--ple-io vram: n-gram table is not open";
+        return false;
+    }
+    if ((impl_->fmt != PleFormat::IQ4_NL && impl_->fmt != PleFormat::EXL3 && impl_->fmt != PleFormat::Q8_0) ||
+        impl_->hd > PLE_HEAD_DIM || impl_->rb > (uint32_t) PLE_ROW_BYTES_MAX || (impl_->rb & 1) != 0) {
+        if (note) *note = std::string("--ple-io vram: format ") + format() + " has no device decode; staying on direct SSD";
+        return false;
+    }
+    const uint64_t need = impl_->n_rows * (uint64_t) impl_->rb;
+    int dev = 0;
+    size_t free_b = 0, total_b = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        if (note) *note = "--ple-io vram: could not query free VRAM; staying on direct SSD";
+        return false;
+    }
+    if ((uint64_t) free_b < need || (uint64_t) free_b - need < min_free_bytes) {
+        if (note) {
+            char buf[256];
+            std::snprintf(buf, sizeof buf,
+                          "--ple-io vram: %.2f GiB n-gram table (+ %.2f GiB headroom) does not fit in %.2f GiB free on CUDA%d; "
+                          "staying on direct SSD",
+                          (double) need / 1073741824.0, (double) min_free_bytes / 1073741824.0,
+                          (double) free_b / 1073741824.0, dev);
+            *note = buf;
+        }
+        return false;
+    }
+    uint8_t* d_vram = nullptr;
+    const cudaError_t ae = cudaMalloc((void**) &d_vram, (size_t) need);
+    if (ae != cudaSuccess || d_vram == nullptr) {
+        (void) cudaGetLastError();
+        if (note) {
+            char buf[256];
+            std::snprintf(buf, sizeof buf, "--ple-io vram: cudaMalloc(%.2f GiB) failed (%s); staying on direct SSD",
+                          (double) need / 1073741824.0, cudaGetErrorString(ae));
+            *note = buf;
+        }
+        return false;
+    }
+    core::LoadPlan own;
+    core::LoadPlan& plan = reads != nullptr ? *reads : own;
+    core::LoadItem it;
+    it.file = plan.file(impl_->source_path);
+    it.off = impl_->table_offset;
+    it.bytes = need;
+    it.dev = d_vram;
+    it.device = dev;
+    plan.add(it);
+    if (reads == nullptr) {
+        core::Loader loader;
+        if (!loader.prepare({dev}, err) || !loader.run(own, err)) {
+            cudaFree(d_vram);
+            return false;
+        }
+    }
+    wait_prefetches();
+    impl_->reader.close();
+    impl_->ram.close();
+    delete impl_->file;
+    impl_->file = nullptr;
+    impl_->data = nullptr;
+    impl_->locked = false;
+    impl_->vram = d_vram;
+    impl_->vram_dev = dev;
+    impl_->vram_dev_view = nullptr;
+    impl_->mode = PleIo::Vram;
+    size_t free_after = 0;
+    if (basalt::core::gpu_mem_info(&free_after, &total_b) != cudaSuccess) (void) cudaGetLastError();
+    const uint64_t expected_free = (uint64_t) free_b > need ? (uint64_t) free_b - need : 0;
+    const uint64_t reported_free = free_after > 0 ? std::min<uint64_t>((uint64_t) free_after, expected_free) : expected_free;
+    if (note) {
+        char buf[256];
+        std::snprintf(buf, sizeof buf, "--ple-io vram: %.2f GiB n-gram table (%s) in CUDA%d VRAM (%.2f GiB free)",
+                      (double) need / 1073741824.0, format(), dev, (double) reported_free / 1073741824.0);
+        *note = buf;
+    }
     return true;
 }
 
@@ -404,7 +510,7 @@ void PleTable::wait_prefetches() {
 
 void PleTable::prefetch_rows(const uint32_t* rows16) {
     if (impl_->mode != PleIo::Direct) {
-        if (!impl_->locked && impl_->ram.data() == nullptr)
+        if (impl_->mode == PleIo::Mmap && !impl_->locked && impl_->ram.data() == nullptr && impl_->data != nullptr)
             basalt::ngram::prefetch_mapped_rows(impl_->data, impl_->n_rows, impl_->rb, rows16, PLE_N_HEADS);
         return;
     }
@@ -425,7 +531,7 @@ void PleTable::prefetch_rows(const uint32_t* rows16) {
 
 void PleTable::prefetch_batch(const uint32_t* rows, size_t n_tokens) {
     if (impl_->mode != PleIo::Direct) {
-        if (!impl_->locked && impl_->ram.data() == nullptr)
+        if (impl_->mode == PleIo::Mmap && !impl_->locked && impl_->ram.data() == nullptr && impl_->data != nullptr)
             basalt::ngram::prefetch_mapped_rows(impl_->data, impl_->n_rows, impl_->rb, rows, n_tokens * PLE_N_HEADS);
         return;
     }
@@ -443,6 +549,15 @@ void PleTable::close() {
     wait_prefetches();
     impl_->reader.close();
     impl_->ram.close();
+    if (impl_->vram != nullptr) {
+        ple_dev_release(impl_->vram);
+        cudaFree(impl_->vram);
+        impl_->vram = nullptr;
+    }
+    impl_->vram_dev = 0;
+    impl_->vram_dev_view = nullptr;
+    impl_->source_path.clear();
+    impl_->table_offset = 0;
     impl_->pending = false;
     impl_->locked = false;
     impl_->mode = PleIo::Mmap;
@@ -457,7 +572,7 @@ void PleTable::close() {
     impl_->head_bias.clear();
 }
 
-bool PleTable::is_open() const { return impl_->data != nullptr || impl_->reader.is_open(); }
+bool PleTable::is_open() const { return impl_->data != nullptr || impl_->vram != nullptr || impl_->reader.is_open(); }
 bool PleTable::locked() const { return impl_->locked; }
 bool PleTable::ram_staged() const { return impl_->ram.data() != nullptr; }
 const char* PleTable::format() const {
@@ -469,16 +584,19 @@ const char* PleTable::format() const {
 PleIo PleTable::mode() const { return impl_->mode; }
 
 bool PleTable::host_view(PleHostView& v) const {
-    if (impl_->mode != PleIo::Mmap || impl_->data == nullptr) return false;
+    const bool is_vram = impl_->mode == PleIo::Vram && impl_->vram != nullptr;
+    if (!is_vram && (impl_->mode != PleIo::Mmap || impl_->data == nullptr)) return false;
     if (impl_->fmt != PleFormat::IQ4_NL && impl_->fmt != PleFormat::EXL3 && impl_->fmt != PleFormat::Q8_0) return false;
     static const Mul1BySum cb;
-    v.data = impl_->data;
-    v.device = impl_->ram.device();
+    v.data = is_vram ? impl_->vram : impl_->data;
+    v.device = is_vram ? impl_->vram : impl_->ram.device();
     v.n_rows = impl_->n_rows;
     v.row_bytes = impl_->rb;
     v.hd = impl_->hd;
     v.fmt = impl_->fmt == PleFormat::IQ4_NL ? 0 : impl_->fmt == PleFormat::EXL3 ? 1 : 2;
     v.exl3_k = impl_->exl3_k;
+    v.vram = is_vram;
+    v.device_id = is_vram ? impl_->vram_dev : -1;
     v.head_bias = impl_->fmt == PleFormat::EXL3 ? impl_->head_bias.data() : nullptr;
     v.mul1_by_sum = cb.v;
     return true;
@@ -488,6 +606,16 @@ int PleTable::head_dim() const { return impl_->hd; }
 uint64_t PleTable::bytes_read() const { return impl_->bytes_read; }
 
 void PleTable::read_row(uint32_t row, float* out160) const {
+    if (impl_->mode == PleIo::Vram && impl_->vram != nullptr) {
+        std::string err;
+        if (impl_->vram_dev_view == nullptr) impl_->vram_dev_view = ple_dev_get(*this, impl_->consts, err);
+        if (impl_->vram_dev_view == nullptr || !ple_dev_gather_rows_host(*impl_->vram_dev_view, &row, 1, out160, err)) {
+            std::memset(out160, 0, (size_t) impl_->hd * sizeof(float));
+            return;
+        }
+        impl_->bytes_read += impl_->rb;
+        return;
+    }
     if (impl_->mode == PleIo::Direct && impl_->reader.is_open()) {
         uint8_t raw[PLE_ROW_BYTES_MAX];
         std::string err;
@@ -522,7 +650,7 @@ bool PleTable::issue(const uint32_t* rows16) {
         std::memcpy(impl_->rows, rows16, sizeof impl_->rows);
         impl_->pending = true;
     }
-    if (!impl_->locked && impl_->ram.data() == nullptr)
+    if (impl_->mode == PleIo::Mmap && !impl_->locked && impl_->ram.data() == nullptr && impl_->data != nullptr)
         basalt::ngram::prefetch_mapped_rows(impl_->data, impl_->n_rows, impl_->rb, rows16, PLE_N_HEADS);
     return true;
 }
@@ -542,6 +670,7 @@ bool PleTable::collect(float* out2560, std::string& err) {
         impl_->bytes_read += (uint64_t) PLE_N_HEADS * impl_->rb;
         return true;
     }
+    if (impl_->mode == PleIo::Vram) return gather_rows(impl_->rows, 1, out2560, err);
     for (int h = 0; h < PLE_N_HEADS; ++h) read_row(impl_->rows[h], out2560 + (size_t) h * impl_->hd);
     return true;
 }
@@ -632,6 +761,13 @@ void ple_gather_set_capture_delay_us(double us) { GatherPool::capture_delay_us.s
 
 bool PleTable::gather_rows(const uint32_t* rows, size_t n_tokens, float* out, std::string& err) {
     const size_t n = n_tokens * (size_t) PLE_N_HEADS;
+    if (impl_->mode == PleIo::Vram && impl_->vram != nullptr) {
+        if (impl_->vram_dev_view == nullptr) impl_->vram_dev_view = ple_dev_get(*this, impl_->consts, err);
+        if (impl_->vram_dev_view == nullptr) return false;
+        if (!ple_dev_gather_rows_host(*impl_->vram_dev_view, rows, n, out, err)) return false;
+        impl_->bytes_read += (uint64_t) n * impl_->rb;
+        return true;
+    }
     if (impl_->mode == PleIo::Direct) {
         // own ticket and own buffer: nothing here touches the decode path's ring or single-token slot
         std::vector<uint8_t> raw(n * impl_->rb);
@@ -716,6 +852,12 @@ void PleTable::set_injected_delay_us(double us) { impl_->reader.set_injected_del
 void PleTable::rearm_keepalive() { impl_->reader.rearm_keepalive(); }
 
 std::string PleTable::io_report() const {
+    if (impl_->mode == PleIo::Vram && impl_->vram != nullptr) {
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "ple io: VRAM resident on CUDA%d (%.2f GiB %s, zero SSD reads)",
+                      impl_->vram_dev, (double) table_bytes() / 1073741824.0, format());
+        return buf;
+    }
     if (impl_->mode != PleIo::Direct || !impl_->reader.is_open()) return {};
     const basalt::ngram::ReaderStats s = impl_->reader.snapshot();
     char buf[400];
@@ -733,6 +875,15 @@ std::string PleTable::io_report() const {
 }
 
 void PleTable::gather(const uint32_t* rows16, float* out2560) const {
+    if (impl_->mode == PleIo::Vram && impl_->vram != nullptr) {
+        PleTable* self = const_cast<PleTable*>(this);
+        std::string err;
+        if (!self->gather_rows(rows16, 1, out2560, err)) {
+            basalt::log::error("basalt", "PleTable::gather (VRAM): %s", err.c_str());
+            std::memset(out2560, 0, (size_t) PLE_N_HEADS * impl_->hd * sizeof(float));
+        }
+        return;
+    }
     if (impl_->mode == PleIo::Direct) {
         // `gather` stays const for its existing callers; the reader's state is the table's I/O state.
         PleTable* self = const_cast<PleTable*>(this);

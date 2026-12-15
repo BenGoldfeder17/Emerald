@@ -47,6 +47,8 @@ CASES = [
     ("-", ["--max-new=5"], 2, "unknown argument: --max-new=5"),
     ("-", ["-h"], 0, "basalt --model FILE.basalt"),
     ("qwen4exp", ["--ple-io", "ram"], None, 'ple_io="ram"'),                          # a flag of some models
+    ("qwen4exp", ["--ple-io", "vram"], None, 'ple_io="vram"'),
+    ("qwen4exp", ["--ple-io", "auto"], None, 'ple_io="auto"'),
     ("gemma4", ["--ple-io", "ram"], 2, "unknown argument: --ple-io"),
     ("-", ["--ple-io", "ram"], 2, "unknown argument: --ple-io"),
     ("qwen4exp", ["--embedding-gpu"], None, "embedding_gpu=true"),
