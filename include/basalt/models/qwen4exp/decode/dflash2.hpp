@@ -201,6 +201,7 @@ private:
     /// One pass of draft_batch: its sessions are slots out0 .. out0 + count - 1 of the call.
     bool draft_pass(const int* sess, const int32_t* anchor, const int64_t* pos, int count, int out0, cudaStream_t s,
                     std::string& err, const kernels::CandidateDraw* draws = nullptr);
+    bool emit_solo_draft(int sess, int64_t pos, bool use_pos_dev, cudaStream_t s, std::string& err);
     bool emit_draft_pass(const int* sess, const int64_t* pos, int count, int out0, bool use_pos_dev, cudaStream_t s, std::string& err);
     bool retire_scratch(std::string& err);
     void destroy_batch_graphs();
@@ -279,6 +280,15 @@ private:
     int batch_count_ = 0;
     bool batch_synced_ = true, batch_failed_ = false, scratch_in_flight_ = false;
     cudaStream_t scratch_stream_ = nullptr;
+    // per-session CUDA graph capture for solo draft (--exp df_solo_graph=1, default on)
+    bool df_solo_graph_on_ = true;
+    bool solo_warmed_ = false;
+    struct SoloGraph {
+        int sess = -1;
+        cudaGraphExec_t exec = nullptr;
+        bool tried = false;
+    };
+    std::vector<SoloGraph> solo_graphs_;
     // per-slot-set CUDA graph capture for draft_batch (--exp df_batch_graph=1, default on)
     bool df_batch_graph_on_ = true;
     bool batch_warmed_ = false;
