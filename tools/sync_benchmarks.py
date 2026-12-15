@@ -61,6 +61,27 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(?:\[bot\])?$")
 TITLE_PREFIX_RE = re.compile(r"^\s*(?:\[benchmarks?\]|benchmarks?\s*:)\s*", re.IGNORECASE)
 SEMVER_PREFIX_RE = re.compile(r"^v(\d+\.\d+(?:\.\d+)?)\b")
+PAREN_ASIDE_RE = re.compile(r"\s*\([^()]*\)")
+
+
+def shorten(s: str, max_len: int) -> str:
+    """Cuts s to at most max_len characters at a space, before any parenthesis the cut would leave open, with an ellipsis."""
+    if len(s) <= max_len:
+        return s
+    cut = s[: max_len - 1]
+    if not s[max_len - 1].isspace() and " " in cut:
+        cut = cut[: cut.rfind(" ")]
+    while cut.count("(") > cut.count(")") and cut.rfind("(") > 0:
+        cut = cut[: cut.rfind("(")]
+    return cut.rstrip(" ,;·:/+-&") + "…"
+
+
+def drop_asides_if_long(text: str, max_len: int) -> str:
+    """Drops parenthetical asides (pack repo, commit) from a field too long for its cell, so no cut lands inside one."""
+    if len(text.strip()) <= max_len:
+        return text
+    stripped = PAREN_ASIDE_RE.sub("", text).strip()
+    return stripped or text
 
 
 def sanitize_cell(text: str, max_len: int = 85) -> str:
@@ -78,10 +99,9 @@ def sanitize_cell(text: str, max_len: int = 85) -> str:
     s = BARE_URL.sub("", s)
     # Strip inline code and bold markers so table cells keep clean, uniform typography.
     s = s.replace("`", "").replace("**", "").replace("__", "")
+    # Shorten before HTML-escaping so entities (&amp;, &lt;, &gt;) are never sliced in half and max_len counts visible chars.
+    s = shorten(re.sub(r"\s+", " ", s).strip(), max_len)
     s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    s = re.sub(r"\s+", " ", s).strip()
-    if len(s) > max_len:
-        s = s[: max_len - 1].rstrip(" ,;·") + "…"
     s = s.replace("|", r"\|")
     return s
 
@@ -129,14 +149,29 @@ def pick_section(sections: dict[str, str], candidates: tuple[str, ...]) -> str:
 
 
 def parse_community_json(body: str) -> dict | None:
-    """Extracts an embedded `basalt-bench --community` JSON object if present."""
-    for match in FENCED_BLOCK.finditer(body or ""):
+    """Extracts an embedded `basalt-bench --community` JSON object (fenced or unfenced) if present."""
+    text = body or ""
+    for match in FENCED_BLOCK.finditer(text):
         try:
             obj = json.loads(match.group(1))
         except json.JSONDecodeError:
             continue
         if isinstance(obj, dict) and "model" in obj and "decode_tps" in obj:
             return obj
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        idx = text.find("{", pos)
+        if idx < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError:
+            pos = idx + 1
+            continue
+        if isinstance(obj, dict) and "model" in obj and "decode_tps" in obj:
+            return obj
+        pos = end
     return None
 
 
@@ -162,29 +197,26 @@ def summarize_community_json(obj: dict) -> tuple[str, str, str, str, str]:
 
     model = str(obj.get("model") or "Unknown")
 
-    parts: list[str] = []
-    if obj.get("decode_prose_tps"):
-        parts.append(f"{obj['decode_prose_tps']} prose")
-    if obj.get("decode_struct_tps"):
-        parts.append(f"{obj['decode_struct_tps']} struct")
-    elif obj.get("decode_tps"):
+    # All three decode fixtures of the preset, then both prefills, in the order the bench prints them.
+    parts = [f"{obj[f'decode_{t}_tps']} {t}" for t in ("conv", "struct", "prose") if obj.get(f"decode_{t}_tps")]
+    if not parts and obj.get("decode_tps"):
         parts.append(f"{obj['decode_tps']} decode")
-    if obj.get("decode_conv_tps") and len(parts) < 2:
-        parts.append(f"{obj['decode_conv_tps']} conv")
     if obj.get("prefill_16k_tps"):
-        parts.append(f"{round(float(obj['prefill_16k_tps'])):,} prefill")
+        at_64k = f" at 16K, {round(float(obj['prefill_64k_tps'])):,} at 64K" if obj.get("prefill_64k_tps") else ""
+        parts.append(f"{round(float(obj['prefill_16k_tps'])):,} prefill{at_64k}")
     results = ", ".join(parts) or f"{obj['decode_tps']} decode"
     return date, hardware, build, model, results
 
 
 def combine_model_and_build(model_raw: str, build_raw: str) -> str:
-    model = sanitize_cell(model_raw, max_len=36)
-    build = SEMVER_PREFIX_RE.sub(r"\1", sanitize_cell(build_raw, max_len=20))
+    model = sanitize_cell(drop_asides_if_long(model_raw, 36), max_len=36)
+    build = SEMVER_PREFIX_RE.sub(r"\1", sanitize_cell(drop_asides_if_long(build_raw, 20), max_len=20))
     if not model:
         return build or "See run"
     if not build or build.lower() in model.lower():
         return model
-    return sanitize_cell(f"{model} ({build})", max_len=45)
+    # Both parts are sanitized and cut already: a second pass would cut the build again and escape & and | twice.
+    return f"{model} ({build})"
 
 
 def strip_trailing_unit(speed_text: str) -> str:
@@ -235,10 +267,11 @@ def parse_discussion_node(node: dict) -> dict | None:
         j_date, j_hw, j_build, j_model, j_res = summarize_community_json(comm_json)
 
     clean_title = TITLE_PREFIX_RE.sub("", title).strip()
-    hardware = sanitize_cell(sec_hardware or j_hw or clean_title or "RTX Spark N1X", max_len=42)
+    # 64 keeps "machine, chip, memory (GPU share)", the field the form asks for; 100 keeps every figure of the posts so far.
+    hardware = sanitize_cell(sec_hardware or j_hw or clean_title or "RTX Spark N1X", max_len=64)
     model_col = combine_model_and_build(sec_model or j_model, sec_build or j_build)
     raw_results = sec_results or j_res or first_meaningful_line(body) or clean_title
-    results = sanitize_cell(strip_trailing_unit(raw_results), max_len=80)
+    results = sanitize_cell(strip_trailing_unit(raw_results), max_len=100)
 
     date = created_at
     for candidate_date in (sec_date.strip(), j_date.strip()):

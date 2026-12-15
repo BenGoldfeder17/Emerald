@@ -9,7 +9,7 @@ body:
     attributes:
       label: Hardware & GPU share
       description: "Machine or chip and BIOS GPU carve-out."
-      placeholder: "HP OmniBook X 14, 37.4 GiB GPU"
+      placeholder: "HP OmniBook X 14, 36.5 GiB GPU"
     validations:
       required: true
 
@@ -18,7 +18,7 @@ body:
     attributes:
       label: Emerald build
       description: "Release version or short commit/variant."
-      placeholder: "0.4.1"
+      placeholder: "0.5.68"
     validations:
       required: true
 
@@ -44,7 +44,7 @@ body:
     id: details
     attributes:
       label: Full numbers, config & notes
-      description: "Full basalt-bench table, basalt-bench --community JSON output, basalt_config.json, pack revision, power/thermal notes, or reproduction commands."
+      description: "Full basalt-bench table, basalt-bench --community JSON output, basalt_config.json, pack revision, driver version, power/thermal profile, or reproduction commands."
       placeholder: "Paste full benchmark output, config, or notes here..."
     validations:
       required: false

@@ -123,6 +123,71 @@ class SyncBenchmarksTests(unittest.TestCase):
         cleaned = sb.sanitize_cell("181 code www.evil.example/x, 147 prose mailto:a@evil.example ftp://evil.example", max_len=180)
         self.assertEqual(cleaned, "181 code 147 prose")
 
+    def test_cut_ends_between_words_and_leaves_no_parenthesis_open(self) -> None:
+        text = "Contoso Book 16, RTX Spark N1X, 128 GB (96 GB GPU carve-out), Windows 11 ARM64"
+        self.assertEqual(sb.sanitize_cell(text, max_len=42), "Contoso Book 16, RTX Spark N1X, 128 GB…")
+        self.assertEqual(sb.sanitize_cell(text, max_len=64), "Contoso Book 16, RTX Spark N1X, 128 GB (96 GB GPU carve-out)…")
+        self.assertEqual(sb.sanitize_cell("NVFP4: 181 / 147 / 134; MXFP8: 130 / 114 / 94", max_len=44), "NVFP4: 181 / 147 / 134; MXFP8: 130 / 114…")
+
+    def test_long_form_fields_keep_gpu_share_build_and_every_figure(self) -> None:
+        node = {
+            "number": 13,
+            "title": "Contoso Book 16 (128 GB, 96 GB GPU) — Emerald 0.5.68 on Qwen4-35B-A3B",
+            "url": "https://github.com/BenGoldfeder17/Emerald/discussions/13",
+            "createdAt": "2026-12-15T12:00:00Z",
+            "body": (
+                "### Hardware & GPU share\n\nContoso Book 16, RTX Spark N1X, 128 GB (96 GB GPU carve-out), Windows 11 ARM64\n\n"
+                "### Emerald build\n\n0.5.68 (96e05c72), Basalt 0.7.2\n\n"
+                "### Model & pack\n\nQwen4-35B-A3B NVFP4 (jesdga/Qwen4-35B-A3B-Basalt, rev 8d5b2768)\n\n"
+                "### Headline results\n\nNVFP4: 181 code / 147 prose / 134 3D render (+17% vs 0.4.1); MXFP8: 130 / 114 / 94"
+            ),
+            "author": {"login": "carol", "url": "https://github.com/carol"},
+            "category": {"slug": "benchmarks", "name": "Benchmarks"},
+            "labels": {"nodes": []},
+        }
+        row = sb.parse_discussion_node(node)
+        assert row is not None
+        self.assertIn("96 GB GPU carve-out", row["hardware"])
+        self.assertEqual(row["model"], "Qwen4-35B-A3B NVFP4 (0.5.68, Basalt 0.7.2)")
+        self.assertTrue(row["results"].endswith("MXFP8: 130 / 114 / 94"))
+        for cell in (row["hardware"], row["model"], row["results"]):
+            self.assertEqual(cell.count("("), cell.count(")"), cell)
+
+    def test_model_cell_escapes_once_and_never_slices_entities(self) -> None:
+        self.assertEqual(sb.combine_model_and_build("Qwen4 NVFP4 & MXFP8", "0.5.67 | test"), "Qwen4 NVFP4 &amp; MXFP8 (0.5.67 \\| test)")
+        # Truncating near '&' must produce a complete '&amp;' entity, never '&amp…' or '&am…'.
+        self.assertEqual(sb.sanitize_cell("A & B & C & D", max_len=8), "A &amp; B…")
+        # Dropping asides on a fully-parenthesized string must not erase it.
+        self.assertTrue(sb.combine_model_and_build("(custom experimental build over 36 chars)", "0.6.0"))
+
+    def test_community_json_results_keep_every_fixture_and_unfenced_json(self) -> None:
+        obj = {"model": "Qwen4-35B-A3B", "decode_tps": 237.1, "decode_conv_tps": 152.6, "decode_struct_tps": 314.4,
+               "decode_prose_tps": 121.0, "prefill_16k_tps": 7963.7, "prefill_64k_tps": 7605.5}
+        self.assertEqual(sb.summarize_community_json(obj)[4],
+                         "152.6 conv, 314.4 struct, 121.0 prose, 7,964 prefill at 16K, 7,606 at 64K")
+        node = {
+            "number": 14,
+            "title": "Unfenced run",
+            "url": "https://github.com/BenGoldfeder17/Emerald/discussions/14",
+            "createdAt": "2026-12-15T12:00:00Z",
+            "body": (
+                "### Hardware & GPU share\n\nMSI Prestige N16\n\n"
+                "### Emerald build\n\n0.5.68\n\n"
+                "### Model & pack\n\nQwen4-35B-A3B\n\n"
+                "### Headline results\n\n_No response_\n\n"
+                "### Full numbers, config & notes\n\nCOMMUNITY ROW:\n"
+                '{"date":"2026-12-15","model":"Qwen4-35B-A3B","decode_tps":237.1,'
+                '"decode_conv_tps":152.6,"decode_struct_tps":314.4,"decode_prose_tps":121.0,'
+                '"prefill_16k_tps":7963.7,"prefill_64k_tps":7605.5}'
+            ),
+            "author": {"login": "dave", "url": "https://github.com/dave"},
+            "category": {"slug": "benchmarks", "name": "Benchmarks"},
+            "labels": {"nodes": []},
+        }
+        row = sb.parse_discussion_node(node)
+        assert row is not None
+        self.assertEqual(row["results"], "152.6 conv, 314.4 struct, 121.0 prose, 7,964 prefill at 16K, 7,606 at 64K")
+
 
 if __name__ == "__main__":
     unittest.main()
