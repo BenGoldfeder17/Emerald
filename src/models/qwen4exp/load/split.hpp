@@ -5,7 +5,6 @@
 #pragma once
 
 #include "basalt/core/weights.hpp"
-#include "basalt/model/loop/schedule.hpp"
 #include "basalt/model/split_hooks.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "dense_i8.hpp"
@@ -17,6 +16,11 @@
 #include <vector>
 
 namespace basalt::models::qwen4exp::engine_local {
+
+/// What the cut counts a stage holding past its layers before the sessions exist (layer_plan, and the dry run): verify
+/// windows on a later card, the MTP drafter and its copy of the head on the first, the head on the last, and a later
+/// card's share of chain B's pair.
+inline constexpr int64_t kSplitWindowMib = 96, kSplitDrafterMib = 1000, kSplitHeadMib = 600, kSplitPairLaterMib = 160;
 
 class LayerSplit final : public basalt::model::SplitHooks {
 public:
@@ -31,14 +35,13 @@ public:
         std::function<uint64_t(size_t card)> room;      ///< per card: its free memory past its reserves
         std::vector<int64_t>* split_at = nullptr;       ///< out: each later stage's first layer
         std::vector<int>* split_devs = nullptr;         ///< out: each later stage's device
-        /// --loop-adapter's configuration (null: none): its core's extra passes are priced on the core's layers, and a
-        /// cut inside the core is refused
-        const basalt::model::loop::Config* loop = nullptr;
     };
     /// Set before split_open.
     void set_open(const Open& in) { in_ = in; }
     /// Each card's part beside its layers, once its expert cache is filled.
     std::function<std::string(size_t card)> part;
+    /// The bytes the cut divides (split_spec), for the dry run.
+    basalt::model::SplitSpec bytes(const basalt::model::GpuCards& c) const { return split_spec(c); }
 
 protected:
     basalt::model::SplitSpec split_spec(const basalt::model::GpuCards& c) const override;

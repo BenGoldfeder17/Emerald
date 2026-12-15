@@ -9,13 +9,10 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
-#include "basalt/core/diag.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
-#include "basalt/models/qwen4exp/loop_hooks.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include <algorithm>
 #include <atomic>
@@ -64,18 +61,6 @@ struct Prefill::Run {
     const int64_t head = first_stage && n > m.T ? std::min(owner.head_chunk_, m.T) : 0;
     const cudaStream_t cs = (cudaStream_t) m.cs;
     const bool ple_on = ss.ple.ready() && LB <= 1 && 1 < LE;
-    const basalt::kernels::PleDev* resolve_ple_dev() const {
-        if (!ple_on || ss.ple.table == nullptr) return nullptr;
-        if ((size_t) (m.T + 2) * sizeof(int32_t) > m.region_bytes ||
-            m.ple_emb_host[0] == nullptr || m.ple_emb_host[1] == nullptr) return nullptr;
-        const bool is_vram = ss.ple.table->mode() == basalt::kernels::PleIo::Vram;
-        if (core::exp_flag("ple_dev", is_vram ? 1 : 0) == 0) return nullptr;
-        std::string why;
-        const basalt::kernels::PleDev* d = basalt::kernels::ple_dev_get(*ss.ple.table, ss.ple.consts, why);
-        if (d != nullptr && d->device >= 0 && d->device != m.device) return nullptr;
-        return d;
-    }
-    const basalt::kernels::PleDev* const ple_dev = resolve_ple_dev();
     // the PLE block batched over the chunk: a BF16 or GGUF-native key (else token by token)
     const bool ple_batch = ple_on &&
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
@@ -98,11 +83,7 @@ struct Prefill::Run::Chunk {
     bool ple_rows();
     bool start_stream();
     bool publish_route(int64_t layer);
-    bool layer(size_t step);
-    bool loop_in();
-    bool loop_keep(float* dst);   // R's FP32 rows into `dst` (the anchor or M)
-    bool lora(int target, const float* x, int64_t ldx, float* y, int64_t ldy);   // false (err set) when it fails
-    bool no_lora(int target);   // false (err set) when this step has a LoRA on the target
+    bool layer(int64_t l);
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
     bool moe(int64_t l, const core::LayerView& v);
@@ -137,7 +118,6 @@ struct Prefill::Run::Chunk {
     decltype(Run::head)& head = run.head;
     decltype(Run::cs)& cs = run.cs;
     decltype(Run::ple_on)& ple_on = run.ple_on;
-    decltype(Run::ple_dev)& ple_dev = run.ple_dev;
     decltype(Run::ple_batch)& ple_batch = run.ple_batch;
     decltype(Run::prev0)& prev0 = run.prev0;
     decltype(Run::ple_next_err)& ple_next_err = run.ple_next_err;
@@ -152,9 +132,7 @@ struct Prefill::Run::Chunk {
     const int64_t T, p0;
     bool ple_pending = ple_on;
     cudaEvent_t ple_wait = nullptr;          // the side upload's event the compute stream still has to wait for
-    std::vector<core::LoopStep> steps;   // the chunk's layer visits (loop_hooks.hpp): each layer once without the looped adapter
-    size_t step_i = 0;
-    const core::LoopStep* cur = nullptr;
+    int64_t qsa_index = 0, gdn_index = 0;
     // this chunk's stream - every non-resident expert of every layer, layer by layer in id order (entry
     // k lands in ring slot k % ring); a copy is issued once the entry `ring` before it is consumed (its slot's
     // `used` event recorded), so the copy stream never waits on an event that is not queued yet
@@ -195,8 +173,7 @@ struct Prefill::Run::Chunk {
     } issuer_join{&a_stop, &issuer};
     const bool threaded_issue = stream_all;
     bool peer_async = false;
-    // the next layer's routing guess assumes layers run once
-    const int ahead_n = !core::loop_runs(ss.loop, LB, LE) && !stream_all && m.host_res != nullptr && m.cache != nullptr && m.src != nullptr &&
+    const int ahead_n = !stream_all && m.host_res != nullptr && m.cache != nullptr && m.src != nullptr &&
                                 m.guess_cap >= T * K
                             ? (m.ring - STAGE) / 2 : 0;
     int64_t guess_for = -1;   // the layer whose routing this layer's half guessed

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "basalt/core/loader.hpp"
-#include "basalt/model/loop/checkpoint.hpp"
+#include "basalt/core/pooled_kv.hpp"
 #include "basalt/model/stage_tuner.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "dense_i8.hpp"
@@ -34,8 +34,8 @@ struct Context {
     const DenseI8* dense_i8 = nullptr;   ///< the int8 projections by layer (meta.dense_i8)
     LayerSplit* split = nullptr;   ///< gpu-mode split: the stages' cut, behind the shared SplitHooks driver
     bool* multi_gpu = nullptr;
-    const bool* pipe_want = nullptr;
-    const int* kPairMibLater = nullptr;
+    bool* pipe_batch_want = nullptr;
+    const int* kPairMib0 = nullptr;
     const bool* no_spec = nullptr;
     basalt::kernels::RopeScaling* rope_cfg = nullptr;
     std::string* err = nullptr;
@@ -47,7 +47,6 @@ struct Context {
     double* peer_hot_share = nullptr;
     std::vector<std::pair<int32_t, int32_t>>* profile_loaded = nullptr;
     const bool* pf_borrow = nullptr;
-    std::function<int64_t(int, bool, int64_t)> stage_room;
     const std::set<std::string>* skip_base = nullptr;
     const bool* stage_trim = nullptr;
     std::function<void (int64_t, int64_t, std::set<std::string> &)> add_foreign;
@@ -56,16 +55,13 @@ struct Context {
     uint64_t* model_bytes = nullptr;
     uint64_t* expert_total_bytes = nullptr;
     uint64_t* cuda0_fixed_bytes = nullptr;
+    uint64_t cuda0_post_sessions_bytes = 0;   ///< CUDA0 fixed allocations after sessions() (drafter, head)
     void ** arena = nullptr;
     basalt::core::WeightTable* wt = nullptr;
     int32_t ** d_mrope = nullptr;
     std::vector<int32_t>* mrope_host = nullptr;
     std::string* cvec_summary = nullptr;
     basalt::core::SessionState* ss = nullptr;
-    const basalt::model::loop::Adapter* loop = nullptr;   ///< --loop-adapter (null: none), owned by `weights`
-    /// --loop-adapter's checkpoint read on the host before the layer split (null: none), owned by `model`; `weights`
-    /// uploads it and empties it
-    basalt::model::loop::Checkpoint* loop_ck = nullptr;
     void ** sbuf = nullptr;
     cudaStream_t* main_stream = nullptr;
     void *const* main_cs = nullptr;
@@ -78,6 +74,9 @@ struct Context {
     std::function<int(int64_t)> stage_of;
     std::vector<std::pair<int32_t, int32_t>>* profile_all = nullptr;
     const int64_t* kv_floor = nullptr;
+    /// The KV floor (--kv-pool full|N) over the elastic KV: one pool a card (0: CUDA0, k: stage k - 1) whose reservoir
+    /// the card's sessions take their pages from. Empty without a floor. Owned here so it outlives every session.
+    std::vector<std::unique_ptr<basalt::core::SharedKvPool>> kv_pools;
     std::vector<std::vector<SlotSession>>* bslot_ss = nullptr;
     std::vector<int64_t>* slot_cap = nullptr;
     uint64_t* slot_kv_cuda0 = nullptr;
@@ -87,6 +86,7 @@ struct Context {
     basalt::core::Dflash2Drafter* dflash2 = nullptr;
     const bool* df_on = nullptr;
     uint64_t window_arena_planned = 0;   ///< the verify window's arena the auto cache was sized for (0: not sized)
+    uint64_t pin_map_bytes = 0;          ///< per-card device page tables for portable pinned host memory
     basalt::core::DmtpDrafter* dmtp = nullptr;
     const bool* dm_on = nullptr;
     const basalt::core::QsaState *const* mtp_kv = nullptr;
@@ -169,12 +169,9 @@ int vision(Context& context);
 int sessions(Context& context);
 int sources(Context& context);
 int cache_size(Context& context);
-/// The looped adapter's buffers made after a card's expert cache is sized, out of its reserve: the verifier's loop scratch
-/// and, with the prompt cache on one card, the prompt cache's extra GDN rows.
-int64_t loop_late_bytes(const Options& o, const basalt::core::ModelGeometry& g, const basalt::model::loop::Config& c, int rank,
-                        bool one_card);
 int cache_fill(Context& context);
 int64_t elastic_kv_floor(Context& context);
+void chain_b_off(Context& context, int dev);
 int token_path(Context& context);
 int resident_plan(Context& context);
 int split_plan(Context& context);

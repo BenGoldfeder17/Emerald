@@ -59,6 +59,7 @@ struct ProcessMemory {
     unsigned long long rss_mib = 0;      ///< resident set
     unsigned long long avail_mib = 0;    ///< RAM the system can hand out
     unsigned long long commit_mib = 0;   ///< what is swapped out
+    unsigned long long footprint_mib = 0; ///< private commit or resident set for tracking own growth
 };
 ProcessMemory process_memory();
 
@@ -77,9 +78,5 @@ ThreadWaits threads_in_disk_wait();
 /// `include_stderr` its standard error is mixed in, otherwise it is thrown away. nullopt when the program cannot be
 /// started.
 std::optional<std::string> capture_output(const std::vector<std::string>& argv, bool include_stderr);
-
-/// Sleeps this thread for about `micros`, to a fraction of a millisecond where the OS has a high-resolution timer.
-/// For waits that something else then finishes (core/gpu_wait.hpp): the length is approximate.
-void sleep_precise(int64_t micros);
 
 }  // namespace basalt::platform

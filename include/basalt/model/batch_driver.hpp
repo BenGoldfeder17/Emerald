@@ -7,7 +7,6 @@
 // session that cannot batch (batch_ready false) has the batch's windows run in turn.
 #pragma once
 
-#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/graph.hpp"
 #include "basalt/core/window_clock.hpp"
 #include "basalt/log.hpp"
@@ -18,7 +17,6 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <optional>
@@ -63,8 +61,6 @@ struct BatchShared {
     static constexpr uint8_t kSeenOnce = 1, kGraphless = 2;
     GraphLru<uint8_t> seen{kSeen};
     bool graph_short_noted = false;
-    /// --gpu-wait lazy: per-row-count wait estimates for batched decode windows.
-    std::array<core::LazyWait, 129> lazy_batch_{};
 };
 
 class BatchSession : public ModelSession {
@@ -87,7 +83,7 @@ public:
         }
         BatchWindow w;
         std::string err;
-        if (!w.build(reqs, n, batch_rows(), batch_context(), err)) return {Status::Error, who + ": " + err};
+        if (!w.build(reqs, n, batch_capacity(), batch_context(), err)) return {Status::Error, who + ": " + err};
         const cudaStream_t st = batch_stream();
         // every session readies first (what each queues on its own stream runs side by side), then the shared scratch and
         // the caches are the leader's stream's: whatever another session queued has run
@@ -186,7 +182,7 @@ public:
         cudaError_t synced = cudaSuccess;
         {
             core::window_clock::Timer t(core::window_clock::Part::gpu_wait);   // the window's one sync
-            synced = core::stream_sync(st, sh.lazy_batch_[(size_t) std::clamp(w.rows, 0, 128)]);
+            synced = cudaStreamSynchronize(st);
         }
         end.open = false;
         if (!batch_end(synced) || synced != cudaSuccess)
@@ -220,7 +216,7 @@ public:
             return {Status::NotImplemented, who + ": session not ready for split pipeline"};
         BatchWindow w;
         std::string err;
-        if (!w.build(reqs, n, batch_rows(), batch_context(), err)) return {Status::Error, who + ": " + err};
+        if (!w.build(reqs, n, batch_capacity(), batch_context(), err)) return {Status::Error, who + ": " + err};
         const cudaStream_t st0 = batch_stream_stage0();
         for (int i = 0; i < n; ++i)
             if (!ss[(size_t) i]->batch_reserve_stage0(reqs[i], err)) return {Status::Refused, who + ": " + err};

@@ -29,7 +29,6 @@ using namespace detail;
 
 bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     // ======================= QSA =======================
-    const int64_t qsa_index = cur->qsa_slot;
     const core::QsaState& st = ss.qsa_states[qsa_index];
     const core::WeightRef *wq = need(v, "attn_q.weight", err), *wk = need(v, "attn_k.weight", err),
                           *wv = need(v, "attn_v.weight", err), *wo = need(v, "attn_output.weight", err),
@@ -45,9 +44,6 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
         return bf16_proj(m.gemm, wik, m.mixed_bf, m.idx_raw, T, v.name("indexer.k_proj.weight"), err) &&
                bf16_proj(m.gemm, wiq, m.mixed_bf, m.q_idx, T, v.name("indexer.q_proj.weight"), err);
     };
-    // the BF16 product rows (qsa_bf16's K, V, q_full, and the o-projection's) take no LoRA here
-    if (!no_lora(core::kLoopO) || (m.qsa_bf16 && (!no_lora(core::kLoopK) || !no_lora(core::kLoopV) || !no_lora(core::kLoopQ))))
-        return false;
     if (m.qsa_bf16) {
         // q_full, K and V leave the product as BF16 rows; the indexer's two products reuse the plane the first one
         // filled (a native first product fills none: they round the FP16 rows themselves) and stay FP32 (their rows
@@ -73,10 +69,6 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                             : indexer_bf16())) {
             return false;
         }
-        if (!lora(core::kLoopK, m.mixed, N, m.Kc, g.n_head_kv * g.head_dim) ||
-            !lora(core::kLoopV, m.mixed, N, m.Vc, g.n_head_kv * g.head_dim) ||
-            !lora(core::kLoopQ, m.mixed, N, m.Qf, g.n_head * 2 * g.head_dim))
-            return false;
         norm_rope(m.Kc, 512, 256, m.Kc, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0,
                   basalt::kernels::rope_scaling(), m.cs);
     }
@@ -89,10 +81,14 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                                             (p0 + s.page_size - 1) / s.page_size, s, m.cs);
     }
     const basalt::kernels::KvHostPools* host_w = &st.host;
-    if (m.qsa_bf16) {   // the default int8 / FP16 KV
-        kv_append(m.Kb, m.Vb, T, p0, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
-                  st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs,
-                  host_w, staged ? &m.stage : nullptr);
+    if (m.qsa_bf16) {   // the default int8 / FP16 KV or NVFP4
+        if (st.kv_fp4)
+            basalt::kernels::kv_append_fp4_bf16(st.k_q4, st.v_q4, st.page_table, p0, T, m.Kb, m.Vb, s, m.cs,
+                                                host_w, staged ? &m.stage : nullptr);
+        else
+            kv_append(m.Kb, m.Vb, T, p0, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
+                      st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs,
+                      host_w, staged ? &m.stage : nullptr);
     } else if (st.kv_hybrid) {   // K8V4: K INT8 unrotated, V rotated Q4_0 (only V and the output rotate)
         basalt::kernels::fwht256_inplace_cuda(m.Vc, T * 2, m.cs);
         kv_append(m.Kc, m.Kc, T, p0, st.page_table, s.page_size, nullptr, nullptr,
@@ -262,7 +258,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                                                  : core::qsa_attn_pools(st);
     pools.kv_fp4 = st.kv_fp4;
     // the whole chunk on tensor cores, one block per (query, KV head), FP32-level
-    // accuracy but not bitwise (qsa_prompt_attn.hpp). Q4_0 KV (or a shape it does not take): the
+    // accuracy but not bitwise (qsa_prompt_attn.hpp). For a shape it does not take: the
     // decode kernel, 32 queries at a time (K8V4 runs the tensor kernel's mode 3: INT8 K,
     // V dequantized from its q4_0 blocks to fp16 at gather)
     // INT8 / FP16 KV without the rotation, and NVFP4 (fused, where q arrives unrotated): the gate runs in the
@@ -305,6 +301,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     if (!dense_proj(m.gemm, g.native_dense, v, rows_i8 ? nullptr : m.attn_h, T, {{"attn_output.weight", wo, m.bo}}, err,
                     i8::Epilogue::StoreBF16))
         return false;
+    ++qsa_index;
     return true;
 }
 

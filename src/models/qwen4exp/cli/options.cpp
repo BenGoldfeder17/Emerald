@@ -2,9 +2,7 @@
 #include "options.hpp"
 #include "../../../program/cli/help.hpp"
 
-#include "basalt/core/diag.hpp"
 #include "basalt/core/model_file.hpp"
-#include "basalt/model/loop/flags.hpp"
 #include "basalt/model/rope_flags.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/log.hpp"
@@ -77,16 +75,9 @@ std::optional<int> prepare_input_options(Options& o) {
         return 2;
     }
 
-    if ((o.ple_io != "auto" && o.ple_io != "direct" && o.ple_io != "ram" && o.ple_io != "vram") ||
-        o.ple_row_cache < 0 || o.ple_inflight < 1 ||
+    if ((o.ple_io != "direct" && o.ple_io != "ram") || o.ple_row_cache < 0 || o.ple_inflight < 1 ||
         o.ple_inflight > 1024 || !(o.ple_delay_us >= 0)) {
         basalt::log::error("basalt generate", "invalid --ple-io/--ple-row-cache/--ple-inflight/--ple-delay-us");
-        return 2;
-    }
-    if (o.kv.empty()) o.kv = "fp16";
-    if (o.kv == "q4") o.kv = "q4_0";
-    if (o.kv != "fp16" && o.kv != "int8" && o.kv != "q4_0" && o.kv != "nvfp4" && o.kv != "k8v4" && o.kv != "k8v5") {
-        basalt::log::error("basalt generate", "--kv must be fp16, int8, q4_0, nvfp4, k8v4 or k8v5");
         return 2;
     }
     return std::nullopt;
@@ -123,27 +114,6 @@ std::optional<int> validate_generation_options(const Options& o, bool multi_gpu)
         return 2;
     }
 
-    if (std::string le; !model::loop::check_loop_flags(o.loop, le)) {
-        basalt::log::error("basalt generate", "%s", le.c_str());
-        return 2;
-    }
-    if (o.loop.given() && o.loop.passes != 1) {
-        // the loop runs in the verify windows and the batched prompt path of the stage that holds its whole core (a layer
-        // split's cut inside the core is refused where the cut is made, LayerSplit::split_place)
-        const char* why = nullptr;
-        if (!o.cvec_files.empty())
-            why = "--loop-adapter and --control-vector cannot be combined";
-        else if (basalt::core::diagnostics().profile)
-            why = "--loop-adapter does not run with --profile";
-        else if ((!o.serve && (o.spec < 2 || !o.prefill_given)) || o.no_capture || o.graph_only || o.gpu_stages ||
-                 o.gpu_only_full || o.prefill_until > 0)
-            why = "--loop-adapter decodes through the verify windows: pass --spec N and --prefill, or --serve";
-        if (why != nullptr) {
-            basalt::log::error("basalt generate", "%s", why);
-            return 2;
-        }
-    }
-
     // The whole-model graph measurements replay every layer through CUDA0's session, which a layer split carves to
     // CUDA0's own range - the answer would read another stage's state.  Refused here rather than at the call, so
     // the reason is visible before the model is loaded.
@@ -168,6 +138,11 @@ std::optional<int> validate_kv_streaming(const Options& o) {
     return std::nullopt;
 }
 
+std::optional<int> lookup_window(const CommonOptions& o) {
+    if (o.suffix_draft <= 0 || o.spec < 2 || o.mtp_max_t != 0) return std::nullopt;
+    return std::min(o.spec, basalt::kernels::kVerifySegMaxT - 2) + 2;
+}
+
 bool normalize_speculation_options(Options& o) {
     // --serve with --spec 0 or 1: no speculation.  The drafter is not loaded, prompt lookup is off, and every step
     // is a one-token window through the verify path.
@@ -181,9 +156,9 @@ bool normalize_speculation_options(Options& o) {
     // Prompt lookup (the suffix drafter, on by default): the MTP keeps its --spec windows and a lookup window may be
     // up to 2 tokens longer (at most the verifier width); the draft policy (basalt/spec/draft_policy.hpp) takes one only where it pays.
     // --suffix-draft 0 turns it off.
-    if (o.suffix_draft > 0 && o.spec >= 2 && o.mtp_max_t == 0) {
+    if (const auto width = lookup_window(o)) {
         o.mtp_max_t = o.spec;
-        o.spec = std::min(o.spec + 2, 8);   // kVerifySegMaxT
+        o.spec = *width;
     }
     return no_spec;
 }

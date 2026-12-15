@@ -3,10 +3,9 @@
 //   community_row_test                    the built-in cases
 //   community_row_test --apply DIR CASE   writes the case row's run file under DIR and prints its path (community_row_fix_test.py
 //                                         compares the file and its path with what tools/check_benchmarks.py spells)
-//   community_row_test --ids FILE...      prints the id of each row file (the checker's row_id must agree)
+//   community_row_test --ids FILE...      prints the id of each row file (the checker's row_id must agree); "-" reads paths from stdin
 //   community_row_test --dup FILE...      prints "I J" for each row file I that has the setup of an earlier one J (the first such J),
-//                                         for community_row_fix_test.py to compare with the checker
-#include "basalt_version.h"
+//                                         for community_row_fix_test.py to compare with the checker; "-" reads paths from stdin
 #include "basalt/program/community_row.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/program/host_rates.hpp"
@@ -66,12 +65,23 @@ bool read_all(const char* path, std::string& s) {
 
 int main(int argc, char** argv) {
     if (argc >= 2 && (std::strcmp(argv[1], "--dup") == 0 || std::strcmp(argv[1], "--ids") == 0)) {
+        std::vector<std::string> paths;
+        if (argc == 3 && std::strcmp(argv[2], "-") == 0) {
+            char line[4096];
+            while (std::fgets(line, sizeof line, stdin)) {
+                size_t len = std::strlen(line);
+                while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) --len;
+                if (len > 0) paths.emplace_back(line, len);
+            }
+        } else {
+            for (int k = 2; k < argc; ++k) paths.emplace_back(argv[k]);
+        }
         std::vector<CommunityRow> rows;
-        for (int k = 2; k < argc; ++k) {
+        for (const std::string& path : paths) {
             std::string text, err;
             rows.emplace_back();
-            if (!read_all(argv[k], text) || !community_parse_row(text, rows.back(), err)) {
-                std::printf("community_row: %s: %s\n", argv[k], err.c_str());
+            if (!read_all(path.c_str(), text) || !community_parse_row(text, rows.back(), err)) {
+                std::printf("community_row: %s: %s\n", path.c_str(), err.c_str());
                 return 1;
             }
         }
@@ -210,16 +220,6 @@ int main(int argc, char** argv) {
     const auto links = parse_link_rates("noise\npcie_h2d 0000:01:00.0 55.3\npcie_h2d 0000:02:00.0 bad\npcie_h2d 0000:03:00.0 27.9\n");
     check(links.size() == 2 && links[0].second == 55.3 && normalize_bus_id(links[1].first) == normalize_bus_id("00000000:03:00.0"),
           "parse_link_rates keeps the good lines, bus ids compare across domain widths");
-
-    // the probe's integrated GPUs: their own lines beside the copy speeds, matched to the bus id another API spells
-    {
-        const std::string probe = "pcie_h2d 000F:01:00.0 123.2\nintegrated 000F:01:00.0\npcie_h2d 0000:02:00.0 55.3\nintegrated\n";
-        const auto integrated = parse_integrated(probe);
-        check(integrated.size() == 1 && integrated[0] == "000F:01:00.0", "parse_integrated keeps the lines that name a bus id");
-        check(parse_link_rates(probe).size() == 2, "parse_link_rates reads past the integrated lines");
-        check(has_bus_id(integrated, "0000000f:01:00.0") && !has_bus_id(integrated, "0000:02:00.0") && !has_bus_id({}, "000F:01:00.0"),
-              "has_bus_id compares across domain widths and letter case");
-    }
 
     // the setup rule: a row with no figure of its own matches (an old row lacks cpu), a different system does not
     {

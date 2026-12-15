@@ -1,6 +1,6 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
-#include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "context.hpp"
 #include "pin_plan.hpp"
 
@@ -83,7 +83,7 @@ int resident_plan(Context& context) {
         const auto& lay = basalt::kernels::cpu::expert_layout();
         for (int64_t l = 0; l < g.n_layers; ++l)
             for (int64_t e = 0; e < g.n_expert; ++e) {
-                const uint64_t b = lay.blob_bytes(l);
+                const uint64_t b = lay.blob_size(l, e);
                 total += b;
                 if (srcp->pinned(l, e)) pinned += b;
             }
@@ -102,9 +102,18 @@ int resident_plan(Context& context) {
     // refills after the prompt, and the refill is the PCIe link's.  When experts stream from RAM, every chunk streams
     // them again, so fewer, longer chunks read faster and that card keeps the larger cap; so do cards in a mode of their
     // own (gpu-mode peer, layer split).
+    // STQ PAIR1 packs dequantize routed experts to FP16 per chunk, so splitting a ~16K-24K prompt into two chunks
+    // doubles expert dequant and GEMM launch work; allow up to 32768 tokens per chunk (bounded by lendable cache slots).
+    const auto& ex_lay = basalt::kernels::cpu::expert_layout();
+    bool stq_dequant = false;
+    if (ex_lay.native) {
+        for (const auto& lf : ex_lay.fmt)
+            if (basalt::kernels::cpu::stq_pair_supported(lf.gu_type)) { stq_dequant = true; break; }
+    }
     const bool experts_in_vram = cache_fill_bytes >= expert_total_bytes;
-    const int64_t kMaxAutoChunk = o.gpus.cards.size() <= 1 && experts_in_vram ? 16384
-                                  : basalt::kernels::cpu::expert_layout().max_blob > (3u << 19) ? 65536 : 16384;
+    const int64_t kMaxAutoChunk = o.gpus.cards.size() <= 1 && experts_in_vram
+                                      ? (stq_dequant ? 32768 : 16384)
+                                      : ex_lay.max_blob > (3u << 19) ? 65536 : (stq_dequant ? 32768 : 16384);
     int64_t auto_ceiling = std::max<int64_t>(8192, std::min<int64_t>(o.prefill_auto_max, o.max_context));
     if (o.prefill_auto_fit && !o.resident_cpu_experts) auto_ceiling = 8192;
     // The peer tiers' fill (gpu-mode peer, the shared driver over TierPeers): 0, or the start's exit code.  With
@@ -133,6 +142,8 @@ int resident_plan(Context& context) {
         };
         // the prompt stages, when the split is still wanted with its stages laid out (prompt_split cuts their layers)
         in.stages = context.split_want != nullptr && *context.split_want && context.pstages != nullptr && !context.pstages->empty();
+        // copies need the RAM copy behind them: an exclusive tier's experts have none
+        in.copies = !o.peer_exclusive;
         context.peers->set_open(in);
         if (!context.peers->peer_open(o.gpus, err)) {
             basalt::log::error("basalt", "%s", err.c_str());
@@ -145,7 +156,7 @@ int resident_plan(Context& context) {
     basalt::core::FileCache file_cache;
     for (int64_t l = 0; l < g.n_layers; ++l)
         file_cache.layer_bytes = std::max<uint64_t>(file_cache.layer_bytes,
-                                                    (uint64_t) g.n_expert * basalt::kernels::cpu::expert_layout().blob_bytes(l));
+                                                    basalt::kernels::cpu::expert_layout().layer_total_bytes(l));
     // --serve: free places in the RAM copy take the evicted experts (no exchange buffers)
     const bool adapt_fast_on = o.serve && o.adapt_every > 0 && o.adapt_swaps > 0;
     // ---- the host buffers serving takes at its peak, before the RAM copy reads the free memory: RAM held for the prompt
@@ -178,59 +189,10 @@ int resident_plan(Context& context) {
         }
         if (!ok) return fatal_start_error("out of host memory for the prompt path's and the checkpoints' buffers");
     }
-    // --ple-io vram (and default auto under --serve when every expert already fits in VRAM with headroom):
-    // place the n-gram table in free GPU VRAM after the expert cache is sized and filled so it never steals
-    // slots from experts; loaded in the start's one pass with zero host RAM footprint.
-    uint64_t ple_vram_pending = 0;
-    uint64_t fb_before_ple = 0;
-    const bool all_experts_vram = stages.empty() && o.peer_devices.empty() && expert_total_bytes > 0 &&
-                                  cache_fill_bytes >= expert_total_bytes;
-    const bool ple_vram_explicit = o.ple_io == "vram";
-    const bool ple_vram_auto = (!o.ple_io_given || o.ple_io == "auto") && o.serve && o.ple_delay_us <= 0 && all_experts_vram;
-    if ((ple_vram_explicit || ple_vram_auto) && context.ple_table != nullptr && context.ple_table->is_open()) {
-        size_t fb0 = 0, tb0 = 0;
-        if (basalt::core::gpu_mem_info(&fb0, &tb0) == cudaSuccess) fb_before_ple = (uint64_t) fb0;
-        else (void) cudaGetLastError();
-        const uint64_t reserve_est = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + (1536ull << 20);
-        const uint64_t own_4k = all_experts_vram ? basalt::prefill::Prefill::bytes_needed(g, ss, 4096) : 0;
-        std::string note;
-        if (!context.ple_table->promote_vram(context.reads, reserve_est + own_4k, err, &note)) {
-            if (!err.empty()) return fatal_start_error(err);
-            if (ple_vram_explicit) basalt::log::warn("basalt generate", "%s", note.c_str());
-        } else {
-            ple_vram_pending = context.ple_table->table_bytes();
-            basalt::log::info("basalt generate", "%s%s", ple_vram_auto ? "auto " : "", note.c_str());
-        }
-    }
-    // Single-GPU all-resident fast path: when every expert sits in VRAM and free VRAM holds own prompt buffers
-    // (at least a 4K-token chunk beyond the reserve and late allocations), prompts run in free VRAM with zero
-    // cache loans and zero upfront RAM copy of already-VRAM-resident experts.
-    bool all_resident_own_prompt = false;
-    uint64_t own_prompt_elastic_room = 0;
-    if (stages.empty() && o.peer_devices.empty() && expert_total_bytes > 0 && cache_fill_bytes >= expert_total_bytes) {
-        size_t fb = 0, tb = 0;
-        if (basalt::core::gpu_mem_info(&fb, &tb) == cudaSuccess) {
-            uint64_t fb_eff = (uint64_t) fb;
-            if (ple_vram_pending > 0 && fb_before_ple > ple_vram_pending)
-                fb_eff = std::min<uint64_t>(fb_eff, fb_before_ple - ple_vram_pending);
-            const uint64_t reserve_est = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + (1536ull << 20);
-            const uint64_t own_4k = basalt::prefill::Prefill::bytes_needed(g, ss, 4096);
-            if (fb_eff > reserve_est && fb_eff - reserve_est >= own_4k) {
-                all_resident_own_prompt = true;
-                // xcache.elastic_bytes() already includes vram_reserve_mib and kGraphHeadroom; ~512 MiB loads after resident_plan
-                own_prompt_elastic_room = (uint64_t) fb > (512ull << 20) ? (uint64_t) fb - (512ull << 20) : 0;
-                basalt::log::info("basalt generate",
-                                  "all experts resident in VRAM with %.2f GiB free: prompt path uses free VRAM (no RAM copy)",
-                                  (double) fb_eff / 1073741824.0);
-            }
-        } else {
-            (void) cudaGetLastError();
-        }
-    }
     // the GPU cache's last slots are lent to the prompt path (and the elastic KV): their experts are kept in RAM too
     int64_t lend_from = -1;
     int64_t lend_chunk = o.prefill_chunk;
-    if (!all_resident_own_prompt && o.prefill_chunk > 0 && d_res != nullptr && xcache.slots() > 0) {
+    if (o.prefill_chunk > 0 && d_res != nullptr && xcache.slots() > 0) {
         int64_t chunk = o.prefill_chunk;
         const int64_t k = serve_loans::plan_lend(chunk, xcache, g, ss, o.prefill_auto, auto_ceiling,
                                                 (int) auto_lend_pct);
@@ -248,28 +210,13 @@ int resident_plan(Context& context) {
             const int32_t slot = stp->cache.slot_of(pr.first, pr.second);
             if (slot < 0) continue;
             if (slot < first) stage_held.push_back(pr);
-            else stage_lent_bytes += basalt::kernels::cpu::expert_layout().blob_bytes(pr.first);
+            else stage_lent_bytes += basalt::kernels::cpu::expert_layout().blob_size(pr.first, pr.second);
         }
     }
     // the elastic KV's tail keeps its experts in RAM too (a slot lent to the KV becomes a CPU miss read from RAM),
-    // below it the prompt path's lend region as before: the RAM decides how far down that goes, as it does today.
-    // When every expert is in VRAM and free VRAM holds own prompt buffers, only the elastic KV bytes beyond that
-    // remaining free VRAM room can spill into the cache's tail slots.
-    int64_t eff_kv_tail_slots = kv_tail_slots;
-    if (all_resident_own_prompt && eff_kv_tail_slots > 0) {
-        const uint64_t need = (uint64_t) std::max<int64_t>(0, xcache.elastic_bytes());
-        if (need <= own_prompt_elastic_room) {
-            eff_kv_tail_slots = 0;
-        } else if (xcache.valid()) {
-            const int64_t spill =
-                (int64_t) std::min<uint64_t>((uint64_t) xcache.full_bytes(), need - own_prompt_elastic_room);
-            eff_kv_tail_slots = std::min<int64_t>(
-                eff_kv_tail_slots, xcache.full_slots() - xcache.slots_within(xcache.full_bytes() - spill));
-        }
-    }
-    if (eff_kv_tail_slots > 0)
-        lend_from = lend_from >= 0 ? std::max<int64_t>(0, lend_from - eff_kv_tail_slots)
-                                   : xcache.slots() - eff_kv_tail_slots;
+    // below it the prompt path's lend region as before: the RAM decides how far down that goes, as it does today
+    if (kv_tail_slots > 0)
+        lend_from = lend_from >= 0 ? std::max<int64_t>(0, lend_from - kv_tail_slots) : xcache.slots() - kv_tail_slots;
     // ---- the start-up picks for the settings the user left out (peer-exclusive, resident RAM, pool affinity and
     // size): one pure rule over what this machine and pack have, so a given setting is never replaced.  The pool is
     // built here, with the picks.
@@ -344,7 +291,7 @@ int resident_plan(Context& context) {
             if (o.serve) { std::printf("%s\n", line.c_str()); std::fflush(stdout); }
             else basalt::log::info("basalt generate", "%s", line.c_str());
         }
-        auto& pool = pool_store.emplace(plan.pool_workers, affinity);
+        auto& pool = pool_store.emplace(cpu::PoolCount{plan.pool_workers, plan.pool_workers_low}, affinity);
         if (pool.is_hybrid() && pool.affinity() != cpu::PoolAffinity::All) {
             const char* aff_str = pool.affinity() == cpu::PoolAffinity::PCores ? "p-cores" : "auto";
             basalt::log::info("basalt generate", "hybrid CPU detected (%d P-cores / %d threads, %d E-cores), pool workers: %d, affinity: %s",
@@ -367,7 +314,7 @@ int resident_plan(Context& context) {
             for (int64_t e = 0; e < g.n_expert; ++e)
                 if (peer.has(l, e)) {
                     peer_only.emplace_back((int32_t) l, (int32_t) e);
-                    peer_only_bytes += basalt::kernels::cpu::expert_layout().blob_bytes(l);
+                    peer_only_bytes += basalt::kernels::cpu::expert_layout().blob_size(l, e);
                 }
     }
 

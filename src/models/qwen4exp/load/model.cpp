@@ -1,6 +1,5 @@
 #include "basalt/core/load_progress.hpp"
 #include "basalt/model/rope_flags.hpp"
-#include "basalt/models/qwen4exp/loop_hooks.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "models/qwen4exp/meta.hpp"
 #include "context.hpp"
@@ -72,49 +71,21 @@ int model(Context& context) {
                                  "--serve also takes 0) and --prefill CHUNK", o.model.c_str());
             return 2;
         }
-        if (o.embedding_gpu && o.gpus.cards.size() > 1) {
-            basalt::log::error("basalt generate", "--embedding-gpu keeps the token embedding on the main card's VRAM: the "
-                                 "other cards would read it peer-to-peer, which is not supported: run on one GPU");
-            return 2;
-        }
         const auto embed_t0 = std::chrono::steady_clock::now();
-        if (!native_embed.load(o.native_shards, g.n_embd, 248320, o.embedding_gpu, reads, err)) {
+        if (!native_embed.load(o.native_shards, g.n_embd, 248320, reads, err)) {
             return fatal_start_error(err);
         }
         basalt::core::set_native_embed(&native_embed);
-        if (o.embedding_gpu)
-            basalt::log::info("basalt generate", "%s %s (largest blob %.2f MB), token embedding "
-                                 "%s in VRAM (%.0f MiB, --embedding-gpu, %.1f s)",
-                         o.model.c_str(), g.dense() ? "dense, no experts" : "experts", (double) basalt::kernels::cpu::expert_layout().max_blob / 1e6,
-                         basalt::ggml_type_name((uint32_t) native_embed.type()), (double) native_embed.bytes() / 1048576.0,
-                         std::chrono::duration<double>(std::chrono::steady_clock::now() - embed_t0).count());
-        else
-            basalt::log::info("basalt generate", "%s %s (largest blob %.2f MB), token embedding "
-                                 "%s in mapped host memory (%.0f MiB, %.1f s), its first %lld rows in VRAM (%.1f MiB)",
-                         o.model.c_str(), g.dense() ? "dense, no experts" : "experts", (double) basalt::kernels::cpu::expert_layout().max_blob / 1e6,
-                         basalt::ggml_type_name((uint32_t) native_embed.type()), (double) native_embed.bytes() / 1048576.0,
-                         std::chrono::duration<double>(std::chrono::steady_clock::now() - embed_t0).count(),
-                         (long long) native_embed.hot_rows(), (double) native_embed.hot_bytes() / 1048576.0);
+        basalt::log::info("basalt generate", "%s %s (largest blob %.2f MB), token embedding "
+                             "%s in mapped host memory (%.0f MiB, %.1f s), its first %lld rows in VRAM (%.1f MiB)",
+                     o.model.c_str(), g.dense() ? "dense, no experts" : "experts", (double) basalt::kernels::cpu::expert_layout().max_blob / 1e6,
+                     basalt::ggml_type_name((uint32_t) native_embed.type()), (double) native_embed.bytes() / 1048576.0,
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - embed_t0).count(),
+                     (long long) native_embed.hot_rows(), (double) native_embed.hot_bytes() / 1048576.0);
     }
     // Tensors served from the source tensors are not also loaded into the weight arena.
     std::set<std::string> skip;
-    {
-        if (!basalt::core::NativeDense::served_names(o.native_shards, true, skip, err)) {
-            return fatal_start_error(err);
-        }
-        // the projections the pack holds as int8 copies are served from those (meta.dense_i8; an int8-only pack has
-        // no GGUF blocks for them)
-        if (const basalt::core::Json* di = context.model_file->meta().get("dense_i8"))
-            if (const basalt::core::Json* t = di->get("tensors"))
-                for (const auto& kv : t->members)
-                    if (basalt::core::NativeDense::projection_name(kv.first)) skip.insert(kv.first);
-        skip.insert("output.weight");
-        // a PLE key the dense index holds in BF16 stays in the arena
-        if (!basalt::core::NativeDense::keep_unquantized_ple_key(pack_files, skip, err)) {
-            return fatal_start_error(err);
-        }
-        skip.insert("token_embd.weight");
-    }
+    if (!arena_skip(o.native_shards, context.model_file->meta(), pack_files, skip, err)) return fatal_start_error(err);
     std::vector<std::pair<int32_t, int32_t>> profile;
     double peer_hot_share = 0;   // the peer's share of the hot pairs the profile was reordered for (0: none)
     if (!o.expert_profile.empty()) {
@@ -162,19 +133,6 @@ int model(Context& context) {
     // in `profile` below).  Empty without --expert-profile-save.
     std::vector<std::pair<int32_t, int32_t>> profile_loaded;
     if (!o.expert_profile_save.empty()) profile_loaded = profile;
-
-    // the looped adapter's checkpoint, read before the layer split: the split prices its extra passes and keeps its core
-    // whole on one card
-    basalt::model::loop::Checkpoint loop_ck;
-    if (o.loop.given()) {
-        if (!basalt::core::loop_checkpoint_read(o.loop.adapter, o.loop.passes, g, loop_ck, err)) {
-            basalt::log::error("basalt generate", "%s", err.c_str());
-            return 2;
-        }
-        basalt::log::info("basalt generate", "experimental: looped adapter %s (%d passes)",
-                          o.loop.adapter.c_str(), loop_ck.cfg.passes);
-        context.loop_ck = &loop_ck;
-    }
 
     context.g = &g;
     context.K = &K;

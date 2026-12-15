@@ -30,8 +30,10 @@ class Shared:
         self.max_payload = 256 << 20
         self.trusted_origins: list[str] = []
         self.allowed_hosts: list[str] = []
+        self.health_loading_503 = False               # --health-loading 503: /health answers 503 while a model loads
         self.host_names: set[str] = set(LOOPBACK_NAMES)
         self.telemetry = None
+        self.settings_view: dict = {}                 # the --config file and command line, secrets dropped, for /api/salty/config
 
 
 @dataclass

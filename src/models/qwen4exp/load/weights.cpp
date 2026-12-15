@@ -1,7 +1,5 @@
-#include "basalt/models/qwen4exp/loop_hooks.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
-#include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
 #include "basalt/core/loader.hpp"
@@ -29,7 +27,7 @@ int weights(Context& context) {
     // and every expert (what the RAM and VRAM checks below weigh; the start's total is what its pass places).
     uint64_t model_bytes = 0, expert_total_bytes = 0, cuda0_fixed_bytes = 0;   // the latter: all but the cache fill
     for (int64_t l = 0; l < g.n_layers; ++l)
-        expert_total_bytes += (uint64_t) g.n_expert * basalt::kernels::cpu::expert_layout().blob_bytes(l);
+        expert_total_bytes += basalt::kernels::cpu::expert_layout().layer_total_bytes(l);
     // The default expert mode copies every expert into RAM and keeps it there, so a machine that cannot hold them
     // would swap until it froze.  Refuse before anything is allocated.  (A shared arena may already be in RAM.)
     if (!o.mmap_experts && o.shared_expert_arena.empty()) {
@@ -46,16 +44,18 @@ int weights(Context& context) {
     // CUDA0's int8 projections: those of its layers (a layer split: those before the first stage's) and any outside a layer
     const DenseI8& dense_i8 = *context.dense_i8;
     const int64_t i8_hi = multi_gpu ? (*context.split_at)[0] : g.n_layers;
-    uint64_t dense_bytes = 0, mtp_bytes = 0, head_bytes = 0;
+    uint64_t dense_bytes = 0, mtp_bytes = 0;
+    basalt::core::NativeHead::Form head_form;
     std::set<std::string> index_names;
     for_each_index_name(pack_files.index, [&](const std::string& n) { index_names.insert(n); });
     const bool planned =
         basalt::core::NativeDense::plan_bytes(o.native_shards, true, 0, -1, dense_bytes, err) &&
-        basalt::core::NativeHead::plan_bytes(o.native_shards, *context.model_file, head_bytes, err) &&
+        basalt::core::NativeHead::plan_form(o.native_shards, *context.model_file, head_form, err) &&
         (o.mtp.empty() || o.spec < 2 ||
          basalt::core::MtpDrafter::plan_bytes(basalt::core::MtpFiles::from(srcs),
                                               basalt::core::MtpDrafter::draft_geometry(basalt::core::MtpFiles::from(srcs), g),
                                               mtp_bytes, err));
+    const uint64_t head_bytes = head_form.bytes();
     uint64_t df_bytes = 0;
     if (planned && !o.dflash2.empty() && o.spec >= 2) {
         basalt::core::Dflash2Config dc;
@@ -82,6 +82,8 @@ int weights(Context& context) {
     if (planned) {
         // a layer split loads each stage's layers (the dense bytes partition) and the drafter's own copy of the head
         const bool draft_head = multi_gpu && !o.mtp.empty() && o.spec >= 2;
+        context.cuda0_post_sessions_bytes =
+            mtp_bytes + (multi_gpu ? (draft_head ? head_bytes : 0) : head_bytes) + df_bytes + dm_bytes;
         cuda0_fixed_bytes = pool_bytes + dense_bytes + head_bytes + (draft_head ? head_bytes : 0) + mtp_bytes + df_bytes +
                             dm_bytes +
                             dense_i8.bytes(0, i8_hi, true) +
@@ -219,26 +221,6 @@ int weights(Context& context) {
             return 2;
         }
     }
-    // the looped adapter, also before session_init: the sessions carry its extra passes' state slots.  This frame lives
-    // as long as the engine (the phases after it run inside it), so its tables stay until the model goes.
-    basalt::model::loop::Adapter loop_adapter;
-    if (context.loop_ck != nullptr) {
-        std::string summary, le;
-        // on the card whose stage runs the core: a layer split's later stage reads its tables from its own memory
-        const int loop_dev = multi_gpu ? basalt::core::loop_device(context.loop_ck->cfg, *context.split_at, *context.split_devs,
-                                                                   g.n_layers)
-                                       : -1;
-        {
-            const basalt::core::OnDevice on(loop_dev);
-            if (!basalt::core::loop_adapter_upload(*context.loop_ck, loop_adapter, summary, le)) {
-                basalt::log::error("basalt generate", "%s", le.c_str());
-                return 2;
-            }
-        }
-        *context.loop_ck = {};   // the host tables are on the card now
-        if (loop_dev >= 0) summary += ", on CUDA" + std::to_string(loop_dev) + " (the stage that runs the core)";
-        basalt::log::info("basalt generate", "loop adapter %s", summary.c_str());
-    }
     if (o.max_context < (int64_t) o.tokens.size() + o.max_new) {
         basalt::log::error("basalt generate", "--max-context %lld cannot hold %zu prompt + %lld new tokens",
                      (long long) o.max_context, o.tokens.size(), (long long) o.max_new);
@@ -274,7 +256,6 @@ int weights(Context& context) {
     context.mrope_host = &mrope_host;
     context.cvec_summary = &cvec_summary;
     context.ss = &ss;
-    context.loop = loop_adapter.on() ? &loop_adapter : nullptr;
     context.sbuf = &sbuf;
     context.main_stream = &main_stream;
     context.main_cs = &main_cs;

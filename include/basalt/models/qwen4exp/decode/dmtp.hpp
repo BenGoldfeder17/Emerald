@@ -17,11 +17,11 @@
 // scoring is skipped.
 #pragma once
 
-#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2_vocab_map.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/qwen4exp/decode/native_head.hpp"
 
 #include <cuda_runtime.h>
 
@@ -31,7 +31,6 @@
 
 namespace basalt::core {
 
-class NativeHead;
 
 /// The drafter's projections on the device.  Rounding changes the drafts; the target verifies each one.  Nvfp4: the
 /// interleaved q/gate, k, v, o, gate, up and down in NVFP4 planes rounded from their Q8_0 (an fp16 scale per 32 values),
@@ -75,9 +74,10 @@ public:
               int64_t ctx_cells, DmtpWeights wf, std::string& err);
     /// The target's head (Q8_0 rows the native MMVQ takes) and its vocabulary.
     bool bind(const NativeHead* head, int64_t n_vocab, std::string& err);
-    /// The device bytes `bind` allocates for `head` after `load`: the int8 head's top-k scratch (and map), the Q8_0
-    /// 2-bit screen, or the logits and their log-prob scratch.
-    uint64_t bind_bytes(const NativeHead& head, int64_t n_vocab) const;
+    /// The device bytes `bind` allocates after a `load` of this config and draft vocabulary, for a head of this form and
+    /// `n_vocab` rows: the int8 head's top-k scratch (and map), the Q8_0 2-bit screen, or the logits and their log-prob
+    /// scratch. From the pack and the flags alone: the start sizes its expert cache beside it, and --gpu-plan counts it.
+    static uint64_t bind_bytes(const DmtpConfig& c, const FileRange& vocab, int64_t n_embd, const NativeHead::Form& head, int64_t n_vocab);
     /// A request's prompt: its latest tokens the list lacks take context rows (with a draft vocabulary).
     void note_prompt(const int32_t* ids, int64_t n);
     bool on() const { return loaded_; }
@@ -212,7 +212,7 @@ private:
     void* hq_ = nullptr;
     void *screen_ = nullptr, *screen_scr_ = nullptr;   // the head's 2-bit copy and its scratch (a Q8_0 head)
     void* topk_scr_ = nullptr;   // head_i8 top-k scratch
-    const int8_t* i8_codes_ = nullptr;
+    const uint8_t* i8_planes_ = nullptr;   // the int8 head as bit planes (NativeHead::i8p)
     const float* i8_scales_ = nullptr;
     FileRange vocab_;
     Dflash2VocabMap vocab_map_;
@@ -229,7 +229,6 @@ private:
     const float* t1_prob_ = nullptr;    ///< its chance, device
     const float* h_mtp_src_ = nullptr;  ///< the MTP's captured pre-head hidden (the conditioner's input)
     std::vector<cudaGraphExec_t> gexec_;   ///< per session: the captured draft round (the rings bake in)
-    LazyWait lazy_draft_;
     int64_t att_cells_ = 0;
     // the case dump (--exp dmtp_case=PATH): the context rows' taps and positions shadowed on the host while it waits
     // for the trigger round, then that round's rows beside them, written once

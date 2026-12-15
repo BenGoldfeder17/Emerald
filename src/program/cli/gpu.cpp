@@ -1,7 +1,6 @@
 #include "gpu.hpp"
 
 #include "basalt/core/card_link.hpp"
-#include "basalt/core/gpu_wait.hpp"
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/multi_gpu.hpp"
@@ -9,6 +8,7 @@
 #include "basalt/platform/system.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/program/options.hpp"
+#include "../generate/session_model.hpp"
 
 #include <cstdio>
 #include <cuda_runtime.h>
@@ -35,58 +35,58 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
     const std::vector<bp::GpuCard> visible = bp::visible_gpus(known);
     bp::GpuChoice choice = bp::choose_gpus(spec, mode, o.gpu_share, visible, known);
     if (choice.error.empty() && adapter != nullptr) choice.error = bp::check_gpu_modes(choice, o.model_name, adapter->gpu_modes(), visible);
+    // the cards the load receives: with several (and for the dry run), each one's free memory before anything is loaded;
+    // the shares as given
+    auto take_cards = [&](bool read_free) -> bool {
+        bp::apply_gpus(visible, choice.cards);
+        int seen = 0;
+        if (cudaGetDeviceCount(&seen) != cudaSuccess || seen < (int) choice.cards.size()) {
+            (void) cudaGetLastError();
+            choice.error = "gpu " + (o.gpu.empty() ? std::string("0") : o.gpu) + ": CUDA sees " + std::to_string(seen) + " of the " +
+                           std::to_string(choice.cards.size()) + " GPUs chosen";
+            return false;
+        }
+        basalt::model::GpuCards& gc = o.gpus;
+        gc = {};
+        gc.mode = choice.mode;
+        gc.given = choice.shares;
+        gc.diag_cut = o.diag_gpu_cut;
+        gc.diag_same = o.diag_gpu_same;
+        for (size_t d = 0; d < choice.cards.size(); ++d) {
+            const int i = choice.cards[d];
+            basalt::model::GpuCards::Card c;
+            c.device = (int) d;
+            c.info = (size_t) i < visible.size() ? visible[(size_t) i] : bp::GpuCard{};
+            c.index = i;
+            c.label = bp::gpu_label(visible, i);
+            if (read_free) {   // with what the start replaces counted free (--plan-reclaim-mib), up to the card's memory
+                const uint64_t free = basalt::core::card_free_bytes((int) d), add = bp::reclaim_of(o.plan_reclaim, i);
+                c.free = c.info.vram > free ? std::min(free + add, c.info.vram) : free + (c.info.vram ? 0 : add);
+            }
+            gc.cards.push_back(c);
+            chosen_cards.push_back(c.info);
+        }
+        return true;
+    };
     if (o.gpu_plan) {
+        // the dry run of the start on the chosen cards: a context on each and its free memory, nothing allocated past them
+        std::string memory;
+        if (choice.error.empty() && adapter != nullptr && take_cards(true))
+            memory = generate::memory_plan_json(o, *adapter);
         std::string lossy;
         for (const auto& f : o.lossy) lossy += (lossy.empty() ? "" : ",") + f.flag;
         std::printf("%s\n", bp::gpu_plan_json(visible, choice, o.arch, o.quality_flags, o.quality_window, o.plan_spec, o.max_context,
-                                             o.model_name, lossy, o.community_kv).c_str());
+                                             o.model_name, lossy, o.community_kv,
+                                             adapter != nullptr ? model::kv_formats_json(adapter->kv_formats()) : std::string(),
+                                             memory).c_str());
         return choice.error.empty() ? 0 : 2;
     }
     if (!choice.error.empty()) { basalt::log::error("basalt", "%s", choice.error.c_str()); return 2; }
     for (const std::string& s : choice.notes) basalt::log::info("basalt", "%s", s.c_str());
     if (!choice.warning.empty()) basalt::log::warn("basalt", "%s", choice.warning.c_str());
-    bp::apply_gpus(visible, choice.cards);
-    int seen = 0;
-    if (cudaGetDeviceCount(&seen) != cudaSuccess || seen < (int) choice.cards.size()) {
-        basalt::log::error("basalt", "gpu %s: CUDA sees %d of the %zu GPUs chosen", o.gpu.empty() ? "0" : o.gpu.c_str(),
-                           seen, choice.cards.size());
-        return 2;
-    }
-    // --gpu-wait: each chosen card's context is made here, first, with the schedule flag (later inits keep it); lazy
-    // keeps CUDA's own wait and sleeps before it (core/gpu_wait.hpp)
-    {
-        basalt::core::GpuWait wait = basalt::core::GpuWait::Auto;
-        (void) basalt::core::parse_gpu_wait(o.gpu_wait, wait);   // checked where it was parsed
-        basalt::core::set_gpu_wait(wait);
-        if (wait == basalt::core::GpuWait::Spin || wait == basalt::core::GpuWait::Yield || wait == basalt::core::GpuWait::Block) {
-            const unsigned flag = wait == basalt::core::GpuWait::Block ? cudaDeviceScheduleBlockingSync
-                                  : wait == basalt::core::GpuWait::Yield ? cudaDeviceScheduleYield : cudaDeviceScheduleSpin;
-            for (int d = 0; d < (int) choice.cards.size(); ++d)
-                if (const cudaError_t e = cudaInitDevice(d, flag, cudaInitDeviceFlagsAreValid); e != cudaSuccess) {
-                    basalt::log::warn("basalt", "--gpu-wait %s: CUDA%d kept its default wait (%s)", o.gpu_wait.c_str(), d, cudaGetErrorString(e));
-                    (void) cudaGetLastError();
-                }
-        }
-        if (wait != basalt::core::GpuWait::Auto) basalt::log::info("basalt", "gpu wait: %s", o.gpu_wait.c_str());
-    }
-    // the cards the load receives: with several, each one's free memory before anything is loaded; the shares as given
+    // (one card: no context made here)
+    if (!take_cards(choice.cards.size() > 1)) { basalt::log::error("basalt", "%s", choice.error.c_str()); return 2; }
     basalt::model::GpuCards& gc = o.gpus;
-    gc = {};
-    gc.mode = choice.mode;
-    gc.given = choice.shares;
-    gc.diag_cut = o.diag_gpu_cut;
-    gc.diag_same = o.diag_gpu_same;
-    for (size_t d = 0; d < choice.cards.size(); ++d) {
-        const int i = choice.cards[d];
-        basalt::model::GpuCards::Card c;
-        c.device = (int) d;
-        c.info = (size_t) i < visible.size() ? visible[(size_t) i] : bp::GpuCard{};
-        c.index = i;
-        c.label = bp::gpu_label(visible, i);
-        if (choice.cards.size() > 1) c.free = basalt::core::card_free_bytes((int) d);   // (one card: no context made here)
-        gc.cards.push_back(c);
-        chosen_cards.push_back(c.info);
-    }
     int drv = 0, rt = 0;
     (void) cudaDriverGetVersion(&drv);
     (void) cudaRuntimeGetVersion(&rt);
@@ -114,10 +114,11 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
             continue;
         }
         basalt::log::info("basalt", "gpu %zu is integrated: cudaMemGetInfo %llu MiB free of %llu MiB; host RAM %llu MiB available "
-                                    "of %llu MiB; --vram-reserve-mib %d",
+                                    "of %llu MiB; --vram-reserve-mib %s",
                           d, (unsigned long long) (free_b >> 20), (unsigned long long) (total_b >> 20),
                           (unsigned long long) (basalt::platform::available_memory() >> 20),
-                          (unsigned long long) (basalt::platform::total_physical_memory() >> 20), o.vram_reserve_mib);
+                          (unsigned long long) (basalt::platform::total_physical_memory() >> 20),
+                          o.vram_reserve_given ? std::to_string(o.vram_reserve_mib).c_str() : "unset (the model's default)");
     }
     // a split hands a window's activations from one card to the next and a peer reads its experts device to device: both
     // want peer access, which every pair opts into once per process
