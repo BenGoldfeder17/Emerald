@@ -86,7 +86,7 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
     }
     // an integrated GPU has no power limit NVML reads (the system's is not the GPU's): no warning, the table says unknown.
     // Under --community a discrete GPU cannot use --power-label; the community-row check below reports any unread limit.
-    const bool primary_integrated = have_primary && primary.vram_gib <= 0;
+    const bool primary_integrated = have_primary && integrated_gpu(hw, primary_bus, primary);
     if (power == "unknown" && !primary_integrated && !o.community)
         basalt::log::warn("basalt-bench", "the power limit could not be read; pass --power-label W");
 
@@ -198,16 +198,15 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
                 gpu_err = "NVML could not read the GPU at " + id;
                 break;
             }
-            // NVML gives an integrated GPU no memory size and no power limit: its memory is the machine's, and
-            // its power is the submitter's to state, since the SoC's limit is not the GPU's
-            const bool integrated = g.vram_gib <= 0;
+            // NVML reads no power limit for an integrated GPU: its power is the submitter's to state, since the SoC's
+            // limit is not the GPU's. Its memory is its own where NVML gives it a size, else the machine's.
+            const bool integrated = integrated_gpu(hw, id, g);
             if (integrated) {
-                g.vram_gib = (double) ram_b / (double) (1ull << 30);
+                if (g.vram_gib <= 0) g.vram_gib = (double) ram_b / (double) (1ull << 30);
                 g.power_enforced_w = o.power_label.empty() ? -1 : std::atof(o.power_label.c_str());
                 g.pcie_gen = g.pcie_width = -1;   // no PCIe link: NVML's answer for one is not a link
                 if (g.power_enforced_w <= 0) {
-                    gpu_err = "the GPU at " + id + " is integrated and NVML reads no power limit for it: pass --power-label W "
-                              "with the system's power limit";
+                    gpu_err = integrated_power_refusal(id);
                     break;
                 }
             }
@@ -498,14 +497,15 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
                               edit.path.c_str());
             if (!edit.notes.empty())
                 basalt::log::info("basalt-bench", "its notes were kept: \"%s\". Check they still apply to this run", edit.notes.c_str());
-            basalt::log::info("basalt-bench", "review the file, commit it and open a pull request (docs/community.md)");
+            basalt::log::info("basalt-bench", "share the COMMUNITY ROW above in a Benchmarks discussion at https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks (see BENCHMARKS.md)");
         } else if (added) {
-            basalt::log::info("basalt-bench", "the run was written to %s; review it, commit it and open a pull request (docs/community.md)",
+            basalt::log::info("basalt-bench", "the run was written to %s; share the COMMUNITY ROW above in a Benchmarks discussion at https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks (see BENCHMARKS.md)",
                               edit.path.c_str());
+        } else if (o.community_dir.empty()) {
+            basalt::log::info("basalt-bench", "paste the COMMUNITY ROW above as a json code block in a new Benchmarks discussion at https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks (see BENCHMARKS.md; pass --community-dir DIR to save a local copy)");
         } else {
-            basalt::log::warn("basalt-bench", "the run was not written under %s (%s); save the row above as docs/community/runs/MODEL/ID.json "
-                              "(MODEL: the model name in lower case, ID: see docs/community.md), run python3 tools/check_benchmarks.py --fix on "
-                              "docs/community and open a pull request (docs/community.md)", dir.c_str(), why.c_str());
+            basalt::log::warn("basalt-bench", "the run was not written under %s (%s); you can still paste the COMMUNITY ROW above into a Benchmarks discussion at https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks (see BENCHMARKS.md)",
+                              dir.c_str(), why.c_str());
         }
     }
     return (do_kld && !kld.ran) || (do_quality && !quality.ran) ? 1 : 0;

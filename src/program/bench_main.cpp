@@ -18,7 +18,10 @@ Hardware measure_hardware() {
     h.ram_gbps = basalt::program::measure_ram_read_gbps();
     const std::string dev = device_default();
     if (!dev.empty() && fs::exists(dev))
-        if (const auto out = basalt::platform::capture_output({dev, "--link-rates"}, false)) h.h2d = basalt::program::parse_link_rates(*out);
+        if (const auto out = basalt::platform::capture_output({dev, "--link-rates"}, false)) {
+            h.h2d = basalt::program::parse_link_rates(*out);
+            h.integrated = basalt::program::parse_integrated(*out);
+        }
     return h;
 }
 
@@ -277,6 +280,11 @@ int main(int argc, char** argv) {
         if (hw.cpu.empty()) basalt::log::warn("basalt-bench", "the CPU could not be read; the row has no cpu");
         if (hw.ram_gbps <= 0) basalt::log::warn("basalt-bench", "the RAM read speed could not be measured (needs 3 GiB free); the row has no ram_gbps");
         if (hw.h2d.empty()) basalt::log::warn("basalt-bench", "the host-to-device copy speed could not be measured; the rows' gpus have no h2d_gbps");
+        // an integrated GPU's row needs its power stated: refused before the runs rather than after them
+        if (!hw.integrated.empty() && std::atof(o.power_label.c_str()) <= 0) {
+            basalt::log::error("basalt-bench", "cannot write the community row: %s", integrated_power_refusal(hw.integrated[0]).c_str());
+            return 1;
+        }
     }
     std::vector<Nvml::Snap> gpus_start;
     for (size_t i = 0; i < nvml.count(); ++i) gpus_start.push_back(nvml.snap(i));

@@ -1,5 +1,7 @@
 # Community runs
 
+> **Emerald note:** This document describes upstream Basalt's community table. For **Emerald** builds, do **not** open a pull request on `jesdga95/basalt` (upstream's gate rejects commits not on upstream `main`). Instead, paste your `COMMUNITY ROW` JSON into a new **Benchmarks** discussion at <https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks> — see [`BENCHMARKS.md`](../BENCHMARKS.md) for the exact N1X command.
+
 [basaltllm.com/community](https://basaltllm.com/community/) lists benchmark runs submitted by users, all taken with the same preset so the rows compare. Each run is one file, `docs/community/runs/<model>/<id>.json`, and the preset all of them share is `docs/community/preset.json`. When a run lands on `main`, an action copies the files into the table the page reads, so a merged run shows up within minutes.
 
 ## Add your run

@@ -31,7 +31,8 @@ int main(int argc, char** argv) {
             std::printf("usage: basalt-device [--selftest] [--list-devices] [--link-rates]\n"
                         "  --list-devices  every GPU the runtime enumerates, numbered as\n"
                         "                  CUDA_VISIBLE_DEVICES numbers them, and whether this binary can run it\n"
-                        "  --link-rates    per GPU, one line \"pcie_h2d BUS_ID GB_PER_S\": pinned host-to-device copy speed\n");
+                        "  --link-rates    per GPU, one line \"pcie_h2d BUS_ID GB_PER_S\": pinned host-to-device copy speed;\n"
+                        "                  an integrated GPU also gets the line \"integrated BUS_ID\"\n");
             return 0;
         } else {
             basalt::log::error("basalt", "unknown argument: %s", argv[i]);
@@ -42,8 +43,10 @@ int main(int argc, char** argv) {
     if (link_rates) {
         for (int ordinal = 0; ordinal < basalt::core::device_count(); ++ordinal) {
             std::string bus;
+            if (!basalt::core::device_pci_bus_id(ordinal, bus)) continue;
             const double gbps = basalt::core::device_h2d_gbps(ordinal);
-            if (basalt::core::device_pci_bus_id(ordinal, bus) && gbps > 0) std::printf("pcie_h2d %s %.1f\n", bus.c_str(), gbps);
+            if (gbps > 0) std::printf("pcie_h2d %s %.1f\n", bus.c_str(), gbps);
+            if (basalt::core::device_integrated(ordinal)) std::printf("integrated %s\n", bus.c_str());
         }
         return 0;
     }

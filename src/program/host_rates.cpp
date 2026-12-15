@@ -89,4 +89,20 @@ std::vector<std::pair<std::string, double>> parse_link_rates(const std::string& 
     return out;
 }
 
+std::vector<std::string> parse_integrated(const std::string& text) {
+    std::vector<std::string> out;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        std::istringstream w(line);
+        std::string tag, bus;
+        if ((w >> tag >> bus) && tag == "integrated") out.push_back(bus);
+    }
+    return out;
+}
+
+bool has_bus_id(const std::vector<std::string>& ids, const std::string& bus_id) {
+    const std::string k = normalize_bus_id(bus_id);
+    return std::any_of(ids.begin(), ids.end(), [&](const std::string& x) { return normalize_bus_id(x) == k; });
+}
+
 }  // namespace basalt::program
