@@ -49,6 +49,11 @@ CASES = [
     ("qwen4exp", ["--ple-io", "ram"], None, 'ple_io="ram"'),                          # a flag of some models
     ("gemma4", ["--ple-io", "ram"], 2, "unknown argument: --ple-io"),
     ("-", ["--ple-io", "ram"], 2, "unknown argument: --ple-io"),
+    ("qwen4exp", ["--embedding-gpu"], None, "embedding_gpu=true"),
+    ("qwen35", ["--embedding-gpu"], None, "embedding_gpu=true"),
+    ("-", ["--embedding-gpu"], 2, "unknown argument: --embedding-gpu"),
+    ("-", ["--gpu-wait", "lazy"], None, 'gpu_wait="lazy"'),
+    ("-", ["--gpu-wait", "bad"], 2, "--gpu-wait: auto, spin, yield, block or lazy"),
     ("-", ["--max-running", "2"], None, "max_running=2"),                             # a flag of every model but two
     ("ernie55", ["--max-running", "2"], 2, "unknown argument: --max-running"),
     ("-", ["--list-flags"], 2, "unknown argument: --list-flags"),                     # read before the flags, alone

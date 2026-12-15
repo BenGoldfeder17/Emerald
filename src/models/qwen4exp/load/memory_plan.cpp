@@ -251,6 +251,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         p.reason = "qwen4exp: the dry run covers the chosen cards, not --diag-gpu-same";
         return;
     }
+    if (o.embedding_gpu && n_cards > 1) {
+        p.why = "--embedding-gpu keeps the token embedding on the main card's VRAM: run on one GPU";
+        return;
+    }
     // every size below is the asked KV format's: the sessions', the floor's conversations' (read by plan_kv_floor) and the
     // drafter's
     const KvSwitches kv_format(ask.kv);
@@ -366,8 +370,12 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         return;
     }
     const int64_t n_vocab = (int64_t) es->items[1].u64();
-    c.weights += core::cuda_malloc_bytes(embd / (uint64_t) n_vocab * (uint64_t) std::min<int64_t>(core::NativeEmbed::kHotRows, n_vocab));
-    p.host.pinned += embd;   // the embedding, mapped
+    if (o.embedding_gpu) {
+        c.weights += core::cuda_malloc_bytes(embd);
+    } else {
+        c.weights += core::cuda_malloc_bytes(embd / (uint64_t) n_vocab * (uint64_t) std::min<int64_t>(core::NativeEmbed::kHotRows, n_vocab));
+        p.host.pinned += embd;   // the embedding, mapped
+    }
     core::NativeHead::Form head_form;
     if (!core::NativeHead::plan_form({ask.req.paths.front()}, mf, head_form, err)) {
         p.reason = "qwen4exp: " + err;

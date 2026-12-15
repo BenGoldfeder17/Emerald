@@ -189,6 +189,11 @@ int main(int argc, char** argv) {
     }
     check(model::find_flag("--route-prior", "qwen35") == nullptr && model::find_flag("--route-prior", "hy4flash") != nullptr,
           "a dense model does not take the routing flags");
+    check(model::find_flag("--embedding-gpu", "qwen35") != nullptr &&
+              model::find_flag("--embedding-gpu", "qwen35moe") != nullptr &&
+              model::find_flag("--embedding-gpu", "qwen4exp") != nullptr &&
+              model::find_flag("--embedding-gpu", "gemma4") == nullptr,
+          "--embedding-gpu is declared for qwen35, qwen35moe, and qwen4exp only");
     if (const model::ModelAdapter* e = model::find_adapter("ernie55")) {
         const auto tf = e->tool_form();
         check(tf.call_open == "<ernie:tool_call>\n" && tf.call_close == "\n</ernie:tool_call>" &&
