@@ -280,3 +280,14 @@ A split or a peer's prompt stage keeps it on every card: each stage applies the 
 | `control-vector-layer-range` | engine | `A B` | 1 to last layer | Flash-Next only. Layers it applies to, inclusive. |
 | `cvec-mode` | engine | `add`, `project` | `add` | Flash-Next only. `add`: h += s v. `project`: h -= s (h.v) v. |
 | `cvec-dir` | engine | `per-layer`, `single:L` | `per-layer` | Flash-Next only. Each layer's own direction, or layer L's everywhere. |
+
+## Looped adapter (experimental)
+
+Opt-in looped adapter for Qwen4-35B-A3B. Off by default: unset or with `loop-passes` 1, the engine dispatches the stock
+base path with zero memory or throughput overhead. See [looped adapter](../precision/looped-adapter.md).
+
+<!-- flag rows: server engine -->
+| Setting | Where | Type, values | Default | What it does |
+| --- | --- | --- | --- | --- |
+| `loop-adapter` | engine | file or directory | off | Experimental (Qwen4-35B-A3B). Safetensors looped-adapter checkpoint (file or sharded directory). Off when omitted. [precision](../precision/looped-adapter.md) |
+| `loop-passes` | engine | integer (1..64) | checkpoint's `num_passes` | Experimental (Qwen4-35B-A3B). Core passes per token for `loop-adapter`. `1` runs the base path bit for bit; above the checkpoint's `max_trained_passes` is refused. |

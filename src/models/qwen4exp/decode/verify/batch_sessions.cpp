@@ -3,6 +3,7 @@
 #include "expert_plan.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
+#include "basalt/models/qwen4exp/loop_hooks.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/gdn_window.hpp"
@@ -28,9 +29,10 @@ namespace {
 // init_slots' device arena for S sessions under windows of up to max_t rows: where each of its parts starts, and its bytes
 struct SlotsArena {
     uint64_t tail_snap, segb, segf, qrows, ple_slots, ple_work, qslots, bytes;
-    SlotsArena(const ModelGeometry& g, int64_t S, int64_t max_t) {
+    SlotsArena(const ModelGeometry& g, int64_t S, int64_t max_t, int64_t extra_qsa = 0) {
         using namespace basalt::kernels;
-        const int64_t CB = 2 + max_t, TS = (shapes_of(g).idx_block - 1) * g.idx_key_dim, nQ = std::max<int64_t>(g.n_qsa_layers(), 1);
+        const int64_t CB = 2 + max_t, TS = (shapes_of(g).idx_block - 1) * g.idx_key_dim;
+        const int64_t nQ = std::max<int64_t>(g.n_qsa_layers() + extra_qsa, 1);
         const auto up = [](uint64_t v) { return (v + 255) & ~255ull; };
         tail_snap = up((uint64_t) S * CB * 4);
         segb = up(tail_snap + (uint64_t) S * nQ * TS * 4);
@@ -58,14 +60,16 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
     }
     for (SessionState* x : slots) {
         if (x == nullptr || x->layer_lo != ss_->layer_lo || x->layer_hi != ss_->layer_hi ||
-            x->max_cells > ss_->max_cells || x->gdn_ord0 != ss_->gdn_ord0 || x->qsa_ord0 != ss_->qsa_ord0) {
+            x->max_cells > ss_->max_cells || x->gdn_ord0 != ss_->gdn_ord0 || x->qsa_ord0 != ss_->qsa_ord0 ||
+            x->gdn_alloc != ss_->gdn_alloc || x->qsa_alloc != ss_->qsa_alloc) {
             err = "verify: a slot's session is not carved like the stage's own (layer range, a context at most the stage's)";
             return false;
         }
     }
     const basalt::kernels::QsaShapes s = shapes_of(*g_);
     const int64_t S = (int64_t) slots.size(), CB = 2 + max_t_;
-    const int64_t TS = (s.idx_block - 1) * g_->idx_key_dim, nQ = g_->n_qsa_layers();
+    const int64_t extra_q = loop_extra_qsa(*g_, lp_, lb_, le_);
+    const int64_t TS = (s.idx_block - 1) * g_->idx_key_dim, nQ = g_->n_qsa_layers() + extra_q;
     void* d = nullptr;
     if (!mapped((size_t) (S * CB * 4 + 16), (void**) &h_commitb_, (void**) &m_commitb_)) {
         err = "verify: the batch commit staging failed";
@@ -94,10 +98,9 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         return false;
     }
     batch_stream_ = false;
-    for (int64_t l = lb_; l < le_; ++l) {
-        if (!is_qsa_layer(*g_, l)) continue;
-        int64_t qi = 0;
-        for (int64_t m = 0; m < l; ++m) qi += is_qsa_layer(*g_, m) ? 1 : 0;
+    for (const auto& visit : steps_) {
+        if (visit.qsa_slot < 0) continue;
+        const int64_t qi = visit.qsa_slot;
         int mode0 = -1;   // slot 0's K/V format code for this QSA layer
         for (SessionState* x : slots) {
             const QsaState& st = x->qsa_states[qi];
@@ -124,7 +127,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
             batch_stream_ = batch_stream_ || st.kv_mode == 1;
         }
     }
-    const SlotsArena at(*g_, S, max_t_);
+    const SlotsArena at(*g_, S, max_t_, extra_q);
     if (cudaMalloc(&d, at.bytes) != cudaSuccess) {
         err = "verify: the batch buffers do not fit";
         return false;
@@ -144,10 +147,9 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         basalt::core::device_copy(d_ple_slots_, ph.data(), (size_t) S * sizeof(float*), cudaMemcpyHostToDevice);
         d_qslots_.assign((size_t) nQ, nullptr);
         QsaSegSlot* dev = (QsaSegSlot*) ((uint8_t*) d + at.qslots);
-        for (int64_t l = lb_; l < le_; ++l) {
-            if (!is_qsa_layer(*g_, l)) continue;
-            int64_t qi = 0;
-            for (int64_t m = 0; m < l; ++m) qi += is_qsa_layer(*g_, m) ? 1 : 0;
+        for (const auto& visit : steps_) {
+            if (visit.qsa_slot < 0) continue;
+            const int64_t qi = visit.qsa_slot;
             std::vector<QsaSegSlot> hs((size_t) S);
             for (int64_t i = 0; i < S; ++i) {
                 const QsaState& st = slots[(size_t) i]->qsa_states[qi];

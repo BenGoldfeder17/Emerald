@@ -17,6 +17,14 @@ add_library(model STATIC src/model/registry.cpp src/model/flag_table.cpp src/mod
 target_compile_definitions(model PRIVATE BASALT_KNOWN_MODELS="${_basalt_known}" BASALT_BUILT_MODELS="${_basalt_built}")
 target_include_directories(model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(model PUBLIC artifact warnings)
+# the looped adapter any model may take (include/basalt/model/loop/): its flags, pass schedule and checkpoint reader
+# (host only), then its device tables and fixed-order row kernels
+add_library(model_loop STATIC src/model/loop/flags.cpp src/model/loop/schedule.cpp src/model/loop/checkpoint.cpp)
+target_include_directories(model_loop PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(model_loop PUBLIC model model_file tiers warnings)
+add_library(model_loop_kernels STATIC src/model/loop/kernels.cu src/model/loop/adapter.cpp)
+target_include_directories(model_loop_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${_gpu_include_directories})
+target_link_libraries(model_loop_kernels PUBLIC model_loop ${_gpu_runtime_target})
 
 if(BASALT_MODEL_QWEN4EXP)
 add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwen4exp/flags.cpp
@@ -76,7 +84,7 @@ if(_qwen4exp_cuobjdump)
   set(_qwen4exp_kernel_archives
     core kernels kernels_tile window_gemm fp8_tma mmq
     prefill_i8 prefill_q8 prefill_fp4 prefill_mxfp8 vision_cuda
-    model_qwen4exp_kernels model_qwen4exp_hc_fp8_mix model_qwen4exp_prefill model_qwen4exp_moe_fused)
+    model_loop_kernels model_qwen4exp_kernels model_qwen4exp_hc_fp8_mix model_qwen4exp_prefill model_qwen4exp_moe_fused)
   set(_qwen4exp_stack_inputs)
   foreach(_archive IN LISTS _qwen4exp_kernel_archives)
     list(APPEND _qwen4exp_stack_inputs "$<TARGET_FILE:${_archive}>")

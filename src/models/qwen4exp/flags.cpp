@@ -5,6 +5,7 @@
 #include "basalt/log.hpp"
 #include "basalt/model/flag_table.hpp"
 #include "basalt/model/flags.hpp"
+#include "basalt/model/loop/flags.hpp"
 #include "basalt/model/route_flags.hpp"
 #include "basalt/models/qwen4exp/options.hpp"
 
@@ -118,6 +119,10 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
         else { basalt::log::error("basalt", "--cvec-dir: per-layer or single:L, got '%s'", d.c_str()); { code = 2; return true; } }
         break;
     }
+    case Flag::loop_adapter: o.loop.adapter = text; break;
+    case Flag::loop_passes:
+        (void) model::loop::parse_loop_flag(row.name, args, o.loop, code);
+        break;
     case Flag::adapt_swaps: o.adapt_swaps = (int) value.number; o.adapt_swaps_given = true; break;
     case Flag::peer_exclusive: o.peer_exclusive = true; o.peer_exclusive_given = true; break;
     case Flag::peer_adapt_swaps: o.peer_adapt_swaps = (int) value.number; break;

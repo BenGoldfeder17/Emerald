@@ -54,6 +54,10 @@ CASES = [
     ("qwen4exp", ["--embedding-gpu"], None, "embedding_gpu=true"),
     ("qwen35", ["--embedding-gpu"], None, "embedding_gpu=true"),
     ("-", ["--embedding-gpu"], 2, "unknown argument: --embedding-gpu"),
+    ("qwen4exp", ["--loop-adapter", "adapter.safetensors"], None, 'loop.adapter="adapter.safetensors"'),
+    ("qwen4exp", ["--loop-passes", "3"], None, "loop.passes=3"),
+    ("qwen4exp", ["--loop-passes", "0"], 2, "--loop-passes: expected a pass count of 1 or more"),
+    ("gemma4", ["--loop-adapter", "adapter.safetensors"], 2, "unknown argument: --loop-adapter"),
     ("-", ["--gpu-wait", "lazy"], None, 'gpu_wait="lazy"'),
     ("-", ["--gpu-wait", "bad"], 2, "--gpu-wait: auto, spin, yield, block or lazy"),
     ("-", ["--max-running", "2"], None, "max_running=2"),                             # a flag of every model but two

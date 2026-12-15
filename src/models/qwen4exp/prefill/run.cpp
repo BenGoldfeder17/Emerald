@@ -92,10 +92,12 @@ bool Prefill::Run::finish() {
 bool Prefill::Run::Chunk::execute() {
     core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);
     ++owner.stats_.chunks;
+    steps = core::loop_steps(g, ss.loop, LB, LE);
     if (!inputs()) return false;
     if (!start_stream()) return false;
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;
-    for (int64_t l = LB; l < LE; ++l) {
+    for (size_t k = 0; k < steps.size(); ++k) {
+        const int64_t l = steps[k].layer;
         // As at the chunk boundaries, and without it a one-chunk read's layers have no bounded interval - the
         // chunk loop's drain ran before any of them.
         if (!core::cuda_drain_error("an error was first seen between the prompt read's layers")) {
@@ -103,13 +105,13 @@ bool Prefill::Run::Chunk::execute() {
             return false;
         }
         if (owner.should_stop && owner.should_stop()) { err = "cancelled"; return false; }
-        if (!layer(l)) return false;
+        if (!layer(k)) return false;
         if (c0 == 0) {   // this run's first chunk: c0 is the offset within it, pos0 the absolute one
             static const bool per_layer = [] {
                 const char* v = std::getenv("BASALT_PREFILL_CHECKPOINT");
                 return v != nullptr && std::string(v) == "layers";
             }();
-            if (per_layer || l == LB) {
+            if (per_layer || k == 0) {
                 char what[96];
                 if (per_layer)
                     std::snprintf(what, sizeof what, "a prompt layer (layer %lld) of the first chunk", (long long) l);

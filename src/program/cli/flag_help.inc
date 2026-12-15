@@ -175,6 +175,8 @@
 "  --control-vector-layer-range A B  the layers it follows (inclusive; default 1 .. the last)\n"
 "  --cvec-mode add|project  h += s v (default) or h -= s (h.v) v with v unit\n"
 "  --cvec-dir per-layer|single:L  each layer's own direction (default) or layer L's everywhere (project)\n"
+"  --loop-adapter PATH  experimental: safetensors looped-adapter checkpoint (file or sharded directory); off when omitted\n"
+"  --loop-passes N      experimental: core passes per token for --loop-adapter (default: checkpoint's num_passes; 1 = base path)\n"
 "  --prefill CHUNK      batched prompt processing in chunks of CHUNK tokens (default auto); auto = the fewest\n"
 "                       equal chunks of at most 16384 tokens (32768 for packs whose expert blobs\n"
 "                       exceed 1.5 MiB, such as NVFP4), within\n"
