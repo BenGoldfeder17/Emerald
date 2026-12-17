@@ -269,14 +269,22 @@ int resident_plan(Context& context) {
     // remaining free VRAM room can spill into the cache's tail slots.
     int64_t eff_kv_tail_slots = kv_tail_slots;
     if (all_resident_own_prompt && eff_kv_tail_slots > 0) {
-        const uint64_t need = (uint64_t) std::max<int64_t>(0, xcache.elastic_bytes());
-        if (need <= own_prompt_elastic_room) {
+        // On a unified-memory paging GPU where every expert and the prompt buffers already live in VRAM,
+        // skip pinning a duplicate elastic-KV RAM complement upfront (disableable via --exp trim_elastic_ram=0).
+        if (basalt::core::exp_flag("trim_elastic_ram", 1) > 0 && basalt::platform::gpu_memory_pages()) {
             eff_kv_tail_slots = 0;
-        } else if (xcache.valid()) {
-            const int64_t spill =
-                (int64_t) std::min<uint64_t>((uint64_t) xcache.full_bytes(), need - own_prompt_elastic_room);
-            eff_kv_tail_slots = std::min<int64_t>(
-                eff_kv_tail_slots, xcache.full_slots() - xcache.slots_within(xcache.full_bytes() - spill));
+            basalt::log::info("basalt generate",
+                              "unified memory: skipping upfront elastic-KV RAM duplicate copy");
+        } else {
+            const uint64_t need = (uint64_t) std::max<int64_t>(0, xcache.elastic_bytes());
+            if (need <= own_prompt_elastic_room) {
+                eff_kv_tail_slots = 0;
+            } else if (xcache.valid()) {
+                const int64_t spill =
+                    (int64_t) std::min<uint64_t>((uint64_t) xcache.full_bytes(), need - own_prompt_elastic_room);
+                eff_kv_tail_slots = std::min<int64_t>(
+                    eff_kv_tail_slots, xcache.full_slots() - xcache.slots_within(xcache.full_bytes() - spill));
+            }
         }
     }
     if (eff_kv_tail_slots > 0)
