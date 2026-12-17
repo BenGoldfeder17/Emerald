@@ -77,6 +77,27 @@ class Derivation(Tmp):
         cfg = modelfile.model_config(modelfile.ModelSpec(path), str(self.engine_bin))
         self.assertEqual(Path(cfg["log"]), self.dir / "cache" / key / "engine.log")
 
+    def test_cache_key_isolates_in_place_weight_variants_with_identical_meta(self):
+        """Two packs with byte-identical meta but different weight sections (e.g. an abliterated delta transplant)
+        must not share engine.log or the disk conversation cache directory."""
+        paths = []
+        for tag, payload in (("base", b"BASE_WEIGHTS"), ("abliterated", b"ABLIT_WEIGHTS")):
+            p = self.dir / f"{tag}.basalt"
+            w = ModelWriter(str(p))
+            w.add_bytes("meta", json.dumps(META).encode())
+            for n, b in TOKENIZER.items():
+                w.add_bytes("tokenizer/" + n, b)
+            w.add_bytes("experts", payload)
+            w.add_bytes("dense_i8", payload)
+            w.close()
+            paths.append(str(p))
+        c_base = modelfile.model_config(
+            modelfile.ModelSpec(paths[0], engine_words=("--conversation-cache-disk-mib", "8192")), str(self.engine_bin))
+        c_ablit = modelfile.model_config(
+            modelfile.ModelSpec(paths[1], engine_words=("--conversation-cache-disk-mib", "8192")), str(self.engine_bin))
+        self.assertNotEqual(c_base["log"], c_ablit["log"])
+        self.assertNotEqual(c_base["args"][-1], c_ablit["args"][-1])
+
     def test_conversation_dir_follows_the_budget(self):
         path = self.build()
         key = ModelFile(path).sections["meta"][2].hex()[:16]

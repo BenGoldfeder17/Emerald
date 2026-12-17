@@ -1,0 +1,23 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "models/Qwen4-35B-A3B-abliterated-NVFP4.basalt",
+      "alias": "Qwen4-35B-A3B-abliterated",
+      "gpu": "0",
+      "max-context": 262144,
+      "kv": "int8",
+      "fit-max-tokens": true,
+      "max-running": 4
+    }
+  ],
+  "engine": {
+    "vram-reserve-mib": 1024,
+    "ram-reserve-mib": 4096,
+    "resident-budget-gib": 6,
+    "conversation-cache-mib": 2048,
+    "conversation-cache-disk-mib": 8192,
+    "gpu-wait": "lazy"
+  },
+  "server": { "host": "127.0.0.1", "port": 8080 }
+}

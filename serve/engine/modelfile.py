@@ -2,6 +2,7 @@
 its sections into memory, and the vision programs open the projector inside the file themselves."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import struct
@@ -27,9 +28,20 @@ def cache_root() -> Path:
     return Path.home() / ".cache" / "basalt"
 
 
+WEIGHT_SECTIONS = ("experts", "dense_i8", "dense", "gguf", "hc_fp8", "head_i8")
+
+
 def cache_dir(mf: ModelFile) -> Path:
-    """One cache directory per model, named by the meta section's sha256 prefix."""
-    return cache_root() / mf.sections["meta"][2].hex()[:16]
+    """One cache directory per model. Packs that modify weights in place (such as abliterated delta packs) can share
+    an identical `meta` section with the base pack, so mix in the weight section digests when present."""
+    meta_digest = mf.sections["meta"][2]
+    present = [name for name in WEIGHT_SECTIONS if name in mf.sections]
+    if not present:
+        return cache_root() / meta_digest.hex()[:16]
+    h = hashlib.sha256(meta_digest)
+    for name in present:
+        h.update(name.encode("utf-8") + b"\0" + mf.sections[name][2])
+    return cache_root() / h.hexdigest()[:16]
 
 
 def with_conversation_dir(words: list[str], cdir: Path) -> list[str]:

@@ -16,7 +16,7 @@ does not support it. The program and its commands keep Basalt's name (`basalt.ex
 Based on Basalt `v0.8.0` ([`bb70ebec`](https://github.com/jesdga95/basalt/commit/bb70ebecd1eb7615221bd458f9b0357fb923d13e)) of 2026-12-15. Basalt's own
 documentation is kept in [`docs/`](docs/) and applies here except where this page says otherwise.
 
-**Emerald 1.0.0** (December 2026) is the current [prebuilt download](#quick-start-prebuilt-100) for **Qwen4-35B-A3B** (`-DBASALT_MODELS=qwen4exp`). It rebases onto **Basalt `v0.8.0`** (`bb70ebec`) plus selected post-`v0.8.0` Windows and Blackwell kernel updates: integrated-GPU `StayAwake` (keeps display and system awake while serving on Windows iGPUs), Windows working-set conversation-switch fix, `mid_chain` timeout fix, wide-window `k8` warp split, zero-spill Blackwell prefill kernels (`i8_gemm`, `gdn_prompt` streaming + low-SM stripe scheduling, `moe_fp4_tma`, thin BF16 GEMM), `--embedding-gpu` for Qwen4-35B-A3B from [PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5) by [@StefanoMarchesi](https://github.com/StefanoMarchesi), unified-memory elastic-KV RAM trim (**-22.7% cold start** and **-5.52 GiB** locked host RAM on `4×262K int8`), and opt-in default-off `--route-coprune` and `--drift-guard` for optional +12% decode throughput. Against Emerald's `v0.8.0` baseline on N1X, 1.0.0 lifts Qwen4-35B-A3B 16K prefill **+2.5%** (`7,601 → 7,793 tok/s`) with 100% bit-exact greedy parity and identical speculative draft acceptance. Earlier 0.5.67/0.5.68 introduced Emerald's RTX Spark N1X (`sm_121a`, 48 SMs) kernel and runtime stack (~19% faster decode and +22.8% faster 16K prefill over 0.4.1; [#7](https://github.com/BenGoldfeder17/Emerald/discussions/7) measured +17% in real agent sessions).
+**Emerald 1.0.0** (December 2026) is the current [prebuilt download](#quick-start-prebuilt-100) for **Qwen4-35B-A3B** (`-DBASALT_MODELS=qwen4exp`), supporting both the official `jesdga` NVFP4 pack and the verified abliterated `SC117` NVFP4 alternative (`basalt_config.abliterated.json`). It rebases onto **Basalt `v0.8.0`** (`bb70ebec`) plus selected post-`v0.8.0` Windows and Blackwell kernel updates: integrated-GPU `StayAwake` (keeps display and system awake while serving on Windows iGPUs), Windows working-set conversation-switch fix, `mid_chain` timeout fix, wide-window `k8` warp split, zero-spill Blackwell prefill kernels (`i8_gemm`, `gdn_prompt` streaming + low-SM stripe scheduling, `moe_fp4_tma`, thin BF16 GEMM), `--embedding-gpu` for Qwen4-35B-A3B from [PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5) by [@StefanoMarchesi](https://github.com/StefanoMarchesi), unified-memory elastic-KV RAM trim (**-22.7% cold start** and **-5.52 GiB** locked host RAM on `4×262K int8`), weight-aware per-pack cache isolation for in-place delta packs, and opt-in default-off `--route-coprune` and `--drift-guard` for optional +12% decode throughput. Against Emerald's `v0.8.0` baseline on N1X, 1.0.0 lifts Qwen4-35B-A3B 16K prefill **+2.5%** (`7,601 → 7,793 tok/s`) with 100% bit-exact greedy parity and identical speculative draft acceptance. Earlier 0.5.67/0.5.68 introduced Emerald's RTX Spark N1X (`sm_121a`, 48 SMs) kernel and runtime stack (~19% faster decode and +22.8% faster 16K prefill over 0.4.1; [#7](https://github.com/BenGoldfeder17/Emerald/discussions/7) measured +17% in real agent sessions).
 
 ## Recent benchmarks
 
@@ -105,15 +105,16 @@ ARM64 Python 3.12 or newer (or `uv`), and about 38 GB of free disk for the Qwen4
    <https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-arm64/> and copy `cublas64_13.dll` and
    `cublasLt64_13.dll` from its `bin\arm64` folder into the unzipped folder's `bin`, beside `basalt.exe`.
 3. In a command prompt in the unzipped folder, set up the server's Python environment and download the **34.38 GB** Basalt
-   model pack from the Basalt author's Hugging Face repository (pinned to revision `8d5b2768`):
+   model pack from the Basalt author's Hugging Face repository (pinned to revision `e986e975`, with updated MTP drafter weights):
 
    ```bat
    uv sync
    .venv\Scripts\pip install huggingface_hub
-   .venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --revision 8d5b2768 --local-dir models
+   .venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --revision e986e975 --local-dir models
    ```
 
-   Expected file: `34,384,266,513` bytes, SHA-256 `82d6bdee6ec49ecf56ba38c55265d698d0954070ca8089c368820c14bfdd9371`.
+   Expected file: `34,384,266,513` bytes, SHA-256 `09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0`. (Earlier
+   revision `8d5b2768`, SHA-256 `82d6bdee6ec49ecf56ba38c55265d698d0954070ca8089c368820c14bfdd9371`, also works unchanged.)
 
 4. Check your setup and start:
 
@@ -128,11 +129,57 @@ The model loads in about 16 to 17 seconds. The API is then at `http://127.0.0.1:
 [Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe). The download's `basalt_config.json` is the
 one in this repository ([Configuration](#configuration)).
 
+### Alternative: Abliterated Qwen4-35B-A3B (`SC117`)
+
+Emerald 1.0.0 also ships a ready-to-run config (`basalt_config.abliterated.json`) for the top verified abliterated Basalt pack,
+[`SC117/Qwen4-35B-A3B-abliterated-Basalt`](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-Basalt) (Apache-2.0, pinned to
+revision `d0584559`).
+
+- **Safety and provenance:** `.basalt` is a pure binary `BASALTMF v2` tensor container (no Python pickle or executable code).
+  18 of its 20 sections — including the tokenizer, chat protocol, `IQ4_NL` PLE n-gram table, vision tower, `head_i8`, `hc_fp8`,
+  DFlash 2 drafter, and 2026-12-07 MTP drafter — are **byte-identical** to `jesdga/Qwen4-35B-A3B-Basalt` (`e986e975`, exact same
+  `34,384,266,513`-byte layout); only the 78 residual-stream writers in layers 8–33 (`experts` and `dense_i8`) are modified in
+  place. *Note: refusals are reduced on purpose; review outputs before relying on them and add moderation/access controls if
+  exposing the API to other users.*
+- **Download (full pack, 34.38 GB):**
+
+  ```bat
+  .venv\Scripts\hf download SC117/Qwen4-35B-A3B-abliterated-Basalt Qwen4-35B-A3B-abliterated-NVFP4.basalt --revision d0584559 --local-dir models
+  ```
+
+  Expected file: `34,384,266,513` bytes, SHA-256 `75c5399dafda59944137ffc470882b0e9fb006957697ee32deadefb84ed36edf`.
+- **Or patch an existing official `e986e975` pack (3.89 GiB download instead of 34.38 GB):**
+  If you already have `models\Qwen4-35B-A3B-NVFP4.basalt` with SHA-256 `09bc931b...`, download SC117's verified binary delta and
+  pure-stdlib Python applier (audited: stdlib only, checks full-file SHA-256 before and after writing):
+
+  ```bat
+  .venv\Scripts\hf download SC117/Qwen4-35B-A3B-abliterated-Basalt delta/basalt-p3-delta.bin delta/apply_basalt_delta.py --revision d0584559 --local-dir .
+  .venv\Scripts\python.exe delta\apply_basalt_delta.py --src models\Qwen4-35B-A3B-NVFP4.basalt --patch delta\basalt-p3-delta.bin --dst models\Qwen4-35B-A3B-abliterated-NVFP4.basalt
+  ```
+
+- **Start:**
+
+  ```bat
+  bin\basalt.exe config check basalt_config.abliterated.json
+  bin\basalt.exe serve --config basalt_config.abliterated.json
+  ```
+
+- **Inference adjustments for the abliterated pack:**
+  - **Cache directory isolation:** Because `SC117` patches `experts` and `dense_i8` in place while keeping `meta` byte-identical
+    to `jesdga` (`e986e975`), Emerald 1.0.0 mixes weight-section digests into the server's cache key (`serve/engine/modelfile.py`)
+    so the standard and abliterated packs never collide on `engine.log` or compete for the same 8 GiB disk conversation cache.
+  - **Model ID:** `basalt_config.abliterated.json` sets `"alias": "Qwen4-35B-A3B-abliterated"` so OpenAI/Anthropic clients and
+    the web UI distinguish it cleanly from the standard pack.
+  - **Exact speculative verification:** Both DFlash 2 (default, 94.4% `struct` acceptance) and MTP are verified strictly against
+    the abliterated target logits, so drafting cannot re-introduce refusals. Leave `--drift-guard` **off** (default) with the
+    abliterated pack so relaxed verification never biases borderline tokens back toward the unmodified base drafter.
+  - **Reasoning effort:** Qwen4's native `qwen4` chat protocol defaults to `reasoning_effort = high`, which matches SC117's
+    lowest-refusal operating point (`0.0%` refusal across 40 bilingual prompts with zero loops, vs `10.0%` with thinking off).
+
 **Coming from 0.5.68, 0.5.67, 0.4.1, 0.4.0 or 0.3.0:**
 - If you already have the **34.38 GB** `Qwen4-35B-A3B-NVFP4.basalt` from `jesdga/Qwen4-35B-A3B-Basalt` (SHA-256
-  `82d6bdee...`), from 0.5.68, 0.5.67, 0.4.1 or from hitting `v0.4.0`'s missing `hc8` error, **keep that file** — just upgrade to
-  `emerald-v1.0.0-windows-arm64.zip`.
-- If you still have the older 46.2 GB (0.3.0) or 36.2 GB pre-0.7.0 (`hc8`) pack, re-download using the pinned `--revision 8d5b2768`
+  `82d6bdee...` or `09bc931b...`), **keep that file** — just upgrade to `emerald-v1.0.0-windows-arm64.zip`.
+- If you still have the older 46.2 GB (0.3.0) or 36.2 GB pre-0.7.0 (`hc8`) pack, re-download using the pinned `--revision e986e975`
   command above.
 
 ## Build from source
@@ -173,12 +220,12 @@ pack from the Basalt author's Hugging Face repository and start:
 ```bat
 uv sync
 .venv\Scripts\pip install huggingface_hub
-.venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --revision 8d5b2768 --local-dir models
+.venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --revision e986e975 --local-dir models
 bin\basalt.exe config check basalt_config.json
 bin\basalt.exe serve --config basalt_config.json
 ```
 
-The Qwen4-35B-A3B pack is a **34.38 GB** download (`34,384,266,513` bytes, SHA-256 `82d6bdee6ec49ecf56ba38c55265d698d0954070ca8089c368820c14bfdd9371`), most of it an `IQ4_NL` n-gram table that stays on the SSD unless free VRAM holds it automatically. The model loads in
+The Qwen4-35B-A3B pack is a **34.38 GB** download (`34,384,266,513` bytes, SHA-256 `09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0`; earlier revision `8d5b2768` also works unchanged), most of it an `IQ4_NL` n-gram table that stays on the SSD unless free VRAM holds it automatically. For the optional abliterated alternative, use `basalt_config.abliterated.json` with the `SC117` download commands above. The model loads in
 about 16 to 17 seconds. The API is then at `http://127.0.0.1:8080/v1` and the web UI at `http://127.0.0.1:8080/`.
 
 ## Configuration
@@ -356,7 +403,9 @@ downloads. It shares no code with either project.
   their licences are in [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).
 - The model is [Qwen](https://huggingface.co/Qwen)'s. Qwen4-35B-A3B runs from the Basalt author's
   [pack](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt), with
-  [RadixArk](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)'s DFlash 2 drafter, under the licences on their cards.
+  [RadixArk](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2)'s DFlash 2 drafter; the optional abliterated alternative
+  uses [SC117](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-Basalt)'s verified in-place NVFP4 pack, under the licences
+  on their cards.
 - Emerald itself (the N1X options and Qwen4 engine work above, the measured configuration, and the prebuilt downloads) is by
   [BenGoldfeder17](https://github.com/BenGoldfeder17).
 
