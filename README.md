@@ -175,6 +175,18 @@ revision `d0584559`).
     abliterated pack so relaxed verification never biases borderline tokens back toward the unmodified base drafter.
   - **Reasoning effort:** Qwen4's native `qwen4` chat protocol defaults to `reasoning_effort = high`, which matches SC117's
     lowest-refusal operating point (`0.0%` refusal across 40 bilingual prompts with zero loops, vs `10.0%` with thinking off).
+  - **Measured N1X config options on `SC117`** (RTX Spark N1X, 36.5 GiB GPU share, `basalt-bench --seed 42`, `15.0 s` `4×262K`
+    cold start, `100%` bit-exact `--spec 0` parity for both `dflash2` and `mtp`):
+
+    | Config (on `basalt_config.abliterated.json`) | `conv` | `struct` | `prose` | `pp16k` / `pp64k` | Notes |
+    |---|---:|---:|---:|---:|---|
+    | **Default** (`dflash2`, `int8`, `lazy`, auto VRAM PLE) | 130.7 | **311.5** | 108.2 | 7,678–8,060 / 7,494 | **Recommended lossless default** (4.9 GiB VRAM free; auto VRAM PLE adds +10–25% vs `--ple-io direct`) |
+    | `"drafter": "mtp"` (2026-12-07 MTP, `int8`) | **135.0** | 278.7 | 110.8 | 7,508 | Lossless bit-exact; +3.3% `conv` / +2.4% `prose`, -10.5% `struct` |
+    | `"kv": "nvfp4"` (`dflash2`) | 132.0 | **311.5** | 111.2 | **8,068–8,313** / **7,864** | **+4.9% 64K prefill & 41% smaller KV** (`1.85` vs `3.02 GiB` at 262K; opt-in `+0.004–0.008` KLD) |
+    | `"kv": "nvfp4"` + `"drafter": "mtp"` | 134.0 | 284.8 | **116.8** | 7,720 | Highest prose speed without route pruning (+7.9% `prose`) |
+    | `"embedding-gpu": true` (`dflash2`, `int8`) | 130.6 | 308.5 | 108.2 | 7,793 | Bit-exact; drops host pinned RAM `1.17 → 0.67 GiB` while keeping VRAM PLE on 36+ GiB carve-outs |
+    | `"route-coprune": "safe"` (`dflash2`, `int8`) | 129.6 | **347.8** | 113.0 | 7,774 | **Opt-in lossy**: +11.7% `struct` (exact 7,230-tok stop) & +4.4% `prose` |
+    | `"route-coprune": "safe"` + `"drafter": "mtp"` | **135.8** | 310.7 | 115.8 | 7,428 | **Opt-in lossy**: +3.9% `conv` & +7.0% `prose` while matching DFlash 2 `struct` |
 
 **Coming from 0.5.68, 0.5.67, 0.4.1, 0.4.0 or 0.3.0:**
 - If you already have the **34.38 GB** `Qwen4-35B-A3B-NVFP4.basalt` from `jesdga/Qwen4-35B-A3B-Basalt` (SHA-256
