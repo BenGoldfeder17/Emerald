@@ -85,9 +85,9 @@ gpu-share.help = "the cards' relative shares, one positive number per card in th
 gpu-wait.flag = {value = "MODE", type = "choice", choices = ["auto", "spin", "yield", "block", "lazy"], default = "auto", error = "--gpu-wait: auto, spin, yield, block or lazy"}
 gpu-wait.help = "how a host thread waits for the GPU: auto (CUDA default), spin, yield,\nblock, or lazy (sleep most of each predicted wait, then let CUDA finish)"
 gpu-wait.doc = {type = "`auto`, `spin`, `yield`, `block`, `lazy`", default = "`auto`", text = "How a host thread waits for the GPU. `auto` uses CUDA's default (spins a CPU core while waiting); `lazy` sleeps through ~85% of each predicted decode/draft wait using a high-resolution timer and lets CUDA finish the tail, cutting CPU spin with no measured decode-speed cost; `block` sleeps via CUDA blocking sync."}
-embedding-gpu.flag = {models = ["qwen35", "qwen35moe", "qwen4exp"]}
-embedding-gpu.help = "Qwen3.8-27B (2.4 GiB) and Qwen4-35B-A3B (515 MiB): the token embedding on the main\ncard instead of page-locked RAM (for an integrated GPU with memory of its own)"
-embedding-gpu.doc = {type = "switch", default = "off", text = "Qwen3.8-27B, Qwen3.6-35B-A3B, and Qwen4-35B-A3B (one GPU): keep the token embedding table in VRAM on the main card instead of page-locked host RAM, freeing that RAM for the OS on integrated GPUs with a dedicated VRAM pool."}
+embedding-gpu.flag = {models = ["qwen4exp"]}
+embedding-gpu.help = "Qwen4-35B-A3B (515 MiB): the token embedding on the main card instead of\npage-locked RAM (for an integrated GPU with memory of its own)"
+embedding-gpu.doc = {type = "switch", default = "off", text = "Qwen4-35B-A3B (one GPU): keep the token embedding table (515 MiB) in VRAM on the main card instead of page-locked host RAM, freeing that RAM for the OS on integrated GPUs with a dedicated VRAM pool."}
 gpu-plan.help = "print the GPU choice as one JSON line and exit (no model needed)"
 gpu-plan.doc = {binary = "engine", default = "", text = "Print the `--gpu`, `--gpu-mode` and `--gpu-share` choice as JSON, with what the start would place on each card and in RAM ([the memory section](gpus.md#what-fits-the-plans-memory-section)), and exit."}
 plan-reclaim-mib.flag = {value = "CARD:MIB,..", type = "custom"}

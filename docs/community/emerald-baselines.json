@@ -44,17 +44,6 @@
       "model": "Qwen4-35B-A3B (0.4.1)",
       "results": "87–92 essay, 190–204 code, 368 (4×), 6,321 prefill",
       "source_markdown": "[#3](https://github.com/BenGoldfeder17/Emerald/discussions/3)"
-    },
-    {
-      "id": "v0.4.1-27b-bengoldfeder17-2026-12-06",
-      "date": "2026-12-06",
-      "sort_order": 30,
-      "author": "BenGoldfeder17",
-      "author_url": "https://github.com/BenGoldfeder17",
-      "hardware": "HP OmniBook X 14, 36.5 GiB GPU",
-      "model": "Qwen3.8-27B (0.4.1)",
-      "results": "34.1 essay, 88.9 code, 167 (4×), 3,239 prefill",
-      "source_markdown": "[0.4.1](https://github.com/BenGoldfeder17/Emerald/releases/tag/v0.4.1)"
     }
   ]
 }

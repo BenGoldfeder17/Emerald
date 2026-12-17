@@ -52,7 +52,6 @@ CASES = [
     ("gemma4", ["--ple-io", "ram"], 2, "unknown argument: --ple-io"),
     ("-", ["--ple-io", "ram"], 2, "unknown argument: --ple-io"),
     ("qwen4exp", ["--embedding-gpu"], None, "embedding_gpu=true"),
-    ("qwen35", ["--embedding-gpu"], None, "embedding_gpu=true"),
     ("-", ["--embedding-gpu"], 2, "unknown argument: --embedding-gpu"),
     ("qwen4exp", ["--loop-adapter", "adapter.safetensors"], None, 'loop.adapter="adapter.safetensors"'),
     ("qwen4exp", ["--loop-passes", "3"], None, "loop.passes=3"),
