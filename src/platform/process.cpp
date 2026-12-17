@@ -355,10 +355,11 @@ int child_wait(Child& c, int timeout_ms) {
     if (WaitForSingleObject(h, until) != WAIT_OBJECT_0) return -1;
     DWORD code = 0;
     if (!GetExitCodeProcess(h, &code)) return -1;
-    // Callers treat negative returns from child_wait as "still running at timeout" or "failed to wait".
-    // Windows NTSTATUS / negative exit codes (>= 0x80000000) come back when a child is terminated or exits on Ctrl+C;
-    // map STATUS_CONTROL_C_EXIT to 130 (128 + SIGINT) and any other high-bit status into 1..255.
+    // Callers treat -1 from child_wait as "still running at timeout" or "failed to wait".
+    // Preserve STATUS_DLL_NOT_FOUND (0xC0000135) for child_exit_diagnostic(), map STATUS_CONTROL_C_EXIT
+    // to 130 (128 + SIGINT), and clamp any other high-bit status into 1..255.
     if (code == 0xC000013Au) return 130;
+    if (code == 0xC0000135u) return (int) code;
     if (code > (DWORD) INT_MAX) return (code & 0xFFu) != 0 ? (int) (code & 0xFFu) : 1;
     return (int) code;
 #else
