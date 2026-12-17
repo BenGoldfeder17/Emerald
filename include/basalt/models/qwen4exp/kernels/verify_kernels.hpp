@@ -27,7 +27,7 @@ inline constexpr int kVerifyMaxT = 256;
 inline constexpr int kResidentPlanEntries = 2048;
 /// Rows of one window of a single sequence (a solo window, a batch window's segment, a commit's kept rows): the
 /// kernels with per-row registers and the GDN window kernels take this many.
-inline constexpr int kVerifySegMaxT = 8;
+inline constexpr int kVerifySegMaxT = 32;
 /// The most sequences (slots) a verifier keeps state for: a batch window holds at most kVerifyMaxT of their rows, so a round of
 /// more slots runs several windows (the rows of each are bitwise what they are alone).
 inline constexpr int kMaxBatchSlots = 64;
@@ -47,10 +47,13 @@ inline constexpr int kVerifyDmMaxRows = 32;
 /// rows of a window route to into several groups of one blob.
 inline constexpr int kGroupMaxEntries = 8;
 static_assert(kVerifySegMaxT <= kDecMaxT, "a segment fits the GDN window kernels");
-/// The rows a verifier's windows take for `slots` slots: the shared batch-window rows of a whole draft window a slot, up to
-/// kVerifyMaxT (no slots: a solo verifier, `spec` rows); never fewer than `spec` or 2.
+/// The rows a verifier's windows take for `slots` slots: the shared batch-window rows of a whole segment a slot (the
+/// segmented kernels hold kSegMaxT rows), up to kVerifyMaxT (no slots: a solo verifier, `spec` rows); never fewer
+/// than `spec` or 2.  A batch's total may sit above kSegMaxT; one slot's window may not.
 inline int verify_window_rows(int slots, int spec) {
-    const int r = slots > 0 ? basalt::model::batch_window_rows(slots, kVerifySegMaxT, kVerifyMaxT) : 0;
+    // a batch window's total may sit above one segment (the segmented kernels hold kSegMaxT rows a segment); one slot's
+    // window is its own (spec) rows, as on main, so the default path's windows never leave the fused ceilings
+    const int r = slots > 1 ? basalt::model::batch_window_rows(slots, kSegMaxT, kVerifyMaxT) : 0;
     return r > spec ? (r > 2 ? r : 2) : (spec > 2 ? spec : 2);
 }
 static_assert(kVerifyMaxT <= kDecBatchRows, "a batch window fits the batched GDN calls");
@@ -70,11 +73,12 @@ struct CommitCtl {
 void gdn_commit_begin(CommitCtl* ctl, const int32_t* epoch, uint32_t* begun, void* stream);
 /// gdn_commit_layers with its items claimed from the epoch's counter, so another grid can take items too.  Block 0
 /// publishes `pre` on entry: the work stream-ordered before this launch (the indexer and PLE commits) is complete.
-void gdn_commit_layers_dyn(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, int blocks = 32);
+void gdn_commit_layers_dyn(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, int blocks = 32,
+                           int max_n = basalt::kernels::kVerifySegMaxT);
 /// The first node of a verify window.  With the newest epoch not yet finished (its begin kernel has run: the host
 /// checks `begun` before launching the window) the blocks claim the epoch's remaining items, then wait until all are
 /// done and `pre` is published, and the epoch is marked finished; otherwise every block returns.
-void gdn_commit_finish(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, int blocks);
+void gdn_commit_finish(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, int blocks, int max_n = basalt::kernels::kVerifySegMaxT);
 /// The newest epoch's commit of the layers in `a` (as gdn_commit_layers), its items claimed in order from the epoch's
 /// lazy counter: every item of the first `must_layers` not claimed yet, then further ones while *stop != stop_value
 /// (device word; null: none).  A launch after the epoch's earlier ones finds their items done.
@@ -93,7 +97,8 @@ struct GdnLazyPf {
     const unsigned long long* ptab = nullptr;
 };
 void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, const uint32_t* stop,
-                     uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf = nullptr);
+                     uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf = nullptr,
+                     int max_n = basalt::kernels::kVerifySegMaxT);
 /// The lazy counter of a new CommitCtl: nothing owed until the first begin kernel.
 bool gdn_commit_lazy_none(CommitCtl* ctl);
 /// gdn_conv_l2_multi over a segmented window: every row's conv from its own segment's history (hist_off floats past

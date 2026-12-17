@@ -9,6 +9,7 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/options.hpp"
+#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -164,7 +165,9 @@ std::optional<int> validate_kv_streaming(const Options& o) {
 
 std::optional<int> lookup_window(const CommonOptions& o) {
     if (o.suffix_draft <= 0 || o.spec < 2 || o.mtp_max_t != 0) return std::nullopt;
-    return std::min(o.spec, basalt::kernels::kVerifySegMaxT - 2) + 2;
+    // the bonus stays within the fused ceilings for a default width; a wider --spec is the opt-in and keeps its width
+    return std::min(o.spec + 2, o.spec > basalt::kernels::kGlueMaxT ? basalt::kernels::kVerifySegMaxT
+                                                                     : basalt::kernels::kGlueMaxT);
 }
 
 bool normalize_speculation_options(Options& o) {
@@ -178,8 +181,10 @@ bool normalize_speculation_options(Options& o) {
         o.dflash2.clear();
     }
     // Prompt lookup (the suffix drafter, on by default): the MTP keeps its --spec windows and a lookup window may be
-    // up to 2 tokens longer (at most the verifier width); the draft policy (basalt/spec/draft_policy.hpp) takes one only where it pays.
-    // --suffix-draft 0 turns it off.
+    // up to 2 tokens longer; the draft policy (basalt/spec/draft_policy.hpp) takes one only where it pays.
+    // --suffix-draft 0 turns it off.  The bonus stays within the fused ceilings (kGlueMaxT), so the default --spec 8
+    // keeps main's 8-row window; a wider --spec is the opt-in, and the start keeps that width while every expert fits
+    // beside the wider arena (load/cache_size.cpp: auto_window_rows).
     if (const auto width = lookup_window(o)) {
         o.mtp_max_t = o.spec;
         o.spec = *width;
