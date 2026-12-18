@@ -88,6 +88,7 @@ one request at a time except where a row says otherwise:
 | Works | **Qwen4-35B-A3B** (official 34.38 GB `Qwen4-35B-A3B-NVFP4.basalt`, `--revision 8d5b2768`, SHA-256 `82d6bdee...`, DFlash 2 drafter, 262,144 context, four conversations at once): `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, and the conversation cache. |
 | Tested on ARM64 | Basalt's CPU test suite (`ctest -L cpu -LE avx512`, all ARM64 CPU tests pass; x86-only AVX tests disabled by Basalt on Arm64) plus GPU kernel parity tests (`route_coprune_parity`, `moe_fp4_tma_test`, `i8_gemm_epilogue_test`, `prefill_fp4_test`, `dec_commit_parity`). End-to-end exactness on Qwen4 (34.38 GB pack): greedy identity, `exact_test.py` (4/4), `sampling_test.py` (9/9, top-k 20/40/100, JSON schemas, multi-tool), `batch_identity.py` **BATCH IDENTICAL** at 2 and 4 slots, `concurrent_test.py` 12/12 identical, 70.4k and 193.5k cold reads, and three 193k conversations answering at once (0 experts evicted). |
 | Changed in 1.0.0 | Ships **Qwen4-35B-A3B** only (`-DBASALT_MODELS=qwen4exp`). Rebased on Basalt `v0.8.0` (`bb70ebec`, 2026-12-15) plus post-`v0.8.0` Windows and Blackwell updates: `basalt doctor`, `basalt config check`, `--kv-pool`, `--gpu-plan`, static CUDA runtime with lazy cuBLAS loading, `pyproject.toml`/`uv.lock`, upstream compact integrated-GPU NVFP4 bulk MoE tiles (`#2324`), exact int8 LM head screening (`#2417`), fused `hc_fp8_mix` Q8_1 up kernel (`#2225`), exact `:turn` slot continuation, Windows iGPU `StayAwake` (`#2320`), Windows working-set conversation-switch fix (`#2906`), `mid_chain` plain-load fix (`#2230`), wide-window `k8` warp split (`#2760`), zero-spill Blackwell prefill kernels (`#2646`, `#2649`, `#2650`, `#2653`), sparse MoE L2 fix (`+2.5%` Qwen4 16K prefill), unified-memory elastic-KV RAM skip (`-4.9 s` cold start, `-5.52 GiB` locked RAM on `4×262K int8`), `--embedding-gpu` for Qwen4-35B-A3B ([PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5)), and opt-in default-off `--route-coprune` (`#2246`) and `--drift-guard` (`#2262`). |
+| Rebuilt 2026-12-17 | The 1.0.0 download was replaced with a build that adds wide lookup windows for rewrites (opt-in `"spec": 32`, [measurements](#wide-lookup-windows-for-rewrites-100-build-of-2026-12-17)): a file returned with a few edits decodes at 462–476 tok/s on the shipped four-request config and 584–603 tok/s on a one-request server, against 334–340. At the default the text and the speeds are unchanged. A zip downloaded before then (SHA-256 `cf7932ef...`) is the first build. |
 | Changed in 0.5.68 | `basalt-bench --community` writes its row on the N1X under Windows: the bench takes the runtime's word for an integrated GPU, records its carve-out as the GPU's memory and asks for `--power-label W` before it starts. `basalt-device` ships in `bin\`, so `--hardware` and `--community` measure the host-to-device copy speed from the download. The engine is 0.5.67's. |
 | Changed in 0.5.67 | Rebased on Basalt `v0.7.2` / `main` (`fcc315e7`, 2026-12-09, via [PR #4](https://github.com/BenGoldfeder17/Emerald/pull/4) by [@StefanoMarchesi](https://github.com/StefanoMarchesi), carrying over the experimental looped adapter and `jesdga95/basalt#1795` tool-call fix), plus Emerald's 48-SM N1X performance stack (`head_i8` exact 6-bit bit-plane screening, single-graph DFlash 2, 48-SM `mid_chain` QKV-first split, fused `hc_fp8_mix` Q8_1 up kernel, 32-row 3-stage NVFP4 `moe_tile` + `.L2::256B` prefetch + early PDL, auto VRAM-resident PLE GPU gather, all-resident DFlash 2 `0.65x` parallel-block threshold, and `dmtp` `--gpu-wait lazy`). |
 | Not tested | Qwen3.8-Flash-Next (the same model part as Qwen4-35B-A3B, never loaded here), Basalt's other models (not built in Emerald 1.0.0), image and video input, more than one GPU, and the upstream BF16 perplexity gate. |
@@ -304,20 +305,22 @@ Off by default (zero overhead and identical output unless passed on the command 
 | `--route-coprune [safe\|K:W[:P]]` | Qwen4-35B-A3B (**opt-in lossy**, default off; from Basalt `#2246`): core-anchored window-coherent MoE expert pruning in multi-token verify windows. Keeps each token's top `K` core experts plus experts already activated by other tokens in the window for free, dropping low-mass single-token orphans and L1-renormalizing. | Measured on N1X (`safe` = `4:0.16:2`): **`conv` 150.2 (+12.4%)**, **`struct` 334.4 (+12.0%, exact 7,230-token stop)**, `prose` 108.6 (-5.0%). Best on wide verify windows (`T=5..8`) and structured/code generation. |
 | `--drift-guard [d30\|d55\|D_max]` | **Opt-in lossy**, default off (from Basalt `#2262`): bounded-deficit greedy speculative verifier with a bidirectional Red-Zone shield protecting digits, operators, indentation, negations, and `<tool_call>` spans. | Sampled requests, JSON/tool calls, grammar, and `logit_bias` stay strictly exact. Composes with `--route-coprune` on greedy workloads. |
 
-### Wide lookup windows for rewrites (in the source after 1.0.0)
+### Wide lookup windows for rewrites (1.0.0 build of 2026-12-17)
 
 When a reply repeats text the conversation already holds (a file returned with a few edits, a quoted document, an echoed
-tool result), prompt lookup drafts the repeated tokens and one verify pass accepts a whole window of them. In 1.0.0 that
-window is 8 tokens. This source carries two Basalt changes on Emerald's `v0.8.0` base that widen it: the lookup reads on
+tool result), prompt lookup drafts the repeated tokens and one verify pass accepts a whole window of them. In the first
+1.0.0 build (2026-12-16, commit `23234c20`) that window was 8 tokens. The 1.0.0 build of 2026-12-17 carries two Basalt
+changes on Emerald's `v0.8.0` base that widen it: the lookup reads on
 from the position it found (Basalt `#2682`, merged upstream after `v0.8.0`) and the Qwen4-35B-A3B verify window takes up to
 32 rows (Basalt `#2448`, under review upstream when it was carried here). Both are Basalt's work.
 
 It is opt-in: set `"spec": 32` in the config's `engine` section (`--spec 32`). Without it the windows, the text and the
-speeds are 1.0.0's. The 1.0.0 download does not have it; [build from source](#build-from-source).
+speeds are the first build's. The 1.0.0 download was replaced with this build on 2026-12-17: a zip downloaded before that
+(SHA-256 `cf7932ef...`) is the first build and does not have it, so download it again.
 
 Measured on the N1X on 2026-12-17 (36.5 GiB GPU share, the shipped config, temperature 0, two runs each, decode tok/s):
 
-| | 1.0.0 | This source, default | `"spec": 32`, `max-running` 4 | `"spec": 32`, `max-running` 1 |
+| | First build (12-16) | This build, default | `"spec": 32`, `max-running` 4 | `"spec": 32`, `max-running` 1 |
 |---|---:|---:|---:|---:|
 | Return a ~200-line file with three one-line edits (Python, C++) | 334–340 | 345–355 | 462–476 | **584–603** |
 | Tokens per verify pass on those | 7.8–7.9 | 7.8–7.9 | 15.0–15.5 | 27.3–29.0 |
@@ -325,23 +328,23 @@ Measured on the N1X on 2026-12-17 (36.5 GiB GPU share, the shipped config, tempe
 | New code with nothing to copy | 200–206 | 205–218 | 206–218 | 201–209 |
 
 - **Same output.** Every configuration returned the text it returns with drafting off (`"spec": 0`), and the rewrites came
-  back as exactly the edited file. Checked with `tools/greedy_identity.py` against the 1.0.0 binary and with `--slots`,
+  back as exactly the edited file. Checked with `tools/greedy_identity.py` against the first build's binary and with `--slots`,
   `tools/batch_identity.py` at 2, 4 and 8 slots on the bench fixtures and on copy-heavy prompts (default and `--spec 32`;
   `--spec 0` at 2 and 4), and through the API with greedy, seeded-sampling, JSON-schema and tool-call requests, alone and
   four at once.
-- **Nothing lost at the default.** `basalt-bench -t conv,struct,prose -p 16384 --seed 42 -r 3`, alternating 1.0.0 and this
-  source (B A A B, warm repetitions): `conv` 137.5 against 137.7 tok/s, `struct` 306.3 against 305.5, `prose` 104.4 against
+- **Nothing lost at the default.** `basalt-bench -t conv,struct,prose -p 16384 --seed 42 -r 3`, alternating the first build
+  and this one (B A A B, warm repetitions, the first build's figure first): `conv` 137.5 against 137.7 tok/s, `struct` 306.3 against 305.5, `prose` 104.4 against
   104.6, `pp16384` 7,841 against 7,851, all within 0.3%. With `--spec 32` those three
   fixtures, which copy little, measure the same (138.4, 308.8 and 106.0 on a one-request server).
 - **What a pass costs.** About 15 ms for one row, 22 ms for 8, 33 ms for 16 and 50 ms for 32 on this chip: a 32-row pass
   costs a little over twice an 8-row pass and can accept four times the tokens.
 - **Limits.** A server for two or more requests (`max-running` 2 or more) gives each request windows of 16 rows; only
   `max-running` 1 takes 32. The engine keeps the wide window only while every expert stays in GPU memory. At the default
-  the shared window keeps 1.0.0's buffers (223 MiB at four slots; `"spec": 32` there takes 365 MiB), but this source still
-  leaves about 0.24 GiB less GPU memory free than 1.0.0 (4,444 to 4,451 against 4,684 to 4,689 MiB after a four-slot
+  the shared window keeps the first build's buffers (223 MiB at four slots; `"spec": 32` there takes 365 MiB), but this
+  build still leaves about 0.24 GiB less GPU memory free than the first (4,444 to 4,451 against 4,684 to 4,689 MiB after a four-slot
   `basalt-bench` start). Three 193k-token conversations held at once sit at the edge of the engine's RAM guard on this
-  laptop: 1.0.0 refused the follow-ups in one run and answered them in 76 s in another, and this source answered them in
-  8.5 s in its one run, which is too few runs to rank them.
+  laptop: the first build refused the follow-ups in one run and answered them in 76 s in another, and this build answered
+  them in 8.5 s in its one run, which is too few runs to rank them.
 
 ### Engine work on top of Basalt 0.8.0 (1.0.0)
 
@@ -353,6 +356,7 @@ In **1.0.0**, Emerald ships **Qwen4-35B-A3B** only (`-DBASALT_MODELS=qwen4exp`),
 - **`--embedding-gpu` (Qwen4-35B-A3B via [PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5)):** keeps the 515 MiB token embedding in VRAM instead of pinned RAM, with `--gpu-plan` VRAM/RAM accounting.
 - **Auto VRAM-resident PLE n-gram table (`--ple-io auto|vram`) & all-resident RAM skip:** places the 10.73 GiB `IQ4_NL` PLE table in VRAM when >=12.5 GiB remains after loading experts, skips redundant RAM expert copies when every expert fits in VRAM, accounts for VRAM PLE in `--gpu-plan`, and pads bucketed batch-graph PLE indices safely on `v0.8.0`.
 - **48-SM N1X tuning & opt-in bandwidth flags:** `<80`-SM 4,096-token startup warm-up cap, 48-SM `mid_chain` QKV-first split, `N=2048` QSA early PDL, DFlash 2 solo graph capture, Windows NTSTATUS child exit codes (preserving `STATUS_DLL_NOT_FOUND` loader diagnostics), Windows integrated-GPU `basalt-bench --community` + `basalt-device` packaging, experimental `--loop-adapter` / `--loop-passes`, and opt-in default-off `--route-coprune` (`#2246`) and `--drift-guard` (`#2262`).
+- **Wide lookup windows for rewrites (build of 2026-12-17):** Basalt `#2682` (the lookup reads on from the position it found) and `#2448` (the Qwen4-35B-A3B verify window takes up to 32 rows), with a slot's share of the batch window following `--spec` so the default start keeps its buffers; opt-in `"spec": 32` ([measurements](#wide-lookup-windows-for-rewrites-100-build-of-2026-12-17)).
 
 ### Engine work on top of Basalt 0.7.2 (0.5.67)
 
