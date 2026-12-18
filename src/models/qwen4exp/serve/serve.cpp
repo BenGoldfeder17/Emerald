@@ -263,7 +263,9 @@ void Engine::state_kv_ceiling() {
     // A card whose free memory cannot hold the conversations at their ceiling takes the room from the expert cache, and
     // the experts that leave it are kept in RAM.  Where RAM cannot hold them above its guard, that is said once at the
     // start with the sizes, so a "RAM low" stop in the middle of a long conversation is not the first word of it.
-    if (stages.empty()) {
+    // Not on a layer split (the figure is side 0's alone), not where the card's memory is the host's RAM (one pool: the two
+    // sizes below would be the same bytes), and not without a RAM guard (nothing stops a request then).
+    if (stages.empty() && !basalt::core::current_device_unified_memory() && basalt::platform::ram_reserve() > 0) {
         size_t fb = 0, tb = 0;
         if (basalt::core::gpu_mem_info(&fb, &tb) == cudaSuccess) {
             const double GiB = 1073741824.0;
@@ -273,19 +275,29 @@ void Engine::state_kv_ceiling() {
             const uint64_t avail = basalt::platform::available_memory(), guard = basalt::platform::ram_reserve();
             const uint64_t ram = avail > guard ? avail - guard : 0;
             if (avail > 0 && grow > room && grow - room > ram) {
+                // the cells the sessions back now: `grow` is what the ceiling adds to them
+                int64_t backed = 0;
+                const auto count = [&](const basalt::core::SessionState& s) {
+                    const int64_t k = basalt::core::session_kv_cells(s);
+                    backed += k < 0 ? s.max_cells : k;   // not elastic: its whole context is backed
+                };
+                count(ss);
+                for (size_t b = 0; !bslot_ss.empty() && b < bslot_ss[0].size(); ++b)
+                    if (bslot_ss[0][b].get() != &ss) count(*bslot_ss[0][b]);
+                backed = std::min(backed, c.cells);
                 // the tokens the card holds before the first expert leaves it: the pressure on RAM starts there
-                const int64_t fit = (int64_t) ((double) c.cells * (double) room / (double) grow);
+                const int64_t fit = backed + (int64_t) ((double) (c.cells - backed) * (double) room / (double) grow);
                 const bool table = ss.ple.ready() && ss.ple.table != nullptr && ss.ple.table->mode() == basalt::kernels::PleIo::Vram;
                 char tail[200] = "";
                 if (table)
                     std::snprintf(tail, sizeof tail, "; the n-gram table holds %.1f GiB of GPU memory, and --ple-io direct reads it "
                                   "from the SSD instead", (double) ss.ple.table->table_bytes() / GiB);
-                basalt::log::warn("basalt serve", "at their full context the conversations take %.1f GiB more of GPU memory and %.1f GiB "
-                                  "is free: the rest comes out of the expert cache, whose experts then stay in RAM, where %.1f GiB "
-                                  "is free above the %llu MiB guard. Beyond about %lld tokens held at once, experts start to leave "
-                                  "the card, and requests slow down or stop with \"RAM low\" as RAM runs out%s",
-                                  (double) grow / GiB, (double) room / GiB, (double) ram / GiB, (unsigned long long) (guard >> 20),
-                                  (long long) fit, tail);
+                basalt::log::warn("basalt serve", "the conversations can hold %lld tokens together, which takes %.1f GiB more of GPU "
+                                  "memory, and %.1f GiB is free: the rest comes out of the expert cache, whose experts then stay in "
+                                  "RAM, where %.1f GiB is free above the %llu MiB guard. Beyond about %lld tokens held at once, "
+                                  "experts start to leave the card, and requests slow down or stop with \"RAM low\" as RAM runs out%s",
+                                  (long long) c.cells, (double) grow / GiB, (double) room / GiB, (double) ram / GiB,
+                                  (unsigned long long) (guard >> 20), (long long) fit, tail);
             }
         } else {
             (void) cudaGetLastError();
