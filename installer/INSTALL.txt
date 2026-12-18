@@ -1,0 +1,47 @@
+EMERALD - INSTALL IN ONE STEP
+=============================
+
+You need: an RTX Spark (N1X) laptop with Windows 11 on Arm, the current NVIDIA
+driver, an internet connection, and about 38 GB of free disk space.
+
+1. Unzip the Emerald download somewhere you want to keep it (for example
+   C:\Emerald). Do not run it from inside the zip.
+
+2. Open the unzipped folder, then the "installer" folder, and double-click
+   "Install Emerald.cmd".
+   Windows may say it protected your PC (the files are not code-signed). Click
+   "More info", then "Run anyway". It does not need administrator rights.
+
+3. Wait. The installer checks your computer, downloads NVIDIA's cuBLAS
+   libraries (about 150 MB), sets up Python, and downloads the model
+   (34 GB, a long download). If it stops, run it again: it carries on where it
+   stopped and skips whatever is already done.
+
+4. When it says "Emerald is installed", open the Start Menu, find the "Emerald"
+   folder and click "Start Emerald". A window opens and loads the model (about
+   20 seconds). Then open  http://127.0.0.1:8080/  in your browser.
+
+To stop: close that window, or click "Stop Emerald" in the Start Menu.
+To remove it: click "Uninstall Emerald" in the Start Menu. It asks before it
+deletes the model.
+
+If you already have the model file on this computer:
+   Open PowerShell in the installer folder and run
+     .\install.ps1 -Source D:\folder-with-the-model -Link
+   -Link saves the 34 GB by linking the file when it is on the same drive.
+
+Other options (add to the command above):
+   -DryRun       show what would happen, change nothing
+   -SkipModel    leave out the model for now
+   -Verify       also check the model file's SHA-256 (takes a few minutes)
+   -Autostart    start Emerald when you sign in to Windows
+
+If something goes wrong:
+ - "no NVIDIA driver": install the current driver for your laptop, restart, run
+   the installer again.
+ - "Windows for AMD64": Emerald only runs on Windows on Arm.
+ - Not enough disk space: free some space or move the folder to a bigger drive.
+ - A download keeps failing: check your connection and run the installer again.
+ - Missing MSVCP140.dll or VCRUNTIME140.dll: install Microsoft's Visual C++
+   Redistributable for ARM64 (https://aka.ms/vc14/vc_redist.arm64.exe).
+ - Problems with Emerald itself: https://github.com/BenGoldfeder17/Emerald

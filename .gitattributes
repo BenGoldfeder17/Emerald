@@ -5,3 +5,5 @@ docs/community/preset.json text eol=lf
 docs/community/runs/**/*.json text eol=lf
 # the engine build compares the table with the rows written from it by SHA-256 (cmake/flag_table.cmake)
 data/flags.toml text eol=lf
+# cmd.exe reads batch files most reliably with CRLF, whatever the checkout setting
+installer/*.cmd text eol=crlf
