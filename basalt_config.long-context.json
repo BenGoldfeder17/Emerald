@@ -7,7 +7,7 @@
       "max-context": 1048576,
       "kv": "int8",
       "fit-max-tokens": true,
-      "max-running": 1
+      "max-running": 4
     }
   ],
   "engine": {
