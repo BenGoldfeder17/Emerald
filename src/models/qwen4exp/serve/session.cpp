@@ -79,6 +79,16 @@ int Session::max_window() const {
                      : e_.batch_spec ? (e_.o.batch > 1 ? std::min(e_.S, basalt::kernels::kSegMaxT)
                                                        : std::min(e_.S, basalt::kernels::kVerifySegMaxT)) : 1;
 }
+// One running slot of several takes the verifier's solo windows (decode_window), which hold kVerifySegMaxT rows whatever a
+// batch segment holds: with a --spec wider than a segment its window is as wide as a one-slot engine's.  Only while the
+// slot's solo set is bound and nothing would send its next window to the batch path (Engine::solo_holds): the first window
+// of a slot that starts alone is a segment's, and it binds the set.
+int Session::widest_window() const {
+    return e_.solo() || e_.turns || !e_.batch_spec || e_.o.batch <= 1
+               ? max_window()
+               : std::max(max_window(), std::min({e_.S, basalt::kernels::kVerifySegMaxT, e_.ver.solo_max_t()}));
+}
+int Session::lone_window() const { return e_.solo_holds(b_) ? widest_window() : max_window(); }
 // fold short prompts (<= kWindowReadMax) into batched decode windows when dflash2 handles the drafter context in
 // decode_kept (mtp/dmtp require slot_read's prefill/begin_request path; solo, turns and --short-read 0 stay on slot_read)
 int Session::prompt_fold_window() const {
@@ -188,6 +198,9 @@ Result Session::decode_window(const basalt::model::DecodeRequest& r) {
     solo_win_ = e_.solo() || e_.solo_enter(b_, r.pos);
     if (solo_win_ || r.pos == 0) clear_drawn();
     if (solo_win_) return e_.solo_window(b_, r);
+    // a window wider than a segment was sized for the solo path (lone_window): Refused sends the caller back for a
+    // window a segment holds, never into the segmented kernels
+    if (r.n_tokens > max_window()) return {Status::Refused, "qwen4exp: a lone window wider than a batch segment needs the solo path"};
     if (e_.turns) return {Status::Error, "qwen4exp: the slot's solo windows could not start (no room for their graphs?)"};
     if (r.pos == 0 && !e_.commit_settle(err)) return {Status::Error, err};
     if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};

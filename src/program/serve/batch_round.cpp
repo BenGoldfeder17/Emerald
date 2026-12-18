@@ -670,7 +670,14 @@ bool Runtime::batch_round() {
             {
                 if (group.size() == 1) {
                     const basalt::core::trace::Scope ws(basalt::core::trace::Site::batch_window, &win_ms);
-                    if (const basalt::model::Result r = ss[0]->decode_window(wins[group[0]].d); !r.ok()) return failed(r.message);
+                    basalt::model::Result r = ss[0]->decode_window(wins[group[0]].d);
+                    if (r.status == basalt::model::Status::Refused && wins[group[0]].T > ss[0]->max_window() && !wins[group[0]].reading) {
+                        // a lone slot's wide window whose path was gone when it ran (lone_window): the window a batch holds
+                        slot_window_begin(act[group[0]], wins[group[0]], ss[0]->max_window());
+                        rows[group[0]] = wins[group[0]].T;
+                        r = ss[0]->decode_window(wins[group[0]].d);
+                    }
+                    if (!r.ok()) return failed(r.message);
                 } else {
                     std::vector<basalt::model::DecodeRequest> rq;
                     for (const size_t i : group) rq.push_back(wins[i].d);

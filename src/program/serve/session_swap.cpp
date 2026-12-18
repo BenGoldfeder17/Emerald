@@ -60,7 +60,7 @@ basalt::model::Result SessionRuntime::preempt_for(int b, int64_t positions, basa
 bool SessionRuntime::swap_in(int b) {
     BSlot& sl = bs[(size_t) b];
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
-    const int64_t want = std::min<int64_t>(sl.p + s.max_window(), o.max_context);
+    const int64_t want = std::min<int64_t>(sl.p + s.widest_window(), o.max_context);
     // idle conversations leave VRAM for it first (pool_back), as for any running slot
     if (pool_back(b, want, true).status == basalt::model::Status::Refused) return false;
     basalt::model::Result r = s.restore_cells(sl.swap, sl.p);
@@ -144,7 +144,7 @@ bool SessionRuntime::next_batch_window() {
             pool_ready_[(size_t) b] = 0;
             continue;
         }
-        const int64_t want = std::min<int64_t>(sl.p + sessions_[(size_t) b]->max_window(), o.max_context);
+        const int64_t want = std::min<int64_t>(sl.p + sessions_[(size_t) b]->widest_window(), o.max_context);
         basalt::model::Result r = pool_back(b, want, true);
         // swap preemption: the newest running slot (younger than this one) gives its pages back, until this one fits
         for (auto it = order.rbegin(); r.status == basalt::model::Status::Refused && it != order.rend() && *it != b; ++it) {

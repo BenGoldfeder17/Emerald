@@ -311,6 +311,13 @@ public:
     virtual Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) { (void) row; (void) allow_mask; (void) bias; (void) token; return {Status::NotImplemented, "this model cannot draw again"}; }
     /// The rows a decode window may hold; 1 when the session drafts nothing.
     virtual int max_window() const { return 1; }
+    /// The rows a decode window may hold while this session's slot is the only one running, asked before each window of
+    /// a round of one slot: max_window(), or more when the model's single-sequence windows hold more than a slot's
+    /// share of a batch window and the session's next window is one of them.  A session answers max_window() whenever
+    /// its next window would be a batch window.
+    virtual int lone_window() const { return max_window(); }
+    /// The most lone_window() ever answers: what the draft policies and the prompt lookup are sized for.
+    virtual int widest_window() const { return max_window(); }
     /// The rows a teacher-forced verify window (ppl= / score=) may hold, including all rows copy_logits() can read;
     /// defaults to max_window().
     virtual int max_verify_window() const { return max_window(); }
@@ -342,7 +349,7 @@ public:
     /// A model that owns a per-token side table has a drafter worth filling the
     /// whole window for, so its lookup asks for the window's own room; every other model keeps
     /// LONG_ORDER, which is what it asked for before.
-    virtual int lookup_fill_cap() const { return owns_side_table() ? max_window() : spec::SuffixDrafter::LONG_ORDER; }
+    virtual int lookup_fill_cap() const { return owns_side_table() ? widest_window() : spec::SuffixDrafter::LONG_ORDER; }
     /// Starts `n` drafts (at most max_window() - 1) after `anchor`, the token at position `pos`. The rows of the last window
     /// before `pos` were accepted.
     virtual Result draft_begin(int32_t anchor, int64_t pos, int n) { (void) anchor; (void) pos; (void) n; return {Status::NotImplemented, "this model has no drafter"}; }

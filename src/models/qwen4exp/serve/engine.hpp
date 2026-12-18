@@ -672,6 +672,11 @@ private:
     /// A lone running slot's window on the solo path: binds the slot's view, its draft K/V; false: take a batch window
     const std::function<void()>* solo_hook_ = nullptr;   ///< run once the lone slot's draft kernels are launched
     bool solo_enter(int b, int64_t pos);
+    /// Slot b's next window takes the solo path without a new binding: solo_enter(b) would answer true at its first test.
+    bool solo_holds(int b) const {
+        return !solo_off_ && !bslot_ss.empty() && stages.empty() && !((slots_running_ > 1 || read_others_) && !turns) &&
+               solo_bound_ != nullptr && solo_b_ == b;
+    }
     void solo_leave(std::string& e);
     basalt::core::SessionState* solo_bound_ = nullptr;
     int solo_b_ = -1;

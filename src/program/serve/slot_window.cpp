@@ -41,7 +41,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         return;
     }
     const int own_limit = s.window_limit(sl.p);
-    const int most = (int) std::min<int64_t>({(int64_t) s.max_window(), slot_context(b) - sl.p, (int64_t) std::size(sl.dr) + 1, (int64_t) limit,
+    const int most = (int) std::min<int64_t>({(int64_t) slot_most(s), slot_context(b) - sl.p, (int64_t) std::size(sl.dr) + 1, (int64_t) limit,
                                               own_limit > 0 ? (int64_t) own_limit : INT64_MAX});
     const int own = s.own_window(sl.dprob, sl.n_dr);
     const bool is_tree = sl.n_dr > 0 && sl.dprob[0] > 1.5f;
@@ -51,8 +51,9 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     w.n_neural = 0;
     w.match = 0;
     if (sl.sfx && most >= 2) {   // a lookup proposal, as in the solo loop; a lone slot's long match may take the window from the drafts
-        const int k = sl.sfx->propose(most - 1, sl.sbuf);
+        int k = sl.sfx->propose(most - 1, sl.sbuf);
         w.match = sl.sfx->last_match();
+        k = std::min(k, lone_lookup_room(s, most, w.match) - 1);
         const bool allow_override = lone_round && w.match >= basalt::spec::SuffixDrafter::LONG_ORDER && (is_tree || sl.n_dr == 0 || sl.dprob[0] < 0.85f);
         if (k > 0 && (sl.n_dr == 0 || sl.sbuf[0] == sl.dr[0] || allow_override)) {
             const basalt::spec::DraftPolicy::Pick pk = own > 0 || is_tree ? bpolicy->choose(w.T, k, w.match)
@@ -301,17 +302,20 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     w.a = a;
     w.line = line;
     w.fin = fin;
-    w.want = fin == nullptr && s.max_window() > 1 ? drafts_ahead(T, s.max_window()) : 0;
+    const int next_most = slot_most(s);   // the next window's room, should the slot still be alone then
+    w.want = fin == nullptr && next_most > 1 ? drafts_ahead(T, next_most) : 0;
     // a lone slot as the solo loop: no drafter pass when prompt lookup already holds a long, reliable match at the new tail
     // (the token test is the window's own room up to the drafter's fill cap: a lookup proposal never holds more than
     // max_window() - 1 tokens, so a window of 8 skips on the 7 it can carry; above that the cap decides)
     if (w.want > 0 && sl.sfx && lone_round) {
-        const int k = sl.sfx->propose(s.max_window() - 1, sl.sbuf);
+        int k = sl.sfx->propose(next_most - 1, sl.sbuf);
         const int m = sl.sfx->last_match();
+        const int next_room = lone_lookup_room(s, next_most, m);   // (a short match keeps a segment's width)
+        k = std::min(k, next_room - 1);
         // a request whose grammar is on never skips: refine_drafts may prune every lookup proposal, and the launch is
         // what leaves the neural drafts behind them
         const bool grammar_window = sl.guard != nullptr && sl.guard->on();
-        if (sl.sfx->replaces_launch(m, k, s.max_window(), bpolicy->lookup_rate(m) >= 0.90, grammar_window)) {
+        if (sl.sfx->replaces_launch(m, k, next_room, bpolicy->lookup_rate(m) >= 0.90, grammar_window)) {
             w.want = 0;
             w.sfx_skip = m;
             w.sfx_skip_k = k;
@@ -389,7 +393,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
     }
     basalt::core::progress_beat();
     if (w.drafting) {
-        const int max_n = std::min(s.max_window() - 1, (int) std::size(sl.dr));
+        const int max_n = std::min(slot_most(s) - 1, (int) std::size(sl.dr));
         const auto need = [&](const float* c, int j, int m) { return (j == 0 && sl.sfx) || w.confident || bpolicy->may_verify(c, j, m); };
         const Clock::time_point draft0 = Clock::now();
         if (const basalt::model::Result r = s.draft_end(sl.dr, sl.dprob, max_n, sl.n_dr, need); !r.ok()) {
@@ -403,7 +407,8 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             for (int i = 0; i < sl.n_dr; ++i) joint *= (double) sl.dprob[i];
             if (joint >= 0.60) {
                 int tail_match = 0;
-                const int ext = sl.sfx->propose_after(sl.dr, (size_t) sl.n_dr, max_n - sl.n_dr, sl.dr + sl.n_dr, &tail_match);
+                int ext = sl.sfx->propose_after(sl.dr, (size_t) sl.n_dr, max_n - sl.n_dr, sl.dr + sl.n_dr, &tail_match);
+                ext = std::min(ext, lone_lookup_room(s, max_n + 1, tail_match) - 1 - sl.n_dr);   // a short match: a segment's width
                 if (ext > 0 && tail_match >= 6) {
                     const float q = (float) bpolicy->lookup_rate(tail_match);
                     for (int j = 0; j < ext; ++j) sl.dprob[sl.n_dr + j] = q;
@@ -445,7 +450,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             for (int i = 0; i < T - 1; ++i) std::fprintf(f, " %.4f", (double) w.chance[i]);
             std::fputc('\n', f);
             // one line per skipped drafter launch (the K counter)
-            if (w.sfx_skip > 0) std::fprintf(f, "K %d %d %d\n", w.sfx_skip, w.sfx_skip_k, s.max_window());
+            if (w.sfx_skip > 0) std::fprintf(f, "K %d %d %d\n", w.sfx_skip, w.sfx_skip_k, slot_most(s));
             if (fin != nullptr) std::fflush(f);
         }
     }
