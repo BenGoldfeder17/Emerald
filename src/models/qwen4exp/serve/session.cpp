@@ -199,8 +199,11 @@ Result Session::decode_window(const basalt::model::DecodeRequest& r) {
     if (solo_win_ || r.pos == 0) clear_drawn();
     if (solo_win_) return e_.solo_window(b_, r);
     // a window wider than a segment was sized for the solo path (lone_window): Refused sends the caller back for a
-    // window a segment holds, never into the segmented kernels
-    if (r.n_tokens > max_window()) return {Status::Refused, "qwen4exp: a lone window wider than a batch segment needs the solo path"};
+    // window a segment holds, never into the segmented kernels.  Only where a lone window is wider than a segment at
+    // all: elsewhere (no neural drafter, where max_window() is 1 and a short prompt part still reads in windows of
+    // read_window_rows) every window takes the batch path it always took.
+    if (widest_window() > max_window() && r.n_tokens > max_window())
+        return {Status::Refused, "qwen4exp: a lone window wider than a batch segment needs the solo path"};
     if (e_.turns) return {Status::Error, "qwen4exp: the slot's solo windows could not start (no room for their graphs?)"};
     if (r.pos == 0 && !e_.commit_settle(err)) return {Status::Error, err};
     if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};

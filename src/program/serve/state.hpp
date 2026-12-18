@@ -487,8 +487,12 @@ public:
     std::vector<BSlot> bs{};
     int last_round_rows = 0;   ///< the rows the last batch round ran (a prompt read beside takes the step budget's rest)
     bool lone_round = false;   ///< the round runs one slot: its window and drafts as the solo loop takes them
-    /// The rows a slot's window may hold this round: a lone slot's own width where its model has one (lone_window).
-    int slot_most(const basalt::model::ModelSession& s) const { return lone_round ? s.lone_window() : s.max_window(); }
+    /// The cells of a lone slot's wider window (ModelSession::lone_window) are backed for this round: set by the runtime
+    /// that backs the slots' windows before the round, and false where none does.
+    bool lone_wide = false;
+    /// The rows a slot's window may hold this round: a lone slot's own width where its model has one (lone_window) and
+    /// its cells are backed, else the width every round's room is asked for.
+    int slot_most(const basalt::model::ModelSession& s) const { return lone_round && lone_wide ? s.lone_window() : s.max_window(); }
     /// The rows a lookup proposal behind a match of `match` tokens may fill in a window of `most`: a lone slot's window
     /// past its share of a batch window (lone_window) is for text the conversation already holds, so only a long match
     /// (the draft policy's top class) takes that width; a short one (a repeated name, a line of an example) keeps the
