@@ -319,10 +319,10 @@ Measured on the N1X on 2026-12-17 (36.5 GiB GPU share, the shipped config, tempe
 
 | | 1.0.0 | This source, default | `"spec": 32`, `max-running` 4 | `"spec": 32`, `max-running` 1 |
 |---|---:|---:|---:|---:|
-| Return a ~200-line file with three one-line edits (Python, C++) | 334–340 | 344–352 | 459–475 | **588–607** |
+| Return a ~200-line file with three one-line edits (Python, C++) | 334–340 | 345–355 | 462–476 | **584–603** |
 | Tokens per verify pass on those | 7.8–7.9 | 7.8–7.9 | 15.0–15.5 | 27.3–29.0 |
-| Four such rewrites at once, all tokens | 714–752 | 727–819 | **1,081–1,109** | – |
-| New code with nothing to copy | 200–206 | 206–216 | 206–217 | 204–209 |
+| Four such rewrites at once, all tokens | 714–752 | 737–824 | **1,082–1,252** | – |
+| New code with nothing to copy | 200–206 | 205–218 | 206–218 | 201–209 |
 
 - **Same output.** Every configuration returned the text it returns with drafting off (`"spec": 0`), and the rewrites came
   back as exactly the edited file. Checked with `tools/greedy_identity.py` against the 1.0.0 binary and with `--slots`,
@@ -330,16 +330,18 @@ Measured on the N1X on 2026-12-17 (36.5 GiB GPU share, the shipped config, tempe
   `--spec 0` at 2 and 4), and through the API with greedy, seeded-sampling, JSON-schema and tool-call requests, alone and
   four at once.
 - **Nothing lost at the default.** `basalt-bench -t conv,struct,prose -p 16384 --seed 42 -r 3`, alternating 1.0.0 and this
-  source (A B B A, warm repetitions): `conv` 138.5 against 138.2 tok/s, `struct` 306.0 against 308.4, `prose` 105.6 against
-  105.2, `pp16384` 7,744 against 7,756, all inside the spread between the two 1.0.0 runs. With `--spec 32` those three
+  source (B A A B, warm repetitions): `conv` 137.5 against 137.7 tok/s, `struct` 306.3 against 305.5, `prose` 104.4 against
+  104.6, `pp16384` 7,841 against 7,851, all within 0.3%. With `--spec 32` those three
   fixtures, which copy little, measure the same (138.4, 308.8 and 106.0 on a one-request server).
 - **What a pass costs.** About 15 ms for one row, 22 ms for 8, 33 ms for 16 and 50 ms for 32 on this chip: a 32-row pass
   costs a little over twice an 8-row pass and can accept four times the tokens.
 - **Limits.** A server for two or more requests (`max-running` 2 or more) gives each request windows of 16 rows; only
-  `max-running` 1 takes 32. The engine keeps the wide window only while every expert stays in GPU memory. With two or more
-  slots this source also keeps about 0.4 GiB less GPU memory free than 1.0.0 at any `spec` (4,404 against 4,818 MiB after
-  a four-slot `basalt-bench` start; the verify buffers are 365 MiB against 223), because the shared window is sized for 16
-  rows a request. Three 193k-token conversations answering at once were not measured on it.
+  `max-running` 1 takes 32. The engine keeps the wide window only while every expert stays in GPU memory. At the default
+  the shared window keeps 1.0.0's buffers (223 MiB at four slots; `"spec": 32` there takes 365 MiB), but this source still
+  leaves about 0.24 GiB less GPU memory free than 1.0.0 (4,444 to 4,451 against 4,684 to 4,689 MiB after a four-slot
+  `basalt-bench` start). Three 193k-token conversations held at once sit at the edge of the engine's RAM guard on this
+  laptop: 1.0.0 refused the follow-ups in one run and answered them in 76 s in another, and this source answered them in
+  8.5 s in its one run, which is too few runs to rank them.
 
 ### Engine work on top of Basalt 0.8.0 (1.0.0)
 
