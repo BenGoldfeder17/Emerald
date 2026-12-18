@@ -115,6 +115,12 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     SessionState& ss = *ss_;
     if (pos0 + T > ss.qsa_states[ss.qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
     if (!refresh_ar(err) || !capture(T, err) || !capture_commit(T, err)) return false;
+    // The commit's graph is picked by the rows the window KEEPS (commit_bucket(n_keep)), and a window keeps anything from
+    // one row to all of them: every bucket below the window's own is captured before it runs.  Otherwise a window of 17
+    // rows or more that keeps 9..16 (or one of 9 or more that keeps up to 8) before any window of that size ran on this
+    // session's set launches a graph that was never captured ("commit launch: invalid argument").
+    if (T > basalt::kernels::kGlueMaxT && !capture_commit(basalt::kernels::kGlueMaxT, err)) return false;
+    if (T > basalt::kernels::kSegMaxT && !capture_commit(basalt::kernels::kSegMaxT, err)) return false;
     DecodeGaps& gm = decode_gaps();
     gm.mark(11);
     const Clock::time_point t0 = Clock::now();
