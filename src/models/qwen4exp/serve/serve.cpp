@@ -260,6 +260,37 @@ void Engine::state_kv_ceiling() {
     int64_t floor = 0;
     for (int k = 0; k <= (int) stages.size(); ++k) floor += cache_floor_slots_side(kv_side(k));
     basalt::core::log_elastic_kv_ceiling(c.cells, n, (int64_t) n * o.max_context, floor, !stages.empty());
+    // A card whose free memory cannot hold the conversations at their ceiling takes the room from the expert cache, and
+    // the experts that leave it are kept in RAM.  Where RAM cannot hold them above its guard, that is said once at the
+    // start with the sizes, so a "RAM low" stop in the middle of a long conversation is not the first word of it.
+    if (stages.empty()) {
+        size_t fb = 0, tb = 0;
+        if (basalt::core::gpu_mem_info(&fb, &tb) == cudaSuccess) {
+            const double GiB = 1073741824.0;
+            const uint64_t grow = (uint64_t) std::max<int64_t>(0, kv_ceiling_side(kv_side(0), c.cells).grow_bytes);
+            const uint64_t keep = (uint64_t) vram_floor_mib() << 20;
+            const uint64_t room = fb > keep ? fb - keep : 0;
+            const uint64_t avail = basalt::platform::available_memory(), guard = basalt::platform::ram_reserve();
+            const uint64_t ram = avail > guard ? avail - guard : 0;
+            if (avail > 0 && grow > room && grow - room > ram) {
+                // the tokens the card holds before the first expert leaves it: the pressure on RAM starts there
+                const int64_t fit = (int64_t) ((double) c.cells * (double) room / (double) grow);
+                const bool table = ss.ple.ready() && ss.ple.table != nullptr && ss.ple.table->mode() == basalt::kernels::PleIo::Vram;
+                char tail[200] = "";
+                if (table)
+                    std::snprintf(tail, sizeof tail, "; the n-gram table holds %.1f GiB of GPU memory, and --ple-io direct reads it "
+                                  "from the SSD instead", (double) ss.ple.table->table_bytes() / GiB);
+                basalt::log::warn("basalt serve", "at their full context the conversations take %.1f GiB more of GPU memory and %.1f GiB "
+                                  "is free: the rest comes out of the expert cache, whose experts then stay in RAM, where %.1f GiB "
+                                  "is free above the %llu MiB guard. Beyond about %lld tokens held at once, experts start to leave "
+                                  "the card, and requests slow down or stop with \"RAM low\" as RAM runs out%s",
+                                  (double) grow / GiB, (double) room / GiB, (double) ram / GiB, (unsigned long long) (guard >> 20),
+                                  (long long) fit, tail);
+            }
+        } else {
+            (void) cudaGetLastError();
+        }
+    }
     kv_room_info.clear();
     for (int k = 0; k <= (int) stages.size(); ++k) {
         if (k > 0) kv_room_info += " ";
