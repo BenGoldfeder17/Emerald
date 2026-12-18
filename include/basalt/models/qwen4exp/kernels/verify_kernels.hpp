@@ -52,6 +52,12 @@ static_assert(kVerifySegMaxT <= kDecMaxT, "a segment fits the GDN window kernels
 /// the wide windows; a wider --spec takes the segmented kernels' kSegMaxT.  One of the two, so a batch window's rows are
 /// always whole tiles of kGlueMaxT.
 inline constexpr int verify_segment_rows(int spec) { return spec > kGlueMaxT ? kSegMaxT : kGlueMaxT; }
+/// The rows of a window a slot reads a short prompt part through (Engine::read_windows), for the `rows` its read would
+/// take alone.  An engine of several slots runs such a window as a one-segment batch window whenever another slot is
+/// active, and a segment holds kSegMaxT rows: there a wider --spec is the solo window's width, not a segment's.
+inline constexpr int read_window_rows(int rows, bool several_slots) {
+    return several_slots && rows > kSegMaxT ? kSegMaxT : rows;
+}
 /// The rows a verifier's windows take for `slots` slots: the shared batch-window rows of a whole segment a slot
 /// (verify_segment_rows), up to kVerifyMaxT (no slots: a solo verifier, `spec` rows); never fewer than `spec` or 2.  A
 /// batch's total may sit above kSegMaxT; one slot's window may not.

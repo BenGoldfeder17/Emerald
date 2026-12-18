@@ -61,6 +61,10 @@ int main() {
           "qwen4exp: a slot's segment by window width");
     check(q::verify_window_rows(1, 5) == 5 && q::verify_window_rows(0, 5) == 5,
       "qwen4exp: one slot (and a solo verifier) keeps --spec, not a segment");
+    check(q::read_window_rows(32, true) == q::kSegMaxT && q::read_window_rows(17, true) == q::kSegMaxT &&
+          q::read_window_rows(16, true) == 16 && q::read_window_rows(8, true) == 8 && q::read_window_rows(1, true) == 1 &&
+          q::read_window_rows(32, false) == 32 && q::read_window_rows(8, false) == 8,
+          "qwen4exp: several slots read a short prompt part in windows a batch segment holds, one slot in its own");
     namespace ds = basalt::models::deepseek41;
     model_rows("deepseek41", [](int n) { return ds::window_rows(n); }, ds::kMaxT, ds::kMaxRows);
     namespace hy = basalt::models::hy4flash;
