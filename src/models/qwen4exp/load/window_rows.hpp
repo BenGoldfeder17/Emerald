@@ -31,8 +31,10 @@ inline int auto_window_rows(int batch, int spec, int64_t k_routed, bool batch_wi
         return std::min(want, kGlueMaxT);
     }
     const int min_floor = std::min(want, std::max({spec, std::min(batch, kVerifyHostMaxT), 2}));
-    // the step is one slot's window (kSegMaxT): the totals tried are whole segments side by side
-    for (int r = want; r > min_floor; r -= kSegMaxT)
+    // the step is one slot's segment (8 rows at the default width, kSegMaxT with a wider --spec): the totals tried are
+    // whole segments side by side
+    const int seg = verify_segment_rows(spec);
+    for (int r = want; r > min_floor; r -= seg)
         if (avail_bytes - (int64_t) window_b(r) >= expert_total_bytes) return r;
     if (avail_bytes - (int64_t) window_b(min_floor) >= expert_total_bytes) return min_floor;
     if (!batch_windows || multi_gpu || spec <= 1) return min_floor;
@@ -42,7 +44,7 @@ inline int auto_window_rows(int batch, int spec, int64_t k_routed, bool batch_wi
     const int64_t base_b = (int64_t) window_b(min_floor);
     const int64_t cache_at_min = avail_bytes - base_b;
     const int64_t budget = cache_at_min > 0 ? cache_at_min / 16 : 0;
-    for (int r = target; r > min_floor; r -= kSegMaxT)
+    for (int r = target; r > min_floor; r -= seg)
         if ((int64_t) window_b(r) - base_b <= budget) return r;
     return min_floor;
 }

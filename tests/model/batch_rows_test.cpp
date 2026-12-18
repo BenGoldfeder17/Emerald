@@ -8,6 +8,7 @@
 #include "models/hy4flash/model.hpp"
 #include "models/inkling2/plan_charge.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -42,13 +43,22 @@ int main() {
     check(batch_window_rows(0, 8, 256) == 8, "no slots count as one");
 
     namespace q = basalt::kernels;
-    // a batch of two or more slots steps by a segment; one slot is the window it serves (spec rows, as on main)
-    bool batch_ok = true, grow_ok = true;
+    // a batch of two or more slots steps by a segment; one slot is the window it serves (spec rows, as on main).  A
+    // segment is the window a slot takes: 8 rows up to the default width, the --spec's own rows above it, at most kSegMaxT
+    bool batch_ok = true, grow_ok = true, wide_ok = true;
     for (int n = 2; n <= 64; ++n) {
-        batch_ok = batch_ok && q::verify_window_rows(n, 5) == basalt::model::batch_window_rows(n, q::kSegMaxT, q::kVerifyMaxT);
+        for (const int spec : {5, 8})
+            batch_ok = batch_ok && q::verify_window_rows(n, spec) == basalt::model::batch_window_rows(n, q::kGlueMaxT, q::kVerifyMaxT);
         grow_ok = grow_ok && q::verify_window_rows(n, 5) >= q::verify_window_rows(n - 1, 5);
+        for (const int spec : {9, 12, 16, 32})
+            wide_ok = wide_ok && q::verify_window_rows(n, spec) ==
+                                     std::max(spec, basalt::model::batch_window_rows(n, q::kSegMaxT, q::kVerifyMaxT));
     }
-    check(batch_ok && grow_ok, "qwen4exp: two or more slots step by a segment");
+    check(batch_ok && grow_ok, "qwen4exp: two or more slots step by a segment, 8 rows at the default width");
+    check(wide_ok, "qwen4exp: a wider --spec takes the segmented kernels' rows a slot");
+    check(q::verify_segment_rows(0) == q::kGlueMaxT && q::verify_segment_rows(8) == q::kGlueMaxT &&
+          q::verify_segment_rows(9) == q::kSegMaxT && q::verify_segment_rows(32) == q::kSegMaxT,
+          "qwen4exp: a slot's segment by window width");
     check(q::verify_window_rows(1, 5) == 5 && q::verify_window_rows(0, 5) == 5,
       "qwen4exp: one slot (and a solo verifier) keeps --spec, not a segment");
     namespace ds = basalt::models::deepseek41;

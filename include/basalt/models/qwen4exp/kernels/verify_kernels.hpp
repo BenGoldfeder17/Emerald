@@ -47,13 +47,20 @@ inline constexpr int kVerifyDmMaxRows = 32;
 /// rows of a window route to into several groups of one blob.
 inline constexpr int kGroupMaxEntries = 8;
 static_assert(kVerifySegMaxT <= kDecMaxT, "a segment fits the GDN window kernels");
-/// The rows a verifier's windows take for `slots` slots: the shared batch-window rows of a whole segment a slot (the
-/// segmented kernels hold kSegMaxT rows), up to kVerifyMaxT (no slots: a solo verifier, `spec` rows); never fewer
-/// than `spec` or 2.  A batch's total may sit above kSegMaxT; one slot's window may not.
+/// The rows of one slot's segment in a batch window, for the window width `spec` asks for: room for the window a slot's
+/// session takes (Session::max_window).  The fused ceiling's rows (kGlueMaxT) at the default width and below, as before
+/// the wide windows; a wider --spec takes the segmented kernels' kSegMaxT.  One of the two, so a batch window's rows are
+/// always whole tiles of kGlueMaxT.
+inline constexpr int verify_segment_rows(int spec) { return spec > kGlueMaxT ? kSegMaxT : kGlueMaxT; }
+/// The rows a verifier's windows take for `slots` slots: the shared batch-window rows of a whole segment a slot
+/// (verify_segment_rows), up to kVerifyMaxT (no slots: a solo verifier, `spec` rows); never fewer than `spec` or 2.  A
+/// batch's total may sit above kSegMaxT; one slot's window may not.
 inline int verify_window_rows(int slots, int spec) {
     // a batch window's total may sit above one segment (the segmented kernels hold kSegMaxT rows a segment); one slot's
-    // window is its own (spec) rows, as on main, so the default path's windows never leave the fused ceilings
-    const int r = slots > 1 ? basalt::model::batch_window_rows(slots, kSegMaxT, kVerifyMaxT) : 0;
+    // window is its own (spec) rows, as on main, so the default path's windows never leave the fused ceilings.  A start
+    // pays for the 16-row segments only when a wider --spec asks for them: at the default width a slot's segment is the 8
+    // rows its window takes, and the batch buffers and graphs are the ones the 8-row windows had.
+    const int r = slots > 1 ? basalt::model::batch_window_rows(slots, verify_segment_rows(spec), kVerifyMaxT) : 0;
     return r > spec ? (r > 2 ? r : 2) : (spec > 2 ? spec : 2);
 }
 static_assert(kVerifyMaxT <= kDecBatchRows, "a batch window fits the batched GDN calls");
