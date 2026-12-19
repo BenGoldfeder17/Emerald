@@ -447,7 +447,8 @@ target_link_libraries(native_grouped_parity PRIVATE model_qwen4exp_kernels ${_gp
 basalt_gpu_test(NAME native_grouped_parity COMMAND native_grouped_parity)
 # dec_moe_glue (plan built inside, gate/up pair kernel, SwiGLU, down) bitwise vs native_expert_grouped, every covered pair
 basalt_gpu_test(NAME native_grouped_parity_glue COMMAND native_grouped_parity --glue)
-set_tests_properties(native_grouped_parity_glue PROPERTIES TIMEOUT 300)
+# 132 s alone on an N1X, 256-280 s beside three to five other GPU tests (ctest -j 4..6): twice that
+set_tests_properties(native_grouped_parity_glue PROPERTIES TIMEOUT 600)
 # a layer whose gate and up rows differ in type: the decode kernels per half bitwise vs the uniform ones, the persistent
 # kernel vs grouped, the CPU tier vs its row kernels, all against a double reference
 add_executable(mixed_gu_parity tests/models/qwen4exp/kernels/mixed_gu_parity.cpp)
