@@ -16,6 +16,7 @@ namespace basalt::program::serve {
 struct SlotWin {
     int T = 1;
     bool from_sfx = false;   // the drafts are a lookup proposal behind a match of `match` tokens
+    bool from_aux = false;   // ... read from the lookup's second source (SuffixDrafter::set_aux): the draft log writes 2 for it
     bool from_grammar = false;   // the drafts were pruned or extended by the request's grammar
     int n_neural = 0;            // leading drafts in win[1..n_neural] that came from the neural drafter
     int n_own = 0;               // of those, the drafter's own predictions (not lookup rows added to its drafts): the drift guard's rows

@@ -378,6 +378,7 @@ class ServiceCore:
         self.thinking_loop_tokens = 256                  # one token repeated this often in the thinking ends it (0: off)
         self.thinking_max_codeblocks = 0                 # complete ``` code blocks in thinking before ending it (0: off)
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
+        self.lookup_views = "json"                        # --lookup-views: prompt lookup's second source (serve/api/lookup_views.py)
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
         self._stop_ids = None
 

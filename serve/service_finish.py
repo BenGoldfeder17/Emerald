@@ -139,6 +139,9 @@ class ServiceFinish:
         fresh = getattr(self.engine, "last", None)
         if fresh is not None and fresh is not before:      # a DONE line arrived for this request
             timings = request_timings(seen, n, last, windows=windows, window_tokens=window_tokens)
+            source = getattr(self.engine, "lookup_source", None)        # prompt lookup's second source, when the request had one
+            if timings and callable(source) and source()[0]:
+                timings["lookup_source_tokens"], timings["lookup_source_ms"] = source()[0], round(source()[1], 1)
             self.last_timings = dict(timings, at=int(time.time())) if timings else None
         self.last_request_at = time.time()
         now = time.time()

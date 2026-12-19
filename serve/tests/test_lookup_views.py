@@ -1,0 +1,142 @@
+"""Prompt lookup's second source: the text built from a request (serve/api/lookup_views.py) and its hand-off to the
+engine as a held prompt named `aux=<handle>` on the request's lines (serve/engine/process_batch.py)."""
+from __future__ import annotations
+
+import json
+import threading
+import unittest
+
+from serve.api import lookup_views
+from serve.api.lookup_views import views_of
+from serve.engine.process import ProcessEngine
+from serve.prompt import PromptText
+from serve.util.text import ByteTokenizer
+
+FILE = "\n".join(f'line {i}: print("value", {i})  # a comment long enough to matter' for i in range(12))
+
+
+class Views(unittest.TestCase):
+    def test_a_json_tool_result_gives_the_raw_text_it_spells(self):
+        result = json.dumps({"path": "a.py", "total_lines": 12, "from": 1, "text": FILE, "truncated": False},
+                            separators=(",", ":"))
+        self.assertNotIn(FILE, result)                         # the JSON holds it escaped
+        messages = [{"role": "user", "content": "edit a.py"}, {"role": "tool", "tool_call_id": "c1", "content": result}]
+        self.assertEqual(views_of(messages), FILE)
+
+    def test_raw_text_and_short_strings_give_nothing(self):
+        messages = [{"role": "user", "content": FILE}, {"role": "tool", "content": '{"ok":true,"note":"short"}'}]
+        self.assertEqual(views_of(messages), "")
+
+    def test_a_prediction_is_taken_as_given(self):
+        self.assertEqual(views_of([], {"type": "content", "content": FILE}), FILE)
+        self.assertEqual(views_of([], {"type": "content", "content": [{"type": "text", "text": FILE}]}), FILE)
+        self.assertEqual(views_of(None, None), "")
+
+    def test_the_three_apis_shapes(self):
+        result = json.dumps({"text": FILE})
+        anthropic = [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+                                                   "content": [{"type": "text", "text": result}]}]}]
+        responses = [{"type": "function_call_output", "call_id": "c1", "output": result}]
+        parts = [{"role": "tool", "content": [{"type": "text", "text": result}]}]
+        for shape in (anthropic, responses, parts):
+            self.assertEqual(views_of(shape), FILE, shape)
+
+    def test_a_picture_is_no_text_and_text_is_not_repeated(self):
+        result = json.dumps({"text": FILE})
+        messages = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 4000}},
+                                                 {"type": "text", "text": "data:" + "B" * 400}]},
+                    {"role": "tool", "content": result}, {"role": "tool", "content": result}]
+        self.assertEqual(views_of(messages), FILE)
+
+    def test_the_switch(self):
+        result = json.dumps({"text": FILE})
+        self.assertEqual(views_of([{"role": "tool", "content": result}], {"type": "content", "content": FILE}, "off"), "")
+        self.assertEqual(views_of([{"role": "tool", "content": result}], None, "json"), FILE)
+        got = views_of([{"role": "tool", "content": FILE}], None, "all")      # also the JSON spelling of raw text
+        self.assertEqual(got, json.dumps(FILE)[1:-1])
+        self.assertIn("\\n", got)
+        self.assertEqual(views_of([{"role": "tool", "content": FILE}], None, "json"), "")
+
+    def test_the_setting_reaches_the_service(self):
+        from pathlib import Path
+        from serve.engine.mock import MockEngine
+        from serve.flag_table import load
+        from serve.frontend import ChatTemplate
+        from serve.service import Service
+        flag = load()["server"]["lookup-views"]["flag"]
+        self.assertEqual((flag["default"], flag["choices"]), ("json", ["off", "json", "all"]))
+        tok = ByteTokenizer()
+        root = Path(__file__).resolve().parents[2]
+        svc = Service(MockEngine(tok, "ok", max_context=4096), tok, ChatTemplate.from_file(root / "serve/chat_template.jinja"))
+        self.assertEqual(svc.lookup_views, "json")           # the default a server without the flag runs with
+
+    def test_the_cap_keeps_the_newest_texts(self):
+        cap = lookup_views.MAX_CHARS
+        old, mid, new = "a" * (cap // 2), "b" * (cap // 2), "c" * (cap // 2)
+        messages = [{"role": "tool", "content": json.dumps({"text": t})} for t in (old, mid, new)]
+        got = views_of(messages)
+        self.assertEqual(got, mid + "\n\n" + new)              # the oldest gives way; the order is the conversation's
+        # a prediction comes first and is kept before any of the conversation's texts
+        got = views_of(messages, {"type": "content", "content": "p" * (cap // 2)})
+        self.assertEqual(got, "p" * (cap // 2) + "\n\n" + new)
+        # one text longer than the cap: its start
+        self.assertEqual(views_of([{"role": "tool", "content": json.dumps({"text": "z" * (cap + 5000)})}]), "z" * cap)
+
+
+class HandOff(unittest.TestCase):
+    def engine(self):
+        e = ProcessEngine("missing-executable", [], lazy=True)
+        e.alive = lambda: True
+        e.gen = 1
+        e.max_context = 4096
+        self.held, self.sent, self.runs = [], [], []
+        def hold(ids, emb):
+            self.held.append(ids)
+            return len(self.held), 7
+        e._hold_prompt = hold
+        e._send = self.sent.append
+        def run(ids, held, n, max_new, sampling, *rest, **kw):
+            self.runs.append(sampling)
+            yield 5
+        e._generate_batched = run
+        return e
+
+    def test_views_are_held_named_and_freed(self):
+        e = self.engine()
+        prompt = PromptText(ByteTokenizer(), "hello")
+        out = [t for t in e.generate_batched(prompt, 4, {"_lookup_views": FILE}, threading.Event()) if t is not None]
+        self.assertEqual(out, [5])
+        self.assertEqual(len(self.held), 2)                              # the prompt, then the views
+        self.assertIs(self.held[0], prompt)
+        self.assertEqual(self.held[1].text, FILE)
+        self.assertEqual(self.held[1].header_words(), f" plain=0:{len(FILE.encode())}")   # all of it text: no control tokens
+        self.assertEqual(self.runs[0]["_lookup_aux"], 2)
+        self.assertEqual(self.sent, ["PFREE 1", "PFREE 2"])
+        self.assertEqual(e.lookup_source()[0], 7)                        # what the response's timings report
+
+    def test_no_views_no_second_prompt(self):
+        e = self.engine()
+        list(e.generate_batched(PromptText(ByteTokenizer(), "hello"), 4, {"_lookup_views": ""}, threading.Event()))
+        list(e.generate_batched([1, 2, 3], 4, {"_lookup_views": FILE}, threading.Event()))   # ids: no tokenizer at hand
+        self.assertEqual(len(self.held), 2)
+        self.assertNotIn("_lookup_aux", self.runs[0])
+        self.assertNotIn("_lookup_aux", self.runs[1])
+        self.assertEqual(e.lookup_source(), (0, 0.0))
+
+    def test_a_refused_second_prompt_leaves_the_request_as_it_was(self):
+        e = self.engine()
+        first = e._hold_prompt
+        def hold(ids, emb):
+            if self.held:
+                raise ValueError("the engine refused it")
+            return first(ids, emb)
+        e._hold_prompt = hold
+        out = [t for t in e.generate_batched(PromptText(ByteTokenizer(), "hello"), 4, {"_lookup_views": FILE}, threading.Event())
+               if t is not None]
+        self.assertEqual(out, [5])
+        self.assertNotIn("_lookup_aux", self.runs[0])
+        self.assertEqual(self.sent, ["PFREE 1"])
+
+
+if __name__ == "__main__":
+    unittest.main()

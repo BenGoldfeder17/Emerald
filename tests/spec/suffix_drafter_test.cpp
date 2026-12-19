@@ -508,6 +508,72 @@ void unit_tests() {
         check(d.propose(4, out) == 4 && out[0] == 13 && out[1] == 14 && d.last_match() == 3,
               "ctor clamps max_match_ to clamped min_match_");
     }
+    {   // the second source (set_aux). The history spells a text with a separator token (9) after
+        // every third token, as JSON spells a file's line breaks; the reply writes it with another separator (8).
+        // The history alone can follow at most one "line"; the second source holds the reply's own spelling.
+        std::vector<int32_t> escaped, raw;
+        for (int32_t t = 100; t < 160; ++t) {
+            escaped.push_back(t);
+            raw.push_back(t);
+            if ((t - 100) % 3 == 2) { escaped.push_back(9); raw.push_back(8); }
+        }
+        SuffixDrafter d(3, 64, 4096, 64);
+        d.append(escaped.data(), escaped.size());
+        const int32_t lead[3] = {1, 2, 3};
+        d.append(lead, 3);                              // the reply's opening, then the text's first four raw tokens
+        d.append(raw.data(), 7);                        // 100 101 102 8 103 104 105
+        int32_t out[32] = {};
+        int k = d.propose(16, out);
+        check(k >= 1 && out[0] == 9 && !d.last_from_aux(), "without a second source the history proposes its own separator");
+        d.set_aux(SuffixDrafter::make_aux(raw.data(), raw.size(), 3, 64));
+        check(d.has_aux(), "a second source is set");
+        k = d.propose(16, out);
+        bool same = k == 16;
+        for (int i = 0; i < k && same; ++i) same = out[i] == raw[7 + (size_t) i];
+        check(same && d.last_from_aux() && d.last_match() == 7, "the second source's deeper match proposes the reply's own spelling");
+        int32_t again[32] = {};
+        check(d.propose(16, again) == k && std::memcmp(out, again, sizeof(int32_t) * (size_t) k) == 0 && d.last_from_aux(),
+              "a second call without an append proposes the same");
+        // accepted tokens advance the aux cursor: the next proposal reads on, with a deeper match
+        d.append(raw.data() + 7, 16);
+        k = d.propose(8, out);
+        same = k == 8;
+        for (int i = 0; i < k && same; ++i) same = out[i] == raw[23 + (size_t) i];
+        check(same && d.last_from_aux() && d.last_match() == 23, "the aux cursor reads on after accepted tokens");
+        // propose_after: the same source, as if two more tokens were accepted
+        int match = 0;
+        k = d.propose_after(raw.data() + 23, 2, 8, out, &match);
+        same = k == 8;
+        for (int i = 0; i < k && same; ++i) same = out[i] == raw[25 + (size_t) i];
+        check(same && match == 25, "propose_after follows the second source over hypothetical tokens");
+        // a token off the source drops the aux cursor; the history's own proposal (or none) is back
+        d.append(777);
+        k = d.propose(8, out);
+        check(!d.last_from_aux(), "a token the second source lacks ends its proposals");
+        // the reply returns to the text: the second source is found again by search
+        d.append(raw.data() + 40, 5);
+        k = d.propose(8, out);
+        same = k == 8;
+        for (int i = 0; i < k && same; ++i) same = out[i] == raw[45 + (size_t) i];
+        check(same && d.last_from_aux(), "the second source is found again after an edit");
+        // the end of the second source: only what it still holds, and nothing once it is read out
+        d.append(raw.data() + 45, raw.size() - 45 - 2);
+        k = d.propose(8, out);
+        check(k == 2 && out[0] == raw[raw.size() - 2] && out[1] == raw.back(), "proposals stop at the second source's end");
+        // a new request's sync keeps the index but not the cursor; set_aux(nullptr) removes the source
+        d.set_aux(nullptr);
+        d.append(raw.data() + raw.size() - 2, 2);
+        check(!d.has_aux() && (d.propose(8, out), !d.last_from_aux()), "a cleared second source proposes nothing");
+        // ties go to the history unless the second source is the one being followed
+        SuffixDrafter t(3, 8, 4096, 64);
+        const std::vector<int32_t> both = {50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61};
+        t.append(both.data(), both.size());
+        t.append(lead, 3);
+        t.append(both.data(), 4);
+        t.set_aux(SuffixDrafter::make_aux(both.data(), both.size(), 3, 8));
+        k = t.propose(4, out);
+        check(k == 4 && out[0] == 54 && !t.last_from_aux(), "an equal match keeps the history's proposal");
+    }
     std::printf("suffix_drafter unit tests: %s\n", g_fail ? "FAILED" : "OK");
 }
 }  // namespace

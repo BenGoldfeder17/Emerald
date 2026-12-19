@@ -32,6 +32,76 @@ void SuffixDrafter::reset() {
     used_[0] = used_[1] = 0;
     last_match_ = 0;
     cursor_next_ = 0;
+    aux_next_ = 0;
+    last_aux_ = false;
+}
+
+std::shared_ptr<const SuffixDrafter> SuffixDrafter::make_aux(const int32_t* tokens, size_t n, int min_match, int max_match) {
+    if (tokens == nullptr || n < 4) return nullptr;
+    auto a = std::make_shared<SuffixDrafter>(min_match, max_match, n + 64);
+    a->append(tokens, n);
+    return a;
+}
+
+uint64_t SuffixDrafter::tri_key(uint32_t a32, uint32_t b32, uint32_t c32) {
+    const uint64_t a = a32, b = b32, c = c32;
+    return mix(a * 0x9E3779B97F4A7C15ull ^ mix(b + 0x632BE59BD9B4E019ull) ^ (c << 1)) | 1ull;   // key_at's
+}
+
+uint64_t SuffixDrafter::long_key(const int32_t* last) {
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    for (int i = 0; i < LONG_ORDER; ++i) h = mix(h ^ (uint32_t) last[-i]) + (uint64_t) i;   // long_key_at's
+    return h | 1ull;
+}
+
+int SuffixDrafter::find_for(const int32_t* tail, size_t n, size_t& end) const {
+    end = 0;
+    const size_t h = hist_.size();
+    if (n < 3 || h < 4) return 0;
+    const Slot* slots[2] = {n >= (size_t) LONG_ORDER ? find_slot_ro(long_, long_key(tail + n - 1)) : nullptr,
+                            find_slot_ro(table_, tri_key((uint32_t) tail[n - 3], (uint32_t) tail[n - 2], (uint32_t) tail[n - 1]))};
+    int best = 0;
+    for (const Slot* s : slots) {
+        if (s == nullptr) continue;
+        for (int w = 0; w < s->n; ++w) {
+            const size_t p = s->pos[w];
+            if (p + 1 >= h) continue;                       // nothing follows it
+            int len = 0;
+            while (len < max_match_ && (size_t) len < n && len <= (int) p && hist_[p - (size_t) len] == tail[n - 1 - (size_t) len]) ++len;
+            if (len > best) { best = len; end = p; }
+        }
+    }
+    return best >= min_match_ ? best : 0;
+}
+
+int SuffixDrafter::aux_pick(const int32_t* tail, size_t n, size_t pos, bool sticky, int k, int max_k, int32_t* out, int& match,
+                            size_t& from, bool& used) const {
+    from = 0;
+    used = false;
+    if (!aux_ || n == 0 || max_k <= 0) return k;
+    const std::vector<int32_t>& ah = aux_->hist_;
+    int alen = 0;
+    bool followed = false;
+    if (pos != 0 && pos < ah.size()) {   // the source being followed: its tail has to still be the history's
+        while (alen < max_match_ && (size_t) alen < n && pos > (size_t) alen &&
+               ah[pos - 1 - (size_t) alen] == tail[n - 1 - (size_t) alen]) ++alen;
+        followed = alen >= min_match_;
+    }
+    size_t at = pos;
+    if (!followed) {
+        size_t end = 0;
+        alen = aux_->find_for(tail, n, end);
+        if (alen < min_match_) return k;
+        at = end + 1;
+    }
+    from = at;   // worth following, whichever proposal is used
+    // deeper than the history's own match, or as deep while this is the source the reply has been reading from
+    if (!(alen > match || (alen == match && sticky && followed))) return k;
+    match = alen;
+    used = true;
+    int j = 0;
+    for (size_t q = at; q < ah.size() && j < max_k; ++q) out[j++] = ah[q];
+    return j;
 }
 
 void SuffixDrafter::grow() {
@@ -60,6 +130,8 @@ void SuffixDrafter::sync_prefix(const int32_t* tokens, size_t n, bool extend) {
     last_match_ = 0;
     // A synchronized history is a fresh index: the cursor names a position in the history it was found in.
     cursor_next_ = 0;
+    aux_next_ = 0;
+    last_aux_ = false;
     const size_t h = hist_.size();
     if (n > h) append(tokens + h, n - h);
 }
@@ -76,7 +148,11 @@ bool SuffixDrafter::sync_and_append(const int32_t* tokens, size_t n, int32_t pic
         fill_cap_ == prepared->fill_cap_ &&
         !prepared->hist_.empty() && prepared->hist_.size() - 1 == n && prepared->hist_.back() == pick &&
         (n == 0 || std::memcmp(prepared->hist_.data(), tokens, n * sizeof(int32_t)) == 0)) {
+        std::shared_ptr<const SuffixDrafter> own_aux = std::move(aux_);   // a request's own, not the prepared index's
         *this = *prepared;
+        aux_ = std::move(own_aux);
+        aux_next_ = 0;
+        last_aux_ = false;
         last_match_ = 0;
         // The copy brings prepared's cursor along, and this drafter's own names the history it is leaving: admission
         // hands out a fresh index with no cursor, and the caller's next propose() searches one out - an append only
@@ -124,6 +200,10 @@ void SuffixDrafter::append(const int32_t* tokens, size_t n) {
             if (cursor_next_ < hist_.size() && hist_[cursor_next_] == tokens[i]) ++cursor_next_;
             else cursor_next_ = 0;
         }
+        if (aux_next_ != 0) {   // the same for the second source
+            if (aux_ && aux_next_ < aux_->hist_.size() && aux_->hist_[aux_next_] == tokens[i]) ++aux_next_;
+            else aux_next_ = 0;
+        }
         hist_.push_back(tokens[i]);
         const size_t end = hist_.size() - 1;
         if (end < 2) continue;
@@ -141,6 +221,23 @@ void SuffixDrafter::push(Slot* s, size_t end) {
 }
 
 int SuffixDrafter::propose(int max_k, int32_t* out) {
+    int k = propose_own(max_k, out);
+    if (!aux_) return k;
+    const size_t n = hist_.size();
+    if (n < 4 || max_k <= 0) return k;
+    // The second source: followed from its own cursor, or searched for the history's end. Idempotent as the own
+    // proposal is: nothing here moves with a second call (the cursor is set to the same place, last_aux_ to the
+    // same answer).
+    const size_t tn = std::min<size_t>(n, (size_t) max_match_);
+    size_t from = 0;
+    bool used = false;
+    k = aux_pick(hist_.data() + (n - tn), tn, aux_next_, last_aux_, k, max_k, out, last_match_, from, used);
+    aux_next_ = from;
+    last_aux_ = used;
+    return k;
+}
+
+int SuffixDrafter::propose_own(int max_k, int32_t* out) {
     last_match_ = 0;
     const size_t n = hist_.size();
     if (n < 4 || max_k <= 0) return 0;
@@ -202,6 +299,30 @@ const SuffixDrafter::Slot* SuffixDrafter::find_slot_ro(const std::vector<Slot>& 
 }
 
 int SuffixDrafter::propose_after(const int32_t* extra, size_t extra_n, int max_k, int32_t* out, int* match_out) const {
+    int match = 0;
+    int k = propose_after_own(extra, extra_n, max_k, out, &match);
+    if (aux_ && max_k > 0 && hist_.size() + extra_n >= 4) {
+        // the history's end with the hypothetical tokens on it, and the aux cursor advanced over them as append() would
+        constexpr size_t kTail = 256;
+        int32_t tail[kTail];
+        const size_t base_n = hist_.size(), tot = base_n + extra_n;
+        const size_t tn = std::min<size_t>({tot, (size_t) max_match_, kTail});
+        for (size_t i = 0; i < tn; ++i) {
+            const size_t idx = tot - tn + i;
+            tail[i] = idx < base_n ? hist_[idx] : extra[idx - base_n];
+        }
+        size_t pos = aux_next_;
+        for (size_t i = 0; i < extra_n && pos != 0; ++i)
+            pos = pos < aux_->hist_.size() && aux_->hist_[pos] == extra[i] ? pos + 1 : 0;
+        size_t from = 0;
+        bool used = false;
+        k = aux_pick(tail, tn, pos, last_aux_, k, max_k, out, match, from, used);
+    }
+    if (match_out) *match_out = match;
+    return k;
+}
+
+int SuffixDrafter::propose_after_own(const int32_t* extra, size_t extra_n, int max_k, int32_t* out, int* match_out) const {
     if (match_out) *match_out = 0;
     const size_t base_n = hist_.size(), tot = base_n + extra_n;
     if (tot < 4 || max_k <= 0) return 0;

@@ -54,6 +54,9 @@ protected:
     int64_t reply_drawn() const { return req_reply > 0 && req_reply < n ? n - req_reply : 0; }
     std::string req_grammar_text{};   // grammar=<compact ASCII JSON, spaces as \u0020>: the request's grammar (--grammar on)
     int req_cvec{};
+    /// aux=<handle>: a held prompt whose tokens are a second source for prompt lookup
+    /// (another spelling of text the conversation holds, or the reply the client expects), indexed at parse.
+    std::shared_ptr<const basalt::spec::SuffixDrafter> req_aux{};
     float req_relax{};
     int req_ppl{};
     int req_ppl_t{};

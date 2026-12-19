@@ -18,7 +18,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+// A second source. The history is what the model read and wrote; a reply can
+// also repeat text the conversation holds in ANOTHER spelling (a file a tool returned as a JSON string, which the model
+// writes back raw: the escapes make other tokens at every line break and quote) or text the client expects
+// (a "predicted output"). Those tokens are no part of the history: they are indexed once per request as an immutable
+// drafter of their own (make_aux) and a proposal may read on from them (set_aux). Drafts only: verify decides.
 
 namespace basalt::spec {
 
@@ -61,7 +68,36 @@ public:
     int last_match() const { return last_match_; }
     size_t size() const { return hist_.size(); }
 
+    /// An index over tokens that are not in any history, for set_aux: built once, read by any number of drafters.
+    static std::shared_ptr<const SuffixDrafter> make_aux(const int32_t* tokens, size_t n, int min_match, int max_match);
+    /// The second source proposals may read from (null: none). Kept across sync(); a request sets its own.
+    void set_aux(std::shared_ptr<const SuffixDrafter> aux) {
+        aux_ = std::move(aux);
+        aux_next_ = 0;
+        last_aux_ = false;
+    }
+    bool has_aux() const { return aux_ != nullptr; }
+    /// Whether the last proposal read from the second source.
+    bool last_from_aux() const { return last_aux_; }
+
 private:
+    /// The longest occurrence in this index's history of the token run `tail[0..n)` held elsewhere, among the slots'
+    /// candidates: its length (0: none of min_match_ or more), and in `end` the history position of its last token.
+    int find_for(const int32_t* tail, size_t n, size_t& end) const;
+    /// A proposal's own result (`k` tokens in `out`, match `match`) against the second source's for the token run
+    /// `tail[0..n)` (the history's end, hypothetical tokens included) with the aux cursor at `pos` (0: none): the aux
+    /// proposal replaces it when its match is deeper, or as deep while the aux source is the one being followed.
+    /// Returns the tokens in `out`; `match` updated, `from` the aux position worth following (0: none), `used` whether
+    /// the aux proposal is the one in `out`.
+    int aux_pick(const int32_t* tail, size_t n, size_t pos, bool sticky, int k, int max_k, int32_t* out, int& match,
+                 size_t& from, bool& used) const;
+    int propose_own(int max_k, int32_t* out);
+    int propose_after_own(const int32_t* extra, size_t extra_n, int max_k, int32_t* out, int* match_out) const;
+    static uint64_t tri_key(uint32_t a, uint32_t b, uint32_t c);
+    static uint64_t long_key(const int32_t* last);   // `last` points at the run's final token
+    std::shared_ptr<const SuffixDrafter> aux_;
+    size_t aux_next_ = 0;    // as cursor_next_, a position in aux_'s history; 0: no aux source being followed
+    bool last_aux_ = false;
     struct Slot {
         uint64_t key = 0;             // trigram hash + 1 (0 = empty)
         uint32_t pos[WAYS] = {};      // end positions, most recent first

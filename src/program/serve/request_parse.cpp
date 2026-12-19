@@ -50,6 +50,7 @@ Flow Request::parse() {
     req_smooth_factor = 0.0f;
     req_smooth_curve = 1.0f;
     req_bias_present = false;
+    req_aux.reset();
     req_reply = -1;         // reply=N: the ids past the first N are the reply this request continues, the server's close tokens included
     req_gprompt = -1;       // gprompt=N: the first N ids are the prompt, the rest tokens the request has already generated
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
@@ -92,6 +93,13 @@ Flow Request::parse() {
                 else { std::printf("ERR script_filter: expected off, auto, ban-cjk or ban-latin\n"); return Flow::next; }
             }
             else if (key == "reply") req_reply = std::atoll(tok.c_str() + eq + 1);
+            else if (key == "aux") {   // a held prompt as the lookup's second source; one that is gone is no source
+                std::lock_guard<std::mutex> lk(runtime_.gent_mu);
+                const auto it = runtime_.prompts.find(std::strtoull(tok.c_str() + eq + 1, nullptr, 10));
+                if (it != runtime_.prompts.end())
+                    req_aux = basalt::spec::SuffixDrafter::make_aux(it->second.ids.data(), it->second.ids.size(),
+                                                                    std::max(1, runtime_.o.suffix_draft), 64);
+            }
             else if (key == "gprompt") req_gprompt = std::atoll(tok.c_str() + eq + 1);
             else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
             else if (key == "temperature") req_temperature = fv;

@@ -66,6 +66,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
             }
         }
     }
+    w.from_aux = w.from_sfx && sl.sfx && sl.sfx->last_from_aux();
     int T = w.T;
     std::copy(sl.dprob, sl.dprob + std::min(T - 1, sl.n_dr), w.chance);
     w.win.assign((size_t) std::max(T, most), 0);
@@ -454,7 +455,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             };
             const Clock::time_point tw0 = w.tw0 != Clock::time_point{} ? w.tw0 : w.round0;
             const Clock::time_point tw1 = w.tw1 != Clock::time_point{} ? w.tw1 : Clock::now();
-            std::fprintf(f, "W %d %d %d %.3f %.3f %.3f", T, a, w.from_sfx ? 1 : 0, msd(w.round0, tw0), msd(tw0, tw1),
+            std::fprintf(f, "W %d %d %d %.3f %.3f %.3f", T, a, w.from_aux ? 2 : w.from_sfx ? 1 : 0, msd(w.round0, tw0), msd(tw0, tw1),
                          msd(tw1, Clock::now()));
             for (int i = 0; i < T - 1; ++i) std::fprintf(f, " %.4f", (double) w.chance[i]);
             std::fputc('\n', f);

@@ -12,8 +12,10 @@ void SessionRequest::decode_state_begin() {
     drafts_.assign((size_t) max_window(), 0);
     conf_.assign((size_t) max_window(), 0.0f);
     sbuf_.assign((size_t) max_window(), 0);
-    if (rt_.sfx && (!in_slot || solo_req))
+    if (rt_.sfx && (!in_slot || solo_req)) {
         rt_.sfx->sync(ids32.data(), ids32.size());
+        rt_.sfx->set_aux(req_aux);   // this request's second source, or none
+    }
 }
 
 void SessionRequest::decode_stats_begin() {
@@ -21,7 +23,7 @@ void SessionRequest::decode_stats_begin() {
         adapt0_ = rt_.session().decode_adapt_stats();
     // the request begins: the baseline its expert counts are read against
     counts0_ = rt_.session().expert_counts();
-    draft_log_ = basalt::core::diagnostics().draft_log.empty() ? nullptr : rt_.draft_log();
+    draft_log_ =basalt::core::diagnostics().draft_log.empty() ? nullptr : rt_.draft_log();
     if (draft_log_ != nullptr) {
         std::fprintf(draft_log_, "R temp=%g S=%d\n", (double) req_temperature, max_window());
         std::fflush(draft_log_);
@@ -183,7 +185,9 @@ void SessionRequest::window_timing(int T, int a, bool from_sfx, Clock::time_poin
         timing_commit_draft_emit_ += msd(tw1, Clock::now());
     }
     if (draft_log_ == nullptr) return;
-    std::fprintf(draft_log_, "W %d %d %d %.3f %.3f %.3f", T, a, from_sfx ? 1 : 0, msd(round0, tw0), msd(tw0, tw1), msd(tw1, Clock::now()));
+    // (2 = a lookup window read from the second source; read here, before the next round proposes again)
+    std::fprintf(draft_log_, "W %d %d %d %.3f %.3f %.3f", T, a, from_sfx ? (rt_.sfx && rt_.sfx->last_from_aux() ? 2 : 1) : 0,
+                 msd(round0, tw0), msd(tw0, tw1), msd(tw1, Clock::now()));
     for (float c : window_conf_) std::fprintf(draft_log_, " %.4f", (double) c);
     std::fputc('\n', draft_log_);
 }
@@ -251,6 +255,7 @@ void SessionRequest::slot_init(BSlot& sl) {
                                                                rt_.lookup_fill_cap());
     const auto* prepared = runtime_.admit_slot == 0 && rt_.o.batch == 1 && rt_.sfx ? &*rt_.sfx : nullptr;
     sl.sfx->sync_and_append(runtime_.live.data(), runtime_.live.size(), x, prepared);
+    sl.sfx->set_aux(req_aux);   // this request's second source, or none
 }
 
 Flow SessionRequest::restore_image() {

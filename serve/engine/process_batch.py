@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import queue
+import threading
 import time
 
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
@@ -14,6 +15,12 @@ SLOT_MARGIN = 8       # tokens the engine keeps free in a slot's context beyond 
 
 class EngineBatch:
     """ProcessEngine's batched generation."""
+
+    def lookup_source(self) -> tuple[int, float]:
+        """(tokens, ms): the second lookup source this thread's last request run handed the engine, and how long the
+        engine took to tokenize it; (0, 0.0) when it had none."""
+        tl = self.__dict__.setdefault("_auxtl", threading.local())
+        return getattr(tl, "tokens", 0), getattr(tl, "ms", 0.0)
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
                          pin_session=False, stamps=None):
@@ -28,6 +35,21 @@ class EngineBatch:
         self._reset_windows()
         handle, n = self._hold_prompt(ids, embeddings)
         held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)
+        # Prompt lookup's second source (serve/api/lookup_views.py): text the engine tokenizes and indexes, never reads.
+        # Held like a prompt and named on the request's lines as aux=<handle>; an engine restart loses it (the
+        # request then runs without it, as the engine treats a handle it does not hold).
+        aux = None
+        views = (sampling or {}).get("_lookup_views")
+        seen = self.__dict__.setdefault("_auxtl", threading.local())
+        seen.tokens, seen.ms = 0, 0.0
+        if views and isinstance(ids, PromptText):
+            t0 = time.monotonic()
+            try:
+                aux, aux_n = self._hold_prompt(PromptText(ids.tok, views, plain=[(0, len(views))]), None)
+                sampling = {**sampling, "_lookup_aux": aux}
+                seen.tokens, seen.ms = int(aux_n), (time.monotonic() - t0) * 1000.0
+            except Exception:       # no second source: the request runs as before
+                aux = None
         try:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
                 max_new = ids.settle(n, int(max_new), self.max_context)
@@ -38,6 +60,8 @@ class EngineBatch:
             if held["gen"] == self.gen and self.alive():
                 try:
                     self._send(f"PFREE {held['handle']}")       # the engine drops the held prompt
+                    if aux is not None:
+                        self._send(f"PFREE {aux}")
                 except EngineDied:
                     pass
 
@@ -46,6 +70,8 @@ class EngineBatch:
         keys = self.sampling_keys(sampling or {})
         if isinstance(ids, PromptText) and ids.clip:
             keys += " clip=1"
+        if (sampling or {}).get("_lookup_aux") is not None:     # prompt lookup's second source, by handle
+            keys += f" aux={int(sampling['_lookup_aux'])}"
         out: list[int] = []
         pending: list[int] = []
         cap_limit = left = int(max_new)
