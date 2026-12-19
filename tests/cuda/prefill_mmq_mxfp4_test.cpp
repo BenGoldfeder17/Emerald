@@ -5,7 +5,9 @@
 // SwiGLU, q8_1 of H, down).  The parity runs once per gate/up format of the UD file's MXFP4 layers: IQ2_XXS,
 // IQ2_XS and IQ2_S.  Checked against two CPU references:
 //   - `same`: double-precision math on MMQ's own roundings (x and H rounded to int8 per 32 values the way the
-//     quantizer does).  The gate/up product isolates the loader and the dot: only fp32 accumulation order differs.
+//     quantizer does; an x code within the quantizer's approximate division of a .5 tie is the quantizer's own, every
+//     other code must follow the rule).  The gate/up product isolates the loader and the dot: only fp32 accumulation
+//     order differs.
 //     Tolerance: RMS 1e-5, worst row 1e-4.  After the down product an H value whose x/d lands within fp32 rounding
 //     of a .5 tie takes the neighbouring int8 code, so the tolerance there is RMS 2e-4, worst row 1e-2.
 //   - `double`: the unrounded activations - the int8 activation rounding every MMQ format has.  Tolerance: RMS 2.5e-2.
@@ -86,14 +88,44 @@ std::vector<uint8_t> make_blob(const Gate& g, std::mt19937& rng) {
     return b;
 }
 
-// MMQ's activation rounding (quantize.cu): per 32 values d = 1 / (127 / amax), q = round(x * 127 / amax)
-void q8_round(const float* x, float* y, int n) {
+// MMQ's activation rounding (quantize.cu): per 32 values d = 1 / (127 / amax), q = round(x * 127 / amax).
+// quantize.cu is built with --use_fast_math, so its 127 / amax is the approximate division (at most 2 ulps off): its
+// x * d_inv is within |v| 2^-21 of this exact-division v (2^-22 from the division, 3 2^-24 from the two products'
+// roundings). A v that close to a .5 tie may take either neighbouring code: with `codes` (the quantizer's own, a row
+// of n) such a value takes the quantizer's code, and every other code must be the rule's (`off_rule` counts those
+// that are not).
+void q8_round(const float* x, float* y, int n, const int8_t* codes = nullptr, int* off_rule = nullptr) {
     for (int b = 0; b < n; b += 32) {
         float amax = 0.0f;
         for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(x[b + j]));
         const float d_inv = 127.0f / amax, d = 1.0f / d_inv;
-        for (int j = 0; j < 32; ++j) y[b + j] = amax == 0.0f ? 0.0f : std::round(x[b + j] * d_inv) * d;
+        for (int j = 0; j < 32; ++j) {
+            if (amax == 0.0f) { y[b + j] = 0.0f; continue; }
+            const float v = x[b + j] * d_inv;
+            float q = std::round(v);
+            if (codes != nullptr) {
+                const bool near_tie = std::fabs(std::fabs(v - std::trunc(v)) - 0.5f) <= std::fabs(v) * 0x1p-21f;
+                if (near_tie && std::fabs((float) codes[b + j] - v) < 1.0f) q = (float) codes[b + j];
+                else if ((float) codes[b + j] != q && off_rule != nullptr) ++*off_rule;
+            }
+            y[b + j] = q * d;
+        }
     }
+}
+
+// the quantizer's codes of each of `rows` rows of `cols` values (moe_mmq.hpp: block k of row r at block k R + r; a
+// block_q8_1_mmq holds 128 codes after 16 bytes of scales)
+std::vector<int8_t> q8_codes(const void* xq_dev, int64_t rows, int cols) {
+    constexpr int kBlock = 128, kBytes = 16 + kBlock;
+    const int64_t per_row = mmq::q8_blocks(cols);
+    std::vector<uint8_t> raw(mmq::q8_bytes(rows, cols));
+    ck(cudaMemcpy(raw.data(), xq_dev, raw.size(), cudaMemcpyDeviceToHost), "codes");
+    if (raw.size() < (size_t) (per_row * rows * kBytes)) throw std::runtime_error("unexpected q8_1 layout");
+    std::vector<int8_t> out((size_t) rows * cols);
+    for (int64_t r = 0; r < rows; ++r)
+        for (int c = 0; c < cols; ++c)
+            out[(size_t) r * cols + c] = (int8_t) raw[(size_t) ((c / kBlock) * rows + r) * kBytes + 16 + c % kBlock];
+    return out;
 }
 
 struct Err {
@@ -293,7 +325,9 @@ int parity(cudaStream_t s, const Gate& gate) {
                                     (size_t) N * 4) == 0;
         }
 
-    // the references, an expert at a time on all cores
+    // the references, an expert at a time on all cores, on the activation codes of the grouped run
+    const std::vector<int8_t> xcodes = q8_codes(b.xq.p, rows, N);
+    std::vector<int> off_rule((size_t) E, 0);
     std::vector<float> r_same((size_t) rows * N), r_dbl((size_t) rows * N), r_gu((size_t) rows * 2 * FF);
     const auto* tr_gu = ggml_get_type_traits((ggml_type) gate.type);
     const auto* tr_d = ggml_get_type_traits(GGML_TYPE_MXFP4);
@@ -308,7 +342,7 @@ int parity(cudaStream_t s, const Gate& gate) {
         std::vector<float> xr(N), h(FF), hr(FF), hd(FF);
         for (int32_t p = L.off[(size_t) e]; p < L.off[(size_t) e + 1]; ++p) {
             const float* xt = x.data() + (size_t) L.src[(size_t) p] * N;
-            q8_round(xt, xr.data(), N);
+            q8_round(xt, xr.data(), N, xcodes.data() + (size_t) p * N, &off_rule[(size_t) e]);
             for (int k = 0; k < FF; ++k) {
                 const float* wg = wgu.data() + (size_t) k * N;
                 const float* wu = wgu.data() + (size_t) (FF + k) * N;
@@ -359,6 +393,9 @@ int parity(cudaStream_t s, const Gate& gate) {
     for (int64_t p = 0; p < rows; ++p)
         if (L.src[(size_t) p] == ZERO)
             for (int o = 0; o < N; ++o) zero_ok &= y[(size_t) p * N + o] == 0.0f;
+    int codes_off = 0;
+    for (int c : off_rule) codes_off += c;
+    std::printf("  activation codes off the rounding rule (away from a .5 tie): %d\n", codes_off);
     std::printf("  gate/up vs same-rounding reference: max abs %.3e (max |ref| %.3e)  "
                 "rms %.3e  worst row %.3e   (tol 1e-5, 1e-4)\n",
                 gmax, gmaxref, grms, gworst);
@@ -371,7 +408,7 @@ int parity(cudaStream_t s, const Gate& gate) {
     std::printf("  grouped gather == per-expert gather (bitwise): %s; zero token exactly 0: %s\n",
                 same_gather ? "yes" : "NO", zero_ok ? "yes" : "NO");
     std::printf("  width/position invariance (bitwise): %s\n", width_ok ? "yes" : "NO");
-    const bool ok = grms <= 1e-5 && gworst <= 1e-4 && es.rms <= 2e-4 && es.worst <= 1e-2 && ed.rms <= 2.5e-2 &&
+    const bool ok = codes_off == 0 && grms <= 1e-5 && gworst <= 1e-4 && es.rms <= 2e-4 && es.worst <= 1e-2 && ed.rms <= 2.5e-2 &&
                     same_gather && zero_ok && width_ok;
     std::printf("parity (%s): %s\n", gate.name(), ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
