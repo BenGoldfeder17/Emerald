@@ -4,10 +4,8 @@
 // E8M0 scale bytes 118..123), in expert_mmq.cpp's sequence (16-expert groups, q8_1 of the activations, gate/up,
 // SwiGLU, q8_1 of H, down).  The parity runs once per gate/up format of the UD file's MXFP4 layers: IQ2_XXS,
 // IQ2_XS and IQ2_S.  Checked against two CPU references:
-//   - `same`: double-precision math on MMQ's own roundings (x and H rounded to int8 per 32 values the way the
-//     quantizer does; an x code within the quantizer's approximate division of a .5 tie is the quantizer's own, every
-//     other code must follow the rule).  The gate/up product isolates the loader and the dot: only fp32 accumulation
-//     order differs.
+//   - `same`: double-precision math on MMQ's own roundings. Check x's emitted scales and codes against nearest
+//     int8 rounding, then use those exact values so the gate/up product isolates the loader and the dot.
 //     Tolerance: RMS 1e-5, worst row 1e-4.  After the down product an H value whose x/d lands within fp32 rounding
 //     of a .5 tie takes the neighbouring int8 code, so the tolerance there is RMS 2e-4, worst row 1e-2.
 //   - `double`: the unrounded activations - the int8 activation rounding every MMQ format has.  Tolerance: RMS 2.5e-2.
@@ -88,44 +86,64 @@ std::vector<uint8_t> make_blob(const Gate& g, std::mt19937& rng) {
     return b;
 }
 
-// MMQ's activation rounding (quantize.cu): per 32 values d = 1 / (127 / amax), q = round(x * 127 / amax).
-// quantize.cu is built with --use_fast_math, so its 127 / amax is the approximate division (at most 2 ulps off): its
-// x * d_inv is within |v| 2^-21 of this exact-division v (2^-22 from the division, 3 2^-24 from the two products'
-// roundings). A v that close to a .5 tie may take either neighbouring code: with `codes` (the quantizer's own, a row
-// of n) such a value takes the quantizer's code, and every other code must be the rule's (`off_rule` counts those
-// that are not).
-void q8_round(const float* x, float* y, int n, const int8_t* codes = nullptr, int* off_rule = nullptr) {
+// MMQ's activation rounding (quantize.cu): per 32 values d = 1 / (127 / amax), q = round(x * 127 / amax)
+void q8_round(const float* x, float* y, int n) {
     for (int b = 0; b < n; b += 32) {
         float amax = 0.0f;
         for (int j = 0; j < 32; ++j) amax = std::max(amax, std::fabs(x[b + j]));
         const float d_inv = 127.0f / amax, d = 1.0f / d_inv;
-        for (int j = 0; j < 32; ++j) {
-            if (amax == 0.0f) { y[b + j] = 0.0f; continue; }
-            const float v = x[b + j] * d_inv;
-            float q = std::round(v);
-            if (codes != nullptr) {
-                const bool near_tie = std::fabs(std::fabs(v - std::trunc(v)) - 0.5f) <= std::fabs(v) * 0x1p-21f;
-                if (near_tie && std::fabs((float) codes[b + j] - v) < 1.0f) q = (float) codes[b + j];
-                else if ((float) codes[b + j] != q && off_rule != nullptr) ++*off_rule;
-            }
-            y[b + j] = q * d;
-        }
+        for (int j = 0; j < 32; ++j) y[b + j] = amax == 0.0f ? 0.0f : std::round(x[b + j] * d_inv) * d;
     }
 }
 
-// the quantizer's codes of each of `rows` rows of `cols` values (moe_mmq.hpp: block k of row r at block k R + r; a
-// block_q8_1_mmq holds 128 codes after 16 bytes of scales)
-std::vector<int8_t> q8_codes(const void* xq_dev, int64_t rows, int cols) {
-    constexpr int kBlock = 128, kBytes = 16 + kBlock;
-    const int64_t per_row = mmq::q8_blocks(cols);
-    std::vector<uint8_t> raw(mmq::q8_bytes(rows, cols));
-    ck(cudaMemcpy(raw.data(), xq_dev, raw.size(), cudaMemcpyDeviceToHost), "codes");
-    if (raw.size() < (size_t) (per_row * rows * kBytes)) throw std::runtime_error("unexpected q8_1 layout");
-    std::vector<int8_t> out((size_t) rows * cols);
-    for (int64_t r = 0; r < rows; ++r)
-        for (int c = 0; c < cols; ++c)
-            out[(size_t) r * cols + c] = (int8_t) raw[(size_t) ((c / kBlock) * rows + r) * kBytes + 16 + c % kBlock];
-    return out;
+// IQ2 uses MMQ's D4 layout: four float scales followed by 128 int8 codes. Read the actual gate/up
+// activation blocks, checking both the scale and the nearest integer before using them in the dot reference.
+// An approximate fp32 reciprocal on the GPU can move a value across a half-integer tie.
+bool check_xq(const Dev& d, const std::vector<float>& x, const std::vector<int32_t>& src,
+              std::vector<float>& rounded) {
+    const size_t rows = src.size();
+    std::vector<uint8_t> raw(mmq::q8_bytes((int64_t) rows, N));
+    ck(cudaMemcpy(raw.data(), d.p, raw.size(), cudaMemcpyDeviceToHost), "activation download");
+    rounded.resize(rows * N);
+    double max_scale_rel = 0.0, max_round_error = 0.0;
+    int host_round_disagree = 0;
+    bool ok = true;
+    for (size_t r = 0; r < rows; ++r) {
+        const float* xt = x.data() + (size_t) src[r] * N;
+        for (int b = 0; b < N / 128; ++b) {
+            const uint8_t* block = raw.data() + ((size_t) b * rows + r) * (16 + 128);
+            for (int g = 0; g < 4; ++g) {
+                const int at = b * 128 + g * 32;
+                float scale;
+                std::memcpy(&scale, block + g * 4, 4);
+                double amax = 0.0;
+                for (int j = 0; j < 32; ++j) amax = std::max(amax, (double) std::fabs(xt[at + j]));
+                const double expected = amax / 127.0;
+                if (amax == 0.0) ok &= scale == 0.0f;
+                else {
+                    const double rel = std::fabs((double) scale - expected) / expected;
+                    ok &= std::isfinite(rel) && rel <= 1e-6;
+                    max_scale_rel = std::max(max_scale_rel, rel);
+                }
+                for (int j = 0; j < 32; ++j) {
+                    const int q = (int8_t) block[16 + g * 32 + j];
+                    if (amax == 0.0) ok &= q == 0;
+                    else {
+                        const double err = std::fabs(q - xt[at + j] / expected);
+                        // Allow either neighbouring code at a tie, with slack for fp32 division and multiplication.
+                        ok &= q >= -127 && q <= 127 && err <= 0.5001;
+                        max_round_error = std::max(max_round_error, err);
+                        host_round_disagree += q != (int) std::round(xt[at + j] * (127.0f / (float) amax));
+                    }
+                    rounded[r * N + at + j] = (float) q * scale;
+                }
+            }
+        }
+    }
+    std::printf("  activation quantization: max relative scale error %.3e, max code error %.6f, "
+                "%d different from host rounding: %s\n",
+                max_scale_rel, max_round_error, host_round_disagree, ok ? "PASS" : "FAIL");
+    return ok;
 }
 
 struct Err {
@@ -278,6 +296,10 @@ int parity(cudaStream_t s, const Gate& gate) {
     std::vector<float> x((size_t) T * N);
     std::normal_distribution<float> nd(0.0f, 1.0f);
     for (float& v : x) v = nd(rng) * (rng() % 200 == 0 ? 12.0f : 1.0f);
+    // Include half-integer boundaries in addition to the random activation blocks.
+    x[0] = 1.3f;
+    for (int j = 1; j < 32; ++j)
+        x[j] = std::nextafter((j + 0.5f) * (x[0] / 127.0f), j % 2 ? 0.0f : x[0]);
     std::fill(x.begin() + (size_t) ZERO * N, x.begin() + (size_t) (ZERO + 1) * N, 0.0f);
     const Layer L = route(T, E, rng, 2);   // experts 0, 1 hot: several 64-row tiles
     const int64_t rows = (int64_t) L.T * K;
@@ -299,6 +321,8 @@ int parity(cudaStream_t s, const Gate& gate) {
     ck(cudaStreamSynchronize(s), "sync");
     const std::vector<float> y = download(b.dm, (size_t) rows * N), ygu = download(b.gu, (size_t) rows * 2 * FF);
     const bool same_gather = std::memcmp(y.data(), y1.data(), y.size() * 4) == 0;
+    std::vector<float> x_rounded;
+    const bool quant_ok = check_xq(b.xq, x, L.src, x_rounded);
 
     // batch-width and position invariance: the last half of the tokens as a half-width chunk, every token now at
     // new row positions; each token's rows must come out bitwise identical to the full run
@@ -325,9 +349,7 @@ int parity(cudaStream_t s, const Gate& gate) {
                                     (size_t) N * 4) == 0;
         }
 
-    // the references, an expert at a time on all cores, on the activation codes of the grouped run
-    const std::vector<int8_t> xcodes = q8_codes(b.xq.p, rows, N);
-    std::vector<int> off_rule((size_t) E, 0);
+    // the references, an expert at a time on all cores
     std::vector<float> r_same((size_t) rows * N), r_dbl((size_t) rows * N), r_gu((size_t) rows * 2 * FF);
     const auto* tr_gu = ggml_get_type_traits((ggml_type) gate.type);
     const auto* tr_d = ggml_get_type_traits(GGML_TYPE_MXFP4);
@@ -339,10 +361,10 @@ int parity(cudaStream_t s, const Gate& gate) {
         for (int r = 0; r < N; ++r)
             tr_d->to_float(host[(size_t) e].data() + gate.down_off + (size_t) r * D_ROW,
                            wd.data() + (size_t) r * FF, FF);
-        std::vector<float> xr(N), h(FF), hr(FF), hd(FF);
+        std::vector<float> h(FF), hr(FF), hd(FF);
         for (int32_t p = L.off[(size_t) e]; p < L.off[(size_t) e + 1]; ++p) {
             const float* xt = x.data() + (size_t) L.src[(size_t) p] * N;
-            q8_round(xt, xr.data(), N, xcodes.data() + (size_t) p * N, &off_rule[(size_t) e]);
+            const float* xr = x_rounded.data() + (size_t) p * N;
             for (int k = 0; k < FF; ++k) {
                 const float* wg = wgu.data() + (size_t) k * N;
                 const float* wu = wgu.data() + (size_t) (FF + k) * N;
@@ -393,9 +415,6 @@ int parity(cudaStream_t s, const Gate& gate) {
     for (int64_t p = 0; p < rows; ++p)
         if (L.src[(size_t) p] == ZERO)
             for (int o = 0; o < N; ++o) zero_ok &= y[(size_t) p * N + o] == 0.0f;
-    int codes_off = 0;
-    for (int c : off_rule) codes_off += c;
-    std::printf("  activation codes off the rounding rule (away from a .5 tie): %d\n", codes_off);
     std::printf("  gate/up vs same-rounding reference: max abs %.3e (max |ref| %.3e)  "
                 "rms %.3e  worst row %.3e   (tol 1e-5, 1e-4)\n",
                 gmax, gmaxref, grms, gworst);
@@ -408,8 +427,8 @@ int parity(cudaStream_t s, const Gate& gate) {
     std::printf("  grouped gather == per-expert gather (bitwise): %s; zero token exactly 0: %s\n",
                 same_gather ? "yes" : "NO", zero_ok ? "yes" : "NO");
     std::printf("  width/position invariance (bitwise): %s\n", width_ok ? "yes" : "NO");
-    const bool ok = codes_off == 0 && grms <= 1e-5 && gworst <= 1e-4 && es.rms <= 2e-4 && es.worst <= 1e-2 && ed.rms <= 2.5e-2 &&
-                    same_gather && zero_ok && width_ok;
+    const bool ok = quant_ok && grms <= 1e-5 && gworst <= 1e-4 && es.rms <= 2e-4 && es.worst <= 1e-2 &&
+                    ed.rms <= 2.5e-2 && same_gather && zero_ok && width_ok;
     std::printf("parity (%s): %s\n", gate.name(), ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
 }
