@@ -503,6 +503,242 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_tree32_kernel
     cg::cluster_group cl = cg::this_cluster();
     rec_block<32, NJ, false>(a, T, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
 }
+
+// ---- a window of more rows than a block keeps in registers, a chunk of kRecChunk rows at a time
+//
+// rec_block holds six register rows a window row (the raw and convolved q, k, v and z) and both normalized rows in
+// shared memory, so its 32-row form takes every register a thread has and 52 KB a block: on a card whose SM holds
+// 100 KB of shared memory that is one block an SM, and a layer's blocks (four a value head) run in waves.  Nothing in
+// a row's sums needs the rows after it, and the rows before it only through the state (in registers) and the last
+// three raw rows (the conv window): so the rows go through in chunks, each one's loads, conv, L2 norm and recurrence
+// before the next one's, with the registers and shared memory of an 8-row window whatever the window's width.  Every
+// value is rec_block's (the same expressions on the same operands in the same order).  Linear windows only: a tree's
+// node reads its ancestors' normalized rows, which a chunk no longer holds.
+constexpr int kRecChunk = 8;
+
+// MT: the rows of the widest window the kernel takes
+template<int NJ, int MT>
+struct RecChunkSmem {
+    float qn[kRecChunk][S], kn[kRecChunk][S];
+    float v[kRecChunk][32];
+    float red_kv[RG][32], red_o[RG][32];
+    float part[2][kRecChunk][RG];   // the q/k L2 partials
+    float g[MT], b[MT];
+    float wsum[MT][4];              // every rank's sum of squares per token, pushed by the ranks
+    // the head's alpha and beta rows until the gates are computed, then the rows' output columns: the gates are done
+    // (every rank's, behind the cluster barrier) before a block's first output column is written
+    static constexpr size_t kWabBytes = sizeof(uint4) * 2 * 32 * NJ, kOcBytes = sizeof(float) * MT * 32;
+    alignas(16) unsigned char wab_oc[kWabBytes > kOcBytes ? kWabBytes : kOcBytes];
+};
+
+// the conv history a chunk of n rows leaves: the last three of [h | x_0 .. x_{n-1}]
+template<int M>
+__device__ __forceinline__ void conv_hist_roll(float (&h)[3], const float (&x)[M], int n) {
+    float e[3];
+#pragma unroll
+    for (int j = 0; j < 3; ++j) {
+        const int src = n + j;
+        float v = src < 3 ? h[src < 3 ? src : 0] : 0.0f;
+#pragma unroll
+        for (int t = 0; t < M; ++t)
+            if (src >= 3 && t == src - 3) v = x[t];
+        e[j] = v;
+    }
+#pragma unroll
+    for (int j = 0; j < 3; ++j) h[j] = e[j];
+}
+
+template<int NJ, int MT>
+__device__ __forceinline__ void rec_chunk_block(const DecRecArgs& a, int T, int head, int rank, RecChunkSmem<NJ, MT>& sm,
+                                                cg::cluster_group* cluster) {
+    constexpr int CH = kRecChunk;
+    const int rg = threadIdx.x / 32, lane = threadIdx.x % 32, tid = threadIdx.x;
+    stamp(a, 0);
+    const int col = rank * 32 + lane;
+    const HeadMap hm = head_map(a, head);
+    const int qh = hm.qh, gh = hm.gh;
+    const int qk = S * a.h_k;
+    const int value_dim = S * hm.nvl;   // the card's z / output stride
+    const int C = a.C, CL = hm.cl;
+    uint4 (&wab)[2][32 * NJ] = *reinterpret_cast<uint4 (*)[2][32 * NJ]>(sm.wab_oc);
+    float (&oc_sm)[MT][32] = *reinterpret_cast<float (*)[MT][32]>(sm.wab_oc);
+    // ---- constants (the state too: the window does not write it)
+    float s[RPG];
+    const float* base = a.state + ((size_t) (rg * RPG) * a.h_v + gh) * S + col;
+    const size_t row_stride = (size_t) a.h_v * S;
+#pragma unroll
+    for (int r = 0; r < RPG; ++r) s[r] = base[r * row_stride];
+    const float* hist = a.state + (size_t) S * a.h_v * S;
+    const int cq = qh * S + tid, ck = qk + qh * S + tid, cv = 2 * qk + gh * S + col;
+    const int lcq = hm.lq * S + tid, lck = hm.nkl * S + hm.lq * S + tid, lcv = 2 * hm.nkl * S + head * S + col;
+    float wq[4], wk[4], wv[4], hq[3], hk[3], hv[3];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) { wq[j] = a.conv_w[cq * 4 + j]; wk[j] = a.conv_w[ck * 4 + j]; wv[j] = a.conv_w[cv * 4 + j]; }
+#pragma unroll
+    for (int j = 0; j < 3; ++j) { hq[j] = hist[cq * 3 + j]; hk[j] = hist[ck * 3 + j]; hv[j] = hist[cv * 3 + j]; }
+    for (int i = tid; i < 2 * 32 * NJ; i += S) {   // the alpha/beta rows into shared memory
+        const int r = i / (32 * NJ), k = i % (32 * NJ);
+        const uint4* src = reinterpret_cast<const uint4*>((r ? a.w_beta : a.w_alpha) + (size_t) gh * a.n_embd) + k;
+        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"((uint32_t) __cvta_generic_to_shared(&wab[r][k])),
+                     "l"(src) : "memory");
+    }
+    asm volatile("cp.async.commit_group;" ::: "memory");
+    const float gam = a.gamma[col];
+    stamp(a, 1);
+    if (a.early_trigger) pdl_launch_dependents();   // the out projection may stage its weights
+    {   // the gates, as rec_block computes them: a token per warp of the cluster, into every rank's shared memory
+        const float dt = a.dt[gh], sa = a.ssm_a[gh];
+        asm volatile("cp.async.wait_all;" ::: "memory");
+        __syncthreads();
+        asm volatile("barrier.cluster.arrive.relaxed.aligned;" ::: "memory");
+        asm volatile("barrier.cluster.wait.aligned;" ::: "memory");
+        for (int t = rank * RG + rg; t < T; t += 4 * RG) {
+            float al, be;
+            ab_pair<NJ>(a, wab, t, lane, dt, sa, al, be);
+            if (lane < 4) {
+                *cluster->map_shared_rank(&sm.g[t], lane) = al;
+                *cluster->map_shared_rank(&sm.b[t], lane) = be;
+            }
+        }
+        asm volatile("barrier.cluster.arrive.release.aligned;" ::: "memory");   // waited on before the gates are read
+    }
+    pdl_wait();
+    asm volatile("barrier.cluster.wait.acquire.aligned;" ::: "memory");
+    stamp(a, 2);
+    if (tid < T) {   // the gates, for the commit
+        if (rank == 0) a.gate[(size_t) tid * a.h_v + gh] = sm.g[tid];
+        if (rank == 1) a.beta[(size_t) tid * a.h_v + gh] = sm.b[tid];
+    }
+    const bool own_qk = rank == 0 && head < hm.nkl;
+    for (int t0 = 0; t0 < T; t0 += CH) {
+        const int n = T - t0 < CH ? T - t0 : CH;
+        // ---- the chunk's rows of the previous kernels' outputs, issued together
+        float xq[CH], xk[CH], xv[CH];
+#pragma unroll
+        for (int i = 0; i < CH; ++i) {
+            const size_t row = (size_t) (t0 + i) * CL;
+            xq[i] = i < n ? a.qkv[row + lcq] : 0.0f;
+            xk[i] = i < n ? a.qkv[row + lck] : 0.0f;
+            xv[i] = i < n && rg == 1 ? a.qkv[row + lcv] : 0.0f;
+        }
+        if (a.qkv_out != nullptr) {   // the raw channels at the full layout, for the commit
+#pragma unroll
+            for (int i = 0; i < CH; ++i) {
+                if (i >= n) break;
+                const size_t row = (size_t) (t0 + i) * C;
+                if (own_qk) { a.qkv_out[row + cq] = xq[i]; a.qkv_out[row + ck] = xk[i]; }
+                if (rg == 1) a.qkv_out[row + cv] = xv[i];
+            }
+        }
+        // ---- conv + SiLU of the head's q and k channels (L2-normalized) and of the block's v columns
+        float yq[CH], yk[CH];
+#pragma unroll
+        for (int i = 0; i < CH; ++i) {
+            if (i >= n) break;
+            yq[i] = conv_silu<CH>(hq, wq, xq, i);
+            yk[i] = conv_silu<CH>(hk, wk, xk, i);
+            float sq = yq[i] * yq[i], sk = yk[i] * yk[i];
+            for (int o = 16; o > 0; o >>= 1) {
+                sq += __shfl_xor_sync(0xffffffffu, sq, o);
+                sk += __shfl_xor_sync(0xffffffffu, sk, o);
+            }
+            if (lane == 0) { sm.part[0][i][rg] = sq; sm.part[1][i][rg] = sk; }
+            if (rg == 1) {
+                const float yv = conv_silu<CH>(hv, wv, xv, i);
+                sm.v[i][lane] = yv;
+                a.h[(size_t) (t0 + i) * C + cv] = yv;
+            }
+        }
+        __syncthreads();
+#pragma unroll
+        for (int i = 0; i < CH; ++i) {
+            if (i >= n) break;
+            const float ssq = sm.part[0][i][0] + sm.part[0][i][1] + sm.part[0][i][2] + sm.part[0][i][3];
+            const float ssk = sm.part[1][i][0] + sm.part[1][i][1] + sm.part[1][i][2] + sm.part[1][i][3];
+            yq[i] *= rsqrtf(ssq + a.eps);
+            yk[i] *= rsqrtf(ssk + a.eps);
+            sm.qn[i][tid] = yq[i];
+            sm.kn[i][tid] = yk[i];
+            if (own_qk) {
+                a.h[(size_t) (t0 + i) * C + cq] = yq[i];
+                a.h[(size_t) (t0 + i) * C + ck] = yk[i];
+            }
+        }
+        __syncthreads();
+        // ---- the chunk's recurrence: gdn_step_norm_multi_kernel's sums, the state carried in registers
+        float wsum_c = 0.0f;   // lane i of warp 0: this rank's sum of squares of the chunk's row i
+        for (int i = 0; i < n; ++i) {
+            const int t = t0 + i;
+            const float g = __expf(sm.g[t]);
+            float kv = 0.0f;
+#pragma unroll
+            for (int r = 0; r < RPG; ++r) kv = fmaf(s[r], sm.kn[i][rg * RPG + r], kv);
+            sm.red_kv[rg][lane] = kv;
+            __syncthreads();
+            const float kv_col = sm.red_kv[0][lane] + sm.red_kv[1][lane] + sm.red_kv[2][lane] + sm.red_kv[3][lane];
+            const float delta = (sm.v[i][lane] - g * kv_col) * sm.b[t];
+            float o = 0.0f;
+#pragma unroll
+            for (int r = 0; r < RPG; ++r) {
+                s[r] = fmaf(g, s[r], sm.kn[i][rg * RPG + r] * delta);
+                o = fmaf(s[r], sm.qn[i][rg * RPG + r], o);
+            }
+            sm.red_o[rg][lane] = o;
+            __syncthreads();
+            if (rg == 0) {
+                const float oc = (sm.red_o[0][lane] + sm.red_o[1][lane] + sm.red_o[2][lane] + sm.red_o[3][lane]) *
+                                 rsqrtf((float) S);
+                const float sq_part = sq32(oc);
+                oc_sm[t][lane] = oc;
+                if (lane == i) wsum_c = sq_part;
+            }
+        }
+        // the chunk's sums of squares into every rank's shared memory (every rank has started: the gates' barrier):
+        // lane 4 i + r sends row i to rank r
+        if (rg == 0) {
+            const int i = lane / 4, r = lane % 4;
+            const float v = __shfl_sync(0xffffffffu, wsum_c, i);
+            if (i < n) *cluster->map_shared_rank(&sm.wsum[t0 + i][rank], r) = v;
+        }
+        conv_hist_roll<CH>(hq, xq, n);
+        conv_hist_roll<CH>(hk, xk, n);
+        conv_hist_roll<CH>(hv, xv, n);
+    }
+    stamp(a, 6);
+    if (a.state_out != nullptr) {   // every row kept: the commit's state and conv history, from registers
+        float* ob = a.state_out + ((size_t) (rg * RPG) * a.h_v + gh) * S + col;
+#pragma unroll
+        for (int r = 0; r < RPG; ++r) ob[r * row_stride] = s[r];
+        float* oh = a.state_out + (size_t) S * a.h_v * S;
+#pragma unroll
+        for (int j = 0; j < 3; ++j) {
+            if (own_qk) {
+                oh[cq * 3 + j] = hq[j];
+                oh[ck * 3 + j] = hk[j];
+            }
+            if (rg == 1) oh[cv * 3 + j] = hv[j];
+        }
+    }
+    cluster->sync();
+    stamp(a, 7);
+    // ---- the gated RMS norm and the q8_1 of the output: one warp, one q8_1 block per token
+    if (rg == 0) {
+        for (int t = 0; t < T; ++t) {
+            const float ss = sm.wsum[t][0] + sm.wsum[t][1] + sm.wsum[t][2] + sm.wsum[t][3];
+            const float zz = a.z[(size_t) t * value_dim + head * S + col];
+            norm_q8(a, t, head, hm.nvl, rank, lane, oc_sm[t][lane], ss, gam, zz);
+        }
+    }
+    stamp(a, 8);
+    stamp(a, 9);
+}
+
+template<int NJ, int MT>
+__global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_chunk_kernel(const DecRecArgs a, int T) {
+    __shared__ RecChunkSmem<NJ, MT> sm;
+    cg::cluster_group cl = cg::this_cluster();
+    rec_chunk_block<NJ, MT>(a, T, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
+}
 #endif  // !DM_REC_NO_CLUSTERS
 
 template<int MAXT, int NJ>
@@ -851,16 +1087,25 @@ template<int MAXT, int NJ> struct RecK { static constexpr auto f = rec_kernel<MA
 template<int MAXT, int NJ> struct SplitK { static constexpr auto f = rec_split_kernel<MAXT, NJ>; };
 template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_kernel<MAXT, NJ>; };
 
+static int g_rec_chunk_from = kSegMaxT + 1;
+void dec_gdn_rec_chunk_from(int rows) { g_rec_chunk_from = rows < 2 ? 2 : rows; }
+
 void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
-    const bool wide_dense = (a.n_embd == 5120 || a.n_embd == 2048 || a.n_embd == 2560) && n_tok <= kRecBlockRows;
-    if (n_tok < 1 || (wide_dense ? n_tok > kRecBlockRows : n_tok > kSegMaxT) || !dec_gdn_rec_supported(a.n_embd) || a.h_k <= 0 || a.h_v % a.h_k != 0 ||
-        mapped_heads(a) < 1) {
+    // a linear window past the rows a block keeps in registers goes through in chunks (rec_chunk_kernel), up to
+    // kRecChunkRows; a tree's window stays on the kernel that holds every row (kRecBlockRows)
+    const bool chunked = a.tree_parent == nullptr && n_tok >= g_rec_chunk_from;
+    if (n_tok < 1 || n_tok > (chunked ? kRecChunkRows : kRecBlockRows) || !dec_gdn_rec_supported(a.n_embd) || a.h_k <= 0 ||
+        a.h_v % a.h_k != 0 || mapped_heads(a) < 1) {
         basalt::log::error("basalt", "dec_gdn_rec: invalid arguments");
         std::exit(1);
     }
     const dim3 grid((unsigned) (mapped_heads(a) * 4)), block(S);
     const cudaStream_t s = (cudaStream_t) stream;
-    if (n_tok > 16 && a.n_embd == 2048) {
+    if (chunked) {
+        if (a.n_embd == 2048) launch_pdl(rec_chunk_kernel<8, kRecChunkRows>, grid, block, 0, s, a, n_tok);
+        else if (a.n_embd == 2560) launch_pdl(rec_chunk_kernel<10, kRecChunkRows>, grid, block, 0, s, a, n_tok);
+        else launch_pdl(rec_chunk_kernel<20, kRecChunkRows>, grid, block, 0, s, a, n_tok);
+    } else if (n_tok > 16 && a.n_embd == 2048) {
         constexpr size_t smem8 = sizeof(RecSmem<8, 32>);
         static bool a8 = false;
         if (!a8) { cudaFuncSetAttribute(rec_tree32_kernel<8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem8); a8 = true; }

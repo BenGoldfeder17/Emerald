@@ -19,6 +19,7 @@ namespace basalt::kernels {
 
 constexpr int kDecMaxT = 32;   // rows the general GDN window kernel supports
 constexpr int kRecBlockRows = 32;   // rows one recurrence block holds (rec_tree32_kernel); independent of the mixer split's shared rows
+constexpr int kRecChunkRows = 64;   // rows of a linear window the chunked recurrence takes (rec_chunk_kernel: 8 rows at a time)
 constexpr int kGlueMaxT = 8;   // one fused glue tile's rows (hc_fused): the read's published counts are one tile
 constexpr int kSegMaxT = 16;   // the segmented and split kernels' rows: by_width dispatches at most this many
 constexpr int kDecBatchRows = 256;   // rows a batched GDN call (gates, segmented recurrence) takes in all
@@ -67,8 +68,11 @@ struct DecRecArgs {
 /// The block widths dec_gdn_rec is built for.
 bool dec_gdn_rec_supported(int n_embd);
 /// The recurrence of tokens [0, n_tok) from the untouched state; one cluster of four blocks per value head (of the
-/// head map's value heads when a.nk > 0).
+/// head map's value heads when a.nk > 0).  Up to kRecBlockRows rows, or kRecChunkRows for a linear window (no
+/// tree_parent): past kSegMaxT rows those run a chunk of rows at a time, every value the same bits.
 void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream);
+/// Tests and benches: the fewest rows of a linear window the chunked kernel takes (kSegMaxT + 1 unless set).
+void dec_gdn_rec_chunk_from(int rows);
 
 /// A window of several sequences ("segments"): each segment is n consecutive rows with its own GDN state.  The table
 /// has one entry per window row (a segment's rows all carry the segment's fields), uploaded to the device per window.

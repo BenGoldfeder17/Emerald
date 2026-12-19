@@ -240,6 +240,119 @@ bool parity_wide(cudaStream_t s, bool timing) {
         for (void* p : {(void*) d_wa3, (void*) d_wb3, (void*) d_x3, (void*) h3, (void*) g3, (void*) b3, (void*) y3})
             CK(cudaFree(p));
     }
+    // The chunked kernel (a linear window past kSegMaxT rows, up to kRecChunkRows): at every width its rows are the
+    // register kernels' bits, the q8_1 rows included; a window of kRecChunkRows rows is the 32-row window and then 32
+    // rows from the state that one leaves, and the state it leaves itself is that second window's
+    {
+        constexpr int A3bH = 2048, CW = basalt::kernels::kRecChunkRows, RW = basalt::kernels::kRecBlockRows;
+        static_assert(CW == 2 * RW, "the test splits the widest chunked window into two register windows");
+        std::mt19937 rng_c(57);
+        std::vector<uint16_t> wac((size_t) HV * A3bH), wbc(wac.size());
+        std::normal_distribution<float> nd(0.f, 0.03f);
+        for (auto& v : wac) v = bf16(nd(rng_c));
+        for (auto& v : wbc) v = bf16(nd(rng_c));
+        const std::vector<float> qkv_c = randn((size_t) CW * C, 1.f, rng_c), z_c = randn((size_t) CW * ZV, 1.f, rng_c),
+                                 x_c = randn((size_t) CW * A3bH, 1.f, rng_c);
+        auto *d_wac = upload(wac), *d_wbc = upload(wbc);
+        float *d_qc = upload(qkv_c), *d_zc = upload(z_c), *d_xc = upload(x_c);
+        const size_t q8_row = (size_t) (ZV / 32) * 36;
+        auto qbuf = [&] { void* p; CK(cudaMalloc(&p, CW * q8_row + 64)); CK(cudaMemset(p, 0xee, CW * q8_row)); return p; };
+        struct Out { float *h, *g, *b, *y; void* yq; float* st; };
+        auto obuf = [&] {
+            return Out{fbuf((size_t) CW * C), fbuf((size_t) CW * HV), fbuf((size_t) CW * HV), fbuf((size_t) CW * ZV), qbuf(), fbuf(SF)};
+        };
+        Out R = obuf(), A = obuf(), B = obuf();
+        auto recc = [&](const float* state, int row0, int T, const Out& o, bool keep_state) {
+            DecRecArgs a;
+            a.state = state; a.qkv = d_qc + (size_t) row0 * C; a.conv_w = L.conv_w; a.x = d_xc + (size_t) row0 * A3bH;
+            a.w_alpha = d_wac; a.w_beta = d_wbc; a.dt = L.dt; a.ssm_a = L.ssm_a; a.z = d_zc + (size_t) row0 * ZV;
+            a.gamma = L.gamma; a.h = o.h + (size_t) row0 * C; a.gate = o.g + (size_t) row0 * HV;
+            a.beta = o.b + (size_t) row0 * HV; a.y = o.y + (size_t) row0 * ZV;
+            a.yq = (char*) o.yq + (size_t) row0 * q8_row; a.C = C; a.n_embd = A3bH; a.h_k = HK; a.h_v = HV; a.eps = EPS;
+            a.state_out = keep_state ? o.st : nullptr;
+            dec_gdn_rec(a, T, s);
+        };
+        auto same = [&](const char* what, const Out& p, const Out& q, int row0, int T) {
+            const size_t r0 = (size_t) row0;
+            return cmp_f(what, p.h + r0 * C, q.h + r0 * C, (size_t) T * C, ma) +
+                   cmp_f(what, p.g + r0 * HV, q.g + r0 * HV, (size_t) T * HV, ma) +
+                   cmp_f(what, p.b + r0 * HV, q.b + r0 * HV, (size_t) T * HV, ma) +
+                   cmp_f(what, p.y + r0 * ZV, q.y + r0 * ZV, (size_t) T * ZV, ma) +
+                   cmp_b(what, (char*) p.yq + r0 * q8_row, (char*) q.yq + r0 * q8_row, (size_t) T * q8_row);
+        };
+        long long dc = 0;
+        // the register kernels' rows: 32 from the layer's state (keeping the state after them), then 32 from that state
+        dec_gdn_rec_chunk_from(CW + 1);
+        recc(L.state, 0, RW, R, true);
+        CK(cudaStreamSynchronize(s));
+        const std::vector<float> st32 = down(R.st, SF);
+        float* d_st32 = upload(st32);
+        recc(d_st32, RW, RW, R, true);   // rows 32..63 of the inputs, written to rows 32..63 of R; R.st = the state after 64
+        CK(cudaStreamSynchronize(s));
+        // chunked at every width against them
+        dec_gdn_rec_chunk_from(2);
+        for (int T = 2; T <= CW; ++T) {
+            recc(L.state, 0, T, A, false);
+            CK(cudaStreamSynchronize(s));
+            const long long dt = same("chunked rows", R, A, 0, T);
+            if (dt != 0) std::printf("    chunked window of %d rows: %lld values differ\n", T, dt);
+            dc += dt;
+        }
+        // the state a chunked window leaves, at a width with a partial last chunk and at the widest
+        recc(L.state, 0, RW, B, true);
+        CK(cudaStreamSynchronize(s));
+        {
+            const std::vector<float> got = down(B.st, SF);
+            long long ds = 0;
+            for (size_t i = 0; i < SF; ++i) ds += std::memcmp(&got[i], &st32[i], 4) != 0;
+            if (ds != 0) std::printf("    chunked state after %d rows: %lld values differ\n", RW, ds);
+            dc += ds;
+        }
+        recc(L.state, 0, CW, B, true);
+        CK(cudaStreamSynchronize(s));
+        dc += cmp_f("chunked state after the widest window", R.st, B.st, SF, ma);
+        for (int T : {3, 13, 27}) {   // a short window's state against the register kernel's
+            dec_gdn_rec_chunk_from(CW + 1);
+            recc(L.state, 0, T, A, true);
+            dec_gdn_rec_chunk_from(2);
+            recc(L.state, 0, T, B, true);
+            CK(cudaStreamSynchronize(s));
+            dc += cmp_f("chunked state of a short window", A.st, B.st, SF, ma);
+        }
+        std::printf("chunked recurrence (2..%d rows): %s\n", CW, dc == 0 ? "bitwise the register kernels' rows and state" : "DIFF");
+        d += dc;
+        if (timing) {
+            cudaEvent_t begin, end;
+            CK(cudaEventCreate(&begin)); CK(cudaEventCreate(&end));
+            for (int from : {CW + 1, basalt::kernels::kSegMaxT + 1, 9}) {
+                dec_gdn_rec_chunk_from(from);
+                for (int T : {8, 9, 12, 16, 17, 24, 32, 48, 64}) {
+                    if (T > RW && from > CW) continue;   // the register kernels hold 32 rows
+                    cudaGraph_t graph;
+                    cudaGraphExec_t exec;
+                    CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal));
+                    recc(L.state, 0, T, A, false);
+                    CK(cudaStreamEndCapture(s, &graph));
+                    CK(cudaGraphInstantiate(&exec, graph, 0));
+                    for (int i = 0; i < 5; ++i) CK(cudaGraphLaunch(exec, s));
+                    CK(cudaEventRecord(begin, s));
+                    for (int i = 0; i < 100; ++i) CK(cudaGraphLaunch(exec, s));
+                    CK(cudaEventRecord(end, s));
+                    CK(cudaEventSynchronize(end));
+                    float ms;
+                    CK(cudaEventElapsedTime(&ms, begin, end));
+                    std::printf("rec H=%d heads=%d T=%d %s cache-warm %.2f us\n", A3bH, HV, T,
+                                T >= from ? "chunked" : "registers", ms * 10.0);
+                    CK(cudaGraphExecDestroy(exec)); CK(cudaGraphDestroy(graph));
+                }
+            }
+            CK(cudaEventDestroy(begin)); CK(cudaEventDestroy(end));
+        }
+        dec_gdn_rec_chunk_from(basalt::kernels::kSegMaxT + 1);
+        for (const Out& o : {R, A, B})
+            for (void* p : {(void*) o.h, (void*) o.g, (void*) o.b, (void*) o.y, o.yq, (void*) o.st}) CK(cudaFree(p));
+        for (void* p : {(void*) d_wac, (void*) d_wbc, (void*) d_qc, (void*) d_zc, (void*) d_xc, (void*) d_st32}) CK(cudaFree(p));
+    }
     // a segment of SegW rows beside one of 5, against each alone (rec_seg_kernel holds kSegMaxT rows)
     {
         constexpr int SegW = W < basalt::kernels::kSegMaxT ? W : basalt::kernels::kSegMaxT;
