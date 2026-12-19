@@ -2,7 +2,9 @@
 """Unit tests for tools/sync_benchmarks.py."""
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -104,7 +106,7 @@ class SyncBenchmarksTests(unittest.TestCase):
         row = sb.parse_discussion_node(node)
         assert row is not None
         self.assertEqual(row["hardware"], "RTX Spark N1X, 96 GiB GPU")
-        self.assertEqual(row["model"], "Qwen4-35B-A3B (0.4.1)")
+        self.assertEqual(row["model"], "Qwen4-35B-A3B (Basalt 0.4.1)")
         self.assertIn("90.5 prose", row["results"])
         self.assertIn("279.1 struct", row["results"])
         self.assertIn("5,510 prefill", row["results"])
@@ -187,6 +189,72 @@ class SyncBenchmarksTests(unittest.TestCase):
         row = sb.parse_discussion_node(node)
         assert row is not None
         self.assertEqual(row["results"], "152.6 conv, 314.4 struct, 121.0 prose, 7,964 prefill at 16K, 7,606 at 64K")
+
+    def test_real_length_hardware_and_model_rows_survive_whole(self) -> None:
+        hw = "ASUS ProArt P16 H7606, RTX Spark N1X, 128 GB (96 GB GPU share)"
+        node = {
+            "number": 15,
+            "title": "ProArt P16",
+            "url": "https://github.com/BenGoldfeder17/Emerald/discussions/15",
+            "createdAt": "2026-12-16T12:00:00Z",
+            "body": (
+                f"### Hardware & GPU share\n\n{hw}\n\n"
+                "### Emerald build\n\n0.5.68\n\n"
+                "### Model & pack\n\njesdga/Qwen4-35B-A3B-Basalt NVFP4\n\n"
+                "### Headline results\n\n152.6 conv, 314.4 struct, 121.0 prose, 7,964 prefill at 16K, 7,606 at 64K / 94"
+            ),
+            "author": {"login": "erin", "url": "https://github.com/erin"},
+            "category": {"slug": "benchmarks", "name": "Benchmarks"},
+            "labels": {"nodes": []},
+        }
+        row = sb.parse_discussion_node(node)
+        assert row is not None
+        self.assertEqual(row["hardware"], hw)
+        self.assertEqual(row["model"], "jesdga/Qwen4-35B-A3B-Basalt NVFP4 (0.5.68)")
+        self.assertTrue(row["results"].endswith("7,606 at 64K / 94"), row["results"])
+        self.assertNotIn("…", "".join((row["hardware"], row["model"], row["results"])))
+
+    def test_asides_go_before_words_when_a_cell_is_still_too_long(self) -> None:
+        hw = "Contoso Book 16 Ultra Edition, RTX Spark N1X, 128 GB LPDDR5X (96 GB GPU share), Windows 11 ARM64 Insider"
+        # A cut that would leave the GPU-share aside half open ends before it instead.
+        self.assertEqual(sb.sanitize_cell(hw, max_len=72), "Contoso Book 16 Ultra Edition, RTX Spark N1X, 128 GB LPDDR5X…")
+        model = sb.combine_model_and_build("jesdga/Qwen4-35B-A3B-Basalt NVFP4 (pack rev 8d5b2768, calibrated)", "0.5.68 (96e05c72)")
+        self.assertEqual(model, "jesdga/Qwen4-35B-A3B-Basalt NVFP4 (0.5.68)")
+        # Past the caps a cut still falls at a space, never inside a word or a number.
+        cut = sb.combine_model_and_build("Qwen4-35B-A3B " + "NVFP4-mixed-experts " * 4, "0.5.68")
+        self.assertLessEqual(len(cut), 64)
+        self.assertRegex(cut, r"NVFP4-mixed-experts…|NVFP4-mixed-experts \(0\.5\.68\)")
+
+    def test_json_only_post_keeps_every_figure_and_names_the_basalt_version(self) -> None:
+        node = {
+            "number": 16,
+            "title": "Only the JSON",
+            "url": "https://github.com/BenGoldfeder17/Emerald/discussions/16",
+            "createdAt": "2026-12-16T12:00:00Z",
+            "body": (
+                "```json\n"
+                '{"date":"2026-12-16","engine_version":"0.7.2","model":"Qwen4-35B-A3B","gpus":[{"name":"RTX Spark N1X","vram_gib":96}],'
+                '"decode_tps":237.1,"decode_conv_tps":152.6,"decode_struct_tps":314.4,"decode_prose_tps":121.0,'
+                '"prefill_16k_tps":7963.7,"prefill_64k_tps":7605.5}\n```'
+            ),
+            "author": {"login": "frank", "url": "https://github.com/frank"},
+            "category": {"slug": "benchmarks", "name": "Benchmarks"},
+            "labels": {"nodes": []},
+        }
+        row = sb.parse_discussion_node(node)
+        assert row is not None
+        self.assertEqual(row["results"], "152.6 conv, 314.4 struct, 121.0 prose, 7,964 prefill at 16K, 7,606 at 64K")
+        self.assertEqual(row["model"], "Qwen4-35B-A3B (Basalt 0.7.2)")
+
+    def test_baseline_rows_use_the_same_caps(self) -> None:
+        hw = "ASUS ProArt P16 H7606, RTX Spark N1X, 128 GB (96 GB GPU share)"
+        entry = {"id": "x", "date": "2026-12-01", "author": "a", "hardware": hw, "model": "jesdga/Qwen4-35B-A3B-Basalt NVFP4 (0.5.68)",
+                 "results": "1 conv, 2 struct, 3 prose, 4 prefill at 16K, 5 at 64K, 6 (4×) / 94", "source_markdown": "[#1](u)"}
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "b.json"
+            path.write_text(json.dumps({"entries": [entry]}), encoding="utf-8")
+            row = sb.load_baselines(path)[0]
+        self.assertEqual((row["hardware"], row["model"], row["results"]), (hw, entry["model"], entry["results"]))
 
 
 if __name__ == "__main__":

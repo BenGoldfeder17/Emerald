@@ -62,6 +62,9 @@ LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(?:\[bot\])?$")
 TITLE_PREFIX_RE = re.compile(r"^\s*(?:\[benchmarks?\]|benchmarks?\s*:)\s*", re.IGNORECASE)
 SEMVER_PREFIX_RE = re.compile(r"^v(\d+\.\d+(?:\.\d+)?)\b")
 PAREN_ASIDE_RE = re.compile(r"\s*\([^()]*\)")
+HARDWARE_CELL_MAX = 72   # "ASUS ProArt P16 H7606, RTX Spark N1X, 128 GB (96 GB GPU share)" is 66
+MODEL_CELL_MAX = 64      # model and "(build)" together
+RESULTS_CELL_MAX = 100
 
 
 def shorten(s: str, max_len: int) -> str:
@@ -193,7 +196,8 @@ def summarize_community_json(obj: dict) -> tuple[str, str, str, str, str]:
 
     ver = SEMVER_PREFIX_RE.sub(r"\1", str(obj.get("engine_version") or "").strip())
     commit = str(obj.get("commit") or "").strip()[:7]
-    build = ver or commit
+    # The bench records Basalt's version, not Emerald's: say so, since only a typed build field can name the Emerald release.
+    build = f"Basalt {ver}" if ver else commit
 
     model = str(obj.get("model") or "Unknown")
 
@@ -209,8 +213,11 @@ def summarize_community_json(obj: dict) -> tuple[str, str, str, str, str]:
 
 
 def combine_model_and_build(model_raw: str, build_raw: str) -> str:
-    model = sanitize_cell(drop_asides_if_long(model_raw, 36), max_len=36)
-    build = SEMVER_PREFIX_RE.sub(r"\1", sanitize_cell(drop_asides_if_long(build_raw, 20), max_len=20))
+    """Joins model and build as "model (build)": the build is cut to 20 and loses its asides (commit), the whole cell stays within 64."""
+    build = SEMVER_PREFIX_RE.sub(r"\1", sanitize_cell(PAREN_ASIDE_RE.sub("", build_raw).strip() or build_raw, max_len=20))
+    # The build's share of the cell is reserved first, so the model can use the rest: 64 less " (" and ")".
+    model_cap = MODEL_CELL_MAX - (len(build) + 3 if build else 0)
+    model = sanitize_cell(drop_asides_if_long(model_raw, model_cap), max_len=model_cap)
     if not model:
         return build or "See run"
     if not build or build.lower() in model.lower():
@@ -267,11 +274,11 @@ def parse_discussion_node(node: dict) -> dict | None:
         j_date, j_hw, j_build, j_model, j_res = summarize_community_json(comm_json)
 
     clean_title = TITLE_PREFIX_RE.sub("", title).strip()
-    # 64 keeps "machine, chip, memory (GPU share)", the field the form asks for; 100 keeps every figure of the posts so far.
-    hardware = sanitize_cell(sec_hardware or j_hw or clean_title or "RTX Spark N1X", max_len=64)
+    # 72 keeps "machine, chip, memory (GPU share)", the field the form asks for; 100 keeps every figure of the posts so far.
+    hardware = sanitize_cell(sec_hardware or j_hw or clean_title or "RTX Spark N1X", max_len=HARDWARE_CELL_MAX)
     model_col = combine_model_and_build(sec_model or j_model, sec_build or j_build)
     raw_results = sec_results or j_res or first_meaningful_line(body) or clean_title
-    results = sanitize_cell(strip_trailing_unit(raw_results), max_len=100)
+    results = sanitize_cell(strip_trailing_unit(raw_results), max_len=RESULTS_CELL_MAX)
 
     date = created_at
     for candidate_date in (sec_date.strip(), j_date.strip()):
@@ -362,9 +369,9 @@ def load_baselines(path: Path) -> list[dict]:
                 "date": str(item["date"]),
                 "sort_order": int(item.get("sort_order", 0)),
                 "author_md": f"[@{login}]({author_url})",
-                "hardware": sanitize_cell(str(item["hardware"]), max_len=45),
-                "model": sanitize_cell(str(item["model"]), max_len=45),
-                "results": sanitize_cell(str(item["results"]), max_len=85),
+                "hardware": sanitize_cell(str(item["hardware"]), max_len=HARDWARE_CELL_MAX),
+                "model": sanitize_cell(str(item["model"]), max_len=MODEL_CELL_MAX),
+                "results": sanitize_cell(str(item["results"]), max_len=RESULTS_CELL_MAX),
                 "source_markdown": str(item["source_markdown"]),
             }
         )
