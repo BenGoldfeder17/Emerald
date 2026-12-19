@@ -27,6 +27,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         w.from_sfx = false;
         w.from_grammar = false;
         w.n_neural = 0;
+        w.n_own = 0;
         w.match = 0;
         w.win.assign((size_t) w.T, 0);
         w.out.assign((size_t) w.T, -1);
@@ -93,6 +94,9 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
             if (!w.from_sfx) w.n_neural = gr.kept;
         }
     }
+    // the leading drafts that are the drafter's own predictions: not a lookup's, not a grammar's, and not the lookup
+    // rows a drafter's drafts were extended with (slot_window_end) - what the drift guard may weigh
+    w.n_own = std::min(w.n_neural, sl.n_dr_own);
     w.win.resize((size_t) T);
     w.out.assign((size_t) T, -1);
     w.d = {};
@@ -174,7 +178,8 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
             drift_vocab.get(), win_.data(), out_.data(), T,
             [&](int row, int32_t draft_id, int top, float* lp) {
                 return s.row_logprobs(row, 1, &draft_id, top, lp).ok();
-            });
+            },
+            w.n_own);
     else while (a < T - 1 && win_[(size_t) a + 1] == out_[(size_t) a]) ++a;
     const int64_t ctx = slot_context(b);
     int emit_a = a;   // last row whose pick is emitted (-1 if grammar hits a dead end on row 0)
@@ -299,6 +304,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     }
     stats_window(b, T - 1, std::max(0, emit_a), emitted);
     sl.n_dr = 0;
+    sl.n_dr_own = 0;
     w.a = a;
     w.line = line;
     w.fin = fin;
@@ -401,6 +407,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             return false;
         }
         gap_work_ms += std::chrono::duration<double, std::milli>(Clock::now() - draft0).count();
+        sl.n_dr_own = sl.n_dr;   // (the rows a lookup adds below are copies of the context, not the drafter's)
         // a lone slot as the solo loop: confident drafts that re-enter text the conversation holds go on from it (prompt lookup)
         if (lone_round && sl.sfx && sl.n_dr >= 4 && sl.n_dr < max_n) {
             double joint = 1.0;
@@ -418,6 +425,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
         }
     } else {
         sl.n_dr = 0;   // drafts are the next window's only: a round that drafted nothing leaves none behind
+        sl.n_dr_own = 0;
     }
     // The policy's lesson for this window, as the solo loop's observe_policy takes it. A window whose launch the lookup
     // skipped is a lookup window too and must reach the rate, or the rate freezes at the value that started the skipping

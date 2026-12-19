@@ -139,7 +139,7 @@ Flow Request::decode_loop(B& b) {
             a = T - 1;
             if constexpr (kSpec) b.relax_note_forced(a);
         } else if constexpr (kSpec) {
-            a = b.accept_drafts(T);
+            a = b.accept_drafts(T, n_neural);
         }
         int emit_a = a;   // last row whose pick is emitted (< e0 if grammar hits a dead end on row e0)
         if (script_guard.on && ppl == nullptr && runtime_.script_vocab) {

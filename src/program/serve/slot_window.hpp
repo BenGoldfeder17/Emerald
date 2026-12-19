@@ -18,6 +18,7 @@ struct SlotWin {
     bool from_sfx = false;   // the drafts are a lookup proposal behind a match of `match` tokens
     bool from_grammar = false;   // the drafts were pruned or extended by the request's grammar
     int n_neural = 0;            // leading drafts in win[1..n_neural] that came from the neural drafter
+    int n_own = 0;               // of those, the drafter's own predictions (not lookup rows added to its drafts): the drift guard's rows
     int match = 0;
     std::vector<int32_t> win, out, history;
     float chance[basalt::spec::DraftPolicy::kMaxT] = {};

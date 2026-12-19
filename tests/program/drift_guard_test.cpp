@@ -233,6 +233,60 @@ void test_gates_2_3_4_and_5_bounded_ledger() {
     }
 }
 
+// The gates weigh a draft as a continuation the model nearly chose.  A row copied from earlier in the context (a prompt
+// lookup's proposal, the lookup rows a drafter's window was extended with) is not one: a mismatch there stays the
+// target's pick, however well the copied token would pass the gates, and costs no probe.
+void test_copied_rows_stay_exact() {
+    const DriftGuardVocab v = make_test_vocab();
+    // every probe answers with a draft the d55 gates would keep (p_y 0.55, p_d 0.45, rank 1)
+    const auto passing = [](const int32_t* out, int* calls) {
+        return [out, calls](int row, int32_t d, int top, float* lp) {
+            ++*calls;
+            fill_lp(lp, d, {{out[row], 0.55f}, {d, 0.45f}}, top);
+            return true;
+        };
+    };
+    {   // a lookup window: no row is the drafter's
+        DriftGuard dg;
+        dg.begin(DriftGuardConfig::preset_d55(), &v, true);
+        int32_t win[4] = {0, 2, 3, 4};
+        int32_t out[4] = {1, 3, 4, 5};
+        int calls = 0;
+        const int a = dg.accept_window(&v, win, out, 4, passing(out, &calls), 0);
+        check(a == 0 && out[0] == 1 && calls == 0 && dg.relaxed_accepted == 0 && dg.blk_copied == 1,
+              "a lookup row's mismatch stays the target's pick, with no probe");
+    }
+    {   // the same window as the drafter's own: the guard keeps the draft (what it did for every window before)
+        DriftGuard dg;
+        dg.begin(DriftGuardConfig::preset_d55(), &v, true);
+        int32_t win[4] = {0, 2, 3, 4};
+        int32_t out[4] = {1, 3, 4, 5};
+        int calls = 0;
+        const int a = dg.accept_window(&v, win, out, 4, passing(out, &calls));
+        check(a >= 1 && out[0] == 2 && dg.relaxed_accepted >= 1 && dg.blk_copied == 0,
+              "the drafter's own row is weighed as before (the default: every row its own)");
+    }
+    {   // rows that match are accepted wherever they came from
+        DriftGuard dg;
+        dg.begin(DriftGuardConfig::preset_d55(), &v, true);
+        int32_t win[4] = {0, 1, 2, 3};
+        int32_t out[4] = {1, 2, 3, 4};
+        int calls = 0;
+        const int a = dg.accept_window(&v, win, out, 4, passing(out, &calls), 0);
+        check(a == 3 && calls == 0 && dg.blk_copied == 0, "a lookup window that matches is accepted whole");
+    }
+    {   // a drafter's window extended by a lookup: one own row, then copied rows
+        DriftGuard dg;
+        dg.begin(DriftGuardConfig::preset_d55(), &v, true);
+        int32_t win[4] = {0, 2, 4, 5};
+        int32_t out[4] = {1, 3, 5, 0};
+        int calls = 0;
+        const int a = dg.accept_window(&v, win, out, 4, passing(out, &calls), 1);
+        check(a == 1 && out[0] == 2 && out[1] == 3 && calls == 1 && dg.relaxed_accepted == 1 && dg.blk_copied == 1,
+              "the own row may be kept, the copied row after it stays the target's pick");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -240,6 +294,7 @@ int main() {
     test_spec_parser();
     test_bidirectional_redzone_and_zero_probes();
     test_gates_2_3_4_and_5_bounded_ledger();
+    test_copied_rows_stay_exact();
     if (g_fail != 0) {
         std::printf("drift_guard_test: %d failures\n", g_fail);
         return 1;

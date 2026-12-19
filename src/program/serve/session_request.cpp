@@ -7,6 +7,7 @@ namespace basalt::program::serve {
 void SessionRequest::decode_state_begin() {
     draws_ = (uint64_t) reply_drawn();
     n_draft_ = 0;
+    n_own_ = 0;
     hybrid_drafts_ = false;
     drafts_.assign((size_t) max_window(), 0);
     conf_.assign((size_t) max_window(), 0.0f);
@@ -130,14 +131,16 @@ bool SessionRequest::run_window(int T, int e0, int&) {
     return r.ok();
 }
 
-int SessionRequest::accept_drafts(int T) {
+// `n_neural`: the window's leading drafts that came from the drafter (0: a lookup window; fewer than T - 1 after a grammar)
+int SessionRequest::accept_drafts(int T, int n_neural) {
     if (tree_acc_ >= 0) return tree_acc_;
     if (drift_guard.active() && runtime_.drift_vocab && T > 1) {
         return drift_guard.accept_window(
             runtime_.drift_vocab.get(), window.data(), outv.data(), T,
             [&](int row, int32_t draft_id, int top, float* lp) {
                 return rt_.session().row_logprobs(row, 1, &draft_id, top, lp).ok();
-            });
+            },
+            std::min(n_neural, n_own_));   // (not the lookup rows the drafter's drafts were extended with)
     }
     int a = 0;
     while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;

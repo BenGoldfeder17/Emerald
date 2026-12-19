@@ -156,14 +156,14 @@ void DriftGuardVocab::build(const grammar::Vocab& vocab, std::string_view tool_o
 
 std::string DriftGuard::summary() const {
     if (!on || (relaxed_accepted == 0 && probes == 0 && blk_redzone == 0)) return {};
-    char b[240];
+    char b[280];
     std::snprintf(b, sizeof b,
                   "drift-guard D_max=%g: relaxed=%llu strict=%llu probes=%llu max_L=%.3f "
-                  "(blk red=%llu sharp=%llu prob=%llu consec=%llu ledger=%llu)",
+                  "(blk red=%llu sharp=%llu prob=%llu consec=%llu ledger=%llu copied=%llu)",
                   (double) cfg.d_max, (unsigned long long) relaxed_accepted, (unsigned long long) strict_accepted,
                   (unsigned long long) probes, (double) max_ledger, (unsigned long long) blk_redzone,
                   (unsigned long long) blk_sharp, (unsigned long long) blk_prob, (unsigned long long) blk_consec,
-                  (unsigned long long) blk_ledger);
+                  (unsigned long long) blk_ledger, (unsigned long long) blk_copied);
     return b;
 }
 

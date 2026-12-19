@@ -227,7 +227,7 @@ public:
     bool window_refused() const { return refused_; }
     const char* window_error() const { return error_.c_str(); }
     void relax_note_forced(int) {}
-    int accept_drafts(int T);
+    int accept_drafts(int T, int n_neural);
     int tree_acc_ = -1;
     bool grammar_mutated_ = false;
     bool resample_row(int row, int64_t, const uint32_t* allow_mask, size_t, const float* bias, int32_t& tok, std::string& e);
@@ -247,6 +247,7 @@ public:
     template <class After>
     bool draft_next(int T, int a, int e0, int, bool, bool, bool grammar_window, bool will_draft, After& after_launch) {
         n_draft_ = 0;
+        n_own_ = 0;
         hybrid_drafts_ = false;
         if (!will_draft || max_window() < 2 || ppl != nullptr) return true;
         // Skip launching the GPU drafter when prompt lookup already has a long high-confidence exact match at the new tail.
@@ -283,6 +284,7 @@ public:
             runtime_.err = r.message;
             return false;
         }
+        n_own_ = n_draft_;   // (the rows a lookup adds below are copies of the context, not the drafter's)
         // Hybrid drafter -> suffix continuation: when confident drafts re-enter verbatim prompt text after an edit,
         // extend the window up to max_window() - 1 using the suffix index.
         if (rt_.sfx && ppl == nullptr && n_draft_ >= 4 && n_draft_ < max_window() - 1) {
@@ -359,6 +361,7 @@ private:
     std::vector<int32_t> drafts_, sbuf_;
     std::vector<float> conf_, window_conf_;
     int n_draft_ = 0;
+    int n_own_ = 0;   // the leading drafts of drafts_ that are the drafter's own predictions: the drift guard's rows
     FILE* draft_log_ = nullptr;
     basalt::model::ModelSession::ExpertCounts counts0_;
     basalt::model::Result round_;   // the round TierStep ran before the window

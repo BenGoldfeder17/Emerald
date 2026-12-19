@@ -100,6 +100,7 @@ struct DriftGuard {
     uint64_t blk_prob = 0;
     uint64_t blk_consec = 0;
     uint64_t blk_ledger = 0;
+    uint64_t blk_copied = 0;   ///< mismatches on rows that were not the drafter's own (prompt lookup, grammar): kept exact
     uint64_t probes = 0;
 
     void begin(const DriftGuardConfig& c, const DriftGuardVocab* vocab, bool eligible) {
@@ -110,7 +111,7 @@ struct DriftGuard {
         consec_relaxed = 0;
         in_tool_call = false;
         strict_accepted = relaxed_accepted = 0;
-        blk_redzone = blk_sharp = blk_prob = blk_consec = blk_ledger = probes = 0;
+        blk_redzone = blk_sharp = blk_prob = blk_consec = blk_ledger = blk_copied = probes = 0;
     }
 
     bool active() const { return on; }
@@ -120,8 +121,14 @@ struct DriftGuard {
     /// 100% consistent with the target model's KV/recurrent state in subsequent rows.
     /// `probe(int row, int32_t draft_id, int top, float* lp_row)` fills kLogprobStride floats as row_logprobs() does
     /// and is invoked lazily ONLY on non-red-zone, non-consecutive-capped mismatches (0 calls on exact matches).
+    /// `own_rows`: the window's leading drafts (window[1..own_rows]) that are the drafter's own predictions.  The gates
+    /// weigh a draft as a continuation the model nearly chose; a draft copied from earlier in the context (a prompt
+    /// lookup's proposal, the lookup rows a drafter's window was extended with) or forced by a grammar is not one, and
+    /// keeping it against the target's pick turned a follow-up's first words into its previous answer's, which the
+    /// exact continuation then copied to the end.  A mismatch on such a row ends the window at the target's pick.
     template <typename ProbeFn>
-    int accept_window(const DriftGuardVocab* vocab, const int32_t* window, int32_t* outv, int T, ProbeFn&& probe) {
+    int accept_window(const DriftGuardVocab* vocab, const int32_t* window, int32_t* outv, int T, ProbeFn&& probe,
+                      int own_rows = INT32_MAX) {
         auto note_tool = [&](int32_t tok) {
             if (vocab == nullptr) return;
             if (vocab->tool_open_id() >= 0 && tok == vocab->tool_open_id()) in_tool_call = true;
@@ -147,6 +154,11 @@ struct DriftGuard {
                 note_tool(y);
                 ++a;
                 continue;
+            }
+            // Gate 0: only the drafter's own rows are weighed (checked before any GPU logit probe).
+            if (a >= own_rows) {
+                ++blk_copied;
+                break;
             }
             // Gate 1: Bidirectional Red-Zone + tool-call shield (checked before any GPU logit probe).
             if (in_tool_call || (cfg.redzone && (vocab->is_red(d) || vocab->is_red(y)))) {
