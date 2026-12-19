@@ -206,7 +206,9 @@ int main(int argc, char** argv) {
             std::vector<char*> argv;
             for (auto& w : words) argv.push_back(w.data());
             int i = 1;
-            check(take_flag(*q, argv, i, *o) && i == 2,
+            // the flag is taken bare and leaves the word unread (i stays at the flag): the command line then refuses
+            // the word as an unknown argument, as any word no flag names
+            check(take_flag(*q, argv, i, *o) && i == 1 && model::find_flag(argv[2], q->arch()) == nullptr,
                   "qwen4exp --route-coprune does not accept removed named presets");
         }
         for (const char* bad_spec : {"10:0.16", "0:0.16", "4:0", "4:1.5", "4:0.16:99", "4"}) {
