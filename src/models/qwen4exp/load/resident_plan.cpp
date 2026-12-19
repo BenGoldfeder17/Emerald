@@ -2,8 +2,10 @@
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/platform/memory.hpp"
 #include "context.hpp"
 #include "pin_plan.hpp"
+#include "ple_place.hpp"
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -206,7 +208,36 @@ int resident_plan(Context& context) {
         const uint64_t reserve_est = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + (1536ull << 20);
         const uint64_t own_4k = all_experts_vram ? basalt::prefill::Prefill::bytes_needed(g, ss, 4096) : 0;
         std::string note;
-        if (!context.ple_table->promote_vram(context.reads, reserve_est + own_4k, err, &note)) {
+        // auto: only where the conversations this start allows, at their ceiling, still leave every expert a place on the
+        // card or in the RAM above the guard (ple_place.hpp).  An elastic KV takes its cells out of free memory and then
+        // out of the expert cache's tail; with the table in GPU memory a long conversation pushed experts into RAM that
+        // was not there, and requests stopped with "RAM low".  A set --ple-io vram keeps its word.  Not where the card's
+        // memory is the host's RAM (one pool: the table takes the same bytes in either place).
+        bool place_vram = true;
+        if (!ple_vram_explicit && fb_before_ple > 0 && !basalt::core::current_device_unified_memory()) {
+            // The RAM read here is not yet what a request finds: the rest of the start still takes about 3 GiB of it
+            // (four conversations of 262,144 on the N1X: 8.1 GiB above the guard here, 5.2 GiB once serving).
+            constexpr uint64_t kStartStillTakes = 3ull << 30;
+            const uint64_t guard = basalt::platform::ram_reserve(), avail = basalt::platform::available_memory();
+            const uint64_t spare = avail > guard + kStartStillTakes ? avail - guard - kStartStillTakes : 0;
+            const uint64_t table_b = context.ple_table->table_bytes();
+            const uint64_t kv_b = (uint64_t) std::max<int64_t>(0, xcache.elastic_bytes());
+            const PlePlace pp =
+                ple_auto_place(fb_before_ple, table_b, own_4k + (512ull << 20), kv_b, spare, guard > 0 && avail > 0);
+            if (pp.fits && !pp.vram) {
+                place_vram = false;
+                const double GiB = 1073741824.0;
+                basalt::log::info("basalt generate",
+                                  "auto --ple-io: the %.1f GiB n-gram table stays on the SSD. In GPU memory it would leave %.1f GiB "
+                                  "for conversations that can take %.1f GiB, and the %.1f GiB of experts they would push out "
+                                  "have about %.1f GiB of RAM above the %llu MiB guard once the start is done (--ple-io vram keeps "
+                                  "the table in GPU memory; a smaller --max-context or fewer slots lets auto put it there)",
+                                  (double) table_b / GiB, (double) pp.room / GiB, (double) kv_b / GiB, (double) pp.spill / GiB,
+                                  (double) spare / GiB, (unsigned long long) (guard >> 20));
+            }
+        }
+        if (!place_vram) {
+        } else if (!context.ple_table->promote_vram(context.reads, reserve_est + own_4k, err, &note)) {
             if (!err.empty()) return fatal_start_error(err);
             if (ple_vram_explicit) basalt::log::warn("basalt generate", "%s", note.c_str());
         } else {
