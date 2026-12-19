@@ -231,7 +231,8 @@ bool Verifier::warm_session(SessionState* s, std::string& err, bool fresh) {
     SessionState* home = ss_;
     if (!bind_session(s, err, fresh)) return false;
     bool ok = refresh_ar(err) && capture_commit(solo_max_t(), err);   // the widest bucket; capture(T) fills the others
-    for (int T = 1; ok && T <= solo_max_t(); ++T) ok = capture(T, err);
+    for (int T = 1; ok && T <= solo_max_t(); ++T)
+        if (solo_fit(T) == T) ok = capture(T, err);   // (the counts a drafted window is trimmed to: solo_rows_class)
     std::string e2;
     if (!bind_session(home, e2) && ok) { err = e2; return false; }
     return ok;
@@ -240,7 +241,7 @@ bool Verifier::warm_session(SessionState* s, std::string& err, bool fresh) {
 bool Verifier::warm_graphs(std::string& err) {
     if (!refresh_ar(err)) return false;
     for (int T = 1; T <= solo_max_t(); ++T)
-        if (!capture(T, err)) return false;
+        if (solo_fit(T) == T && !capture(T, err)) return false;
     // the batch windows' graphs, one per row count, are captured by their first window (stage_batch), their room made
     // from the expert cache then, so a start holds none of them
     return true;

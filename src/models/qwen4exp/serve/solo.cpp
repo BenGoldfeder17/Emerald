@@ -43,11 +43,12 @@ bool Engine::solo_enter(int b, int64_t pos) {
             basalt::core::gpu_mem_info(&fb, &tb);
             const int64_t keep = sets == 0 ? (int64_t) vram_floor_mib() << 20
                                            : ((int64_t) o.vram_reserve_mib << 20) + o.first_request_bytes + kSoloSpareBytes;
-            fresh = (kv_floor > 0 || (int64_t) fb >= keep + (int64_t) kSoloGraphBytes) && graph_room(kSoloGraphBytes, e);
+            const uint64_t set_b = solo_set_bytes(ver.solo_wide_graphs());   // (a --spec above 32 holds a few wider graphs)
+            fresh = (kv_floor > 0 || (int64_t) fb >= keep + (int64_t) set_b) && graph_room(set_b, e);
             if (!fresh && sets == 0 && e.empty() && !solo_short_noted_) {   // (graph_room names its own refusal)
                 solo_short_noted_ = true;
                 e = "no room for their graphs (" + std::to_string(fb >> 20) + " MiB of VRAM free, they take " +
-                    std::to_string(kSoloGraphBytes >> 20) + " MiB above the " + std::to_string(vram_floor_mib()) + " MiB floor)";
+                    std::to_string(set_b >> 20) + " MiB above the " + std::to_string(vram_floor_mib()) + " MiB floor)";
             }
         }
         if ((!fresh && sets == 0) || !ver.warm_session(view, e, fresh)) {

@@ -457,7 +457,9 @@ int sessions(Context& context) {
                 if (k == 0) {
                     extra += context.cuda0_post_sessions_bytes + (uint64_t) n_vocab0 * sizeof(float);
                     if (o.serve) {
-                        if (stages.empty()) extra += serve::kSoloGraphBytes * (slot0_is_solo ? 2ull : 1ull);
+                        if (stages.empty())
+                            extra += serve::solo_set_bytes(basalt::core::Verifier::solo_wide_graph_plan(rows, o.spec)) *
+                                     (slot0_is_solo ? 2ull : 1ull);
                         if (!o.mtp.empty() && o.spec >= 2) extra += serve::kDraftGraphBytes;
                         if (o.prompt_cache > 0)
                             extra += basalt::core::conversation_checkpoint_bytes(ss, g) + basalt::core::kRunningHeadBytes;

@@ -441,6 +441,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     la.serve = o.serve;
     la.one_card = !split;
     la.slot0_is_solo = o.batch > 0 && !split;
+    la.solo_rows = spec;
     la.mtp = mtp_on;
     la.prompt_reads = r.prefill_chunk > 0;
     la.window_slots = slot_windows ? sessions : 0;

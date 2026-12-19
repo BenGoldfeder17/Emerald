@@ -171,6 +171,7 @@ int cache_size(Context& context) {
         la.serve = o.serve;
         la.one_card = stages.empty();
         la.slot0_is_solo = slot0_is_solo;
+        la.solo_rows = o.spec;
         la.mtp = *context.mtp_on;
         la.prompt_reads = o.prefill_chunk > 0;
         la.window_slots = slot_windows ? (int) bslot_ss[0].size() : 0;

@@ -57,6 +57,12 @@ int Session::window_rows_class(int rows) const {
     return rows / step * step;
 }
 
+// A solo window of more rows than kRecBlockRows runs at the row counts its set's graphs were captured for at the start
+// (Verifier::solo_rows_class: every eighth count and the widest); a batch round's rows are a segment's and stay
+int Session::window_rows_fit(int rows) const {
+    return rows > basalt::kernels::kRecBlockRows ? e_.ver.solo_fit(rows) : rows;
+}
+
 std::pair<int, int> Session::routed_experts() const {
     return e_.g.dense() ? std::pair<int, int>{0, 0} : std::pair<int, int>{(int) e_.g.n_expert, (int) e_.g.n_expert_used};
 }

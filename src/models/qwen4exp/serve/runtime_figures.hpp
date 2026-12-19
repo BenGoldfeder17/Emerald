@@ -31,8 +31,17 @@ namespace serve {
 
 /// The reserve (MiB) that the pipelined batch's second chain takes beyond the model's spare, on the first card.
 inline constexpr int kPipeReserveMib = 280;
-/// The device memory a slot's set of solo window graphs is charged (every window width's graph and the commit's).
+/// The device memory a slot's set of solo window graphs is charged (every window width's graph and the commit's), for
+/// windows of up to 32 rows.
 inline constexpr uint64_t kSoloGraphBytes = 48ull << 20;
+/// Each graph of a solo window above those rows (a --spec above 32: the counts of Verifier::solo_rows_class and their
+/// commit's), as measured on Qwen4-35B-A3B on the N1X: a set's four graphs of 40 to 64 rows took 19 MiB (and the 32
+/// graphs of 33 to 64 rows, when a set held them all, about 160 MiB).
+inline constexpr uint64_t kSoloWideGraphBytes = 6ull << 20;
+/// A set's charge with `wide_graphs` graphs above 32 rows (Verifier::solo_wide_graph_count).
+inline constexpr uint64_t solo_set_bytes(int wide_graphs) {
+    return kSoloGraphBytes + (uint64_t) (wide_graphs > 0 ? wide_graphs : 0) * kSoloWideGraphBytes;
+}
 /// The device memory the draft layer's graphs take (MtpDrafter::prewarm: each draft-head tier's, every window width).
 inline constexpr uint64_t kDraftGraphBytes = 56ull << 20;
 /// The device memory the CUDA runtime itself takes while the windows are set up: their streams and events, the kernel

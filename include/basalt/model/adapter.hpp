@@ -230,6 +230,10 @@ public:
     /// row each when `rows` holds them): the planner trims draft rows down to it, so a round never captures. `rows` itself:
     /// every row count is captured ahead, or captures on first use.
     virtual int window_rows_class(int rows) const { return rows; }
+    /// The rows one session's own window of `rows` runs with: `rows`, or fewer where the session holds graphs captured
+    /// ahead for some row counts only.  The drafts past them wait for the next window, and a forced window (a prompt
+    /// part's) reads the rest in its next one.
+    virtual int window_rows_fit(int rows) const { return rows; }
     /// False: the draft policies price a window's rows by a fixed model, not by the wall-clock time rounds took, so the window
     /// widths a request runs (and with them everything counted in windows) do not vary with timing. True: measured.
     virtual bool timed_windows() const { return true; }

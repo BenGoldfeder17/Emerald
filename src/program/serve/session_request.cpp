@@ -32,7 +32,8 @@ int SessionRequest::draft_window() {
     if (n_draft_ > 0 && conf_[0] > 1.5f)
         return (int) std::max<int64_t>(1, std::min<int64_t>(n_draft_ + 1, most_rows()));
     const int T = rt_.policy->window(conf_.data(), n_draft_);
-    return (int) std::max<int64_t>(1, std::min<int64_t>(T, most_rows()));
+    // (a row count the session holds a graph for: the drafts past it wait for the next window)
+    return rt_.session().window_rows_fit((int) std::max<int64_t>(1, std::min<int64_t>(T, most_rows())));
 }
 
 // the context's end, or a position the session changes state at (window_limit)
@@ -56,7 +57,7 @@ void SessionRequest::lookup_window(int& T, bool& from_sfx, int& sfx_match) {
     const basalt::spec::DraftPolicy::Pick pk = is_tree ? rt_.policy->choose(T, k, sfx_match)
                                                     : rt_.policy->choose_window(conf_.data(), n_draft_, k, sfx_match);
     if (pk.lookup) {
-        T = std::min(pk.t, most);
+        T = rt_.session().window_rows_fit(std::min(pk.t, most));
         from_sfx = true;
     }
 }

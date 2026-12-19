@@ -748,7 +748,7 @@ bool Engine::read_windows(Session& self, const int64_t* ids, int64_t a, int64_t 
         if (r.stop && r.stop()) { e = "cancelled"; return false; }
         // (the rows past a spilled card's solo windows only while every expert is resident: Session::window_limit)
         const int w_now = ver.zero_doorbell() ? W : std::min(W, std::max(1, ver.spilled_solo_rows()));
-        const int T = (int) std::min<int64_t>(w_now, b - q);
+        const int T = ver.solo_fit((int) std::min<int64_t>(w_now, b - q));   // (a row count with a graph captured ahead)
         for (int t = 0; t < T; ++t) {
             win[(size_t) t] = (int32_t) ids[q + t];
             nxt[(size_t) t] = (int32_t) ids[q + t + 1];

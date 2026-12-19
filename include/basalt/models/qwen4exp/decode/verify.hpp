@@ -221,11 +221,43 @@ public:
     int max_t() const { return max_t_; }
     /// The bytes of the device arena init carved.
     uint64_t arena_held() const { return arena_held_; }
-    /// The rows of one solo window (a single sequence's): the graphs of those are captured for 1..solo_max_t().
-    /// kVerifySegMaxT at most; kRecBlockRows with a looped adapter, whose layers run the unfused GDN kernels.
+    /// The widest window a single sequence is asked for (the engine's --spec), before init: a verifier whose windows hold
+    /// more rows than that (the batch windows of several slots) keeps its solo windows, their graphs and its commit to
+    /// what a --spec up to kRecBlockRows always took, and takes the rows above only where --spec asks for them.  Not
+    /// set: kVerifySegMaxT.
+    void set_solo_rows(int rows) {
+        solo_rows_ = rows < basalt::kernels::kRecBlockRows ? basalt::kernels::kRecBlockRows
+                     : rows > basalt::kernels::kVerifySegMaxT ? basalt::kernels::kVerifySegMaxT : rows;
+    }
+    /// The rows of one solo window (a single sequence's).  kVerifySegMaxT at most, and no more than set_solo_rows asked;
+    /// kRecBlockRows with a looped adapter, whose layers run the unfused GDN kernels.
     int solo_max_t() const {
-        const int cap = lp_ != nullptr ? basalt::kernels::kRecBlockRows : basalt::kernels::kVerifySegMaxT;
+        const int cap = lp_ != nullptr ? basalt::kernels::kRecBlockRows : solo_rows_;
         return max_t_ < cap ? max_t_ : cap;
+    }
+    /// The row counts whose solo graphs a set holds from its start (warm_graphs, warm_session): every count up to
+    /// kRecBlockRows, and above it every kSoloWideStep-th and the widest (as the batch windows' counts, batch_graph_bucket:
+    /// a graph of these rows takes several MiB of device memory, and a set held all of them for nothing).  A drafted
+    /// window is trimmed to such a count (solo_fit); a window of another count still runs, its graph captured then.
+    static constexpr int kSoloWideStep = 8;
+    static constexpr int solo_rows_class(int rows, int max_rows) {
+        return rows <= basalt::kernels::kRecBlockRows || rows >= max_rows ? rows : rows / kSoloWideStep * kSoloWideStep;
+    }
+    int solo_fit(int rows) const { return solo_rows_class(rows, solo_max_t()); }
+    /// The solo graphs of a set beyond those of kRecBlockRows rows, for solo windows of `max_rows` (0: a set is the one
+    /// it always was).
+    static constexpr int solo_wide_graph_count(int max_rows) {
+        int n = 0;
+        for (int t = basalt::kernels::kRecBlockRows + 1; t <= max_rows; ++t) n += solo_rows_class(t, max_rows) == t;
+        return n;
+    }
+    int solo_wide_graphs() const { return solo_wide_graph_count(solo_max_t()); }
+    /// The same before a verifier exists: its windows will hold `window_rows` rows (0: not sized yet) and its engine asks
+    /// for solo windows of `spec` rows (set_solo_rows).
+    static constexpr int solo_wide_graph_plan(int window_rows, int spec) {
+        const int asked = spec < basalt::kernels::kRecBlockRows ? basalt::kernels::kRecBlockRows
+                          : spec > basalt::kernels::kVerifySegMaxT ? basalt::kernels::kVerifySegMaxT : spec;
+        return solo_wide_graph_count(window_rows > 0 && window_rows < asked ? window_rows : asked);
     }
     /// The rows of a solo window while experts are out of VRAM (the doorbell graph): kRecBlockRows at most, the widest
     /// such a window was before the chunked recurrence.  The rows above are for a card whose experts are all resident;
@@ -890,6 +922,7 @@ private:
     // entry/mixer scratch, the a/b rows of a LoRA visit and one LoRA scratch per target (the shared expert's on its own
     // stream)
     const LoopAdapter* lp_ = nullptr;
+    int solo_rows_ = basalt::kernels::kVerifySegMaxT;   // set_solo_rows
     bool loop_ = false;
     std::vector<LoopStep> steps_;
     std::vector<int64_t> step_layer_;
@@ -988,6 +1021,15 @@ static_assert(Verifier::batch_graph_bucket(33, 256) == 40 && Verifier::batch_gra
 static_assert(Verifier::batch_graph_bucket(65, 256) == 80 && Verifier::batch_graph_bucket(255, 256) == 256);
 static_assert(Verifier::batch_graph_bucket(65, 70) == 70 && Verifier::batch_graph_count(16) == 16);
 static_assert(Verifier::batch_graph_count(64) == 36 && Verifier::batch_graph_count(128) == 40 && Verifier::batch_graph_count(256) == 48);
+static_assert(Verifier::solo_rows_class(1, 64) == 1 && Verifier::solo_rows_class(32, 64) == 32 && Verifier::solo_rows_class(33, 64) == 32);
+static_assert(Verifier::solo_rows_class(39, 64) == 32 && Verifier::solo_rows_class(40, 64) == 40 && Verifier::solo_rows_class(63, 64) == 56);
+static_assert(Verifier::solo_rows_class(64, 64) == 64 && Verifier::solo_rows_class(35, 35) == 35 && Verifier::solo_rows_class(34, 35) == 32);
+static_assert(Verifier::solo_rows_class(17, 32) == 17 && Verifier::solo_rows_class(32, 32) == 32);
+static_assert(Verifier::solo_wide_graph_count(32) == 0 && Verifier::solo_wide_graph_count(8) == 0 && Verifier::solo_wide_graph_count(64) == 4);
+static_assert(Verifier::solo_wide_graph_count(35) == 1 && Verifier::solo_wide_graph_count(40) == 1 && Verifier::solo_wide_graph_count(47) == 2);
+// several slots' batch window holds 64 rows at any --spec above 8: only a --spec above 32 brings the wider solo graphs
+static_assert(Verifier::solo_wide_graph_plan(64, 32) == 0 && Verifier::solo_wide_graph_plan(64, 10) == 0 && Verifier::solo_wide_graph_plan(64, 64) == 4);
+static_assert(Verifier::solo_wide_graph_plan(35, 64) == 1 && Verifier::solo_wide_graph_plan(0, 64) == 4 && Verifier::solo_wide_graph_plan(256, 200) == 4);
 
 /// Registers the table's copy of `name` on the current device, keyed by the bf16 matrix `w` or, with w == nullptr, by
 /// the copy itself (the key is returned); its bytes are copied from the table in `reads`' pass.  nullptr: no such

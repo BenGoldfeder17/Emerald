@@ -38,7 +38,8 @@ LateBytes late_bytes(const LateAsk& a, int rows, uint64_t graph_budget, bool tak
     if (a.prompt_reads) b.first += serve::kPromptLateBytes;
     if (a.one_card) {
         b.hist = serve::kHistSlots * sizeof(int32_t);
-        b.solo_graphs = serve::kSoloGraphBytes * (a.slot0_is_solo ? 2 : 1);
+        b.solo_graphs = serve::solo_set_bytes(basalt::core::Verifier::solo_wide_graph_plan(rows, a.solo_rows)) *
+                        (a.slot0_is_solo ? 2 : 1);
         b.first += basalt::kernels::sampler_wide_bytes((int) a.n_vocab);
     }
     if (a.mtp) b.draft_graphs = serve::kDraftGraphBytes;

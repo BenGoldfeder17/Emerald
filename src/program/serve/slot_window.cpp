@@ -23,7 +23,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     basalt::model::ModelSession& s = slot_session(b);
     w.reading = !sl.pend.empty();
     if (w.reading) {   // forced rows as the solo request reads them (SessionRequest::read_windows): the anchor and the next ones
-        w.T = (int) std::min<int64_t>((int64_t) s.max_window(), (int64_t) sl.pend.size());
+        w.T = s.window_rows_fit((int) std::min<int64_t>((int64_t) s.max_window(), (int64_t) sl.pend.size()));
         w.from_sfx = false;
         w.from_grammar = false;
         w.n_neural = 0;
@@ -47,6 +47,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     const int own = s.own_window(sl.dprob, sl.n_dr);
     const bool is_tree = sl.n_dr > 0 && sl.dprob[0] > 1.5f;
     w.T = std::max(1, std::min(is_tree ? sl.n_dr + 1 : own > 0 ? own : w.confident ? sl.n_dr + 1 : bpolicy->window(sl.dprob, sl.n_dr), most));
+    if (!is_tree) w.T = s.window_rows_fit(w.T);   // (a row count the session holds a graph for; the rest wait a window)
     w.from_sfx = false;
     w.from_grammar = false;
     w.n_neural = 0;
@@ -60,7 +61,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
             const basalt::spec::DraftPolicy::Pick pk = own > 0 || is_tree ? bpolicy->choose(w.T, k, w.match)
                                                            : bpolicy->choose_window(sl.dprob, std::min(sl.n_dr, most - 1), k, w.match);
             if (pk.lookup) {
-                w.T = std::min(pk.t, most);
+                w.T = s.window_rows_fit(std::min(pk.t, most));
                 w.from_sfx = true;
             }
         }

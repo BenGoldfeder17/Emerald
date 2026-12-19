@@ -28,6 +28,7 @@ public:
     int batch_capacity() const override;
     int round_rows(int slots) const override;
     int window_rows_class(int rows) const override;
+    int window_rows_fit(int rows) const override;
     bool timed_windows() const override { return false; }
     bool measured_rounds() const override { return false; }   // one group a round (batch_groups): no split from measured times
     bool full_draft_windows() const override { return true; }
