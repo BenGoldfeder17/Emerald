@@ -309,6 +309,7 @@ void gdn_commit_layers_dyn(const GdnCommitLayers& a, CommitCtl* ctl, void* strea
     const int m = std::min(max_n, kVerifySegMaxT);
     if (m <= 8) commit_layers_dyn_impl<8>(a, ctl, conv_blocks, blocks, stream);
     else if (m <= kSegMaxT) commit_layers_dyn_impl<kSegMaxT>(a, ctl, conv_blocks, blocks, stream);
+    else if (m <= kRecBlockRows) commit_layers_dyn_impl<kRecBlockRows>(a, ctl, conv_blocks, blocks, stream);
     else commit_layers_dyn_impl<kVerifySegMaxT>(a, ctl, conv_blocks, blocks, stream);
     check("gdn_commit_layers_dyn");
 }
@@ -325,6 +326,7 @@ void gdn_commit_finish(const GdnCommitLayers& a, CommitCtl* ctl, void* stream, i
     const int m = std::min(max_n, kVerifySegMaxT);
     if (m <= 8) commit_finish_impl<8>(a, ctl, conv_blocks, blocks, stream);
     else if (m <= kSegMaxT) commit_finish_impl<kSegMaxT>(a, ctl, conv_blocks, blocks, stream);
+    else if (m <= kRecBlockRows) commit_finish_impl<kRecBlockRows>(a, ctl, conv_blocks, blocks, stream);
     else commit_finish_impl<kVerifySegMaxT>(a, ctl, conv_blocks, blocks, stream);
     check("gdn_commit_finish");
 }
@@ -344,6 +346,7 @@ void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, 
     const int m = std::min(max_n, kVerifySegMaxT);
     if (m <= 8) commit_lazy_impl<8>(a, ctl, conv_blocks, blocks, stream, must_layers, stop, stop_value, pf);
     else if (m <= kSegMaxT) commit_lazy_impl<kSegMaxT>(a, ctl, conv_blocks, blocks, stream, must_layers, stop, stop_value, pf);
+    else if (m <= kRecBlockRows) commit_lazy_impl<kRecBlockRows>(a, ctl, conv_blocks, blocks, stream, must_layers, stop, stop_value, pf);
     else commit_lazy_impl<kVerifySegMaxT>(a, ctl, conv_blocks, blocks, stream, must_layers, stop, stop_value, pf);
     check("gdn_commit_lazy");
 }
@@ -365,36 +368,36 @@ static void gdn_ab_multi_tile(const float* x, const uint16_t* w_alpha, const uin
             launch_pdl(gdn_ab_multi_unrolled_kernel<6, 10>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
         else
-            launch_pdl(gdn_ab_multi_unrolled_kernel<kVerifySegMaxT, 10>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
+            launch_pdl(gdn_ab_multi_unrolled_kernel<kRecBlockRows, 10>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
                        x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
     } else if (n_tok <= 4) {
         launch_pdl(gdn_ab_multi_kernel<4>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
                    x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
     } else {
-        launch_pdl(gdn_ab_multi_kernel<kVerifySegMaxT>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
+        launch_pdl(gdn_ab_multi_kernel<kRecBlockRows>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
                    x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
     }
     check("gdn_ab_multi");
 }
 
-// A window of more rows than a segment takes runs in tiles of kVerifySegMaxT rows (each row's dots are its own, so a
-// row's bits do not depend on the tile).
+// A window of more rows than the kernels' register rows runs in tiles of kRecBlockRows rows (each row's dots are its
+// own, so a row's bits do not depend on the tile).
 void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
                   float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream) {
     if (n_embd % 8 != 0 || n_tok < 1 || n_tok > kVerifyMaxT) {
         basalt::log::error("basalt", "gdn_ab_multi: invalid arguments");
         std::exit(1);
     }
-    for (int t0 = 0; t0 < n_tok; t0 += kVerifySegMaxT)
+    for (int t0 = 0; t0 < n_tok; t0 += kRecBlockRows)
         gdn_ab_multi_tile(x + (size_t) t0 * n_embd, w_alpha, w_beta, dt, ssm_a, gate + (size_t) t0 * h_v,
-                          beta + (size_t) t0 * h_v, n_embd, h_v, std::min(kVerifySegMaxT, n_tok - t0), stream);
+                          beta + (size_t) t0 * h_v, n_embd, h_v, std::min(kRecBlockRows, n_tok - t0), stream);
 }
 
 void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const float* gate, const float* beta,
                          const float* z, const float* gamma, float eps, float* y, int h_k, int h_v, int n_tok,
                          const int32_t* n_keep, void* stream, int t_out_begin, bool silu) {
     if (!state || !h || !gate || !beta || !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_tok < 1 ||
-        n_tok > kVerifySegMaxT) {
+        n_tok > kRecBlockRows) {   // the unfused recurrence: the rows it was built and tested for
         basalt::log::error("basalt", "gdn_step_norm_multi: invalid arguments");
         std::exit(1);
     }

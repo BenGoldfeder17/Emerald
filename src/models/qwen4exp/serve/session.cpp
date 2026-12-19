@@ -89,6 +89,13 @@ int Session::widest_window() const {
                : std::max(max_window(), std::min({e_.S, basalt::kernels::kVerifySegMaxT, e_.ver.solo_max_t()}));
 }
 int Session::lone_window() const { return e_.solo_holds(b_) ? widest_window() : max_window(); }
+// The rows past the ones a spilled card's solo windows took (Verifier::spilled_solo_rows) are for a card whose experts are
+// all resident: while some are out of VRAM a wider window would plan its experts on the host, so the next window keeps
+// to those rows.  (A window sized just before experts left still runs: Engine::solo_window brings the loan home first.)
+int Session::window_limit(int64_t) const {
+    const int most = e_.ver.spilled_solo_rows();
+    return most > 0 && !e_.ver.zero_doorbell() && widest_window() > most ? most : 0;
+}
 // fold short prompts (<= kWindowReadMax) into batched decode windows when dflash2 handles the drafter context in
 // decode_kept (mtp/dmtp require slot_read's prefill/begin_request path; solo, turns and --short-read 0 stay on slot_read)
 int Session::prompt_fold_window() const {

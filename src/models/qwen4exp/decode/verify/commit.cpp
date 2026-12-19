@@ -164,7 +164,7 @@ bool Verifier::capture_commit(int T, std::string& err) {
             }
             if (ok) native_qsa_indexer_commit_layers(qa, s, rope_scaling(), cm_);
             if (ok && ss.ple.ready() && ple_stage()) copy_indexed(ss.ple.hist, hist_snap_, HS, commit_ + 1, HS, cm_);
-            if (ok) gdn_commit_layers_dyn(ga, commit_ctl_, cm_, kCommitBlocks, b == 0 ? 8 : (b == 1 ? basalt::kernels::kSegMaxT : basalt::kernels::kVerifySegMaxT));
+            if (ok) gdn_commit_layers_dyn(ga, commit_ctl_, cm_, kCommitBlocks, commit_bucket_rows(b));
         }
         if (prof_on_) gpu_stamp(prof_, (int) (g.n_layers * kProfPer + 4), cm_);
     } catch (const std::exception& e) {

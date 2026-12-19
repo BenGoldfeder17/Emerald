@@ -440,6 +440,68 @@ bool parity_wide(cudaStream_t s, bool timing) {
         es = max_err(got.data(), cc.data(), SF);
         for (void* p : {(void*) d_hL, (void*) d_qL, (void*) d_gL, (void*) d_bL, (void*) sa, (void*) sb, (void*) nk}) CK(cudaFree(p));
     }
+    // the commit of more rows than a block keeps in registers (replayed kCommitRegRows at a time): 44 rows at once
+    // against 32 then 12 and against the CPU, through the plain kernel, the claimed items with their finisher, and the
+    // lazy entry; and the widest commit against two of 32
+    double es_wide = 0;
+    {
+        constexpr int CW = basalt::kernels::kRecChunkRows, RW = basalt::kernels::kRecBlockRows;
+        const std::vector<float> hL = randn((size_t) CW * C, 0.1f, rng), qL = randn((size_t) CW * C, 1.f, rng),
+                                 gL = randn((size_t) CW * HV, 0.3f, rng), bL = randn((size_t) CW * HV, 0.3f, rng);
+        float *d_hL = upload(hL), *d_qL = upload(qL), *d_gL = upload(gL), *d_bL = upload(bL);
+        int32_t* nk;
+        CK(cudaMalloc(&nk, 24));
+        CommitCtl* ctl = nullptr;
+        int32_t* epoch = nullptr;
+        uint32_t* begun = nullptr;
+        CK(cudaMalloc(&ctl, sizeof(CommitCtl)));
+        CK(cudaMalloc(&epoch, sizeof(int32_t)));
+        CK(cudaMalloc(&begun, sizeof(uint32_t)));
+        int ep = 0;
+        long long dw = 0;
+        for (int keep : {44, CW, RW + 1}) {
+            float *sa = upload(st0), *sb = upload(st0), *sc = upload(st0), *sd = upload(st0);
+            const int32_t ks[3] = {keep, RW, keep - RW};
+            CK(cudaMemcpy(nk, ks, sizeof ks, cudaMemcpyHostToDevice));
+            CK(cudaMemset(ctl, 0, sizeof(CommitCtl)));
+            auto args = [&](float* st, int row0, int which) {
+                GdnCommitLayers a;
+                a.state = st; a.h = d_hL + (size_t) row0 * C; a.qkv = d_qL + (size_t) row0 * C;
+                a.gate = d_gL + (size_t) row0 * HV; a.beta = d_bL + (size_t) row0 * HV; a.state_stride = SF;
+                a.h_stride = (size_t) CW * C; a.gb_stride = (size_t) CW * HV;
+                a.C = C; a.h_k = HK; a.h_v = HV; a.n_layers = 1; a.n_keep = nk + which;
+                return a;
+            };
+            gdn_commit_layers(args(sa, 0, 0), s, 32, keep);
+            gdn_commit_layers(args(sb, 0, 1), s, 32, RW);
+            gdn_commit_layers(args(sb, RW, 2), s, 32, keep - RW);
+            const int32_t ep1 = ++ep, ep2 = ++ep;
+            CK(cudaStreamSynchronize(s));
+            CK(cudaMemcpy(epoch, &ep1, sizeof ep1, cudaMemcpyHostToDevice));
+            gdn_commit_begin(ctl, epoch, begun, s);
+            gdn_commit_layers_dyn(args(sc, 0, 0), ctl, s, 32, keep);
+            gdn_commit_finish(args(sc, 0, 0), ctl, s, 32, keep);
+            CK(cudaStreamSynchronize(s));
+            CK(cudaMemcpy(epoch, &ep2, sizeof ep2, cudaMemcpyHostToDevice));
+            gdn_commit_begin(ctl, epoch, begun, s);
+            gdn_commit_lazy(args(sd, 0, 0), ctl, 1, nullptr, 0, s, 32, nullptr, keep);
+            CK(cudaStreamSynchronize(s));
+            const long long dk = cmp_f("wide commit vs 32 + rest", sa, sb, SF, ma) + cmp_f("wide commit dyn+finisher", sa, sc, SF, ma) +
+                                 cmp_f("wide commit lazy", sa, sd, SF, ma);
+            if (dk != 0) std::printf("    commit of %d rows: %lld values differ\n", keep, dk);
+            dw += dk;
+            const std::vector<float> cc = cpu_commit(st0, hL.data(), qL.data(), gL.data(), bL.data(), keep);
+            const std::vector<float> got = down(sa, SF);
+            es_wide = std::max(es_wide, max_err(got.data(), cc.data(), SF));
+            for (void* p : {(void*) sa, (void*) sb, (void*) sc, (void*) sd}) CK(cudaFree(p));
+        }
+        std::printf("commit past %d rows (to %d): %s; CPU max rel err %.2g\n", RW, CW,
+                    dw == 0 ? "bitwise 32 rows then the rest, on every path" : "DIFF", es_wide);
+        d += dw;
+        for (void* p : {(void*) d_hL, (void*) d_qL, (void*) d_gL, (void*) d_bL, (void*) nk, (void*) ctl, (void*) epoch, (void*) begun})
+            CK(cudaFree(p));
+    }
+    ok = ok && es_wide < 1e-3;
     std::printf("wide windows (up to %d rows): rows across widths and segments %s; CPU max rel err conv %.2g recurrence %.2g "
                 "commit %.2g\n", W, d == 0 ? "bitwise" : "DIFF", ec, ey, es);
     ok = ok && d == 0 && ec < 1e-4 && ey < 1e-3 && es < 1e-3;

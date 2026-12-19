@@ -90,7 +90,9 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     };
     // K, V and the indexer key/query each on a branch of their own, beside the query (one row: the
     // multi-row GEMV is the one-row one)
-    const bool qsaf_wide = !lr && ((fused_pre && (qb || n == 1)) || fused_q4) && v_.qs_[0] != nullptr;
+    // --exp qsaf_wide=0: the branches in line, one after another (a profile then times each of the layer's stages)
+    static const bool qsaf_on = basalt::core::exp_flag("qsaf_wide", 1) != 0;
+    const bool qsaf_wide = qsaf_on && !lr && ((fused_pre && (qb || n == 1)) || fused_q4) && v_.qs_[0] != nullptr;
     // the query projection's query rows first; its gate rows, which only the merge reads, beside the selection and the
     // attention chunks
     const bool qhalf = qsaf_wide && !v_.batch_rec_ && N == 2560 &&

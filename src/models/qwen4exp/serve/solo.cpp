@@ -127,7 +127,9 @@ Result Engine::solo_window(int b, const basalt::model::DecodeRequest& r) {
     } else if (solo_bound_ != &ss && solo_bound_ != &rviews[(size_t) b]) {
         return {Status::Error, "qwen4exp: a solo window of a slot that is not bound"};
     }
-    if (!finish_loan_return(!ver.loan_cpu_misses(), e)) return {Status::Error, e};
+    // (a window of more rows than a spilled card's solo windows take plans its experts on the host if experts are out
+    // of VRAM when it runs: a loan is home before it)
+    if (!finish_loan_return(!ver.loan_cpu_misses() || r.n_tokens > ver.spilled_solo_rows(), e)) return {Status::Error, e};
     basalt::kernels::SamplerParams sp;
     sp.greedy = true;
     if (r.sampling != nullptr) sp = *r.sampling;

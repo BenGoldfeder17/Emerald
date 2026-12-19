@@ -121,6 +121,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     // session's set launches a graph that was never captured ("commit launch: invalid argument").
     if (T > basalt::kernels::kGlueMaxT && !capture_commit(basalt::kernels::kGlueMaxT, err)) return false;
     if (T > basalt::kernels::kSegMaxT && !capture_commit(basalt::kernels::kSegMaxT, err)) return false;
+    if (T > basalt::kernels::kRecBlockRows && !capture_commit(basalt::kernels::kRecBlockRows, err)) return false;
     DecodeGaps& gm = decode_gaps();
     gm.mark(11);
     const Clock::time_point t0 = Clock::now();

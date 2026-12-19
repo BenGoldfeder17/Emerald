@@ -165,9 +165,12 @@ std::optional<int> validate_kv_streaming(const Options& o) {
 
 std::optional<int> lookup_window(const CommonOptions& o) {
     if (o.suffix_draft <= 0 || o.spec < 2 || o.mtp_max_t != 0) return std::nullopt;
-    // the bonus stays within the fused ceilings for a default width; a wider --spec is the opt-in and keeps its width
-    return std::min(o.spec + 2, o.spec > basalt::kernels::kGlueMaxT ? basalt::kernels::kVerifySegMaxT
-                                                                     : basalt::kernels::kGlueMaxT);
+    // the bonus stays within the fused ceilings for a default width; a wider --spec is the opt-in and keeps its width:
+    // up to 32 rows as it always has (--spec 32 is a 32-row window), and past 32 up to the chunked recurrence's rows
+    const int cap = o.spec <= basalt::kernels::kGlueMaxT ? basalt::kernels::kGlueMaxT
+                    : o.spec <= basalt::kernels::kRecBlockRows ? basalt::kernels::kRecBlockRows
+                                                               : basalt::kernels::kVerifySegMaxT;
+    return std::min(o.spec + 2, cap);
 }
 
 bool normalize_speculation_options(Options& o) {

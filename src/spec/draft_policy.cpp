@@ -9,10 +9,17 @@ namespace {
 // The shape of a round's cost by window size, relative to one token, used only below the smallest measured size or
 // while a single size is measured (two measured sizes give the cost of a row; measured round times replace both).
 // `kShape` sits on the CPU-spilled MoE curve; `kResidentRow` is the flatter Tensor Core slope when all weights stay on card.
-constexpr double kShape[DraftPolicy::kMaxT + 1] = {0.0, 1.0, 1.35, 1.7, 2.05, 2.45, 2.85, 3.25, 3.6,
-                                                    3.95, 4.3, 4.65, 5.0, 5.35, 5.7, 6.05, 6.4,
-                                                    6.75, 7.1, 7.45, 7.8, 8.15, 8.5, 8.85, 9.2,
-                                                    9.55, 9.9, 10.25, 10.6, 10.95, 11.3, 11.65, 12.0};
+constexpr int kShapeRows = 32;
+constexpr double kShape[kShapeRows + 1] = {0.0, 1.0, 1.35, 1.7, 2.05, 2.45, 2.85, 3.25, 3.6,
+                                           3.95, 4.3, 4.65, 5.0, 5.35, 5.7, 6.05, 6.4,
+                                           6.75, 7.1, 7.45, 7.8, 8.15, 8.5, 8.85, 9.2,
+                                           9.55, 9.9, 10.25, 10.6, 10.95, 11.3, 11.65, 12.0};
+// a size past the table: the step of its last rows on from its last entry
+constexpr double kShapeRow = 0.35;
+constexpr double shape_spilled(int t) {
+    return t <= kShapeRows ? kShape[t] : kShape[kShapeRows] + kShapeRow * (double) (t - kShapeRows);
+}
+static_assert(DraftPolicy::kMaxT >= kShapeRows, "the policy's sizes cover the prior's table");
 constexpr double kResidentRow = 0.14;
 // A round's cost is scale x base(size): the scale follows every round fast (the context grows, the tiers move, a
 // request's first windows run cold), each size's base follows its own rounds slowly, so the costs of sizes not taken
@@ -48,7 +55,7 @@ DraftPolicy::DraftPolicy(int max_t, double margin, bool timed, double off_card_s
     shape_[1] = 1.0;
     for (int t = 2; t <= kMaxT; ++t) {
         const double res = 1.0 + kResidentRow * (double) (t - 1);
-        shape_[t] = (1.0 - w) * res + w * kShape[t];
+        shape_[t] = (1.0 - w) * res + w * shape_spilled(t);
     }
 }
 

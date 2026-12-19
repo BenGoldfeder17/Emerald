@@ -222,7 +222,18 @@ public:
     /// The bytes of the device arena init carved.
     uint64_t arena_held() const { return arena_held_; }
     /// The rows of one solo window (a single sequence's): the graphs of those are captured for 1..solo_max_t().
-    int solo_max_t() const { return max_t_ < basalt::kernels::kVerifySegMaxT ? max_t_ : basalt::kernels::kVerifySegMaxT; }
+    /// kVerifySegMaxT at most; kRecBlockRows with a looped adapter, whose layers run the unfused GDN kernels.
+    int solo_max_t() const {
+        const int cap = lp_ != nullptr ? basalt::kernels::kRecBlockRows : basalt::kernels::kVerifySegMaxT;
+        return max_t_ < cap ? max_t_ : cap;
+    }
+    /// The rows of a solo window while experts are out of VRAM (the doorbell graph): kRecBlockRows at most, the widest
+    /// such a window was before the chunked recurrence.  The rows above are for a card whose experts are all resident;
+    /// a session keeps its windows to this while they are not (Session::window_limit).
+    int spilled_solo_rows() const {
+        const int s = solo_max_t();
+        return s < basalt::kernels::kRecBlockRows ? s : basalt::kernels::kRecBlockRows;
+    }
     /// The rows of a batch window the device-planned MoE tail holds (0: the tail is off; a window of more rows plans its
     /// experts on the host).
     int dm_rows() const { return dm_ != nullptr ? dm_rows_ : 0; }
@@ -230,7 +241,7 @@ public:
     // Solo windows of more rows than the tail holds plan on the host; segmented windows have a device row limit.
     bool loan_cpu_misses(int segmented_rows = 0) const {
         return tail_on() && route_prior_ <= 0 && route_tail_skip_ <= 0 &&
-               (segmented_rows == 0 ? dm_rows_ >= solo_max_t() : (batch_dm_ && segmented_rows <= dm_rows_));
+               (segmented_rows == 0 ? dm_rows_ >= spilled_solo_rows() : (batch_dm_ && segmented_rows <= dm_rows_));
     }
     bool zero_doorbell() const { return ar_on(); }   // every window plans its experts on the device (no host-planned rows)
     /// The R-row batch window's graphs (this doorbell variant) and its commit's are captured: such a window captures nothing.
@@ -754,8 +765,14 @@ private:
     cudaGraphExec_t exec_nr_[basalt::kernels::kVerifySegMaxT + 1] = {};   // the doorbell variant of a stage that is all-resident otherwise
     // the commit by its form (every GDN layer, or the first with the later ones lazy) and its row bucket: the commit's
     // kept rows are claimed one at a time, and a bucket's graph holds only that many rows of k/v/g/b per thread
-    static constexpr int kCommitBuckets = 3;
-    static int commit_bucket(int n) { return n <= 8 ? 0 : (n <= basalt::kernels::kSegMaxT ? 1 : 2); }
+    static constexpr int kCommitBuckets = 4;
+    static int commit_bucket(int n) {
+        return n <= 8 ? 0 : (n <= basalt::kernels::kSegMaxT ? 1 : (n <= basalt::kernels::kRecBlockRows ? 2 : 3));
+    }
+    /// The most rows a commit graph of bucket `b` keeps: what picks its kernels' row instantiation.
+    static int commit_bucket_rows(int b) {
+        return b == 0 ? 8 : (b == 1 ? basalt::kernels::kSegMaxT : (b == 2 ? basalt::kernels::kRecBlockRows : basalt::kernels::kVerifySegMaxT));
+    }
     cudaGraphExec_t commit_exec_[2][kCommitBuckets] = {};
     int last_keep_ = 0;   ///< the last commit's kept rows: the bound of an epoch's commit and its lazy layers
     struct SoloGraphs {

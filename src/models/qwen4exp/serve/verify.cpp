@@ -263,7 +263,7 @@ int Engine::capture_windows() {
         basalt::log::error("basalt serve", "capturing the verify windows failed: %s", err.c_str());
         return 1;
     }
-    S = o.spec;
+    S = std::min(o.spec, std::max(1, ver.solo_max_t()));   // (a looped adapter's verifier holds fewer rows than the widest --spec)
     // the MTP's windows: the chain (kMtpChainMax) bounds them and suffixes go up to S; a wide --spec leaves the
     // rows above the chain's window to the lookup
     S_mtp = std::min(o.mtp_max_t > 0 ? o.mtp_max_t : S, std::min(S, basalt::core::kMtpChainMax));

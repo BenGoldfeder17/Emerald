@@ -34,7 +34,9 @@ bool parity_gdnf(cudaStream_t s) {
         Layer L = make_layer(cb[0], cb[1], cb[2], rng);
         const std::vector<float> st0 = down(L.state, (size_t) S * HV * S + (size_t) C * 3);
         float* x = upload(randn((size_t) kVerifyMaxT * N, 1.f, rng));
-        const int max_t = g_gdnf == 1 ? kVerifySegMaxT : basalt::kernels::kSegMaxT;   // the split kernels hold kSegMaxT rows
+        // the split kernels hold kSegMaxT rows, the unfused reference kRecBlockRows (the rows past those: parity_wide's
+        // chunked windows against the register kernels)
+        const int max_t = g_gdnf == 1 ? basalt::kernels::kRecBlockRows : basalt::kernels::kSegMaxT;
         clear(w8, s);
         run_gdnf(L, x, w8, max_t, s);
         for (int T = 1; T <= max_t; ++T) {

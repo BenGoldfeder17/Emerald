@@ -25,9 +25,12 @@ namespace basalt::kernels {
 inline constexpr int kVerifyMaxT = 256;
 /// The routed entries (rows x top-k) one window's device plan takes (resident_plan).
 inline constexpr int kResidentPlanEntries = 2048;
-/// Rows of one window of a single sequence (a solo window, a batch window's segment, a commit's kept rows): the
-/// kernels with per-row registers and the GDN window kernels take this many.
-inline constexpr int kVerifySegMaxT = 32;
+/// Rows of one window of a single sequence (a solo window, a commit's kept rows): the GDN recurrence takes a linear
+/// window of this many a chunk of rows at a time (kRecChunkRows), and its commit replays them kCommitRegRows at a time.
+/// The kernels that keep a register row a window row hold kRecBlockRows (the unfused GDN kernels a looped adapter's
+/// layers run, a tree's recurrence, the device-planned MoE tail): a verifier whose windows take those keeps its solo
+/// windows to that many (Verifier::solo_max_t).
+inline constexpr int kVerifySegMaxT = 64;
 /// The most sequences (slots) a verifier keeps state for: a batch window holds at most kVerifyMaxT of their rows, so a round of
 /// more slots runs several windows (the rows of each are bitwise what they are alone).
 inline constexpr int kMaxBatchSlots = 64;
@@ -46,7 +49,8 @@ inline constexpr int kVerifyDmMaxRows = 32;
 /// Entries of one expert group the grouped GPU kernels take (s2_expert_grouped.cu): a plan splits an expert that more
 /// rows of a window route to into several groups of one blob.
 inline constexpr int kGroupMaxEntries = 8;
-static_assert(kVerifySegMaxT <= kDecMaxT, "a segment fits the GDN window kernels");
+static_assert(kVerifySegMaxT <= kRecChunkRows, "a solo window fits the chunked GDN recurrence");
+static_assert(kSegMaxT <= kDecMaxT, "a segment fits the GDN window kernels");
 /// The rows of one slot's segment in a batch window, for the window width `spec` asks for: room for the window a slot's
 /// session takes (Session::max_window).  The fused ceiling's rows (kGlueMaxT) at the default width and below, as before
 /// the wide windows; a wider --spec takes the segmented kernels' kSegMaxT.  One of the two, so a batch window's rows are

@@ -32,15 +32,24 @@ __device__ __forceinline__ void gdn_conv_commit_n(float* __restrict__ hist, cons
 }
 
 
-// One state item's inputs, held in registers so the next item's loads are in flight while this one computes.
+// The rows of a state item a block keeps in registers at once: a commit of more rows (MAXT above this) replays them this
+// many at a time, the state carried in registers across the passes, so its registers and shared memory are those of a
+// commit of this many rows.  Every row's sums are the same either way.
+constexpr int kCommitRegRows = 32;
+__host__ __device__ constexpr int commit_reg_rows(int maxt) { return maxt < kCommitRegRows ? maxt : kCommitRegRows; }
+
+// One state item's inputs, held in registers so the next item's loads are in flight while this one computes (of a
+// commit past kCommitRegRows rows: its first pass's).
 template <int MAXT>
 struct CommitPre {
     float s[RPG];
-    float k[MAXT], v[MAXT], g[MAXT], b[MAXT];
+    float k[commit_reg_rows(MAXT)], v[commit_reg_rows(MAXT)], g[commit_reg_rows(MAXT)], b[commit_reg_rows(MAXT)];
 };
 
+// rows [t0, t0 + commit_reg_rows(MAXT)) of the item's inputs, those below n
 template <int MAXT>
-__device__ __forceinline__ void commit_pre_load(const GdnCommitLayers& a, int per_layer, int n, int i, CommitPre<MAXT>& p) {
+__device__ __forceinline__ void commit_pre_rows(const GdnCommitLayers& a, int per_layer, int n, int i, int t0, CommitPre<MAXT>& p) {
+    constexpr int R = commit_reg_rows(MAXT);
     const int l = i / per_layer, j = i - l * per_layer;
     const int head = j >> 2, cblk = j & 3;
     const float* hbuf = a.h + (size_t) l * a.h_stride;
@@ -51,51 +60,64 @@ __device__ __forceinline__ void commit_pre_load(const GdnCommitLayers& a, int pe
     const int qk = S * a.h_k;
     const int qh = head % a.h_k;
 #pragma unroll
-    for (int t = 0; t < MAXT; ++t) {
-        if (t >= n) break;
-        const float* ht = hbuf + (size_t) t * a.C;
+    for (int t = 0; t < R; ++t) {
+        if (t0 + t >= n) break;
+        const float* ht = hbuf + (size_t) (t0 + t) * a.C;
         p.k[t] = ht[qk + qh * S + tid];
         p.v[t] = ht[2 * qk + head * S + col];
-        p.g[t] = gate[(size_t) t * a.h_v + head];
-        p.b[t] = beta[(size_t) t * a.h_v + head];
+        p.g[t] = gate[(size_t) (t0 + t) * a.h_v + head];
+        p.b[t] = beta[(size_t) (t0 + t) * a.h_v + head];
     }
+}
+
+template <int MAXT>
+__device__ __forceinline__ void commit_pre_load(const GdnCommitLayers& a, int per_layer, int n, int i, CommitPre<MAXT>& p) {
+    const int l = i / per_layer, j = i - l * per_layer;
+    const int head = j >> 2, cblk = j & 3;
+    const int col = cblk * 32 + threadIdx.x;
+    commit_pre_rows(a, per_layer, n, i, 0, p);
     const float* base = a.state + (size_t) l * a.state_stride + ((size_t) (threadIdx.y * RPG) * a.h_v + head) * S + col;
     const size_t row_stride = (size_t) a.h_v * S;
 #pragma unroll
     for (int r = 0; r < RPG; ++r) p.s[r] = base[r * row_stride];
 }
 
-// The step-commit math (gdn_step_commit_block) on registers loaded earlier, every token's inputs up front.
+// The step-commit math (gdn_step_commit_block) on registers loaded earlier, every token's inputs up front (a commit past
+// kCommitRegRows rows: each further pass's rows loaded when the pass before is done).
 template <int MAXT>
 __device__ __forceinline__ void commit_pre_run(const GdnCommitLayers& a, int per_layer, int n, int i, CommitPre<MAXT>& p) {
-    __shared__ float sk[MAXT][S];
+    constexpr int R = commit_reg_rows(MAXT);
+    __shared__ float sk[R][S];
     __shared__ float red[2][RG][32];
     const int l = i / per_layer, j = i - l * per_layer;
     const int head = j >> 2, cblk = j & 3;
     const int col_local = threadIdx.x, rg = threadIdx.y;
     const int col = cblk * 32 + col_local;
     const int tid = rg * 32 + col_local;
-    __syncthreads();                    // the previous item is done with sk/red
+    for (int t0 = 0; t0 < (MAXT > R ? n : 1); t0 += R) {   // one pass unless the commit holds more rows than the registers
+        if (t0 > 0) commit_pre_rows(a, per_layer, n, i, t0, p);
+        __syncthreads();                    // the previous item, or pass, is done with sk/red
 #pragma unroll
-    for (int t = 0; t < MAXT; ++t) {
-        if (t >= n) break;
-        sk[t][tid] = p.k[t];
-    }
-    __syncthreads();
-#pragma unroll
-    for (int t = 0; t < MAXT; ++t) {
-        if (t >= n) break;
-        const float gt = __expf(p.g[t]);
-        float kv = 0.0f;
-#pragma unroll
-        for (int r = 0; r < RPG; ++r) kv = fmaf(p.s[r], sk[t][rg * RPG + r], kv);
-        red[t & 1][rg][col_local] = kv;
+        for (int t = 0; t < R; ++t) {
+            if (t0 + t >= n) break;
+            sk[t][tid] = p.k[t];
+        }
         __syncthreads();
-        const float kv_col = red[t & 1][0][col_local] + red[t & 1][1][col_local] + red[t & 1][2][col_local] +
-                             red[t & 1][3][col_local];
-        const float delta = (p.v[t] - gt * kv_col) * p.b[t];
 #pragma unroll
-        for (int r = 0; r < RPG; ++r) p.s[r] = fmaf(gt, p.s[r], sk[t][rg * RPG + r] * delta);
+        for (int t = 0; t < R; ++t) {
+            if (t0 + t >= n) break;
+            const float gt = __expf(p.g[t]);
+            float kv = 0.0f;
+#pragma unroll
+            for (int r = 0; r < RPG; ++r) kv = fmaf(p.s[r], sk[t][rg * RPG + r], kv);
+            red[t & 1][rg][col_local] = kv;
+            __syncthreads();
+            const float kv_col = red[t & 1][0][col_local] + red[t & 1][1][col_local] + red[t & 1][2][col_local] +
+                                 red[t & 1][3][col_local];
+            const float delta = (p.v[t] - gt * kv_col) * p.b[t];
+#pragma unroll
+            for (int r = 0; r < RPG; ++r) p.s[r] = fmaf(gt, p.s[r], sk[t][rg * RPG + r] * delta);
+        }
     }
     float* base = a.state + (size_t) l * a.state_stride + ((size_t) (rg * RPG) * a.h_v + head) * S + col;
     const size_t row_stride = (size_t) a.h_v * S;
