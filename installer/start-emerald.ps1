@@ -13,6 +13,9 @@ if ($running -ne $null) {
     exit 0
 }
 if (Test-Path -LiteralPath $script:PidFile) { Remove-Item -LiteralPath $script:PidFile -Force }   # stale
+# stop-emerald.ps1 leaves this file before it ends the server: the exit that follows was asked for, not an error
+$stopFile = Join-Path $script:StateDir "stop.requested"
+if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile -Force }   # stale
 
 $problem = $null
 if (-not (Test-Path -LiteralPath $exe)) { $problem = "bin\basalt.exe is missing." }
@@ -30,5 +33,7 @@ try { $p.WaitForExit() } finally {
     if (-not $p.HasExited) { try { Stop-Process -Id $p.Id -Force } catch { } }
     if (Test-Path -LiteralPath $script:PidFile) { Remove-Item -LiteralPath $script:PidFile -Force }
 }
-Write-Host "Emerald stopped (exit code $($p.ExitCode))."
-if ($p.ExitCode -ne 0) { Read-Host "Press Enter to close" }
+$asked = Test-Path -LiteralPath $stopFile
+if ($asked) { Remove-Item -LiteralPath $stopFile -Force }
+if ($asked) { Write-Host "Emerald stopped." } else { Write-Host "Emerald stopped (exit code $($p.ExitCode))." }
+if ($p.ExitCode -ne 0 -and -not $asked) { Read-Host "Press Enter to close" }   # an error stays on screen; a stop that was asked for closes the window
