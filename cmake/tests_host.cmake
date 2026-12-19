@@ -375,7 +375,8 @@ set_tests_properties(device_memory_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 6
 add_executable(elastic_array_test tests/core/elastic_array_test.cpp)
 target_link_libraries(elastic_array_test PRIVATE core ${_gpu_runtime_target})
 basalt_gpu_test(NAME elastic_array_test COMMAND elastic_array_test)
-set_tests_properties(elastic_array_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+# it checks the card's free memory to 8 MiB inside a KV floor: alone, so no other test's memory moves the reading
+set_tests_properties(elastic_array_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 RUN_SERIAL TRUE)
 add_executable(kv_pool_test tests/core/kv_pool_test.cpp)
 target_include_directories(kv_pool_test PRIVATE include)
 basalt_cpu_test(NAME kv_pool_test COMMAND kv_pool_test)
