@@ -269,8 +269,13 @@ How each model sits on the driver: its state, the kernels that read it, its cap 
   them and the others only advance their draft K/V. Between rounds the runtime backs each slot's next cells (a slot whose
   cells wait for a prompt read beside it sits the round out, `slot_ready`) and steps the adaptive tier. The runtime's own
   serving (prompt split, peer tier, conversation cache, the solo loop) stays its own.
-- **Cap:** 8 rows a slot at the default `--spec` and 16 with a wider one (`verify_segment_rows`; a solo window 32, `kVerifySegMaxT`), up to 64 where the host plans a window's experts (`kVerifyHostMaxT`) and 256 with
-  every expert resident (`kVerifyMaxT`). `--max-running 1` with `--kv int8` is one slot (the batch identity
+- **Cap:** 8 rows a slot at the default `--spec` and 16 with a wider one (`verify_segment_rows`), up to 64 where the host plans a window's experts (`kVerifyHostMaxT`) and 256 with
+  every expert resident (`kVerifyMaxT`). A solo window holds 32 rows with `--spec` up to 32 and 64 with a wider one
+  (`kVerifySegMaxT`; its GDN recurrence past 16 rows runs 8 rows at a time, `rec_chunk_kernel`), and a request alone on a
+  server of several slots takes that solo window. A session's set of solo graphs holds every row count to 32 and, with
+  the wider `--spec`, 40, 48, 56 and 64: a drafted window above 32 rows is trimmed to one of those
+  (`Verifier::solo_rows_class`, `window_rows_fit`). While experts are out of GPU memory, and with a looped adapter, a
+  solo window keeps to 32 rows (`spilled_solo_rows`, `solo_max_t`). `--max-running 1` with `--kv int8` is one slot (the batch identity
   tool's reference).
 - **Checks:** `--diag-batch-check` runs in the serving engine, where the slots exist; a slot reads the check's prompt
   through its own windows.
