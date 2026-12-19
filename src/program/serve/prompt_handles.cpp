@@ -87,12 +87,37 @@ void Runtime::prompt_command(const std::string& cmd) {
         }
         p = it->second;
     }
-    std::string reply = "PMATCH " + std::to_string((unsigned long long) handle);
-    for (const SlotMeet& m : slot_meets(p.ids, p.media))
+    std::vector<SlotMeet> meets = slot_meets(p.ids, p.media);
+    mark_tight(meets);
+    std::printf("%s\n", match_line(handle, meets).c_str());
+    std::fflush(stdout);
+}
+
+void Runtime::mark_tight(std::vector<SlotMeet>& meets) {
+    for (size_t b = 0; b < meets.size() && b < bs.size(); ++b) {
+        SlotMeet& m = meets[b];
+        m.tight = false;
+        if (m.match <= 0) continue;
+        bool any = false, fits = false;
+        for (size_t e = 0; e < bs.size() && !fits; ++e) {
+            if (e == b || bs[e].active || bs[e].partial || idle_ids((int) e) != nullptr) continue;   // a slot that holds nothing
+            any = true;
+            fits = slot_session((int) e).kv_room_wanted(m.match) == 0;
+        }
+        m.tight = any && !fits;
+    }
+}
+
+std::string Runtime::match_line(uint64_t handle, const std::vector<SlotMeet>& meets) {
+    std::string reply = "PMATCH " + std::to_string((unsigned long long) handle), tight;
+    for (size_t b = 0; b < meets.size(); ++b) {
+        const SlotMeet& m = meets[b];
         reply += " " + std::to_string((long long) m.match) + ":" + std::to_string((long long) m.held) +
                  (m.turn ? ":turn" : "");
-    std::printf("%s\n", reply.c_str());
-    std::fflush(stdout);
+        if (m.tight) tight += (tight.empty() ? "" : ",") + std::to_string(b);
+    }
+    if (!tight.empty()) reply += " tight=" + tight;
+    return reply;
 }
 
 }  // namespace basalt::program::serve

@@ -301,7 +301,9 @@ class EngineSlots:
 
     def _meet(self, handle: int, born: int) -> tuple[list[int], set[int]]:
         """The tokens each slot covers and the slots whose latest turn this prompt keeps. The caller holds the
-        control lines. The engine's counts of what each idle slot holds also correct ours."""
+        control lines. The engine's counts of what each idle slot holds also correct ours. `meet_tight` is left
+        holding the slots whose covered start the card cannot hold a second time without the experts giving room
+        (the reply's `tight=` word; an engine that does not send it names none)."""
         self._send(f"PMATCH {handle}")
         line = self._drain_control("PMATCH", born=born)
         if line is None:
@@ -309,9 +311,10 @@ class EngineSlots:
         if line.startswith("ERR"):
             raise request_err(line[4:].strip())
         meet = [0] * self.batch
-        turns = set()
+        turns, tight = set(), set()
         try:
-            for b, w in enumerate(line.split()[2:self.batch + 2]):
+            words = line.split()
+            for b, w in enumerate(words[2:self.batch + 2]):
                 if w.endswith(":turn"):
                     turns.add(b)
                     w = w.removesuffix(":turn")
@@ -319,8 +322,12 @@ class EngineSlots:
                 meet[b] = match
                 if not self.slot_busy[b]:
                     self.slot_held[b] = held
+            for w in words[self.batch + 2:]:
+                if w.startswith("tight="):
+                    tight = {int(v) for v in w[6:].split(",") if v}
         except ValueError:
             raise EngineError(f"the engine's reply to a prompt was not understood: {line}") from None
+        self.meet_tight = tight
         return meet, turns
 
     def queue_depth(self) -> int:
@@ -329,7 +336,7 @@ class EngineSlots:
             return self.waiting + len(self.admission)
 
     def pick_slot(self, meet: list[int], size: int, session: str | None = None, pin_session: bool = False,
-                  turns=()) -> int | None:
+                  turns=(), tight=()) -> int | None:
         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
         prompt continues first (the longest held prefix - a conversation stays where its K/V sits), then an unowned
@@ -339,6 +346,10 @@ class EngineSlots:
         that slot is busy and reuses it on a new conversation rather than taking an unowned slot.
         A session may also continue its own latest turn checkpoint when the client omits the reply's thinking.
         A shared system prompt alone does not continue a conversation.
+        A prompt that goes back to an earlier point of the session's own idle conversation (a regenerate, an edited
+        turn) is a new branch, and an unowned slot would hold the start they share a second time: where the card cannot
+        back that copy without the experts giving room (`tight`, from the engine's PMATCH reply), it takes the slot it
+        shares and the old branch's tail goes.
         Read-only: `claim_slot` records the choice."""
         if pin_session and session is not None:
             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
@@ -376,6 +387,8 @@ class EngineSlots:
         if mine:
             top = best(mine)
             if pin_session or held_prefix(top) > 0 or (is_cancelled(top) and shared_head(top) > 0) or self.slot_held[top] == 0:
+                return top
+            if top in tight and shared_head(top) > 0:
                 return top
         unowned = [b for b in free if b not in self.slot_owner]   # slot_owner is keyed by slot
         if unowned:

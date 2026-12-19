@@ -388,8 +388,19 @@ public:
         int64_t match = 0;   ///< the tokens of the prompt the slot's conversation continues (another conversation sharing a head: 0)
         int64_t held = 0;    ///< the tokens it holds
         bool turn = false;   ///< the prompt keeps the latest turn, even if the client omitted the reply's thinking
+        /// no empty slot can back a copy of `match` tokens without the experts giving room (mark_tight): a branch off
+        /// this conversation that took another slot would hold the start twice at the expert cache's cost
+        bool tight = false;
     };
     std::vector<SlotMeet> slot_meets(const std::vector<int32_t>& prompt, bool media) const;
+    /// Sets `tight` on each slot whose conversation the prompt shares a start with: there is a slot that holds nothing
+    /// (not running, no conversation), and every such slot would be short of room for `match` tokens (kv_room_wanted),
+    /// so the cells would come out of the expert cache. With no empty slot a branch takes a conversation's place
+    /// and backs nothing new: not tight. From the main loop, between requests and windows.
+    void mark_tight(std::vector<SlotMeet>& meets);
+    /// The PMATCH reply: `PMATCH <handle> <match>:<held>[:turn] ...` a slot, then ` tight=<b>,<b>` naming the tight
+    /// slots when there are any (a server that does not know the word reads the slots' words only).
+    static std::string match_line(uint64_t handle, const std::vector<SlotMeet>& meets);
     /// Holds a prompt and returns its handle.
     uint64_t hold_prompt(HeldPrompt&& p);
     /// PROMPTI [img] <id,id,...>, from the input thread: held and answered.
@@ -560,6 +571,16 @@ public:
     // turn reads it back like any parked conversation.  Before a prompt is refused for want of VRAM, any idle
     // conversation goes.
     static constexpr double kParkAfterBusy = 15.0;
+    /// Whether an idle conversation leaves VRAM for the experts now: once the work beside it has run kParkAfterBusy
+    /// seconds (`idle_for`), or at once when the experts a grow would move off the card (`room_wanted` bytes) would
+    /// take more than half of the RAM they have to go to (`ram_spare`: the RAM free above the guard's floor;
+    /// `ram_known` false: no reading, the grace holds). Inside the grace the experts give the room, which costs the
+    /// work beside it a few slots. Past half of that RAM it leaves too little for a read's buffers and the tiers'
+    /// own steps, and ends in the RAM guard slowing and stopping requests and closing both tiers (measured: 7.7 GiB
+    /// of experts into 5.0 GiB), which costs more than a move to a tier.
+    static constexpr bool idle_yields(double idle_for, uint64_t room_wanted, uint64_t ram_spare, bool ram_known) {
+        return idle_for >= kParkAfterBusy || (ram_known && room_wanted > ram_spare / 2);
+    }
     /// the solo session's conversation while a request works in another slot (that request's, moved out of `live`)
     struct SoloBook {
         std::vector<int32_t> live;

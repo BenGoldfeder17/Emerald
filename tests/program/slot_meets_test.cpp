@@ -1,6 +1,8 @@
 // tests/program/slot_meets_test.cpp - Runtime::slot_meets and SlotMeet::turn (CPU only):
 // a text prompt that keeps the latest kTurnEnd checkpoint below what a slot holds marks :turn;
 // media prompts, full matches, root-only matches and checkpoints past the match do not.
+// Runtime::mark_tight and match_line: a slot whose covered start no empty slot can copy without the experts giving
+// room is named in the PMATCH reply's `tight=` word. Runtime::idle_yields: when an idle conversation leaves VRAM.
 #include "state.hpp"
 
 #include <cstdio>
@@ -18,6 +20,8 @@ int g_fail = 0;
     } while (0)
 
 struct FakeSession final : basalt::model::ModelSession {
+    uint64_t want = 0;   // what a slot backing a copy would be short of
+    uint64_t kv_room_wanted(int64_t) override { return want; }
     basalt::model::Result decode_window(const basalt::model::DecodeRequest&) override { return {}; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest&) override { return {}; }
 };
@@ -109,10 +113,83 @@ void test_slot_meets_turn() {
     CHECK(mf[0].match == 6 && mf[0].held == 6 && !mf[0].turn);
 }
 
+void test_tight() {
+    basalt::program::CommonOptions opts{};
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    rt.bs.resize(3);
+    rt.bs[0].cached = true;   // slot 0 holds a conversation; slots 1 and 2 are empty
+    rt.bs[0].ids = {1, 2, 3, 4, 5, 6};
+    rt.bs[0].checks = {make_cp(ConvCheckpoint::kTurnEnd, {1, 2, 3, 4})};
+    const std::vector<int32_t> prompt = {1, 2, 3, 4, 9};
+
+    // 1. a copy of the shared start fits an empty slot: nothing is tight, and the reply is the one of before
+    auto m = rt.slot_meets(prompt, false);
+    rt.mark_tight(m);
+    CHECK(!m[0].tight && !m[1].tight && !m[2].tight);
+    CHECK(Runtime::match_line(7, m) == "PMATCH 7 4:6:turn 0:0 0:0");
+
+    // 2. every empty slot would take the experts' room for it: the slot that holds the start is tight
+    rt.sess.want = 1 << 20;
+    m = rt.slot_meets(prompt, false);
+    rt.mark_tight(m);
+    CHECK(m[0].tight && !m[1].tight && !m[2].tight);
+    CHECK(Runtime::match_line(7, m) == "PMATCH 7 4:6:turn 0:0 0:0 tight=0");
+
+    // 3. no empty slot: a copy would take the place of a conversation, not new cells
+    rt.bs[1].cached = true;
+    rt.bs[1].ids = {7, 7};
+    rt.bs[2].cached = true;
+    rt.bs[2].ids = {8, 8};
+    m = rt.slot_meets(prompt, false);
+    rt.mark_tight(m);
+    CHECK(!m[0].tight);
+
+    // 4. a running slot is no place for a copy either
+    rt.bs[1].cached = false;
+    rt.bs[1].ids.clear();
+    rt.bs[1].active = true;
+    m = rt.slot_meets(prompt, false);
+    rt.mark_tight(m);
+    CHECK(!m[0].tight);
+
+    // 5. two slots hold the start and one is empty: both are named
+    rt.bs[1].active = false;
+    rt.bs[2].ids = {1, 2, 3, 4, 5, 6};
+    rt.bs[2].checks = {make_cp(ConvCheckpoint::kTurnEnd, {1, 2, 3, 4})};
+    m = rt.slot_meets(prompt, false);
+    rt.mark_tight(m);
+    CHECK(m[0].tight && !m[1].tight && m[2].tight);
+    CHECK(Runtime::match_line(7, m) == "PMATCH 7 4:6:turn 0:0 4:6:turn tight=0,2");
+}
+
+void test_idle_yields() {
+    const uint64_t GiB = 1ull << 30;
+    // past its grace an idle conversation leaves for the experts, as before
+    CHECK(Runtime::idle_yields(Runtime::kParkAfterBusy, 0, 0, false));
+    CHECK(Runtime::idle_yields(Runtime::kParkAfterBusy + 1, 8 * GiB, 4 * GiB, true));
+    // inside it, it stays while the experts the grow moves off the card take no more than half of the RAM above the floor
+    CHECK(!Runtime::idle_yields(1.0, 1 * GiB, 4 * GiB, true));
+    CHECK(!Runtime::idle_yields(1.0, 2 * GiB, 4 * GiB, true));
+    // and leaves at once when they would take more: RAM would end at the guard's floor, or under it
+    CHECK(Runtime::idle_yields(1.0, 2 * GiB + 1, 4 * GiB, true));
+    CHECK(Runtime::idle_yields(1.0, 4 * GiB, 4 * GiB, true));   // fits, with nothing left for a read or a tier
+    CHECK(Runtime::idle_yields(1.0, 8 * GiB, 4 * GiB, true));
+    CHECK(Runtime::idle_yields(0.0, 1, 0, true));
+    // no reading of RAM, or no room wanted: the grace holds
+    CHECK(!Runtime::idle_yields(1.0, 8 * GiB, 0, false));
+    CHECK(!Runtime::idle_yields(1.0, 0, 0, true));
+}
+
 }  // namespace
 
 int main() {
     test_slot_meets_turn();
+    test_tight();
+    test_idle_yields();
     if (g_fail) return 1;
     std::printf("slot_meets_test: ok\n");
     return 0;

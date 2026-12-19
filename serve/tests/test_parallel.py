@@ -349,6 +349,32 @@ class PickSlot(unittest.TestCase):
         e.claim_slot(0, "s1")
         self.assertEqual(e.pick_slot([6700, 0, 0], 6750, "s1"), 1)
 
+    def test_a_head_the_card_cannot_hold_twice_branches_in_its_own_slot(self):
+        # The session's own slot holds a long conversation and the prompt goes back to an earlier turn of it (a
+        # regenerate, an edited turn). The unowned empty slot would hold the shared head a second time; where the engine
+        # says that copy would take the experts' room (PMATCH's `tight` word), the prompt takes the slot it shares.
+        e = self.engine(3)
+        e.slot_held = [950000, 0, 0]
+        e.slot_used = [5.0, 0.0, 1.0]
+        e.claim_slot(0, "s1")
+        self.assertEqual(e.pick_slot([949000, 0, 0], 949050, "s1"), 1)              # room for both: the old branch stays
+        self.assertEqual(e.pick_slot([949000, 0, 0], 949050, "s1", tight={0}), 0)   # no room: it branches in place
+        self.assertEqual(e.pick_slot([500, 0, 0], 949050, "s1", tight={0}), 1)      # under the shared-head minimum: no branch
+        self.assertEqual(e.pick_slot([949000, 0, 0], 949050, "s1", tight={1}), 1)   # another slot's word does not move it
+        e.slot_busy[0] = True
+        self.assertEqual(e.pick_slot([949000, 0, 0], 949050, "s1", tight={0}), 1)   # running: not free to take
+
+    def test_meet_reads_the_tight_word(self):
+        e = self.engine(3)
+        e.gen = 1
+        e._send = lambda line: None
+        e._drain_control = lambda what, born=None: "PMATCH 7 949000:950000 0:0 0:0 tight=0"
+        self.assertEqual((e._meet(7, 1), e.meet_tight), (([949000, 0, 0], set()), {0}))
+        e._drain_control = lambda what, born=None: "PMATCH 7 4:6:turn 4:6 0:0 tight=0,1"
+        self.assertEqual((e._meet(7, 1), e.meet_tight), (([4, 4, 0], {0}), {0, 1}))
+        e._drain_control = lambda what, born=None: "PMATCH 7 4:6:turn 0:0 0:0"      # an engine that does not send it
+        self.assertEqual((e._meet(7, 1), e.meet_tight), (([4, 0, 0], {0}), set()))
+
     def test_a_cancelled_slot_reuses_its_checkpoint(self):
         e = self.engine(3)
         e.slot_held = [400, 0, 400]                 # below SHARED_HEAD_MIN: slot 0 ended cancelled, slot 2 ended normally

@@ -277,12 +277,25 @@ bool SessionRuntime::pool_yield(int b, int64_t positions, bool solo, bool& faile
     // the cells a back needs come from the expert cache, a few slots against moving the conversation out and back at its
     // next turn (both stall the running slot, and each move halves the expert cache for a moment). Past that time it goes
     // before the expert cache, as the design says; one no tier keeps stays (pool_park's yield).
+    //
+    // The grace takes for granted that the experts moved off the card have RAM to go to. Where the grow wants more than
+    // half of the RAM free above the guard's floor out of the cache (a second long conversation on a card that holds one),
+    // they do not: the RAM guard would slow and stop requests, so an idle conversation goes at once (idle_yields).
     const double now = busy_now();
-    std::vector<std::pair<double, int>> idle;
-    for (const auto& it : pool_idle(b, solo))
-        if (now - it.first >= kParkAfterBusy) idle.push_back(it);
-    if (idle.empty()) return false;
+    const std::vector<std::pair<double, int>> all = pool_idle(b, solo);
+    if (all.empty()) return false;
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
+    uint64_t wanted = 0, spare = 0;
+    bool known = false;
+    if (now - all.back().first < kParkAfterBusy) {   // (sorted: the last became idle last) one is inside its grace
+        wanted = s.kv_room_wanted(positions);
+        if (wanted > 0) spare = basalt::platform::ram_budget(&known, false);
+    }
+    std::vector<std::pair<double, int>> idle;
+    for (const auto& it : all)
+        if (idle_yields(now - it.first, wanted, spare, known)) idle.push_back(it);
+    if (idle.empty()) return false;
+    const bool early = now - idle.back().first < kParkAfterBusy;   // (only the RAM rule lets one inside its grace in)
     int parked = 0;
     for (const auto& it : idle) {
         if (s.kv_room_wanted(positions) == 0) break;
@@ -292,7 +305,12 @@ bool SessionRuntime::pool_yield(int b, int64_t positions, bool solo, bool& faile
         failed = beside_failed;
         if (failed) break;
     }
-    if (parked > 0)
+    if (parked > 0 && early)
+        basalt::log::info("basalt serve", "KV pool: %d idle conversations left VRAM for the experts before their grace "
+                          "was over: slot %d's grow wanted %llu MiB of the expert cache and RAM had %llu MiB above its "
+                          "floor for them (%s)", parked, b, (unsigned long long) (wanted >> 20),
+                          (unsigned long long) (spare >> 20), s.kv_pool_line().c_str());
+    else if (parked > 0)
         basalt::log::info("basalt serve", "KV pool: %d idle conversations left VRAM for the experts (%s)", parked,
                           s.kv_pool_line().c_str());
     return parked > 0;

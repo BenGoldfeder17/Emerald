@@ -55,17 +55,20 @@ class EngineBatch:
         extra: list[int] = []         # the tokens an earlier run of this request generated: the held prompt, then these
         meet, epoch = [], []          # per slot: the tokens of the prompt it covers, and the slot's epoch when it said so
         turns = set()                 # a match of the latest turn belongs to this prompt and epoch only
+        tight = set()                 # the slots whose covered start the card cannot hold twice, as the engine said then
         handle = held["handle"]
 
         def attach(match: bool = True) -> None:       # the control lines are held: the prompt on this engine, and what its slots cover of it
-            nonlocal handle, meet, epoch, turns
+            nonlocal handle, meet, epoch, turns, tight
             if held["gen"] != self.gen:             # the engine restarted while this request waited: hold it again
                 handle, _ = self._hold_prompt(ids, embeddings)
                 held.update(handle=handle, gen=self.gen)
-                meet, epoch, turns = [], [], set()
+                meet, epoch, turns, tight = [], [], set(), set()
             if match and (not meet or epoch != self.slot_epoch):
                 snap = list(self.slot_epoch)
+                self.meet_tight = set()
                 meet, turns = self._meet(handle, self.gen)
+                tight = set(self.meet_tight)
                 epoch = snap
 
         def gen_keys() -> str:      # a run that continues after tokens were generated tells the grammar where the prompt ends
@@ -82,6 +85,9 @@ class EngineBatch:
 
         def meets() -> list[int]:   # what each slot still covers of the prompt: nothing once the slot changed
             return [m if e == self.slot_epoch[b] else 0 for b, (m, e) in enumerate(zip(meet, epoch))]
+
+        def tights() -> set[int]:   # as meets(): a slot that changed since is no longer named
+            return {b for b in tight if b < len(epoch) and epoch[b] == self.slot_epoch[b]}
 
         def note(slot: int) -> None:     # the slot now holds a start of the prompt: its own run's tokens
             meet[slot], epoch[slot] = self.slot_held[slot], self.slot_epoch[slot]
@@ -141,7 +147,7 @@ class EngineBatch:
                     alone = not any(self.slot_busy) and self.waiting == 0 and (any_slot or not self.info.get("slot0_solo")) \
                         and not self.info.get("continuous")
                     if alone and left > 1 and any_slot:
-                        solo_slot = self.pick_slot(meets(), size(), session, pin_session, turns)
+                        solo_slot = self.pick_slot(meets(), size(), session, pin_session, turns, tights())
                         if solo_slot is None:
                             alone = False
                         else:
@@ -181,7 +187,7 @@ class EngineBatch:
                                     self._shorter_waiting(size(), 2 if solo_slot is None else 1)):
                                 if solo_slot is None:
                                     with self.slot_cv:      # slot the partial read will wait in
-                                        reserved = self.pick_slot(meets(), size(), session, pin_session, turns)
+                                        reserved = self.pick_slot(meets(), size(), session, pin_session, turns, tights())
                                         if reserved is not None:
                                             self.slot_busy[reserved] = True
                                             self.claim_slot(reserved, session)
@@ -240,7 +246,7 @@ class EngineBatch:
                                         self.admission.leave(ticket)
                                         ticket = None
                                     cur_meets = meets()
-                                    slot = self.pick_slot(cur_meets, size(), session, pin_session, turns)
+                                    slot = self.pick_slot(cur_meets, size(), session, pin_session, turns, tights())
                                     if ticket is not None and slot is not None:
                                         busy_sessions = {self.slot_owner[b] for b in self.slot_order
                                                          if self.slot_busy[b] and b in self.slot_owner}
