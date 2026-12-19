@@ -40,6 +40,18 @@ int main() {
           "a peer's expert tier shrinks the solo wide spec only as far as every expert still fits");
     check(auto_window_rows(1, 32, 8, false, true, 11 * GiB, 18 * GiB, wb) == 32,
           "a layer split keeps the wide solo spec (its per-stage cache is budgeted separately)");
+    // The widest solo window (64 rows, --spec above 32) on the same terms
+    check(auto_window_rows(0, 64, 8, false, false, 25 * GiB, 19 * GiB, wb) == 64, "full-resident card keeps the 64-row spec");
+    check(auto_window_rows(1, 64, 8, false, false, 25 * GiB, 19 * GiB, wb) == 64, "single-slot 64-row spec keeps its rows too");
+    check(auto_window_rows(0, 64, 8, false, false, 19 * GiB + 200 * MiB, 19 * GiB, wb) == 48,
+          "the 64-row spec steps down by the glue tile's rows to the widest that keeps every expert resident");
+    check(auto_window_rows(0, 64, 8, false, false, 19 * GiB + 100 * MiB, 19 * GiB, wb) == 32,
+          "the 64-row spec can land on the 32-row window");
+    check(auto_window_rows(0, 64, 8, false, false, 11 * GiB, 18 * GiB, wb) == 8,
+          "the 64-row spec falls back to the fused ceilings' width when experts spill");
+    check(auto_window_rows(0, 35, 8, false, false, 25 * GiB, 19 * GiB, wb) == 35, "a width between 32 and 64 is kept as asked");
+    check(auto_window_rows(0, 35, 8, false, false, 19 * GiB + 100 * MiB, 19 * GiB, wb) == 32,
+          "and steps down from the tile below it");
 
     // Full-resident card: takes full want when it fits
     check(auto_window_rows(32, 8, 8, true, false, 25 * GiB, 19 * GiB, wb8) == 256,
@@ -59,6 +71,12 @@ int main() {
           "a wide spec in a batch steps down by a segment while every expert stays resident");
     check(auto_window_rows(4, 8, 8, true, false, 25 * GiB, 19 * GiB, wb8) == 32,
           "four slots at the default width keep 8 rows a slot on a full-resident card");
+    check(auto_window_rows(4, 64, 8, true, false, 25 * GiB, 19 * GiB, wb) == 64,
+          "four slots at the 64-row spec take 16 rows a slot: the same 64 rows a request alone fills");
+    check(auto_window_rows(2, 64, 8, true, false, 25 * GiB, 19 * GiB, wb) == 64,
+          "two slots at the 64-row spec keep 64 rows, the lone request's window");
+    check(auto_window_rows(2, 64, 8, true, false, 19 * GiB + 200 * MiB, 19 * GiB, wb) == 64,
+          "a batch never goes below the spec's own rows");
 
     // Partial-resident single card (k=8): uses device-planned tail cap for 2..8 slots
     const int cap8 = std::min(basalt::kernels::kVerifyDmMaxRows, (int) (basalt::kernels::kDmCap / 8));

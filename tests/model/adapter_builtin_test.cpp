@@ -171,6 +171,21 @@ int main(int argc, char** argv) {
         check(q->planned_spec(*o) == 4, "qwen4exp plans two extra rows for prompt lookup");
         o->spec = 7;
         check(q->planned_spec(*o) == 8, "qwen4exp caps the lookup window at the verifier width");
+        // a wider --spec is the opt-in and keeps its tier: to 32 rows as it always has, past 32 to a solo window's 64
+        o->spec = 8;
+        check(q->planned_spec(*o) == 8, "qwen4exp --spec 8 stays the default 8-row window");
+        o->spec = 9;
+        check(q->planned_spec(*o) == 11, "qwen4exp --spec 9 opts into the wide tier with its two lookup rows");
+        o->spec = 30;
+        check(q->planned_spec(*o) == 32, "qwen4exp --spec 30 reaches the 32-row window");
+        o->spec = 32;
+        check(q->planned_spec(*o) == 32, "qwen4exp --spec 32 is a 32-row window, as before the 64-row one");
+        o->spec = 33;
+        check(q->planned_spec(*o) == 35, "qwen4exp --spec 33 opts into the widest tier");
+        o->spec = 64;
+        check(q->planned_spec(*o) == 64, "qwen4exp --spec 64 is a 64-row window");
+        o->spec = 200;
+        check(q->planned_spec(*o) == 64, "qwen4exp caps any wider --spec at the 64 rows a solo window holds");
         o->spec = 6;
         o->suffix_draft = 0;
         check(q->planned_spec(*o) == 6, "qwen4exp keeps --spec without prompt lookup");
