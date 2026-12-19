@@ -357,10 +357,18 @@ void decode_frozen_checks(int& fails) {
         std::normal_distribution<float> hn(0.f, 1.f);
         const int64_t cap = 4096;
         const size_t n = (size_t) cap * NKV * HD;
+        unsigned long long draws = 1469598103934665603ull;   // every draw's bits in order: which inputs the hashes see
+        const auto draw = [&] {
+            const float x = hn(hr);
+            unsigned u;
+            std::memcpy(&u, &x, 4);
+            draws = (draws ^ u) * 1099511628211ull;
+            return x;
+        };
         std::vector<uint16_t> hk(n), hv(n);
         for (size_t i = 0; i < n; ++i) {
-            hk[i] = basalt::kernels::f16_from_f32(hn(hr));
-            hv[i] = basalt::kernels::f16_from_f32(hn(hr));
+            hk[i] = basalt::kernels::f16_from_f32(draw());
+            hv[i] = basalt::kernels::f16_from_f32(draw());
         }
         std::vector<int8_t> k8(n), v8(n);
         std::vector<uint16_t> ks(n / 64), vs(n / 64);
@@ -389,7 +397,7 @@ void decode_frozen_checks(int& fails) {
         ck(cudaMemcpy(c8.vs, vs.data(), vs.size() * 2, cudaMemcpyHostToDevice), "copy");
         constexpr int TW2 = basalt::kernels::kGqaMaxWindow;
         std::vector<float> hq((size_t) TW2 * NH * HD);
-        for (auto& x : hq) x = 2.0f * hn(hr);
+        for (auto& x : hq) x = 2.0f * draw();
         float *dq = dev<float>(hq.size()), *dout = dev<float>(hq.size());
         float* dscr = dev<float>(basalt::kernels::gqa_decode_scratch_floats(cap, TW2, NH));
         int32_t* dpos = dev<int32_t>(1);
@@ -468,16 +476,25 @@ void decode_frozen_checks(int& fails) {
         }
         // std::normal_distribution's draws are the standard library's own, so the inputs differ between libraries: the
         // first set is the hashes with libstdc++'s draws, the second the same kernel's with MSVC's (first draw 0x3f6d9ae4)
+        // on x64. MSVC's ARM64 build draws the same first value but 33060 of the 9175040 draws 1-3 ulps away from x64's
+        // (the ARM64 runtime's log: /fp:strict draws the same, so it is no FMA contraction), which moves the fp16
+        // cache's bits (the int8 cache rounds the difference away); the third set is the same kernel's with those draws.
+        // The x64 draws, fed to the kernel on an ARM64 build (sm_121), give the second set to the bit, so the third is
+        // the same kernel bits on other inputs.
         const unsigned long long frozen_gnu[4] = {0x430a8888287f57faull, 0xb6471ecdf9c79b73ull, 0x1c64ae81d108b6b5ull, 0x24e2ead0c780fabeull};
         const unsigned long long frozen_msvc[4] = {0x4a8675564e19f4f0ull, 0x8d652fcb367e3acdull, 0xac8c3ba3d0ba5e33ull, 0x1d2012ee1b903b97ull};
+        const unsigned long long frozen_msvc_arm64[4] = {0xe35b7690c97ac733ull, 0x8d652fcb367e3acdull, 0xe239e290b91860d0ull, 0x0861fbee7aa145deull};
+        constexpr unsigned long long kDrawsMsvcArm64 = 0xf4c7d7d3528587f7ull;   // the draws' fold on MSVC ARM64 (x64: 0x10a1fc6111abb5ab)
         std::mt19937 dr(99);
         std::normal_distribution<float> dn(0.f, 1.f);
         const float first = dn(dr);
         uint32_t first_bits = 0;
         std::memcpy(&first_bits, &first, 4);
-        const unsigned long long* frozen = first_bits == 0x3f6d9ae4u ? frozen_msvc : frozen_gnu;
-        std::printf("decode hashes: %016llx %016llx %016llx %016llx (dev1 %016llx dev2 %016llx)\n", hash[0], hash[1], hash[2],
-                    hash[3], hash_dev, hash_dev2);
+        const unsigned long long* frozen = first_bits != 0x3f6d9ae4u ? frozen_gnu
+                                           : draws == kDrawsMsvcArm64 ? frozen_msvc_arm64
+                                                                      : frozen_msvc;
+        std::printf("decode hashes: %016llx %016llx %016llx %016llx (dev1 %016llx dev2 %016llx; draws %016llx)\n", hash[0], hash[1],
+                    hash[2], hash[3], hash_dev, hash_dev2, draws);
         bool frozen_ok = hash_dev == frozen[3] && hash_dev2 == frozen[3];
         for (int i = 0; i < 4; ++i) frozen_ok = frozen_ok && hash[i] == frozen[i];
         std::printf("decode kernel bits against the frozen hashes: %s\n", frozen_ok ? "identical" : "DIFFERENT");
