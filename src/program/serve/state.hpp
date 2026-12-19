@@ -579,7 +579,15 @@ public:
     /// own steps, and ends in the RAM guard slowing and stopping requests and closing both tiers (measured: 7.7 GiB
     /// of experts into 5.0 GiB), which costs more than a move to a tier.
     static constexpr bool idle_yields(double idle_for, uint64_t room_wanted, uint64_t ram_spare, bool ram_known) {
-        return idle_for >= kParkAfterBusy || (ram_known && room_wanted > ram_spare / 2);
+        return idle_for >= kParkAfterBusy || experts_lack_ram(room_wanted, ram_spare, ram_known);
+    }
+    /// That test alone: the experts a grow would move off the card would take more than half of the RAM free above
+    /// the guard's floor (never without a reading of RAM). While it holds, an idle conversation that neither RAM nor
+    /// the disk tier keeps goes too (pool_yield drops it, as a server of one slot does when another request takes the
+    /// slot): its next turn reads it again, which costs its read; keeping it costs the RAM guard stopping the request
+    /// that needs the room and those after it.
+    static constexpr bool experts_lack_ram(uint64_t room_wanted, uint64_t ram_spare, bool ram_known) {
+        return ram_known && room_wanted > ram_spare / 2;
     }
     /// the solo session's conversation while a request works in another slot (that request's, moved out of `live`)
     struct SoloBook {

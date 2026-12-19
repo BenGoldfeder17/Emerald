@@ -269,7 +269,8 @@ basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool s
 /// Before slot `b` backs `positions` positions: while the model's experts want room back (kv_room_wanted), idle
 /// conversations other than b's leave VRAM, the longest idle first, so that cached KV never holds the card that the
 /// experts give up to running conversations - each to RAM or the disk tier: one neither keeps stays (pool_park's
-/// yield), since its next turn would read it all again, and is not offered again in that idle spell (park_refused).
+/// yield), since its next turn would read it all again, and is not offered again in that idle spell (park_refused) -
+/// unless the experts lack the RAM to give the room instead (experts_lack_ram): then it is dropped.
 /// True when one left: the experts then take the room the back leaves. `failed`: a window beside a write failed
 /// (pool_park), and no other conversation leaves.
 bool SessionRuntime::pool_yield(int b, int64_t positions, bool solo, bool& failed) {
@@ -281,15 +282,23 @@ bool SessionRuntime::pool_yield(int b, int64_t positions, bool solo, bool& faile
     // The grace takes for granted that the experts moved off the card have RAM to go to. Where the grow wants more than
     // half of the RAM free above the guard's floor out of the cache (a second long conversation on a card that holds one),
     // they do not: the RAM guard would slow and stop requests, so an idle conversation goes at once (idle_yields).
+    //
+    // For as long as that holds, a conversation that neither RAM nor the disk tier keeps goes as well: pool_park drops
+    // it instead of leaving it in VRAM (experts_lack_ram). Its next turn reads it again; the request that needs the
+    // room runs. Once the rest of the grow fits half of that RAM, one no tier keeps stays, as before.
     const double now = busy_now();
     const std::vector<std::pair<double, int>> all = pool_idle(b, solo);
     if (all.empty()) return false;
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
     uint64_t wanted = 0, spare = 0;
-    bool known = false;
+    bool known = false, ram_read = false;
+    const auto read_ram = [&] {
+        if (!ram_read) spare = basalt::platform::ram_budget(&known, false);
+        ram_read = true;
+    };
     if (now - all.back().first < kParkAfterBusy) {   // (sorted: the last became idle last) one is inside its grace
         wanted = s.kv_room_wanted(positions);
-        if (wanted > 0) spare = basalt::platform::ram_budget(&known, false);
+        if (wanted > 0) read_ram();
     }
     std::vector<std::pair<double, int>> idle;
     for (const auto& it : all)
@@ -298,10 +307,13 @@ bool SessionRuntime::pool_yield(int b, int64_t positions, bool solo, bool& faile
     const bool early = now - idle.back().first < kParkAfterBusy;   // (only the RAM rule lets one inside its grace in)
     int parked = 0;
     for (const auto& it : idle) {
-        if (s.kv_room_wanted(positions) == 0) break;
-        if (park_refused(it.second)) continue;
+        const uint64_t want_now = s.kv_room_wanted(positions);
+        if (want_now == 0) break;
+        read_ram();
+        const bool must = experts_lack_ram(want_now, spare, known);   // (the reading of this call: RAM moves little in it)
+        if (!must && park_refused(it.second)) continue;
         bool beside_failed = false;
-        if (pool_park(it.second, true, &beside_failed)) ++parked;
+        if (pool_park(it.second, !must, &beside_failed)) ++parked;
         failed = beside_failed;
         if (failed) break;
     }

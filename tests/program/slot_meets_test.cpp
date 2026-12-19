@@ -3,6 +3,7 @@
 // media prompts, full matches, root-only matches and checkpoints past the match do not.
 // Runtime::mark_tight and match_line: a slot whose covered start no empty slot can copy without the experts giving
 // room is named in the PMATCH reply's `tight=` word. Runtime::idle_yields: when an idle conversation leaves VRAM.
+// Runtime::experts_lack_ram: when it leaves even though no tier keeps it.
 #include "state.hpp"
 
 #include <cstdio>
@@ -184,12 +185,26 @@ void test_idle_yields() {
     CHECK(!Runtime::idle_yields(1.0, 0, 0, true));
 }
 
+void test_experts_lack_ram() {
+    const uint64_t GiB = 1ull << 30;
+    // the experts a grow moves off the card may take half of the RAM free above the guard's floor, and no more
+    CHECK(!Runtime::experts_lack_ram(2 * GiB, 4 * GiB, true));
+    CHECK(Runtime::experts_lack_ram(2 * GiB + 1, 4 * GiB, true));
+    CHECK(Runtime::experts_lack_ram(1, 0, true));
+    CHECK(!Runtime::experts_lack_ram(0, 0, true));          // no room wanted
+    CHECK(!Runtime::experts_lack_ram(8 * GiB, 0, false));   // no reading of RAM: nothing is dropped on a guess
+    // the grace ends on the same test
+    CHECK(Runtime::idle_yields(1.0, 3 * GiB, 4 * GiB, true) && Runtime::experts_lack_ram(3 * GiB, 4 * GiB, true));
+    CHECK(!Runtime::idle_yields(1.0, 2 * GiB, 4 * GiB, true) && !Runtime::experts_lack_ram(2 * GiB, 4 * GiB, true));
+}
+
 }  // namespace
 
 int main() {
     test_slot_meets_turn();
     test_tight();
     test_idle_yields();
+    test_experts_lack_ram();
     if (g_fail) return 1;
     std::printf("slot_meets_test: ok\n");
     return 0;
