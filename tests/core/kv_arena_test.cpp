@@ -6,6 +6,7 @@
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/vmm.hpp"
+#include "vmm_charge_probe.hpp"
 
 #include <cuda_runtime.h>
 
@@ -179,8 +180,11 @@ int main() {
         const uint64_t floor = r.bytes_for(4 * kGrid);
         if (!res.hold(floor, gran, basalt::core::vmm_page_source(), err)) return fail("hold the floor", err);
         if (res.owned_bytes() != floor || res.free_bytes() != floor - r.mapped_bytes()) return fail("the cells backed before count toward the floor");
-        // inside the floor
-        const size_t held = free_beside();
+        // inside the floor. Where the free reading counts a physical allocation only from its first map (WDDM:
+        // vmm_charge_probe.hpp), the floor's pages no cell has used yet show in it once, when the grow first maps them,
+        // and stay counted for as long as the floor holds them; no other device memory moves
+        const basalt::test::VmmCharge charge = basalt::test::probe_vmm_charge(free_vram, 32 * gran);
+        const size_t held = free_beside() - (charge == basalt::test::VmmCharge::AtFirstMap ? (size_t) res.free_bytes() : 0);
         const uint64_t b1 = (uint64_t) kGrid / kPage * page_bytes[0];
         if (cudaMemset(r.array(0), 0x77, (size_t) b1) != cudaSuccess) return fail("fill under the floor");
         if (!r.map(4 * kGrid, err) || res.free_bytes() != 0 || !near(free_beside(), held)) return fail("a grow inside the floor takes no device memory", err);

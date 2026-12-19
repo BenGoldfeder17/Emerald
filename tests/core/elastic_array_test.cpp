@@ -5,6 +5,7 @@
 #include "basalt/core/kv_reservoir.hpp"
 #include "basalt/core/pooled_kv.hpp"
 #include "basalt/core/vmm.hpp"
+#include "vmm_charge_probe.hpp"
 
 #include <cuda_runtime.h>
 
@@ -87,12 +88,17 @@ int main() {
     // reuse, and a trim gives them back to the floor first
     {
         using basalt::core::KvReservoir;
-        const auto free_mib = [] { size_t f = 0, t = 0; cudaMemGetInfo(&f, &t); return (int64_t) (f >> 20); };
+        const auto free_b = [] { size_t f = 0, t = 0; cudaMemGetInfo(&f, &t); return f; };
+        const auto free_mib = [&] { return (int64_t) (free_b() >> 20); };
+        // where the free reading counts a physical allocation only from its first map (WDDM: vmm_charge_probe.hpp), the
+        // floor's pages show in it once, when the ensure first maps them; no other device memory moves
+        const basalt::test::VmmCharge charge = basalt::test::probe_vmm_charge(free_b, 32 * gran);
         KvReservoir res;
         ElasticArray b, c;
         check(res.hold(8 * gran, gran, basalt::core::vmm_page_source(), err), "the floor is held");
         check(b.open(gran * 20, err, 1) && c.open(gran * 20, err, 1), "open two arrays");
-        const int64_t f0 = free_mib();
+        const int64_t first_map = charge == basalt::test::VmmCharge::AtFirstMap ? (int64_t) ((gran * 6) >> 20) : 0;
+        const int64_t f0 = free_mib() - first_map;
         check(b.ensure(gran * 6, 0, err, nullptr, &res) && b.backed() == gran * 6 && res.free_pages() == 2, "an ensure takes the floor's pages");
         check(std::llabs(free_mib() - f0) <= 8, "free VRAM does not move inside the floor");
         std::vector<uint8_t> ones(gran * 6, 0x5a);
