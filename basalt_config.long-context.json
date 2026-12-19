@@ -5,7 +5,7 @@
       "model": "models/Qwen4-35B-A3B-NVFP4.basalt",
       "gpu": "0",
       "max-context": 1048576,
-      "kv": "int8",
+      "kv": "nvfp4",
       "fit-max-tokens": true,
       "max-running": 4
     }
@@ -15,7 +15,8 @@
     "ram-reserve-mib": 4096,
     "resident-budget-gib": 6,
     "conversation-cache-mib": 2048,
-    "conversation-cache-disk-mib": 8192,
+    "conversation-cache-disk-mib": 32768,
+    "conversation-cache-disk-queue-mib": 12288,
     "gpu-wait": "lazy",
     "ple-io": "direct"
   },
