@@ -54,6 +54,8 @@ The `museglimmer` architecture (code in `src/models/museglimmer`): 52 layers, 6,
 
   | | rows | KLD off | KLD on | on - off (paired) | top-1 off / on |
   | --- | ---: | ---: | ---: | ---: | --- |
+  | rows read whole as a prompt (every 128th assistant row of the 410 conversations not of the `long` kind) | 2,237 | 0.0723 | 0.0593 | -0.0129 +- 0.0025 | 91.69 / 92.62% |
+  | every assistant row of all 417 conversations (teacher-forced after each one's first prompt) | 322,164 | 0.0492 | 0.0483 | -0.0009 +- 0.0001 | 93.09 / 93.16% |
   | rows read whole as a prompt (every 64th assistant row of the smoke slice) | 314 | 0.0764 | 0.0581 | -0.0183 +- 0.0059 | 91.72 / 93.31% |
   | the `long` conversations' answers (9K-31K-token prompts, rows teacher-forced after them) | 7,007 | 0.0457 | 0.0417 | -0.0040 +- 0.0012 | 94.42 / 94.65% |
   | the smoke slice's answers (163-793-token prompts) | 20,894 | 0.0511 | 0.0507 | -0.0004 +- 0.0003 | 93.32 / 93.29% |
@@ -169,7 +171,8 @@ is `xhigh`, `none` and `minimal` are `low`, and a number picks the nearest.
 
 Against Meta's BF16 model over [quality suite v2](../precision/quality-suite.md) (417 conversations, 322,164 assistant
 rows, `--kv int8`, decode): mean KLD 0.0493, top-1 agreement 93.09% (`--kv nvfp4`: 0.0538, 92.74%); the prompt path's rows and the per-kind numbers are on
-the [precision](../precision/museglimmer.md) page.
+the [precision](../precision/museglimmer.md) page. Emerald's build on an RTX Spark N1X (2026-12-20, all 417
+conversations, `--kv int8`): 0.0492 +- 0.0012 and 93.09%, the same.
 
 ## Speed
 
