@@ -554,10 +554,12 @@ bool Runtime::slot_turn_checkpoint(int b) {
     if (sl.pend_anchor)
         for (ConvCheckpoint& k : sl.checks) k.anchor = false;
     const bool has_anchor = std::any_of(sl.checks.begin(), sl.checks.end(), [](const ConvCheckpoint& k) { return k.anchor; });
+    // and the tail checkpoints a new chat with the same document resumes from (--prompt-cache-tail)
+    const size_t tails = (size_t) o.prompt_cache_tail;
     const size_t most = basalt::program::conv_cache::kSlotCheckpoints + (has_media_prefix ? 1 : 0) +
-                        (has_media_end ? 1 : 0) + (has_anchor ? 1 : 0);
+                        (has_media_end ? 1 : 0) + (has_anchor ? 1 : 0) + slot_tail_places(sl.checks, tails);
     while (sl.checks.size() >= most) {
-        const size_t oldest = slot_checkpoint_victim(sl.checks, media_prefix, media_end);
+        const size_t oldest = slot_checkpoint_victim(sl.checks, media_prefix, media_end, tails);
         sl.checks.erase(sl.checks.begin() + (std::ptrdiff_t) oldest);
     }
     c.anchor = sl.pend_anchor;

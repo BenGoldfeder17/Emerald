@@ -95,6 +95,43 @@ inline int64_t root_boundary(const std::vector<int64_t>& ids, int64_t below, int
     return -1;
 }
 
+/// The tail checkpoints of a prompt read of fresh text (--prompt-cache-tail): the last `count` multiples of the model's
+/// tail grid (ModelSession::tail_checkpoint_grid) below the turn checkpoint at `turn`, shortest first, each with a whole
+/// `grid` of fresh tokens or more past `floor` (where the read starts, or the root checkpoint it takes) before it.  A
+/// prompt that shares the start and parts inside the last turn - the same document with another question, in a new chat
+/// - then resumes from the deepest one it reaches: at most a grid and the question are read again, where it read the
+/// whole turn.  The grid is the model's prompt chunk, where every read cuts its pieces anyway, so a read that stops at a
+/// multiple takes the arithmetic of one that runs through it.  `inside(g)`: g falls inside a picture's rows, where no
+/// read stops.  None without a turn checkpoint, a grid or a count.
+template <class Inside>
+std::vector<int64_t> tail_boundaries(int64_t floor, int64_t turn, int64_t grid, int count, Inside inside) {
+    std::vector<int64_t> out;
+    if (grid <= 0 || count <= 0 || turn <= 0) return out;
+    for (int64_t g = (turn - 1) / grid * grid; g - std::max<int64_t>(floor, 0) >= grid && (int) out.size() < count; g -= grid)
+        if (!inside(g)) out.insert(out.begin(), g);
+    return out;
+}
+
+/// Whether `c` is a tail checkpoint (ConversationCheckpoint::kPeriodic); a checkpoint type without sources has none.
+template <class Checkpoint>
+bool periodic_checkpoint(const Checkpoint& c) {
+    if constexpr (requires { c.source == Checkpoint::kPeriodic; }) return c.source == Checkpoint::kPeriodic;
+    else return false;
+}
+
+/// The `tails` longest tail checkpoints among checks[i] for i in `on`, longest first: a slot keeps them beside its root
+/// and latest turn ends, so a new chat with the same document finds them after the chat that read it has gone on for
+/// turns.
+template <class Checkpoint>
+std::vector<size_t> kept_tails(const std::vector<Checkpoint>& checks, const std::vector<size_t>& on, size_t tails) {
+    std::vector<size_t> out;
+    for (const size_t i : on)
+        if (periodic_checkpoint(checks[i])) out.push_back(i);
+    std::stable_sort(out.begin(), out.end(), [&](size_t a, size_t b) { return checks[a].ids.size() > checks[b].ids.size(); });
+    if (out.size() > tails) out.resize(tails);
+    return out;
+}
+
 /// The exact edge of the final projected media block, using the same pad run as prefill.
 template <class ImageKey, class Token>
 int64_t media_end_boundary(const std::vector<ImageKey>& imgs, const std::vector<Token>& ids,
@@ -118,21 +155,40 @@ int64_t media_prefix_boundary(const std::vector<ImageKey>& imgs, int64_t floor, 
 }
 
 /// The oldest non-root checkpoint, leaving retained media boundaries and the chain's anchor (the turn end the next user
-/// turn resumes from, ConversationCheckpoint::anchor) in place while turn ends rotate.  With nothing else left, the
-/// oldest that is not the root.
+/// turn resumes from, ConversationCheckpoint::anchor) in place while turn ends rotate, and the `tails` longest tail
+/// checkpoints (kept_tails).  With nothing else left, the oldest that is not the root.
 template <class Checkpoint>
-size_t slot_checkpoint_victim(const std::vector<Checkpoint>& checks, int64_t media_a = -1, int64_t media_b = -1) {
+size_t slot_checkpoint_victim(const std::vector<Checkpoint>& checks, int64_t media_a = -1, int64_t media_b = -1,
+                              size_t tails = 0) {
     size_t root = 0;
     for (size_t i = 1; i < checks.size(); ++i)
         if (checks[i].ids.size() < checks[root].ids.size()) root = i;
+    std::vector<size_t> every(checks.size());
+    for (size_t i = 0; i < every.size(); ++i) every[i] = i;
+    const std::vector<size_t> kept = kept_tails(checks, every, tails);
     size_t oldest = checks.size(), any = checks.size();
     for (size_t i = 0; i < checks.size(); ++i) {
         if (i == root) continue;
         if (any == checks.size() || checks[i].ids.size() < checks[any].ids.size()) any = i;
         if ((int64_t) checks[i].ids.size() != media_a && (int64_t) checks[i].ids.size() != media_b && !checks[i].anchor &&
+            std::find(kept.begin(), kept.end(), i) == kept.end() &&
             (oldest == checks.size() || checks[i].ids.size() < checks[oldest].ids.size())) oldest = i;
     }
     return oldest < checks.size() ? oldest : any;
+}
+
+/// The places a slot's chain holds past its root and latest turn ends for its tail checkpoints: the `tails` longest that
+/// slot_checkpoint_victim keeps, the chain's shortest (which it keeps as the root anyway) not counted.
+template <class Checkpoint>
+size_t slot_tail_places(const std::vector<Checkpoint>& checks, size_t tails) {
+    if (checks.empty()) return 0;
+    size_t root = 0;
+    for (size_t i = 1; i < checks.size(); ++i)
+        if (checks[i].ids.size() < checks[root].ids.size()) root = i;
+    std::vector<size_t> every(checks.size());
+    for (size_t i = 0; i < every.size(); ++i) every[i] = i;
+    const std::vector<size_t> kept = kept_tails(checks, every, tails);
+    return kept.size() - (std::find(kept.begin(), kept.end(), root) != kept.end() ? 1 : 0);
 }
 
 /// The turn checkpoint at `to` becomes the chain's anchor (ConversationCheckpoint::anchor), the only one: its request did
@@ -149,12 +205,14 @@ void mark_turn_anchor(std::vector<Checkpoint>& checks, int64_t to) {
 /// the next user turn resumes after tool calls whose reasoning its history drops.  Includes a checkpoint whose length
 /// equals `live.size()`, which is where `in_slot` admissions leave `live` when the turn checkpoint sits at `n - 1`
 /// before any decode step runs.  `out` takes them shortest first, as a chain holds them (conv_cache.hpp); the others
-/// stay in `checks`, in their order. Optional media boundaries share the existing pool budget.
+/// stay in `checks`, in their order. Optional media boundaries share the existing pool budget, and so do the `tails`
+/// longest tail checkpoints (kept_tails), where a new chat with the same document resumes.
 /// Moved, not copied: a checkpoint is the model's whole running state, and the
 /// admission waits for its copy.
 template <class Checkpoint, class IdsEqual>
 void select_slot_checkpoints(std::vector<Checkpoint>& checks, const std::vector<int32_t>& live, IdsEqual ids_equal,
-                             std::vector<Checkpoint>& out, int64_t media_a = -1, int64_t media_b = -1) {
+                             std::vector<Checkpoint>& out, int64_t media_a = -1, int64_t media_b = -1,
+                             size_t tails = 0) {
     std::vector<size_t> on;   // the checkpoints on live's path
     for (size_t i = 0; i < checks.size(); ++i) {
         const Checkpoint& c = checks[i];
@@ -177,6 +235,8 @@ void select_slot_checkpoints(std::vector<Checkpoint>& checks, const std::vector<
     // the anchor too: the next user turn resumes from it once the tool calls past it are dropped from the history
     for (const size_t i : on)
         if (checks[i].anchor && std::find(keep.begin(), keep.end(), i) == keep.end()) keep.push_back(i);
+    for (const size_t i : kept_tails(checks, on, tails))
+        if (std::find(keep.begin(), keep.end(), i) == keep.end()) keep.push_back(i);
     std::sort(keep.begin(), keep.end(), [&](size_t a, size_t b) { return checks[a].ids.size() < checks[b].ids.size(); });
     for (const size_t i : keep) out.push_back(std::move(checks[i]));
     std::sort(keep.begin(), keep.end());

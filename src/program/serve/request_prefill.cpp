@@ -89,6 +89,17 @@ Flow Request::read_prompt() {
         // at a picture's edge
         if (end > std::max(resume, root_at) && end < last) media_at = end;
     }
+    // A long read of fresh text also stops at the last grid points of the model's prompt chunk before the turn checkpoint
+    // (--prompt-cache-tail): a new chat with the same document and another question parts inside the turn, before the
+    // turn checkpoint, and resumes from the deepest of them it reaches.
+    tail_at.clear();
+    if (runtime_.o.prompt_cache > 0 && runtime_.o.prompt_cache_tail > 0 && turn_at > 0)
+        tail_at = tail_boundaries(std::max(read_from, root_at), turn_at, tail_grid(), runtime_.o.prompt_cache_tail,
+                                  [&](int64_t g) { return is_pad(ids[(size_t) g - 1]) && is_pad(ids[(size_t) g]); });
+    if (!tail_at.empty())
+        basalt::log::info("basalt serve", "prompt tail checkpoints at %lld%s (turn at %lld)", (long long) tail_at.front(),
+                          tail_at.size() > 1 ? (" .. " + std::to_string((long long) tail_at.back())).c_str() : "",
+                          (long long) turn_at);
     limit_parts();
     at = read_from;
     // the last window of the last windowed part carries the last prompt token too: the first generated
@@ -96,7 +107,11 @@ Flow Request::read_prompt() {
     fold_p0 = n - 1;
     defer_read = -1;
     prompt_parts_begin();
-    for (const int64_t to : {root_at, media_prefix_at, media_at, turn_at, n - 1}) {
+    // the stops in the order the read reaches them (the tail checkpoints may fall on either side of a picture's)
+    std::vector<int64_t> stops{root_at, media_prefix_at, media_at, turn_at, n - 1};
+    stops.insert(stops.end(), tail_at.begin(), tail_at.end());
+    std::stable_sort(stops.begin(), stops.end());
+    for (const int64_t to : stops) {
         if (to <= at) continue;
         const bool time_media = first_token_timing && !runtime_.req_imgs.empty();
         const auto start = time_media ? Clock::now() : Clock::time_point{};

@@ -367,8 +367,12 @@ Flow SessionRequest::read_to(int64_t to) {
         if (image && at < to && can_yield && n - 1 - at > kWindowReadMax && yield_requested()) return park_prompt(0);
     }
     mark_first_phase(FirstTokenTiming::Other);
-    if (part_checkpoint(to) &&
-        !rt_.checkpoint_at(to, to == root_at ? ConvCheckpoint::kRoot : ConvCheckpoint::kTurnEnd, ids)) {
+    // a tail checkpoint only where no other stop is (a stride: the turn end, the root or a picture's edge outrank it)
+    const ConvCheckpoint::Source source = to == root_at ? ConvCheckpoint::kRoot
+                                          : to == turn_at || to == media_at || to == media_prefix_at || !tail_part(to)
+                                              ? ConvCheckpoint::kTurnEnd
+                                              : ConvCheckpoint::kPeriodic;
+    if (part_checkpoint(to) && !rt_.checkpoint_at(to, source, ids)) {
         std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
         return Flow::error;
     }

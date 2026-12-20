@@ -224,6 +224,13 @@ public:
     virtual bool prefill_mixed_images() const { return false; }
     /// Preferred token span when coalescing mixed text + image blocks (0: engine default).
     virtual int prefill_mixed_chunk_rows() const { return 0; }
+    /// The grid of a prompt's tail checkpoints (--prompt-cache-tail): a read of fresh text also stops at the last
+    /// multiples of it before its turn checkpoint and saves the running state there, so another prompt that shares the
+    /// start and parts inside the last turn (the same document with another question, in a new chat) resumes from
+    /// there. A model returns its prompt path's own chunk, where every read already cuts its pieces, so a read stopped
+    /// at a multiple takes the same arithmetic as one that runs through it; and only where running_state() can save
+    /// at such a point. 0: no tail checkpoints.
+    virtual int tail_checkpoint_grid() const { return 0; }
     /// The rows a decode_batch call holds in all; 0: this model's sessions do not batch their windows.
     virtual int batch_rows() const { return 0; }
     /// The rows one batch window may hold: what decode_batch accepts. A model whose packing cap (batch_rows) can move between

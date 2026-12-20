@@ -163,8 +163,14 @@ protected:
     int64_t root_at{};
     int64_t media_at{};
     int64_t media_prefix_at{};
-    /// Whether the read stops at `to` with a conversation checkpoint: the root, either edge of the last picture, the turn.
-    bool part_checkpoint(int64_t to) const { return to == turn_at || to == root_at || to == media_at || to == media_prefix_at; }
+    /// The tail checkpoints before the turn's (--prompt-cache-tail, prompt_parts.hpp tail_boundaries), shortest first.
+    std::vector<int64_t> tail_at{};
+    bool tail_part(int64_t to) const { return std::find(tail_at.begin(), tail_at.end(), to) != tail_at.end(); }
+    /// Whether the read stops at `to` with a conversation checkpoint: the root, either edge of the last picture, a tail
+    /// checkpoint, the turn.
+    bool part_checkpoint(int64_t to) const {
+        return to == turn_at || to == root_at || to == media_at || to == media_prefix_at || tail_part(to);
+    }
     int64_t at{};
     int64_t fold_p0{};
     /// A batch admission's short prompt part that its slot reads in the batch windows (BSlot::pend): its first position,
@@ -218,6 +224,8 @@ protected:
     virtual Flow prompt_end() { return Flow::proceed; }
     /// A template whose turn token opens the user's turn: the turn's checkpoint sits before the prompt's last token.
     virtual bool turn_checkpoint_at_last_token() const { return false; }
+    /// The model's tail checkpoint grid (ModelSession::tail_checkpoint_grid; 0: none).
+    virtual int64_t tail_grid() const { return 0; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.
     /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent).
     virtual bool cvec_wanted() const { return req_cvec != 0; }

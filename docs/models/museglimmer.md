@@ -96,6 +96,18 @@ its share of the window's rows, and the slots' drafter blocks run together in pa
 one row a slot without drafts, which is faster there, and those rounds skip the drafter's view of the rows: once fewer
 slots run, a slot's drafter reads its context from its first drafted round on.
 
+## Conversation checkpoints
+
+A checkpoint (`--prompt-cache`) holds the 39 rings' cells of the window before its position: 78 MiB with fp16 rings
+(`fp16`, `nvfp4`), 41.4 MiB with `int8`, at any context length; the 13 global layers' cells stay where the conversation
+is (its slot, or its parked copy), since below a checkpoint they never change. Besides the system prompt's end, the
+pictures' edges and the turn's end, a read of new text also stops at the last two multiples of 2,048 before its turn
+checkpoint (`--prompt-cache-tail N`, default 2, `0` = off), each with 2,048 or more new tokens before it, so another chat
+with the same document and another question resumes from the deepest one it shares and reads only the rest. The prompt
+path cuts its chunks at multiples of 2,048 anyway, so a read that stops there runs the same arithmetic. The tail
+checkpoints take places in the checkpoint pool, which is held from the start, and a slot keeps its two longest beside
+its root and latest turn ends while the chat goes on.
+
 ## Drafter
 
 A pack converted with `--drafter` carries Meta's DFlash 2 drafter (`dflash.*`, 1.74 GiB):

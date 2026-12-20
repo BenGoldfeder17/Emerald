@@ -197,6 +197,9 @@ public:
     // a split reads its prompts between the windows (its prompt chunks cross the cards on their streams)
     int prefill_window_rows() const override { return m_.cut().split() ? 0 : kChunk; }
     int prefill_beside_rows() const override { return 1; }
+    // a prompt's tail checkpoints on the chunk grid (prefill_chunk and prefill_embeddings cut every read there, on one card
+    // or a split): the rings at a multiple of kChunk are saved right as the read reaches it
+    int tail_checkpoint_grid() const override { return kChunk; }
     std::vector<CardKv> kv_by_card() const override;
     std::vector<CardKv> kv_unmapped_by_card() const override;
 

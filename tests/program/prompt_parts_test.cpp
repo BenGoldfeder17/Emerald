@@ -581,6 +581,73 @@ int run_prompt_parts_test() {
         only[1].anchor = true;
         check(basalt::program::serve::slot_checkpoint_victim(only) == 1, "with nothing else left the anchor can go");
     }
+    {
+        // --prompt-cache-tail: the last grid points before the turn checkpoint, each a whole grid of fresh text past the
+        // read's start (or its root)
+        using basalt::program::serve::tail_boundaries;
+        const auto none = [](int64_t) { return false; };
+        check(tail_boundaries(0, 8418, 2048, 2, none) == std::vector<int64_t>({6144, 8192}),
+              "an 8.4K document read from 0: tail checkpoints at 6144 and 8192");
+        check(tail_boundaries(0, 8192, 2048, 2, none) == std::vector<int64_t>({4096, 6144}),
+              "a turn on the grid itself: the points below it (the turn checkpoint is there already)");
+        check(tail_boundaries(0, 8418, 2048, 1, none) == std::vector<int64_t>({8192}), "one asked, the deepest");
+        check(tail_boundaries(0, 3000, 2048, 2, none) == std::vector<int64_t>({2048}), "a short turn: what fits");
+        check(tail_boundaries(0, 2048, 2048, 2, none).empty() && tail_boundaries(0, 2000, 2048, 2, none).empty(),
+              "a turn within the first grid has none");
+        check(tail_boundaries(8700, 10300, 2048, 2, none).empty(),
+              "a follow-up turn that crosses a grid point with less than a grid of fresh text has none");
+        check(tail_boundaries(8700, 14000, 2048, 2, none) == std::vector<int64_t>({12288}),
+              "a long follow-up turn: only the points with a whole grid of it before them");
+        check(tail_boundaries(3000, 8418, 2048, 3, none) == std::vector<int64_t>({6144, 8192}),
+              "past a root at 3000: 4096 is too close to it");
+        check(tail_boundaries(0, 8418, 0, 2, none).empty() && tail_boundaries(0, 8418, 2048, 0, none).empty() &&
+                  tail_boundaries(0, -1, 2048, 2, none).empty(),
+              "no grid (the model keeps none), no count or no turn checkpoint: none");
+        check(tail_boundaries(0, 8418, 2048, 2, [](int64_t g) { return g == 8192; }) == std::vector<int64_t>({4096, 6144}),
+              "a point inside a picture's rows is passed over, the next one below taken");
+    }
+    {
+        // the tail checkpoints in a slot's chain: kept at admission beside the root and the latest turn ends, and past
+        // the turn ends' rotation, so a new chat with the same document finds them after the first chat went on
+        using Ck = basalt::core::ConversationCheckpoint;
+        const auto ck = [](int n, Ck::Source source) {
+            Ck c;
+            c.source = source;
+            c.ids.assign((size_t) n, 1);
+            return c;
+        };
+        using basalt::program::serve::select_slot_checkpoints;
+        using basalt::program::serve::slot_checkpoint_victim;
+        using basalt::program::serve::slot_tail_places;
+        const auto same = [](const int32_t* a, size_t n_ids, const int32_t* b) { return std::equal(a, a + n_ids, b); };
+        const std::vector<int32_t> live(9000, 1);
+        std::vector<Ck> chain{ck(2500, Ck::kRoot), ck(6144, Ck::kPeriodic), ck(8192, Ck::kPeriodic), ck(8418, Ck::kTurnEnd)}, kept;
+        std::vector<Ck> chain0 = chain, kept0;
+        select_slot_checkpoints(chain0, live, same, kept0);
+        check(kept0.size() == 3 && kept0[1].ids.size() == 8192 && chain0.size() == 1 && chain0[0].ids.size() == 6144,
+              "without tails asked: the root and the two longest, as before");
+        select_slot_checkpoints(chain, live, same, kept, -1, -1, 2);
+        check(kept.size() == 4 && kept[1].ids.size() == 6144 && kept[2].ids.size() == 8192 && chain.empty(),
+              "with two tails asked: both tails beside the root and the turn end");
+        check(slot_tail_places(kept, 2) == 2, "the tails take two places past the root and the turn ends");
+        for (int t = 1; t <= 5; ++t) {   // the chat goes on: turn ends rotate, as slot_turn_checkpoint does
+            const size_t most = basalt::program::conv_cache::kSlotCheckpoints + slot_tail_places(kept, 2);
+            while (kept.size() >= most) kept.erase(kept.begin() + (std::ptrdiff_t) slot_checkpoint_victim(kept, -1, -1, 2));
+            kept.push_back(ck(8418 + 300 * t, Ck::kTurnEnd));
+        }
+        check(kept.size() == 5 && kept[0].ids.size() == 2500 && kept[1].ids.size() == 6144 && kept[2].ids.size() == 8192 &&
+                  kept[3].ids.size() == 9618 && kept[4].ids.size() == 9918,
+              "five turns later the slot holds the root, both tails and the two latest turn ends");
+        std::vector<Ck> no_root{ck(6144, Ck::kPeriodic), ck(8192, Ck::kPeriodic), ck(8418, Ck::kTurnEnd)};
+        check(slot_tail_places(no_root, 2) == 1, "a tail that is the chain's shortest counts as its root");
+        check(slot_checkpoint_victim(no_root, -1, -1, 2) == 2 && slot_checkpoint_victim(no_root) == 1,
+              "the victim is the turn end when the tails are kept, the deeper tail when not");
+        std::vector<Ck> three{ck(2048, Ck::kPeriodic), ck(4096, Ck::kPeriodic), ck(6144, Ck::kPeriodic), ck(6200, Ck::kTurnEnd)};
+        check(slot_checkpoint_victim(three, -1, -1, 2) == 3,
+              "of three tails the two longest are kept, the shortest as the root");
+        std::vector<Ck> only_tails{ck(2048, Ck::kPeriodic), ck(4096, Ck::kPeriodic)};
+        check(slot_checkpoint_victim(only_tails, -1, -1, 2) == 1, "with nothing else left a tail can go");
+    }
     std::printf("%s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;
 }
