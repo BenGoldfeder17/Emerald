@@ -99,7 +99,12 @@ public:
     /// From kOneRowSlots running slots a round takes one row a slot, no drafts: the drafter's passes (a block of 16 rows
     /// and the head over each of them) cost more than the drafts a slot's share of the rows can take (measured: the slots'
     /// aggregate at 16 and 32 drafted is about two thirds of undrafted, at 8 about the same).
-    int round_rows(int slots) const override { return slots >= kOneRowSlots ? slots : batch_rows(); }
+    /// A round of one slot holds its lone window (widest_window, the serve's slot_most picks it when the slot runs alone
+    /// with its cells backed, else max_window): on a server of fewer than four slots batch_rows() is narrower (16 rows a
+    /// slot) and would cap it there; the window runs alone in its group (decode_window over the main scratch).
+    int round_rows(int slots) const override {
+        return slots >= kOneRowSlots ? slots : slots == 1 ? std::max(batch_rows(), widest_window()) : batch_rows();
+    }
     static constexpr int kOneRowSlots = 16;
     /// A batch window of one row a slot from kOneRowSlots slots drafts nothing after it: its rows skip the drafter's taps and
     /// context (their cost was the gap to undrafted rounds), and a slot's rings start again from the first window that
