@@ -1,0 +1,35 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "alias": "qwen4",
+      "model": "models/Qwen4-35B-A3B-NVFP4.basalt",
+      "gpu": "0",
+      "max-context": 262144,
+      "kv": "int8",
+      "fit-max-tokens": true,
+      "max-running": 4,
+      "spec": 64
+    },
+    {
+      "alias": "muse",
+      "model": "models/Muse-Glimmer-1.5-30B-NVFP4.basalt",
+      "gpu": "0",
+      "max-context": 262144,
+      "kv": "int8",
+      "fit-max-tokens": true,
+      "max-running": 4,
+      "spec": 64,
+      "idle-unload": 60
+    }
+  ],
+  "engine": {
+    "vram-reserve-mib": 1024,
+    "ram-reserve-mib": 4096,
+    "resident-budget-gib": 6,
+    "conversation-cache-mib": 2048,
+    "conversation-cache-disk-mib": 8192,
+    "gpu-wait": "lazy"
+  },
+  "server": { "host": "127.0.0.1", "port": 8080, "home-model": "qwen4" }
+}
