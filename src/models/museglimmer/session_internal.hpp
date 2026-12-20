@@ -274,7 +274,10 @@ private:
     // most of the next one instead of spinning a core: a decode window's by its rows, a tree window's, the drafter's
     // block (draft_end) and a prompt chunk's. Other modes wait as before.
     std::array<core::LazyWait, kLoneRows + 1> lazy_win_{};
-    core::LazyWait lazy_tree_{}, lazy_draft_{}, lazy_prompt_{};
+    core::LazyWait lazy_tree_{}, lazy_draft_{};
+    // a prompt chunk's wait by its rows (in steps of 128): a chunk of the grid's tail (a few hundred rows after full
+    // ones of kChunk) takes a fraction of a full chunk's time, and one estimate slept through it whole
+    std::array<core::LazyWait, kChunk / 128 + 1> lazy_prompt_{};
     core::HeadDraws draws_;                  // the request's bias and the requests on the last window's head rows
     int32_t* d_hist_ = nullptr;
     size_t d_hist_len_ = 0;
