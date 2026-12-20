@@ -567,8 +567,15 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
         // the reserve: refills read through the file cache would grow the cache into that reserve between requests (and
         // the RAM guard then holds or stops them), so they go around it. With an explicit budget the room left is the
         // user's to choose, and the reads stay cached and concurrent.
+        // (ExpertTierSpec::refill_from_view: from the mapped view, its pages given back after each copy)
         const bool refill_around_cache = !ram_given && (split_stage() || !peers_.empty());
-        if (!reads_.open(s_.path, s_.fd, err, /*mapped_elsewhere=*/!refill_around_cache)) return false;
+        if (s_.refill_from_view) {
+            if (!reads_.open_view(file_.data(), file_.size(), err)) return false;
+            basalt::log::info(s_.area.c_str(), "experts left in the file refill the RAM tier from the mapped view, its pages "
+                              "given back after each copy");
+        } else if (!reads_.open(s_.path, s_.fd, err, /*mapped_elsewhere=*/!refill_around_cache)) {
+            return false;
+        }
         uses_.assign((size_t) n_layers_ * n_expert_, 0);
     }
     if (s_.admit_uses > 0) uses_.assign((size_t) n_layers_ * n_expert_, 0);

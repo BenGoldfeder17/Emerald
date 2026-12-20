@@ -132,6 +132,14 @@ struct ExpertTierSpec {
     /// misses that satisfy admit_uses/admit_margin claim a permanent slot, while cold misses stage into scratch
     /// without evicting hot resident experts. Callers must call release_fetch(main) after consuming fetched experts.
     int fetch_scratch = 0;
+    /// The RAM tier's refills from the file (FileReads) copy from the tier's mapped view of the pack and give the copied
+    /// pages back (FileReads::open_view) instead of reading through a descriptor. On Windows a cached read leaves its pages
+    /// in the system cache's working set, which the OS does not count as available and trims only under pressure far below
+    /// the RAM guard, so a sustained session's refills fill RAM until the guard stops requests; an unbuffered read avoids
+    /// that, but NTFS runs those one at a time while the view is mapped. From the view, a refill mostly copies pages the
+    /// CPU just computed from, and what it read waits on the standby list. False: the descriptor (cached, or around the
+    /// cache for a tier sized by itself beside a split or peer cards), the way the first models ran them.
+    bool refill_from_view = false;
     /// The prompt path's host buffers, which are allocated before the RAM tier is sized beside them. Each is optional.
     struct Host {
         std::function<bool(std::string&)> open;                 ///< before the RAM tier is sized
@@ -288,8 +296,13 @@ public:
     /// the order of the rows kept and not how they were grouped into windows.
     void stamp_rows(int layer, const int32_t* ids, int rows, int k, const uint8_t* keep, const int32_t* seen, int n_seen,
                     const uint64_t* before);
-    /// The reads the last lookup started have landed.
+    /// The reads the last lookup started have landed (with a refill fence: every lookup's since the last wait).
     bool await_reads(std::string& err);
+    /// For a model whose CPU share of a window still reads the RAM places while the next lookups run (a doorbell
+    /// thread beside the window): a refill of layer `l` calls `fence(l)` on the read thread before it overwrites a place, and a lookup no
+    /// longer waits for the reads of the one before (they queue in order). Empty: each lookup first waits for the reads
+    /// the one before started, the way the first models ran them.
+    void set_refill_fence(std::function<void(int layer)> fence) { refill_fence_ = std::move(fence); }
     /// The CPU's share: the experts of `lk` without a device blob, over the activation `x` (n_embd floats, host).
     /// Row i of `rows` (n_embd floats each) gets expert i's output. Started here, it runs on the pool's workers while
     /// the caller launches the GPUs' shares; finish_cpu joins it. `lk` and `rows` stay as they are until then.
@@ -667,6 +680,7 @@ private:
     platform::MappedFile file_;             ///< the experts section
     core::FileReads reads_;                       ///< open when the file holds experts and the RAM tier caches them
     std::vector<core::FileReads::Blob> blobs_;    ///< the reads of the last lookup
+    std::function<void(int)> refill_fence_;       ///< set_refill_fence
     std::vector<uint16_t> uses_;            ///< [layer * n_expert + e] CPU uses toward a promotion, with reads_ open
     int64_t read_ = 0;                      ///< experts read into the RAM tier
     uint64_t host_bytes_ = 0;               ///< what the model's host buffers took

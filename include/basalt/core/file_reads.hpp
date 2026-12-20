@@ -11,6 +11,8 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -36,15 +38,23 @@ public:
     /// (platform::DirectFile::open); false reads it around the cache there too, which NTFS runs one read at a time, for a
     /// tier whose RAM is sized to what the machine has left.
     bool open(const std::string& path, int fd, std::string& err, bool mapped_elsewhere = true);
+    /// Copies the blobs out of a mapped view of the whole file instead (`view`, `view_bytes`), on the same thread: the
+    /// ranges of a batch are asked for ahead (platform::advise_willneed), each blob is copied into its place, and its
+    /// pages then leave this process's working set (platform::drop_mapped_view). A refill so holds no RAM beyond its
+    /// place: the pages wait on the standby list, which the OS counts as available, and no file cache grows with them.
+    bool open_view(const uint8_t* view, uint64_t view_bytes, std::string& err);
     bool is_open() const { return thread_.joinable(); }
     /// Whether the reads go around the file cache: on Windows only when opened with `mapped_elsewhere` false (the reads
     /// are asynchronous either way); a file that refused the direct open reads through `fd`.
     bool unbuffered() const { return direct_.bypasses_cache(); }
+    bool from_view() const { return view_ != nullptr; }
 
-    /// Starts reading `blobs` (the previous batch was waited for). Their destinations stay untouched by the caller until `wait`.
-    void start(const std::vector<Blob>& blobs);
+    /// Starts reading `blobs` once the batches started before them are read: they are read in order on the read thread,
+    /// which first calls `fence` when it is given (a wait for what must be done with the destinations before they are
+    /// overwritten). Their destinations stay untouched by the caller until `wait`.
+    void start(const std::vector<Blob>& blobs, std::function<void()> fence = {});
     bool busy() const { return started_; }
-    /// The batch has landed; false (with `err`) when a blob could not be read.
+    /// Every batch started has landed; false (with `err`) when a blob could not be read.
     bool wait(std::string& err);
 
 private:
@@ -59,16 +69,24 @@ private:
     void run();
     bool read_direct(const std::vector<Blob>& blobs);
     bool read_buffered(const std::vector<Blob>& blobs);
+    bool read_view(const std::vector<Blob>& blobs);
 
     platform::DirectFile direct_;
     int fd_ = -1;
+    const uint8_t* view_ = nullptr;   ///< open_view's mapped file (null: the reads go through direct_ or fd_)
+    uint64_t view_bytes_ = 0;
     uint8_t* stage_ = nullptr;    ///< kDepth aligned buffers of one piece each
     std::vector<Piece> pieces_;
+    struct Batch {
+        std::vector<Blob> blobs;
+        std::function<void()> fence;
+    };
     std::thread thread_;
     std::mutex mu_;
     std::condition_variable cv_;
-    std::vector<Blob> batch_;
-    bool ready_ = false, done_ = false, ok_ = true, quit_ = false;
+    std::deque<Batch> queue_;     ///< started, not yet taken by the read thread
+    bool working_ = false;        ///< the read thread is reading a batch
+    bool ok_ = true, quit_ = false;
     bool started_ = false;        ///< caller side: a batch is out
 };
 

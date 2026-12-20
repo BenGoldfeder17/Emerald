@@ -81,6 +81,11 @@ struct TierExperts::Impl {
     std::string error;
 
     ~Impl() {
+        if (tier) {   // the refills behind a merge land while the doorbell still serves it; the fence then goes with us
+            std::string e;
+            (void) tier->await_reads(e);
+            tier->set_refill_fence({});
+        }
         if (server.joinable()) {
             std::atomic_ref<uint32_t>(bell->abort).store(1, std::memory_order_release);
             stop.store(true, std::memory_order_seq_cst);
@@ -301,6 +306,10 @@ struct TierExperts::Impl {
             tier->stamps_of(l, uniq.data(), nu, before.data());
             core::ExpertTier::Lookup lk;
             if (!tier->lookup(l, uniq.data(), nu, lk, err)) return false;
+            // An expert the lookup refills from the file lands in its RAM place behind the running window's merge of the
+            // layer (the refill fence, make): no promotion copies from that place before the next lookup finds it there.
+            for (int i = 0; i < lk.k; ++i)
+                if (lk.reading[i]) lk.fetched[i] = true;
             tier->promote(l, lk);
             tier->stamp_rows(l, ids, log_rows, k, row_kept.data(), uniq.data(), nu, before.data());
         }
@@ -379,6 +388,12 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
         if (err.empty()) err = "mistral5: cannot write the expert tables";
         return nullptr;
     }
+    // A window's lookups run while the next window computes (issue_copies), and a refill from the file overwrites the
+    // RAM place of another expert, which that window's doorbell may still read through the tables written before it:
+    // the refill of layer l waits on the read thread for the running window's merge of layer l, so nothing here waits.
+    tier.set_refill_fence([&p](int l) {
+        if (l >= 0 && (size_t) l < p.done_ev.size() && p.done_ev[(size_t) l]) (void) cudaEventSynchronize(p.done_ev[(size_t) l]);
+    });
     // the hand-off stays up even with every expert on the card: SLEEP gives the card's copies back
     p.off = true;
     p.learn_layers = g.n_moe;
@@ -486,7 +501,8 @@ bool TierExperts::prompt_begin(cudaStream_t stream, std::string& err) {
     Impl& p = *impl_;
     if (!p.off) return true;
     if (failed(err)) return false;
-    return p.ready(stream, err) && p.learn(err);
+    // (the prompt's staging copies from the RAM places: the refills the lookups started land first)
+    return p.ready(stream, err) && p.learn(err) && p.tier->await_reads(err);
 }
 
 bool TierExperts::failed(std::string& err) const {

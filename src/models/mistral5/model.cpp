@@ -461,6 +461,13 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     }
     s.path = req.paths.front();
     s.fd = fd_;
+#if defined(_WIN32)
+    // The experts left in the file are refilled into the RAM tier as decode routes to them: read through the file cache
+    // they piled up in the system cache (5.5 GiB in 25 s of one long answer on a 64 GB laptop) until the RAM guard stopped
+    // requests. Copied from the mapped view instead, their pages go back to the standby list after each copy. Linux
+    // counts its page cache as available, so the reads stay cached there.
+    s.refill_from_view = true;
+#endif
     s.range = pack_.experts_range;
     s.gpus = req.gpus;
     s.diag_tier_ram = req.diag_tier_ram;

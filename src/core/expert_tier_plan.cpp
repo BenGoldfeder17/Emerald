@@ -697,7 +697,7 @@ void ExpertTier::grow() {
 }
 
 bool ExpertTier::read_misses(int layer, const int32_t* ids, int k, bool* reading, std::string& err) {
-    if (!await_reads(err)) return false;
+    if (!refill_fence_ && !await_reads(err)) return false;   // (with a fence the reads queue: set_refill_fence)
     const ExpertTierSpec::Layer& el = s_.layers[(size_t) layer];
     const size_t base = (size_t) layer * n_expert_;
     blobs_.clear();
@@ -718,7 +718,8 @@ bool ExpertTier::read_misses(int layer, const int32_t* ids, int k, bool* reading
     }
     if (blobs_.empty()) return true;
     read_ += (int64_t) blobs_.size();
-    reads_.start(blobs_);
+    if (refill_fence_) reads_.start(blobs_, [fence = refill_fence_, layer] { fence(layer); });
+    else reads_.start(blobs_);
     return true;
 }
 
@@ -759,7 +760,7 @@ void ExpertTier::report(const char* tag) const {
     }
     if (reads_.is_open())
         basalt::log::info(s_.area.c_str(), "TIER %s: %lld experts read into the RAM tier (%s)", tag, (long long) read_,
-                          reads_.unbuffered() ? "unbuffered" : "through the file cache");
+                          reads_.from_view() ? "from the mapped view" : reads_.unbuffered() ? "unbuffered" : "through the file cache");
     unsigned long long c[8] = {};
     if (route_counts_ != nullptr && basalt::core::device_copy(c, route_counts_, sizeof c, cudaMemcpyDeviceToHost) == cudaSuccess)
         for (const std::string& line : route_report(c, route_tail_skip_, route_prior_))

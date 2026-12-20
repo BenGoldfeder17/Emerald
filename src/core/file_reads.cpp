@@ -55,12 +55,26 @@ bool FileReads::open(const std::string& path, int fd, std::string& err, bool map
     return true;
 }
 
-void FileReads::start(const std::vector<Blob>& blobs) {
+bool FileReads::open_view(const uint8_t* view, uint64_t view_bytes, std::string& err) {
+    if (view == nullptr || view_bytes == 0) {
+        err = "the file read thread has no view to copy from";
+        return false;
+    }
+    view_ = view;
+    view_bytes_ = view_bytes;
+    try {
+        thread_ = std::thread([this] { run(); });
+    } catch (const std::exception& e) {
+        err = std::string("cannot start the file read thread: ") + e.what();
+        return false;
+    }
+    return true;
+}
+
+void FileReads::start(const std::vector<Blob>& blobs, std::function<void()> fence) {
     {
         std::lock_guard<std::mutex> g(mu_);
-        batch_ = blobs;
-        ready_ = true;
-        done_ = false;
+        queue_.push_back({blobs, std::move(fence)});
     }
     cv_.notify_all();
     started_ = true;
@@ -69,7 +83,7 @@ void FileReads::start(const std::vector<Blob>& blobs) {
 bool FileReads::wait(std::string& err) {
     if (!started_) return true;
     std::unique_lock<std::mutex> lk(mu_);
-    cv_.wait(lk, [&] { return done_; });
+    cv_.wait(lk, [&] { return queue_.empty() && !working_; });
     started_ = false;
     if (ok_) return true;
     ok_ = true;
@@ -80,16 +94,42 @@ bool FileReads::wait(std::string& err) {
 void FileReads::run() {
     std::unique_lock<std::mutex> lk(mu_);
     for (;;) {
-        cv_.wait(lk, [&] { return quit_ || ready_; });
-        if (quit_) return;
-        ready_ = false;
+        cv_.wait(lk, [&] { return quit_ || !queue_.empty(); });
+        if (queue_.empty()) return;   // quit, and nothing left to read
+        Batch b = std::move(queue_.front());
+        queue_.pop_front();
+        working_ = true;
         lk.unlock();
-        const bool ok = direct_.is_open() ? read_direct(batch_) : read_buffered(batch_);
+        if (b.fence) b.fence();
+        const bool ok = view_ ? read_view(b.blobs) : direct_.is_open() ? read_direct(b.blobs) : read_buffered(b.blobs);
         lk.lock();
-        ok_ = ok;
-        done_ = true;
+        ok_ = ok_ && ok;   // until wait reports it
+        working_ = false;
         cv_.notify_all();
     }
+}
+
+// Every range of the batch asked for at once (one prefetch reads them side by side), then each blob copied and its pages
+// given back: a copy faults in only what the prefetch did not bring.
+bool FileReads::read_view(const std::vector<Blob>& blobs) {
+    std::vector<const void*> at;
+    std::vector<uint64_t> n;
+    bool ok = true;
+    for (const Blob& b : blobs) {
+        if (b.off > view_bytes_ || b.bytes > view_bytes_ - b.off) continue;
+        at.push_back(view_ + b.off);
+        n.push_back(b.bytes);
+    }
+    platform::advise_willneed(at.data(), n.data(), at.size());
+    for (const Blob& b : blobs) {
+        if (b.off > view_bytes_ || b.bytes > view_bytes_ - b.off) {
+            ok = false;
+            continue;
+        }
+        std::memcpy(b.dst, view_ + b.off, b.bytes);
+        (void) platform::drop_mapped_view(view_, view_bytes_, b.off, b.bytes);
+    }
+    return ok;
 }
 
 bool FileReads::read_buffered(const std::vector<Blob>& blobs) {

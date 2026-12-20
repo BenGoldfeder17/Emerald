@@ -2,12 +2,19 @@
 #include "basalt/core/file_reads.hpp"
 
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/mapped_file.hpp"
 #include "basalt/platform/memory.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
+#include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef BASALT_TEST_TMPDIR
@@ -123,6 +130,61 @@ int main() {
     // an empty batch completes at once
     areads.start({});
     CHECK(areads.wait(err));
+
+    // from a mapped view (ExpertTierSpec::refill_from_view): the same blobs byte for byte, the pages given back after each
+    // copy read the same again; batches queue in order, each behind its fence, and wait covers every batch out
+    {
+        std::optional<basalt::platform::MappedFile> mf = basalt::platform::MappedFile::open_ro(path, &err);
+        CHECK(mf.has_value());
+        if (mf) {
+            FileReads view;
+            CHECK(view.open_view(mf->data(), mf->size(), err));
+            CHECK(view.from_view());
+            for (int round = 0; round < 2; ++round) {
+                std::vector<std::vector<uint8_t>> dst;
+                std::vector<FileReads::Blob> blobs;
+                for (size_t i = 0; i < sizeof(offs) / sizeof(offs[0]); ++i) dst.emplace_back(lens[i], 0);
+                for (size_t i = 0; i < dst.size(); ++i) blobs.push_back({offs[i], lens[i], dst[i].data()});
+                view.start(blobs);
+                CHECK(view.wait(err));
+                for (size_t i = 0; i < dst.size(); ++i) CHECK(std::memcmp(dst[i].data(), data.data() + offs[i], lens[i]) == 0);
+            }
+            std::vector<uint8_t> past_v(100);   // past the view: the batch fails, the next works
+            view.start({{kBytes - 50, 100, past_v.data()}});
+            CHECK(!view.wait(err));
+            // two batches, the first behind a fence the test holds: nothing lands until it opens, then both, in order
+            std::mutex m;
+            std::condition_variable cv;
+            bool open = false, fenced = false;
+            std::vector<uint8_t> a(3000, 0), b(3000, 0);
+            view.start({{100, 3000, a.data()}}, [&] {
+                std::unique_lock<std::mutex> lk(m);
+                fenced = true;
+                cv.notify_all();
+                cv.wait(lk, [&] { return open; });
+            });
+            view.start({{200, 3000, b.data()}, {300, 3000, a.data()}});   // overwrites a after the first batch
+            {
+                std::unique_lock<std::mutex> lk(m);
+                cv.wait(lk, [&] { return fenced; });
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            CHECK(std::all_of(a.begin(), a.end(), [](uint8_t x) { return x == 0; }));   // held by the fence
+            CHECK(std::all_of(b.begin(), b.end(), [](uint8_t x) { return x == 0; }));   // queued behind it
+            {
+                std::lock_guard<std::mutex> lk(m);
+                open = true;
+            }
+            cv.notify_all();
+            CHECK(view.wait(err));
+            CHECK(std::memcmp(a.data(), data.data() + 300, 3000) == 0);   // the second batch's, so it came last
+            CHECK(std::memcmp(b.data(), data.data() + 200, 3000) == 0);
+        }
+    }
+    {
+        FileReads no_view;
+        CHECK(!no_view.open_view(nullptr, 0, err));
+    }
 
     basalt::platform::close_fd(afd);
     std::remove(apath.c_str());
