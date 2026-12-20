@@ -127,6 +127,11 @@ int open_write_utf8(const std::string& path);
 /// platform gives no such descriptor, and the caller writes through `open_write_utf8` instead.
 int open_write_unbuffered(const std::string& path);
 
+/// Creates or truncates `path` for writes that bypass the OS cache on every platform that has them (Windows
+/// included, where `open_write_unbuffered` writes through the cache), so the file holds no cached pages afterwards:
+/// buffer address, offset and count aligned to 4096. -1 where the platform or file system gives no such descriptor.
+int open_write_uncached(const std::string& path);
+
 /// Writes exactly `n` bytes at `off`, looping over short writes. False when a write fails.
 bool pwrite_all(int fd, const void* src, uint64_t n, uint64_t off);
 
@@ -169,6 +174,10 @@ bool lock_file(const std::string& path, FileLock& out);
 bool try_lock_file(const std::string& path, FileLock& out);
 /// Lets go of a lock `lock_file` took; a lock not held is left alone.
 void unlock_file(FileLock& lock);
+
+/// A file's last write time in microseconds on the file system's clock (only equality and differences of two such
+/// times mean something). False when it cannot be read.
+bool file_write_time(const std::string& path, int64_t& out);
 
 /// The present on the clock `list_files` gives write times on, in seconds.
 int64_t file_time_now();

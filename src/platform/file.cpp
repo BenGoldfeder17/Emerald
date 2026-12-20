@@ -269,6 +269,16 @@ int open_write_unbuffered(const std::string& path) {
     return -1;
 }
 
+int open_write_uncached(const std::string& path) {
+    // Not overlapped: pwrite_all's positioned writes complete in turn, which is what a sequential copy issues.
+    const HANDLE h = CreateFileW(to_wide_path(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_NO_BUFFERING, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(h), _O_WRONLY | _O_BINARY);
+    if (fd < 0) CloseHandle(h);
+    return fd;
+}
+
 bool pwrite_all(int fd, const void* src, uint64_t n, uint64_t off) {
     if (fd < 0) return false;
     const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
@@ -438,6 +448,8 @@ int open_write_utf8(const std::string& path) {
     return ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
 }
 
+int open_write_uncached(const std::string& path) { return open_write_unbuffered(path); }
+
 int open_write_unbuffered(const std::string& path) {
     // A file system that refuses the flag answers -1, and the caller writes through the cache.
     return ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_DIRECT, 0600);
@@ -550,6 +562,14 @@ bool touch_file(const std::string& path) {
     std::error_code ec;
     std::filesystem::last_write_time(fs_path(path), std::filesystem::file_time_type::clock::now(), ec);
     return !ec;
+}
+
+bool file_write_time(const std::string& path, int64_t& out) {
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(fs_path(path), ec);
+    if (ec) return false;
+    out = (int64_t) std::chrono::duration_cast<std::chrono::microseconds>(t.time_since_epoch()).count();
+    return true;
 }
 
 int64_t file_time_now() {
