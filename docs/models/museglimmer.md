@@ -44,6 +44,23 @@ The `museglimmer` architecture (code in `src/models/museglimmer`): 52 layers, 6,
   | A16 (the release's recipe) | 0.0534 / 0.618 / 92.77% | 0.0354 / 0.383 / 94.37% |
 
   Decode is A16 either way.
+- **`--prompt-a16` (Emerald, off by default):** a prompt chunk runs its attention projections A16 instead: the release's
+  NVFP4 weights written out as bf16 (exact) against bf16 rows on the BF16 tensor cores (cuBLAS, fp32 sums), the
+  attention's input normed and packed as decode packs it; the MLP stays W4A4 with the release's static scales. One card
+  (not with `--gpu-mode split`); with it the prompt path's buffers take 137 MiB more (52 MiB with a drafter in the
+  pack). Off, the output is the default path's bit for bit; on, a request's tokens are still the same alone and in slots
+  (`tools/greedy_identity.py --slots`). Measured on an RTX Spark N1X (`--kv int8`), against Meta's BF16 model over
+  quality suite v2 (score.py, conversation bootstrap, off against on paired):
+
+  | | rows | KLD off | KLD on | on - off (paired) | top-1 off / on |
+  | --- | ---: | ---: | ---: | ---: | --- |
+  | rows read whole as a prompt (every 64th assistant row of the smoke slice) | 314 | 0.0764 | 0.0581 | -0.0183 +- 0.0059 | 91.72 / 93.31% |
+  | the `long` conversations' answers (9K-31K-token prompts, rows teacher-forced after them) | 7,007 | 0.0457 | 0.0417 | -0.0040 +- 0.0012 | 94.42 / 94.65% |
+  | the smoke slice's answers (163-793-token prompts) | 20,894 | 0.0511 | 0.0507 | -0.0004 +- 0.0003 | 93.32 / 93.29% |
+
+  Prompt reads take 1.25-1.4 times as long (basalt-bench, four cold runs each): 2K 2,640 -> 1,910 tok/s, 16K 2,780 ->
+  2,090, 64K 2,040 -> 1,640. Greedy answers change from an early near-tie on (9 of 9 prompts differed within the first
+  64 tokens), as with any change to the prompt's arithmetic.
 
 ## Memory
 
