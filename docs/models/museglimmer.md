@@ -172,6 +172,56 @@ all slots together), tok/s of all of them; every slot's tokens are the ones it d
 The drafter pays most where its drafts are taken: structured output accepts nearly every draft, conversation about one in
 five, prose about one in eight. From 8 requests on the drafter adds little: the two stay within 8% of each other.
 
+## Presets for the RTX Spark N1X (Emerald)
+
+Two config files beside `basalt_config.json`, both checked with `basalt config check`, both started and measured as written
+(only the port changed): `basalt_config.muse.json` (262,144 context, `--kv int8`, Emerald's shipped choice) and
+`basalt_config.muse.long-context.json` (1,048,576 context, `--kv nvfp4`). The model path is `models/Muse-Glimmer-1.5-30B-NVFP4.basalt`
+(relative to the file, as in the other presets). What they set, and what they leave out:
+
+| Key | Value | Why |
+| --- | --- | --- |
+| `max-running` | 4 | batch windows are sized for it |
+| `spec` | 64 | a request running alone verifies long prompt-lookup copies in 64-row windows (rewrites 211-216 -> 433-448 tok/s); 16 rows a request while several run |
+| `gpu-wait` | `lazy` | a decode that spun one core (1.03 cores) uses 0.24-0.27, same speed |
+| `reasoning-effort` | `low` | see below |
+| `conversation-cache-mib` / `-disk-mib` | 2048 / 8192 | as `basalt_config.json`; a finished turn's conversation is kept for the next |
+| `vram-reserve-mib`, `ram-reserve-mib` | 1024, 4096 | as `basalt_config.json` |
+
+Left out because Muse does not take them (the server skips each with a line in the log, so they would only read as if they did
+something): `relaxed-drafting`, `route-coprune`, `route-tail-skip`, `route-prior`, `ple-io`, `embedding-gpu`, `prefill`,
+`prompt-cache-every`, `loop-adapter`, `drafter`, `short-read`, `kv-disk`, `kv-resident`, and `resident-budget-gib` (a dense model
+has no experts to budget). `drift-guard` is left out too (it changes output). `vision` is left out: add `"vision": "dynamic"` to
+the model entry to read pictures and video (the tower's weights stay in page-locked RAM).
+
+**Which one.** `nvfp4` is Meta's recipe and its cells are 3.7 KiB a position against 6.9 KiB for `int8`; its quality against BF16
+is mean KLD 0.0538 against 0.0493 (top-1 92.74% against 93.09%). The long-context file costs the same GPU memory to start
+(19.3 GiB after load either way) and reads at the same speed; its only price is that small quality difference, so use it when a
+conversation needs more than 262,144 positions, and the first file otherwise.
+
+**Reasoning effort.** Muse starts at `xhigh` (strength 512) and every thinking token costs 12-60 ms here. `reasoning-effort`
+(model entry or `engine`) sets the effort of a request that names none; a request's own `reasoning_effort` always wins. Three
+checkable questions (a clock sum, a divisibility sum, a code task run against tests), temperature 0, on the preset's server:
+
+| effort | tokens (3 questions) | seconds | right |
+| --- | ---: | ---: | ---: |
+| `low` (the preset's default; a request naming none gets the same) | 1,010 | 12.1 | 3/3 |
+| `medium` | 1,610 | 20.3 | 3/3 |
+| `high` | 3,850 | 51.4 | 3/3 |
+| `xhigh` | 4,208 | 53.3 | 3/3 |
+
+All were right, so on questions this small the higher tiers only cost time (4x the tokens of `low`); the table does not show
+what they buy on hard problems, which this test did not measure. Put `medium` or `high` in the entry (or in the request) for hard
+reasoning and coding. Thinking "off" is `low` on Muse (the template has no off switch), and a short `max_tokens` still gets its
+answer.
+
+**A near-1M read** (`basalt_config.muse.long-context.json`, one request of 899,862 tokens of English documents with two notes
+planted at 20% and 80% depth, asked for at the end): the read took 2,737 s (329 tok/s over the whole read: 898 tok/s at
+262,144 tokens, 526 at 524,288, 372 at 786,432; the last 114K tokens read at ~190 tok/s, so a read slows as the context
+grows); both notes answered right; the answer then decoded at 12.6 tok/s. A follow-up in the same conversation reused 899,860
+tokens and began after 9.4 s, decoding at 8.3 tok/s at that depth; an unrelated short request ran at 85 tok/s. GPU memory 19.3 GiB
+after load, 22.8 GiB during and after (the 37 GiB limit untouched); Windows free RAM stayed between 8.4 and 9.8 GB.
+
 ## Not supported
 
 - `--gpu-mode peer`: a dense model has no experts to lend; it runs split.
