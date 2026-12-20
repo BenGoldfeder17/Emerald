@@ -2,6 +2,7 @@
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/ngram/table_copy.hpp"
 #include "basalt/platform/memory.hpp"
 #include "context.hpp"
 #include "pin_plan.hpp"
@@ -250,6 +251,20 @@ int resident_plan(Context& context) {
             ple_vram_pending = context.ple_table->table_bytes();
             basalt::log::info("basalt generate", "%s%s", ple_vram_auto ? "auto " : "", note.c_str());
         }
+    }
+    // --ple-file: a table that stays on the SSD is read from a copy in a file of its own where the model file's reads
+    // go through the OS file cache (auto), or always from the copy a path names.
+    if (context.ple_table != nullptr && context.ple_table->is_open() &&
+        context.ple_table->mode() == basalt::kernels::PleIo::Direct && o.ple_file != "off" &&
+        (o.ple_file != "auto" || !context.ple_table->reads_bypass_cache())) {
+        const std::string copy = o.ple_file == "auto" ? basalt::ngram::table_copy_path(o.model) : o.ple_file;
+        basalt::log::info("basalt generate", "checking the n-gram table's copy %s (made once when missing or out of "
+                          "step with the model file: %.1f GiB)", copy.c_str(),
+                          (double) context.ple_table->table_bytes() / 1073741824.0);
+        std::string note;
+        if (!context.ple_table->read_from_copy(copy, note, err)) return fatal_start_error(err);
+        if (context.ple_table->copy_path().empty()) basalt::log::warn("basalt generate", "%s", note.c_str());
+        else basalt::log::info("basalt generate", "%s", note.c_str());
     }
     // Single-GPU all-resident fast path: when every expert sits in VRAM and free VRAM holds own prompt buffers
     // (at least a 4K-token chunk beyond the reserve and late allocations), prompts run in free VRAM with zero

@@ -11,6 +11,7 @@
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/ngram/ple_reader.hpp"
+#include "basalt/ngram/table_copy.hpp"
 #include <cuda_runtime.h>
 
 #include <cerrno>
@@ -179,6 +180,8 @@ struct PleTable::Impl {
     PleIo mode = PleIo::Mmap;
     std::string source_path;
     uint64_t table_offset = 0;
+    std::string copy_path;            // the table's copy the reader reads, empty: the model file (read_from_copy)
+    PleIoOptions io;                  // the options of the open, to open the reader again on the copy
     uint8_t* vram = nullptr;
     int vram_dev = 0;
     mutable const PleDev* vram_dev_view = nullptr;
@@ -352,6 +355,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     }
     impl_->source_path = gguf_path;
     impl_->table_offset = impl_->file->data_start() + t->offset;
+    impl_->io = io;
     if (io.mode == PleIo::Direct) {
         // The parse above is the validated source of the offset; the mapping itself is not kept, so no page of
         // the table can enter this process's working set or the file cache through it.
@@ -558,6 +562,7 @@ void PleTable::close() {
     impl_->vram_dev_view = nullptr;
     impl_->source_path.clear();
     impl_->table_offset = 0;
+    impl_->copy_path.clear();
     impl_->pending = false;
     impl_->locked = false;
     impl_->mode = PleIo::Mmap;
@@ -582,6 +587,57 @@ const char* PleTable::format() const {
            : impl_->fmt == PleFormat::BF16 ? "BF16" : "IQ4_NL";
 }
 PleIo PleTable::mode() const { return impl_->mode; }
+
+bool PleTable::reads_bypass_cache() const { return impl_->mode == PleIo::Direct && impl_->reader.bypasses_cache(); }
+const std::string& PleTable::copy_path() const { return impl_->copy_path; }
+
+bool PleTable::read_from_copy(const std::string& copy_path, std::string& note, std::string& err) {
+    note.clear();
+    err.clear();
+    Impl& m = *impl_;
+    if (m.mode != PleIo::Direct || !m.reader.is_open() || m.source_path.empty()) {
+        note = "the n-gram table is not read from the SSD, so it needs no copy";
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> lk(m.ring_mu);
+        if (m.pending || m.n_prefetch > 0) {
+            note = "the n-gram table is read from the model file: rows were already being read";
+            return true;
+        }
+    }
+    basalt::ngram::TableSource src;
+    src.path = m.source_path;
+    src.offset = m.table_offset;
+    src.n_rows = m.n_rows;
+    src.row_bytes = m.rb;
+    basalt::ngram::TableCopy copy;
+    std::string why;
+    if (!basalt::ngram::prepare_table_copy(src, copy_path, basalt::ngram::TableCopyOptions{}, copy, why)) {
+        note = "the n-gram table is read from the model file: " + why;
+        return true;
+    }
+    const uint64_t rows = m.n_rows;
+    const auto reopen = [&](const std::string& path, uint64_t offset, bool mapped) {
+        if (!m.reader.open(path, offset, rows, m.io.max_inflight, m.io.cache_rows, err, m.rb, mapped)) return false;
+        m.reader.set_keepalive(m.io.keepalive_ms, m.io.keepalive_window_s);
+        return true;
+    };
+    if (!reopen(copy_path, copy.offset, /*mapped=*/false)) {
+        const std::string copy_err = err;
+        err.clear();
+        if (!reopen(m.source_path, m.table_offset, /*mapped=*/true)) return false;
+        note = "the n-gram table is read from the model file: its copy " + copy_path + " does not open (" + copy_err + ")";
+        return true;
+    }
+    m.copy_path = copy_path;
+    char buf[160];
+    std::snprintf(buf, sizeof buf, " (%.1f GiB, %s in %.1f s%s)", (double) copy.bytes / 1073741824.0,
+                  copy.made ? "made" : "checked", copy.seconds,
+                  m.reader.bypasses_cache() ? "" : "; read through the file cache all the same");
+    note = "the n-gram table's rows are read from its copy " + copy_path + buf;
+    return true;
+}
 
 bool PleTable::host_view(PleHostView& v) const {
     const bool is_vram = impl_->mode == PleIo::Vram && impl_->vram != nullptr;
@@ -869,8 +925,10 @@ std::string PleTable::io_report() const {
                   s.wait_us / 1000.0, s.submit_us / 1000.0, (unsigned long long) impl_->reader.cache_size(),
                   (unsigned long long) impl_->reader.cache_capacity());
     if (s.keepalive_reads > 0 && n > 0 && n < (int) sizeof buf)
-        std::snprintf(buf + n, sizeof buf - (size_t) n, ", SSD kept awake by %llu reads (slowest %.1f ms)",
-                      (unsigned long long) s.keepalive_reads, s.keepalive_us_max / 1000.0);
+        n += std::snprintf(buf + n, sizeof buf - (size_t) n, ", SSD kept awake by %llu reads (slowest %.1f ms)",
+                           (unsigned long long) s.keepalive_reads, s.keepalive_us_max / 1000.0);
+    if (!impl_->copy_path.empty() && n > 0 && n < (int) sizeof buf)
+        std::snprintf(buf + n, sizeof buf - (size_t) n, ", from the table's copy");
     return buf;
 }
 

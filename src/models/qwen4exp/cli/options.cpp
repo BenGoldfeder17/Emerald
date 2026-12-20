@@ -85,6 +85,10 @@ std::optional<int> prepare_input_options(Options& o) {
         basalt::log::error("basalt generate", "invalid --ple-io/--ple-row-cache/--ple-inflight/--ple-delay-us");
         return 2;
     }
+    if (o.ple_file.empty()) {
+        basalt::log::error("basalt generate", "--ple-file: auto, off or the path of the table's copy");
+        return 2;
+    }
     return std::nullopt;
 }
 

@@ -1,7 +1,8 @@
 // tests/ngram/ple_reader_test.cpp - the direct SSD row reader against ground truth.
 //
 //   ple_reader_test --selftest [--dir D]        synthetic table file; CPU and disk only, no model, no GPU
-//   ple_reader_test --gguf SHARD2 [--rows N]    the real table: Direct vs Mmap bytes for N random rows (+ the
+//   ple_reader_test --gguf SHARD2 [--rows N] [--copy PATH]
+//                                               the real table: Direct vs Mmap bytes for N random rows (+ the
 //                                               16 rows of every token in --tokens FILE), with read latencies
 //
 // Every row the synthetic table holds encodes its own index, so a wrong offset, a straddle mishandled or a
@@ -10,6 +11,7 @@
 #include "basalt/core/model_file.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/ngram/ple_reader.hpp"
+#include "basalt/ngram/table_copy.hpp"
 #include "basalt/platform/direct_file.hpp"
 
 #include <atomic>
@@ -277,7 +279,7 @@ void stress(k::PleTable& mm, k::PleTable& direct, double secs) {
 }
 
 int real(const std::string& gguf, int n_random, const std::string& tokens_path, uint32_t inflight, bool direct_first,
-         bool direct_only, double stress_secs) {
+         bool direct_only, double stress_secs, const std::string& copy) {
     k::PleTable mm, direct;
     std::string err;
     basalt::core::ModelFile container;   // a .basalt file serves its source tensors as a GGUF view
@@ -295,6 +297,12 @@ int real(const std::string& gguf, int n_random, const std::string& tokens_path, 
     // live section on the same file forces the file system to keep cached and non-cached views coherent.
     if (!direct_only && !mm.open(gguf, err, mo)) { std::fprintf(stderr, "mmap open: %s\n", err.c_str()); return 2; }
     if (!direct.open(gguf, err, dopt)) { std::fprintf(stderr, "direct open: %s\n", err.c_str()); return 2; }
+    if (!copy.empty()) {   // the Direct side reads the table's copy (made there when missing or out of step)
+        std::string note;
+        if (!direct.read_from_copy(copy, note, err)) { std::fprintf(stderr, "copy: %s\n", err.c_str()); return 2; }
+        std::printf("%s\n", note.c_str());
+        if (direct.copy_path().empty()) return 2;
+    }
     std::vector<std::vector<uint32_t>> tickets;
     std::mt19937_64 rng(11);
     for (int t = 0; t < n_random / 16; ++t) {
@@ -536,6 +544,76 @@ int warm_rows_check(const std::string& dir) {
     return g_fail ? 1 : 0;
 }
 
+// PleTable::read_from_copy on the synthetic table: the rows come from a copy of the table in a file of its own and
+// equal the mapped table's; a second open finds the copy in step and keeps it; rows already in flight, a copy that
+// cannot be had, or a table that is not read from the SSD leave the rows where they are.
+int copy_check(const std::string& dir) {
+    const int fail0 = g_fail;
+    constexpr uint32_t N = 20000;
+    constexpr size_t T = 64;
+    const std::string path = dir + "/ple_copy_selftest.gguf", copy = ng::table_copy_path(path);
+    std::filesystem::remove(copy);
+    std::mt19937 rng(9);
+    write_q8_table(path, N, rng);
+    std::string err, note;
+    k::PleIoOptions mo, dopt;
+    mo.mode = k::PleIo::Mmap;
+    dopt.cache_rows = 0;
+    std::vector<uint32_t> rows(T * k::PLE_N_HEADS);
+    for (auto& r : rows) r = rng() % N;
+    std::vector<float> want(T * k::NG_N_EMBD), got(T * k::NG_N_EMBD);
+    k::PleTable mm;
+    CHECK(mm.open(path, err, mo), "mmap open: %s", err.c_str());
+    CHECK(mm.gather_rows(rows.data(), T, want.data(), err), "mmap gather: %s", err.c_str());
+    CHECK(mm.read_from_copy(copy, note, err) && mm.copy_path().empty(), "a mapped table took a copy: %s", note.c_str());
+    const auto same_rows = [&](k::PleTable& t, const char* what) {
+        std::fill(got.begin(), got.end(), -1.0f);
+        CHECK(t.gather_rows(rows.data(), T, got.data(), err), "%s: gather: %s", what, err.c_str());
+        CHECK(!std::memcmp(want.data(), got.data(), want.size() * sizeof(float)), "%s: rows differ from the mapped table's",
+              what);
+    };
+    {
+        k::PleTable direct;
+        CHECK(direct.open(path, err, dopt), "direct open: %s", err.c_str());
+        CHECK(direct.read_from_copy(copy, note, err), "read_from_copy: %s", err.c_str());
+        CHECK(direct.copy_path() == copy, "the rows are not read from the copy: %s", note.c_str());
+        CHECK(note.find("made") != std::string::npos, "the copy was not made: %s", note.c_str());
+        std::printf("PleTable::read_from_copy: %s; read around the file cache: %s\n", note.c_str(),
+                    direct.reads_bypass_cache() ? "yes" : "no");
+        same_rows(direct, "copy made");
+        CHECK(direct.io_report().find("from the table's copy") != std::string::npos, "io report: %s",
+              direct.io_report().c_str());
+    }
+    {
+        k::PleTable again;
+        CHECK(again.open(path, err, dopt), "direct open: %s", err.c_str());
+        CHECK(again.read_from_copy(copy, note, err) && again.copy_path() == copy, "second open: %s", note.c_str());
+        CHECK(note.find("checked") != std::string::npos, "the copy in step was not kept: %s", note.c_str());
+        same_rows(again, "copy kept");
+    }
+    {
+        k::PleTable busy;
+        CHECK(busy.open(path, err, dopt), "direct open: %s", err.c_str());
+        CHECK(busy.issue(rows.data()), "issue");
+        CHECK(busy.read_from_copy(copy, note, err) && busy.copy_path().empty(), "a copy taken with rows in flight");
+        std::vector<float> one(k::NG_N_EMBD);
+        CHECK(busy.collect(one.data(), err), "collect: %s", err.c_str());
+        CHECK(!std::memcmp(want.data(), one.data(), one.size() * sizeof(float)), "rows in flight: the token differs");
+    }
+    {
+        k::PleTable nocopy;
+        CHECK(nocopy.open(path, err, dopt), "direct open: %s", err.c_str());
+        CHECK(nocopy.read_from_copy(dir + "/no-such-folder/x.ngram", note, err), "no copy: %s", err.c_str());
+        CHECK(nocopy.copy_path().empty() && !note.empty(), "no copy: the rows moved (%s)", note.c_str());
+        same_rows(nocopy, "no copy");
+    }
+    mm.close();
+    std::filesystem::remove(copy);
+    std::filesystem::remove(path);
+    std::printf("PleTable::read_from_copy: %s\n", g_fail != fail0 ? "FAILED" : "OK");
+    return g_fail != fail0 ? 1 : 0;
+}
+
 // PleTable::prefetch_batch (a window's tokens as one reader request) on the synthetic table: gather_batch of the
 // window returns the mapped table's values whether the ring was empty, started with the window's tokens (prefetched
 // one by one, as drafted), held other tokens, held more tokens than the window, or the window is longer than the
@@ -703,7 +781,7 @@ int window_prefetch_check(const std::string& dir) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string gguf, dir = std::filesystem::temp_directory_path().string(), tokens;
+    std::string gguf, dir = std::filesystem::temp_directory_path().string(), tokens, copy;
     int rows = 20000;
     uint32_t inflight = 64;
     bool direct_first = false;
@@ -721,7 +799,8 @@ int main(int argc, char** argv) {
         else if (a == "--direct-first") direct_first = true;
         else if (a == "--direct-only") direct_only = true;
         else if (a == "--stress" && i + 1 < argc) stress_secs = std::atof(argv[++i]);
-        else { std::fprintf(stderr, "usage: ple_reader_test --selftest [--dir D] | --gguf SHARD2 [--rows N] [--tokens F] [--stress SECS]\n"); return 2; }
+        else if (a == "--copy" && i + 1 < argc) copy = argv[++i];
+        else { std::fprintf(stderr, "usage: ple_reader_test --selftest [--dir D] | --gguf SHARD2 [--rows N] [--tokens F] [--stress SECS] [--copy PATH]\n"); return 2; }
     }
     if (self) {
         // ng::ROW_BYTES (90, IQ4_NL, production default), 110 (Q5_0), 120 (Q5_1), 170 (Q8_0), 320 (BF16) and 176
@@ -737,10 +816,12 @@ int main(int argc, char** argv) {
         const int bf16 = bf16_decode_check();
         const int warm = warm_rows_check(dir);
         const int window = window_prefetch_check(dir);
+        const int copied = copy_check(dir);
         return r90 != 0 ? r90 : r110 != 0 ? r110 : r120 != 0 ? r120 : r170 != 0 ? r170 : r320 != 0 ? r320
-               : r176 != 0 ? r176 : q8 != 0 ? q8 : q5_1 != 0 ? q5_1 : bf16 != 0 ? bf16 : warm != 0 ? warm : window;
+               : r176 != 0 ? r176 : q8 != 0 ? q8 : q5_1 != 0 ? q5_1 : bf16 != 0 ? bf16 : warm != 0 ? warm
+               : window != 0 ? window : copied;
     }
-    if (!gguf.empty()) return real(gguf, rows, tokens, inflight, direct_first, direct_only, stress_secs);
+    if (!gguf.empty()) return real(gguf, rows, tokens, inflight, direct_first, direct_only, stress_secs, copy);
     std::fprintf(stderr, "nothing to do\n");
     return 2;
 }

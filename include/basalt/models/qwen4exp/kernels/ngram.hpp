@@ -246,6 +246,17 @@ public:
     /// and a human-readable `note` when the table does not fit or its format has no device decode (keeping the current
     /// mode); returns false with non-empty `err` only on a fatal load error.
     bool promote_vram(core::LoadPlan* reads, uint64_t min_free_bytes, std::string& err, std::string* note = nullptr);
+    /// Direct mode: whether the rows are read around the OS file cache. False for the model file where the OS reads a
+    /// file the process maps only through the cache (platform::DirectFile::open, `mapped_elsewhere`); a copy of the
+    /// table in a file of its own (`read_from_copy`) is read around it.
+    bool reads_bypass_cache() const;
+    /// Direct mode: reads the rows from a copy of the table in a file of its own at `copy_path` instead of the model
+    /// file (ngram::prepare_table_copy, which makes the copy when it is missing or out of step). Before the first row
+    /// is asked for. True with `note` saying what happened, the rows still read from the model file when no copy can
+    /// be had; false, with `err`, only when neither file can be opened.
+    bool read_from_copy(const std::string& copy_path, std::string& note, std::string& err);
+    /// The copy the rows are read from; empty when they come from the model file.
+    const std::string& copy_path() const;
     /// Values per row (the table's ne0: n_embd / 16, 160 for Flash-Next); a gathered token is 16 rows of it.
     int head_dim() const;
     /// "IQ4_NL", "Q5_0", "Q5_1", "Q8_0", "BF16" or "EXL3R_<K>".

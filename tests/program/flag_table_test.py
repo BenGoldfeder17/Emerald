@@ -54,6 +54,9 @@ CASES = [
     ("qwen4exp", ["--ple-io", "auto"], None, 'ple_io="auto"'),
     ("gemma4", ["--ple-io", "ram"], 2, "unknown argument: --ple-io"),
     ("-", ["--ple-io", "ram"], 2, "unknown argument: --ple-io"),
+    ("qwen4exp", ["--ple-file", "off"], None, 'qwen4exp.ple_file="off"'),
+    ("qwen4exp", ["--ple-io", "direct"], None, 'qwen4exp.ple_file="auto"'),       # the default
+    ("gemma4", ["--ple-file", "off"], 2, "unknown argument: --ple-file"),
     ("qwen4exp", ["--embedding-gpu"], None, "embedding_gpu=true"),
     ("-", ["--embedding-gpu"], 2, "unknown argument: --embedding-gpu"),
     ("qwen4exp", ["--loop-adapter", "adapter.safetensors"], None, 'loop.adapter="adapter.safetensors"'),
