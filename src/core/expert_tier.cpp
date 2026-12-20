@@ -121,6 +121,12 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     } early_guard_release{early_vram_guard};
     uint64_t free_b = 0, total_b = 0;
     std::string why;
+    // The homes are sized from this reading, so it must already lack what the model allocated before the tier. On
+    // Windows an integrated GPU's carve-out (NVML's figure, which gpu_mem_info takes) shows a cudaMalloc only once the
+    // device has synchronized: unsynchronized, Mistral 5's 4.7 GiB of dense weights were still free here on the RTX
+    // Spark N1X, the tier placed 309 homes a layer instead of 253, and every request was refused at its first token
+    // (the KV could not grow above the VRAM reserve and the prompt's room).
+    if (cudaDeviceSynchronize() != cudaSuccess) (void) cudaGetLastError();
     if (!core::device_memory(-1, free_b, total_b, why)) {
         err = s_.name + ": cannot query the free device memory: " + why;
         return false;

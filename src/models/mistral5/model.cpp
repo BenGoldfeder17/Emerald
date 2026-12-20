@@ -391,6 +391,9 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (want < 1024 || (g.context_length > 0 && want > g.context_length))
         return fail("--max-context " + std::to_string(want) + " is outside 1,024 .. " + std::to_string(g.context_length));
     size_t free_b = 0, total_b = 0;
+    // synchronized first, so the reading lacks the weights allocated above (an integrated GPU's carve-out on Windows
+    // shows a cudaMalloc only after a synchronize: core::ExpertTier::open)
+    if (cudaDeviceSynchronize() != cudaSuccess) (void) cudaGetLastError();
     basalt::core::gpu_mem_info(&free_b, &total_b);
     const program::VramReserve reserve =
         program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kMistral5Reserve.mib, 0);
