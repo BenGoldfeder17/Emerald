@@ -1,0 +1,170 @@
+"""home-model: with several models, the one the router comes back to. It takes requests naming no model or a name no
+model answers to, and loads again when another model ends after its idle-unload; a request for another model that
+arrives before that load starts goes first. Without the setting nothing changes."""
+from __future__ import annotations
+
+import io
+import json
+import time
+import unittest
+from unittest import mock
+
+from serve import config_check, server
+from serve.config import build_parser, model_settings
+from serve.router import Router
+from serve.tests.test_config import conf
+from serve.tests.test_router import ROUTES, Base
+
+
+class Home(Base):
+    HOME = "A"
+
+    def make_router(self):
+        return Router(list(self.svcs.values()), home=self.HOME)
+
+    def setUp(self):
+        self.out = io.StringIO()
+        self.printing = mock.patch("builtins.print", lambda *a, **k: self.out.write(" ".join(map(str, a)) + "\n"))
+        self.printing.start()
+        super().setUp()
+
+    def tearDown(self):
+        self.printing.stop()
+        super().tearDown()
+
+    def ask(self, **fields):
+        body = {**ROUTES["/v1/chat/completions"], **fields}
+        return self.post("/v1/chat/completions", body)
+
+    def loaded(self):
+        return [s.model for s in self.router.loaded_models()]
+
+    def idle_unload(self, name):
+        self.svcs[name].last_request_at = time.time() - 100
+        return self.router.unload(self.svcs[name], idle_for=50)
+
+    def settle(self):
+        with self.router.cv:
+            self.assertTrue(self.router.cv.wait_for(lambda: not self.router.queue and self.router.swap is None
+                                                    and self.router.running == 0, timeout=10))
+
+
+class Routing(Home):
+    def test_no_name_and_an_unknown_name_go_home_and_a_known_name_to_its_model(self):
+        status, body = self.ask()
+        self.assertEqual(status, 200)
+        self.assertIn("answer of A", body)
+        status, body = self.ask(model="gpt-4o")
+        self.assertEqual(status, 200)
+        self.assertIn("answer of A", body)
+        status, body = self.ask(model="B")
+        self.assertEqual(status, 200)
+        self.assertIn("answer of B", body)
+        self.assertEqual(json.loads(body)["model"], "B")
+        status, body = self.ask(model="")
+        self.assertEqual((status, json.loads(body)["model"]), (200, "A"))
+
+    def test_the_file_name_names_the_home_model_too(self):
+        self.router.home_name = "A.basalt"
+        self.assertIs(self.router.home_service(), self.svcs["A"])
+        status, body = self.ask()
+        self.assertIn("answer of A", body)
+
+    def test_the_other_routes_still_refuse_a_name_no_model_answers_to(self):
+        self.assertEqual(self.post("/v1/unload", {"model": "gpt-4o"})[0], 404)
+
+
+class WithoutHome(Home):
+    HOME = ""
+
+    def test_no_name_is_a_404_and_an_idle_unload_loads_nothing(self):
+        self.assertEqual(self.ask()[0], 404)
+        self.assertEqual(self.ask(model="gpt-4o")[0], 404)
+        self.assertIsNone(self.router.home_service())
+        self.assertEqual(self.ask(model="B")[0], 200)
+        self.settle()
+        self.assertEqual(self.idle_unload("B"), "unloaded")
+        time.sleep(0.2)
+        self.assertEqual(self.loaded(), [])
+        self.assertEqual(self.order(), [("start", "B"), ("end", "B")])
+
+
+class ComingHome(Home):
+    def test_another_model_s_idle_unload_loads_the_home_model_again(self):
+        self.assertEqual(self.ask(model="B")[0], 200)
+        self.settle()
+        self.assertEqual(self.idle_unload("B"), "unloaded")
+        self.wait_until(lambda: self.loaded() == ["A"])
+        self.assertEqual(self.order(), [("start", "B"), ("end", "B"), ("start", "A")])
+        self.assertIn("[server] B unloaded idle: loading A (home-model)", self.out.getvalue())
+        status, body = self.ask(model="A")                # served by the engine already up: no second start
+        self.assertEqual(status, 200)
+        self.assertEqual(self.order(), [("start", "B"), ("end", "B"), ("start", "A")])
+
+    def test_the_home_model_s_own_idle_unload_does_not_reload_it(self):
+        self.assertEqual(self.ask()[0], 200)
+        self.settle()
+        self.assertEqual(self.idle_unload("A"), "unloaded")
+        time.sleep(0.2)
+        self.assertEqual(self.loaded(), [])
+        self.assertEqual(self.order(), [("start", "A"), ("end", "A")])
+
+    def test_an_unload_asked_for_does_not_load_the_home_model(self):
+        self.assertEqual(self.ask(model="B")[0], 200)
+        self.settle()
+        self.assertEqual(self.post("/v1/unload", {"model": "B"})[0], 200)
+        time.sleep(0.2)
+        self.assertEqual(self.loaded(), [])
+
+    def test_a_request_for_another_model_queued_before_the_home_load_starts_goes_first(self):
+        with self.router.cv:                            # the worker waits for the lock: both turns are queued first
+            self.router._come_home(self.svcs["B"])
+            turn = self.router.join(self.svcs["B"])
+        self.assertTrue(self.router.wait(turn, 10))
+        self.router.leave(turn)
+        self.assertEqual(self.order(), [("start", "B")])
+        self.assertEqual(self.loaded(), ["B"])
+
+    def test_nothing_is_queued_while_another_model_is_loaded_or_waited_for(self):
+        self.assertEqual(self.ask(model="B")[0], 200)
+        self.settle()
+        self.router._come_home(self.svcs["B"])          # B is still loaded: the home load would end it
+        with self.router.cv:
+            self.assertEqual(list(self.router.queue), [])
+
+
+class StartChecks(unittest.TestCase):
+    def run_check(self, home, models):
+        settings = [(build_parser().parse_args(["--model", m, *(["--alias", al] if al else []),
+                                                *(["--home-model", home] if home else [])]),) for m, al in models]
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            try:
+                server.check_home_model(settings)
+            except SystemExit:
+                return err.getvalue()
+        return None
+
+    def test_a_home_model_names_one_of_two_or_more_models(self):
+        two = [("C:/m/Qwen4.basalt", "qwen4"), ("C:/m/Muse.basalt", "muse")]
+        self.assertIsNone(self.run_check("", two))
+        self.assertIsNone(self.run_check("qwen4", two))
+        self.assertIsNone(self.run_check("Muse.basalt", two))
+        self.assertIn("--home-model: 'qwen' is no model's alias or file name (Muse.basalt, Qwen4.basalt, muse, qwen4)",
+                      self.run_check("qwen", two))
+        self.assertIn("needs two or more models", self.run_check("qwen4", two[:1]))
+
+    def test_the_config_s_server_section_takes_it_and_config_check_names_a_wrong_one(self):
+        cfg = {"version": 2, "models": [{"model": "a.basalt", "alias": "qwen4"}, {"model": "b.basalt", "alias": "muse"}],
+               "server": {"home-model": "qwen4"}}
+        settings = model_settings(build_parser(), ["--config", conf(cfg)])
+        self.assertEqual([s[0].home_model for s in settings], ["qwen4", "qwen4"])
+        self.assertEqual(build_parser().parse_args([]).home_model, "")
+        self.assertEqual(config_check.problems(conf(cfg)), [])
+        cfg["server"]["home-model"] = "qwen"
+        self.assertEqual(config_check.problems(conf(cfg)),
+                         [{"path": "server.home-model",
+                           "message": "'qwen' is no model's alias or file name (a.basalt, b.basalt, muse, qwen4)"}])
+
+
+if __name__ == "__main__":
+    unittest.main()

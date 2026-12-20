@@ -34,7 +34,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
 from serve import ROOT, service  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
-                          engine_flags_of, grammar_words, model_line, model_settings, more_samplers_on, settings_view,
+                          engine_flags_of, grammar_words, home_model_refusal, model_line, model_settings,
+                          more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
                           start_items, with_spec)
 from serve.engine import process as engine_process  # noqa: E402
@@ -598,6 +599,13 @@ def check_router_limits(a) -> None:
         fail(f"--queue-timeout {a.queue_timeout} must be 0 (no limit) or more seconds")
 
 
+def check_home_model(settings) -> None:
+    """--home-model names one of two or more configured models, by alias or file name; fail() otherwise."""
+    why = home_model_refusal(settings)
+    if why:
+        fail(why.replace("server.home-model", "--home-model", 1))
+
+
 def co_resident_refusal(max_loaded: int, cards: dict[str, frozenset]) -> str | None:
     """Why `max-loaded-models` above 1 cannot work with these models (name -> the cards it uses), or None. Two loaded
     models never share a card: no engine setting caps what an engine takes of a card's VRAM, so a second engine on it
@@ -680,6 +688,7 @@ def main() -> int:
             fail(f"--config: {alias!r} names two models: give each its own alias")
     check_model_cache(a, len(settings))
     check_router_limits(a)
+    check_home_model(settings)
     if (a.image_url_host or a.image_dir) and not a.mock_engine and all(m[0].vision == "off" for m in settings):
         fail("--image-url-host and --image-dir need --vision (image input is off)")
     try:
@@ -743,7 +752,7 @@ def main() -> int:
                           configured_max_context(cli_engine, file_engine))
                          for m, _, file_engine, cli_engine in settings])
     router = Router([], shared=shared, registry=registry, max_loaded=a.max_loaded_models, max_queue=a.max_queue,
-                    queue_timeout=a.queue_timeout, pool_spread=a.pool_spread)
+                    queue_timeout=a.queue_timeout, pool_spread=a.pool_spread, home=a.home_model)
     httpd = serve(router, host=a.host, port=a.port, web_host=web_host, web_port=a.web_port)
     page_host, page_port = (web_host, a.web_port) if split else (a.host, a.port)
     here, page = url_host(a.host), f"http://{url_host(page_host)}:{page_port}/"
@@ -877,7 +886,12 @@ def main() -> int:
         if router.cache is not None:
             router.start_guard()
         registry.finish()
-        first = registry.slots[0].svc
+        if a.home_model and router.home_service() is not None:
+            print(tagged("models", f"home {a.home_model}: loads first, takes requests naming no model or an unknown "
+                                   f"one, and loads again after another model's idle-unload"), flush=True)
+        elif a.home_model:
+            print(tagged("warning", f"home-model {a.home_model} did not pass its checks: no home model"), flush=True)
+        first = router.home_service() or registry.slots[0].svc     # home-model: the home model, else the first entry
         if a.mock_engine:
             for s in services:
                 s.on_loaded()

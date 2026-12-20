@@ -340,6 +340,20 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
     return ConfigFile(server_argv, models)
 
 
+def home_model_refusal(settings: list[tuple]) -> str | None:
+    """Why the home-model setting of model_settings()' `settings` cannot work, or None: it names one of two or more
+    models, by alias or by the model file's name."""
+    home = settings[0][0].home_model if settings else ""
+    if not home:
+        return None
+    if len(settings) < 2:
+        return "server.home-model: the model the router comes back to needs two or more models in --config"
+    names = {n for m, *_ in settings for n in (m.alias, Path(m.model).name if m.model else None) if n}
+    if home not in names:
+        return f"server.home-model: {home!r} is no model's alias or file name ({', '.join(sorted(names))})"
+    return None
+
+
 def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) -> list[tuple]:
     """parse_settings() for each model the server runs: the --config file's entries, else the command line's one.
     `refused(path, group)` says a model has no such engine flag; a top-level setting it refuses is left out of that model's

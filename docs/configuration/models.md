@@ -81,6 +81,35 @@ Clients wait through a swap; they do not get a 503 for it. A streamed response s
 - A failed load answers its batch with a 503 naming the model, and the queue goes on. A load tries twice. With one model, a failed start
   load ends the server.
 
+## A home model
+
+`home-model` (server section or command line, an alias or a model file's name; off by default) names the model the server
+comes back to, for a setup like "one model for chat and quick calls, another for the hard tasks, one in GPU memory at a
+time".
+
+```json
+{
+  "version": 2,
+  "models": [
+    { "alias": "qwen4", "model": "Qwen4-35B-A3B-NVFP4.basalt", "gpu": "0", "kv": "int8", "max-running": 4 },
+    { "alias": "muse", "model": "Muse-Glimmer-1.5-30B-NVFP4.basalt", "gpu": "0", "kv": "int8", "max-running": 4,
+      "idle-unload": 120 }
+  ],
+  "server": { "home-model": "qwen4" }
+}
+```
+
+- The home model loads at the start (in place of the first entry).
+- A request naming no model, or a name no model answers to, goes to the home model instead of a 404, as a server with
+  one model serves any name. The other routes (`/v1/load`, `/v1/unload`, `/metrics?model=`, ...) still want a listed name.
+- When another model ends on its `idle-unload`, the home model loads again at once, so the next chat request finds it in
+  place and does not pay for the swap. A request for another model that arrives before that load starts goes first. An
+  unload asked for (`POST /v1/unload`) and the home model's own `idle-unload` load nothing.
+- Without `idle-unload` on the other models, the home model comes back only with the next request for it, as without the
+  setting. Clients that take the first row of `/v1/models` see the first entry: list the home model first for them.
+- It needs two or more models; a name no model has stops the start. A home model that fails its checks leaves the
+  setting off, with a warning.
+
 ## Several models loaded at once
 
 `max-loaded-models` (server section or command line, default `1`) is the most models loaded at the same time.

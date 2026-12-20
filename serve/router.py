@@ -68,11 +68,14 @@ def gib(mib: int) -> str:
 
 
 class Turn:
-    """A request's place: waiting in the queue, then granted until it leaves. A preload holds nothing once granted."""
-    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "session", "prefix")
+    """A request's place: waiting in the queue, then granted until it leaves. A preload holds nothing once granted;
+    a `home` preload (home-model) also gives way to any request for another model queued before its load starts."""
+    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "session", "prefix", "home")
 
-    def __init__(self, svc, holds: bool = True, *, generation: bool = False, session: bytes | None = None, prefix: str = ""):
+    def __init__(self, svc, holds: bool = True, *, generation: bool = False, session: bytes | None = None, prefix: str = "",
+                 home: bool = False):
         self.svc, self.holds, self.state, self.error, self.at = svc, holds, WAITING, None, time.time()
+        self.home = home
         self.replica, self.generation, self.session = svc, generation, session
         self.prefix = prefix[:POOL_PREFIX_CHARS]
 
@@ -87,13 +90,15 @@ def load_failure(name: str, e: Exception) -> Exception:
 
 class Router(RouterStatus):
     def __init__(self, services: list, cache_mib: int = 0, ram_floor_mib: int = 0, shared=None, registry=None, *, pools=None,
-                 max_loaded: int = 1, max_queue: int = 0, queue_timeout: float = 0, pool_spread: bool = False):
+                 max_loaded: int = 1, max_queue: int = 0, queue_timeout: float = 0, pool_spread: bool = False,
+                 home: str = ""):
         """`cache_mib` is the model cache's budget (0: off); `ram_floor_mib` the available RAM under which the least
         recently used parked model is ended. With a `registry` the services come later, one `add_service` each, while
         `shared` (the settings every model shares) is all the router has; without one the first service holds them.
         `max_loaded` is the most models loaded at once; `max_queue` the most requests waiting and `queue_timeout`
-        the longest one waits (0: no limit)."""
+        the longest one waits (0: no limit). `home` names the home model (home-model; "": none)."""
         self.max_loaded, self.max_queue, self.queue_timeout = max_loaded, max_queue, queue_timeout
+        self.home_name = home or None
         self.refused = {"full": 0, "timeout": 0}        # requests the queue limits answered, since start
         self.active: collections.OrderedDict = collections.OrderedDict()   # the loaded models, least recently used first
         self.busy = collections.Counter()               # each model's granted requests that have not left
@@ -249,6 +254,26 @@ class Router(RouterStatus):
                 if name in svc.served_names():
                     return svc
         return None
+
+    def home_service(self):
+        """The home model (home-model) once it is registered, with several models configured; else None."""
+        return self.service_for(self.home_name) if self.home_name and self.multi else None
+
+    def _come_home(self, left) -> None:
+        """`left` ended on its idle-unload: load the home model again when nothing is loaded, swapping or waiting, so
+        the next request for it finds it in place. A request for another model queued before the load starts goes
+        first (`_next_swap` drops the home turn)."""
+        home = self.home_service()
+        if home is None or home is left:
+            return
+        with self.cv:
+            if (self.stopping or self.paused or self.slept or self._sleep_control or self._unloading or self.swap
+                    or self.active or self.queue):
+                return
+            self.queue.append(Turn(home, holds=False, home=True))
+            self._start_worker()
+            self.cv.notify_all()
+        print(f"[server] {left.model} unloaded idle: loading {home.model} (home-model)", flush=True)
 
     def shown(self):
         """The status routes show a swap target, an externally held model, the current model, or the first."""
@@ -540,13 +565,15 @@ class Router(RouterStatus):
             result = None
             try:
                 result = svc.unload(idle_for=idle_for)
-                return result
             finally:
                 with self.cv:
                     if result in ("unloaded", "not loaded"):
                         self.active.pop(svc, None)
                     self._unloading = None
                     self.cv.notify_all()
+            if result == "unloaded" and idle_for is not None and self.home_name:
+                self._come_home(svc)
+            return result
         if self.cache is not None:
             with self.park_lock:
                 self.prune()
@@ -761,6 +788,9 @@ class Router(RouterStatus):
     def _next_swap(self):
         """(the model to load next, the loaded models it ends) once its swap may start, else None; the queued requests
         of loaded models that nothing holds back go first. Caller holds the lock."""
+        for turn in [t for t in self.queue if t.home and any(o.holds and o.svc is not t.svc for o in self.queue)]:
+            self.queue.remove(turn)                     # the home load gives way: a request wants another model
+            turn.state = LEFT
         for svc in dict.fromkeys(t.svc for t in self.queue):
             if not self._held_back(svc):
                 self._grant_batch(svc)

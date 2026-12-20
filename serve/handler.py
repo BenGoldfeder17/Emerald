@@ -777,6 +777,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
                     # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
                     self.svc = router.shown()
+                if self.svc is None and getattr(router, "home_name", None):
+                    # home-model: no name, or a name no model answers to, goes to the home model
+                    router.await_model(router.home_name)
+                    self.svc = router.home_service()
                 if self.svc is None:
                     self._unknown_model(path, requested)
                     return

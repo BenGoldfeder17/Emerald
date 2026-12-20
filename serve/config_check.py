@@ -19,7 +19,7 @@ import re
 import sys
 
 from serve.config import (build_parser, check_engine_flags, check_engine_values, engine_flags_of, engine_groups,
-                          load_config_file, model_settings)
+                          home_model_refusal, load_config_file, model_settings)
 
 # a message that starts with the setting it is about: server.port, engine.kv, models[1].gpu, models[0]
 # or an option the command-line parser refused: argument --port: invalid int value: 'abc'
@@ -38,7 +38,10 @@ def problems(path: str, engine_bin: str | None = None) -> list[dict]:
         cfg = load_config_file(path, ap, messages)
         if not messages:
             try:
-                model_settings(ap, ["--config", path])  # the values, as the command-line parser reads them
+                settings = model_settings(ap, ["--config", path])  # the values, as the command-line parser reads them
+                why = home_model_refusal(settings)
+                if why:
+                    messages.append(why)
             except ValueError as e:
                 messages.append(str(e))
         known = engine_flags_of(engine_bin) if engine_bin else None
