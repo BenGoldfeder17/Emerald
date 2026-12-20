@@ -137,12 +137,14 @@ class ServicePrompt:
         """Whether the reply may open a thinking block. A request's thinking off bans it, except on a template with
         its own `none` level (Inkling 2): there the level turns thinking down and the model still opens a short block,
         so banning the block as well changes the reply (a call turn opens as text and ends, #980). When a forced tool
-        call is already prefilled onto the prompt with thinking off, the reply starts inside that call, not thinking."""
+        call is already prefilled onto the prompt with thinking off, the reply starts inside that call, not thinking.
+        A template with no off switch at all (`off_still_thinks`, Muse Glimmer) thinks at its lowest level: the reply is a
+        thinking one, so a short cap keeps its answer's room instead of going to the reasoning whole."""
         if kwargs.get("enable_thinking", True) is not False:
             return True
         if force:
             return False
-        return self.dialect.none_effort
+        return self.dialect.none_effort or self.dialect.off_still_thinks
 
     def minimal_off(self, kwargs: dict) -> dict:
         """`minimal` as thinking off, for a template without that level."""

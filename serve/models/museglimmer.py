@@ -242,6 +242,10 @@ class MuseGlimmer(Dialect):
     # reasoning that reached its budget ends its message; the next message opens and the model names its recipient
     reasoning_close = EOM + START + ROLE
     closes_message_for_call = True      # a call is a message of its own: the open one (commentary) ends first
+    # thinking off renders the lowest strength (template_kwargs) and the model still writes its reasoning message first, so
+    # a thinking-off reply is a thinking one to the server: its thinking is capped to leave the answer its room. (Not
+    # none_effort: the listed tiers keep `none`, which a request may still name.)
+    off_still_thinks = True
     answer_lead = ""
     call_newlines = 0
     image_pad = IMAGE_PAD

@@ -155,5 +155,26 @@ class ForcedCall(unittest.TestCase):
         self.assertEqual(merged(events)[-1], ("call", "get_weather", {"city": "Paris"}))
 
 
+class ThinkingOff(unittest.TestCase):
+    """The template has no switch that turns the reasoning off: thinking off renders its lowest strength, and the model
+    still writes a reasoning message first. So a thinking-off request is a thinking reply to the server (`none_effort`):
+    its thinking is capped to leave the answer its room, where a short cap otherwise went to the reasoning whole."""
+
+    def test_off_is_the_lowest_level_and_still_thinks(self):
+        d = MuseGlimmer()
+        self.assertEqual(d.template_kwargs({"enable_thinking": False}).get("reasoning_effort"), "low")
+        self.assertTrue(d.off_still_thinks)
+        self.assertFalse(d.none_effort)   # the listed tiers keep `none`
+
+    def test_the_server_counts_a_thinking_off_reply_as_thinking(self):
+        from types import SimpleNamespace
+        from serve.service_prompt import ServicePrompt
+        svc = SimpleNamespace(dialect=MuseGlimmer())
+        self.assertTrue(ServicePrompt.thinking_on(svc, {"enable_thinking": False}))
+        self.assertTrue(ServicePrompt.thinking_on(svc, {}))
+        # a forced call already prefilled with thinking off starts inside the call
+        self.assertFalse(ServicePrompt.thinking_on(svc, {"enable_thinking": False}, force={"name": "get_weather"}))
+
+
 if __name__ == "__main__":
     unittest.main()
