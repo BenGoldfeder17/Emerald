@@ -28,6 +28,12 @@ constexpr int kChunk = 2048;
 constexpr int kTaps = 5;
 constexpr int kTapLayers[kTaps] = {1, 13, 25, 37, 49};
 
+/// The rows of a lone request's widest window: `--spec` above kRows (at most kLoneRows) with the drafter on and one card,
+/// else kRows. One value for the process, set from the load request before anything is sized (plan, the memory dry run):
+/// the main scratch, every session's logits region and its picks hold this many rows.
+int lone_rows();
+void set_lone_rows(const model::LoadRequest& req);
+
 /// An NVFP4 matrix [rows][K] in planes (kernels/nvfp4_planes.hpp) and its device FP32 tensor scale.
 struct Mat {
     const uint8_t* w = nullptr;
@@ -84,7 +90,8 @@ public:
     /// Each layer's projection bytes on the card (the server's weight map).
     const std::vector<uint64_t>& layer_bytes() const { return layer_bytes_; }
     uint64_t weight_bytes() const { return weight_bytes_; }   ///< the card's weight bytes (the load log's figure)
-    int window_rows() const { return museglimmer::window_rows(sessions()); }
+    /// The rows of the forward's main scratch: a batch window's, or a lone request's wider window (lone_rows).
+    int window_rows() const { return std::max(museglimmer::window_rows(sessions()), lone_rows()); }
     /// [split] Where the layers run (split.hpp): one card unless gpu-mode split.
     const CardCut& cut() const { return cut_; }
     int card_of(int l) const { return cut_.card_of(l); }

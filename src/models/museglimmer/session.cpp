@@ -39,11 +39,12 @@ void lay_shared(Shared& s, const Geometry& g, int64_t R, bool blog, A&& a, bool 
     }
 }
 
-// A session's own buffers beside the pool: the picks and the logprobs' rows; with a drafter, its drafts (its rings are in
-// the session's fixed region of the pool).
+// A session's own buffers beside the pool: the picks (a lone window's rows, then the logprobs' and a redraw's picks: see
+// pick_scratch) and the logprobs' rows (kRows at a time); with a drafter, its drafts (its rings are in the session's fixed
+// region of the pool).
 template <class A>
 void lay_own(int32_t*& pick, float*& lp, DraftState* ds, const Geometry& g, A&& a) {
-    pick = (int32_t*) a(4 * 32);
+    pick = (int32_t*) a(4 * ((size_t) pick_scratch() + kRows + 8));
     lp = (float*) a((bk::row_logprobs_scratch_floats(kRows, g.n_vocab) + (size_t) kRows * bk::kLogprobStride) * 4);
     const DraftGeometry& d = g.draft;
     if (!ds || d.layers == 0) return;
@@ -67,7 +68,7 @@ uint64_t attach_bytes(const Pack& pack, int64_t, KvType, int sessions) {
     };
     {
         Shared s;
-        lay_shared(s, g, window_rows(sessions), sessions > 1, count);
+        lay_shared(s, g, std::max(window_rows(sessions), lone_rows()), sessions > 1, count);
         if (sessions > 1) lay_shared(s, g, kRows, false, count);   // the side scratch
     }
     sum += core::cuda_malloc_bytes(PromptPath::bytes(g));
@@ -202,7 +203,7 @@ bool Session::init(std::string& err) {
         if (!took) cudaGetLastError();
         return p;
     });
-    if (ok && cudaMallocHost((void**) &pick_h_, 4 * 32) != cudaSuccess) ok = false;
+    if (ok && cudaMallocHost((void**) &pick_h_, 4 * (size_t) pick_scratch()) != cudaSuccess) ok = false;
     else if (ok) pinned_.push_back(pick_h_);
     if (ok && cudaMallocHost((void**) &io_h_, (size_t) kStage * 2 * kBatchRows * 4) != cudaSuccess) ok = false;
     else if (ok) pinned_.push_back(io_h_);

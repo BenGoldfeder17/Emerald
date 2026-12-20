@@ -32,6 +32,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -49,6 +50,8 @@ namespace bk = basalt::kernels;
 namespace wg = basalt::kernels::wgemm;
 
 constexpr int kStage = 4;   // pinned staging slots for a call's tokens and positions
+/// A session's picks hold a lone window's rows; the logprobs' picks (kRows) and a redraw's (8) follow them.
+inline int pick_scratch() { return std::max(kRows, lone_rows()); }
 
 // The forward scratch every session of the model shares (one call at a time: each call syncs its stream before it
 // returns, and a batch window syncs every session's stream before it starts) for R rows, and the batch windows' graphs.
@@ -91,7 +94,8 @@ public:
     /// fp32 rows of n_embd at `x`, projected into the scratch's tap sum (drafter.cpp). A no-op without a drafter.
     void drafter_tap(int j, const float* x, int rows);
 
-    int batch_rows() const override { return sh_->R; }
+    // a batch window's rows (the main scratch may hold more: a lone request's wider window, lone_rows)
+    int batch_rows() const override { return museglimmer::window_rows(m_.sessions()); }
     /// From kOneRowSlots running slots a round takes one row a slot, no drafts: the drafter's passes (a block of 16 rows
     /// and the head over each of them) cost more than the drafts a slot's share of the rows can take (measured: the slots'
     /// aggregate at 16 and 32 drafted is about two thirds of undrafted, at 8 about the same).
@@ -145,9 +149,17 @@ public:
     model::Result set_low_memory(bool, int64_t&) override;
     model::Result copy_logits(int row, float* out) override;
     model::Result set_history(const int32_t* tokens, int64_t n) override;
-    int max_verify_window() const override { return kRows; }
-    // a window's rows verify drafts once the model holds a drafter (--spec N: N rows a window, at most kRows)
+    int max_verify_window() const override { return lone_rows(); }
+    // a window's rows verify drafts once the model holds a drafter (--spec N: N rows a window, at most kRows: a slot's
+    // share of a batch window, and the width every round's room is asked for)
     int max_window() const override { return m_.has_drafter() ? std::clamp(m_.flags().spec, 1, kRows) : 1; }
+    // a slot that runs alone (a server of one slot too) takes the wider window when its cells are backed (the serve's
+    // lone_wide_room): decode_window over the main scratch's lone_rows rows, past kRows filled from prompt lookup's long
+    // matches only (state.hpp's lone_lookup_room)
+    int widest_window() const override { return m_.has_drafter() ? std::clamp(m_.flags().spec, 1, lone_rows()) : 1; }
+    int lone_window() const override { return widest_window(); }
+    // a window past kRows holds a multiple of 8 rows (a graph a shape: the rest wait for the next window)
+    int window_rows_fit(int rows) const override { return rows <= kRows ? rows : rows & ~7; }
     // prompt lookup and grammar drafts: any window's rows verify alike
     bool copy_drafts() const override { return max_window() > 1; }
     // drafter.cpp: the block drafter's drafts after `anchor`, the token at `pos`
@@ -253,6 +265,11 @@ private:
     uint64_t stage_n_ = 0;
     std::vector<int32_t> hist_;
     bool stale_ = false;
+    // --gpu-wait lazy (core/gpu_wait.hpp): what this session's waits for the GPU have taken, so the host sleeps through
+    // most of the next one instead of spinning a core: a decode window's by its rows, a tree window's, the drafter's
+    // block (draft_end) and a prompt chunk's. Other modes wait as before.
+    std::array<core::LazyWait, kLoneRows + 1> lazy_win_{};
+    core::LazyWait lazy_tree_{}, lazy_draft_{}, lazy_prompt_{};
     core::HeadDraws draws_;                  // the request's bias and the requests on the last window's head rows
     int32_t* d_hist_ = nullptr;
     size_t d_hist_len_ = 0;

@@ -69,8 +69,11 @@ public:
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
         if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt museglimmer")) return code;
         const int block = draft_block(o.model);
-        if (o.spec_given && (o.spec < 0 || o.spec > kRows)) {
-            basalt::log::error("basalt museglimmer", "--spec %d: 0 (off) to %d", o.spec, kRows);
+        // above kRows (the drafter's block and a slot's share of a batch window): a request that runs alone verifies prompt
+        // lookup's long copies in windows of up to --spec rows (kLoneRows)
+        if (o.spec_given && (o.spec < 0 || o.spec > kLoneRows)) {
+            basalt::log::error("basalt museglimmer", "--spec %d: 0 (off) to %d (%d and above: wider windows for prompt lookup "
+                               "when a request runs alone)", o.spec, kLoneRows, kRows + 1);
             return 2;
         }
         if (!o.spec_given) o.spec = block;

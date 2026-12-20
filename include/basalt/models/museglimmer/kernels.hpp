@@ -18,6 +18,10 @@ namespace basalt::models::museglimmer {
 
 constexpr int kRows = 16;          ///< rows of a decode window (one conversation's or a batch's): the products' columns
 constexpr int kBatchRows = 64;     ///< the widest batch window
+/// The widest window of a request that runs alone (`--spec` above kRows: prompt lookup's copies of text the conversation
+/// already holds, verified in one pass; the drafter's blocks stay kRows). The products and attention run it as a batch
+/// window of one segment.
+constexpr int kLoneRows = kBatchRows;
 /// Rows of the batch windows of `sessions` sessions (model::batch_window_rows).
 constexpr int window_rows(int sessions) { return model::batch_window_rows(sessions, kRows, kBatchRows); }
 constexpr int kHeadDim = 128;      ///< every layer's head width

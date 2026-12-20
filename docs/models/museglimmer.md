@@ -86,6 +86,28 @@ five layers that read the target's hidden rows at layers 1, 13, 25, 37 and 49 an
 pass. `--spec 16` is the default with such a pack (`--spec 0` decodes plainly); a window checks the drafts against the target,
 so greedy output is the target's token for token.
 
+### Wide windows for a request running alone (Emerald)
+
+`--spec` above 16, up to 64 (`"spec": 64`), lets a request that runs alone verify prompt lookup's copies of text the
+conversation already holds (a file it rewrites, a document it quotes) in windows of that many rows; the drafter's
+blocks stay 16 rows, and so does each request's share of a batch window while several run. A lone window runs as a
+batch window of one segment over the main scratch (`kLoneRows`), so the products read the weights once for all its
+rows: on an RTX Spark N1X a round takes about 100 ms at 16 rows and about 200 ms at 64. Past 16 rows a window holds a
+multiple of 8 rows (`window_rows_fit`), and the serve fills it only behind a long lookup match (`kLoneWideMatch`).
+
+Measured on the N1X (`--kv int8`, four slots, a request alone, a ~200-line file returned with three one-line edits,
+temperature 0, every saved file exact and the same text as at `--spec 16`), tok/s:
+
+| The file reaches the model as | `--spec 16` | `--spec 64` |
+| --- | ---: | ---: |
+| text in the user's message, the reply a code block | 211-216 | 433-448 |
+| a JSON tool result, the reply a `write_file` call | 175-176 | 354-361 |
+| a raw tool result | 175-177 | 361-372 |
+| numbered lines, with `prediction` | 173-175 | 352-356 |
+
+`tools/greedy_identity.py --slots` at `--spec 64` gives the same tokens alone (lone windows) and in slots (16-row
+windows). Each session's logits region holds the wider window's rows (64 x 202,048 fp32, 49 MiB).
+
 ## Images and video
 
 `--vision dynamic` (the only mode) reads pictures and video with the release's vision tower (a 50-layer ViT: its attention and

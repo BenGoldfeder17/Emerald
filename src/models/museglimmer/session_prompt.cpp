@@ -35,7 +35,8 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
             }
             if (ds_) sh_->prompt.draft_commit(*ds_, n, at, ps);
             if (!check(err)) return {model::Status::Error, "museglimmer: " + err};
-            if (cudaStreamSynchronize(ps) != cudaSuccess) return {model::Status::Error, "museglimmer: the prompt failed"};
+            // (a chunk takes up to seconds: its wait may teach and sleep that long)
+            if (core::stream_sync(ps, lazy_prompt_, 10000.0) != cudaSuccess) return {model::Status::Error, "museglimmer: the prompt failed"};
             hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
             head_rows_ = 0;     // no logits for these rows
         } else if (r.beside) {   // the side scratch, launched direct (a graph holds the scratch it was captured on)

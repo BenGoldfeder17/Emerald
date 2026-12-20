@@ -22,6 +22,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -66,7 +67,19 @@ void pool_cells(const Geometry& g, KvType kv, std::vector<uint64_t>& full, std::
 }
 
 namespace {
-uint64_t logits_bytes(const Geometry& g) { return (uint64_t) kRows * g.n_vocab * 4 + 1024; }
+std::atomic<int> g_lone_rows{kRows};
+}  // namespace
+
+int lone_rows() { return g_lone_rows.load(std::memory_order_relaxed); }
+
+void set_lone_rows(const model::LoadRequest& req) {
+    const bool split = req.gpus.mode == program::GpuMode::Split && req.gpus.cards.size() > 1;
+    g_lone_rows.store(req.draft && !split && req.spec > kRows ? std::min(req.spec, kLoneRows) : kRows, std::memory_order_relaxed);
+}
+
+namespace {
+// a lone window's logits: every row's (a verify window reads them all)
+uint64_t logits_bytes(const Geometry& g) { return (uint64_t) lone_rows() * g.n_vocab * 4 + 1024; }
 uint64_t ring_stride(const DraftGeometry& d) { return ((uint64_t) draft_ring_cells(d) * d.n_kv * d.hd * 2 + 255) & ~(uint64_t) 255; }
 }  // namespace
 
@@ -262,6 +275,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     const std::string& path = req.paths.front();
     if (!open_pack(path, pack_, err)) return {model::Status::Error, "museglimmer: " + err};
     flags_ = req;
+    set_lone_rows(req);
     cudaGetDevice(&device_);
     load_dev_ = device_;
     kv_ = kv_type_of(req.kv);
@@ -485,6 +499,7 @@ uint64_t vision_room(const Pack& pack, bool vision) {
 
 void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const model::LoadRequest& req = ask.req;
+    set_lone_rows(req);
     const bool split = req.gpus.mode == program::GpuMode::Split && ask.cards.size() > 1;
     if (ask.cards.size() != 1 && !split) {
         p.reason = "museglimmer: the dry run covers one card or a split";
