@@ -7,6 +7,7 @@
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/session_internal.hpp"
 
+#include "basalt/core/device.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/loader.hpp"
@@ -391,10 +392,14 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     if (want < 1024 || (g.context_length > 0 && want > g.context_length))
         return fail("--max-context " + std::to_string(want) + " is outside 1,024 .. " + std::to_string(g.context_length));
     size_t free_b = 0, total_b = 0;
-    // synchronized first, so the reading lacks the weights allocated above (an integrated GPU's carve-out on Windows
-    // shows a cudaMalloc only after a synchronize: core::ExpertTier::open)
-    if (cudaDeviceSynchronize() != cudaSuccess) (void) cudaGetLastError();
-    basalt::core::gpu_mem_info(&free_b, &total_b);
+    // settled first, so the reading lacks the weights allocated above (core::settle_allocations: an integrated GPU's
+    // carve-out on Windows shows a cudaMalloc only after a submission has completed; with the drafter off nothing has
+    // been submitted yet, and a bare synchronize left the 4.3 GiB of weights free in the reading)
+    if (std::string why; !basalt::core::settle_allocations(why)) return fail("the device failed before the plan: " + why);
+    if (basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return fail("cannot read the card's free memory for the plan");
+    }
     const program::VramReserve reserve =
         program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kMistral5Reserve.mib, 0);
     program::log_vram_reserve("basalt mistral5", reserve);

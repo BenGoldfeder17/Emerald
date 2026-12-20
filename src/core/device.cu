@@ -171,6 +171,29 @@ bool device_memory(int ordinal, uint64_t& free_bytes, uint64_t& total_bytes, std
     return true;
 }
 
+bool settle_allocations(std::string& why) {
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) dev = 0;
+    void* p = nullptr;
+    cudaError_t e = cudaMalloc(&p, 256);
+    const char* call = "cudaMalloc";
+    if (e == cudaSuccess) {
+        call = "cudaMemset";
+        e = cudaMemset(p, 0, 1);
+    }
+    if (e == cudaSuccess) {
+        call = "cudaDeviceSynchronize";
+        e = cudaDeviceSynchronize();
+    }
+    if (p) cudaFree(p);
+    if (e != cudaSuccess) {
+        why = device_fault(call, e, dev);
+        cudaGetLastError();
+        return false;
+    }
+    return true;
+}
+
 bool devices_allocate(const std::vector<int>& ordinals, std::string& why) {
     for (int ordinal : ordinals) {
         uint64_t f = 0, t = 0;

@@ -57,6 +57,13 @@ DeviceRates device_rates(int ordinal);
 // and the card: "cudaMemGetInfo: out of memory (code 2), device 0 of 2".
 bool device_memory(int ordinal, uint64_t& free_bytes, uint64_t& total_bytes, std::string& why);
 
+// Before a plan-time free-memory reading: makes the current card's free memory show what was allocated before it. On
+// Windows an integrated GPU's carve-out (NVML's figure, which gpu_mem_info takes) counts a cudaMalloc only after a
+// submission to the device has completed: a synchronize with nothing submitted leaves it stale (every byte of the weights
+// still free). So one 1-byte memset goes to the device and the device synchronizes. Never during requests: the
+// synchronize would stall every slot. False (with `why`) when the device failed.
+bool settle_allocations(std::string& why);
+
 // Whether the runtime still serves every card in `ordinals`: a free-memory query and a 1 MiB allocation on each. A
 // process that has page-locked more host memory than the driver backs can lose both on every card while the cards
 // have room; `why` is the first failure, as `device_memory` words it.
