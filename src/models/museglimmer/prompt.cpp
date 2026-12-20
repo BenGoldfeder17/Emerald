@@ -42,7 +42,10 @@ void PromptPath::layout(Carve& c, const Geometry& g) {
     qg_ = c.take<float>(C * (2 * qd + 2 * kd)), qp_ = c.take<float>(C * qd), att_ = c.take<float>(C * qd);
     a4_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) std::max(E, qd))), a4d_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) F));
     gs_ = c.take<float>(C), gsd_ = c.take<float>(C);
-    wb_ = c.take<uint16_t>(g.draft.layers > 0 ? E * E : 0);   // the drafter's matrices (its fc blocks [E][E] the largest)
+    // product()'s bf16 matrix: the drafter's (its fc blocks [E][E] the largest), with --prompt-a16 also qgkv [2 qd + 2 kd][E]
+    const bool a16 = prompt_a16();
+    wb_ = c.take<uint16_t>(std::max(g.draft.layers > 0 ? E * E : 0, a16 ? (2 * qd + 2 * kd) * E : 0));
+    a16_ = c.take<uint16_t>(a16 ? C * std::max(E, qd) : 0);
     blas_ws_ = c.take<uint8_t>(kBlasWorkspace);
     zero_ = c.take<float>(1);
     if (g.draft.layers > 0) dacc_ = c.take<float>(C * E), dact_ = c.take<uint16_t>(C * E), cpos_ = c.take<int32_t>(C * 3);
@@ -170,7 +173,7 @@ void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std:
     forward(0, l1 < 0 ? g.n_layers : l1, rows, pos0, pos, caches, st, paced);
 }
 
-// The drafter's products: the release's NVFP4 weights against bf16 rows on the BF16 tensor cores (cuBLAS, FP32
+// The drafter's products and --prompt-a16's attention products: the release's NVFP4 weights against bf16 rows on the BF16 tensor cores (cuBLAS, FP32
 // accumulation) from the matrix's values written out as bf16 for the call (exact), its tensor scale applied to the sums.
 void PromptPath::product(const Mat& w, float* y, int64_t ld, const void* act, int rows, cudaStream_t st) {
     bk::nvfp4p::to_bf16(w.w, w.rows, w.K, wb_, st);
@@ -195,8 +198,13 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
     const Geometry& g = m.geo();
     const int E = g.n_embd;
     const int64_t qd = (int64_t) g.n_head * g.hd, kd = (int64_t) g.n_kv * g.hd, QG = 2 * qd + 2 * kd, F = g.n_ff;
-    // a layer's attention input, its norm on the card of the layer before (model.cpp): the next layer's at a layer's end
-    const auto attn_input = [&](int l) { fp4d::rms_norm_quantize(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, a4_, gs_, nullptr, st); };
+    // a layer's attention input, its norm on the card of the layer before (model.cpp): the next layer's at a layer's end;
+    // --prompt-a16 (one card): as bf16 rows, the norm as decode's first layer packs it
+    const bool a16 = prompt_a16();
+    const auto attn_input = [&](int l) {
+        if (a16) wg::norm_pack(x_, m.layer(l).attn_norm, g.rms_eps, E, rows, a16_, nullptr, st);
+        else fp4d::rms_norm_quantize(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, a4_, gs_, nullptr, st);
+    };
     if (l0 == 0) attn_input(0);
     constexpr int kSlice = 4;
     for (int l = l0; l < l1; ++l) {
@@ -208,8 +216,9 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         const LayerWeights& w = m.layer(l);
         const LayerShape& s = w.sh;
         // the attention's products W4A4: their inputs (the normed residual, from the layer before; the gated attention)
-        // rounded to NVFP4 with per-token scales
-        fp4d::product(w.qgkv.w, w.qgkv.scale, QG, E, a4_, gs_, rows, qg_, QG, false, st);
+        // rounded to NVFP4 with per-token scales; --prompt-a16: A16, bf16 inputs on the BF16 tensor cores
+        if (a16) product(w.qgkv, qg_, QG, a16_, rows, st);
+        else fp4d::product(w.qgkv.w, w.qgkv.scale, QG, E, a4_, gs_, rows, qg_, QG, false, st);
         Prep p;
         p.q = qg_, p.k = qg_ + 2 * qd, p.v = qg_ + 2 * qd + kd, p.ldq = p.ldk = p.ldv = QG, p.pos = pos;
         p.q_scale = g.q_scale / std::sqrt((float) g.hd), p.rope = w.rope, p.eps = g.rms_eps, p.sh = s, p.kv_type = m.layer_kv_type(l);
@@ -220,8 +229,13 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         a.q = qp_, a.pos0 = pos0, a.gate = qg_ + qd, a.ld_gate = QG, a.sh = s, a.kv_type = m.layer_kv_type(l), a.kv = caches[(size_t) l];
         a.out = att_;
         attn_prompt(a, rows, st);
-        fp4d::quantize(att_, rows, qd, qd, a4_, gs_, st);
-        fp4d::product(w.o.w, w.o.scale, E, qd, a4_, gs_, rows, tmp_, E, false, st);
+        if (a16) {
+            wg::pack(att_, qd, qd, rows, a16_, st);
+            product(w.o, tmp_, E, a16_, rows, st);
+        } else {
+            fp4d::quantize(att_, rows, qd, qd, a4_, gs_, st);
+            fp4d::product(w.o.w, w.o.scale, E, qd, a4_, gs_, rows, tmp_, E, false, st);
+        }
         add_norm(x_, tmp_, w.post_attn, g.post_eps, rows, E, st);
         // the MLP W4A4 as the release's recipe runs it: its input and the SwiGLU rounded to NVFP4 with the release's
         // static activation scales, gate and up in one product, their SwiGLU in fp32 rounded once

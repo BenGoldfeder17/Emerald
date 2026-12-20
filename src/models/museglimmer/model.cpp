@@ -78,6 +78,14 @@ void set_lone_rows(const model::LoadRequest& req) {
 }
 
 namespace {
+std::atomic<bool> g_prompt_a16{false};
+}  // namespace
+
+bool prompt_a16() { return g_prompt_a16.load(std::memory_order_relaxed); }
+
+void set_prompt_a16(const model::LoadRequest& req) { g_prompt_a16.store(req.prompt_a16, std::memory_order_relaxed); }
+
+namespace {
 // a lone window's logits: every row's (a verify window reads them all)
 uint64_t logits_bytes(const Geometry& g) { return (uint64_t) lone_rows() * g.n_vocab * 4 + 1024; }
 uint64_t ring_stride(const DraftGeometry& d) { return ((uint64_t) draft_ring_cells(d) * d.n_kv * d.hd * 2 + 255) & ~(uint64_t) 255; }
@@ -276,6 +284,9 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     if (!open_pack(path, pack_, err)) return {model::Status::Error, "museglimmer: " + err};
     flags_ = req;
     set_lone_rows(req);
+    set_prompt_a16(req);
+    if (req.prompt_a16 && req.gpus.mode == program::GpuMode::Split && req.gpus.cards.size() > 1)
+        return {model::Status::Error, "museglimmer: --prompt-a16 runs on one card, not with --gpu-mode split"};
     cudaGetDevice(&device_);
     load_dev_ = device_;
     kv_ = kv_type_of(req.kv);
@@ -500,6 +511,7 @@ uint64_t vision_room(const Pack& pack, bool vision) {
 void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const model::LoadRequest& req = ask.req;
     set_lone_rows(req);
+    set_prompt_a16(req);
     const bool split = req.gpus.mode == program::GpuMode::Split && ask.cards.size() > 1;
     if (ask.cards.size() != 1 && !split) {
         p.reason = "museglimmer: the dry run covers one card or a split";

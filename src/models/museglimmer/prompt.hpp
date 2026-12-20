@@ -2,7 +2,9 @@
 // chunks of up to kChunk rows, each one forward over chunk-wide row buffers. Every product is W4A4 on the FP4 block-scaled
 // tensor cores (prefill/fp4_dense.hpp) against the release's NVFP4 weights: the attention's activations rounded to NVFP4
 // with per-token scales, the MLP's with the release's static input scales as the release's recipe runs it (decode stays
-// A16); the attention runs flash style over the caches (attn_prompt); the rest are the decode forward's kernels over all
+// A16). With --prompt-a16 (Emerald, model.hpp prompt_a16) the attention's two products run A16 instead: the release's
+// NVFP4 weights written out as bf16 (exact) against bf16 activations on the BF16 tensor cores (cuBLAS, fp32 sums), as
+// decode and the release's recipe run them; the MLP stays W4A4. The attention runs flash style over the caches (attn_prompt); the rest are the decode forward's kernels over all
 // the rows. A chunk leaves the caches as decode windows of the same tokens would: a window layer's ring holds the
 // window and a chunk, so the chunk's keys go straight to their cells.
 #pragma once
@@ -69,8 +71,8 @@ public:
 private:
     struct Carve;
     void layout(Carve& c, const Geometry& g);
-    /// [drafter] y [rows][ld] = act (bf16 [rows][w.K]) times w (NVFP4, its values written out as bf16), on the BF16 tensor
-    /// cores.
+    /// [drafter, --prompt-a16] y [rows][ld] = act (bf16 [rows][w.K]) times w (NVFP4, its values written out as bf16), on
+    /// the BF16 tensor cores.
     void product(const Mat& w, float* y, int64_t ld, const void* act, int rows, cudaStream_t st);
 
     const MuseGlimmerModel* m_ = nullptr;
@@ -84,7 +86,8 @@ private:
     float* gs_ = nullptr;                                       // and its token scales [C]
     void* a4d_ = nullptr;                                       // the SwiGLU as the down product's FP4 input [C][n_ff]
     float* gsd_ = nullptr;                                      // and its token scales [C]
-    uint16_t* wb_ = nullptr;                                    // product's (the drafter's matrices)
+    uint16_t* wb_ = nullptr;                                    // product's (the drafter's matrices, --prompt-a16's qgkv and o)
+    uint16_t* a16_ = nullptr;                                   // --prompt-a16: a product's bf16 input [C][max(n_embd, qd)]
     static constexpr size_t kBlasWorkspace = 32u << 20;
     void* blas_ = nullptr;                                      // cublasHandle_t
     std::unique_ptr<MainCardBlas> main_bits_;                   // [split] on a later card: the main card's algorithms

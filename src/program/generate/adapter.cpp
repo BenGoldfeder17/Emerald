@@ -452,6 +452,7 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
     lreq.kv_resident = o.kv_resident;
     lreq.kv_floor = o.kv_floor;
     lreq.embedding_gpu = o.embedding_gpu;
+    lreq.prompt_a16 = o.prompt_a16;
     lreq.diag_rows = o.diag_rows;
     return true;
 }

@@ -33,6 +33,11 @@ constexpr int kTapLayers[kTaps] = {1, 13, 25, 37, 49};
 /// the main scratch, every session's logits region and its picks hold this many rows.
 int lone_rows();
 void set_lone_rows(const model::LoadRequest& req);
+/// --prompt-a16 (Emerald): a prompt chunk's attention projections against bf16 activations (A16, as decode runs them) on
+/// the BF16 tensor cores instead of W4A4 (prompt.hpp). One value for the process, set from the load request as
+/// lone_rows is (the prompt path's buffers are sized by it); one card only.
+bool prompt_a16();
+void set_prompt_a16(const model::LoadRequest& req);
 
 /// An NVFP4 matrix [rows][K] in planes (kernels/nvfp4_planes.hpp) and its device FP32 tensor scale.
 struct Mat {

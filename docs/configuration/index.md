@@ -184,6 +184,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | --- | --- | --- | --- | --- |
 | `prefill` | entry or engine | `auto`, `auto:N` (N = 8192, 16384, 32768 or 65536; another N rounds down to one of them, at least 8192), or tokens | `auto` | Flash-Next only. Prompt chunk size. |
 | `prefill-cpu-share` | entry or engine | 0 to 1 | 0.6 | Qwen3.8-Flash-Next and Qwen4-35B-A3B. Share of streamed prompt experts the CPU computes. Fixed, so output is the same run to run. |
+| `prompt-a16` | entry or engine | switch | off | Muse Glimmer 1.5 (one card). A prompt chunk's attention projections take the release's NVFP4 weights against bf16 activations (A16, as decode does and the release's recipe serves them) on the BF16 tensor cores, not NVFP4 activations on the FP4 ones; the MLP stays W4A4. Closer to the BF16 model after a long prompt, slower to read it. [precision](../precision/museglimmer.md#the-prompt-path) |
 | `short-read` | entry or engine | tokens | 64 (`0` = off) | Flash-Next only. A fresh part of at most N tokens is read through decode windows. |
 | `no-prompt-skip` | entry or engine | switch | off | DeepSeek only. Run every row through every layer. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip) |
 

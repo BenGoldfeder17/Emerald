@@ -106,6 +106,8 @@ struct CommonOptions {
     /// Q8_0 515 MiB for Qwen4-35B-A3B) on the main card instead of page-locked RAM. On an integrated GPU with its own
     /// memory (RTX Spark N1X under Windows) that gives the system its RAM back; on a discrete card it costs VRAM for nothing.
     bool embedding_gpu = false;
+    /// --prompt-a16 (museglimmer, one card): a prompt chunk's attention projections against bf16 activations, as decode.
+    bool prompt_a16 = false;
     /// --serve runs up to this many sequences at once, one token each per batch window (0 = off).  A request
     /// sent as `BGEN <slot> <max_new> ...` reads its prompt and its first token through the usual path, then
     /// continues in slot <slot> of the batch windows (`BT <slot> <id> [<id> ...]` lines, then `BDONE <slot> ...`).
