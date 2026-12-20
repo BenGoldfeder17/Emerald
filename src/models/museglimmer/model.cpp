@@ -495,7 +495,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         std::string err;
         bool ok = false;
     };
-    const Read& read = ask.reads->get<Read>([&](Read& r) { r.ok = open_pack(req.paths.front(), r.pack, r.err); });
+    // Emerald's MemoryAsk carries no shared PackReads cache (upstream 4d11db50): the dry run reads the pack itself, as
+    // Emerald's other planners do.
+    Read read;
+    read.ok = open_pack(req.paths.front(), read.pack, read.err);
     if (!read.ok) {
         p.reason = "museglimmer: " + read.err;
         return;
