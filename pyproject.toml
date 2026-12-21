@@ -24,6 +24,9 @@ test = [
     "pytest-xdist==3.9.0",
     "pytest-timeout==2.4.0",   # a hung test fails by name with its stacks, not the job after 20 minutes
 ]
+installer = [
+    "huggingface-hub==2.8.0",   # pinned & hash-locked in uv.lock for installer downloads/fallback
+]
 
 [tool.uv]
 package = false

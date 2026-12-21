@@ -13,20 +13,38 @@ if ($running -ne $null) {
     exit 0
 }
 if (Test-Path -LiteralPath $script:PidFile) { Remove-Item -LiteralPath $script:PidFile -Force }   # stale
-# stop-emerald.ps1 leaves this file before it ends the server: the exit that follows was asked for, not an error
 $stopFile = Join-Path $script:StateDir "stop.requested"
 if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile -Force }   # stale
+
+$cfgPath = if ([IO.Path]::IsPathRooted($Config)) { $Config } else { Join-Path $root $Config }
 
 $problem = $null
 if (-not (Test-Path -LiteralPath $exe)) { $problem = "bin\basalt.exe is missing." }
 elseif (-not (Test-Path -LiteralPath (Join-Path $root "bin\cublas64_13.dll"))) { $problem = "the cuBLAS libraries are missing from bin\. Run 'Install Emerald' again." }
-elseif (-not (Test-Path -LiteralPath (Join-Path $root "models\$($script:ModelName)"))) { $problem = "the model pack is not in models\. Run 'Install Emerald' again (without -SkipModel)." }
+elseif (-not (Test-Path -LiteralPath $cfgPath)) { $problem = "config file '$Config' was not found. Run 'Install Emerald' again." }
+else {
+    try {
+        $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
+        $missingModels = @()
+        foreach ($m in $cfg.models) {
+            $mp = [string]$m.model
+            $full = if ([IO.Path]::IsPathRooted($mp)) { $mp } else { Join-Path $root $mp }
+            if (-not (Test-Path -LiteralPath $full)) { $missingModels += $mp }
+        }
+        if ($missingModels.Count -gt 0) {
+            $problem = "missing model pack(s): $($missingModels -join ', '). Run 'Install Emerald' again to download them."
+        }
+    } catch {
+        $problem = "could not parse '$Config': $($_.Exception.Message)"
+    }
+}
 if ($problem -ne $null) { Write-Host "Cannot start: $problem" -ForegroundColor Red; Read-Host "Press Enter to close"; exit 1 }
 
-Set-Location $root
-Write-Host "Starting Emerald (loading the model takes about 20 seconds)..."
+Set-Location -LiteralPath $root
+Write-Host "Starting Emerald (loading the model takes about 15 to 25 seconds)..."
 Write-Host "The web UI will be at http://127.0.0.1:8080/ . Close this window or press Ctrl+C to stop."
-$p = Start-Process -FilePath $exe -ArgumentList @("serve", "--config", $Config) -WorkingDirectory $root -NoNewWindow -PassThru
+$argLine = 'serve --config "' + $Config.Replace('"', '\"') + '"'
+$p = Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $root -NoNewWindow -PassThru
 New-Item -ItemType Directory -Force $script:StateDir | Out-Null
 [IO.File]::WriteAllText($script:PidFile, ("{0}|{1}" -f $p.Id, $p.StartTime.ToFileTimeUtc()))
 try { $p.WaitForExit() } finally {
@@ -36,4 +54,4 @@ try { $p.WaitForExit() } finally {
 $asked = Test-Path -LiteralPath $stopFile
 if ($asked) { Remove-Item -LiteralPath $stopFile -Force }
 if ($asked) { Write-Host "Emerald stopped." } else { Write-Host "Emerald stopped (exit code $($p.ExitCode))." }
-if ($p.ExitCode -ne 0 -and -not $asked) { Read-Host "Press Enter to close" }   # an error stays on screen; a stop that was asked for closes the window
+if ($p.ExitCode -ne 0 -and -not $asked) { Read-Host "Press Enter to close" }

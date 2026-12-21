@@ -1,8 +1,8 @@
-EMERALD - INSTALL IN ONE STEP
-=============================
+EMERALD - INTERACTIVE INSTALLER
+===============================
 
-You need: an RTX Spark (N1X) laptop with Windows 11 on Arm, the current NVIDIA
-driver, an internet connection, and about 38 GB of free disk space.
+You need: an RTX Spark (N1X) laptop with Windows 11 on Arm, a current NVIDIA
+driver, an internet connection, and free disk space for the model(s) you pick.
 
 1. Unzip the Emerald download somewhere you want to keep it (for example
    C:\Emerald). Do not run it from inside the zip.
@@ -10,38 +10,60 @@ driver, an internet connection, and about 38 GB of free disk space.
 2. Open the unzipped folder, then the "installer" folder, and double-click
    "Install Emerald.cmd".
    Windows may say it protected your PC (the files are not code-signed). Click
-   "More info", then "Run anyway". It does not need administrator rights.
+   "More info", then "Run anyway". No administrator rights are needed.
 
-3. Wait. The installer checks your computer, downloads NVIDIA's cuBLAS
-   libraries (about 150 MB), sets up Python, and downloads the model
-   (34 GB, a long download). If it stops, run it again: it carries on where it
-   stopped and skips whatever is already done.
+3. Choose which tested model(s) to install:
+   [1] Qwen4-35B-A3B (Standard NVFP4, 34.4 GB)
+       Fast default chat & coding, 262K ctx, 64-row rewrites.
+       DeskDive desktop controller: YES (native vision + tools).
 
-4. When it says "Emerald is installed", open the Start Menu, find the "Emerald"
-   folder and click "Start Emerald". A window opens and loads the model (about
-   20 seconds). Then open  http://127.0.0.1:8080/  in your browser.
+   [2] Qwen4-35B-A3B Abliterated (SC117 NVFP4, 34.4 GB, or 4.2 GB delta if #1 is installed)
+       Reduced-refusal Qwen4 variant, identical vision tower & speed.
+       DeskDive desktop controller: YES (native vision + tools).
 
-To stop: close that window, or click "Stop Emerald" in the Start Menu.
-To remove it: click "Uninstall Emerald" in the Start Menu. It asks before it
-deletes the model.
+   [3] Muse Glimmer 1.5 30B (Meta NVFP4, 19.3 GB)
+       30B dense, 100% VRAM resident, images & video, up to 1M ctx (nvfp4 KV).
+       DeskDive desktop controller: YES (50L ViT vision + tools).
 
-If you already have the model file on this computer:
-   Open PowerShell in the installer folder and run
-     .\install.ps1 -Source D:\folder-with-the-model -Link
-   -Link saves the 34 GB by linking the file when it is on the same drive.
+   [4] Mistral 5 Nano Preview 95B-A7B (MXFP4, 59.2 GB)
+       Highest capacity (95B total); uses SSD expert tier on 64 GB laptops.
+       DeskDive desktop controller: YES (Pixtral 30L vision; auto-caps RAM tier to 4 GiB).
 
-Other options (add to the command above):
-   -DryRun       show what would happen, change nothing
-   -SkipModel    leave out the model for now
-   -Verify       also check the model file's SHA-256 (takes a few minutes)
-   -Autostart    start Emerald when you sign in to Windows
+   [5] Nemotron-Labs Cascade-3 30B A3B (NVFP4, 19.7 GB converted from 58.8 GB BF16)
+       30B-A3B Mamba-2 + MoE, 100% VRAM resident, 1M ctx. (~80 GB temp disk, ~8 min.)
+       DeskDive desktop controller: NO (text-only; no vision encoder).
+
+4. Optionally enable DeskDive v0.4.1 (the bundled native Rust desktop controller):
+   - DeskDive lets compatible vision models (#1, #2, #3, #4) observe your desktop
+     and perform guarded clicks/typing with instant physical takeover (move your
+     mouse or press any key to pause; double-Escape to stop; local Confirm gate).
+   - When enabled, the installer configures basalt_config.json with vision="dynamic"
+     on compatible models, writes deskdive.toml pointing at http://127.0.0.1:8080/v1,
+     runs a local self-check, and adds a "Start DeskDive" shortcut to the Start Menu.
+   - If you select multiple models, the installer automatically generates a
+     multi-model router basalt_config.json with on-demand swapping.
+
+5. When it says "Emerald is installed", open the Start Menu, find the "Emerald"
+   folder, and click "Start Emerald". Open http://127.0.0.1:8080/ in your browser.
+   If you enabled DeskDive, click "Start DeskDive" after Emerald is ready (or wire
+   it into an MCP client with: bin\deskdive.exe --config deskdive.toml mcp --print-config).
+
+To stop: close the Emerald window, or click "Stop Emerald" in the Start Menu.
+To remove: click "Uninstall Emerald" in the Start Menu (asks before deleting models).
+
+Non-interactive / power-user options (run installer\install.ps1 in PowerShell):
+   -Models qwen4,muse          choose models by key (qwen4, qwen4-abliterated, muse, mistral5, cascade3, all)
+   -DeskDive / -NoDeskDive     enable or skip DeskDive without prompting
+   -NonInteractive             use defaults/flags without prompts
+   -Source D:\packs -Link      reuse local .basalt packs (-Link hard-links on the same drive)
+   -DryRun                     show what would happen, change nothing
+   -SkipModel                  set up cuBLAS + Python + shortcuts only
+   -Verify                     re-hash already-installed model packs (several minutes)
+   -Autostart                  start Emerald when you sign in to Windows
 
 If something goes wrong:
- - "no NVIDIA driver": install the current driver for your laptop, restart, run
-   the installer again.
- - "Windows for AMD64": Emerald only runs on Windows on Arm.
- - Not enough disk space: free some space or move the folder to a bigger drive.
- - A download keeps failing: check your connection and run the installer again.
+ - "no NVIDIA driver": install the current driver for your laptop, restart, run again.
+ - "Windows for AMD64": Emerald only runs on Windows 11 on Arm.
  - Missing MSVCP140.dll or VCRUNTIME140.dll: install Microsoft's Visual C++
    Redistributable for ARM64 (https://aka.ms/vc14/vc_redist.arm64.exe).
- - Problems with Emerald itself: https://github.com/BenGoldfeder17/Emerald
+ - Problems with Emerald: https://github.com/BenGoldfeder17/Emerald
