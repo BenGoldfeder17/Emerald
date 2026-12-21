@@ -898,6 +898,12 @@ def main():
             import checkpoint_ernie55 as E
             E.build(a, Job, fingerprint, die)
             return
+        if checkpoint_model_type(Path(a.checkpoint)) == "nemotron_h":
+            if a.drafter or a.head or a.dflash2:
+                ap.error("a Nemotron-H --checkpoint takes only --out, --name, --workers and --force")
+            import checkpoint_nemotronh as NH
+            NH.build(a, Job, fingerprint, die)
+            return
         if qwen4:
             if a.head:
                 ap.error("--head goes with a qwen35 checkpoint")

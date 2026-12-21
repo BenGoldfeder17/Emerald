@@ -287,8 +287,9 @@ bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_
 #undef MIX_OK
         default: break;
     }
+    const bool nvfp4_only = gu_type == 40 && d_type == 40 && (up_type < 0 || up_type == 40);
     return mix && qg > 0 && qd > 0 && is_iq(gu_type) && is_iq(d_type) && n_embd % qg == 0 && n_ff % qd == 0 &&
-           n_embd % 256 == 0 && (n_ff * n_embd) % 256 == 0;
+           (nvfp4_only || (n_embd % 256 == 0 && (n_ff * n_embd) % 256 == 0));
 }
 
 // the EXL3 / STQ-Trellis types: their own kernels, one trellis codebook per layer
@@ -447,7 +448,7 @@ __global__ void __launch_bounds__(256) relu2_q8_1_entries_kernel(const float* __
         const long long e = i / n_ff;
         const int c = (int) (i - e * n_ff);
         const float u = c < half ? gate[e * half + c] : up[e * half + c - half];
-        const float r = fmaxf(cap * tanhf(u / cap), 0.0f);
+        const float r = isfinite(cap) ? fmaxf(cap * tanhf(u / cap), 0.0f) : fmaxf(u, 0.0f);
         q8_1_store(__fmul_rn(r, r), hq, i);
     }
 }

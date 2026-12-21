@@ -66,6 +66,8 @@ void quantize(const float* x, const int32_t* ids, const int32_t* bounds, const i
     if (two) {
         if (cols == 1152) quantize_kernel<3, false, true><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
         else if (cols == 704) quantize_kernel<2, false, true><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
+        else if (cols == 1920) quantize_kernel<4, false, true><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
+        else if (cols <= 512 && cols % 64 == 0) quantize_kernel<1, false, true><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
         else { basalt::log::error("basalt", "prefill fp4: %lld columns (two terms)", (long long) cols); std::exit(1); }
     } else if (cols == 2560) quantize_kernel<5, false><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
     else if (cols == 2048) quantize_kernel<4, false><<<grid, 256, 0, s>>>(x, ids, bounds, tile_off, n, (uint8_t*) a4, gs, (int) cols, ld, rows);
@@ -108,8 +110,10 @@ void quantize_tokens(const float* x, int64_t tokens, int64_t cols, int64_t ld, v
     if (two) {
         if (cols == 2304) quantize_kernel<5, true, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
         else if (cols == 2048) quantize_kernel<4, true, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
+        else if (cols == 2688) quantize_kernel<6, true, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
         else if (cols == 2816) quantize_kernel<6, true, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
         else if (cols == 1536) quantize_kernel<3, true, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
+        else if (cols <= 512 && cols % 64 == 0) quantize_kernel<1, true, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
         else { basalt::log::error("basalt", "prefill fp4: %lld token columns (two terms)", (long long) cols); std::exit(1); }
     } else if (cols == 2560) quantize_kernel<5, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
     else if (cols == 2048) quantize_kernel<4, true><<<grid, 256, 0, s>>>(x, nullptr, nullptr, nullptr, 0, (uint8_t*) a4, gs, (int) cols, ld, tokens);
@@ -156,11 +160,11 @@ template <bool GATHER, bool SWIGLU> void launch256(const GemmArgs& a, dim3 grid,
 void run(const Product& p, void* stream) {
     if (p.base || p.blobs) {   // a layer's experts in one launch
         if (p.n <= 0 || p.blocks <= 0) return;
-        if ((p.ids != nullptr) != p.swiglu || !p.blk_off) {
-            basalt::log::error("basalt", "prefill fp4: a layer's experts need blk_off and token rows with the gate");
+        if ((p.ids != nullptr) != (p.swiglu || p.relu2) || (p.swiglu && p.relu2) || !p.blk_off) {
+            basalt::log::error("basalt", "prefill fp4: a layer's experts need blk_off and token rows with the gate or relu2");
             std::exit(1);
         }
-        const bool wide = p.two && p.w_rows % kRows256 == 0;
+        const bool wide = p.two && !p.relu2 && p.w_rows % kRows256 == 0;
         if (p.w_cols % 64 || (!wide && (p.w_cols / 64 * 36) % 8)) {
             basalt::log::error("basalt", "prefill fp4: %lld weight columns (whole 64-value blocks; the 128-row tiles take 8-byte rows)",
                                (long long) p.w_cols);
@@ -172,7 +176,7 @@ void run(const Product& p, void* stream) {
         a.tail_off = p.tail_off;
         a.a4s = p.ids ? (const uint8_t*) p.a4 + (size_t) p.tokens * (size_t) ((p.two ? 2 : 1) * p.w_cols / 2) : nullptr;
         a.base = p.base; a.stride = p.stride; a.blobs = p.blobs; a.blk_off = p.blk_off; a.n = p.n; a.dst_ids = p.dst_ids;
-        a.cg = p.gate_softcap; a.cu = p.up_softcap; a.swiglu_limit = p.swiglu_limit; a.gelu = p.gelu;
+        a.cg = p.gate_softcap; a.cu = p.up_softcap; a.swiglu_limit = p.swiglu_limit; a.gelu = p.gelu; a.relu2 = p.relu2;
         const dim3 grid((unsigned) (p.w_rows / kRowsPerBlock), (unsigned) p.blocks, 1);
         if (p.two) {
             if (wide) {
@@ -181,9 +185,11 @@ void run(const Product& p, void* stream) {
                 else launch256<false, false>(a, grid256, (cudaStream_t) stream);
             } else {
                 if (p.swiglu) launch<true, true, true, true>(a, grid, (cudaStream_t) stream);
+                else if (p.relu2) launch<true, false, true, true>(a, grid, (cudaStream_t) stream);
                 else launch<false, false, true, true>(a, grid, (cudaStream_t) stream);
             }
         } else if (p.swiglu) launch<true, true, true>(a, grid, (cudaStream_t) stream);
+        else if (p.relu2) launch<true, false, true>(a, grid, (cudaStream_t) stream);
         else launch<false, false, true>(a, grid, (cudaStream_t) stream);
         return;
     }

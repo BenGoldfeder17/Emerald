@@ -218,6 +218,22 @@ class PreTokenizer(unittest.TestCase):
         self.assertEqual(cfg["pre_patterns"], T.INKLING2_PATTERNS)
         self.assertIn("GPT4O", cfg["pre_pattern_source"])
 
+    def test_nemotronh_split_and_extract_metadata(self):
+        nh = self.make("nemotronh")
+        self.assertTrue(nh.ignore_merges)
+        self.assertEqual(nh._split("Cascade-3 has 2026 tokens and don't split 42!"),
+                         ["Cascade", "-", "3", " has", " ", "2", "0", "2", "6", " tokens", " and", " don", "'t",
+                          " split", " ", "4", "2", "!"])
+        self.assertEqual(nh._split("camelCase123ABC"), ["camel", "Case", "1", "2", "3", "ABC"])
+        tokens, merges, types = synthetic(CORPUS)
+        md = {"tokenizer.ggml.model": "gpt2", "tokenizer.ggml.tokens": tokens, "tokenizer.ggml.merges": merges,
+              "tokenizer.ggml.token_type": types, "tokenizer.ggml.pre": "nemotronh"}
+        with tempfile.TemporaryDirectory() as d:
+            cfg = T.extract_metadata(md, d)
+        self.assertEqual(cfg["pre"], "nemotronh")
+        self.assertEqual(cfg["pre_patterns"], T.NEMOTRONH_PATTERNS)
+        self.assertIn("NEMOTRONH", cfg["pre_pattern_source"])
+
 
 class Qwen4PreTokenizer(unittest.TestCase):
     """`qwen4`: Qwen3.5's split with ignore_merges (the checkpoint is tiktoken-encoded). Compared with the `tokenizers` library, the

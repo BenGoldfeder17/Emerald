@@ -35,6 +35,7 @@ struct GemmArgs {
     float cg, cu;             // FLAT SWIGLU: the softcaps (each applied when > 0)
     float swiglu_limit;       // FLAT SWIGLU: optional clamped SwiGLU limit (> 0: gate <= limit, up in [-limit, limit])
     int gelu;                 // FLAT SWIGLU: the tail-scaled GELU gate in place of the SwiGLU
+    int relu2;                // FLAT gateless: relu(u * tail.x)^2 * tail.z
 };
 
 // The weight row behind B tile row sr of block rb: 128 consecutive rows, or (SWIGLU) the block's 64 gate rows and the
@@ -290,7 +291,7 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
     const int64_t tile = tile0 + warp_m;
     const int64_t row0 = a.bounds[j] + (int64_t) tl * kTileTokens;
     float4 tail = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-    if (SWIGLU) tail = *(const float4*) (blob + a.tail_off);
+    if (SWIGLU || a.relu2) tail = *(const float4*) (blob + a.tail_off);
     const float inv_cg = (SWIGLU && a.cg > 0.0f) ? 1.0f / a.cg : 0.0f;
     const float inv_cu = (SWIGLU && a.cu > 0.0f) ? 1.0f / a.cu : 0.0f;
 #pragma unroll
@@ -310,8 +311,17 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
             } else if (FLAT) {
                 const int64_t orow = a.dst_ids ? a.dst_ids[row0 + t] : row0 + t;
                 float* out = a.dst + orow * a.ld_dst + rb * kRowsPerBlock + warp_n * 32 + 2 * tig;
+                if (a.relu2) {
 #pragma unroll
-                for (int r = 0; r < 4; ++r) *(float2*) (out + 8 * r) = make_float2(acc[mt][r][2 * h] * g, acc[mt][r][2 * h + 1] * g);
+                    for (int r = 0; r < 4; ++r) {
+                        const float v0 = fmaxf(acc[mt][r][2 * h] * g * tail.x, 0.0f);
+                        const float v1 = fmaxf(acc[mt][r][2 * h + 1] * g * tail.x, 0.0f);
+                        *(float2*) (out + 8 * r) = make_float2(v0 * v0 * tail.z, v1 * v1 * tail.z);
+                    }
+                } else {
+#pragma unroll
+                    for (int r = 0; r < 4; ++r) *(float2*) (out + 8 * r) = make_float2(acc[mt][r][2 * h] * g, acc[mt][r][2 * h + 1] * g);
+                }
             } else if (SWIGLU) {
                 // the gate/up product's values as the plain product stores them, then mmq::swiglu's arithmetic
                 float* out = a.dst + (row0 + t) * a.ld_dst + rb * 64 + warp_n * 16 + 2 * tig;
@@ -495,7 +505,7 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel_256(const GemmArgs a)
     const int64_t tile = tile0 + warp_m;
     const int64_t row0 = a.bounds[j] + (int64_t) tl * kTileTokens;
     float4 tail = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-    if (SWIGLU) tail = *(const float4*) (blob + a.tail_off);
+    if (SWIGLU || a.relu2) tail = *(const float4*) (blob + a.tail_off);
     const float inv_cg = (SWIGLU && a.cg > 0.0f) ? 1.0f / a.cg : 0.0f;
     const float inv_cu = (SWIGLU && a.cu > 0.0f) ? 1.0f / a.cu : 0.0f;
 #pragma unroll

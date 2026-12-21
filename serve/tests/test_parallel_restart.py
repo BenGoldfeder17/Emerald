@@ -808,3 +808,76 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         self.assertAlmostEqual(e.last["prompt_ms"], 500.4, places=2)
         self.assertEqual((e.last["drafts_accepted"], e.last["drafts_offered"], e.last["windows"]), (3, 6, 3))
         self.assertFalse(any(e.slot_busy))
+
+    def test_lookup_aux_handle_not_passed_or_freed_after_engine_restart(self):
+        """A second lookup source (aux=) held on gen 1 must not be passed or PFREEd on gen 2 after a restart."""
+        import queue
+        from serve.engine.slots import AdmissionQueue
+        from serve.prompt import PromptText
+
+        def run_case(restart_before_admit: bool):
+            e = ProcessEngine("missing-executable", [], lazy=True)
+            e.ctl = threading.Lock()
+            e.slot_cv = threading.Condition()
+            e.admission = AdmissionQueue()
+            e.slot_ends = 0
+            e.batch = 2
+            e.max_context = 4096
+            e.info = {"slot0_solo": 1}
+            e.gen = 1
+            e.slot_busy = [False, False]
+            e.slot_held = [0, 0]
+            e.slot_epoch = [0, 0]
+            e.slot_used = [0.0, 0.0]
+            e.slot_order = [0, 1]
+            e.slot_owner = {}
+            e.slot_thread = [None, None]
+            e.slot_q = [queue.Queue(), queue.Queue()]
+            e.slot_live = [None, None]
+            e.waiting = 0
+            e.admitting = 0
+            e.wait_lens = []
+            e.ctl_epoch = 0
+            e._yielded = None
+            sent = []
+            e._send = sent.append
+            e.alive = lambda: True
+            e.eos_ids = lambda: set()
+
+            handles = [(1, 10), (7, 20), (10, 10)]  # main on gen 1, aux on gen 1, re-held main on gen 2
+            e._hold_prompt = lambda ids, emb: handles.pop(0)
+            e._meet = lambda handle, born: ([0, 0], set())
+
+            def fake_take_control(cancel, prompt_size, after_epoch=None):
+                if restart_before_admit:
+                    e.gen = 2
+                e.ctl.acquire()
+                if False:
+                    yield None
+                return True
+
+            def fake_control(cancel, on_tok, **kw):
+                e._ctl_result = ("badm", False, False)
+                if False:
+                    yield None
+
+            e._take_control = fake_take_control
+            e._control = fake_control
+
+            tok = ByteTokenizer()
+            pt = PromptText(tok, "hello world")
+            list(e.generate_batched(pt, 8, {"_lookup_views": "def f():\n    return 1\n"}, threading.Event()))
+            return sent
+
+        sent_same = run_case(restart_before_admit=False)
+        bgen_same = [s for s in sent_same if s.startswith("BGEN ")]
+        self.assertTrue(any("aux=7" in s for s in bgen_same), sent_same)
+        self.assertIn("PFREE 1", sent_same)
+        self.assertIn("PFREE 7", sent_same)
+
+        sent_restarted = run_case(restart_before_admit=True)
+        bgen_restarted = [s for s in sent_restarted if s.startswith("BGEN ")]
+        self.assertTrue(bgen_restarted and all("aux=" not in s for s in bgen_restarted), sent_restarted)
+        self.assertIn("PFREE 10", sent_restarted)
+        self.assertNotIn("PFREE 7", sent_restarted)
+        self.assertNotIn("PFREE 1", sent_restarted)

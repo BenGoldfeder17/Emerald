@@ -35,11 +35,10 @@ class EngineBatch:
         self._reset_read()
         self._reset_windows()
         handle, n = self._hold_prompt(ids, embeddings)
-        held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)
+        held = {"handle": handle, "gen": self.gen, "aux": None, "aux_gen": None}
         # Prompt lookup's second source (serve/api/lookup_views.py): text the engine tokenizes and indexes, never reads.
         # Held like a prompt and named on the request's lines as aux=<handle>; an engine restart loses it (the
-        # request then runs without it, as the engine treats a handle it does not hold).
-        aux = None
+        # request then runs without it and never passes or frees a stale handle on the new engine).
         views = (sampling or {}).get("_lookup_views")
         seen = self.__dict__.setdefault("_auxtl", threading.local())
         seen.tokens, seen.ms = 0, 0.0
@@ -47,10 +46,11 @@ class EngineBatch:
             t0 = time.monotonic()
             try:
                 aux, aux_n = self._hold_prompt(PromptText(ids.tok, views, plain=[(0, len(views))]), None)
+                held["aux"], held["aux_gen"] = aux, self.gen
                 sampling = {**sampling, "_lookup_aux": aux}
                 seen.tokens, seen.ms = int(aux_n), (time.monotonic() - t0) * 1000.0
             except Exception:       # no second source: the request runs as before
-                aux = None
+                held["aux"], held["aux_gen"] = None, None
         try:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
                 max_new = ids.settle(n, int(max_new), self.max_context)
@@ -58,11 +58,12 @@ class EngineBatch:
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session, stamps=stamps)
         finally:
-            if held["gen"] == self.gen and self.alive():
+            if self.alive():
                 try:
-                    self._send(f"PFREE {held['handle']}")       # the engine drops the held prompt
-                    if aux is not None:
-                        self._send(f"PFREE {aux}")
+                    if held["gen"] == self.gen:
+                        self._send(f"PFREE {held['handle']}")       # the engine drops the held prompt
+                    if held.get("aux") is not None and held.get("aux_gen") == self.gen:
+                        self._send(f"PFREE {held['aux']}")
                 except EngineDied:
                     pass
 
@@ -71,8 +72,6 @@ class EngineBatch:
         keys = self.sampling_keys(sampling or {})
         if isinstance(ids, PromptText) and ids.clip:
             keys += " clip=1"
-        if (sampling or {}).get("_lookup_aux") is not None:     # prompt lookup's second source, by handle
-            keys += f" aux={int(sampling['_lookup_aux'])}"
         out: list[int] = []
         pending: list[int] = []
         cap_limit = left = int(max_new)
@@ -90,6 +89,8 @@ class EngineBatch:
             if held["gen"] != self.gen:             # the engine restarted while this request waited: hold it again
                 handle, _ = self._hold_prompt(ids, embeddings)
                 held.update(handle=handle, gen=self.gen)
+                if held.get("aux_gen") != self.gen:
+                    held["aux"], held["aux_gen"] = None, None
                 meet, epoch, turns, tight = [], [], set(), set()
             if match and (not meet or epoch != self.slot_epoch):
                 snap = list(self.slot_epoch)
@@ -99,7 +100,15 @@ class EngineBatch:
                 epoch = snap
 
         def gen_keys() -> str:      # a run that continues after tokens were generated tells the grammar where the prompt ends
-            return keys + (f" gprompt={n}" if out and " grammar=" in keys and " gprompt=" not in keys else "")
+            k = keys
+            aux_h = held.get("aux")
+            if aux_h is None and "aux_gen" not in held and (sampling or {}).get("_lookup_aux") is not None:
+                aux_h = int(sampling["_lookup_aux"])
+            elif aux_h is not None and held.get("aux_gen") != self.gen:
+                aux_h = None
+            if aux_h is not None:     # prompt lookup's second source, only while bound to this engine generation
+                k += f" aux={int(aux_h)}"
+            return k + (f" gprompt={n}" if out and " grammar=" in k and " gprompt=" not in k else "")
 
         def can_yield() -> bool:
             return not embeddings or self.info.get("prefill_yield_media") == 1

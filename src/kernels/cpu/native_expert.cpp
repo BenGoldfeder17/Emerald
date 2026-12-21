@@ -376,6 +376,8 @@ void native_quant_h(const NativeFmt& f, const float* h, void* dst) {
 void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
                     int r0, int r1) {
     if (f.relu2_cap > 0.f) {   // gateless: the up rows as a down product over n_embd, then the squared ReLU in place
+        float su = 1.f;
+        if (f.up_type == GGML_TYPE_NVFP4 && f.tail >= 4) std::memcpy(&su, blob + f.bytes - f.tail, 4);
         NativeFmt u = f;
         u.relu2_cap = 0.f;
         u.d_type = f.up_type;
@@ -387,9 +389,11 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
         u.tail = 0;
         native_down_rows(u, blob, act, nt, ff, r0, r1);
         const float c = f.relu2_cap;
+        const bool capped = std::isfinite(c);
         for (int t = 0; t < nt; ++t)
             for (int r = r0; r < r1; ++r) {
-                const float v = std::max(c * std::tanh(ff[t][r] / c), 0.f);
+                const float x = ff[t][r] * su;
+                const float v = capped ? std::max(c * std::tanh(x / c), 0.f) : std::max(x, 0.f);
                 ff[t][r] = v * v;
             }
         return;
