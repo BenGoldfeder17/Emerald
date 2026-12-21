@@ -1,0 +1,687 @@
+# run-scenarios.ps1 - runs the installer through scripted scenarios on a scratch copy of a release tree and checks the
+# files it writes and the text it prints. Windows PowerShell 5.1. No model is loaded and nothing large is downloaded:
+# packs are small placeholders (or sparse files of the real size), and a local stub answers for Hugging Face.
+#
+#   run-scenarios.ps1 -Tree <release zip or unzipped folder> -Work <scratch folder>
+#
+#   -InstallerDir  the installer scripts to test (default: the ones beside this folder); they replace the tree's own
+#   -Only          only the scenarios whose name matches one of these patterns
+#   -CublasDir     a folder with the two cuBLAS DLLs, when the tree has none (else 2 MB stand-ins are used)
+#   -StubEngine    use a stand-in for basalt.exe (fast; `doctor` and `config check` then prove nothing)
+#   -KeepWork      leave the scratch folder
+#
+# The scratch copy is changed in two ways: Hugging Face's address becomes the stub's, and the model catalog gets the
+# placeholders' sizes and hashes unless a scenario asks for the real ones. The installer itself has no test hook.
+# Exit code: 0 when every check passed, 1 when one failed, 2 when the test could not run.
+param(
+    [Parameter(Mandatory = $true)][string]$Tree,
+    [Parameter(Mandatory = $true)][string]$Work,
+    [string]$InstallerDir = "",
+    [string[]]$Only = @(),
+    [string]$CublasDir = "",
+    [string]$StartMenuName = "Emerald installer lane test",
+    [int]$StubPort = 18092,
+    [switch]$StubEngine,
+    [switch]$KeepWork
+)
+$ErrorActionPreference = "Stop"
+if (-not $InstallerDir) { $InstallerDir = Split-Path -Parent $PSScriptRoot }
+$InstallerDir = (Resolve-Path -LiteralPath $InstallerDir).Path
+$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+if ($StartMenuName -ieq "Emerald") { Write-Host "Refusing to use the real Start Menu folder."; exit 2 }
+$psExe = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+$programs = [Environment]::GetFolderPath("Programs")
+$menuDir = Join-Path $programs $StartMenuName
+if (Test-Path -LiteralPath $menuDir) { Write-Host "A Start Menu folder '$StartMenuName' already exists; remove it or pass -StartMenuName."; exit 2 }
+
+# ------------------------------------------------------------------ the scratch folder
+$marker = Join-Path $Work ".emerald-scenarios"
+if (Test-Path -LiteralPath $Work) {
+    if (-not (Test-Path -LiteralPath $marker) -and @(Get-ChildItem -LiteralPath $Work -Force).Count -gt 0) {
+        Write-Host "$Work exists and is not a scratch folder of this test."; exit 2
+    }
+    if (Test-Path -LiteralPath $marker) { Remove-Item -LiteralPath $Work -Recurse -Force }
+}
+New-Item -ItemType Directory -Force $Work | Out-Null
+[IO.File]::WriteAllText($marker, "")
+$Work = (Resolve-Path -LiteralPath $Work).Path
+$out = Join-Path $Work "out"; $packs = Join-Path $Work "packs"; $serveDir = Join-Path $Work "hub"; $logs = Join-Path $Work "logs"
+foreach ($d in $out, $packs, $serveDir, $logs) { New-Item -ItemType Directory -Force $d | Out-Null }
+
+if ((Test-Path -LiteralPath $Tree -PathType Leaf)) {
+    Expand-Archive -LiteralPath $Tree -DestinationPath (Join-Path $Work "zip")
+    $src = (Get-ChildItem -LiteralPath (Join-Path $Work "zip") -Directory | Select-Object -First 1).FullName
+} else { $src = (Resolve-Path -LiteralPath $Tree).Path }
+
+function New-HardLinkOrCopy([string]$From, [string]$To) {
+    if ([IO.Path]::GetPathRoot($From) -ieq [IO.Path]::GetPathRoot($To)) { New-Item -ItemType HardLink -Path $To -Target $From | Out-Null }
+    else { Copy-Item -LiteralPath $From -Destination $To }
+}
+
+# ------------------------------------------------------------------ placeholders
+$names = [ordered]@{
+    "qwen4"             = "Qwen4-35B-A3B-NVFP4.basalt"
+    "qwen4-abliterated" = "Qwen4-35B-A3B-abliterated-NVFP4.basalt"
+    "muse"              = "Muse-Glimmer-1.5-30B-NVFP4.basalt"
+    "mistral5"          = "Mistral-5-Nano-Preview-MXFP4.basalt"
+    "cascade3"          = "Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt"
+}
+$alias = @{
+    "qwen4" = "Qwen4-35B-A3B"; "qwen4-abliterated" = "Qwen4-35B-A3B-abliterated"; "muse" = "Muse-Glimmer-1.5-30B"
+    "mistral5" = "Mistral-5-Nano-Preview"; "cascade3" = "Nemotron-Labs-Cascade-3-30B-A3B"
+}
+$realSize = @{ "qwen4" = 34384266513; "qwen4-abliterated" = 34384266513; "muse" = 19307681408; "mistral5" = 59214119810; "cascade3" = 19706309635 }
+
+function New-Pack([string]$Path, [string]$Text, [int]$Bytes = 3000000) {
+    $b = New-Object byte[] $Bytes
+    $h = [Text.Encoding]::ASCII.GetBytes("BASALTMF" + $Text)
+    [Array]::Copy($h, $b, $h.Length)
+    [IO.File]::WriteAllBytes($Path, $b)
+}
+function New-SparsePack([string]$Path, [int64]$Bytes) {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $Path) | Out-Null
+    [IO.File]::WriteAllText($Path, "")
+    & fsutil sparse setflag "$Path" | Out-Null
+    $fs = [IO.File]::OpenWrite($Path)
+    try { $fs.SetLength($Bytes); $h = [Text.Encoding]::ASCII.GetBytes("BASALTMF"); $fs.Write($h, 0, 8) } finally { $fs.Close() }
+}
+foreach ($k in $names.Keys) {
+    if ($k -eq "cascade3") { New-SparsePack (Join-Path $packs $names[$k]) 1181116006 }   # the installer wants 1 GB or more
+    else { New-Pack (Join-Path $packs $names[$k]) $k }
+}
+[IO.File]::WriteAllText((Join-Path $packs ($names["qwen4"] + ".ngram")), "table of qwen4")
+$sha = @{}; foreach ($k in $names.Keys) { $sha[$k] = (Get-FileHash -LiteralPath (Join-Path $packs $names[$k])).Hash.ToLower() }
+# the stub's delta "patch" is the finished pack, and its script copies it
+$deltaBin = Join-Path $Work "basalt-p3-delta.bin"; $deltaPy = Join-Path $Work "apply_basalt_delta.py"
+Copy-Item -LiteralPath (Join-Path $packs $names["qwen4-abliterated"]) -Destination $deltaBin
+[IO.File]::WriteAllText($deltaPy, "import shutil, sys`na = dict(zip(sys.argv[1::2], sys.argv[2::2]))`nshutil.copyfile(a['--patch'], a['--dst'])`nprint('stub delta applied')`n")
+$deltaPySha = (Get-FileHash -LiteralPath $deltaPy).Hash.ToLower()
+
+$catalogPatch = @"
+
+# ---- appended by run-scenarios.ps1 to this scratch copy only
+if (`$env:EMERALD_TEST_SIZES -ne "real") {
+    foreach (`$m in `$script:ModelCatalog) {
+        if (`$m.Key -eq "qwen4")    { `$m.Size = [int64]3000000; `$m.Hashes = @("$($sha['qwen4'])") }
+        if (`$m.Key -eq "muse")     { `$m.Size = [int64]3000000; `$m.Hashes = @("$($sha['muse'])") }
+        if (`$m.Key -eq "mistral5") { `$m.Size = [int64]3000000; `$m.Hashes = @("$($sha['mistral5'])") }
+        if (`$m.Key -eq "cascade3") {
+            `$m.Size = [int64]1181116006; `$m.Hashes = @()
+            if (`$env:EMERALD_TEST_CASCADE_HASH) { `$m.Hashes = @(`$env:EMERALD_TEST_CASCADE_HASH) }
+        }
+        if (`$m.Key -eq "qwen4-abliterated") {
+            `$m.Size = [int64]3000000; `$m.Hashes = @("$($sha['qwen4-abliterated'])"); `$m.DeltaSize = [int64]3000000
+            `$m.DeltaHash = "$($sha['qwen4-abliterated'])"; `$m.DeltaBaseHash = "$($sha['qwen4'])"; `$m.DeltaScriptHash = "$deltaPySha"
+        }
+    }
+}
+"@
+
+# ------------------------------------------------------------------ building a tree
+function New-Tree([string]$Path) {
+    New-Item -ItemType Directory -Force $Path | Out-Null
+    foreach ($it in Get-ChildItem -LiteralPath $src -Force) {
+        if ($it.Name -in ".venv", "models", ".emerald", "bin", "installer") { continue }
+        Copy-Item -LiteralPath $it.FullName -Destination $Path -Recurse -Force
+    }
+    $b = Join-Path $Path "bin"; New-Item -ItemType Directory -Force $b | Out-Null
+    foreach ($f in Get-ChildItem -LiteralPath (Join-Path $src "bin") -File) {
+        if ($StubEngine -and $f.Name -ieq "basalt.exe") { Copy-Item -LiteralPath $script:stubExe -Destination (Join-Path $b "basalt.exe"); continue }
+        New-HardLinkOrCopy $f.FullName (Join-Path $b $f.Name)
+    }
+    foreach ($d in "cublas64_13.dll", "cublasLt64_13.dll") {
+        $t = Join-Path $b $d
+        if (Test-Path -LiteralPath $t) { continue }
+        if ($CublasDir) { New-HardLinkOrCopy (Join-Path (Resolve-Path -LiteralPath $CublasDir).Path $d) $t }
+        else { [IO.File]::WriteAllBytes($t, (New-Object byte[] 2000000)) }
+    }
+    $i = Join-Path $Path "installer"; New-Item -ItemType Directory -Force $i | Out-Null
+    foreach ($f in Get-ChildItem -LiteralPath $InstallerDir -File) { Copy-Item -LiteralPath $f.FullName -Destination $i }
+    foreach ($n in "install.ps1", "common.ps1") {
+        $p = Join-Path $i $n
+        $t = [IO.File]::ReadAllText($p).Replace("https://huggingface.co", "http://127.0.0.1:$StubPort")
+        if ($n -eq "common.ps1") { $t += $catalogPatch }
+        [IO.File]::WriteAllText($p, $t)
+    }
+}
+
+# ------------------------------------------------------------------ running things
+$script:root = Join-Path $Work "tree"
+$script:runNo = 0
+function Start-Script([string]$Script, [string[]]$ArgList, [string[]]$Answers, [hashtable]$Env) {
+    $script:runNo++
+    $base = Join-Path $out ("{0:000}" -f $script:runNo)
+    [IO.File]::WriteAllText("$base.in", (($Answers -join "`r`n") + "`r`n"))
+    $line = "-NoProfile -ExecutionPolicy Bypass -File `"$Script`""
+    foreach ($a in $ArgList) { $line += " " + $(if ($a -match '[\s()]') { "`"$a`"" } else { $a }) }
+    [IO.File]::WriteAllText("$base.cmd", $line)
+    $old = @{}
+    $all = @{ HF_ENDPOINT = "http://127.0.0.1:$StubPort"; EMERALD_TEST_SIZES = ""; EMERALD_TEST_CASCADE_HASH = "" }
+    foreach ($k in $Env.Keys) { $all[$k] = $Env[$k] }
+    foreach ($k in $all.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $all[$k]) }
+    try {
+        $p = Start-Process -FilePath $psExe -ArgumentList $line -WindowStyle Hidden -PassThru `
+            -RedirectStandardInput "$base.in" -RedirectStandardOutput "$base.txt" -RedirectStandardError "$base.err"
+        $null = $p.Handle
+    } finally { foreach ($k in $old.Keys) { [Environment]::SetEnvironmentVariable($k, $old[$k]) } }
+    return @{ Process = $p; Base = $base }
+}
+function Read-Shared([string]$Path) {
+    $fs = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { return (New-Object IO.StreamReader($fs)).ReadToEnd() } finally { $fs.Close() }
+}
+function Invoke-Script([string]$Script, [string[]]$ArgList = @(), [string[]]$Answers = @(), [hashtable]$Env = @{}, [int]$Seconds = 240) {
+    $r = Start-Script $Script $ArgList $Answers $Env
+    if (-not $r.Process.WaitForExit($Seconds * 1000)) {
+        & taskkill.exe /PID $r.Process.Id /T /F | Out-Null
+        throw "timed out after $Seconds s: $Script $($ArgList -join ' ') (see $($r.Base).txt)"
+    }
+    $r.Process.WaitForExit()
+    $script:text = (Read-Shared "$($r.Base).txt") + (Read-Shared "$($r.Base).err")
+    $script:code = $r.Process.ExitCode
+}
+# one run of the installer; -Models etc. go in $ArgList, typed answers in $Answers
+function Install([string[]]$ArgList = @(), [string[]]$Answers = @(), [hashtable]$Env = @{}, [int]$Seconds = 240) {
+    Invoke-Script (Join-Path $script:root "installer\install.ps1") ($ArgList + @("-StartMenuName", $StartMenuName)) $Answers $Env $Seconds
+}
+$cfgFile = { Join-Path $script:root "basalt_config.json" }
+$tomlFile = { Join-Path $script:root "deskdive.toml" }
+function Get-Cfg { return ([IO.File]::ReadAllText((& $cfgFile)) | ConvertFrom-Json) }
+function Get-Entry([string]$Key) { return @((Get-Cfg).models | Where-Object { (Split-Path -Leaf $_.model) -eq $names[$Key] })[0] }
+function Get-Aliases { return ((Get-Cfg).models | ForEach-Object { $_.alias }) -join "," }
+function Get-Toml { $p = & $tomlFile; if (Test-Path -LiteralPath $p) { return [IO.File]::ReadAllText($p) } else { return "" } }
+function Get-Baks([string]$Of = "basalt_config.json") { return @(Get-ChildItem -LiteralPath $script:root -Filter "$Of.bak-*" -File) }
+function Test-Pack([string]$Key, [string]$Suffix = "") { return (Test-Path -LiteralPath (Join-Path $script:root ("models\" + $names[$Key] + $Suffix))) }
+function Test-Link([string]$Name) { return (Test-Path -LiteralPath (Join-Path $menuDir "$Name.lnk")) }
+function Edit-Cfg([scriptblock]$Change) {
+    $c = Get-Cfg; & $Change $c
+    [IO.File]::WriteAllText((& $cfgFile), ($c | ConvertTo-Json -Depth 8))
+}
+function Test-ServerReads {   # the server's own reader accepts the file (the engine's flags are not checked here)
+    Push-Location -LiteralPath $script:root
+    try {
+        $ErrorActionPreference = "Continue"
+        $o = & (Join-Path $script:root ".venv\Scripts\python.exe") -B -m serve.config_check basalt_config.json 2>&1
+        $ok = ($LASTEXITCODE -eq 0)
+        if (-not $ok) { Write-Host "      serve.config_check: $o" }
+        return $ok
+    } finally { Pop-Location; $ErrorActionPreference = "Stop" }
+}
+function Remove-Menu {
+    if (Test-Path -LiteralPath $menuDir) {
+        foreach ($n in "Start Emerald", "Stop Emerald", "Start DeskDive", "Uninstall Emerald") {
+            $l = Join-Path $menuDir "$n.lnk"; if (Test-Path -LiteralPath $l) { Remove-Item -LiteralPath $l -Force }
+        }
+        if (@(Get-ChildItem -LiteralPath $menuDir -Force).Count -eq 0) { Remove-Item -LiteralPath $menuDir -Force }
+    }
+}
+function Reset-Tree {   # back to a fresh unzip that already has its Python environment
+    $m = Join-Path $script:root "models"; if (Test-Path -LiteralPath $m) { Remove-Item -LiteralPath $m -Recurse -Force }
+    $e = Join-Path $script:root ".emerald"
+    if (Test-Path -LiteralPath $e) { Get-ChildItem -LiteralPath $e -Force | Where-Object { $_.Name -ne "venv.stamp" } | Remove-Item -Recurse -Force }
+    Get-ChildItem -LiteralPath $script:root -File | Where-Object { $_.Name -match '^(deskdive\.toml|basalt_config\.json)' } | Remove-Item -Force
+    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile)
+    Get-ChildItem -LiteralPath $serveDir -Force | Remove-Item -Force
+    if (Test-Path -LiteralPath $script:reqLog) { Remove-Item -LiteralPath $script:reqLog -Force }
+    Remove-Menu
+}
+function Get-Requests { if (Test-Path -LiteralPath $script:reqLog) { return [IO.File]::ReadAllText($script:reqLog) } else { return "" } }
+
+# ------------------------------------------------------------------ scenarios
+$script:scenarios = [ordered]@{}
+function Scenario([string]$Name, [scriptblock]$Body) { $script:scenarios[$Name] = $Body }
+$script:results = New-Object System.Collections.ArrayList
+function Check([string]$What, $Ok) {
+    $ok = [bool]$Ok
+    [void]$script:results.Add([pscustomobject]@{ Scenario = $script:current; What = $What; Ok = $ok })
+    Write-Host ("    [{0}] {1}" -f $(if ($ok) { "pass" } else { "FAIL" }), $What) -ForegroundColor $(if ($ok) { "Gray" } else { "Red" })
+}
+$link = @("-Source", $packs, "-Link", "-NonInteractive")
+
+# ---- cases that worked before and must keep working
+Scenario "basic-one-model" {
+    Install (@("-Models", "qwen4") + $link)
+    Check "exit 0" ($code -eq 0)
+    Check "config lists Qwen4 alone, as a list" ((Get-Aliases) -eq $alias["qwen4"] -and [IO.File]::ReadAllText((& $cfgFile)) -match '"models":\s*\[')
+    Check "the pack is in models\" (Test-Pack "qwen4")
+    Check "three shortcuts, none for DeskDive" ((Test-Link "Start Emerald") -and (Test-Link "Stop Emerald") -and (Test-Link "Uninstall Emerald") -and -not (Test-Link "Start DeskDive"))
+    Check "no home-model with one model" ((Get-Cfg).server.PSObject.Properties.Name -notcontains "home-model")
+    Check "the server's reader accepts the config" (Test-ServerReads)
+}
+Scenario "picker-multi" {
+    Install @("-Source", $packs, "-Link") @("1,3", "n", "", "")
+    Check "typed '1,3' installs Qwen4 and Muse" ($code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])")
+    Check "the guest model unloads when idle" ((Get-Entry "muse").'idle-unload' -eq 60)
+    Check "home-model is Qwen4" ((Get-Cfg).server.'home-model' -eq $alias["qwen4"])
+}
+Scenario "picker-all" {
+    Install @("-Source", $packs, "-Link") @("all", "n", "", "")
+    Check "typed 'all' installs the five models" ($code -eq 0 -and @((Get-Cfg).models).Count -eq 5)
+    Check "the server's reader accepts the config" (Test-ServerReads)
+}
+Scenario "picker-none" {
+    Install @() @("none", "n", "", "")
+    Check "typed 'none' sets up the runtime only" ($code -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $root "models")))
+    Check "the shipped config is left as it was" ([IO.File]::ReadAllText((& $cfgFile)) -eq [IO.File]::ReadAllText((Join-Path $src "basalt_config.json")))
+}
+Scenario "picker-bad-number" {
+    Install @() @("9", "n")
+    Check "a bad number stops the run" ($code -eq 1 -and $text -match "Unrecognized choice '9'")
+    Check "nothing was written" (-not (Test-Link "Start Emerald") -and (Get-Baks).Count -eq 0)
+}
+Scenario "models-bad-name" {
+    Install @("-Models", "gpt-4o", "-NonInteractive")
+    Check "an unknown model name stops the run" ($code -eq 1 -and $text -match "Unknown model 'gpt-4o'")
+}
+Scenario "dry-run" {
+    $before = [IO.File]::ReadAllText((& $cfgFile))
+    Install (@("-Models", "qwen4,muse", "-DeskDive", "-DryRun") + $link)
+    Check "a dry run changes nothing" ($code -eq 0 -and [IO.File]::ReadAllText((& $cfgFile)) -eq $before -and -not (Test-Path (Join-Path $root "models")) -and -not (Test-Path (& $tomlFile)) -and -not (Test-Link "Start Emerald"))
+}
+
+# ---- REVIEW 1.1
+Scenario "rerun-adds" {
+    Install (@("-Models", "qwen4") + $link)
+    Install (@("-Models", "muse") + $link)
+    Check "adding Muse keeps Qwen4" ((Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])")
+    Check "home-model is Qwen4" ((Get-Cfg).server.'home-model' -eq $alias["qwen4"])
+    Check "the replaced file is kept as .bak-<time>" ((Get-Baks).Count -ge 1)
+    $before = [IO.File]::ReadAllText((& $cfgFile)); $n = (Get-Baks).Count
+    Install (@("-Models", "muse") + $link)
+    Check "the same run again changes nothing" ([IO.File]::ReadAllText((& $cfgFile)) -eq $before -and (Get-Baks).Count -eq $n)
+}
+Scenario "skipmodel-repair" {
+    Install (@("-Models", "muse") + $link)
+    Install @("-SkipModel", "-NonInteractive")
+    Check "-SkipModel keeps the installed model" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"])
+    Remove-Item -LiteralPath (& $cfgFile) -Force
+    Install @("-SkipModel", "-NonInteractive")
+    Check "with the config gone it lists the pack that is in models\" ((Get-Aliases) -eq $alias["muse"])
+}
+Scenario "skipmodel-fresh" {
+    Install @("-SkipModel", "-NonInteractive")
+    Check "exit 0, shipped config untouched" ($code -eq 0 -and [IO.File]::ReadAllText((& $cfgFile)) -eq [IO.File]::ReadAllText((Join-Path $src "basalt_config.json")))
+}
+Scenario "hand-edits-kept" {
+    Install (@("-Models", "qwen4,muse") + $link)
+    Edit-Cfg {
+        param($c)
+        $c.server.port = 8099
+        $c.server | Add-Member -NotePropertyName "queue-timeout" -NotePropertyValue 900
+        $c.engine.'ram-reserve-mib' = 5120
+        $c.engine | Add-Member -NotePropertyName "prompt-cache" -NotePropertyValue 3
+        $q = @($c.models | Where-Object { $_.alias -eq "Qwen4-35B-A3B" })[0]
+        $q.'max-context' = 131072
+        $q | Add-Member -NotePropertyName "mtp-window" -NotePropertyValue 16384
+        $q.PSObject.Properties.Remove("spec")
+    }
+    Install (@("-Models", "cascade3") + $link)
+    $c = Get-Cfg; $q = Get-Entry "qwen4"
+    Check "three models" (@($c.models).Count -eq 3)
+    Check "changed port kept" ($c.server.port -eq 8099)
+    Check "added server key kept" ($c.server.'queue-timeout' -eq 900)
+    Check "changed and added engine keys kept" ($c.engine.'ram-reserve-mib' -eq 5120 -and $c.engine.'prompt-cache' -eq 3)
+    Check "changed entry key kept" ($q.'max-context' -eq 131072)
+    Check "added entry key kept" ($q.'mtp-window' -eq 16384)
+    Check "a key removed by hand stays removed" ($q.PSObject.Properties.Name -notcontains "spec")
+    Check "the last screen names the changed port" ($text -match "http://127\.0\.0\.1:8099/")
+    Check "the server's reader accepts the config" (Test-ServerReads)
+    Install @("-SkipModel", "-NonInteractive", "-ResetConfig")
+    $c = Get-Cfg
+    Check "-ResetConfig goes back to the defaults and keeps the models" ($c.server.port -eq 8080 -and @($c.models).Count -eq 3 -and (Get-Entry "qwen4").'max-context' -eq 262144)
+}
+Scenario "edits-before-first-run" {
+    Edit-Cfg { param($c) $c.server.port = 8123; $c.models[0].'max-running' = 2 }
+    Install (@("-Models", "qwen4,mistral5") + $link)
+    Check "a port set in the shipped file is kept" ((Get-Cfg).server.port -eq 8123)
+    Check "an entry key set in the shipped file is kept" ((Get-Entry "qwen4").'max-running' -eq 2)
+    Check "Qwen4's own keys do not spread to Mistral 5" ((Get-Cfg).engine.PSObject.Properties.Name -notcontains "spec" -and (Get-Cfg).engine.PSObject.Properties.Name -notcontains "resident-budget-gib" -and (Get-Entry "mistral5").PSObject.Properties.Name -notcontains "spec")
+    Check "Qwen4 still has them" ((Get-Entry "qwen4").spec -eq 64 -and (Get-Entry "qwen4").'resident-budget-gib' -eq 6)
+}
+Scenario "lost-and-foreign-packs" {
+    Install (@("-Models", "qwen4,muse") + $link)
+    New-Pack (Join-Path $root "models\My-Own.basalt") "mine"
+    Edit-Cfg { param($c) $c.models += [pscustomobject]@{ model = "models/My-Own.basalt"; alias = "mine"; kv = "int8" } }
+    Remove-Item -LiteralPath (Join-Path $root ("models\" + $names["muse"])) -Force
+    Install @("-SkipModel", "-NonInteractive")
+    $a = Get-Aliases
+    Check "an entry whose pack is gone is dropped, with a line saying so" ($a -notmatch "Muse" -and $text -match "Muse-Glimmer")
+    Check "an entry of a pack the installer does not know is kept" ($a -match "mine" -and (@((Get-Cfg).models | Where-Object { $_.alias -eq "mine" })[0]).kv -eq "int8")
+}
+Scenario "remove-model" {
+    Install (@("-Models", "qwen4,muse") + $link)
+    Install @("-RemoveModel", "qwen4", "-SkipModel", "-NonInteractive")
+    Check "-RemoveModel takes Qwen4 out of the config" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"])
+    Check "its pack stays on the disk" (Test-Pack "qwen4")
+    Check "one model left: no home-model, no idle-unload" ((Get-Cfg).server.PSObject.Properties.Name -notcontains "home-model" -and (Get-Entry "muse").PSObject.Properties.Name -notcontains "idle-unload")
+    Install @("-SkipModel", "-NonInteractive")
+    Check "it does not come back by itself" ((Get-Aliases) -eq $alias["muse"])
+}
+Scenario "broken-config" {
+    [IO.File]::WriteAllText((& $cfgFile), "{ `"version`": 2, `"models`": [ ")
+    Install (@("-Models", "qwen4") + $link)
+    Check "a config that is not JSON stops the run before any change" ($code -eq 1 -and -not (Test-Pack "qwen4") -and [IO.File]::ReadAllText((& $cfgFile)) -match '^\{ "version": 2, "models": \[ $')
+}
+
+# ---- REVIEW 1.2, 1.3, 1.4, 4.4; DeskDive D5, D8
+Scenario "deskdive-default-mode" {
+    Install (@("-Models", "qwen4", "-DeskDive") + $link)
+    $t = Get-Toml
+    Check "every action is confirmed by default" ($t -match '(?m)^execution_mode = "step_confirm"')
+    Check "the text says what standard mode does not confirm" ($text -match "position" -and $text -match "standard")
+    Check "Qwen4 can see, the shortcut is there" ((Get-Entry "qwen4").vision -eq "dynamic" -and (Test-Link "Start DeskDive"))
+    Install @("-SkipModel", "-DeskDive", "-DeskDiveMode", "standard", "-NonInteractive")
+    Check "-DeskDiveMode standard changes it" ((Get-Toml) -match '(?m)^execution_mode = "standard"')
+    Install @("-SkipModel", "-DeskDive", "-DeskDiveMode", "confirm_all", "-NonInteractive")
+    Check "a mode 0.4.1 does not know is refused" ($code -ne 0 -and (Get-Toml) -match '(?m)^execution_mode = "standard"')
+}
+Scenario "deskdive-flag-without-models" {
+    Install @("-DeskDive", "-Source", $packs, "-Link") @("1", "", "", "", "")
+    Check "-DeskDive alone turns it on" ($code -eq 0 -and (Get-Toml) -ne "" -and (Test-Link "Start DeskDive"))
+    Check "and does not ask" ($text -notmatch "\[y/N\][^\n]*DeskDive|DeskDive[^\n]*\[y/N\]")
+    Reset-Tree
+    Install @("-NoDeskDive", "-Source", $packs, "-Link") @("1", "y", "y", "y", "y", "y", "y")
+    Check "-NoDeskDive keeps it off whatever is typed" ((Get-Toml) -eq "" -and -not (Test-Link "Start DeskDive"))
+}
+Scenario "deskdive-text-only" {
+    Install (@("-Models", "cascade3", "-DeskDive") + $link)
+    Check "no DeskDive without a model that can see" ($code -eq 0 -and (Get-Toml) -eq "" -and -not (Test-Link "Start DeskDive"))
+    Install (@("-Models", "cascade3") + @("-Source", $packs, "-Link")) @("y", "n", "", "", "")
+    Check "answering y, then n to adding Qwen4, leaves it off" ((Get-Toml) -eq "" -and -not (Test-Link "Start DeskDive"))
+}
+Scenario "deskdive-off-again" {
+    Install (@("-Models", "muse", "-DeskDive") + $link)
+    Check "on: Muse has image input" ((Get-Entry "muse").vision -eq "dynamic")
+    Install (@("-Models", "qwen4") + $link)
+    Check "a run that does not mention DeskDive leaves it on" ((Get-Toml) -ne "" -and (Test-Link "Start DeskDive"))
+    Install @("-SkipModel", "-NoDeskDive", "-NonInteractive")
+    Check "-NoDeskDive removes the toml (kept as .bak) and the shortcut" ((Get-Toml) -eq "" -and (Get-Baks "deskdive.toml").Count -ge 1 -and -not (Test-Link "Start DeskDive"))
+    Check "Muse's image input goes with it" ((Get-Entry "muse").PSObject.Properties.Name -notcontains "vision")
+}
+Scenario "deskdive-model-choice" {
+    Install (@("-Models", "mistral5,qwen4", "-DeskDive") + $link)
+    Check "Qwen4 is preferred to Mistral 5 whatever the order" ((Get-Toml) -match "(?m)^model = `"$([regex]::Escape($alias['qwen4']))`"" -and (Get-Toml) -notmatch "timeout_secs")
+    Check "and is the home model, first in the list" ((Get-Cfg).server.'home-model' -eq $alias["qwen4"] -and (Get-Cfg).models[0].alias -eq $alias["qwen4"])
+    Check "Mistral 5 keeps image input off" ((Get-Entry "mistral5").PSObject.Properties.Name -notcontains "vision" -and (Get-Entry "mistral5").'resident-budget-gib' -eq 6)
+    Install @("-SkipModel", "-DeskDiveModel", "mistral5", "-NonInteractive")
+    $t = Get-Toml
+    Check "-DeskDiveModel mistral5 is followed, with a longer timeout" ($t -match "(?m)^model = `"Mistral-5-Nano-Preview`"" -and $t -match "(?ms)^\[providers\.emerald\][^\[]*^timeout_secs = 120")
+    Check "it sees, with the smaller RAM tier, and is the home model" ((Get-Entry "mistral5").vision -eq "dynamic" -and (Get-Entry "mistral5").'resident-budget-gib' -eq 4 -and (Get-Cfg).server.'home-model' -eq "Mistral-5-Nano-Preview")
+    Check "the text says Muse and Mistral 5 still think briefly" ($text -match "still think")
+    Install @("-SkipModel", "-DeskDiveModel", "cascade3", "-NonInteractive")
+    Check "a model that cannot see is refused" ($code -ne 0)
+}
+Scenario "deskdive-hand-edits" {
+    Install (@("-Models", "qwen4,muse", "-DeskDive") + $link)
+    $p = & $tomlFile
+    [IO.File]::WriteAllText($p, (Get-Toml).Replace('pacing = "standard"', 'pacing = "calm"').Replace("hud_scale = 1.0", "hud_scale = 1.5") + "`r`n# my own note`r`n")
+    Edit-Cfg { param($c) $c.server.port = 8101 }
+    Install @("-SkipModel", "-NonInteractive")
+    $t = Get-Toml
+    Check "hand edits in deskdive.toml are kept" ($t -match 'pacing = "calm"' -and $t -match "hud_scale = 1\.5" -and $t -match "# my own note")
+    Check "its port follows basalt_config.json" ($t -match 'endpoint = "http://127\.0\.0\.1:8101/v1"')
+    Check "the replaced file is kept" ((Get-Baks "deskdive.toml").Count -ge 1)
+}
+Scenario "deskdive-start-check" {
+    $s = Join-Path $root "installer\start-deskdive.ps1"
+    if ([IO.File]::ReadAllText($s) -notmatch '\$CheckOnly') { Check "start-deskdive.ps1 can check without starting (-CheckOnly)" $false; return }   # never start DeskDive itself
+    Install (@("-Models", "qwen4,muse", "-DeskDive") + $link)
+    Edit-Cfg { param($c) $c.server.port = $StubPort }
+    Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
+    Check "nothing answers as Emerald: not started" ($code -eq 1 -and $text -match ":$StubPort")
+    [IO.File]::WriteAllText((Join-Path $serveDir "models.json"), '["Muse-Glimmer-1.5-30B"]')
+    Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
+    Check "the server does not list the toml's model: not started" ($code -eq 1 -and $text -match "Qwen4-35B-A3B")
+    [IO.File]::WriteAllText((Join-Path $serveDir "models.json"), '["Qwen4-35B-A3B", "Muse-Glimmer-1.5-30B"]')
+    Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
+    Check "the model is listed at the port of basalt_config.json: ready" ($code -eq 0)
+    Check "the toml's endpoint follows the port" ((Get-Toml) -match "127\.0\.0\.1:$StubPort/v1")
+}
+
+# ---- home model (4.4, muse-router 3)
+Scenario "home-order" {
+    Install (@("-Models", "mistral5,cascade3,muse") + $link)
+    Check "Muse before Cascade-3 before Mistral 5" ((Get-Aliases) -eq "$($alias['muse']),$($alias['cascade3']),$($alias['mistral5'])" -and (Get-Cfg).server.'home-model' -eq $alias["muse"])
+    Install @("-SkipModel", "-HomeModel", "cascade3", "-NonInteractive")
+    Check "-HomeModel is followed" ((Get-Cfg).server.'home-model' -eq $alias["cascade3"] -and (Get-Cfg).models[0].alias -eq $alias["cascade3"])
+    Check "the home model has no idle-unload, the others have" ((Get-Entry "cascade3").PSObject.Properties.Name -notcontains "idle-unload" -and (Get-Entry "muse").'idle-unload' -eq 60 -and (Get-Entry "mistral5").'idle-unload' -eq 60)
+    Install (@("-Models", "qwen4") + $link)
+    Check "the choice holds when a model is added" ((Get-Cfg).server.'home-model' -eq $alias["cascade3"])
+    Install @("-SkipModel", "-HomeModel", "qwen4-abliterated", "-NonInteractive")
+    Check "a home model that is not installed is refused" ($code -ne 0 -and (Get-Cfg).server.'home-model' -eq $alias["cascade3"])
+}
+Scenario "home-question" {
+    Install @("-Source", $packs, "-Link") @("1,3", "n", "muse", "n")
+    Check "with two models it asks, and takes the answer" ((Get-Cfg).server.'home-model' -eq $alias["muse"])
+}
+
+# ---- REVIEW 1.5, 4.6
+Scenario "source-is-hashed" {
+    Install (@("-Models", "qwen4,cascade3") + $link)
+    $st = [IO.File]::ReadAllText((Join-Path $root ".emerald\models.verified.json"))
+    Check "a linked pack's hash is recorded" ($st -match $sha["qwen4"])
+    Install (@("-Models", "cascade3") + $link)
+    Check "a pack checked by its header only is not called verified" ($text -notmatch "(?i)cascade[^\n]*verified" -and $text -notmatch "already installed and verified")
+    Install (@("-Models", "cascade3") + $link) @() @{ EMERALD_TEST_CASCADE_HASH = $sha["cascade3"] }
+    Check "once the catalog pins a hash for it, it is hashed" ([IO.File]::ReadAllText((Join-Path $root ".emerald\models.verified.json")) -match $sha["cascade3"] -and $text -match "SHA-256")
+}
+Scenario "source-wrong-content" {
+    $bad = Join-Path $Work "badpacks"; New-Item -ItemType Directory -Force $bad | Out-Null
+    New-Pack (Join-Path $bad $names["muse"]) "not the real muse"
+    Install @("-Models", "muse", "-Source", $bad, "-Link", "-NonInteractive")
+    Check "a wrong pack from -Source is refused" ($code -eq 1 -and -not (Test-Pack "muse"))
+    Check "the source file is still there" (Test-Path -LiteralPath (Join-Path $bad $names["muse"]))
+}
+Scenario "present-wrong-content" {
+    New-Item -ItemType Directory -Force (Join-Path $root "models") | Out-Null
+    New-Pack (Join-Path $root ("models\" + $names["muse"])) "zeros with the right header"
+    Install @("-Models", "muse", "-NonInteractive")
+    Check "a file with the right size and header but other content is refused" ($code -eq 1 -and -not (Test-Pack "muse"))
+}
+Scenario "zeros-of-the-real-size" {
+    New-SparsePack (Join-Path $root ("models\" + $names["muse"])) $realSize["muse"]
+    Install @("-Models", "muse", "-NonInteractive") @() @{ EMERALD_TEST_SIZES = "real" } 600
+    Check "19.3 GB of zeros behind the header is refused" ($code -eq 1 -and -not (Test-Pack "muse"))
+    Check "the wait is announced" ($text -match "minute")
+}
+Scenario "hash-interrupted" {
+    New-SparsePack (Join-Path $root ("models\" + $names["muse"] + ".part")) $realSize["muse"]   # a finished download, not hashed yet
+    $r = Start-Script (Join-Path $root "installer\install.ps1") @("-Models", "muse", "-NonInteractive", "-StartMenuName", $StartMenuName) @() @{ EMERALD_TEST_SIZES = "real" }
+    $end = (Get-Date).AddSeconds(90); $seen = $false
+    while ((Get-Date) -lt $end -and -not $r.Process.HasExited) { if ((Read-Shared "$($r.Base).txt") -match "hashing") { $seen = $true; break }; Start-Sleep -Milliseconds 200 }
+    if (-not $r.Process.HasExited) { & taskkill.exe /PID $r.Process.Id /T /F | Out-Null }
+    Check "the run was cut off while hashing" $seen
+    Check "the download still has its .part name" ((Test-Pack "muse" ".part") -and -not (Test-Pack "muse"))
+}
+Scenario "download" {
+    Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $serveDir
+    Install @("-Models", "muse", "-NonInteractive")
+    Check "a download is hashed and installed" ($code -eq 0 -and (Test-Pack "muse") -and -not (Test-Pack "muse" ".part") -and (Get-Aliases) -eq $alias["muse"])
+    Reset-Tree
+    New-Pack (Join-Path $serveDir $names["muse"]) "damaged"
+    Install @("-Models", "muse", "-NonInteractive")
+    Check "a damaged download never gets the pack's name" ($code -eq 1 -and -not (Test-Pack "muse"))
+    Check "and is not continued next time" (-not (Test-Pack "muse" ".part"))
+}
+Scenario "download-fallback" {
+    Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $serveDir
+    [IO.File]::WriteAllText((Join-Path $serveDir ($names["muse"] + ".refuse")), "emerald-installer")
+    Install @("-Models", "muse", "-NonInteractive")
+    Check "huggingface_hub takes over when the plain download fails" ($code -eq 0 -and (Test-Pack "muse") -and $text -match "huggingface_hub")
+    Check "and leaves no download folder behind" (@(Get-ChildItem -LiteralPath (Join-Path $root "models") -Force).Count -eq 1)
+}
+Scenario "delta" {
+    foreach ($f in $deltaBin, $deltaPy, (Join-Path $packs $names["qwen4-abliterated"])) { Copy-Item -LiteralPath $f -Destination $serveDir }
+    Install (@("-Models", "qwen4") + $link)
+    Install @("-Models", "qwen4-abliterated", "-NonInteractive")
+    Check "the 4.2 GB delta is used on a Qwen4 that came by -Source" ($code -eq 0 -and (Test-Pack "qwen4-abliterated") -and (Get-Requests) -match "basalt-p3-delta\.bin" -and (Get-Requests) -notmatch "abliterated-NVFP4")
+    Reset-Tree
+    Copy-Item -LiteralPath $deltaBin -Destination $serveDir
+    [IO.File]::WriteAllText((Join-Path $serveDir "apply_basalt_delta.py"), "open('models/ran-the-wrong-script', 'w').close()`n")
+    Install (@("-Models", "qwen4") + $link)
+    Install @("-Models", "qwen4-abliterated", "-NonInteractive")
+    Check "another delta script than the pinned one is refused and not run" ($code -eq 1 -and -not (Test-Path (Join-Path $root "models\ran-the-wrong-script")) -and $text -match "apply_basalt_delta")
+}
+
+# ---- REVIEW 1.6, 4.5
+Scenario "disk-space" {
+    $big = Join-Path $Work "bigpacks"
+    if (-not (Test-Path -LiteralPath $big)) { New-SparsePack (Join-Path $big $names["qwen4"]) $realSize["qwen4"] }
+    $real = @{ EMERALD_TEST_SIZES = "real" }
+    Install @("-Models", "qwen4", "-Source", $big, "-Link", "-DryRun", "-NonInteractive") @() $real
+    $need = if ($text -match "need about (\d+) GB") { [int]$Matches[1] } else { 0 }
+    Check "the 11.5 GB table copy and the 4 GiB floor are counted ($need GB)" ($need -ge 15 -and $need -le 17)
+    [IO.File]::WriteAllText((Join-Path $big ($names["qwen4"] + ".ngram")), "table")
+    Install @("-Models", "qwen4", "-Source", $big, "-Link", "-DryRun", "-NonInteractive") @() $real
+    $need = if ($text -match "need about (\d+) GB") { [int]$Matches[1] } else { 0 }
+    Check "not when the source's copy is linked too ($need GB)" ($need -ge 1 -and $need -le 2)
+    Install (@("-Models", "qwen4") + $link)
+    Check "-Link links <pack>.ngram as well" (Test-Pack "qwen4" ".ngram")
+    Check "INSTALL.txt says the real footprint" ([IO.File]::ReadAllText((Join-Path $root "installer\INSTALL.txt")) -match "11\.5 GB")
+}
+
+# ---- REVIEW 1.7
+Scenario "names-on-last-screen" {
+    Install (@("-Models", "qwen4,muse") + $link)
+    $tail = $text.Substring([Math]::Max(0, $text.IndexOf("Emerald is installed.")))
+    Check "the last screen lists the exact names" ($tail -match "(?m)^\s*Qwen4-35B-A3B\b" -and $tail -match "(?m)^\s*Muse-Glimmer-1\.5-30B\b")
+}
+
+# ---- REVIEW 4.7, 4.14, 4.15, 4.16
+Scenario "choices" {
+    Install (@("-Models", "qwen4,qwen4-abliterated,muse,mistral5") + $link)
+    $q = Get-Entry "qwen4"; $a = Get-Entry "qwen4-abliterated"; $m = Get-Entry "muse"; $n = Get-Entry "mistral5"
+    Check "embedding-gpu in both Qwen4 entries and no other" ($q.'embedding-gpu' -eq $true -and $a.'embedding-gpu' -eq $true -and $m.PSObject.Properties.Name -notcontains "embedding-gpu")
+    Check "image input on for the two Qwen4, off for the others" ($q.vision -eq "dynamic" -and $a.vision -eq "dynamic" -and $m.PSObject.Properties.Name -notcontains "vision" -and $n.PSObject.Properties.Name -notcontains "vision")
+    Check "disk cache 8 GiB" ((Get-Cfg).engine.'conversation-cache-disk-mib' -eq 8192)
+    Install @("-SkipModel", "-NoVision", "-NonInteractive")
+    Check "-NoVision turns it off" ((Get-Entry "qwen4").PSObject.Properties.Name -notcontains "vision")
+    Install @("-SkipModel", "-NonInteractive")
+    Check "and it stays off" ((Get-Entry "qwen4").PSObject.Properties.Name -notcontains "vision")
+    Install (@("-Models", "muse", "-Vision") + $link)
+    Check "-Vision with -Models muse is for Muse" ((Get-Entry "muse").vision -eq "dynamic" -and (Get-Entry "qwen4").PSObject.Properties.Name -notcontains "vision")
+    Install @("-SkipModel", "-DiskCacheGiB", "20", "-NonInteractive")
+    Check "-DiskCacheGiB is followed" ((Get-Cfg).engine.'conversation-cache-disk-mib' -eq 20480)
+    Check "the server's reader accepts the config" (Test-ServerReads)
+}
+Scenario "one-million" {
+    Install (@("-Models", "qwen4,muse,mistral5", "-Context", "1m") + $link)
+    $q = Get-Entry "qwen4"; $m = Get-Entry "muse"; $e = (Get-Cfg).engine
+    Check "Qwen4 as in basalt_config.long-context.json" ($q.'max-context' -eq 1048576 -and $q.kv -eq "nvfp4" -and $q.'ple-io' -eq "direct")
+    Check "disk cache 32 GiB with its queue" ($e.'conversation-cache-disk-mib' -eq 32768 -and $e.'conversation-cache-disk-queue-mib' -eq 12288)
+    Check "Muse at 1M" ($m.'max-context' -eq 1048576 -and $m.kv -in "nvfp4", "int8")
+    Check "Mistral 5 stays at 262K" ((Get-Entry "mistral5").'max-context' -eq 262144)
+    Install @("-SkipModel", "-NonInteractive")
+    Check "a later run keeps 1M" ((Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Entry "qwen4").kv -eq "nvfp4")
+    Check "the server's reader accepts the config" (Test-ServerReads)
+    Install @("-SkipModel", "-Context", "262k", "-NonInteractive")
+    $q = Get-Entry "qwen4"
+    Check "-Context 262k goes back" ($q.'max-context' -eq 262144 -and $q.kv -eq "int8" -and $q.PSObject.Properties.Name -notcontains "ple-io" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 8192)
+    Install @("-SkipModel", "-Context", "2m", "-NonInteractive")
+    Check "another size is refused" ($code -ne 0)
+}
+Scenario "advanced-questions" {
+    Install @("-Source", $packs, "-Link") @("1", "n", "n")
+    Check "answering n leaves the defaults" ($code -eq 0 -and $text -match "Change advanced settings\?" -and (Get-Entry "qwen4").'max-context' -eq 262144)
+    Reset-Tree
+    Install @("-Source", $packs, "-Link") @("1", "n", "y", "1m", "n", "16")
+    Check "context, image input and disk cache are asked" ((Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Entry "qwen4").PSObject.Properties.Name -notcontains "vision" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 16384)
+}
+
+# ---- REVIEW 1.8, 1.11
+Scenario "small-ones" {
+    Install (@("-Models", "cascade3") + $link)
+    Check "Cascade-3's licence is shown" ($text -match "OpenMDW-1\.1" -and $text -match "openmdw\.ai/license/1-1")
+    Reset-Tree
+    Install @("-Source", $packs, "-Link") @("none", "n", "n")
+    Check "the menu does not promise 1M for Cascade-3" ($text -match "model card says 1M" -and $text -notmatch "auto-caps")
+    Install @("-Models", "qwen4", "-Source", (Join-Path $Work "no-such-folder"), "-NonInteractive")
+    Check "a -Source that does not exist stops the run" ($code -eq 1 -and (Get-Requests) -eq "")
+    $deep = Join-Path $Work "deep\a\b"; New-Item -ItemType Directory -Force $deep | Out-Null
+    if (-not (Test-Path -LiteralPath (Join-Path $deep $names["muse"]))) { Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $deep }
+    Install @("-Models", "muse", "-Source", (Join-Path $Work "deep"), "-Link", "-NonInteractive")
+    Check "-Source is searched below its first level" ($code -eq 0 -and (Test-Pack "muse"))
+    Install @("-Models", "muse", "-Contxt", "1m", "-NonInteractive")
+    Check "a misspelt switch is refused" ($code -ne 0)
+}
+Scenario "x64-terminal" {
+    $o = Join-Path $out "x64.txt"
+    # a terminal that runs as x64 under Prism (Git Bash, some editors) hands that on to its children
+    & cmd.exe /c "start `"`" /b /wait /machine amd64 `"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'installer\install.ps1')`" -SkipModel -NonInteractive -DryRun -StartMenuName `"$StartMenuName`" > `"$o`" 2>&1"
+    $t = [IO.File]::ReadAllText($o)
+    Check "an x64 terminal on this ARM64 machine is not taken for an x64 Windows" ($t -match "Windows on ARM64" -and $t -match "Dry run finished")
+}
+Scenario "link-other-drive" {
+    $letter = @("Y", "X", "W", "V", "U", "T") | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
+    & subst.exe "${letter}:" $packs
+    try {
+        Install @("-Models", "muse", "-Source", "${letter}:\", "-Link", "-NonInteractive")
+        Check "-Link from another drive says it copies" ($code -eq 0 -and $text -match "\[WARN\][^\n]*-Link" -and (Test-Pack "muse"))
+    } finally { & subst.exe "${letter}:" /D }
+}
+
+# ---- everything once in a folder with spaces and parentheses, then uninstall
+Scenario "odd-path-and-uninstall" {
+    $keep = $script:root
+    $script:root = Join-Path $Work "My Emerald (test) folder"
+    try {
+        New-Tree $script:root
+        Install (@("-Models", "qwen4,muse", "-DeskDive") + $link) @() @{} 600
+        Check "installs in a folder with spaces and parentheses" ($code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])" -and (Test-Link "Start DeskDive"))
+        Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-Yes")
+        Check "uninstall removes shortcuts, environment, DLLs and the toml" ($code -eq 0 -and -not (Test-Path -LiteralPath $menuDir) -and -not (Test-Path (Join-Path $script:root ".venv")) -and -not (Test-Path (Join-Path $script:root ".emerald")) -and -not (Test-Path (Join-Path $script:root "bin\cublas64_13.dll")) -and (Get-Toml) -eq "")
+        Check "and keeps the packs" ((Test-Pack "qwen4") -and (Test-Pack "muse"))
+        Check "it says what stays outside the folder" ($text -match "\.cache\\basalt" -and $text -match "\.config\\deskdive")
+        Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-RemoveModel")
+        Check "-RemoveModel deletes the links, not the source packs" (-not (Test-Pack "qwen4") -and -not (Test-Pack "qwen4" ".ngram") -and (Test-Path (Join-Path $packs $names["qwen4"])))
+    } finally { $script:root = $keep }
+}
+
+# ------------------------------------------------------------------ run
+$script:reqLog = Join-Path $logs "requests.log"
+$script:stub = $null
+$script:stubExe = Join-Path $Work "stub-basalt.exe"
+$t0 = Get-Date
+try {
+    if ($StubEngine) {
+        Add-Type -OutputType ConsoleApplication -OutputAssembly $script:stubExe -TypeDefinition `
+            'public static class P { public static int Main(string[] a) { System.Console.WriteLine("stub engine: " + string.Join(" ", a)); return 0; } }'
+    }
+    Write-Host "scratch: $Work"
+    Write-Host "installer under test: $InstallerDir"
+    New-Tree $script:root
+    Write-Host "building the Python environment once"
+    Push-Location -LiteralPath $script:root
+    try {
+        $ErrorActionPreference = "Continue"
+        & uv sync --locked --group installer 2>&1 | ForEach-Object { "$_" } | Out-File (Join-Path $logs "uv.log")
+        if ($LASTEXITCODE -ne 0) { Write-Host "uv sync failed; see $logs\uv.log"; exit 2 }
+    } finally { Pop-Location; $ErrorActionPreference = "Stop" }
+    $stamp = ((Get-FileHash -LiteralPath (Join-Path $root "pyproject.toml")).Hash + (Get-FileHash -LiteralPath (Join-Path $root "uv.lock")).Hash)
+    New-Item -ItemType Directory -Force (Join-Path $root ".emerald") | Out-Null
+    [IO.File]::WriteAllText((Join-Path $root ".emerald\venv.stamp"), $stamp)
+    $script:stub = Start-Process -FilePath (Join-Path $root ".venv\Scripts\python.exe") -WindowStyle Hidden -PassThru `
+        -ArgumentList "-I `"$(Join-Path $PSScriptRoot 'stub_server.py')`" $StubPort `"$serveDir`" `"$($script:reqLog)`"" -RedirectStandardError (Join-Path $logs "stub.err")
+    Start-Sleep -Seconds 1
+    if ($script:stub.HasExited) { Write-Host "the stub server did not start; see $logs\stub.err"; exit 2 }
+
+    foreach ($name in $script:scenarios.Keys) {
+        if ($Only.Count -gt 0 -and -not ($Only | Where-Object { $name -like $_ })) { continue }
+        $script:current = $name
+        Write-Host ("  {0} (runs from {1:000})" -f $name, ($script:runNo + 1)) -ForegroundColor Cyan
+        try { Reset-Tree; & $script:scenarios[$name] }
+        catch { Check "no error: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" $false }
+    }
+} finally {
+    # the venv's python.exe is a launcher: end its child as well
+    if ($script:stub -ne $null -and -not $script:stub.HasExited) { & taskkill.exe /PID $script:stub.Id /T /F | Out-Null }
+    Remove-Menu
+}
+$bad = @($script:results | Where-Object { -not $_.Ok })
+Write-Host ""
+Write-Host ("{0} checks in {1} scenarios, {2} failed, {3:N0} s, {4} installer runs" -f $script:results.Count,
+    @($script:results | Select-Object -ExpandProperty Scenario -Unique).Count, $bad.Count, ((Get-Date) - $t0).TotalSeconds, $script:runNo)
+foreach ($b in $bad) { Write-Host ("  FAILED {0}: {1}" -f $b.Scenario, $b.What) -ForegroundColor Red }
+if ($bad.Count -gt 0) { Write-Host "The transcripts are in $out"; exit 1 }
+if (-not $KeepWork) { Remove-Item -LiteralPath $Work -Recurse -Force }
+exit 0
