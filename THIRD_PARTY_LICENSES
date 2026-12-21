@@ -684,6 +684,9 @@ This software is provided by the copyright holders and contributors “as is” 
 DeskDive (https://github.com/lymvista/DeskDive), v0.4.1 (commit 91ef8479)
 Optional native Rust desktop observation and control runtime shipped in
 bin/deskdive.exe (dual-licensed under MIT or Apache-2.0; distributed here under MIT).
+The notices of everything linked into that program (230 crates, Rust's standard
+library) and DeskDive's own NOTICE and third-party texts are in
+THIRD_PARTY_LICENSES.deskdive.txt.
 ================================================================================
 
 MIT License
