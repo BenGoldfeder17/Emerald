@@ -43,7 +43,7 @@ void PromptPath::layout(Carve& c, const Geometry& g) {
     a4_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) std::max(E, qd))), a4d_ = c.take<uint8_t>(fp4d::act_bytes((int64_t) C, (int64_t) F));
     gs_ = c.take<float>(C), gsd_ = c.take<float>(C);
     // product()'s bf16 matrix: the drafter's (its fc blocks [E][E] the largest), with --prompt-a16 also qgkv [2 qd + 2 kd][E]
-    const bool a16 = prompt_a16();
+    const bool a16 = prompt_a16() != 0;
     wb_ = c.take<uint16_t>(std::max(g.draft.layers > 0 ? E * E : 0, a16 ? (2 * qd + 2 * kd) * E : 0));
     a16_ = c.take<uint16_t>(a16 ? C * std::max(E, qd) : 0);
     blas_ws_ = c.take<uint8_t>(kBlasWorkspace);
@@ -199,10 +199,11 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
     const int E = g.n_embd;
     const int64_t qd = (int64_t) g.n_head * g.hd, kd = (int64_t) g.n_kv * g.hd, QG = 2 * qd + 2 * kd, F = g.n_ff;
     // a layer's attention input, its norm on the card of the layer before (model.cpp): the next layer's at a layer's end;
-    // --prompt-a16 (one card): as bf16 rows, the norm as decode's first layer packs it
-    const bool a16 = prompt_a16();
+    // --prompt-a16 (one card): as bf16 rows (all layers, or global layers only when mode == 2)
+    const int a16_mode = prompt_a16();
+    const auto layer_a16 = [&](int l) { return a16_mode == 1 || (a16_mode == 2 && !g.swa[(size_t) l]); };
     const auto attn_input = [&](int l) {
-        if (a16) wg::norm_pack(x_, m.layer(l).attn_norm, g.rms_eps, E, rows, a16_, nullptr, st);
+        if (layer_a16(l)) wg::norm_pack(x_, m.layer(l).attn_norm, g.rms_eps, E, rows, a16_, nullptr, st);
         else fp4d::rms_norm_quantize(x_, m.layer(l).attn_norm, g.rms_eps, rows, E, a4_, gs_, nullptr, st);
     };
     if (l0 == 0) attn_input(0);
@@ -215,6 +216,7 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
         }
         const LayerWeights& w = m.layer(l);
         const LayerShape& s = w.sh;
+        const bool a16 = layer_a16(l);
         // the attention's products W4A4: their inputs (the normed residual, from the layer before; the gated attention)
         // rounded to NVFP4 with per-token scales; --prompt-a16: A16, bf16 inputs on the BF16 tensor cores
         if (a16) product(w.qgkv, qg_, QG, a16_, rows, st);

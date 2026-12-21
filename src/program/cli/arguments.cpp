@@ -302,7 +302,17 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     case Flag::kv: o.kv = text; break;
     case Flag::kv_resident: o.kv_resident = v.number; break;
     case Flag::embedding_gpu: o.embedding_gpu = true; break;
-    case Flag::prompt_a16: o.prompt_a16 = true; break;
+    case Flag::prompt_a16: {
+        o.prompt_a16 = 1;
+        if (args.peek() != nullptr) {
+            const std::string m = args.peek();
+            if (m == "all" || m == "global" || m == "off") {
+                args.take();
+                o.prompt_a16 = m == "global" ? 2 : m == "all" ? 1 : 0;
+            }
+        }
+        break;
+    }
     case Flag::ple_io: o.ple_io = text; o.ple_io_given = true; break;
     case Flag::spec: o.spec = (int) v.number; o.spec_given = true; break;
     case Flag::spec_oracle: o.spec_oracle = text; break;

@@ -36,7 +36,8 @@ void set_lone_rows(const model::LoadRequest& req);
 /// --prompt-a16 (Emerald): a prompt chunk's attention projections against bf16 activations (A16, as decode runs them) on
 /// the BF16 tensor cores instead of W4A4 (prompt.hpp). One value for the process, set from the load request as
 /// lone_rows is (the prompt path's buffers are sized by it); one card only.
-bool prompt_a16();
+/// --prompt-a16: 0 off, 1 all layers A16, 2 global layers only A16. Set by plan() and plan_memory() as lone_rows is.
+int prompt_a16();
 void set_prompt_a16(const model::LoadRequest& req);
 
 /// An NVFP4 matrix [rows][K] in planes (kernels/nvfp4_planes.hpp) and its device FP32 tensor scale.

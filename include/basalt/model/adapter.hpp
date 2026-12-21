@@ -129,7 +129,7 @@ struct LoadRequest {
     int64_t kv_resident = 0;          ///< --kv-resident: K/V cells per attention layer kept in VRAM (0: all)
     int64_t kv_floor = 0;             ///< --kv-pool: the KV held from start as a floor, in tokens (core::kKvFloorFull: all of it); 0: none, the pool is elastic
     bool embedding_gpu = false;       ///< --embedding-gpu: qwen35/qwen35moe/qwen4exp keep their token embedding on the main card, not in page-locked RAM
-    bool prompt_a16 = false;          ///< --prompt-a16: museglimmer's prompt chunks run the attention projections A16, as decode
+    int prompt_a16 = 0;               ///< --prompt-a16: 0 off, 1 all layers A16, 2 global layers only A16 (museglimmer)
     int diag_rows = 0;                ///< diagnostic: rows of one forward call of a prompt (0: the model's own chunk)
     bool diag_mtp_drafter = false;    ///< diagnostic: a dense pack's MTP layer drafts even where it also has a block drafter
 };

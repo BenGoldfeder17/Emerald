@@ -78,10 +78,10 @@ void set_lone_rows(const model::LoadRequest& req) {
 }
 
 namespace {
-std::atomic<bool> g_prompt_a16{false};
+std::atomic<int> g_prompt_a16{0};
 }  // namespace
 
-bool prompt_a16() { return g_prompt_a16.load(std::memory_order_relaxed); }
+int prompt_a16() { return g_prompt_a16.load(std::memory_order_relaxed); }
 
 void set_prompt_a16(const model::LoadRequest& req) { g_prompt_a16.store(req.prompt_a16, std::memory_order_relaxed); }
 

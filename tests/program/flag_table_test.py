@@ -64,6 +64,10 @@ CASES = [
     ("-", ["--gpu-wait", "bad"], 2, "--gpu-wait: auto, spin, yield, block or lazy"),
     ("museglimmer", ["--prompt-cache-tail", "0"], None, "prompt_cache_tail=0"),         # a flag of some models
     ("mistral5", ["--prompt-cache-tail", "1"], None, "prompt_cache_tail=1"),
+    ("museglimmer", ["--prompt-a16"], None, "prompt_a16=1"),
+    ("museglimmer", ["--prompt-a16", "global"], None, "prompt_a16=2"),
+    ("mistral5", ["--route-prior"], None, "route.prior=-1"),
+    ("mistral5", ["--route-tail-skip"], None, "route.tail_skip=-1"),
     ("qwen4exp", ["--prompt-cache-tail", "2"], 2, "unknown argument: --prompt-cache-tail"),
     ("-", ["--max-running", "2"], None, "max_running=2"),                             # a flag of every model but two
     ("ernie55", ["--max-running", "2"], 2, "unknown argument: --max-running"),
