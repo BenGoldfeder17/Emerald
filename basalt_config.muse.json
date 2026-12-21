@@ -3,6 +3,7 @@
   "models": [
     {
       "model": "models/Muse-Glimmer-1.5-30B-NVFP4.basalt",
+      "alias": "Muse-Glimmer-1.5-30B",
       "gpu": "0",
       "max-context": 262144,
       "kv": "int8",
