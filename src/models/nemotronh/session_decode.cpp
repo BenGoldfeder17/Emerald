@@ -30,7 +30,7 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
             continue;
         }
         const int32_t* p = draw(r, t0, head, err, stream_);
-        if (!p || core::window_sync::host_sync(stream_) != cudaSuccess)
+        if (!p || core::window_sync::host_sync(stream_, lazy_win_[(size_t) n]) != cudaSuccess)
             return {model::Status::Error, "nemotronh: the pick failed"};
         if (r.row_tokens) std::copy(p, p + n, r.row_tokens + t0);
         if (last && r.next_token) *r.next_token = p[head - 1];

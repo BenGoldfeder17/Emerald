@@ -6,6 +6,7 @@
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/expert_map.hpp"
+#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/graph.hpp"
 #include "basalt/core/head_draws.hpp"
 #include "basalt/core/on_device.hpp"
@@ -33,6 +34,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -204,6 +206,10 @@ private:
     bk::SamplerParams sampling_;
     int head_rows_ = 0;
     int64_t lookups_ = 0;
+    // --gpu-wait lazy: what the waits foretell, a decode window's by its rows and a prompt chunk's by its 128-row class (a
+    // short part behind a long one must not sleep the long one's time)
+    std::array<core::LazyWait, kRows + 1> lazy_win_{};
+    std::array<core::LazyWait, kChunk / 128 + 1> lazy_prompt_{};
 };
 
 }  // namespace basalt::models::nemotronh

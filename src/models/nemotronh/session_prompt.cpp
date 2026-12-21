@@ -31,7 +31,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
             } catch (const std::exception& e) {
                 return {model::Status::Error, std::string("nemotronh: the prompt: ") + e.what()};
             }
-            if (!check(err) || cudaStreamSynchronize(stream_) != cudaSuccess)
+            if (!check(err) || core::stream_sync(stream_, lazy_prompt_[(size_t) ((n + 127) / 128)], std::max(50.0, 2.0 * n)) != cudaSuccess)
                 return {model::Status::Error, "nemotronh: the prompt failed"};
             hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
             win_pos_ = at + n;
