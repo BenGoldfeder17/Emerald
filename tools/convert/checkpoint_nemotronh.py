@@ -330,9 +330,9 @@ class Plan:
         self.tensors[sname] = Tensor(sname, "F32", src, "scale", [1], {"base_row": base_row, "src_rows": src_rows})
 
     # Tensors stored in the checkpoint in their pack form (BF16 -> BF16, F32 -> F32, or a row slice of one) are copied
-    # from their bytes. The older path widened them to float64 and rounded back: the same bytes for every finite BF16
-    # value (to be proved on all 65536 codes in test_checkpoint_nemotronh), but a transient of about 15 GB for
-    # Cascade-3's 704 MB embedding. False brings the older path back (for a byte-for-byte comparison of the two packs).
+    # from their bytes. The older path widened them to float64 and rounded back: the same bytes for every finite value
+    # (test_checkpoint_nemotronh goes through all BF16 codes), but many times the size of Cascade-3's 704 MB embedding
+    # in memory. False brings the older path back, to compare the two packs.
     raw_copy = True
 
     def part(self, name):

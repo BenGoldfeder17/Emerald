@@ -221,6 +221,85 @@ class NemotronHConvertTest(unittest.TestCase):
             self.assertGreater(tail[2], 0.0)
             self.assertEqual(tail[3], 0.0)
 
+    def test_every_finite_bf16_code_survives_the_float64_round_trip(self):
+        """float_bytes widens BF16 to float64 and rounds back; part() copies the bytes. They agree for every code that is
+        a number: both zeros, all subnormals and the largest values. Codes with all exponent bits set are refused."""
+        u = np.arange(65536, dtype=np.uint32).astype("<u2")
+        finite = (u & 0x7F80) != 0x7F80
+        x = NH.S._bf16_to_f32(u[finite])
+        np.testing.assert_array_equal(Q.bf16_round(x.astype(np.float64)), u[finite])
+        self.assertEqual(int((~finite).sum()), 256)              # 2 infinities and 254 NaN codes
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / "codes"
+            f.write_bytes(u[finite].tobytes())
+            NH._refuse_non_finite(f, 0, f.stat().st_size, "BF16", "codes", step=1000)
+            for code in u[~finite]:
+                f.write_bytes(np.array([0x3F80, 0x8000, 1, code], dtype="<u2").tobytes())
+                with self.assertRaises(NH.S.ConvertError):
+                    NH._refuse_non_finite(f, 0, 8, "BF16", "codes", step=4)
+                self.assertFalse(np.isfinite(NH.S._bf16_to_f32(np.array([code], "<u2"))).any())
+            for bits in (0x7F800000, 0xFF800000, 0x7FC00001, 0x7F800001):
+                f.write_bytes(np.array([1, bits], dtype="<u4").tobytes())
+                with self.assertRaises(NH.S.ConvertError):
+                    NH._refuse_non_finite(f, 0, 8, "F32", "codes")
+
+    def _pack(self, ck_dir: Path, out: Path, raw_copy: bool) -> bytes:
+        def die(msg):
+            raise NH.S.ConvertError(msg)
+        old, NH.Plan.raw_copy = NH.Plan.raw_copy, raw_copy
+        try:
+            NH.build(SimpleNamespace(checkpoint=str(ck_dir), out=str(out), name="Cascade3-Tiny", workers=1, force=True),
+                     Job, fingerprint, die)
+        finally:
+            NH.Plan.raw_copy = old
+        return out.read_bytes()
+
+    def test_raw_copy_writes_the_same_pack(self):
+        """Copied BF16 and F32 tensors: the same pack, byte for byte, as through float_bytes, with an embedding that
+        holds every finite BF16 code. The embedding is handed over as a range of the file and is never read whole."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ck_dir = Path(tmp) / "ck"
+            ck_dir.mkdir()
+            make_synthetic_checkpoint(ck_dir, pattern="ME*-M", ff_exp=120)
+            st = ck_dir / "model.safetensors"
+            emb = NH.C.Checkpoint(ck_dir, single=True).t["backbone.embeddings.weight"]
+            u = np.arange(65536, dtype=np.uint32).astype("<u2")
+            u[(u & 0x7F80) == 0x7F80] = 0x8000
+            self.assertEqual(emb[4], u.nbytes)
+            with open(st, "r+b") as f:
+                f.seek(emb[1])
+                f.write(u.tobytes())
+            new = self._pack(ck_dir, Path(tmp) / "new.basalt", True)
+            old = self._pack(ck_dir, Path(tmp) / "old.basalt", False)
+            self.assertEqual(new, old)
+            self.assertEqual(new, self._pack(ck_dir, Path(tmp) / "again.basalt", True))        # reproducible
+            self.assertIn(u.tobytes(), new)
+            plan = NH.Plan(NH.C.Checkpoint(ck_dir, single=True))
+            copied = [n for n, t in plan.tensors.items() if t.form != "F8_E4M3" and isinstance(plan.part(n), tuple)]
+            for n in ("token_embd.weight", "output_norm.weight", "blk.0.mamba_dt.weight", "blk.0.ssm_conv1d.weight",
+                      "blk.1.ffn_gate_inp.weight"):
+                self.assertIn(n, copied)
+            for n in ("blk.0.ssm_a", "output.scale", "blk.0.mamba_in.scale"):        # worked out, not copied
+                self.assertNotIn(n, copied)
+
+    def test_non_finite_values_are_refused(self):
+        for src, dt, bits in (("backbone.embeddings.weight", "<u2", 0x7FC0), ("backbone.embeddings.weight", "<u2", 0xFF80),
+                              ("backbone.layers.0.mixer.in_proj.weight", "<u2", 0x7F81),
+                              ("backbone.norm_f.weight", "<u4", 0x7FC00000)):
+            for raw_copy in (True, False):
+                with self.subTest(src=src, bits=hex(bits), raw_copy=raw_copy), tempfile.TemporaryDirectory() as tmp:
+                    ck_dir = Path(tmp) / "ck"
+                    ck_dir.mkdir()
+                    make_synthetic_checkpoint(ck_dir, pattern="ME*-", ff_exp=120)
+                    _, off, _, _, n = NH.C.Checkpoint(ck_dir, single=True).t[src]
+                    with open(ck_dir / "model.safetensors", "r+b") as f:      # its last value: in in_proj, a mamba_dt row
+                        b = np.array([bits], dtype=dt).tobytes()
+                        f.seek(off + n - len(b))
+                        f.write(b)
+                    with self.assertRaisesRegex(NH.S.ConvertError, "non-finite"):
+                        self._pack(ck_dir, Path(tmp) / "out.basalt", raw_copy)
+                    self.assertEqual(list(Path(tmp).glob("*.basalt")) + list(Path(tmp).glob(".*partial")), [])
+
 
 if __name__ == "__main__":
     unittest.main()
