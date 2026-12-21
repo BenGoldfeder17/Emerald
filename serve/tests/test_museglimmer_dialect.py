@@ -127,6 +127,21 @@ class Parse(unittest.TestCase):
         self.assertFalse([e for e in events if e.kind in ("tool_start", "tool_call")])
         self.assertEqual(merged(events), [("content", "<atem:function_calls>")])
 
+    def test_tool_parameters_stream_incrementally_before_eom(self):
+        p = GlimmerParser(True, WEATHER, stream_tools=True)
+        e1 = p.feed(' to=get_weather' + MESSAGE + '<atem:function_calls>\n<atem:invoke name="get_weather">\n')
+        self.assertTrue(any(e.kind == "tool_start" and e.call.name == "get_weather" for e in e1))
+        self.assertEqual("".join(e.text for e in e1 if e.kind == "tool_args"), "{")
+        e2 = p.feed('<atem:parameter name="city">San ')
+        self.assertIn('"city":"San ', "".join(e.text for e in e2 if e.kind == "tool_args"))
+        e3 = p.feed('Francisco')
+        self.assertEqual("".join(e.text for e in e3 if e.kind == "tool_args"), "Francisco")
+        e4 = p.feed('</atem:parameter>\n<atem:parameter name="n">3</atem:parameter>\n</atem:invoke>\n</atem:function_calls>' + EOM)
+        self.assertTrue(any(e.kind == "tool_call" and e.call.arguments == {"city": "San Francisco", "n": 3} for e in e4))
+        streamed = "".join(e.text for e in e1 + e2 + e3 + e4 if e.kind == "tool_args")
+        import json
+        self.assertEqual(json.loads(streamed), {"city": "San Francisco", "n": 3})
+
 
 class ForcedCall(unittest.TestCase):
     """A forced call (tool_choice required) after the model opened a commentary message: the message ends first, so

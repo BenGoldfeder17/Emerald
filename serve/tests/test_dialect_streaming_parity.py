@@ -10,6 +10,7 @@ import unittest
 from serve.models import deepseek41 as ds
 from serve.models import glm5next as glm
 from serve.models import hy4flash as hy
+from serve.models import museglimmer as mg
 
 HY_TAGS = hy.Tags(hy.OFFICIAL_SUFFIX)
 
@@ -381,6 +382,46 @@ class StreamingParity(unittest.TestCase):
         self.assertEqual(p_glm.raw, "foobar")
         p_glm.feed(f"{glm.VALUE_END}{glm.CALL_END}")
         self.assertEqual(p_glm.raw, "")
+
+    def test_museglimmer_large_string_and_json_payloads(self):
+        str_payload = build_large_string_payload()
+        json_payload = build_large_json_payload()
+        text = (
+            f" to=self{mg.MESSAGE}Planning the write.{mg.EOM}"
+            f"{mg.START}assistant to=commentary{mg.MESSAGE}Starting.\n{mg.EOM}"
+            f"{mg.START}assistant to=write_file{mg.MESSAGE}{mg.CALLS}\n"
+            f'<atem:invoke name="write_file">\n'
+            f'<atem:parameter name="path">src/app.py{mg.PARAM_END}\n'
+            f'<atem:parameter name="content">{str_payload}{mg.PARAM_END}\n'
+            f'<atem:parameter name="meta">{json_payload}{mg.PARAM_END}\n'
+            f'<atem:parameter name="count">12{mg.PARAM_END}\n'
+            f'<atem:parameter name="opt">null{mg.PARAM_END}\n'
+            f"{mg.INVOKE_END}\n{mg.CALLS_END}{mg.EOM}"
+            f"{mg.START}assistant to=ping{mg.MESSAGE}{mg.CALLS}\n"
+            f'<atem:invoke name="ping">\n{mg.INVOKE_END}\n{mg.CALLS_END}{mg.EOM}'
+            f"{mg.START}assistant to=user{mg.MESSAGE}Done.{mg.EOT}"
+        )
+        markers = (mg.START, mg.MESSAGE, mg.EOM, mg.EOT, mg.CALLS, mg.CALLS_END,
+                   "<atem:invoke", mg.INVOKE_END, "<atem:parameter", mg.PARAM_END)
+        for stream_tools in (True, False):
+            res = self.assert_chunk_parity(
+                lambda st=stream_tools: mg.GlimmerParser(thinking=True, tools=TOOLS, stream_tools=st),
+                text,
+                markers,
+                check_streamed_json=stream_tools,
+            )
+            self.assertEqual(res[0], "Planning the write.")
+            self.assertEqual(res[1], "Starting.\nDone.")
+            self.assertEqual(res[2], [
+                ("write_file", {
+                    "path": "src/app.py",
+                    "content": str_payload,
+                    "meta": json.loads(json_payload),
+                    "count": 12,
+                    "opt": None,
+                }),
+                ("ping", {}),
+            ])
 
 
 if __name__ == "__main__":
