@@ -202,10 +202,13 @@ std::vector<ExpertTier::CardSlots> ExpertTier::slots_by_card() const {
 uint64_t ExpertTier::ram_bytes() const {
     if (ram_.empty() || cover_ <= 0) return 0;
     uint64_t n = 0;
-    for (int l = 0; l < n_layers_; ++l)
+    for (int l = 0; l < n_layers_; ++l) {
+        if (!ram_[(size_t) l]) continue;
+        const int lc = !layer_cover_.empty() ? layer_cover_[(size_t) l] : cover_;
         n += (!ram_compact_.empty() && ram_compact_[(size_t) l])
                  ? ram_compact_span_[(size_t) l]
-                 : (uint64_t) (cover_ + 1) * s_.layers[(size_t) l].blob_bytes;
+                 : (uint64_t) (lc + 1) * s_.layers[(size_t) l].blob_bytes;
+    }
     return n;
 }
 

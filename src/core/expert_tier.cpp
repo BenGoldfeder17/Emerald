@@ -145,9 +145,29 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
             n = (int) std::max<int64_t>(n, fit_tiered_slots(room, reserve.copies, vram_floor, n_expert_));
         return n;
     };
-    // what the homes leave free: `reserve.homes` and the staging of each expert a layer leaves off the card
-    auto homes_room = [&](int homes) { return reserve.homes + (uint64_t) std::max(n_expert_ - homes, 0) * reserve.per_off; };
+    // what the homes leave free: `reserve.homes` and the staging of each expert a layer leaves off the card.
+    // With weighted main-card homes (single card, uniform blobs, layer_weights set), PromptPath stages the worst
+    // layer's off-card count, so size homes_room against min_l(base_n(l)).
+    const bool w_homes = !s_.layer_weights.empty() && (int) s_.layer_weights.size() == n_layers_ && !any_per_expert && s_.gpus.cards.size() <= 1;
+    auto max_off_for = [&](int homes) -> int {
+        if (homes <= 0) return n_expert_;
+        if (!w_homes) return std::max(n_expert_ - homes, 0);
+        const std::vector<int64_t> c = core::policy::layer_slots(homes, s_.layer_weights, std::min<int64_t>(homes, s_.top_k), n_expert_);
+        int64_t mn = n_expert_;
+        for (int64_t v : c) mn = std::min(mn, v);
+        return (int) std::max<int64_t>(0, n_expert_ - mn);
+    };
+    auto homes_room = [&](int homes) { return reserve.homes + (uint64_t) max_off_for(homes) * reserve.per_off; };
     auto main_homes_in = [&](uint64_t room) {
+        if (w_homes && reserve.per_off > 0) {
+            int lo = 0, hi = n_expert_;
+            while (lo < hi) {
+                const int mid = lo + (hi - lo + 1) / 2;
+                if ((uint64_t) mid * one_each + homes_room(mid) + vram_floor <= room) lo = mid;
+                else hi = mid - 1;
+            }
+            return lo;
+        }
         int n = (int) core::policy::homes_beside(room, reserve.homes + vram_floor, one_each, reserve.per_off, n_expert_);
         if (any_per_expert)   // (sized for the staging of every expert: a tiered home's bytes vary)
             n = (int) std::max<int64_t>(
@@ -584,10 +604,13 @@ bool ExpertTier::open(const Reserve& reserve, float* h_rows, core::LoadPlan& rea
     // second stdout relay line (their own RAM/VRAM details still go to the engine log below)
     if (!s_.shared_pool) {
         uint64_t resident_bytes = 0;
-        for (int l = 0; l < n_layers_; ++l)
+        for (int l = 0; l < n_layers_; ++l) {
+            const int lc = !layer_cover_.empty() ? layer_cover_[(size_t) l] : cover_;
+            if (lc <= 0) continue;
             resident_bytes += (!ram_compact_.empty() && ram_compact_[(size_t) l])
                                   ? ram_compact_span_[(size_t) l]
-                                  : s_.layers[(size_t) l].blob_bytes * (uint64_t) cover_;
+                                  : s_.layers[(size_t) l].blob_bytes * (uint64_t) lc;
+        }
         std::printf("auto flags: resident %.1f GB, pool-workers %d\n",
                     (double) resident_bytes / 1e9, pool_->workers());   // the server keeps the words after the name
         std::fflush(stdout);
@@ -783,6 +806,18 @@ void ExpertTier::fill_share_rates() {
 }
 
 program::ExpertSpill ExpertTier::spill() const {
+    if (homes_.main > 0 && !base_lo_.empty()) {
+        int64_t total_file = 0;
+        uint64_t total_bytes = 0;
+        for (int l = 0; l < n_layers_; ++l) {
+            const int rest = std::max(0, n_expert_ - (int) base_n(l) - homes_.peer);
+            const int ram_l = std::min(homes_.ram, rest);
+            const int f = rest - ram_l;
+            total_file += f;
+            total_bytes += (uint64_t) f * s_.layers[(size_t) l].blob_bytes;
+        }
+        return {total_file, (int64_t) n_layers_ * n_expert_, total_bytes};
+    }
     uint64_t one_each = 0;
     for (const ExpertTierSpec::Layer& e : s_.layers) one_each += e.blob_bytes;
     return {(int64_t) n_layers_ * homes_.file, (int64_t) n_layers_ * n_expert_, one_each * (uint64_t) homes_.file};

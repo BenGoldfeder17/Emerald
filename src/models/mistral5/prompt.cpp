@@ -11,6 +11,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/router.hpp"
 #include "basalt/log.hpp"
+#include "basalt/platform/memory.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/session_internal.hpp"
@@ -43,7 +44,7 @@ PromptPath::PromptPath(Mistral5Model& m) : m_(m), w_(std::make_unique<Work>()) {
 PromptPath::~PromptPath() {
     if (copy_) cudaStreamSynchronize(copy_);
     free_all();
-    for (cudaEvent_t e : {copied_[0], copied_[1], done_[0], done_[1], staged_})
+    for (cudaEvent_t e : {copied_[0], copied_[1], done_[0], done_[1], staged_, file_ev_[0], file_ev_[1]})
         if (e) cudaEventDestroy(e);
     if (io_h_) cudaFreeHost(io_h_);
     if (blas_) cublasDestroy((cublasHandle_t) blas_);
@@ -118,7 +119,7 @@ bool PromptPath::init(std::string& err) {
         err = "cannot create the prompt's copy stream";
         return false;
     }
-    for (cudaEvent_t* e : {&copied_[0], &copied_[1], &done_[0], &done_[1], &staged_})
+    for (cudaEvent_t* e : {&copied_[0], &copied_[1], &done_[0], &done_[1], &staged_, &file_ev_[0], &file_ev_[1]})
         if (cudaEventCreateWithFlags(e, cudaEventDisableTiming) != cudaSuccess) {
             err = "cannot create the prompt's events";
             return false;
@@ -192,6 +193,13 @@ void PromptPath::free_all() {
     if (staging_) cudaFree(staging_);
     staging_ = nullptr;
     stage_n_ = 0;
+    if (file_host_) {
+        if (copy_) cudaStreamSynchronize(copy_);
+        cudaFreeHost(file_host_);
+        file_host_ = nullptr;
+    }
+    file_wave_ = 0;
+    file_bank_ = 0;
     *w_ = Work{};
     eb_ = ExpertBufs{};
     pass_streams_.clear();
@@ -207,8 +215,10 @@ void PromptPath::use(int s) {
 }
 
 bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& err) {
-    // the buffers' rows: the read's, in steps of kMinChunk, at most kMaxChunk
-    if (!began_) fit_ = kMaxChunk;   // a fresh read tries the widest buffers again
+    // When experts spill to file, prefer kHomeChunk (4096) work buffers so the VRAM freed by shrink() goes into
+    // multi-chunk pass streams (up to 8-9 chunks = 32K-36K tokens per single SSD sweep) instead of oversized buffers.
+    const bool file_spill = m_.tier() && m_.tier()->spill().experts > 0;
+    if (!began_) fit_ = file_spill ? kHomeChunk : kMaxChunk;   // a fresh read tries the widest buffers again
     const int want = std::min(fit_, (std::max(rows, 1) + kMinChunk - 1) / kMinChunk * kMinChunk);
     if (began_ && rows_ >= want) return true;
     if (began_ && !end(st, err)) return false;
@@ -242,7 +252,8 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     uint64_t own = work_bytes(rows_) + kMargin;
     int most = most_off();
     // the streams of the chunks beside the first one of a pass (a pass copies each layer's experts in once for all of them)
-    uint64_t extra = most > 0 ? (uint64_t) (std::min(pass_limit(), (rows + rows_ - 1) / rows_) - 1) * rows_ * pass_row_bytes(g) : 0;
+    const int want_chunks = std::min(file_spill ? kMaxPass : pass_limit(), (rows + rows_ - 1) / rows_);
+    uint64_t extra = most > 0 && want_chunks > 1 ? (uint64_t) (want_chunks - 1) * rows_ * pass_row_bytes(g) : 0;
     for (int round = 0;; ++round) {
         const uint64_t need = own + extra + 2 * (uint64_t) most * slot;   // above the tier's floor
         size_t free_b = 0, total_b = 0;
@@ -253,9 +264,18 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
         const uint64_t avail = free_b > tier->free_floor() ? free_b - tier->free_floor() : 0;
         if (avail >= need) break;
         // lending takes the deepest slots first, so the staging grows only once the layers with the fewest copies give
-        // some up: each round asks for what the experts off the card need by then
+        // some up: each round asks for what the experts off the card need by then. When homes_.main > 0 (no partial_lend),
+        // shrinking ext_ slots still frees ~2 GiB for multi-chunk passes and restore_tier() regrows them on prompt_end().
         const uint64_t short_b = need - avail;
-        const bool lent = round < 8 && tier->partial_lend() && tier->lend(need);
+        bool lent = false;
+        if (round < 8) {
+            if (tier->partial_lend()) {
+                lent = tier->lend(need);
+            } else if (tier->has_ext()) {
+                tier->shrink();
+                lent = true;
+            }
+        }
         if (!lent && extra > 0) {   // the extra chunks' streams are only worth the room the card can give for them
             extra = 0;
             round = -1;
@@ -328,6 +348,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     bk::native_expert_gateless(L, g.clamp);
     ram_.assign((size_t) NL, {});
     std::vector<const void*> up((size_t) NL * NE), dn((size_t) NL * NE);
+    bool has_file_staged = false;
     for (int l = 0; l < NL; ++l) {
         int k = 0, nb = 0;
         for (int e = 0; e < NE; ++e) {
@@ -337,6 +358,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
                 dev = staging_ + ((size_t) (l & 1) * stage_n_ + k) * slot;
                 Staged x{k++, tier->host_blob(l, e), m_.pack().experts[(size_t) l].blob_bytes};
                 x.batch = x.host && tier->pinned_blob(l, e) != nullptr;
+                if (x.host && !x.batch) has_file_staged = true;
                 if (!x.host) {   // a second card's home
                     if (!src.peer || nb >= bounce_.n) {
                         free_all();
@@ -349,6 +371,17 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
             }
             up[(size_t) l * NE + e] = dev;
             dn[(size_t) l * NE + e] = dev + L.down_off;
+        }
+    }
+    if (has_file_staged && !file_host_) {
+        for (int wv : {kFileWave, 8, 4}) {
+            const size_t fb = (size_t) kFileBanks * (size_t) wv * slot;
+            if (cudaHostAlloc((void**) &file_host_, fb, cudaHostAllocDefault) == cudaSuccess) {
+                file_wave_ = wv;
+                break;
+            }
+            cudaGetLastError();
+            file_host_ = nullptr;
         }
     }
     cudaMemcpyAsync((void*) up_ptrs_, up.data(), up.size() * sizeof(void*), cudaMemcpyHostToDevice, st);
@@ -430,7 +463,10 @@ void PromptPath::issue(int l) {
         cudaEventRecord(bounce_.out[(size_t) card * 2 + b], bounce_.st[(size_t) card]);
         cudaSetDevice(m_.device());
     }
-    // the RAM homes: the page-locked ones in one call, any other (a file's memory) a call each
+    // Pinned RAM homes go out in one batched H2D call first so DMA starts immediately; file-backed experts stream
+    // through double-buffered pinned host waves with PrefetchVirtualMemory + immediate drop_mapped_view so NVMe
+    // bandwidth saturates without bloating the Windows working set.
+    std::vector<const Staged*> file_items;
     for (const Staged& x : ram_[(size_t) l]) {
         if (!x.host) continue;
         uint8_t* to = staging_ + ((size_t) b * stage_n_ + x.k) * slot;
@@ -439,10 +475,77 @@ void PromptPath::issue(int l) {
             batch_src_.push_back(x.host);
             batch_len_.push_back(x.bytes);
         } else {
-            cudaMemcpyAsync(to, x.host, x.bytes, cudaMemcpyHostToDevice, copy_);
+            file_items.push_back(&x);
         }
     }
-    flush_copies(cudaMemcpyHostToDevice, copy_);   // before the wait below: they run while the second card's leg out is on its link
+    flush_copies(cudaMemcpyHostToDevice, copy_);   // before the wait below: pinned copies run while peer/file waves follow
+    if (!file_items.empty()) {
+        std::sort(file_items.begin(), file_items.end(), [](const Staged* a, const Staged* c) { return a->host < c->host; });
+        const core::ExpertTier* tier = m_.tier();
+        const uint8_t* vbase = tier ? tier->file_view() : nullptr;
+        const uint64_t vbytes = tier ? tier->file_view_bytes() : 0;
+        const auto drop_wave = [&](size_t beg, size_t end) {
+            if (!vbase || vbytes == 0 || beg >= end) return;
+            constexpr uint64_t kGap = 64ull << 10;
+            bool have = false;
+            uint64_t lo = 0, hi = 0;
+            for (size_t i = beg; i < end; ++i) {
+                const Staged* x = file_items[i];
+                if (x->host < vbase) continue;
+                const uint64_t off = (uint64_t) (x->host - vbase);
+                if (off > vbytes || x->bytes > vbytes - off) continue;
+                if (!have) {
+                    lo = off;
+                    hi = off + x->bytes;
+                    have = true;
+                } else if (off <= hi + kGap) {
+                    hi = std::max(hi, off + x->bytes);
+                } else {
+                    (void) platform::drop_mapped_view(vbase, vbytes, lo, hi - lo);
+                    lo = off;
+                    hi = off + x->bytes;
+                }
+            }
+            if (have) (void) platform::drop_mapped_view(vbase, vbytes, lo, hi - lo);
+        };
+        if (file_host_ && file_wave_ > 0) {
+            std::vector<const void*> addrs;
+            std::vector<uint64_t> sizes;
+            addrs.reserve((size_t) file_wave_);
+            sizes.reserve((size_t) file_wave_);
+            for (size_t beg = 0; beg < file_items.size(); beg += (size_t) file_wave_) {
+                const size_t end = std::min(file_items.size(), beg + (size_t) file_wave_);
+                addrs.clear();
+                sizes.clear();
+                for (size_t i = beg; i < end; ++i) {
+                    addrs.push_back(file_items[i]->host);
+                    sizes.push_back(file_items[i]->bytes);
+                }
+                platform::advise_willneed(addrs.data(), sizes.data(), addrs.size());
+                const int bank = file_bank_;
+                file_bank_ ^= 1;
+                cudaEventSynchronize(file_ev_[bank]);
+                uint8_t* hbank = file_host_ + (size_t) bank * (size_t) file_wave_ * slot;
+                for (size_t i = beg; i < end; ++i) {
+                    const Staged* x = file_items[i];
+                    uint8_t* hdst = hbank + (i - beg) * slot;
+                    std::memcpy(hdst, x->host, x->bytes);
+                    batch_dst_.push_back(staging_ + ((size_t) b * stage_n_ + x->k) * slot);
+                    batch_src_.push_back(hdst);
+                    batch_len_.push_back(x->bytes);
+                }
+                drop_wave(beg, end);
+                flush_copies(cudaMemcpyHostToDevice, copy_);
+                cudaEventRecord(file_ev_[bank], copy_);
+            }
+        } else {
+            for (const Staged* x : file_items) {
+                uint8_t* to = staging_ + ((size_t) b * stage_n_ + x->k) * slot;
+                cudaMemcpyAsync(to, x->host, x->bytes, cudaMemcpyHostToDevice, copy_);
+            }
+            drop_wave(0, file_items.size());
+        }
+    }
     if (direct) {   // one hop: the second card's memory into the staging, on the main card's copy stream
         for (const Staged& x : ram_[(size_t) l]) {
             if (x.host) continue;

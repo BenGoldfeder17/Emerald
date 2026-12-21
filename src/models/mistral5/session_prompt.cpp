@@ -113,10 +113,12 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
 bool Session::prompt_end(std::string& err) { return prompt_->end(stream_, err); }
 
 // The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
-// a second when most are off it, the time of some 300 rows in windows), so with experts off the card from kCopiedFrom.
+// a second from RAM, longer when off-card experts stream from SSD), so raise the threshold when experts spill to file.
 int Session::chunk_from() const {
     constexpr int kCopiedFrom = 320;
-    return m_.experts()->off_card() ? kCopiedFrom : 2 * kRows;
+    constexpr int kFileCopiedFrom = 640;
+    if (!m_.experts()->off_card()) return 2 * kRows;
+    return m_.tier() && m_.tier()->spill().experts > 0 ? kFileCopiedFrom : kCopiedFrom;
 }
 
 // The bytes the expert copies a lend closed need to open again, before a read that runs as chunks: the server's idle

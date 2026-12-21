@@ -260,6 +260,8 @@ public:
     bool reclaim(std::string& err, bool restore = false, bool* no_room = nullptr);
     /// Whether lend() can give up part of the base arena (ExpertTierSpec::lend_segment, copies, a segmented arena).
     bool partial_lend() const { return !live_.empty(); }
+    /// Whether the tier currently holds extra slots beside the base arena that shrink() can temporarily release.
+    bool has_ext() const { return ext_per_layer_ > 0; }
     /// Leaves `bytes` device bytes free above the floor by giving up the fewest slots: the ones beside the base arena,
     /// then each layer's last base slots in proportion to its share (the arena's tail holds every layer's last ones).
     /// First the most recently used experts of each layer move into the slots it keeps. False, with nothing given up,
@@ -361,6 +363,9 @@ public:
     const uint8_t* host_blob(int layer, int e) const;
     /// The pinned RAM bytes of (layer, e) when it is page-locked in host RAM (even if also resident on main VRAM), else null.
     const uint8_t* pinned_blob(int layer, int e) const;
+    /// Read-only mapped pack file view when experts spill to file (null otherwise).
+    const uint8_t* file_view() const { return file_.data(); }
+    uint64_t file_view_bytes() const { return file_.size(); }
     /// The first second card (null without any): for "is there a second card" questions; per-layer work takes peer_for.
     core::PeerExperts* peer() const { return peers_.empty() ? nullptr : peers_[0].get(); }
     /// The second card that holds `layer`'s second-card homes (each card owns a block of layers), or null.
@@ -550,8 +555,12 @@ private:
     int32_t oldest_slot(int layer, bool homes_too, uint64_t& best, uint64_t need_bytes = 0) const;
     /// Byte capacity of a main-card slot (exact multi-class size when base_cap_ is active, else layer max blob_bytes).
     uint64_t slot_cap(int layer, int32_t slot) const;
-    /// Computes per-layer base slot counts (weighted by layer_weights when copies-only + weighted, else uniform per_layer).
+    /// Computes per-layer base slot counts (weighted by layer_weights when copies-only or weighted_homes(), else uniform).
     std::vector<int64_t> base_counts_for(int64_t per_layer, bool allow_weighted) const;
+    /// Whether main-card homes (homes_.main > 0) distribute across layers by s_.layer_weights.
+    bool weighted_homes() const {
+        return !s_.layer_weights.empty() && (int) s_.layer_weights.size() == n_layers_ && peers_.empty() && !any_per_expert();
+    }
     /// One capacity class of a v8 mixed-rate layer's base VRAM slots (256B-aligned `cap`, `count` slots).
     struct SlotClass {
         uint64_t cap = 0;
@@ -672,7 +681,8 @@ private:
     std::vector<uint64_t> ram_compact_off_; ///< [layer * n_expert + e] byte offset in ram_[layer] when ram_compact_[layer]
     core::policy::Homes homes_;
     std::vector<int32_t> rank_;             ///< [layer * n_expert + rank] expert; empty: the file's order
-    int cover_ = 0;                         ///< experts per layer in the RAM tier
+    int cover_ = 0;                         ///< experts per layer in the RAM tier (nominal)
+    std::vector<int> layer_cover_;          ///< [layer] actual RAM-homed experts in this layer (0 when all fit on VRAM)
     std::vector<int32_t> ram_idx_;          ///< [layer * n_expert + e] pinned slot or -1
     std::vector<int32_t> spare_;            ///< [layer] pinned slot free for a home leaving the main card, or -1
     std::vector<uint64_t> last_miss_;       ///< [layer * n_expert + e] token + 1 of the last miss

@@ -50,7 +50,7 @@ void expert_products(const Geometry& g, const ExpertBufs& b, const unsigned long
 class PromptPath {
 public:
     static constexpr int kMaxChunk = 16384;
-    static constexpr int kHomeChunk = 8192;   // the chunk held beside the tier and elastic KV (as DeepSeek/ERNIE hold 8192)
+    static constexpr int kHomeChunk = 4096;   // reserved beside the tier and elastic KV (begin() still widens to 16384 when room allows)
     static constexpr int kMinChunk = 512;
 
     explicit PromptPath(Mistral5Model& m);
@@ -175,6 +175,14 @@ private:
     std::vector<size_t> batch_len_;
     bool batch_ok_[3] = {true, true, true};          // [0 out to the bounce, 1 in to the staging, 2 card to card] the runtime took a batched copy
     std::vector<char> direct_;                       // [second card] its experts go card to card: each card reaches the other
+    // Double-buffered pinned host staging for file-backed experts during PromptPath: keeps mapped-file working set
+    // bounded to one wave (~51 MiB) and lets PrefetchVirtualMemory saturate NVMe bandwidth while DMA overlaps.
+    static constexpr int kFileBanks = 2;
+    static constexpr int kFileWave = 32;
+    uint8_t* file_host_ = nullptr;
+    int file_wave_ = 0;
+    cudaEvent_t file_ev_[kFileBanks] = {};
+    int file_bank_ = 0;
     void flush_copies(cudaMemcpyKind kind, cudaStream_t st);
 };
 
