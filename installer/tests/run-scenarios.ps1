@@ -390,6 +390,12 @@ Scenario "remove-model" {
     Check "one model left: no home-model, no idle-unload" ((Get-Cfg).server.PSObject.Properties.Name -notcontains "home-model" -and (Get-Entry "muse").PSObject.Properties.Name -notcontains "idle-unload")
     Install @("-SkipModel", "-NonInteractive")
     Check "it does not come back by itself" ((Get-Aliases) -eq $alias["muse"])
+    Install @("-RemoveModel", "muse", "-NonInteractive")
+    Check "the last model is not taken out" ($code -eq 1 -and (Get-Aliases) -eq $alias["muse"])
+    Install (@("-Models", "qwen4") + $link)
+    Remove-Item -LiteralPath (Join-Path $root ("models\" + $names["muse"])) -Force
+    Install @("-RemoveModel", "muse", "-NonInteractive")
+    Check "a model whose pack was deleted can be taken out" ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"])
 }
 Scenario "broken-config" {
     [IO.File]::WriteAllText((& $cfgFile), "{ `"version`": 2, `"models`": [ ")

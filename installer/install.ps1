@@ -183,6 +183,7 @@ function Find-Served([string]$Token) {
 
 foreach ($tok in ($RemoveModel | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
     $s = Find-Served $tok
+    if ($s -eq $null -and @($lost | Where-Object { $_.Now["alias"] -ieq $tok.Trim() -or ($_.Model -ne $null -and $_.Model -eq (Get-ModelEntry $tok)) }).Count -gt 0) { continue }     # its pack is gone, so its entry goes anyway
     if ($s -eq $null) { Stop-Install "-RemoveModel: '$tok' is not in basalt_config.json. Nothing was changed." }
     $served.Remove($s)
     Say-Ok "$(Get-ServedName $s) will no longer be served. Its pack stays; to free the space delete $($s.Path)"
