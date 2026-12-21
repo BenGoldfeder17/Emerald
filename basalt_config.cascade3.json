@@ -3,6 +3,7 @@
   "models": [
     {
       "model": "models/Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt",
+      "alias": "Nemotron-Labs-Cascade-3-30B-A3B",
       "gpu": "0",
       "max-context": 262144,
       "kv": "fp16",
