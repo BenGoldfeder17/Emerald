@@ -1,14 +1,43 @@
-"""Downloads one file from a Hugging Face repo at a pinned revision. Resumable: huggingface_hub keeps the partial
-file under <local-dir>\\.cache and continues it on the next run. Used by install.ps1.
+"""Downloads one file from a Hugging Face repo at a pinned revision, through huggingface_hub (a second way in when the
+plain HTTPS download fails). Used by install.ps1.
 
     python -I hf-fetch.py <repo> <filename> <revision> <local-dir>
+
+huggingface_hub 2.8 cannot go on with a partly downloaded file: it starts the file again. When it is stopped from
+outside (a closed window, a restart) its partial file stays behind under <local-dir>\\.cache, as large as what had
+arrived, so those are removed here first; one that another download has open is left alone.
+
+Exit codes: 0 done; 2 wrong arguments; 3 the download failed (the reason is printed); 130 stopped with Ctrl+C.
 """
 import os
+import pathlib
 import sys
 
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-from huggingface_hub import hf_hub_download  # noqa: E402
 
-repo, filename, revision, local_dir = sys.argv[1:5]
-path = hf_hub_download(repo_id=repo, filename=filename, revision=revision, local_dir=local_dir)
-print("downloaded:", path)
+
+def main(argv) -> int:
+    if len(argv) != 4:
+        print("usage: hf-fetch.py <repo> <filename> <revision> <local-dir>", file=sys.stderr)
+        return 2
+    repo, filename, revision, local_dir = argv
+    for old in (pathlib.Path(local_dir) / ".cache" / "huggingface" / "download").glob("**/*.incomplete"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    from huggingface_hub import hf_hub_download
+    try:
+        path = hf_hub_download(repo_id=repo, filename=filename, revision=revision, local_dir=local_dir)
+    except KeyboardInterrupt:
+        print("stopped; the file starts from the beginning next time", file=sys.stderr)
+        return 130
+    except Exception as e:      # huggingface_hub, its HTTP client and the disk each raise their own
+        print(f"error: {filename} from {repo} at {revision[:12]} was not downloaded: {type(e).__name__}: {e}", file=sys.stderr)
+        return 3
+    print("downloaded:", path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

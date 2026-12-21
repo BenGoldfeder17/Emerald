@@ -1,71 +1,358 @@
-"""Downloads NVIDIA Nemotron-Labs-Cascade-3-30B-A3B BF16 safetensors at a pinned revision,
-converts them locally to an NVFP4 .basalt pack using tools/convert/convert.py, and removes
-the temporary BF16 shards once the pack is written. Used by installer/install.ps1.
+"""Downloads the BF16 checkpoint of NVIDIA Nemotron-Labs-Cascade-3-30B-A3B at a pinned revision, checks every file
+against that revision's file list, converts it on this machine to an NVFP4 .basalt pack with tools/convert/convert.py,
+and then removes the checkpoint (63 GB). Used by installer/install.ps1.
 
-    python -I cascade3-fetch.py <repo> <revision> <emerald-root> <out-pack>
+    python -I cascade3-fetch.py <repo> <revision> <emerald-root> <out-pack> [options]
+
+    --keep-shards     keep the downloaded checkpoint after the conversion
+    --download-only   stop after the download and its check; a later run goes on from there
+    --sha256 HEX      the pack must have this SHA-256; checked before the checkpoint is removed
+    --workers N       converter processes (default: one per processor, 2 to 12)
+
+The checkpoint is kept in <folder of out-pack>/.cascade3-bf16. An interrupted download goes on inside the file where it
+stopped: huggingface_hub 2.8 does not do that (it starts each unfinished file again), so Windows' own curl.exe reads the
+files here (Python's TLS would do, but on this ARM64 build it takes a whole core for 45 MB/s). No failure removes the
+checkpoint: run the same command again.
+
+Exit codes: 0 done; 2 wrong arguments or an incomplete Emerald folder; 3 download not finished; 4 a downloaded file is
+not the one the revision lists; 5 not enough free disk space; 6 conversion failed; 7 the pack is not the expected one or
+could not be put in place; 130 stopped with Ctrl+C.
 """
 from __future__ import annotations
 
+import argparse
+import concurrent.futures
+import fnmatch
+import hashlib
+import http.client
+import json
 import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import time
+import urllib.request
 
-os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
-from huggingface_hub import snapshot_download  # noqa: E402
+try:
+    from _sha2 import sha256     # Python's own code: 375 MB/s here, where hashlib's OpenSSL build does 112
+except ImportError:
+    from hashlib import sha256
+
+ENDPOINT = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
+# What the converter reads: README.md holds the licence fields that go into the pack.
+WANTED = ("model-*.safetensors", "*.json", "*.jinja", "README.md", "LICENSE*")
+REQUIRED = ("config.json", "tokenizer.json", "tokenizer_config.json", "generation_config.json", "chat_template.jinja", "README.md")
+LISTING, CHECKED = "revision-files.txt", "checked-files.txt"     # not *.json: they are not the checkpoint's
+PACK_BYTES = 19_800_000_000      # the converted pack, for the free-space check
+SPARE_BYTES = 1 << 30
+CHUNK = 4 << 20
+TRIES = 8                        # attempts in a row that bring no new byte before the download gives up
+RETRY_SECONDS = 2.0              # the first pause; it doubles up to a minute
 
 
-def main() -> int:
-    repo, revision, root_s, out_s = sys.argv[1:5]
-    root = pathlib.Path(root_s).resolve()
-    out_pack = pathlib.Path(out_s).resolve()
-    tmp_dir = out_pack.parent / ".cascade3-bf16"
-    tmp_out = out_pack.with_suffix(".basalt.converting")
-    convert_py = root / "tools" / "convert" / "convert.py"
-    if not convert_py.is_file():
-        print(f"error: {convert_py} is missing; cannot convert Cascade-3 locally", file=sys.stderr)
-        return 1
+class Stop(Exception):
+    """Ends the run with this message and exit code."""
 
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    print(f"downloading {repo} @ {revision[:12]} into {tmp_dir} (resumable)...", flush=True)
-    snapshot_download(
-        repo_id=repo,
-        revision=revision,
-        local_dir=str(tmp_dir),
-        allow_patterns=["*.safetensors", "*.json", "*.jinja", "tokenizer*", "LICENSE*"],
-    )
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
 
-    if tmp_out.exists():
-        tmp_out.unlink()
-    workers = max(2, min(12, (os.cpu_count() or 8)))
-    cmd = [
-        sys.executable,
-        "-I",
-        str(convert_py),
-        "--checkpoint",
-        str(tmp_dir),
-        "--out",
-        str(tmp_out),
-        "--name",
-        "Nemotron-Labs-Cascade-3-30B-A3B",
-        "--workers",
-        str(workers),
-    ]
-    print(f"converting BF16 checkpoint -> {out_pack.name} ({workers} workers)...", flush=True)
-    rc = subprocess.call(cmd)
+
+def say(message: str) -> None:
+    print(message, flush=True)
+
+
+def gb(n: float) -> str:
+    return f"{n / 1e9:.1f} GB"
+
+
+def revision_files(repo: str, revision: str, folder: pathlib.Path) -> list[dict]:
+    """The wanted files of the revision: [{path, size, sha256 or git}]. Kept in the folder, so that a complete download
+    converts without a connection."""
+    saved = folder / LISTING
+    key = f"{repo}@{revision}"
+    url = f"{ENDPOINT}/api/models/{repo}/tree/{revision}?recursive=true"
+    try:
+        with urllib.request.urlopen(url, timeout=60) as r:
+            tree = json.load(r)
+        files = []
+        for f in tree:
+            path = f.get("path", "")
+            if f.get("type") == "file" and "/" not in path and any(fnmatch.fnmatchcase(path, w) for w in WANTED):
+                sha = (f.get("lfs") or {}).get("oid")
+                files.append({"path": path, "size": int(f["size"]), **({"sha256": sha} if sha else {"git": f["oid"]})})
+        files.sort(key=lambda f: (f["path"].endswith(".safetensors"), f["path"]))      # the small files first
+    except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
+        try:
+            old = json.loads(saved.read_text(encoding="utf-8"))
+            if old["key"] == key:
+                say(f"the file list could not be read from {ENDPOINT} ({e}); using the one saved by the last run")
+                return old["files"]
+        except (OSError, ValueError, KeyError):
+            pass
+        raise Stop(3, f"the file list of {repo} at {revision[:12]} could not be read from {ENDPOINT} ({e}). "
+                      "Check the connection and run this again.") from None
+    names = [f["path"] for f in files]
+    shards = [n for n in names if n.endswith(".safetensors")]
+    want = int(shards[0].split("-of-")[1].split(".")[0]) if shards else 0
+    missing = [n for n in REQUIRED if n not in names]
+    if missing or not shards or len(shards) != want:
+        raise Stop(4, f"{repo} at {revision[:12]} does not list the files the converter needs "
+                      f"(missing: {', '.join(missing) or 'none'}; shards: {len(shards)} of {want}).")
+    saved.write_text(json.dumps({"key": key, "files": files}), encoding="utf-8")
+    return files
+
+
+def digest_for(f: dict):
+    """The hash the revision lists for this file: SHA-256 for a large file, the git blob id for a small one."""
+    return sha256() if "sha256" in f else hashlib.sha1(b"blob %d\0" % f["size"])
+
+
+def listed_hash(f: dict) -> str:
+    return f.get("sha256") or f["git"]
+
+
+def hash_file(path: pathlib.Path, h):
+    with open(path, "rb") as s:
+        while b := s.read(CHUNK):
+            h.update(b)
+    return h
+
+
+class Checked:
+    """Which files were already compared with the revision's hashes (by size and time of the file), so that a second
+    run does not read 63 GB again."""
+
+    def __init__(self, folder: pathlib.Path):
+        self.file = folder / CHECKED
+        try:
+            self.seen = json.loads(self.file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.seen = {}
+
+    @staticmethod
+    def stamp(path: pathlib.Path, f: dict) -> list:
+        s = path.stat()
+        return [s.st_size, s.st_mtime_ns, listed_hash(f)]
+
+    def has(self, path: pathlib.Path, f: dict) -> bool:
+        return self.seen.get(f["path"]) == self.stamp(path, f)
+
+    def add(self, path: pathlib.Path, f: dict) -> None:
+        self.seen[f["path"]] = self.stamp(path, f)
+        self.file.write_text(json.dumps(self.seen), encoding="utf-8")
+
+
+class Progress:
+    def __init__(self, total: int, have: int):
+        self.total, self.have, self.fresh = total, have, 0
+        self.t0 = self.last = time.monotonic()
+
+    def add(self, n: int) -> None:
+        self.have += n
+        self.fresh += n
+        now = time.monotonic()
+        if now - self.last >= 15:
+            self.last = now
+            rate = max(1.0, self.fresh / (now - self.t0))
+            say(f"  {gb(self.have)} of {gb(self.total)} ({100 * self.have // self.total}%), {rate / 1e6:.0f} MB/s, "
+                f"about {(self.total - self.have) / rate / 60:.0f} min left")
+
+
+def curl_path() -> str:
+    own = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "curl.exe"
+    found = str(own) if own.is_file() else shutil.which("curl")
+    if not found:
+        raise Stop(2, "curl.exe, which is part of Windows 11, was not found; it does the download.")
+    return found
+
+
+def size_of(path: pathlib.Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress) -> None:
+    """The bytes of one file into `part`, going on from the ones an earlier run left there. Raises Stop."""
+    name = part.name[:-len(".part")]
+    if size_of(part) > size:
+        part.unlink()
+    if size_of(part):
+        say(f"  {name}: going on at {gb(size_of(part))} of {gb(size)}")
+    failures = 0
+    while (pos := size_of(part)) < size:
+        # -q: no .curlrc; --speed-*: a connection that brings under 1 kB/s for a minute is given up and opened again
+        cmd = [curl, "-q", "--fail", "--location", "--silent", "--show-error", "--connect-timeout", "30", "--speed-limit", "1000",
+               "--speed-time", "60", "--continue-at", str(pos), "--output", str(part), "--write-out", "%{http_code}", url]
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace") as p:
+            try:
+                seen = pos
+                while p.poll() is None:
+                    time.sleep(0.2)
+                    now = size_of(part)
+                    progress.add(now - seen)
+                    seen = now
+            except BaseException:
+                p.kill()
+                raise
+            status, why = p.stdout.read().strip(), p.stderr.read().strip()
+        end = size_of(part)
+        progress.add(end - seen)
+        if status in ("401", "403", "404", "410"):
+            raise Stop(3, f"{name}: the server refused it (HTTP {status}).")
+        if p.returncode == 23 or shutil.disk_usage(part.parent).free < 2 * CHUNK:
+            raise Stop(5, f"{name}: writing failed at {gb(end)} ({why}); {gb(shutil.disk_usage(part.parent).free)} free. "
+                          "What is here is kept.")
+        if p.returncode == 33:                      # the server does not send parts of a file: start it again
+            part.unlink(missing_ok=True)
+            progress.add(-end)
+        if end < size:
+            failures = 0 if end > pos else failures + 1
+            if failures >= TRIES:
+                raise Stop(3, f"{name}: stopped at {gb(end)} of {gb(size)} ({why or 'the connection ended early'}). What is "
+                              "here is kept; run this again to go on from there.")
+            time.sleep(min(60.0, RETRY_SECONDS * 2 ** failures))
+
+
+def check(part: pathlib.Path, path: pathlib.Path, f: dict) -> None:
+    """Gives a complete .part its name when it holds what the revision lists. Raises Stop."""
+    got = hash_file(part, digest_for(f)).hexdigest()
+    if size_of(part) != f["size"] or got != listed_hash(f):
+        os.replace(part, path.with_name(path.name + ".bad"))
+        raise Stop(4, f"{f['path']} is not the file the revision lists (hash {got[:16]}, listed {listed_hash(f)[:16]}). It "
+                      f"was renamed to {path.name}.bad; run this again to download that file again.")
+    os.replace(part, path)
+
+
+def download(repo: str, revision: str, folder: pathlib.Path) -> None:
+    """Every wanted file of the revision in `folder`, each with the listed size and hash. Raises Stop."""
+    files = revision_files(repo, revision, folder)
+    total = sum(f["size"] for f in files)
+    checked = Checked(folder)
+    todo, have = [], 0
+    for f in files:
+        path = folder / f["path"]
+        if path.is_file():
+            wrong = ""
+            if path.stat().st_size != f["size"]:
+                wrong = f"is {path.stat().st_size:,} bytes, the revision lists {f['size']:,}"
+            elif not checked.has(path, f):
+                if f["size"] > 1 << 30:
+                    say(f"  checking {f['path']}, which is already here")
+                if hash_file(path, digest_for(f)).hexdigest() != listed_hash(f):
+                    wrong = "has the wrong content"
+            if not wrong:
+                checked.add(path, f)
+                have += f["size"]
+                continue
+            say(f"  {f['path']} {wrong}; renamed to {path.name}.bad and downloaded again")
+            os.replace(path, path.with_name(path.name + ".bad"))
+        todo.append(f)
+    if todo:
+        for f in todo:
+            part = folder / (f["path"] + ".part")
+            if part.is_file() and part.stat().st_size <= f["size"]:
+                have += part.stat().st_size
+        need, free = total - have + PACK_BYTES + SPARE_BYTES, shutil.disk_usage(folder).free
+        if free < need:
+            raise Stop(5, f"not enough free disk space on {folder.drive or folder.anchor}: {gb(need)} needed "
+                          f"({gb(total - have)} still to download and {gb(PACK_BYTES)} for the pack), {gb(free)} free.")
+        say(f"downloading {repo} @ {revision[:12]}: {gb(total - have)} of {gb(total)} still to come. "
+            "It can be stopped and run again; it goes on where it stopped.")
+        progress, curl = Progress(total, have), curl_path()
+        with concurrent.futures.ThreadPoolExecutor(1) as hasher:        # a file is hashed while the next one arrives
+            checks = []
+            for f in todo:
+                path = folder / f["path"]
+                part = path.with_name(path.name + ".part")
+                fetch(curl, f"{ENDPOINT}/{repo}/resolve/{revision}/{f['path']}", part, f["size"], progress)
+                checks.append((f, path, hasher.submit(check, part, path, f)))
+                while checks and (checks[0][2].done() or f is todo[-1]):
+                    g, done, result = checks.pop(0)
+                    result.result()
+                    checked.add(done, g)
+        seconds = max(0.001, time.monotonic() - progress.t0)
+        say(f"downloaded {gb(progress.fresh)} in {seconds / 60:.1f} min ({progress.fresh / seconds / 1e6:.0f} MB/s)")
+    say(f"checked: {len(files)} files, {total:,} bytes, sizes and hashes as listed at {revision[:12]}")
+
+
+def convert(root: pathlib.Path, folder: pathlib.Path, tmp_out: pathlib.Path, workers: int) -> None:
+    # what a converter that was killed left behind (it writes to .<out>.<id>.partial and renames that at the end)
+    for old in tmp_out.parent.glob(f".{tmp_out.name}.*.partial"):
+        old.unlink(missing_ok=True)
+    tmp_out.unlink(missing_ok=True)
+    free = shutil.disk_usage(tmp_out.parent).free
+    if free < PACK_BYTES + SPARE_BYTES:
+        raise Stop(5, f"not enough free disk space for the pack: {gb(PACK_BYTES + SPARE_BYTES)} needed, {gb(free)} free. "
+                      f"The checkpoint is kept in {folder}.")
+    say(f"converting to NVFP4 with {workers} processes (about 8 minutes)")
+    t0 = time.monotonic()
+    rc = subprocess.call([sys.executable, "-I", str(root / "tools" / "convert" / "convert.py"), "--checkpoint", str(folder),
+                          "--out", str(tmp_out), "--name", "Nemotron-Labs-Cascade-3-30B-A3B", "--workers", str(workers)])
     if rc != 0 or not tmp_out.is_file():
-        print(f"error: conversion failed (exit {rc})", file=sys.stderr)
-        return rc or 1
+        raise Stop(6, f"the conversion failed (converter exit code {rc}); its message is above. The checkpoint is kept in "
+                      f"{folder}, so running this again starts at the conversion.")
+    say(f"converted in {(time.monotonic() - t0) / 60:.1f} min")
 
-    if out_pack.exists():
-        out_pack.unlink()
-    tmp_out.replace(out_pack)
-    print(f"converted: {out_pack} ({out_pack.stat().st_size:,} bytes)", flush=True)
 
-    print(f"cleaning up temporary BF16 shards in {tmp_dir}...", flush=True)
-    shutil.rmtree(tmp_dir, ignore_errors=True)
-    return 0
+def run(a: argparse.Namespace) -> None:
+    root, out_pack = a.root.resolve(), a.out_pack.resolve()
+    if not (root / "tools" / "convert" / "convert.py").is_file():
+        raise Stop(2, f"{root / 'tools' / 'convert' / 'convert.py'} is missing; Cascade-3 cannot be converted here.")
+    folder = out_pack.parent / ".cascade3-bf16"
+    tmp_out = out_pack.with_name(out_pack.name + ".converting")
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise Stop(2, f"{folder} cannot be made ({e}).") from None
+    download(a.repo, a.revision, folder)
+    if a.download_only:
+        return
+    convert(root, folder, tmp_out, a.workers)
+    if a.sha256:
+        got = hash_file(tmp_out, sha256()).hexdigest()
+        if got != a.sha256.lower():
+            raise Stop(7, f"the converted pack has SHA-256 {got}, expected {a.sha256.lower()}. It is {tmp_out}; the "
+                          f"checkpoint is kept in {folder}.")
+        say("pack SHA-256 as expected")
+    try:
+        os.replace(tmp_out, out_pack)
+    except OSError as e:
+        raise Stop(7, f"{tmp_out} could not be renamed to {out_pack.name} ({e}). Is Emerald running with the old pack? "
+                      f"Stop it and run this again; the checkpoint is kept in {folder}.") from None
+    say(f"pack: {out_pack} ({out_pack.stat().st_size:,} bytes)")
+    if a.keep_shards:
+        say(f"the checkpoint is kept in {folder}")
+        return
+    say(f"removing the checkpoint in {folder}")
+    shutil.rmtree(folder, ignore_errors=True)
+    if folder.exists():
+        say(f"some of it could not be removed; {folder} can be deleted by hand")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="cascade3-fetch.py", description="Download and convert Cascade-3.")
+    ap.add_argument("repo")
+    ap.add_argument("revision")
+    ap.add_argument("root", type=pathlib.Path, metavar="emerald-root")
+    ap.add_argument("out_pack", type=pathlib.Path, metavar="out-pack")
+    ap.add_argument("--keep-shards", action="store_true")
+    ap.add_argument("--download-only", action="store_true")
+    ap.add_argument("--sha256", metavar="HEX")
+    ap.add_argument("--workers", type=int, default=max(2, min(12, os.cpu_count() or 8)))
+    a = ap.parse_args(argv)
+    try:
+        run(a)
+        return 0
+    except Stop as e:
+        print(f"error: {e}", file=sys.stderr, flush=True)
+        return e.code
+    except KeyboardInterrupt:
+        print("stopped. What was downloaded is kept; run this again to go on.", file=sys.stderr, flush=True)
+        return 130
 
 
 if __name__ == "__main__":
