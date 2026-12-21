@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 226d119973223584a395fb371241eba077d74533c5eb17da94da694481258d2f
+// table sha256 a3855ff883ef05fab4bd162d9d7a316baa157d5fce072c0cf77cfd2ad1f99ab9
 // models sha256 248d349094d13d75208990c8a03f089c450f515d6bf522fecce85e1d7af1394f
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -123,7 +123,7 @@ BASALT_FLAG(prompt_a16, "--prompt-a16", Custom, false, false, 0x400, 0x0, 0, "",
 BASALT_FLAG(prompt_cache, "--prompt-cache", Int, true, false, 0x0, 0xfff, 0, "", "", "basalt")
 BASALT_FLAG(prompt_cache_every, "--prompt-cache-every", I64, false, false, 0x1, 0xfff, 0, "", "", "basalt")
 BASALT_FLAG(prompt_cache_root, "--prompt-cache-root", I64, true, false, 0x0, 0xfff, 0, "", "", "basalt")
-BASALT_FLAG(prompt_cache_tail, "--prompt-cache-tail", Int, false, false, 0x600, 0xfff, 0, "", "", "basalt")
+BASALT_FLAG(prompt_cache_tail, "--prompt-cache-tail", Int, false, false, 0xe00, 0xfff, 0, "", "", "basalt")
 BASALT_FLAG(ram_reserve_mib, "--ram-reserve-mib", CountMib, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(relaxed_drafting, "--relaxed-drafting", Custom, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(reproducible, "--reproducible", Switch, true, false, 0x0, 0x0, 0, "", "", "basalt")

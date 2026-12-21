@@ -32,7 +32,9 @@ python3 tools/convert/convert.py --checkpoint DIR --out Nemotron-Labs-Cascade-3-
 
 Only 6 layers carry KV caches (`--kv fp16` default: 6 KiB/tok; `--kv int8` / `--kv fp8`: 3.375 KiB/tok per-head scaled).
 Conversation checkpoints (`--prompt-cache`, `--prompt-cache-tail`) save the 23 Mamba-2 layers' FP32 `ssm_state` (48.2 MiB)
-and `conv_state` (1.7 MiB) alongside the 6 attention layers' cells.
+and `conv_state` (1.7 MiB) alongside the 6 attention layers' cells. `--prompt-cache-tail` (default 2, `0` = off) also takes
+one at the last multiples of 2,048 tokens before the turn checkpoint, so another question about the same document reads only
+from there.
 
 ## Chat
 
