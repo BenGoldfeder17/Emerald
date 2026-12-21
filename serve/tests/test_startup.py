@@ -154,6 +154,17 @@ class RegistryRules(unittest.TestCase):
         self.assertEqual(r.wait("nope", 0.05)[0], "unknown")
         self.assertEqual(r.wait("B", 0.05)[0], "ready")
 
+    def test_a_name_matches_exactly_first_then_without_regard_to_case_when_one_model_does(self):
+        r = Registry([("Qwen4", "q.basalt"), ("Muse", "m.basalt"), ("muse", "n.basalt")])
+        self.assertIs(r.slot_for("Qwen4"), r.slots[0])
+        self.assertIs(r.slot_for("qWEN4"), r.slots[0])
+        self.assertIs(r.slot_for("Q.Basalt"), r.slots[0])
+        self.assertIs(r.slot_for("muse"), r.slots[2])               # exact wins over the first that folds to it
+        self.assertIs(r.slot_for("Muse"), r.slots[1])
+        self.assertIsNone(r.slot_for("MUSE"))                       # two match: the name is ambiguous
+        for name in ("qwen", "", None, 4, ["Qwen4"]):
+            self.assertIsNone(r.slot_for(name))
+
     def test_router_waits_raise_the_api_errors(self):
         r = Registry([("A", "a")])
         router = Router([], shared=Shared(None), registry=r)

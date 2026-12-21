@@ -60,9 +60,6 @@ class Slot:
     names: list[str] = field(default_factory=list)
     max_context: int = 0
 
-    def answers_to(self, name: str) -> bool:
-        return name == self.name or name == self.file or name in self.names
-
 
 class Registry:
     def __init__(self, entries: list[tuple[str, str] | tuple[str, str, int]]):
