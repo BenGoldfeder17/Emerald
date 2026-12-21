@@ -478,6 +478,8 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     s.diag_tier_ram = req.diag_tier_ram;
     s.diag_tier_vram = req.diag_tier_vram;
     s.diag_tier_frozen = req.diag_tier_frozen;
+    s.route_tail_skip = req.route.tail_skip;
+    s.route_prior = req.route.prior;
     s.vram_reserve_mib = reserve_mib_;   // the floor the tier's copies never grow into
     s.peer_reserve_mib = req.peer_reserve_mib;
     s.peer_reserves_mib = req.peer_reserves_mib;

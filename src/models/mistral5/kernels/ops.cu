@@ -130,7 +130,7 @@ __global__ void __launch_bounds__(kThreads) latent_combine_kernel(const float* _
         float v = 0.f;
 #pragma unroll
         for (int j = 0; j < kMaxSlots; ++j)
-            if (j < k) v += wj[j] * ev[j];
+            if (j < k && wj[j] != 0.f) v += wj[j] * ev[j];
         o[i] = v;
         ss += v * v;
     }

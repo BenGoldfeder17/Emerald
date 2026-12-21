@@ -34,7 +34,8 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
         head_rows_ = head;
         if (!want) continue;
         const int32_t* p = draw(r, t0, head, stream_, err);
-        if (!p || core::window_sync::host_sync(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the pick failed"};
+        if (!p || core::window_sync::host_sync(stream_, lazy_win_[(size_t) n]) != cudaSuccess)
+            return {model::Status::Error, "mistral5: the pick failed"};
         if (r.row_tokens) std::copy(p, p + n, r.row_tokens + t0);
         if (last && r.next_token) *r.next_token = p[head - 1];
         if (last && r.logits &&
@@ -42,7 +43,7 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
                               cudaMemcpyDeviceToHost) != cudaSuccess)
             return {model::Status::Error, "mistral5: copying the logits failed"};
     }
-    if (core::window_sync::host_sync(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the window failed"};
+    if (core::window_sync::host_sync(stream_, lazy_win_[0]) != cudaSuccess) return {model::Status::Error, "mistral5: the window failed"};
     stale_ = false;
     return {};
 }

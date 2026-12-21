@@ -47,6 +47,7 @@ bool Session::check(std::string& err) {
 bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err) {
     TierExperts* ex = m_.experts();
     if (!ex->begin_window(stream_, err) || !ex->launch_peers(rows, err)) return false;
+    if (core::ExpertTier* t = m_.tier(); t && t->route_lossy()) t->publish_held(stream_);
     stage(w_, tokens, rows, pos0);
     const int64_t keys = keys_of(pos0 + rows - 1);
     lookups_ += (int64_t) rows * g_.n_used * g_.n_moe;
@@ -275,7 +276,15 @@ void Session::moe_route(Work& w, const MoeWeights& mw, const float* x, int rows,
     const int E = g_.n_embd, LT = g_.n_latent, k = g_.n_used;
     bk::RouterArgs ra;
     ra.n_expert = g_.n_expert, ra.n_embd = E, ra.k = k, ra.weight_scale = g_.routed_scale, ra.gate = bk::RouterGate::Sigmoid;
+    core::ExpertTier* tier = ring ? m_.tier() : nullptr;
+    const bool lossy = tier && tier->route_lossy();
+    if (lossy) {
+        ra.held = tier->held_tabs(mw.layer);
+        ra.prior = tier->route_prior();
+    }
     bk::router_bf16(x, mw.router.w, mw.bias, rows, ra, w.rlog, w.ids, w.rw, stream_);
+    if (lossy && tier->route_tail_skip() > 0)
+        bk::route_tail_skip(w.ids, w.rw, ra.held, rows * k, k, tier->route_tail_skip(), g_.n_expert, tier->route_counts(), stream_);
     bf16(mw.lat_down.w, LT, E, x, rows, w.lat, LT);
     decode_send(w, mw, rows, ring);
 }

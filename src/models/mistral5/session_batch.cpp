@@ -47,6 +47,7 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
         return false;
     }
     if (!m_.experts()->begin_window(stream_, err) || !m_.experts()->launch_peers(v.w.rows, err)) return false;
+    if (core::ExpertTier* t = m_.tier(); t && t->route_lossy()) t->publish_held(stream_);
     segs_.clear();
     any_head_ = false;
     for (int i = 0; i < v.n; ++i) {

@@ -176,7 +176,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         }
     }
     head_rows_ = 0;
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the prompt failed"};
+    if (core::stream_sync(stream_, lazy_prompt_, 5000.0) != cudaSuccess) return {model::Status::Error, "mistral5: the prompt failed"};
     if (done == r.n_tokens) stale_ = false;
     return {};
 }

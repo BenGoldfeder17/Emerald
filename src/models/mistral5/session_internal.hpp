@@ -9,6 +9,7 @@
 // the next call, whose position says how many rows were kept, moves the kept state on by those rows (settle).
 #pragma once
 
+#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/graph.hpp"
 #include "basalt/core/head_draws.hpp"
 #include "basalt/core/pooled_kv.hpp"
@@ -21,6 +22,7 @@
 
 #include <cuda_runtime.h>
 
+#include <array>
 #include <limits>
 #include <map>
 #include <set>
@@ -309,6 +311,8 @@ private:
     PromptPath* prompt_ = nullptr;
     std::vector<Seg> segs_;                  // the leader's, while a batch window is staged and run
     bool any_head_ = false;
+    std::array<core::LazyWait, kRows + 1> lazy_win_{};
+    core::LazyWait lazy_draft_{}, lazy_prompt_{};
 };
 
 }  // namespace basalt::models::mistral5
