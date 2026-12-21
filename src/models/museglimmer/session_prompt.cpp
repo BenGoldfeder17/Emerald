@@ -62,6 +62,10 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         }
     }
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the prompt failed"};
+    if (ds_) {   // a new turn's prompt starts fresh at full tree width
+        ds_->tree_acc_ema = 6.0f;
+        ds_->tree_windows = 0;
+    }
     stale_ = false;
     return {};
 }

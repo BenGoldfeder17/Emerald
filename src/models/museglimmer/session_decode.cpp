@@ -119,6 +119,12 @@ bool Session::tree_window(const model::DecodeRequest& r, model::Result& res) {
     draft_commit(x_->draft.dacc, L, r.pos, stream_);
     std::copy(out, out + L, r.row_tokens);
     *r.tree_accepted = L - 1;
+    {
+        const float acc = (float) (L - 1);
+        ds_->tree_acc_ema = ds_->tree_windows == 0 ? acc : (0.75f * ds_->tree_acc_ema + 0.25f * acc);
+        ++ds_->tree_windows;
+        if (L - 1 >= 5) ds_->tree_acc_ema = std::max(ds_->tree_acc_ema, acc);
+    }
     if (r.next_token) *r.next_token = out[L - 1];
     if (r.logits && core::device_copy(r.logits, logits_ + (size_t) (L - 1) * V, (size_t) V * 4, cudaMemcpyDeviceToHost) != cudaSuccess) {
         res = {model::Status::Error, "museglimmer: copying the logits failed"};

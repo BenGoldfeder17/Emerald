@@ -103,6 +103,10 @@ void Session::draft_reset(int64_t pos) {
     if (!ds_) return;
     ds_->from = ds_->end = pos;
     ds_->pending = 0;
+    if (pos == 0) {
+        ds_->tree_acc_ema = 6.0f;
+        ds_->tree_windows = 0;
+    }
 }
 
 // One block after `anchor`, the token at `pos`: a pass of one block (batch_draft.cpp).
