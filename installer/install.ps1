@@ -275,7 +275,7 @@ else { Say-Ok ("RAM: {0:N0} GB" -f ($ramBytes / 1GB)) }
 # hard-links on the same volume, SC117 delta patching, and Cascade-3 temporary BF16 conversion headroom.
 $needBytes = [int64](1GB)   # runtime + cuBLAS + .venv + safety margin
 $modelPlan = @()
-$qwen4SelectedOrPresent = ($selectedModels | Where-Object { $_.Key -eq "qwen4" }).Count -gt 0 -or (Test-Path -LiteralPath (Join-Path $modelsDir "Qwen4-35B-A3B-NVFP4.basalt"))
+$qwen4SelectedOrPresent = @($selectedModels | Where-Object { $_.Key -eq "qwen4" }).Count -gt 0 -or (Test-Path -LiteralPath (Join-Path $modelsDir "Qwen4-35B-A3B-NVFP4.basalt"))
 
 foreach ($m in $selectedModels) {
     $dest = Join-Path $modelsDir $m.FileName
@@ -322,7 +322,7 @@ foreach ($m in $selectedModels) {
 }
 
 if ($Source -and ($selectedModels.Count -gt 0)) {
-    $anyFound = ($modelPlan | Where-Object { $_.Src -ne $null -or $_.Action -like "present-*" }).Count -gt 0
+    $anyFound = @($modelPlan | Where-Object { $_.Src -ne $null -or $_.Action -like "present-*" }).Count -gt 0
     if (-not $anyFound) {
         Say-Warn "-Source '$Source' did not contain any of the selected pack files; missing models will be downloaded from Hugging Face."
     }
@@ -660,9 +660,14 @@ Write-Host ""
 Write-Host "Step 5: configuration (basalt_config.json & DeskDive)" -ForegroundColor Cyan
 
 # Decide which models go into basalt_config.json: selected models, or fall back to default Qwen4 when -SkipModel.
-$cfgModels = if ($selectedModels.Count -gt 0) { $selectedModels } else { @($script:ModelCatalog[0]) }
+$cfgModels = New-Object System.Collections.ArrayList
+if ($selectedModels.Count -gt 0) {
+    foreach ($sm in $selectedModels) { [void]$cfgModels.Add($sm) }
+} else {
+    [void]$cfgModels.Add($script:ModelCatalog[0])
+}
 $isMulti = ($cfgModels.Count -gt 1)
-$modelEntries = @()
+$modelEntries = New-Object System.Collections.ArrayList
 for ($idx = 0; $idx -lt $cfgModels.Count; $idx++) {
     $m = $cfgModels[$idx]
     $entry = [ordered]@{
@@ -685,7 +690,7 @@ for ($idx = 0; $idx -lt $cfgModels.Count; $idx++) {
     if ($isMulti -and $idx -gt 0) {
         $entry["idle-unload"] = 60
     }
-    $modelEntries += $entry
+    [void]$modelEntries.Add($entry)
 }
 
 $engineBlock = [ordered]@{
@@ -695,7 +700,7 @@ $engineBlock = [ordered]@{
     "conversation-cache-disk-mib" = 8192
     "gpu-wait"                    = "lazy"
 }
-if ($isMulti -or ($cfgModels | Where-Object { $_.Key -eq "mistral5" }).Count -gt 0) {
+if ($isMulti -or @($cfgModels | Where-Object { $_.Key -eq "mistral5" }).Count -gt 0) {
     $engineBlock["conversation-cache-disk-min-tokens"] = 2048
 }
 $serverBlock = [ordered]@{
@@ -755,7 +760,7 @@ if ($enableDeskDive) {
         ""
     )
     if ($DryRun) {
-        Say-Dry "write deskdive.toml wired to http://127.0.0.1:8080/v1 (model: $ddModel) and run bin\deskdive.exe doctor"
+        Say-Dry "write deskdive.toml wired to http://127.0.0.1:8080/v1 (model: $ddModel) and run bin\deskdive.exe --config deskdive.toml self-check"
     } else {
         [IO.File]::WriteAllText($deskdiveToml, ($tomlLines -join "`r`n"))
         Say-Ok "wrote deskdive.toml (provider=emerald, model=$ddModel)"
@@ -767,7 +772,7 @@ Write-Host ""
 Write-Host "Step 6: checking the install" -ForegroundColor Cyan
 if ($DryRun) {
     Say-Dry "run bin\basalt.exe doctor and bin\basalt.exe config check basalt_config.json"
-    if ($enableDeskDive) { Say-Dry "run bin\deskdive.exe --config deskdive.toml doctor" }
+    if ($enableDeskDive) { Say-Dry "run bin\deskdive.exe --config deskdive.toml self-check" }
 } else {
     Push-Location -LiteralPath $root
     try {
@@ -841,11 +846,13 @@ if ($Autostart) {
 
 if (-not $DryRun) {
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+    $stateModels = New-Object System.Collections.ArrayList
+    foreach ($sm in $selectedModels) { [void]$stateModels.Add($sm.Key) }
     $state = [ordered]@{
         startMenuName = $StartMenuName
         autostart     = [bool]$Autostart
         deskdive      = [bool]$enableDeskDive
-        models        = @($selectedModels | ForEach-Object { $_.Key })
+        models        = $stateModels
         installedAt   = (Get-Date).ToString("s")
     }
     if ((-not $Autostart) -and (Test-Path -LiteralPath $script:StateFile)) {
