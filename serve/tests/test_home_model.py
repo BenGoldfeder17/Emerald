@@ -119,6 +119,11 @@ class WithoutHome(Home):
         time.sleep(0.2)
         self.assertEqual(self.loaded(), [])
         self.assertEqual(self.order(), [("start", "B"), ("end", "B")])
+        self.engines["B"].fail = "no memory for it"
+        self.assertEqual(self.ask(model="B")[0], 503)
+        self.settle()
+        time.sleep(0.2)
+        self.assertEqual(self.order(), [("start", "B"), ("end", "B"), ("start", "B")])
 
 
 class ComingHome(Home):
@@ -147,6 +152,40 @@ class ComingHome(Home):
         self.assertEqual(self.post("/v1/unload", {"model": "B"})[0], 200)
         time.sleep(0.2)
         self.assertEqual(self.loaded(), [])
+
+    def test_a_model_that_does_not_load_brings_the_home_model_back(self):
+        self.assertEqual(self.ask()[0], 200)
+        self.engines["B"].fail = "no memory for it"
+        status, body = self.ask(model="B")
+        self.assertEqual(status, 503)
+        self.assertIn("no memory for it", body)
+        self.wait_until(lambda: self.loaded() == ["A"])
+        self.assertEqual(self.order(), [("start", "A"), ("end", "A"), ("start", "B"), ("start", "A")])
+        self.assertIn("[server] B did not load: loading A (home-model)", self.out.getvalue())
+
+    def test_a_home_model_that_does_not_load_is_not_tried_again_by_itself(self):
+        self.engines["A"].fail = self.engines["B"].fail = "no memory for it"
+        self.assertEqual(self.ask(model="B")[0], 503)
+        self.wait_until(lambda: self.order() == [("start", "B"), ("start", "A")])
+        self.settle()
+        time.sleep(0.2)
+        self.assertEqual(self.order(), [("start", "B"), ("start", "A")])
+        self.assertEqual(self.loaded(), [])
+
+    def test_a_request_waiting_when_a_model_does_not_load_is_served_before_the_home_model(self):
+        self.engines["B"].fail = "no memory for it"
+        self.engines["B"].hold_start = True
+        out = {}
+        failing = self.chat_later("B", out)
+        self.wait_until(lambda: ("start", "B") in self.events)
+        waiting = self.chat_later("A", out)
+        self.wait_until(lambda: self.queued() == ["B", "A"])
+        self.engines["B"].gate.set()
+        failing.join(10)
+        waiting.join(10)
+        self.assertEqual((out["B"][0], out["A"][0]), (503, 200))
+        self.assertEqual(self.order(), [("start", "B"), ("start", "A")])
+        self.assertNotIn("(home-model)", self.out.getvalue())
 
     def test_a_request_for_another_model_queued_before_the_home_load_starts_goes_first(self):
         with self.router.cv:                            # the worker waits for the lock: both turns are queued first

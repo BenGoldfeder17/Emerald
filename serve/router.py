@@ -270,10 +270,10 @@ class Router(RouterStatus):
         """The home model (home-model) once it is registered, with several models configured; else None."""
         return self.service_for(self.home_name) if self.home_name and self.multi else None
 
-    def _come_home(self, left) -> None:
-        """`left` ended on its idle-unload: load the home model again when nothing is loaded, swapping or waiting, so
-        the next request for it finds it in place. A request for another model queued before the load starts goes
-        first (`_next_swap` drops the home turn)."""
+    def _come_home(self, left, why: str = "unloaded idle") -> None:
+        """`left` ended on its idle-unload, or did not load (`why`): load the home model again when nothing is loaded,
+        swapping or waiting, so the next request for it finds it in place. A request for another model queued before the
+        load starts goes first (`_next_swap` drops the home turn)."""
         home = self.home_service()
         if home is None or home is left:
             return
@@ -284,7 +284,7 @@ class Router(RouterStatus):
             self.queue.append(Turn(home, holds=False, home=True))
             self._start_worker()
             self.cv.notify_all()
-        print(f"[server] {left.model} unloaded idle: loading {home.model} (home-model)", flush=True)
+        print(f"[server] {left.model} {why}: loading {home.model} (home-model)", flush=True)
 
     def shown(self):
         """The status routes show a swap target, an externally held model, the current model, or the first."""
@@ -837,6 +837,9 @@ class Router(RouterStatus):
                     self._fail_batch(head, load_failure(head.model, failure))
                 self.swap = None
                 self.cv.notify_all()
+            if failure is not None and self.home_name:
+                # the swap ended the loaded model before this one failed; a home model that fails is not tried again
+                self._come_home(head, "did not load")
 
     def _swap(self, old, new, waiting: int, more=()) -> Exception | None:
         """End `old` and `more` (park them, with a cache), start `new` (wake it, when parked); the failure, or None."""
