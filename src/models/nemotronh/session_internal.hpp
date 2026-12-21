@@ -23,6 +23,7 @@
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/batch_driver.hpp"
+#include "basalt/model/batch_window.hpp"
 #include "basalt/models/nemotronh/kernels.hpp"
 #include "basalt/program/expert_spill.hpp"
 #include "models/nemotronh/experts.hpp"
@@ -106,8 +107,14 @@ public:
     ExpertCounts expert_counts() const override;
     std::vector<CardExperts> experts_by_card() const override;
 
+    // No drafter: a round's window is one row. A request running alone takes the session's own window, which prompt
+    // lookup fills from text the conversation holds (--suffix-draft 0 proposes nothing: one row again).
     int max_window() const override { return 1; }
+    int widest_window() const override { return kRows; }
+    int lone_window() const override { return widest_window(); }
     int max_verify_window() const override { return kRows; }
+    bool window_cold() const override { return window_cold_; }
+    double window_capture_ms() const override { return capture_ms_; }
     bool copy_drafts() const override { return true; }
     std::pair<int, int> routed_experts() const override { return {g_.n_used, g_.n_expert}; }
 
@@ -170,8 +177,14 @@ private:
     float *rec_in_ = nullptr, *rec_conv_ = nullptr, *rec_dt_ = nullptr;
     size_t ssm_bytes_ = 0, conv_bytes_ = 0;
 
-    std::map<uint64_t, core::CapturedGraph> graphs_;
-    std::set<uint64_t> direct_;
+    // The lone windows' graphs by shape (keys' bound, head rows, rows): the most recently used kept, about every width
+    // at one bound, so a long conversation of many widths does not outgrow kSessionGraphs.
+    static constexpr size_t kGraphs = 20;
+    model::GraphLru<core::CapturedGraph, uint64_t> graphs_{kGraphs};
+    std::set<uint64_t> direct_;              // the shapes whose first window has run
+    std::set<uint64_t> nocapture_;           // the shapes whose graph found no device memory: they run direct
+    bool window_cold_ = false;               // the last window ran direct (window_cold)
+    double capture_ms_ = 0.0;                // host ms the last decode_window spent capturing (window_capture_ms)
     const model::BatchView* view_ = nullptr;
     int batch_max_seg_rows_ = 0;
 

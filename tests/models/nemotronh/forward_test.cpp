@@ -1,6 +1,7 @@
 // tests/models/nemotronh/forward_test.cpp - end-to-end Nemotron-H engine test on a .basalt pack (synthetic or real):
 // checks step-by-step decode, multi-token window, prompt prefill_chunk (> kRows), Mamba-2 settle rollback, checkpoint
-// save/restore (running_state + save_cells), multi-session decode_batch parity, and pos==0 reset bit-identity.
+// save/restore (running_state + save_cells), multi-session decode_batch parity, pos==0 reset bit-identity, and the lone
+// windows prompt lookup fills (every width and every rollback of kRows rows against one-row decode).
 // Optional `--dump-logits FILE` dumps FP32 logits for external Python/PyTorch reference verification.
 // Skips with exit code 77 when no pack (argv[1] or BASALT_NEMOTRONH_PACK) or GPU is present.
 #include "models/nemotronh/adapter.hpp"
@@ -8,6 +9,7 @@
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/device_copy.hpp"
+#include "basalt/models/nemotronh/kernels.hpp"
 
 #include <cuda_runtime.h>
 
@@ -77,7 +79,7 @@ int main(int argc, char** argv) {
     const std::unique_ptr<model::ModelAdapter> a = models::nemotronh::make_adapter();
     model::LoadRequest req;
     req.paths = {pack};
-    req.max_context = 512;
+    req.max_context = 2048;
     req.sessions = 2;
     req.kv = kv_fmt;
     req.diag_tier_vram = diag_tier_vram;
@@ -219,6 +221,91 @@ int main(int argc, char** argv) {
           "batch session 0 logits BIT-EXACT vs lone decode");
     check(bp1 == p1_lone && std::memcmp(bl1.data(), l1_lone.data(), (size_t) V * 4) == 0,
           "batch session 1 logits BIT-EXACT vs lone decode");
+
+    // 7. Lone windows of kRows behind a prompt (prompt lookup's), across position 1024 where the attention's bound of keys
+    // doubles: every row's logits against one-row decode, with every width direct, captured and replayed; then windows
+    // whose drafts go wrong after 1..15 kept rows, each followed by the next window; the running state that is left.
+    {
+        constexpr int kRowsT = models::nemotronh::kRows;
+        const int P0 = 1000, N7 = 200;
+        std::vector<int32_t> text((size_t) (P0 + N7 + kRowsT));
+        for (size_t i = 0; i < text.size(); ++i) text[i] = (int32_t) ((base_id + (int64_t) (i * i * 31 + i * 7) % (V - base_id)) % V);
+        const auto read_prefix = [&](model::ModelSession& s) {
+            model::PrefillRequest q;
+            q.tokens = text.data(); q.n_tokens = P0; q.pos = 0;
+            if (!s.prefill_chunk(q).ok()) { std::fprintf(stderr, "prefill failed\n"); std::exit(1); }
+        };
+        const auto state_of = [&](model::ModelSession& s, int64_t pos) {
+            core::RunningState st;
+            std::vector<uint8_t> out;
+            if (!s.running_state(pos, true, st).ok()) return out;
+            cudaStreamSynchronize((cudaStream_t) st.stream);
+            for (const auto& rg : st.regions) {
+                const size_t at = out.size();
+                out.resize(at + rg.bytes);
+                cudaMemcpy(out.data() + at, rg.dev, rg.bytes, cudaMemcpyDeviceToHost);
+            }
+            return out;
+        };
+        // one-row decode: the reference rows and the state behind them
+        std::vector<std::vector<float>> ref((size_t) N7);
+        std::vector<int32_t> ref_pick((size_t) N7);
+        read_prefix(s0);
+        for (int i = 0; i < N7; ++i) run_decode(s0, &text[(size_t) (P0 + i)], 1, P0 + i, ref_pick[(size_t) i], ref[(size_t) i]);
+        const std::vector<uint8_t> ref_state = state_of(s0, P0 + N7);
+        // a window of `n` rows whose rows past `kept` are other tokens: the rows that count must be the reference's
+        std::vector<float> row((size_t) V);
+        const auto window = [&](model::ModelSession& s, int off, int n, int kept) {
+            std::vector<int32_t> t(text.begin() + P0 + off, text.begin() + P0 + off + n), pick((size_t) n);
+            for (int i = kept; i < n; ++i) t[(size_t) i] = (int32_t) ((t[(size_t) i] + 13) % V);
+            model::DecodeRequest r;
+            r.tokens = t.data(); r.n_tokens = n; r.pos = P0 + off; r.row_tokens = pick.data();
+            if (const model::Result res = s.decode_window(r); !res.ok()) {
+                std::fprintf(stderr, "decode_window failed: %s\n", res.message.c_str());
+                std::exit(1);
+            }
+            int bad = 0;
+            for (int i = 0; i < kept && off + i < N7; ++i)
+                if (!s.copy_logits(i, row.data()).ok() || pick[(size_t) i] != ref_pick[(size_t) (off + i)] ||
+                    std::memcmp(row.data(), ref[(size_t) (off + i)].data(), (size_t) V * 4) != 0) ++bad;
+            return bad;
+        };
+        for (const int n : {2, 3, 7, 8, 9, 15, kRowsT}) {
+            int bad = 0;
+            read_prefix(s0);
+            for (int off = 0; off + n <= N7; off += n) bad += window(s0, off, n, n);
+            check(bad == 0, "windows of " + std::to_string(n) + " rows behind a " + std::to_string(P0) +
+                                "-token prompt match one-row decode BIT-EXACT (" + std::to_string(bad) + " rows differ)");
+        }
+        for (int pass = 0; pass < 2; ++pass) {
+            read_prefix(s0);
+            int off = 0, bad = 0;
+            for (int kept = 1; kept < kRowsT; ++kept) {
+                bad += window(s0, off, kRowsT, kept);
+                off += kept;
+            }
+            for (; off + kRowsT <= N7; off += kRowsT) bad += window(s0, off, kRowsT, kRowsT);
+            while (off < N7) bad += window(s0, off, kRowsT, std::min(5, N7 - off)), off += std::min(5, N7 - off);
+            check(bad == 0, "windows rolled back to 1..15 kept rows, pass " + std::to_string(pass) + ", BIT-EXACT (" +
+                                std::to_string(bad) + " rows differ)");
+            check(off == N7 && state_of(s0, P0 + N7) == ref_state, "the running state after the rollbacks is one-row decode's BIT-EXACT");
+        }
+        // a window rolled back, then a batch window with the other session, then a lone window again
+        read_prefix(s0);
+        read_prefix(s1);
+        int bad = window(s0, 0, kRowsT, 6) + window(s1, 0, kRowsT, 11);
+        int32_t q0 = -1, q1 = -1;
+        std::vector<float> g0((size_t) V), g1((size_t) V);
+        model::DecodeRequest two[2];
+        two[0].tokens = &text[(size_t) (P0 + 6)]; two[0].n_tokens = 1; two[0].pos = P0 + 6; two[0].next_token = &q0; two[0].logits = g0.data();
+        two[1].tokens = &text[(size_t) (P0 + 11)]; two[1].n_tokens = 1; two[1].pos = P0 + 11; two[1].next_token = &q1; two[1].logits = g1.data();
+        check(s0.decode_batch(ss, two, 2).ok(), "decode_batch behind two rolled-back windows succeeds");
+        check(q0 == ref_pick[6] && std::memcmp(g0.data(), ref[6].data(), (size_t) V * 4) == 0 && q1 == ref_pick[11] &&
+                  std::memcmp(g1.data(), ref[11].data(), (size_t) V * 4) == 0,
+              "batch rows behind rolled-back windows BIT-EXACT");
+        bad += window(s0, 7, kRowsT, kRowsT) + window(s1, 12, kRowsT, kRowsT);
+        check(bad == 0, "lone windows before and after a batch window BIT-EXACT (" + std::to_string(bad) + " rows differ)");
+    }
 
     if (!dump_path.empty()) {
         std::ofstream out(dump_path, std::ios::binary);

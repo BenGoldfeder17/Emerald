@@ -3,6 +3,8 @@
 
 #include "basalt/core/device_take.hpp"
 
+#include <chrono>
+
 namespace basalt::models::nemotronh {
 
 void* Session::alloc(size_t bytes, bool& ok) { return core::device_take(bufs_, bytes, ok); }
@@ -46,19 +48,33 @@ bool Session::launch_window(const int32_t* tokens, int rows, int64_t pos0, int h
     const int64_t keys = stage(tokens, rows, pos0, nullptr, slot);
     lookups_ += (int64_t) rows * g_.n_used * g_.n_moe;
     const uint64_t key = ((uint64_t) keys << 16) | ((uint64_t) head << 8) | (uint64_t) rows;
-    auto it = graphs_.find(key);
-    if (it != graphs_.end()) return it->second.launch(stream_, err) && check(err);
-    if (direct_.insert(key).second) {
+    if (const core::CapturedGraph* g = graphs_.find(key)) return g->launch(stream_, err) && check(err);
+    if (direct_.insert(key).second || nocapture_.count(key) != 0) {   // a shape's first window runs direct
+        window_cold_ = true;
         body(rows, head, keys, logits_);
         return check(err);
     }
+    const auto t0 = std::chrono::steady_clock::now();
+    graphs_.make_room();
     core::CapturedGraph gr;
-    if (!gr.begin(stream_, err)) return false;
-    body(rows, head, keys, logits_);
-    if (!gr.end(stream_, err)) return false;
-    if (!gr.launch(stream_, err)) return false;
-    graphs_.emplace(key, std::move(gr));
-    return check(err);
+    bool ok = gr.begin(stream_, err);
+    if (ok) {
+        body(rows, head, keys, logits_);
+        ok = gr.end(stream_, err);
+    }
+    if (!ok) {
+        if (gr.status() != cudaErrorMemoryAllocation) return false;
+        // the graph found no device memory and nothing ran: the kept ones give theirs back and the window runs direct
+        (void) cudaGetLastError();
+        err.clear();
+        graphs_.clear();
+        nocapture_.insert(key);
+        window_cold_ = true;
+        body(rows, head, keys, logits_);
+        return check(err);
+    }
+    capture_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    return graphs_.insert(key, std::move(gr)).launch(stream_, err) && check(err);
 }
 
 bool Session::check(std::string& err) {

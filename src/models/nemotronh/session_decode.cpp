@@ -10,6 +10,8 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
     if (model::Result b = kv_back(r.pos + r.n_tokens); !b.ok()) return b;
 
     std::string err;
+    window_cold_ = false;
+    capture_ms_ = 0.0;
     hist_.resize((size_t) std::min<int64_t>(r.pos, (int64_t) hist_.size()));
     for (int t0 = 0; t0 < r.n_tokens; t0 += kRows) {
         if (!settle(r.pos + t0, err)) return {model::Status::Error, "nemotronh: " + err};
