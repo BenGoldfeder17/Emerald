@@ -4,12 +4,17 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from serve import config, config_check
+from serve.engine.modelfile import ModelFile  # noqa: F401 - puts tools/ on the path
+from model_file import ModelWriter  # noqa: E402
+
+SRC = Path(__file__).resolve().parents[2] / "src" / "models"
 
 
 class ConfigCheck(unittest.TestCase):
@@ -22,6 +27,20 @@ class ConfigCheck(unittest.TestCase):
         path = self.here / "basalt_config.json"
         path.write_text(text if isinstance(text, str) else json.dumps(text), encoding="utf-8")
         return str(path)
+
+    def pack(self, name="m", arch="nemotronh", vision=False, **kv) -> str:
+        """A small model file of architecture `arch`; its name, as a config beside it names it."""
+        w = ModelWriter(str(self.here / name))
+        w.add_bytes("meta", json.dumps({"name": f"tiny {arch}", "gguf_kv": {"general.architecture": arch, **kv}}).encode())
+        w.add_bytes("experts", b"\1" * 9000)
+        if vision:
+            w.add_bytes("vision/mmproj", b"MMPROJ")
+        w.close()
+        return name
+
+    def packs(self, doc):
+        """pack_problems of `doc` as ({path: message}, {path: message})."""
+        return tuple({p["path"]: p["message"] for p in found} for found in config_check.pack_problems(self.write(doc)))
 
     def check(self, doc, engine_flags=None):
         with mock.patch.object(config_check, "engine_flags_of", return_value=engine_flags):
@@ -82,6 +101,101 @@ class ConfigCheck(unittest.TestCase):
         self.assertEqual(self.check({"version": 2, "engine": {"ram-reserve-mib": 0, "conversation-cache-slots": 4},
                                      "models": [{"model": "m"}]}), [])
 
+    def test_a_value_outside_a_flags_list_is_refused(self):
+        errors = self.check({"version": 2, "engine": {"gpu-wait": "lazily"}, "models": [{"model": "m"}]})
+        self.assertEqual([(e["path"], e["message"]) for e in errors],
+                         [("engine", "--gpu-wait takes auto, spin, yield, block, lazy, not 'lazily'")])
+        self.assertEqual(self.check({"version": 2, "engine": {"gpu-wait": "lazy"}, "models": [{"model": "m"}]}), [])
+
+    def test_two_models_of_one_alias_are_refused(self):
+        errors = self.check({"version": 2, "models": [{"model": "m", "alias": "a"}, {"model": "n", "alias": "a"}]})
+        self.assertEqual(errors, [{"path": "models[1].alias", "message": "'a' is the alias of models[0] too"}])
+
+    def test_a_model_file_that_is_missing_or_no_pack_is_an_error(self):
+        self.pack("cut")
+        whole = (self.here / "cut").read_bytes()
+        (self.here / "cut").write_bytes(whole[:-9000])
+        at, size, _ = ModelFile(self.pack_path("damaged")).sections["meta"]
+        with open(self.here / "damaged", "r+b") as f:
+            f.seek(at + size - 3)
+            f.write(b"?")
+        (self.here / "zeros").write_bytes(b"BASALTMF" + b"\0" * 9000)
+        (self.here / "short").write_bytes(b"BASALTMF")
+        (self.here / "other").write_bytes(b"GGUF" + b"\3" * 9000)
+        self.pack("nameless", arch="")
+        names = ["gone", "cut", "damaged", "zeros", "short", "other", "nameless"]
+        errors, notes = self.packs({"version": 2, "models": [{"model": n} for n in names]})
+        for i, said in enumerate(["does not exist", "truncated", "does not match its checksum", "its header is empty",
+                                  "", "not a .basalt model file", "names no architecture"]):
+            self.assertIn(said, errors[f"models[{i}].model"])
+        self.assertEqual((len(errors), notes), (len(names), {}))
+
+    def pack_path(self, name):
+        return str(self.here / self.pack(name))
+
+    def test_an_entry_may_hold_only_settings_its_model_takes(self):
+        self.pack()
+        errors, notes = self.packs({"version": 2, "models": [
+            {"model": "m", "kv": "nonsense", "ple-io": "vram", "prompt_a16": "global", "spec": 64, "max-context": 8192,
+             "max-running": 4, "conversation-cache-mib": 1}]})
+        self.assertEqual(sorted(errors), ["models[0].kv", "models[0].ple-io", "models[0].prompt-a16"])
+        self.assertIn("tiny nemotronh (nemotronh) does not take this setting", errors["models[0].ple-io"])
+        self.assertIn("taken by museglimmer", errors["models[0].prompt-a16"])
+        self.assertEqual(errors["models[0].kv"], "'nonsense' is not a KV format of tiny nemotronh (nemotronh): fp16, int8, fp8")
+        self.assertEqual(notes, {})
+
+    def test_an_engine_setting_a_model_lacks_is_a_note_and_not_an_error(self):
+        self.pack("cascade")
+        self.pack("qwen", arch="qwen4exp")
+        doc = {"version": 2, "engine": {"ple-io": "auto", "embedding-gpu": True, "gpu-wait": "lazy"},
+               "models": [{"model": "cascade"}, {"model": "qwen"}]}
+        errors, notes = self.packs(doc)
+        self.assertEqual(errors, {})
+        self.assertEqual(notes, {"models[0]": "tiny nemotronh (nemotronh) does not take engine.ple-io, engine.embedding-gpu: "
+                                              "left out for this model"})
+        out, err = io.StringIO(), io.StringIO()
+        path = self.write(doc)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(config_check.main([path]), 0)
+        self.assertTrue(out.getvalue().startswith(f"{path}: note: models[0]: tiny nemotronh"))
+        self.assertEqual(err.getvalue(), "")
+
+    def test_kv_is_checked_where_it_is_set_and_an_entrys_own_wins(self):
+        self.pack("cascade")
+        self.pack("mistral", arch="mistral5")
+        errors, _ = self.packs({"version": 2, "engine": {"kv": "fp16"}, "models": [{"model": "cascade"}, {"model": "mistral"}]})
+        self.assertEqual(errors, {"engine.kv": "'fp16' is not a KV format of tiny mistral5 (mistral5): fp8, int8"})
+        self.assertEqual(self.packs({"version": 2, "engine": {"kv": "fp16"}, "models": [
+            {"model": "cascade"}, {"model": "mistral", "kv": "fp8"}]}), ({}, {}))
+
+    def test_a_kv_format_no_model_has_is_named_without_the_file(self):
+        errors, _ = self.packs({"version": 2, "models": [{"model": "gone", "kv": "nonsense"}, {"model": "gone", "kv": "nvfp4"}]})
+        self.assertEqual(sorted(errors), ["models[0].kv", "models[0].model", "models[1].model"])
+
+    def test_the_kv_formats_are_the_engines(self):
+        if not SRC.is_dir():
+            self.skipTest("no engine sources in this tree")
+        found = {}
+        for path in SRC.glob("*/*.cpp"):
+            text = path.read_text(encoding="utf-8")
+            m = re.search(r"kv_formats\(\) (?:const override )?\{\s*(?:return|static const model::KvFormats formats =) "
+                          r"\{(\{.*?\})\};", text)
+            if m:
+                found[path.parent.name] = tuple(re.findall(r'\{"(\w+)"', m[1]))
+        found["qwen35moe"] = found["qwen35"]
+        self.assertEqual(found, config_check.KV_FORMATS)
+
+    def test_image_input_needs_an_encoder_in_the_file(self):
+        self.pack("cascade")
+        self.pack("qwen", arch="qwen4exp", vision=True)
+        self.pack("muse", arch="museglimmer", vision=True)
+        errors, _ = self.packs({"version": 2, "models": [{"model": "cascade", "vision": "dynamic"},
+                                                         {"model": "qwen", "vision": "dynamic"},
+                                                         {"model": "muse", "vision": "cpu"}]})
+        self.assertEqual(sorted(errors), ["models[0].vision", "models[2].vision"])
+        self.assertIn("no vision projector", errors["models[0].vision"])
+        self.assertIn("encoded in the engine", errors["models[2].vision"])
+
     def test_a_file_that_cannot_be_read(self):
         self.assertEqual(self.check("{")[0]["path"], None)
         self.assertIn("not valid JSON", self.check("{")[0]["message"])
@@ -98,13 +212,15 @@ class ConfigCheck(unittest.TestCase):
             code = config_check.main([self.write({"version": 2, "server": {"nope": 1}, "models": [{"model": "m"}]}), "--json"])
         doc = json.loads(out.getvalue())
         self.assertEqual((code, doc["ok"], err.getvalue()), (1, False, ""))
-        self.assertEqual(doc["errors"][0]["path"], "server.nope")
+        self.assertEqual([e["path"] for e in doc["errors"]], ["server.nope", "models[0].model"])
+        self.assertEqual(doc["notes"], [])
+        self.pack()
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(config_check.main([self.write({"version": 2, "models": [{"model": "m"}]}), "--json"]), 0)
 
     def test_text_output_is_one_line_per_error(self):
         err = io.StringIO()
-        path = self.write({"version": 2, "server": {"nope": 1}, "models": [{"model": "m"}]})
+        path = self.write({"version": 2, "server": {"nope": 1}, "models": [{"model": self.pack()}]})
         with contextlib.redirect_stderr(err):
             self.assertEqual(config_check.main([path]), 1)
         self.assertEqual(err.getvalue().splitlines(), [f'{path}: server.nope: not a server option (engine flags go under "engine")'])
