@@ -160,12 +160,28 @@ class ServicePrompt:
             return kwargs
         return {**kwargs, **effort_kwargs(self.reasoning_effort)}
 
+    def request_kwargs(self, messages, tools, kwargs: dict, force=None) -> dict:
+        """The template kwargs one request renders with: `thinking_kwargs`, and thinking kept on for a request that offers
+        tools to a model that makes their results up without it (`tools_need_thinking`, Cascade-3), whatever turned it off:
+        the request's switch, its effort or the server's default. Two requests keep it off: a forced call (`force`), whose
+        opening is written for the model, and one that ends with a begun reply, which only a prompt without thinking can
+        go on with (`continued_reply`)."""
+        kwargs = self.thinking_kwargs(kwargs)
+        if (not tools or force or not self.dialect.tools_need_thinking or kwargs.get("enable_thinking", True) is not False
+                or continued_reply(messages, False)[1]):
+            return kwargs
+        if not self._tools_thinking_noted:
+            self._tools_thinking_noted = True
+            print(f"[server] {self.model}: a request with tools asked for no thinking; thinking stays on for such requests "
+                  "(without it this model makes tool results up)", flush=True)
+        return {k: v for k, v in kwargs.items() if k != "enable_thinking"}
+
     def encode_prompt(self, messages, tools, kwargs, videos=None, force=None) -> list[int]:
         """The rendered, tokenized prompt (see render_text). `videos`: the text standing for each video in prompt order,
         put in place of the template's marker before the prompt is tokenized, so its timestamps are tokenized with the
         text around them as the reference processor's are. `force` (frontend.forced_call): with thinking off, the
         forced call's opening ends the prompt, as a generation reads it."""
-        kwargs = self.thinking_kwargs(kwargs)
+        kwargs = self.request_kwargs(messages, tools, kwargs, force)
         prompt, plain, cuts = self.render_text(messages, tools, kwargs)
         if videos is not None:
             prompt, plain, cuts = self._splice_videos(prompt, plain, cuts, videos)
@@ -238,7 +254,7 @@ class ServicePrompt:
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
         connection may name as an image; without one, the remote policy."""
         self.embeddings.path = None
-        kwargs = self.thinking_kwargs(kwargs)
+        kwargs = self.request_kwargs(messages, tools, kwargs, force)
         try:
             return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
         except BaseException:
@@ -281,7 +297,8 @@ class ServicePrompt:
         """Count even an over-context prompt. No generation will consume the embeddings."""
         self.embeddings.path = None
         try:
-            return len(self._prompt_ids(messages, tools, self.thinking_kwargs(kwargs), force, image_access, media))
+            kwargs = self.request_kwargs(messages, tools, kwargs, force)
+            return len(self._prompt_ids(messages, tools, kwargs, force, image_access, media))
         finally:
             if self.embeddings.path:
                 Path(self.embeddings.path).unlink(missing_ok=True)

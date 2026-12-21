@@ -19,6 +19,9 @@ class NemotronH(Qwen):
     video_pad = ""
     video_marker = ""
     grammar_bans_thinking = True
+    # After the empty `<think></think>` that turns its thinking off, this model makes the tool's result up and calls nothing;
+    # after an open `<think>` it calls the tool. The two prompts differ only in that `</think>`, which is the template's own.
+    tools_need_thinking = True
     caps = {
         "supports_tool_calls": True,
         "supports_parallel_tool_calls": True,
