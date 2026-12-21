@@ -3,11 +3,13 @@
   "models": [
     {
       "model": "models/Qwen4-35B-A3B-NVFP4.basalt",
+      "alias": "Qwen4-35B-A3B",
       "gpu": "0",
       "max-context": 262144,
       "kv": "int8",
       "fit-max-tokens": true,
-      "max-running": 4
+      "max-running": 4,
+      "embedding-gpu": true
     }
   ],
   "engine": {
