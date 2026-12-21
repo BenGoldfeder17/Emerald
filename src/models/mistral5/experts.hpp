@@ -41,6 +41,9 @@ public:
     /// Before a window: the copies the one before carried land and the tables are written again (on `stream`) when the
     /// placement moved. The doorbell's thread spins from here.
     bool begin_window(cudaStream_t stream, std::string& err);
+    /// Before an MTP draft pass: layer 28 never reads RAM/file experts and `learn()` never modifies it, so avoid
+    /// stalling on layers 0..27 refills/promotions unless layer 28's own residency changed (e.g. shrink/reclaim).
+    bool begin_mtp(cudaStream_t stream, std::string& err);
     /// After begin_window, when a second card can be reached card to card: has its chain for a window of `rows` rows queued
     /// (by a thread of its own, the launches may wait on the card), so the window's second-card pairs skip the host. Rows
     /// beyond kPeerRows, or no such card, leave the window on the doorbell.

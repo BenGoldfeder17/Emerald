@@ -92,6 +92,7 @@ bool FileReads::wait(std::string& err) {
 }
 
 void FileReads::run() {
+    constexpr uint64_t kPrefetchAheadBytes = 64ull << 20;
     std::unique_lock<std::mutex> lk(mu_);
     for (;;) {
         cv_.wait(lk, [&] { return quit_ || !queue_.empty(); });
@@ -99,9 +100,36 @@ void FileReads::run() {
         Batch b = std::move(queue_.front());
         queue_.pop_front();
         working_ = true;
+        // Prefetch the immutable mapped pack ranges ahead of b.fence() (and bounded lookahead across queued layers) so
+        // NVMe reads overlap with the running GPU window instead of stalling after the late layers' events land.
+        std::vector<const void*> pre_at;
+        std::vector<uint64_t> pre_n;
+        bool b_prefetched = b.prefetched;
+        if (view_) {
+            uint64_t total = 0;
+            const auto add = [&](const std::vector<Blob>& blobs) {
+                for (const Blob& bl : blobs) {
+                    if (bl.off > view_bytes_ || bl.bytes > view_bytes_ - bl.off) continue;
+                    pre_at.push_back(view_ + bl.off);
+                    pre_n.push_back(bl.bytes);
+                    total += bl.bytes;
+                }
+            };
+            if (!b.prefetched) {
+                add(b.blobs);
+                b_prefetched = true;
+            }
+            for (Batch& q : queue_) {
+                if (total >= kPrefetchAheadBytes) break;
+                if (q.prefetched) continue;
+                add(q.blobs);
+                q.prefetched = true;
+            }
+        }
         lk.unlock();
+        if (!pre_at.empty()) platform::advise_willneed(pre_at.data(), pre_n.data(), pre_at.size());
         if (b.fence) b.fence();
-        const bool ok = view_ ? read_view(b.blobs) : direct_.is_open() ? read_direct(b.blobs) : read_buffered(b.blobs);
+        const bool ok = view_ ? read_view(b.blobs, b_prefetched) : direct_.is_open() ? read_direct(b.blobs) : read_buffered(b.blobs);
         lk.lock();
         ok_ = ok_ && ok;   // until wait reports it
         working_ = false;
@@ -110,24 +138,43 @@ void FileReads::run() {
 }
 
 // Every range of the batch asked for at once (one prefetch reads them side by side), then each blob copied and its pages
-// given back: a copy faults in only what the prefetch did not bring.
-bool FileReads::read_view(const std::vector<Blob>& blobs) {
-    std::vector<const void*> at;
-    std::vector<uint64_t> n;
+// given back in coalesced spans so contiguous blobs avoid repeated working-set locks and TLB shootdowns.
+bool FileReads::read_view(const std::vector<Blob>& blobs, bool prefetched) {
     bool ok = true;
-    for (const Blob& b : blobs) {
-        if (b.off > view_bytes_ || b.bytes > view_bytes_ - b.off) continue;
-        at.push_back(view_ + b.off);
-        n.push_back(b.bytes);
+    if (!prefetched) {
+        std::vector<const void*> at;
+        std::vector<uint64_t> n;
+        for (const Blob& b : blobs) {
+            if (b.off > view_bytes_ || b.bytes > view_bytes_ - b.off) continue;
+            at.push_back(view_ + b.off);
+            n.push_back(b.bytes);
+        }
+        if (!at.empty()) platform::advise_willneed(at.data(), n.data(), at.size());
     }
-    platform::advise_willneed(at.data(), n.data(), at.size());
+    std::vector<std::pair<uint64_t, uint64_t>> spans;
+    spans.reserve(blobs.size());
     for (const Blob& b : blobs) {
         if (b.off > view_bytes_ || b.bytes > view_bytes_ - b.off) {
             ok = false;
             continue;
         }
         std::memcpy(b.dst, view_ + b.off, b.bytes);
-        (void) platform::drop_mapped_view(view_, view_bytes_, b.off, b.bytes);
+        if (b.bytes > 0) spans.emplace_back(b.off, b.off + b.bytes);
+    }
+    if (!spans.empty()) {
+        std::sort(spans.begin(), spans.end());
+        uint64_t lo = spans[0].first, hi = spans[0].second;
+        constexpr uint64_t kCoalesceGap = 64ull << 10;
+        for (size_t i = 1; i < spans.size(); ++i) {
+            if (spans[i].first <= hi + kCoalesceGap) {
+                hi = std::max(hi, spans[i].second);
+            } else {
+                (void) platform::drop_mapped_view(view_, view_bytes_, lo, hi - lo);
+                lo = spans[i].first;
+                hi = spans[i].second;
+            }
+        }
+        (void) platform::drop_mapped_view(view_, view_bytes_, lo, hi - lo);
     }
     return ok;
 }

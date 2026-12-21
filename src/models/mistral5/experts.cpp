@@ -281,6 +281,28 @@ struct TierExperts::Impl {
         return true;
     }
 
+    // Whether the MTP layer slice [learn_layers, n_layers) has unchanged card residency since the last table upload.
+    // `learn()` only touches layers [0, learn_layers), so normal decode refills/promotions never alter MTP tables.
+    bool mtp_unchanged() const {
+        if (tier->tier_failed() != seen_failed) return false;
+        const auto& res = tier->residency_table();
+        if (res.size() != seen_res.size()) return false;
+        const size_t from = (size_t) learn_layers * n_expert;
+        const size_t end = (size_t) n_layers * n_expert;
+        if (end > res.size()) return false;
+        for (size_t i = from; i < end; ++i)
+            if (res[i] != seen_res[i]) return false;
+        const auto& ps = tier->peers();
+        if (ps.size() != seen_peer.size()) return false;
+        for (size_t i = 0; i < ps.size(); ++i) {
+            const auto& pr = ps[i]->residency();
+            if (pr.size() != seen_peer[i].size() || end > pr.size()) return false;
+            for (size_t j = from; j < end; ++j)
+                if (pr[j] != seen_peer[i][j]) return false;
+        }
+        return true;
+    }
+
     // The pending window's choices through the tier's lookups and promotions (their copies wait for the next window's
     // merges, issue_copies).
     bool learn(std::string& err) {
@@ -413,6 +435,15 @@ bool TierExperts::begin_window(cudaStream_t stream, std::string& err) {
     if (!p.off) return true;
     if (failed(err)) return false;
     p.wake();
+    return p.ready(stream, err, true);
+}
+
+bool TierExperts::begin_mtp(cudaStream_t stream, std::string& err) {
+    Impl& p = *impl_;
+    if (!p.off) return true;
+    if (failed(err)) return false;
+    if (peer()) p.wake();
+    if (p.tables && p.mtp_unchanged()) return true;
     return p.ready(stream, err, true);
 }
 

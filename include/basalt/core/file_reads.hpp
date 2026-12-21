@@ -69,7 +69,7 @@ private:
     void run();
     bool read_direct(const std::vector<Blob>& blobs);
     bool read_buffered(const std::vector<Blob>& blobs);
-    bool read_view(const std::vector<Blob>& blobs);
+    bool read_view(const std::vector<Blob>& blobs, bool prefetched);
 
     platform::DirectFile direct_;
     int fd_ = -1;
@@ -80,6 +80,7 @@ private:
     struct Batch {
         std::vector<Blob> blobs;
         std::function<void()> fence;
+        bool prefetched = false;
     };
     std::thread thread_;
     std::mutex mu_;
