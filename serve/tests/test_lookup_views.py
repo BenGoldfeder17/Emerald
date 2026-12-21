@@ -82,6 +82,33 @@ class Views(unittest.TestCase):
         # one text longer than the cap: its start
         self.assertEqual(views_of([{"role": "tool", "content": json.dumps({"text": "z" * (cap + 5000)})}]), "z" * cap)
 
+    def test_numbered_line_listings_are_stripped(self):
+        numbered = "\n".join(f"{i + 1:>6}\t{ln}" for i, ln in enumerate(FILE.splitlines()))
+        # raw numbered tool output (e.g., cat -n) yields the unnumbered file in `json` mode
+        self.assertEqual(views_of([{"role": "tool", "content": numbered}], None, "json"), FILE)
+        # in `all` mode it also yields the JSON-escaped unnumbered file (for JSON tool-call args)
+        got_all = views_of([{"role": "tool", "content": numbered}], None, "all")
+        self.assertIn(FILE, got_all)
+        self.assertIn(json.dumps(FILE)[1:-1], got_all)
+        # numbered lines inside a JSON tool result yield both raw and unnumbered text
+        got_json = views_of([{"role": "tool", "content": json.dumps({"text": numbered})}], None, "json")
+        self.assertIn(FILE, got_json)
+        # non-monotonic or sparse numbers are left alone
+        not_numbered = "\n".join(f"{i}: x" if i % 3 == 0 else f"plain text line {i} padding" for i in range(15))
+        self.assertEqual(views_of([{"role": "tool", "content": not_numbered}], None, "json"), "")
+
+    def test_mistral5_tools_upgrade_json_mode_to_all(self):
+        from types import SimpleNamespace
+        from serve.handler_chat import ChatRoutes
+        r = ChatRoutes()
+        r.svc = SimpleNamespace(lookup_views="json", dialect=SimpleNamespace(name="mistral5"))
+        self.assertEqual(r._lookup_mode([{"name": "write_file"}]), "all")
+        self.assertEqual(r._lookup_mode(None), "json")
+        r.svc.lookup_views = "off"
+        self.assertEqual(r._lookup_mode([{"name": "write_file"}]), "off")
+        r.svc = SimpleNamespace(lookup_views="json", dialect=SimpleNamespace(name="museglimmer"))
+        self.assertEqual(r._lookup_mode([{"name": "write_file"}]), "json")
+
 
 class HandOff(unittest.TestCase):
     def engine(self):

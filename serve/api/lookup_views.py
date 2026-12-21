@@ -19,11 +19,46 @@ Drafts only: the model verifies every token, so a reply's text cannot change.
 from __future__ import annotations
 
 import json
+import re
 
 REQUEST_KEY = "_lookup_views"   # in the request dict handed to the engine
 MIN_CHARS = 200                 # shorter strings are not worth a source
 MAX_CHARS = 512 << 10           # of all views together: the newest texts first (the engine tokenizes them per request)
 TEXT_KEYS = ("content", "text", "output", "input")
+# Numbered-line prefixes emitted by cat -n, nl, read_file, grep -n, etc.: e.g. "  12: code", "  12\tcode", " 12 | code"
+_LINE_NUM_RE = re.compile(r"^[ \t]*(\d+)(?:\t|:[ \t]?|[ \t]*\|[ \t]?)(.*)$")
+
+
+def _strip_line_numbers(text: str) -> str | None:
+    """If `text` looks like a numbered-line file listing (>= 10 monotonically numbered lines covering >= 75% of
+    non-empty lines), return the prefix-stripped text so prompt lookup matches unnumbered rewrites directly."""
+    if "\n" not in text:
+        return None
+    lines = text.splitlines()
+    if len(lines) < 10:
+        return None
+    non_empty = 0
+    matched = 0
+    prev = -1
+    stripped: list[str] = []
+    for ln in lines:
+        if not ln.strip():
+            stripped.append("")
+            continue
+        non_empty += 1
+        m = _LINE_NUM_RE.match(ln)
+        if m:
+            num = int(m.group(1))
+            if prev < 0 or (prev < num <= prev + 50):
+                prev = num
+                matched += 1
+                stripped.append(m.group(2))
+                continue
+        stripped.append(ln)
+    if matched < 10 or non_empty == 0 or matched * 4 < non_empty * 3:
+        return None
+    res = "\n".join(stripped)
+    return res if len(res) >= MIN_CHARS else None
 
 
 def _strings(v, out: list) -> None:
@@ -64,6 +99,10 @@ def views_of(messages, prediction=None, mode: str = "json") -> str:
         _texts(prediction.get("content"), out)
     elif isinstance(prediction, str) and len(prediction) >= MIN_CHARS:
         out.append(prediction)
+    if mode == "all":
+        for t in list(out):
+            if "\n" in t or '"' in t:
+                out.append(json.dumps(t, ensure_ascii=False)[1:-1])
     n_pred = len(out)                               # the prediction's texts come first
     texts: list = []
     _texts(messages, texts)
@@ -74,8 +113,21 @@ def views_of(messages, prediction=None, mode: str = "json") -> str:
             except ValueError:
                 v = None
             if v is not None:
-                _strings(v, out)                    # a JSON value's strings, as the raw text they spell
+                extracted: list = []
+                _strings(v, extracted)              # a JSON value's strings, as the raw text they spell
+                for s in extracted:
+                    out.append(s)
+                    un = _strip_line_numbers(s)
+                    if un is not None:
+                        out.append(un)
+                        if mode == "all":
+                            out.append(json.dumps(un, ensure_ascii=False)[1:-1])
                 continue
+        un = _strip_line_numbers(t)
+        if un is not None:
+            out.append(un)
+            if mode == "all":
+                out.append(json.dumps(un, ensure_ascii=False)[1:-1])
         if mode == "all" and ("\n" in t or '"' in t):
             out.append(json.dumps(t, ensure_ascii=False)[1:-1])
     # the prediction, then the conversation's texts from the newest back, as far as the cap goes: a reply repeats

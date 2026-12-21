@@ -31,6 +31,14 @@ HOSTED_TOOLS_NOTED_MAX = 64                 # cap tracked unknown hosted-tool na
 class ChatRoutes:
     """The Handler methods behind /v1/chat/completions, /v1/responses and /v1/messages."""
 
+    def _lookup_mode(self, tools) -> str:
+        """Mistral 5 writes tool arguments as JSON strings (`[ARGS]{...}`), so a raw file or numbered listing read in
+        a turn needs its JSON-escaped spelling beside it when tools are on offer (unless `--lookup-views off`)."""
+        mode = self.svc.lookup_views
+        if mode == "json" and tools and getattr(self.svc.dialect, "name", "") == "mistral5":
+            return "all"
+        return mode
+
     def _openai(self, req):
         messages, tools, kw = openai_to_messages(req)
         tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)   # a bad choice is a 400 before streaming
@@ -50,7 +58,7 @@ class ChatRoutes:
         stop_strings(req)                                 # likewise a bad stop
         self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req)
         req[LOGPROBS_KEY] = checked_logprobs(req)         # and a bad logprobs / top_logprobs
-        req[LOOKUP_KEY] = views_of(req.get("messages"), req.get("prediction"), self.svc.lookup_views)   # other spellings of the conversation's text, for prompt lookup
+        req[LOOKUP_KEY] = views_of(req.get("messages"), req.get("prediction"), self._lookup_mode(tools))   # other spellings of the conversation's text, for prompt lookup
         self._take_turn(bool(req.get("stream")), messages=messages)
         self.svc.load()
         req[BIAS_KEY] = checked_bias(req, self.svc.engine)     # a bad logit_bias is a 400 before streaming
@@ -242,7 +250,7 @@ class ChatRoutes:
         except ValueError as e:
             raise ResponsesError(str(e), str(e).split(":")[0]) from None
         req[LOGPROBS_KEY] = responses_api.requested_logprobs(req)
-        req[LOOKUP_KEY] = views_of(req.get("input"), req.get("prediction"), self.svc.lookup_views)   # as Chat Completions: prompt lookup's second source
+        req[LOOKUP_KEY] = views_of(req.get("input"), req.get("prediction"), self._lookup_mode(tools))   # as Chat Completions: prompt lookup's second source
         try:
             stop_strings(req)
         except ValueError as e:
@@ -280,7 +288,7 @@ class ChatRoutes:
         checked_sampling(req)                             # likewise a sampling value out of range
         self.svc.require_more_samplers(req)              # likewise a sampler the server was not started for
         req[LOGPROBS_KEY] = checked_logprobs(req)         # Basalt's logprobs, as Chat Completions takes them
-        req[LOOKUP_KEY] = views_of(req.get("messages"), req.get("prediction"), self.svc.lookup_views)   # as Chat Completions: prompt lookup's second source
+        req[LOOKUP_KEY] = views_of(req.get("messages"), req.get("prediction"), self._lookup_mode(tools))   # as Chat Completions: prompt lookup's second source
         stop_strings(req)                                 # likewise a bad stop
         self._open_live("msg_" + uuid.uuid4().hex[:24], req)
         self._take_turn(bool(req.get("stream")), messages=messages)
