@@ -785,6 +785,24 @@ std::string GrammarState::forced_prefix(size_t max_bytes) const {
     return out;
 }
 
+size_t GrammarState::ascii_branching_after(std::string_view prefix) const {
+    if (!active_ || !g_ || !arena_ || set_id_ == 0 || utf8_.n_remain != 0) return 0;
+    int32_t st = set_id_;
+    Utf8 u = utf8_;
+    if (!feed(prefix, st, u) || st == 0 || u.n_remain != 0) return 0;
+    Arena& a = *arena_;
+    constexpr uint64_t kPrintLo = ~0x00000000FFFFFFFFull;   // ASCII 0x20..0x3F
+    constexpr uint64_t kPrintHi = ~(1ull << 63);            // ASCII 0x40..0x7E
+    size_t count = 0;
+    for (uint32_t cls = 0; cls < a.wide_base; ++cls) {
+        if (a.set_step_cls(st, cls) != 0) {
+            count += (size_t) std::popcount(a.cls_ascii_lo[cls] & kPrintLo) +
+                     (size_t) std::popcount(a.cls_ascii_hi[cls] & kPrintHi);
+        }
+    }
+    return count;
+}
+
 bool GrammarState::forced_token(int32_t& token_id) const {
     if (!active_ || !g_ || !arena_ || set_id_ == 0 || utf8_.n_remain != 0) return false;
     const Arena& a = *arena_;

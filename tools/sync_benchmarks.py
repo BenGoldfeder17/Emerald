@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -52,10 +53,12 @@ query($owner: String!, $name: String!) {
 
 BIDI_CHARS = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-MD_IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
-MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-BARE_URL = re.compile(r"(?:(?:https?|ftp)://|www\.|mailto:|xmpp:)\S+", re.IGNORECASE)   # what the page would autolink
+MD_IMAGE = re.compile(r"!\[(?:\\.|[^\]])*\]\([^)]*\)")
+MD_LINK = re.compile(r"\[(?:\\.|[^\]])+\]\([^)]*\)")
+BARE_URL = re.compile(r"(?:(?:https?|ftp)://|//\S|www\.|mailto:|xmpp:)\S*", re.IGNORECASE)   # what the page would autolink
+EMAIL_ADDR = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 FENCED_BLOCK = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+MAX_JSON_PROBES = 20
 SECTION_HEADING = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(?:\[bot\])?$")
@@ -97,10 +100,12 @@ def sanitize_cell(text: str, max_len: int = 85) -> str:
     s = BIDI_CHARS.sub("", s)
     s = CONTROL_CHARS.sub(" ", s)
     s = s.replace("<!--", "").replace("-->", "")
-    s = MD_IMAGE.sub(r"\1", s)
-    s = MD_LINK.sub(r"\1", s)
+    s = MD_IMAGE.sub("", s)
+    s = MD_LINK.sub("", s)
     s = BARE_URL.sub("", s)
-    # Strip inline code and bold markers so table cells keep clean, uniform typography.
+    s = EMAIL_ADDR.sub("", s)
+    # Strip any residual Markdown link/image delimiters and inline code/bold markers.
+    s = re.sub(r"[\[\]!@]", "", s)
     s = s.replace("`", "").replace("**", "").replace("__", "")
     # Shorten before HTML-escaping so entities (&amp;, &lt;, &gt;) are never sliced in half and max_len counts visible chars.
     s = shorten(re.sub(r"\s+", " ", s).strip(), max_len)
@@ -151,25 +156,35 @@ def pick_section(sections: dict[str, str], candidates: tuple[str, ...]) -> str:
     return ""
 
 
+def _safe_float(val) -> float | None:
+    try:
+        num = float(val)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return num if math.isfinite(num) else None
+
+
 def parse_community_json(body: str) -> dict | None:
     """Extracts an embedded `basalt-bench --community` JSON object (fenced or unfenced) if present."""
     text = body or ""
     for match in FENCED_BLOCK.finditer(text):
         try:
             obj = json.loads(match.group(1))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, ValueError, RecursionError, TypeError):
             continue
         if isinstance(obj, dict) and "model" in obj and "decode_tps" in obj:
             return obj
     decoder = json.JSONDecoder()
     pos = 0
-    while True:
+    probes = 0
+    while probes < MAX_JSON_PROBES:
         idx = text.find("{", pos)
         if idx < 0:
             break
+        probes += 1
         try:
             obj, end = decoder.raw_decode(text, idx)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, ValueError, RecursionError, TypeError):
             pos = idx + 1
             continue
         if isinstance(obj, dict) and "model" in obj and "decode_tps" in obj:
@@ -202,13 +217,16 @@ def summarize_community_json(obj: dict) -> tuple[str, str, str, str, str]:
     model = str(obj.get("model") or "Unknown")
 
     # All three decode fixtures of the preset, then both prefills, in the order the bench prints them.
-    parts = [f"{obj[f'decode_{t}_tps']} {t}" for t in ("conv", "struct", "prose") if obj.get(f"decode_{t}_tps")]
-    if not parts and obj.get("decode_tps"):
+    parts = [f"{obj[f'decode_{t}_tps']} {t}" for t in ("conv", "struct", "prose") if _safe_float(obj.get(f"decode_{t}_tps")) is not None]
+    if not parts and _safe_float(obj.get("decode_tps")) is not None:
         parts.append(f"{obj['decode_tps']} decode")
-    if obj.get("prefill_16k_tps"):
-        at_64k = f" at 16K, {round(float(obj['prefill_64k_tps'])):,} at 64K" if obj.get("prefill_64k_tps") else ""
-        parts.append(f"{round(float(obj['prefill_16k_tps'])):,} prefill{at_64k}")
-    results = ", ".join(parts) or f"{obj['decode_tps']} decode"
+    p16 = _safe_float(obj.get("prefill_16k_tps"))
+    if p16 is not None:
+        p64 = _safe_float(obj.get("prefill_64k_tps"))
+        at_64k = f" at 16K, {round(p64):,} at 64K" if p64 is not None else ""
+        parts.append(f"{round(p16):,} prefill{at_64k}")
+    dec = _safe_float(obj.get("decode_tps"))
+    results = ", ".join(parts) or (f"{dec} decode" if dec is not None else "")
     return date, hardware, build, model, results
 
 
@@ -283,7 +301,8 @@ def parse_discussion_node(node: dict) -> dict | None:
     date = created_at
     for candidate_date in (sec_date.strip(), j_date.strip()):
         if DATE_RE.match(candidate_date):
-            date = candidate_date
+            # Never allow a self-reported date past createdAt to pin a thread above newer runs.
+            date = min(candidate_date, created_at) if DATE_RE.match(created_at) else candidate_date
             break
     if not DATE_RE.match(date):
         date = "1970-01-01"

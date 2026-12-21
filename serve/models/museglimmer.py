@@ -99,18 +99,24 @@ class GlimmerParser:
         self.pstring = False
         self._pvalue_parts: list[str] = []
         self._raw_prefix: list[str] = []
+        self._raw_msg: list[str] = []
         self.msg_called = False
+        self.msg_completed = False
 
     def _args(self, out: list, piece: str) -> None:
         if piece and self.stream_tools and self.call is not None:
             out.append(Event("tool_args", piece, call=self.call))
 
-    def _close_truncated_call(self, out: list) -> None:
+    def _abort_truncated_call(self, out: list, tail: str = "") -> None:
+        # Leave an announced streamed call unfinished (no synthetic closing quote/brace) so clients and the server's
+        # own collector recognize the truncated JSON; in non-stream mode, fall back to emitting the raw message as
+        # content when no complete invoke was parsed.
         if self.call is None:
             return
-        if self.sub == "value":
-            self._args(out, '"' if self.pstring else "null")
-        self._args(out, "}")
+        if not self.stream_tools and not self.msg_completed:
+            raw = "".join(self._raw_msg) + tail
+            if raw:
+                out.append(Event("content", raw))
         self.call = None
         self._pvalue_parts = []
 
@@ -170,6 +176,8 @@ class GlimmerParser:
             if "<" not in buf:
                 if buf:
                     self._pvalue_parts.append(buf)
+                    if not self.stream_tools and not self.msg_completed:
+                        self._raw_msg.append(buf)
                     if self.pstring and self.stream_tools:
                         out.append(Event("tool_args", _encode_str(buf)[1:-1], call=self.call))
                     self.buf = ""
@@ -178,6 +186,8 @@ class GlimmerParser:
             msg_i, msg_n = self._end()
             if end >= 0 and (msg_i < 0 or end < msg_i):
                 text = buf[:end]
+                if not self.stream_tools and not self.msg_completed:
+                    self._raw_msg.append(buf[:end + len(PARAM_END)])
                 if text:
                     self._pvalue_parts.append(text)
                 raw = "".join(self._pvalue_parts)
@@ -192,7 +202,7 @@ class GlimmerParser:
                 self.buf, self.sub = buf[end + len(PARAM_END):], "invoke"
                 return True
             if msg_i >= 0:
-                self._close_truncated_call(out)
+                self._abort_truncated_call(out, buf[:msg_i])
                 self.buf, self.state = buf[msg_i + msg_n:], "header"
                 self._reset_call()
                 return True
@@ -202,6 +212,8 @@ class GlimmerParser:
                 text = buf[:cut]
                 self.buf = buf[cut:]
                 self._pvalue_parts.append(text)
+                if not self.stream_tools and not self.msg_completed:
+                    self._raw_msg.append(text)
                 if self.pstring and self.stream_tools:
                     out.append(Event("tool_args", _encode_str(text)[1:-1], call=self.call))
             return False
@@ -209,14 +221,19 @@ class GlimmerParser:
         if self.sub == "invoke":
             msg_i, msg_n = self._end()
             s = self.buf.lstrip()
+            lead_n = len(self.buf) - len(s)
             if s.startswith(INVOKE_END):
                 self._args(out, "}")
                 out.append(Event("tool_call", call=ToolCall(name=self.call.name, arguments=self.args, id=self.call.id)))
                 self.call = None
+                self.msg_completed = True
+                self._raw_msg.clear()
                 self.buf, self.sub = s[len(INVOKE_END):], "between"
                 return True
             m = _PARAM_HEAD.match(s)
             if m:
+                if not self.stream_tools and not self.msg_completed:
+                    self._raw_msg.append(self.buf[:lead_n + m.end()])
                 self.pname = _unattr(m.group(1))
                 text_kind, null_kind = frontend._text_kinds(self.props.get(self.pname))
                 self.pstring = text_kind and not null_kind
@@ -228,7 +245,7 @@ class GlimmerParser:
                 self.buf, self.sub = s[m.end():], "value"
                 return True
             if msg_i >= 0:
-                self._close_truncated_call(out)
+                self._abort_truncated_call(out, self.buf[:msg_i])
                 self.buf, self.state = self.buf[msg_i + msg_n:], "header"
                 self._reset_call()
                 return True
@@ -238,8 +255,12 @@ class GlimmerParser:
                 return False
             nxt = s.find("<", 1)
             if nxt < 0:
+                if not self.stream_tools and not self.msg_completed:
+                    self._raw_msg.append(self.buf)
                 self.buf = ""
                 return False
+            if not self.stream_tools and not self.msg_completed:
+                self._raw_msg.append(self.buf[:lead_n + nxt])
             self.buf = s[nxt:]
             return True
 
@@ -248,6 +269,9 @@ class GlimmerParser:
         scope = self.buf[:msg_i] if msg_i >= 0 else self.buf
         m = _INVOKE.search(scope)
         if m:
+            if not self.stream_tools and not self.msg_completed:
+                self._raw_msg.extend(self._raw_prefix)
+                self._raw_msg.append(self.buf[:m.end()])
             name = _unattr(m.group(1))
             self.call = ToolCall(name=name, arguments={})
             self.props = frontend._tool_properties(self.tools.get(name))
@@ -294,7 +318,7 @@ class GlimmerParser:
             while self._call(out):
                 pass
             if self.call is not None:
-                self._close_truncated_call(out)
+                self._abort_truncated_call(out, self.buf)
             elif not self.msg_called:
                 raw = "".join(self._raw_prefix) + self.buf
                 if raw:

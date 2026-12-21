@@ -256,6 +256,44 @@ class SyncBenchmarksTests(unittest.TestCase):
             row = sb.load_baselines(path)[0]
         self.assertEqual((row["hardware"], row["model"], row["results"]), (hw, entry["model"], entry["results"]))
 
+    def test_hostile_json_and_markup_do_not_crash_or_inject(self) -> None:
+        # Deeply nested JSON (RecursionError) and non-numeric/non-finite floats must not crash sync.
+        deep_node = {
+            "number": 99,
+            "title": "Deep",
+            "url": "https://github.com/BenGoldfeder17/Emerald/discussions/99",
+            "createdAt": "2026-12-20T00:00:00Z",
+            "body": '{"a":' * 5000 + "1" + "}" * 5000,
+            "author": {"login": "mallory", "url": "https://github.com/mallory"},
+            "category": {"slug": "general", "name": "General"},
+            "labels": {"nodes": []},
+        }
+        self.assertIsNone(sb.parse_discussion_node(deep_node))
+        bad_float_node = {
+            "number": 100,
+            "title": "[Benchmark] Bad numbers",
+            "url": "https://github.com/BenGoldfeder17/Emerald/discussions/100",
+            "createdAt": "2026-12-20T00:00:00Z",
+            "body": (
+                "### Measured date\n\n2099-12-31\n\n"
+                '{"model":"Qwen4","decode_tps":100,"prefill_16k_tps":"fast","prefill_64k_tps":"inf"}'
+            ),
+            "author": {"login": "mallory", "url": "https://github.com/mallory"},
+            "category": {"slug": "benchmarks", "name": "Benchmarks"},
+            "labels": {"nodes": []},
+        }
+        row = sb.parse_discussion_node(bad_float_node)
+        assert row is not None
+        self.assertEqual(row["date"], "2026-12-20")
+        self.assertIn("100", row["results"])
+
+        # Escaped-bracket protocol-relative links/images and emails are stripped.
+        s = sb.sanitize_cell(r"![x\]y](//evil.example/a.png) [click\]here](//evil.example/phish) someone@evil.example 120 conv", max_len=180)
+        self.assertNotIn("evil.example", s)
+        self.assertNotIn("@", s)
+        self.assertNotIn("](", s)
+        self.assertIn("120 conv", s)
+
 
 if __name__ == "__main__":
     unittest.main()

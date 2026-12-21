@@ -520,6 +520,40 @@ int run_grammar_guard_test() {
             CHECK(g.redraw(ub, d.draw(), d.read(), tok) == Redraw::drawn && tok == 4);
             CHECK(d.allows(4) && d.allows(5));
         }
+
+        // 5. Structural syntax after forced_prefix (`space ":"` after a key's closing quote, `space "\""` after `{`)
+        //    must NOT cap redraw() to 1-byte prefixes, so natural multi-byte structural tokens (`":`, `{"`) remain legal.
+        {
+            const char* kStructVocab =
+                "{\"{\": 0, \"{\\\"\": 1, \"}\": 2, \"\xC4\xA0\": 3, \"\\\"\": 4, \"\\\":\": 5, "
+                "\"a\": 6, \"1\": 7, \":\": 8, \"x\": 9, \"<|im_end|>\": 10}";
+            const char* kStructTypes = "[1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3]";
+            PackVocab pv_st;
+            CHECK(vocab_from_pack(kStructVocab, kStructTypes, 11, {10}, pv_st, err));
+            const std::string int_schema =
+                R"({"kind":"json_schema","schema":{"type":"object","properties":{"a":{"type":"integer"}},"required":["a"],"additionalProperties":false}})";
+
+            // (a) At token 0, forced_prefix is "{" followed by `space "\""`: both `{` (0) and `{"` (1) stay allowed.
+            Guard g0(pv_st);
+            CHECK(g0.begin(int_schema, nullptr, 0, err));
+            const int32_t bad_x[] = {9};
+            CHECK(g0.scan(bad_x, 1, 0) == 0);
+            Draws d0{{1}, {}, {}};
+            int32_t tok0 = -1;
+            CHECK(g0.redraw({}, d0.draw(), d0.read(), tok0) == Redraw::drawn && tok0 == 1);
+            CHECK(d0.allows(0) && d0.allows(1));
+
+            // (b) After `{"a`, forced_prefix is "\"" followed by `space ":"`: both `"` (4) and `":` (5) stay allowed.
+            const int32_t key_a[] = {6};
+            CHECK(g0.scan(key_a, 1, 0) == -1);
+            CHECK(g0.scan(bad_x, 1, 0) == 0);
+            Draws d1{{5}, {}, {}};
+            int32_t tok1 = -1;
+            CHECK(g0.redraw({}, d1.draw(), d1.read(), tok1) == Redraw::drawn && tok1 == 5);
+            CHECK(d1.allows(4) && d1.allows(5));
+            const int32_t rest[] = {7, 2};   // `1}`
+            CHECK(g0.scan(rest, 2, 0) == -1);
+        }
     }
     guard_forms_cases(jo, err);
     guard_drafts_cases(pv, jo, err);

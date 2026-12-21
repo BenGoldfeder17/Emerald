@@ -567,6 +567,12 @@ Redraw Guard::redraw(const std::vector<float>& user_bias, const DrawFn& draw, co
             (state_.blocks && state_.phase != Phase::answer)) return;
         const std::string fp = state_.st.forced_prefix(64);
         if (fp.empty()) return;
+        // Restrict redraw() to prefixes of `fp` only when `fp` opens an unconstrained content/string body (many
+        // printable ASCII continuations, where punctuation tokens such as `":` or `",` could leak into the string).
+        // When `fp` stops before narrow JSON/schema syntax (such as `space ":"` after a key's closing quote or
+        // `space "\""` after `{`), keep multi-byte structural tokens (`":`, `{"`) legal so the model picks its
+        // natural highest-probability continuation.
+        if (state_.st.ascii_branching_after(fp) < 32) return;
         pv_.vocab->prefix_matches(fp, prefs);
         const size_t n = pv_.vocab->size();
         const bool has_user = user_bias.size() == n;

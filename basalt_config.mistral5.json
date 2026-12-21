@@ -5,10 +5,9 @@
       "model": "models/Mistral-5-Nano-Preview-MXFP4.basalt",
       "gpu": "0",
       "max-context": 262144,
-      "kv": "int8",
+      "kv": "fp8",
       "fit-max-tokens": true,
-      "max-running": 4,
-      "reasoning-effort": "low"
+      "max-running": 4
     }
   ],
   "engine": {
@@ -18,7 +17,6 @@
     "conversation-cache-mib": 2048,
     "conversation-cache-disk-mib": 8192,
     "conversation-cache-disk-min-tokens": 2048,
-    "prompt-cache-tail": 1,
     "gpu-wait": "lazy"
   },
   "server": { "host": "127.0.0.1", "port": 8080 }

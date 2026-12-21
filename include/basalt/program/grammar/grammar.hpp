@@ -173,6 +173,8 @@ public:
     /// UTF-8 bytes uniquely forced by every live parse stack from this state (empty if inactive, dead, accepting,
     /// mid-codepoint, or if multiple continuations exist). Stops at `max_bytes`.
     std::string forced_prefix(size_t max_bytes = 64) const;
+    /// Printable ASCII characters (0x20..0x7E) accepted immediately after consuming `prefix` (0 if inactive/invalid).
+    size_t ascii_branching_after(std::string_view prefix) const;
     /// True when every live parse stack requires the same <[id]> token next (active, not accepting, not mid-codepoint).
     bool forced_token(int32_t& token_id) const;
 

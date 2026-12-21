@@ -142,6 +142,23 @@ class Parse(unittest.TestCase):
         import json
         self.assertEqual(json.loads(streamed), {"city": "San Francisco", "n": 3})
 
+    def test_truncated_tool_call_is_not_synthetically_closed(self):
+        import json
+        reply = ' to=get_weather' + MESSAGE + '<atem:function_calls>\n<atem:invoke name="get_weather">\n<atem:parameter name="city">San Fran'
+        # Streamed: leaves JSON open and emits no tool_call event so clients detect truncation.
+        p = GlimmerParser(True, WEATHER, stream_tools=True)
+        ev = p.feed(reply) + p.finish()
+        self.assertFalse([e for e in ev if e.kind == "tool_call"])
+        streamed = "".join(e.text for e in ev if e.kind == "tool_args")
+        self.assertIn('"city":"San Fran', streamed)
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(streamed)
+        # Non-streamed: falls back to emitting raw body as content rather than dropping it.
+        p2 = GlimmerParser(True, WEATHER, stream_tools=False)
+        ev2 = p2.feed(reply) + p2.finish()
+        self.assertFalse([e for e in ev2 if e.kind == "tool_call"])
+        self.assertEqual(merged(ev2), [("content", '<atem:function_calls>\n<atem:invoke name="get_weather">\n<atem:parameter name="city">San Fran')])
+
 
 class ForcedCall(unittest.TestCase):
     """A forced call (tool_choice required) after the model opened a commentary message: the message ends first, so

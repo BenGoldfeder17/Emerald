@@ -233,6 +233,7 @@ struct CommonOptions {
     /// --serve: a read of fresh text also stops, with a checkpoint, at the last N multiples of the model's tail grid
     /// (ModelSession::tail_checkpoint_grid) before its turn checkpoint (prompt_parts.hpp tail_boundaries; 0 = none)
     int prompt_cache_tail = model::flag_default::prompt_cache_tail;
+    bool prompt_cache_tail_given = false;
     /// --serve: the token that opens a chat turn (the pack's own, or --turn-token).  The last one in a prompt is where the chat's
     /// history ends and the new assistant turn begins, which is the checkpoint the next request can reuse.
     int64_t turn_token = model::flag_default::turn_token;

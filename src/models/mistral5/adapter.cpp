@@ -1,6 +1,7 @@
 // Mistral 5 adapter: registers the architecture, validates and describes the file from its `mistral5.*` metadata, and
 // loads the pack into a Mistral5Model.
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/core/model_file.hpp"
 #include "basalt/kernels/window_segs.hpp"
 #include "basalt/model/flag_table.hpp"
 #include "basalt/model/flags.hpp"
@@ -85,7 +86,19 @@ public:
         if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt mistral5")) return code;
         // the MTP block drafts its depth of tokens after the anchor unless --spec caps it
         if (!o.spec_given) o.spec = 4;
-        return model::finish_route_flags(o, 8, 0.05f, "basalt mistral5");
+        // Mistral 5's prompt passes are sized dynamically rather than on an 8192 grid, so tail checkpoints stay
+        // opt-in (default 0) to avoid splitting cold prompts into extra off-card expert sweeps.
+        if (!o.prompt_cache_tail_given) o.prompt_cache_tail = 0;
+        int n_used = 10;
+        core::ModelFile file;
+        std::string err;
+        if (!o.model.empty() && file.open(o.model, err, true) && file.load_meta(err)) {
+            if (const core::Json* kv = file.meta().get("gguf_kv")) {
+                if (const core::Json* u = kv->get("mistral5.expert_used_count"); u && u->is_number() && (int) u->num() > 0)
+                    n_used = (int) u->num();
+            }
+        }
+        return model::finish_route_flags(o, n_used, 0.05f, "basalt mistral5");
     }
     // </s> ends a reply, [INST] opens a user turn, runs of [IMG] hold a picture's rows.
     model::TokenNames token_names() const override { return {{"</s>"}, "[INST]", "[IMG]", "", "", ""}; }
