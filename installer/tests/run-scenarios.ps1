@@ -557,6 +557,13 @@ Scenario "conversion-finished-earlier" {
     Install @("-Models", "cascade3", "-NonInteractive")
     Check "a converted pack left as .part is used, not converted again" ($code -eq 0 -and (Test-Pack "cascade3") -and (Get-Requests) -eq "")
 }
+Scenario "conversion-fails" {
+    Install @("-Models", "cascade3", "-NonInteractive")
+    Check "no checkpoint to be had: the run stops, says so and leaves no pack" ($code -eq 1 -and -not (Test-Pack "cascade3") -and $text -match "did not finish")
+    New-SparsePack (Join-Path $root ("models\" + $names["cascade3"] + ".part")) 1181116006
+    Install @("-Models", "cascade3", "-NonInteractive") @() @{ EMERALD_TEST_CASCADE_HASH = ("0" * 64) }
+    Check "a converted pack that is not the pinned one is put aside, not installed" ($code -eq 1 -and -not (Test-Pack "cascade3") -and @(Get-ChildItem -LiteralPath (Join-Path $root "models") -Filter "*.bad-*").Count -eq 1)
+}
 Scenario "delta" {
     foreach ($f in $deltaBin, $deltaPy, (Join-Path $packs $names["qwen4-abliterated"])) { Copy-Item -LiteralPath $f -Destination $serveDir }
     Install (@("-Models", "qwen4") + $link)
