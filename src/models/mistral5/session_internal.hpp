@@ -136,6 +136,11 @@ public:
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
     int max_window() const override { return m_.drafts() > 0 ? m_.drafts() + 1 : 1; }
     int max_verify_window() const override { return kRows; }
+    int widest_window() const override { return m_.drafts() > 0 ? kRows : 1; }
+    int lone_window() const override { return widest_window(); }
+    int round_rows(int slots) const override {
+        return slots == 1 ? std::max(batch_rows(), widest_window()) : batch_rows();
+    }
     bool copy_drafts() const override { return true; }
     std::pair<int, int> routed_experts() const override { return {g_.n_used, g_.n_expert}; }
     // the rounds shaped by what they measured: a draft row runs where the round's cost model says it pays (the drafter's
@@ -171,6 +176,7 @@ public:
     /// them: the prompt path lends the expert tier the windows read, and gives it back before the next round).
     int prefill_window_rows() const override { return m_.slots() > 1 ? kGridRows : 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
+    int tail_checkpoint_grid() const override { return 8192; }
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid,

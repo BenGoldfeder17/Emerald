@@ -62,7 +62,8 @@ CASES = [
     ("gemma4", ["--loop-adapter", "adapter.safetensors"], 2, "unknown argument: --loop-adapter"),
     ("-", ["--gpu-wait", "lazy"], None, 'gpu_wait="lazy"'),
     ("-", ["--gpu-wait", "bad"], 2, "--gpu-wait: auto, spin, yield, block or lazy"),
-    ("museglimmer", ["--prompt-cache-tail", "0"], None, "prompt_cache_tail=0"),         # a flag of one model
+    ("museglimmer", ["--prompt-cache-tail", "0"], None, "prompt_cache_tail=0"),         # a flag of some models
+    ("mistral5", ["--prompt-cache-tail", "1"], None, "prompt_cache_tail=1"),
     ("qwen4exp", ["--prompt-cache-tail", "2"], 2, "unknown argument: --prompt-cache-tail"),
     ("-", ["--max-running", "2"], None, "max_running=2"),                             # a flag of every model but two
     ("ernie55", ["--max-running", "2"], 2, "unknown argument: --max-running"),
