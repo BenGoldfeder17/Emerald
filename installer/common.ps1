@@ -7,7 +7,12 @@ $script:StateFile   = Join-Path $script:StateDir "install.json"
 $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 
 # Every model tested on Emerald for RTX Spark N1X (Windows 11 on Arm).
-# DeskDive compatibility depends on a native vision encoder (--vision dynamic) so DeskDive can observe screenshots.
+#   Hashes         SHA-256 of the pack at the pinned revision (older accepted revisions after it). Empty: no pinned hash
+#                  yet, so only the header can be checked. With a hash, Size must match to the byte as well.
+#   NgramBytes     what the engine writes beside the pack at the first start (<pack>.ngram)
+#   DeskDive       the model can see, so DeskDive can use it
+#   Vision         image input on by default; VisionCost is what it takes while no image is read
+#   VisionBudget   resident-budget-gib with image input on, ResidentBudget without (0: the engine's own choice)
 $script:ModelCatalog = @(
     [ordered]@{
         Key             = "qwen4"
@@ -16,7 +21,7 @@ $script:ModelCatalog = @(
         Alias           = "Qwen4-35B-A3B"
         FileName        = "Qwen4-35B-A3B-NVFP4.basalt"
         Size            = [int64]34384266513
-        SizeText        = "34.4 GB"
+        SizeText        = "34.4 GB, plus 11.5 GB written at the first start"
         Repo            = "jesdga/Qwen4-35B-A3B-Basalt"
         Revision        = "e986e975935d96b01f491dd9f9bf4ca9dce112d5"
         Hashes          = @(
@@ -25,16 +30,17 @@ $script:ModelCatalog = @(
         )
         Kind            = "pack"
         DeskDive        = $true
-        DeskDiveLabel   = "YES (vision + tools)"
-        DeskDiveNote    = "Native Qwen4 vision (--vision dynamic) + tool calls"
-        Summary         = "35B-A3B MoE - fast default chat & coding, 262K ctx, 64-row rewrites"
+        Summary         = "35B-A3B MoE - fast default chat & coding, image input, 262K ctx or 1M"
+        NgramBytes      = [int64]11520262144
+        EmbeddingGpu    = $true
+        Vision          = $true
+        VisionCost      = "0.9 GB of RAM and about 2 s at the start"
         Kv              = "int8"
         MaxContext      = 262144
         Spec            = 64
         ResidentBudget  = 6
         VisionBudget    = 6
         ReasoningEffort = $null
-        DefaultSelected = $true
     },
     [ordered]@{
         Key             = "qwen4-abliterated"
@@ -43,7 +49,7 @@ $script:ModelCatalog = @(
         Alias           = "Qwen4-35B-A3B-abliterated"
         FileName        = "Qwen4-35B-A3B-abliterated-NVFP4.basalt"
         Size            = [int64]34384266513
-        SizeText        = "34.4 GB (or 4.2 GB delta if #1 installed)"
+        SizeText        = "34.4 GB (a 4.2 GB download when #1 is installed), plus 11.5 GB at the first start"
         Repo            = "SC117/Qwen4-35B-A3B-abliterated-Basalt"
         Revision        = "d058455920332244d3c82aafba8640d805dbbeef"
         Hashes          = @(
@@ -53,19 +59,21 @@ $script:ModelCatalog = @(
         DeltaSize       = [int64]4171827519
         DeltaHash       = "078a0d4f92a8ce5a27e58619e7cb610040eb81e37497cf293e5c7925c02e6f81"
         DeltaScript     = "delta/apply_basalt_delta.py"
+        DeltaScriptHash = "2d048401a8de1d7495a04a9b660a1cdf65c0a536b6818af7c360b0a47d80497b"
         DeltaBaseHash   = "09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0"
         Kind            = "pack"
         DeskDive        = $true
-        DeskDiveLabel   = "YES (vision + tools)"
-        DeskDiveNote    = "Identical Qwen4 vision tower (--vision dynamic) + tool calls"
-        Summary         = "35B-A3B MoE abliterated - reduced refusals, same speed & 64-row rewrites"
+        Summary         = "35B-A3B MoE abliterated - reduced refusals, otherwise as #1"
+        NgramBytes      = [int64]11520262144
+        EmbeddingGpu    = $true
+        Vision          = $true
+        VisionCost      = "0.9 GB of RAM and about 2 s at the start"
         Kv              = "int8"
         MaxContext      = 262144
         Spec            = 64
         ResidentBudget  = 6
         VisionBudget    = 6
         ReasoningEffort = $null
-        DefaultSelected = $false
     },
     [ordered]@{
         Key             = "muse"
@@ -82,16 +90,17 @@ $script:ModelCatalog = @(
         )
         Kind            = "pack"
         DeskDive        = $true
-        DeskDiveLabel   = "YES (vision + video + tools)"
-        DeskDiveNote    = "50L ViT vision (--vision dynamic, images & video) + tool calls"
-        Summary         = "30B dense - 100% VRAM resident, images/video, up to 1M ctx (nvfp4 KV)"
+        Summary         = "30B dense - 100% VRAM resident, image input, 262K ctx or 1M"
+        NgramBytes      = [int64]0
+        EmbeddingGpu    = $false
+        Vision          = $false
+        VisionCost      = "1.6 GB of RAM"
         Kv              = "int8"
         MaxContext      = 262144
         Spec            = 64
         ResidentBudget  = 0
         VisionBudget    = 0
         ReasoningEffort = "low"
-        DefaultSelected = $false
     },
     [ordered]@{
         Key             = "mistral5"
@@ -108,16 +117,17 @@ $script:ModelCatalog = @(
         )
         Kind            = "pack"
         DeskDive        = $true
-        DeskDiveLabel   = "YES (Pixtral vision; 4 GiB RAM cap)"
-        DeskDiveNote    = "Pixtral 30L vision (--vision dynamic; auto-caps RAM tier to 4 GiB on 64 GB laptops)"
         Summary         = "95B-A7B MoE - highest parameter capacity; spills off-card experts to SSD on 64 GB"
+        NgramBytes      = [int64]0
+        EmbeddingGpu    = $false
+        Vision          = $false
+        VisionCost      = "3.1 GB of RAM; the installer then sets the RAM tier to 4 GiB instead of 6"
         Kv              = "fp8"
         MaxContext      = 262144
         Spec            = 0
         ResidentBudget  = 6
         VisionBudget    = 4
         ReasoningEffort = $null
-        DefaultSelected = $false
     },
     [ordered]@{
         Key             = "cascade3"
@@ -125,29 +135,47 @@ $script:ModelCatalog = @(
         Label           = "Nemotron-Labs Cascade-3 30B A3B (NVFP4, local convert)"
         Alias           = "Nemotron-Labs-Cascade-3-30B-A3B"
         FileName        = "Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt"
-        Size            = [int64]19706309635
-        SizeText        = "19.7 GB pack (fetches 58.8 GB BF16, ~80 GB temp disk, ~8 min)"
+        Size            = [int64]19706309635      # with Hashes filled in, the converted pack must have exactly this size
+        SizeText        = "19.7 GB (downloads 63 GB and converts it here, about 8 min; 85 GB of disk meanwhile)"
         Repo            = "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
         Revision        = "69f8b672dd1512d2c3025183798d2276ef400c52"
         SourceBytes     = [int64]63182000000
-        Hashes          = @()
+        Hashes          = @()                      # the converted pack's SHA-256; the conversion gives the same bytes each time
+        LicenseLine     = "Cascade-3 is NVIDIA's, under the OpenMDW-1.1 license: https://openmdw.ai/license/1-1/"
         Kind            = "convert"
         DeskDive        = $false
-        DeskDiveLabel   = "NO (text-only)"
-        DeskDiveNote    = "Text-only model (no vision encoder; cannot observe DeskDive screenshots)"
-        Summary         = "30B-A3B Mamba-2 + MoE - 100% VRAM resident, 1M ctx, OpenMDW-1.1"
+        Summary         = "30B-A3B Mamba-2 + MoE - 100% VRAM resident, 262K ctx (the model card says 1M; untested here)"
+        NgramBytes      = [int64]0
+        EmbeddingGpu    = $false
+        Vision          = $false
+        VisionCost      = ""
         Kv              = "fp16"
         MaxContext      = 262144
         Spec            = 0
         ResidentBudget  = 0
         VisionBudget    = 0
         ReasoningEffort = $null
-        DefaultSelected = $false
     }
 )
 
-# Back-compat default model name for single-model references.
-$script:ModelName = $script:ModelCatalog[0].FileName
+# What -Context 1m changes in a model's entry; a model that is not here has no 1M setting. The one place to edit when a
+# new measurement at 1M arrives. Spec 0 leaves the key out (the engine's own window), DiskCacheGiB is the least the
+# conversation cache on disk gets, and Extra goes into the entry as it is. As basalt_config.long-context.json and
+# basalt_config.muse.long-context.json have it.
+$script:LongContext = @{
+    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 0; EmbeddingGpu = $true; DiskCacheGiB = 32
+                             Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
+    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 0; EmbeddingGpu = $true; DiskCacheGiB = 32
+                             Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
+    "muse"              = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 8; Extra = [ordered]@{} }
+}
+$script:DefaultDiskGiB = 8                       # the conversation cache on disk, per model, at 262K
+$script:TableFloorBytes = [int64](4GB)         # the engine writes <pack>.ngram only when this much stays free after it
+
+# The model that is loaded at the start and answers when a request names no model: the first of these that is installed.
+$script:HomeOrder = @("qwen4", "qwen4-abliterated", "muse", "cascade3", "mistral5")
+# The model DeskDive uses, by how fast and how well it answers a step. The last two think briefly before every step.
+$script:DeskDiveOrder = @("qwen4", "qwen4-abliterated", "muse", "mistral5")
 
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
 
@@ -193,7 +221,8 @@ function Get-VerifiedStore {
     return $map
 }
 
-function Save-VerifiedStamp([string]$FilePath, [string]$Sha256) {
+# $Check: "sha256" when the hash was compared with a pinned one, "header" when there was none to compare with.
+function Save-VerifiedStamp([string]$FilePath, [string]$Sha256, [string]$Check = "sha256") {
     if (-not (Test-Path -LiteralPath $FilePath)) { return }
     $it = Get-Item -LiteralPath $FilePath
     $store = Get-VerifiedStore
@@ -201,23 +230,48 @@ function Save-VerifiedStamp([string]$FilePath, [string]$Sha256) {
         size     = [int64]$it.Length
         mtimeUtc = $it.LastWriteTimeUtc.ToString("o")
         sha256   = $Sha256.ToLowerInvariant()
+        check    = $Check
     }
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
     [IO.File]::WriteAllText($script:VerifiedFile, ($store | ConvertTo-Json -Depth 4))
 }
 
-function Test-VerifiedStamp([string]$FilePath, $Model) {
-    if (-not (Test-Path -LiteralPath $FilePath)) { return $false }
+# The file's size is the pack's (a converted pack without a pinned hash: any size a real one could have).
+function Test-PackSize([string]$FilePath, $Model) {
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $false }
+    $len = (Get-Item -LiteralPath $FilePath).Length
+    if ($Model.Kind -eq "convert" -and $Model.Hashes.Count -eq 0) { return ($len -ge 1GB) }
+    return ($len -eq $Model.Size)
+}
+
+# "verified": this very file's SHA-256 matched a pinned hash; "header": only its header was checked, and the catalog
+# still has no hash to compare with; "" when it has to be looked at.
+function Get-PackState([string]$FilePath, $Model) {
+    if (-not (Test-PackSize $FilePath $Model)) { return "" }
     $it = Get-Item -LiteralPath $FilePath
-    if ($Model.Kind -eq "pack" -and $it.Length -ne $Model.Size) { return $false }
-    if ($Model.Kind -eq "convert" -and $it.Length -lt 1GB) { return $false }
     $store = Get-VerifiedStore
-    if (-not $store.ContainsKey($it.Name)) { return $false }
+    if (-not $store.ContainsKey($it.Name)) { return "" }
     $rec = $store[$it.Name]
-    if ([int64]$rec.size -ne [int64]$it.Length) { return $false }
-    if ([string]$rec.mtimeUtc -ne $it.LastWriteTimeUtc.ToString("o")) { return $false }
-    if ($Model.Hashes.Count -gt 0 -and ($Model.Hashes -notcontains ([string]$rec.sha256).ToLowerInvariant())) { return $false }
-    return $true
+    if ([int64]$rec.size -ne [int64]$it.Length) { return "" }
+    if ([string]$rec.mtimeUtc -ne $it.LastWriteTimeUtc.ToString("o")) { return "" }
+    if ($Model.Hashes.Count -eq 0) { return "header" }
+    if ($Model.Hashes -contains ([string]$rec.sha256).ToLowerInvariant()) { return "verified" }
+    return ""
+}
+
+# SHA-256 of a large file, with a line every 15 s.
+function Get-LargeFileSha256([string]$FilePath) {
+    $h = New-Object Security.Cryptography.SHA256CryptoServiceProvider
+    $fs = New-Object IO.FileStream($FilePath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 4096, [IO.FileOptions]::SequentialScan)
+    try {
+        $buf = New-Object byte[] (8MB); $last = Get-Date; $done = [int64]0
+        while (($n = $fs.Read($buf, 0, $buf.Length)) -gt 0) {
+            [void]$h.TransformBlock($buf, 0, $n, $null, 0); $done += $n
+            if (((Get-Date) - $last).TotalSeconds -ge 15) { $last = Get-Date; Write-Host ("      {0:N0} / {1:N0} MB" -f ($done / 1MB), ($fs.Length / 1MB)) }
+        }
+        [void]$h.TransformFinalBlock($buf, 0, 0)
+        return ([BitConverter]::ToString($h.Hash) -replace '-', '').ToLowerInvariant()
+    } finally { $fs.Close(); $h.Dispose() }
 }
 
 # Checks the 8-byte BASALTMF v2 header magic without reading the whole file.
@@ -234,7 +288,8 @@ function Test-BasaltMagic([string]$FilePath) {
 }
 
 # Resumable download: writes <Dest>.part, continues with an HTTP Range request after a cut-off, retries, then renames.
-function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0) {
+# -KeepPart leaves the .part name, for a file that only gets its own name once its hash is right.
+function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [switch]$KeepPart) {
     $part = $Dest + ".part"
     $dir = Split-Path -Parent $Dest
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
@@ -289,8 +344,136 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0) {
         if (Test-Path -LiteralPath $part) { $now = (Get-Item -LiteralPath $part).Length }
         if ($now -gt $startHave) { $attempt = 0 }      # progress was made, so a later cut-off gets a fresh set of retries
     }
+    if ($KeepPart) { return }
     if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force }
     Move-Item -LiteralPath $part -Destination $Dest
+}
+
+# ---- basalt_config.json. Read into ordered dictionaries and written by hand: ConvertTo-Json of Windows PowerShell
+# turns a list of one into an object and its layout is hard to edit.
+function ConvertTo-Ordered($Value) {
+    if ($Value -is [Management.Automation.PSCustomObject]) {
+        $o = [ordered]@{}
+        foreach ($p in $Value.PSObject.Properties) { $o[$p.Name] = ConvertTo-Ordered $p.Value }
+        return $o
+    }
+    if ($Value -is [Array]) {
+        $l = New-Object System.Collections.ArrayList
+        foreach ($v in $Value) { [void]$l.Add((ConvertTo-Ordered $v)) }
+        return ,$l
+    }
+    return $Value
+}
+function ConvertTo-JsonString([string]$Text) {
+    $b = New-Object Text.StringBuilder
+    [void]$b.Append('"')
+    foreach ($c in $Text.ToCharArray()) {
+        switch ([int]$c) {
+            34 { [void]$b.Append('\"') }
+            92 { [void]$b.Append('\\') }
+            10 { [void]$b.Append('\n') }
+            13 { [void]$b.Append('\r') }
+            9  { [void]$b.Append('\t') }
+            default { if ([int]$c -lt 32) { [void]$b.Append(('\u{0:x4}' -f [int]$c)) } else { [void]$b.Append($c) } }
+        }
+    }
+    return $b.Append('"').ToString()
+}
+function ConvertTo-PlainJson($Value, [string]$Indent = "") {
+    if ($Value -eq $null) { return "null" }
+    if ($Value -is [bool]) { if ($Value) { return "true" } else { return "false" } }
+    if ($Value -is [string]) { return (ConvertTo-JsonString $Value) }
+    if ($Value -is [ValueType]) { return ([IFormattable]$Value).ToString($null, [Globalization.CultureInfo]::InvariantCulture) }
+    $in = $Indent + "  "; $rows = @()
+    if ($Value -is [Collections.IDictionary]) {
+        foreach ($k in $Value.Keys) { $rows += ("{0}{1}: {2}" -f $in, (ConvertTo-JsonString $k), (ConvertTo-PlainJson $Value[$k] $in)) }
+        if ($rows.Count -eq 0) { return "{}" }
+        return "{`r`n" + ($rows -join ",`r`n") + "`r`n$Indent}"
+    }
+    $flat = $true
+    foreach ($v in $Value) { if ($v -is [Collections.IEnumerable] -and $v -isnot [string]) { $flat = $false } }
+    foreach ($v in $Value) { $rows += (ConvertTo-PlainJson $v $in) }
+    if ($rows.Count -eq 0) { return "[]" }
+    if ($flat) { return "[" + ($rows -join ", ") + "]" }
+    return "[`r`n$in" + ($rows -join ",`r`n$in") + "`r`n$Indent]"
+}
+# The config file as ordered dictionaries, its setting names spelled the one way (max_context -> max-context, as the
+# server reads them). Throws when it is not a config of this format.
+function Read-Config([string]$Path) {
+    $c = ConvertTo-Ordered ([IO.File]::ReadAllText($Path) | ConvertFrom-Json)
+    if ($c -isnot [Collections.IDictionary] -or -not $c.Contains("models")) { throw 'it has no "models" list' }
+    if ($c["models"] -is [Collections.IDictionary]) { throw '"models" is not a list' }
+    $fix = { param($d) $o = [ordered]@{}; if ($d -ne $null) { foreach ($k in $d.Keys) { $o[$k.Trim().ToLowerInvariant().Replace("_", "-")] = $d[$k] } }; return $o }
+    $list = New-Object System.Collections.ArrayList
+    foreach ($e in $c["models"]) {
+        if ($e -isnot [Collections.IDictionary] -or -not $e["model"]) { throw 'an entry of "models" names no model file' }
+        [void]$list.Add((& $fix $e))
+    }
+    $c["models"] = $list
+    foreach ($s in "engine", "server") {
+        if ($c.Contains($s) -and $c[$s] -isnot [Collections.IDictionary]) { throw "`"$s`" is not a group of settings" }
+        $c[$s] = & $fix $c[$s]
+    }
+    return $c
+}
+function Resolve-ModelPath([string]$ModelValue) {
+    if ($ModelValue.StartsWith("~")) { $ModelValue = $env:USERPROFILE + $ModelValue.Substring(1) }
+    if ([IO.Path]::IsPathRooted($ModelValue)) { return [IO.Path]::GetFullPath($ModelValue) }
+    return [IO.Path]::GetFullPath((Join-Path $script:EmeraldRoot $ModelValue))
+}
+# The address clients on this computer reach the server at, from the config's "server" (its default port is 8080).
+function Get-ServerAddress([string]$ConfigPath) {
+    $hostName = "127.0.0.1"; $port = 8080
+    try {
+        $srv = (Read-Config $ConfigPath)["server"]
+        if ($srv["port"]) { $port = [int]$srv["port"] }
+        $h = [string]$srv["host"]
+        if ($h -and $h -notin "0.0.0.0", "::", "localhost", "::1") { $hostName = $h }
+    } catch { }
+    return "http://${hostName}:$port"
+}
+
+# ---- deskdive.toml: one key of one [section], in place; everything else in the file stays as it is.
+function Get-TomlValue([string]$Text, [string]$Section, [string]$Key) {
+    $in = $false
+    foreach ($l in ($Text -split "`r?`n")) {
+        if ($l -match '^\s*\[([^\]]+)\]') { $in = ($Matches[1].Trim() -eq $Section); continue }
+        if ($in -and $l -match ('^\s*' + [regex]::Escape($Key) + '\s*=\s*("([^"]*)"|[^#]*?)\s*(#.*)?$')) {
+            if ($Matches[2] -ne $null) { return $Matches[2] } else { return $Matches[1] }
+        }
+    }
+    return $null
+}
+# $Literal is TOML as written ('"text"', '120'); $null removes the key.
+function Set-TomlValue([string]$Text, [string]$Section, [string]$Key, $Literal) {
+    $lines = New-Object System.Collections.ArrayList
+    foreach ($l in ($Text -split "`r?`n")) { [void]$lines.Add($l) }
+    $start = -1; $end = $lines.Count; $at = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^\s*\[([^\]]+)\]') {
+            if ($start -ge 0) { $end = $i; break }
+            if ($Matches[1].Trim() -eq $Section) { $start = $i }
+        } elseif ($start -ge 0 -and $at -lt 0 -and $lines[$i] -match ('^\s*' + [regex]::Escape($Key) + '\s*=')) { $at = $i }
+    }
+    if ($Literal -eq $null) {
+        if ($at -ge 0) { $lines.RemoveAt($at) }
+    } elseif ($at -ge 0) {
+        $note = if ($lines[$at] -match '=\s*(?:"[^"]*"|[^"#]*?)(\s*#.*)$') { $Matches[1] } else { "" }
+        $lines[$at] = "$Key = $Literal$note"
+    } elseif ($start -ge 0) {
+        while ($end -gt $start + 1 -and -not ([string]$lines[$end - 1]).Trim()) { $end-- }
+        $lines.Insert($end, "$Key = $Literal")
+    } else {
+        foreach ($l in "", "[$Section]", "$Key = $Literal") { [void]$lines.Add($l) }
+    }
+    return ($lines -join "`r`n")
+}
+# Copies a file to <name>.bak-<time> before it is replaced or removed; returns the copy's name.
+function Backup-File([string]$Path) {
+    $base = $Path + ".bak-" + (Get-Date -Format "yyyyMMdd-HHmmss"); $to = $base; $n = 1
+    while (Test-Path -LiteralPath $to) { $n++; $to = "$base-$n" }
+    Copy-Item -LiteralPath $Path -Destination $to
+    return (Split-Path -Leaf $to)
 }
 
 function Get-StateInfo {
