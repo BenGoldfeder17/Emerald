@@ -14,7 +14,7 @@ stopped: huggingface_hub 2.8 does not do that (it starts each unfinished file ag
 files here (Python's TLS would do, but on this ARM64 build it takes a whole core for 45 MB/s). No failure removes the
 checkpoint: run the same command again.
 
-Exit codes: 0 done; 2 wrong arguments or an incomplete Emerald folder; 3 download not finished; 4 a downloaded file is
+Exit codes: 0 done; 1 a file could not be read or written; 2 wrong arguments or an incomplete Emerald folder; 3 download not finished; 4 a downloaded file is
 not the one the revision lists; 5 not enough free disk space; 6 conversion failed; 7 the pack is not the expected one or
 could not be put in place; 130 stopped with Ctrl+C.
 """
@@ -111,6 +111,17 @@ def digest_for(f: dict):
 
 def listed_hash(f: dict) -> str:
     return f.get("sha256") or f["git"]
+
+
+def rename(old: pathlib.Path, new: pathlib.Path) -> None:
+    """os.replace, tried for ten seconds: a virus scanner may hold a file that was just written."""
+    for left in range(20, -1, -1):
+        try:
+            return os.replace(old, new)
+        except PermissionError:
+            if left == 0:
+                raise
+            time.sleep(RETRY_SECONDS / 4)
 
 
 def hash_file(path: pathlib.Path, h):
@@ -221,10 +232,10 @@ def check(part: pathlib.Path, path: pathlib.Path, f: dict) -> None:
     """Gives a complete .part its name when it holds what the revision lists. Raises Stop."""
     got = hash_file(part, digest_for(f)).hexdigest()
     if size_of(part) != f["size"] or got != listed_hash(f):
-        os.replace(part, path.with_name(path.name + ".bad"))
+        rename(part, path.with_name(path.name + ".bad"))
         raise Stop(4, f"{f['path']} is not the file the revision lists (hash {got[:16]}, listed {listed_hash(f)[:16]}). It "
                       f"was renamed to {path.name}.bad; run this again to download that file again.")
-    os.replace(part, path)
+    rename(part, path)
 
 
 def download(repo: str, revision: str, folder: pathlib.Path) -> None:
@@ -249,7 +260,7 @@ def download(repo: str, revision: str, folder: pathlib.Path) -> None:
                 have += f["size"]
                 continue
             say(f"  {f['path']} {wrong}; renamed to {path.name}.bad and downloaded again")
-            os.replace(path, path.with_name(path.name + ".bad"))
+            rename(path, path.with_name(path.name + ".bad"))
         todo.append(f)
     if todo:
         for f in todo:
@@ -319,7 +330,7 @@ def run(a: argparse.Namespace) -> None:
                           f"checkpoint is kept in {folder}.")
         say("pack SHA-256 as expected")
     try:
-        os.replace(tmp_out, out_pack)
+        rename(tmp_out, out_pack)
     except OSError as e:
         raise Stop(7, f"{tmp_out} could not be renamed to {out_pack.name} ({e}). Is Emerald running with the old pack? "
                       f"Stop it and run this again; the checkpoint is kept in {folder}.") from None
@@ -350,6 +361,9 @@ def main(argv: list[str] | None = None) -> int:
     except Stop as e:
         print(f"error: {e}", file=sys.stderr, flush=True)
         return e.code
+    except OSError as e:
+        print(f"error: {e}. What was downloaded is kept; run this again to go on.", file=sys.stderr, flush=True)
+        return 1
     except KeyboardInterrupt:
         print("stopped. What was downloaded is kept; run this again to go on.", file=sys.stderr, flush=True)
         return 130

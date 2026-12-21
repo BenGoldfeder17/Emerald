@@ -246,6 +246,29 @@ class Cascade3FetchTest(unittest.TestCase):
         self.assertIn("not enough free disk space", err)
         self.assertEqual([p for p, _ in self.hub.asked if "/resolve/" in p], [])
 
+    def test_a_file_held_by_another_program(self):
+        real, held = F.os.replace, []
+
+        def replace(old, new):
+            if str(new).endswith(SHARDS[0]) and len(held) < self.times:
+                held.append(new)
+                raise PermissionError(13, "in use", str(old))
+            return real(old, new)
+
+        self.times = 1000
+        with mock.patch.object(F.os, "replace", replace):
+            code, _, err = self.run_it()
+        self.assertEqual(code, 1)
+        self.assertIn("run this again", err)
+        self.assertEqual((self.folder / (SHARDS[0] + ".part")).stat().st_size, len(self.hub.files[SHARDS[0]]))
+        held.clear()
+        self.hub.asked.clear()
+        self.times = 3
+        with mock.patch.object(F.os, "replace", replace):
+            self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.asked_for(SHARDS[0]), [])              # it was complete
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+
     def test_no_converter(self):
         (self.root / "tools" / "convert" / "convert.py").unlink()
         self.assertEqual(self.run_it()[0], 2)
