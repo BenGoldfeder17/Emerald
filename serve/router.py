@@ -34,10 +34,11 @@ from serve.prometheus import Peaks, note_peaks
 from serve.router_status import RouterStatus
 from serve.service_core import Outcome
 from serve.service_sleep import available_ram_mib
-from serve.startup import FAILED, READY, REGISTER_WAIT_S, STARTING
+from serve.startup import FAILED, READY, REGISTER_WAIT_S, STARTING, pick_named
 from serve.util.console import tagged
 
 WAITING, GRANTED, FAILED, LEFT = "waiting", "granted", "failed", "left"
+UNKNOWN_NAMES_MAX = 64      # the distinct unknown model names the home model's log line is printed for
 PARK_BUSY_WAIT_S = 3.0      # a model's last request may still be closing its books when its turn ends
 GUARD_BEAT_S = 2.0          # how often the RAM floor is checked while models are parked
 
@@ -135,6 +136,7 @@ class Router(RouterStatus):
         self.worker = None
         self.live = LiveRequests()                      # the running requests, for answer now
         self.peaks = Peaks()                            # each model's high-water marks since start, for /metrics
+        self._unknown_names: set[str] = set()           # unknown model names already logged (note_unknown_name)
 
     def replicas_for(self, svc):
         return self.pools.get(svc, (svc,))
@@ -245,15 +247,24 @@ class Router(RouterStatus):
             raise ServerStarting(self.starting_text())
 
     def service_for(self, name) -> object | None:
-        """The service answering to `name`: a listed name or a model file's name. A request that names no model goes to
-        the only one configured; with several configured it names nothing and the request is the caller's 404."""
+        """The service answering to `name`: a listed name or a model file's name, exactly, else without regard to case
+        when only one model matches that way (`pick_named`). A request that names no model goes to the only one
+        configured; with several configured it names nothing and the request is the caller's 404."""
         if name is None:
             return None if self.multi else self.front
-        if isinstance(name, str):
-            for svc in self.services:
-                if name in svc.served_names():
-                    return svc
-        return None
+        return pick_named(name, self.services, lambda svc: svc.served_names())
+
+    def note_unknown_name(self, name: str, served) -> None:
+        """One console line the first time a request names a model no entry answers to and the home model serves it,
+        so a client sending a name that is slightly off learns why another model answered. At most UNKNOWN_NAMES_MAX
+        distinct names are remembered (a client cannot grow the set without bound); later new ones are not logged."""
+        with self.cv:
+            known = self._unknown_names
+            if name in known or len(known) >= UNKNOWN_NAMES_MAX:
+                return
+            known.add(name)
+        shown = name if len(name) <= 120 else name[:120] + "..."
+        print(f"[server] model {shown!r} is no model's name: served by home {served.model}", flush=True)
 
     def home_service(self):
         """The home model (home-model) once it is registered, with several models configured; else None."""
