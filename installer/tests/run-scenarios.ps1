@@ -348,6 +348,40 @@ Scenario "lost-and-foreign-packs" {
     Check "an entry whose pack is gone is dropped, with a line saying so" ($a -notmatch "Muse" -and $text -match "Muse-Glimmer")
     Check "an entry of a pack the installer does not know is kept" ($a -match "mine" -and (@((Get-Cfg).models | Where-Object { $_.alias -eq "mine" })[0]).kv -eq "int8")
 }
+Scenario "enter-keeps" {
+    Install (@("-Models", "muse") + $link)
+    $before = [IO.File]::ReadAllText((& $cfgFile))
+    Install @() @("", "", "")
+    Check "Enter at every question of a second run keeps the config as it is" ($code -eq 0 -and [IO.File]::ReadAllText((& $cfgFile)) -eq $before)
+}
+Scenario "after-uninstall" {
+    Install (@("-Models", "qwen4,muse", "-Context", "1m") + $link)
+    Edit-Cfg { param($c) $c.server.port = 8222; $c.models[0].alias = "my-qwen"; $c.server.'home-model' = "my-qwen" }
+    Get-ChildItem -LiteralPath (Join-Path $root ".emerald") | Where-Object { $_.Name -ne "venv.stamp" } | Remove-Item -Force -Recurse     # what uninstall removes, but the environment
+    $before = Get-Cfg | ConvertTo-Json -Depth 8
+    Install @("-NonInteractive")
+    Check "without the installer's record the whole file counts as the user's" ((Get-Cfg | ConvertTo-Json -Depth 8) -eq $before)
+    Install (@("-Models", "cascade3") + $link)
+    Check "a renamed home model stays, and a model can be added to it" ((Get-Aliases) -eq "my-qwen,$($alias['muse']),$($alias['cascade3'])" -and (Get-Cfg).server.'home-model' -eq "my-qwen" -and (Get-Entry "qwen4").'max-context' -eq 1048576)
+}
+Scenario "preset-copied-in" {
+    New-Item -ItemType Directory -Force (Join-Path $root "models") | Out-Null
+    foreach ($k in "qwen4", "muse") { Copy-Item -LiteralPath (Join-Path $packs $names[$k]) -Destination (Join-Path $root "models") }
+    Copy-Item -LiteralPath (Join-Path $root "basalt_config.qwen4-muse.json") -Destination (& $cfgFile) -Force
+    $home0 = (Get-Cfg).server.'home-model'; $a0 = Get-Aliases
+    Install @("-NonInteractive", "-DeskDive")
+    Check "the names of a preset copied to basalt_config.json stay" ($code -eq 0 -and (Get-Aliases) -eq $a0 -and (Get-Cfg).server.'home-model' -eq $home0)
+    Check "deskdive.toml uses the name the config has" ((Get-Toml) -match "(?m)^model = `"$([regex]::Escape($home0))`"")
+    Check "the server's reader accepts the config" (Test-ServerReads)
+}
+Scenario "pack-elsewhere" {
+    $p = (Join-Path $packs $names["muse"]).Replace("\", "/")
+    [IO.File]::WriteAllText((& $cfgFile), "{`"version`": 2, `"models`": [{`"model`": `"$p`", `"alias`": `"m`", `"gpu`": `"0`", `"max_context`": 65536}], `"server`": {`"port`": 8080}}")
+    Install (@("-Models", "qwen4") + $link)
+    $m = Get-Entry "muse"
+    Check "an entry whose pack is in another folder stays, with its path and settings" ($m.model -eq $p -and $m.alias -eq "m" -and $m.'max-context' -eq 65536 -and $m.kv -eq "int8")
+    Check "the server's reader accepts the config" (Test-ServerReads)
+}
 Scenario "remove-model" {
     Install (@("-Models", "qwen4,muse") + $link)
     Install @("-RemoveModel", "qwen4", "-SkipModel", "-NonInteractive")
@@ -361,6 +395,8 @@ Scenario "broken-config" {
     [IO.File]::WriteAllText((& $cfgFile), "{ `"version`": 2, `"models`": [ ")
     Install (@("-Models", "qwen4") + $link)
     Check "a config that is not JSON stops the run before any change" ($code -eq 1 -and -not (Test-Pack "qwen4") -and [IO.File]::ReadAllText((& $cfgFile)) -match '^\{ "version": 2, "models": \[ $')
+    Install (@("-Models", "qwen4", "-ResetConfig") + $link)
+    Check "-ResetConfig writes a new one and keeps it" ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"] -and [IO.File]::ReadAllText((Get-Baks)[0].FullName) -match '^\{ "version": 2, "models": \[ $')
 }
 
 # ---- REVIEW 1.2, 1.3, 1.4, 4.4; DeskDive D5, D8
@@ -509,6 +545,11 @@ Scenario "download-fallback" {
     Install @("-Models", "muse", "-NonInteractive")
     Check "huggingface_hub takes over when the plain download fails" ($code -eq 0 -and (Test-Pack "muse") -and $text -match "huggingface_hub")
     Check "and leaves no download folder behind" (@(Get-ChildItem -LiteralPath (Join-Path $root "models") -Force).Count -eq 1)
+}
+Scenario "conversion-finished-earlier" {
+    New-SparsePack (Join-Path $root ("models\" + $names["cascade3"] + ".part")) 1181116006
+    Install @("-Models", "cascade3", "-NonInteractive")
+    Check "a converted pack left as .part is used, not converted again" ($code -eq 0 -and (Test-Pack "cascade3") -and (Get-Requests) -eq "")
 }
 Scenario "delta" {
     foreach ($f in $deltaBin, $deltaPy, (Join-Path $packs $names["qwen4-abliterated"])) { Copy-Item -LiteralPath $f -Destination $serveDir }
