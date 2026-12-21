@@ -6,17 +6,18 @@ $ErrorActionPreference = "Stop"
 $root = $script:EmeraldRoot
 $exe = Join-Path $root "bin\basalt.exe"
 
+$cfgPath = if ([IO.Path]::IsPathRooted($Config)) { $Config } else { Join-Path $root $Config }
+$url = Get-ServerAddress $cfgPath
+
 $running = Get-OurServer
 if ($running -ne $null) {
-    Write-Host "Emerald is already running (pid $($running.Id)). Open http://127.0.0.1:8080/ in your browser."
+    Write-Host "Emerald is already running (pid $($running.Id)). Open $url/ in your browser."
     Start-Sleep -Seconds 4
     exit 0
 }
 if (Test-Path -LiteralPath $script:PidFile) { Remove-Item -LiteralPath $script:PidFile -Force }   # stale
 $stopFile = Join-Path $script:StateDir "stop.requested"
 if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile -Force }   # stale
-
-$cfgPath = if ([IO.Path]::IsPathRooted($Config)) { $Config } else { Join-Path $root $Config }
 
 $problem = $null
 if (-not (Test-Path -LiteralPath $exe)) { $problem = "bin\basalt.exe is missing." }
@@ -42,7 +43,7 @@ if ($problem -ne $null) { Write-Host "Cannot start: $problem" -ForegroundColor R
 
 Set-Location -LiteralPath $root
 Write-Host "Starting Emerald (loading the model takes about 15 to 25 seconds)..."
-Write-Host "The web UI will be at http://127.0.0.1:8080/ . Close this window or press Ctrl+C to stop."
+Write-Host "The web UI will be at $url/ . Close this window or press Ctrl+C to stop."
 $argLine = 'serve --config "' + $Config.Replace('"', '\"') + '"'
 $p = Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $root -NoNewWindow -PassThru
 New-Item -ItemType Directory -Force $script:StateDir | Out-Null

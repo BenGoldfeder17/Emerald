@@ -12,53 +12,89 @@ driver, an internet connection, and free disk space for the model(s) you pick.
    Windows may say it protected your PC (the files are not code-signed). Click
    "More info", then "Run anyway". No administrator rights are needed.
 
-3. Choose which tested model(s) to install:
-   [1] Qwen4-35B-A3B (Standard NVFP4, 34.4 GB)
-       Fast default chat & coding, 262K ctx, 64-row rewrites.
-       DeskDive desktop controller: YES (native vision + tools).
+3. Choose which tested model(s) to install. Sizes are the disk space they keep:
+   [1] Qwen4-35B-A3B (Standard NVFP4): 46 GB
+       34.4 GB download, plus 11.5 GB the engine writes beside it at the first
+       start (a copy of the model's table, for faster reading of new text).
+       Fast default for chat and coding, image input, 262K context or 1M.
 
-   [2] Qwen4-35B-A3B Abliterated (SC117 NVFP4, 34.4 GB, or 4.2 GB delta if #1 is installed)
-       Reduced-refusal Qwen4 variant, identical vision tower & speed.
-       DeskDive desktop controller: YES (native vision + tools).
+   [2] Qwen4-35B-A3B Abliterated (SC117 NVFP4): 46 GB, as [1]
+       4.2 GB download when [1] is installed. Reduced refusals.
 
-   [3] Muse Glimmer 1.5 30B (Meta NVFP4, 19.3 GB)
-       30B dense, 100% VRAM resident, images & video, up to 1M ctx (nvfp4 KV).
-       DeskDive desktop controller: YES (50L ViT vision + tools).
+   [3] Muse Glimmer 1.5 30B (Meta NVFP4): 19.3 GB
+       30B dense, all in GPU memory, image input, 262K context or 1M.
 
-   [4] Mistral 5 Nano Preview 95B-A7B (MXFP4, 59.2 GB)
-       Highest capacity (95B total); uses SSD expert tier on 64 GB laptops.
-       DeskDive desktop controller: YES (Pixtral 30L vision; auto-caps RAM tier to 4 GiB).
+   [4] Mistral 5 Nano Preview 95B-A7B (MXFP4): 59.2 GB
+       Highest capacity (95B total); reads part of it from the SSD on 64 GB
+       laptops, so it is slower. Image input.
 
-   [5] Nemotron-Labs Cascade-3 30B A3B (NVFP4, 19.7 GB converted from 58.8 GB BF16)
-       30B-A3B Mamba-2 + MoE, 100% VRAM resident, 1M ctx. (~80 GB temp disk, ~8 min.)
-       DeskDive desktop controller: NO (text-only; no vision encoder).
+   [5] Nemotron-Labs Cascade-3 30B A3B (NVFP4): 19.7 GB
+       Text only, 262K context (the model card says 1M; untested here).
+       Downloads 63 GB and converts it on your computer (about 8 minutes, 85 GB
+       of disk while it runs). NVIDIA's model, under the OpenMDW-1.1 license:
+       https://openmdw.ai/license/1-1/
 
-4. Optionally enable DeskDive v0.4.1 (the bundled native Rust desktop controller):
-   - DeskDive lets compatible vision models (#1, #2, #3, #4) observe your desktop
-     and perform guarded clicks/typing with instant physical takeover (move your
-     mouse or press any key to pause; double-Escape to stop; local Confirm gate).
-   - When enabled, the installer configures basalt_config.json with vision="dynamic"
-     on compatible models, writes deskdive.toml pointing at http://127.0.0.1:8080/v1,
-     runs a local self-check, and adds a "Start DeskDive" shortcut to the Start Menu.
-   - If you select multiple models, the installer automatically generates a
-     multi-model router basalt_config.json with on-demand swapping.
+   Every pack is compared with a pinned SHA-256 once (it takes a few minutes),
+   also one you bring with -Source. Cascade-3 is converted on your computer;
+   while the installer has no pinned hash for the result, it says so.
 
-5. When it says "Emerald is installed", open the Start Menu, find the "Emerald"
-   folder, and click "Start Emerald". Open http://127.0.0.1:8080/ in your browser.
+4. Choose whether to set up DeskDive v0.4.1 (bundled), a desktop controller: the
+   model looks at your screen, moves the mouse and types.
+   - It needs a model that can see: #1, #2, #3 or #4. The installer takes the
+     first of them that is installed and makes it the home model. Muse and
+     Mistral 5 still think briefly before every step.
+   - Moving the mouse or pressing any key pauses it; Esc twice stops it.
+   - Mode "step_confirm" (what the installer sets): every action is shown and
+     waits for your confirmation.
+   - Mode "standard": it asks only before risky keys (Enter, Delete, Alt+F4),
+     typed shell commands, and buttons it finds by a label such as Send or
+     Delete. A click aimed by position on the screen is NOT confirmed, even on
+     such a button. To change the mode: -DeskDiveMode standard, or
+     execution_mode in deskdive.toml.
+     (What each mode confirms was read in DeskDive's 0.4.1 source, not tried.)
+
+5. With more than one model: choose the home model. It is loaded at the start and
+   answers when a request names no model, or a name the server does not know. The
+   others are loaded when a request names them (7 to 15 seconds).
+
+6. "Advanced settings": Enter leaves them as they are. "y" asks for the context
+   size (262K or 1M), image input, and the size of the conversation cache on disk.
+
+7. When it says "Emerald is installed", open the Start Menu, find the "Emerald"
+   folder, and click "Start Emerald". Open the address it shows in your browser
+   (http://127.0.0.1:8080/ unless you changed the port).
+   The last screen lists the exact model names to use in API requests.
    If you enabled DeskDive, click "Start DeskDive" after Emerald is ready (or wire
    it into an MCP client with: bin\deskdive.exe --config deskdive.toml mcp --print-config).
 
 To stop: close the Emerald window, or click "Stop Emerald" in the Start Menu.
+To add a model: run the installer again. Installed models stay, and so does what
+you changed in basalt_config.json and deskdive.toml: the installer changes only
+settings you did not touch, and keeps the file it replaces as <name>.bak-<time>.
 To remove: click "Uninstall Emerald" in the Start Menu (asks before deleting models).
+It leaves %USERPROFILE%\.cache\basalt (engine logs, conversations kept on disk) and
+%USERPROFILE%\.config\deskdive (DeskDive's own state), and says so.
 
-Non-interactive / power-user options (run installer\install.ps1 in PowerShell):
+Power-user options (run installer\install.ps1 in PowerShell):
    -Models qwen4,muse          choose models by key (qwen4, qwen4-abliterated, muse, mistral5, cascade3, all)
-   -DeskDive / -NoDeskDive     enable or skip DeskDive without prompting
-   -NonInteractive             use defaults/flags without prompts
-   -Source D:\packs -Link      reuse local .basalt packs (-Link hard-links on the same drive)
+   -RemoveModel muse           stop serving a model (its pack stays in models\)
+   -HomeModel muse             the model that is loaded at the start
+   -Context 1m | 262k          context of Qwen4, Qwen4 abliterated and Muse. 1m stores the cache in 4 bits
+                               (a little less accurate); with Qwen4 the disk cache becomes 32 GiB
+   -Vision / -NoVision         image input. On by default for the two Qwen4 (0.9 GB of RAM), off for Muse
+                               (1.6 GB) and Mistral 5 (3.1 GB) unless DeskDive uses them
+                               (these three apply to the models in -Models; without it, to all installed ones)
+   -DiskCacheGiB 32            conversation cache on disk, per model (default 8), in %USERPROFILE%\.cache\basalt
+   -DeskDive / -NoDeskDive     DeskDive on or off, without the question
+   -DeskDiveModel muse         the model DeskDive uses
+   -DeskDiveMode standard      or step_confirm
+   -NonInteractive             no questions
+   -Source D:\packs -Link      take .basalt packs from a folder, searched five levels deep (-Link hard-links them,
+                               and Qwen4's table copy, when they are on the same drive)
    -DryRun                     show what would happen, change nothing
-   -SkipModel                  set up cuBLAS + Python + shortcuts only
-   -Verify                     re-hash already-installed model packs (several minutes)
+   -SkipModel                  repair everything but the packs; adds no model
+   -ResetConfig                write basalt_config.json anew, without your changes (kept as a .bak file)
+   -Verify                     hash the model packs again
    -Autostart                  start Emerald when you sign in to Windows
 
 If something goes wrong:

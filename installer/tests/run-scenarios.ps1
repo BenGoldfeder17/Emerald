@@ -378,7 +378,7 @@ Scenario "deskdive-default-mode" {
 Scenario "deskdive-flag-without-models" {
     Install @("-DeskDive", "-Source", $packs, "-Link") @("1", "", "", "", "")
     Check "-DeskDive alone turns it on" ($code -eq 0 -and (Get-Toml) -ne "" -and (Test-Link "Start DeskDive"))
-    Check "and does not ask" ($text -notmatch "\[y/N\][^\n]*DeskDive|DeskDive[^\n]*\[y/N\]")
+    Check "and does not ask" ($text -notmatch "Optional: DeskDive")
     Reset-Tree
     Install @("-NoDeskDive", "-Source", $packs, "-Link") @("1", "y", "y", "y", "y", "y", "y")
     Check "-NoDeskDive keeps it off whatever is typed" ((Get-Toml) -eq "" -and -not (Test-Link "Start DeskDive"))
@@ -461,7 +461,7 @@ Scenario "source-is-hashed" {
     $st = [IO.File]::ReadAllText((Join-Path $root ".emerald\models.verified.json"))
     Check "a linked pack's hash is recorded" ($st -match $sha["qwen4"])
     Install (@("-Models", "cascade3") + $link)
-    Check "a pack checked by its header only is not called verified" ($text -notmatch "(?i)cascade[^\n]*verified" -and $text -notmatch "already installed and verified")
+    Check "a pack checked by its header only is not called verified" ((($text -split "  -> ") | Where-Object { $_ -match "^Nemotron" }) -match "only its header" -and (($text -split "  -> ") | Where-Object { $_ -match "^Nemotron" }) -notmatch "verified")
     Install (@("-Models", "cascade3") + $link) @() @{ EMERALD_TEST_CASCADE_HASH = $sha["cascade3"] }
     Check "once the catalog pins a hash for it, it is hashed" ([IO.File]::ReadAllText((Join-Path $root ".emerald\models.verified.json")) -match $sha["cascade3"] -and $text -match "SHA-256")
 }
@@ -568,7 +568,7 @@ Scenario "one-million" {
     Install (@("-Models", "qwen4,muse,mistral5", "-Context", "1m") + $link)
     $q = Get-Entry "qwen4"; $m = Get-Entry "muse"; $e = (Get-Cfg).engine
     Check "Qwen4 as in basalt_config.long-context.json" ($q.'max-context' -eq 1048576 -and $q.kv -eq "nvfp4" -and $q.'ple-io' -eq "direct")
-    Check "disk cache 32 GiB with its queue" ($e.'conversation-cache-disk-mib' -eq 32768 -and $e.'conversation-cache-disk-queue-mib' -eq 12288)
+    Check "disk cache 32 GiB with its queue" ($e.'conversation-cache-disk-mib' -eq 32768 -and $q.'conversation-cache-disk-queue-mib' -eq 12288)
     Check "Muse at 1M" ($m.'max-context' -eq 1048576 -and $m.kv -in "nvfp4", "int8")
     Check "Mistral 5 stays at 262K" ((Get-Entry "mistral5").'max-context' -eq 262144)
     Install @("-SkipModel", "-NonInteractive")
@@ -582,7 +582,7 @@ Scenario "one-million" {
 }
 Scenario "advanced-questions" {
     Install @("-Source", $packs, "-Link") @("1", "n", "n")
-    Check "answering n leaves the defaults" ($code -eq 0 -and $text -match "Change advanced settings\?" -and (Get-Entry "qwen4").'max-context' -eq 262144)
+    Check "answering n leaves the defaults" ($code -eq 0 -and $text -match "Advanced settings" -and (Get-Entry "qwen4").'max-context' -eq 262144)
     Reset-Tree
     Install @("-Source", $packs, "-Link") @("1", "n", "y", "1m", "n", "16")
     Check "context, image input and disk cache are asked" ((Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Entry "qwen4").PSObject.Properties.Name -notcontains "vision" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 16384)
