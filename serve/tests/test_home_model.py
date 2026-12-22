@@ -80,6 +80,11 @@ class Routing(Home):
                          ["[server] model 'gpt-4o' is no model's name: served by home A",
                           "[server] model 'muse-1.5' is no model's name: served by home A"])
 
+    def test_a_route_no_model_answers_logs_nothing(self):
+        for path in ("/v1/embeddings", "/v1/nonsense", "/nonsense"):
+            self.assertGreaterEqual(self.post(path, {"model": "text-embedding-3-small", "input": "x"})[0], 400)
+        self.assertEqual(self.unknown_lines(), [])
+
     def test_a_known_or_missing_name_logs_nothing(self):
         for fields in ({"model": "A"}, {"model": "B"}, {"model": "b"}, {"model": "B.basalt"}, {}, {"model": ""},
                        {"model": "  "}, {"model": None}):

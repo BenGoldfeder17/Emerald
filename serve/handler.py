@@ -62,6 +62,10 @@ MODEL_PATHS = frozenset({
     "/tokenize", "/detokenize", "/apply-template", "/api/v1/generate", "/api/extra/generate/stream",
     "/api/extra/tokencount",
 })
+# the POST routes a model answers: only there does the home model serve an unknown name
+MODEL_ROUTES = MODEL_PATHS | {
+    "/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/messages", "/v1/messages/count_tokens",
+}
 # Routes that mutate server/model state: require JSON + same-origin (or trusted origin) before reading any body
 OWN_PAGE_ROUTES = {
     "/api/monitor/clear": "the request monitor can be cleared",
@@ -781,7 +785,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     # home-model: no name, or a name no model answers to, goes to the home model
                     router.await_model(router.home_name)
                     self.svc = router.home_service()
-                    if self.svc is not None and isinstance(requested, str) and requested.strip():
+                    if self.svc is not None and path in MODEL_ROUTES and isinstance(requested, str) and requested.strip():
                         router.note_unknown_name(requested, self.svc)     # one line per distinct unknown name
                 if self.svc is None:
                     self._unknown_model(path, requested)
