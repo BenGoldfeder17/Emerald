@@ -8,10 +8,12 @@ import http.server
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -228,6 +230,35 @@ class Cascade3FetchTest(unittest.TestCase):
         self.assertTrue((self.folder / SHARDS[0]).is_file())
         self.hub.files[SHARDS[2]] = good
         self.assertEqual(self.run_it()[0], 0)
+
+    def test_a_wrong_shard_stops_the_run_before_the_next_one_is_downloaded(self):
+        self.hub.files[SHARDS[0]] = b"x" + self.hub.files[SHARDS[0]][1:]
+        for _ in range(3):
+            self.assertEqual(self.run_it()[0], 4)
+        self.assertEqual(self.asked_for(SHARDS[1]), [])
+
+    def test_a_shard_that_arrived_is_not_read_again_when_the_next_one_fails(self):
+        missing, check = self.hub.files.pop(SHARDS[1]), F.check
+
+        def slow(*args):                        # a shard of 5 GB is not renamed and recorded in no time
+            time.sleep(0.2)
+            return check(*args)
+        with mock.patch.object(F, "check", slow):
+            self.assertEqual(self.run_it()[0], 3)
+        self.hub.files[SHARDS[1]] = missing
+        with mock.patch.object(F, "hash_file", side_effect=AssertionError("read again")):
+            self.assertEqual(self.run_it()[0], 0)
+
+    def test_a_checked_shard_that_went_bad_is_found_after_a_wrong_pack(self):
+        self.assertEqual(self.run_it("--download-only")[0], 0)
+        shard = self.folder / SHARDS[0]
+        st = shard.stat()                       # a power cut before Windows had written its last blocks: size and time are right
+        shard.write_bytes(b"x" * st.st_size)
+        os.utime(shard, ns=(st.st_atime_ns, st.st_mtime_ns))
+        want = hashlib.sha256(self.expected_pack().replace("\n", os.linesep).encode()).hexdigest()     # written as text
+        self.assertEqual(self.run_it("--sha256", want)[0], 7)
+        self.assertEqual(self.run_it("--sha256", want)[0], 0)
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
 
     def test_a_shard_changed_on_disk_is_downloaded_again(self):
         self.assertEqual(self.run_it("--download-only")[0], 0)

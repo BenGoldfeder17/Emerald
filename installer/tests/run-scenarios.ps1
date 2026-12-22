@@ -94,10 +94,10 @@ $c3 = Join-Path $packs $names["cascade3"]     # a converted pack without a pinne
 $fs = [IO.File]::OpenWrite($c3); try { $fs.SetLength(1181116006) } finally { $fs.Close() }
 [IO.File]::WriteAllText((Join-Path $packs ($names["qwen4"] + ".ngram")), "table of qwen4")
 $sha = @{}; foreach ($k in $names.Keys) { $sha[$k] = (Get-FileHash -LiteralPath (Join-Path $packs $names[$k])).Hash.ToLower() }
-# the stub's delta "patch" is the finished pack, and its script copies it
+# the stub's delta "patch" is the finished pack, and its script copies it; like the real one it hashes the result and prints its path
 $deltaBin = Join-Path $Work "basalt-p3-delta.bin"; $deltaPy = Join-Path $Work "apply_basalt_delta.py"
 Copy-Item -LiteralPath (Join-Path $packs $names["qwen4-abliterated"]) -Destination $deltaBin
-[IO.File]::WriteAllText($deltaPy, "import shutil, sys`na = dict(zip(sys.argv[1::2], sys.argv[2::2]))`nshutil.copyfile(a['--patch'], a['--dst'])`nprint('stub delta applied')`n")
+[IO.File]::WriteAllText($deltaPy, "import hashlib, shutil, sys`na = dict(zip(sys.argv[1::2], sys.argv[2::2]))`nshutil.copyfile(a['--patch'], a['--dst'])`nh = hashlib.sha256()`nh.update(open(a['--dst'], 'rb').read())`nprint('reconstructed_sha256=' + h.hexdigest())`nprint('dst_path=' + a['--dst'])`n")
 $deltaPySha = (Get-FileHash -LiteralPath $deltaPy).Hash.ToLower()
 
 $catalogPatch = @"
@@ -513,6 +513,9 @@ Scenario "letters-outside-the-code-page" {
         Check "the installer finishes and its shortcuts are made" ($code -eq 0 -and $text -match "created 'Start Emerald'" -and $text -notmatch "could not be made")
         $bytes = [IO.File]::ReadAllBytes((Join-Path $menuDir "Start Emerald.lnk"))
         Check "they hold the folder's letters" ([Text.Encoding]::Unicode.GetString($bytes).Contains([string][char]0x4E2D) -or [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1).Contains([string][char]0x4E2D))
+        foreach ($f in $deltaBin, $deltaPy) { Copy-Item -LiteralPath $f -Destination $serveDir }
+        Install @("-Models", "qwen4-abliterated", "-NonInteractive")
+        Check "the 4.2 GB delta is applied there" ($code -eq 0 -and (Test-Pack "qwen4-abliterated"))
     } finally { [IO.Directory]::Move($odd, $keep); $script:root = $keep }
 }
 Scenario "shortcut-arguments" {
@@ -618,12 +621,42 @@ Scenario "deskdive-start-check" {
     Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
     Check "the model is listed at the port of basalt_config.json: ready" ($code -eq 0)
     Check "the toml's endpoint follows the port" ((Get-Toml) -match "127\.0\.0\.1:$StubPort/v1")
+    [IO.File]::WriteAllText((& $tomlFile), ((Get-Toml) -replace "127\.0\.0\.1:$StubPort", "localhost:$StubPort"))
+    Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
+    Check "an address written by hand that reaches the same server stays when DeskDive starts" ($code -eq 0 -and (Get-Toml) -match "http://localhost:$StubPort/v1")
+    Install @("-SkipModel", "-NonInteractive")
+    Check "and when the installer runs again" ($code -eq 0 -and (Get-Toml) -match "http://localhost:$StubPort/v1")
     [IO.File]::WriteAllText((Join-Path $serveDir "models.json"), '["qwen4-35b-a3b", "Muse-Glimmer-1.5-30B"]')
     Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
     Check "start-deskdive matches model aliases case-insensitively" ($code -eq 0)
     Edit-Cfg { param($c) $c.server.host = "127.0.0.2" }
     Install @("-SkipModel", "-NonInteractive")
     Check "deskdive.toml follows a non-default server.host" ((Get-Toml) -match "http://127\.0\.0\.2:$StubPort/v1")
+    Edit-Cfg { param($c) $c.server.port = $StubPort + 1 }
+    Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
+    Check "and the port with it" ((Get-Toml) -match "http://127\.0\.0\.2:$($StubPort + 1)/v1")
+    Edit-Cfg { param($c) $c.server.host = "127.0.0.1"; $c.server.port = $StubPort }
+    Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
+    Check "and back to this computer's own address" ($code -eq 0 -and (Get-Toml) -match "http://127\.0\.0\.1:$StubPort/v1")
+    [IO.File]::WriteAllText((& $tomlFile), ((Get-Toml) -replace "127\.0\.0\.1:$StubPort", "192.0.2.7:8080"))
+    Install @("-SkipModel", "-NonInteractive")
+    Check "another computer's address, written by hand, stays" ((Get-Toml) -match "http://192\.0\.2\.7:8080/v1")
+}
+Scenario "deskdive-does-not-start" {
+    $dd = Join-Path $root "bin\deskdive.exe"
+    Move-Item -LiteralPath $dd -Destination "$dd.real"
+    try {
+        [IO.File]::WriteAllText($dd, "not a program")
+        Install (@("-Models", "qwen4", "-DeskDive") + $link)
+        Check "a deskdive.exe that Windows will not start: said, and the installer finishes" ($code -eq 0 -and $text -match "self-check reported" -and (Test-Link "Start Emerald") -and $text -match "Emerald is installed")
+    } finally { Remove-Item -LiteralPath $dd -Force; Move-Item -LiteralPath "$dd.real" -Destination $dd }
+}
+Scenario "server-addresses" {
+    $p = Join-Path $out "addresses.ps1"
+    [IO.File]::WriteAllText($p, ". '$((Join-Path $root 'installer\common.ps1').Replace("'", "''"))'`r`nforeach (`$h in '', '0.0.0.0', 'localhost', '192.168.1.20', 'my-pc', '::', '::1', '2001:db8::5') { `"`$h=`" + (Format-ServerAddress @{ host = `$h; port = 8081 }) }`r`n")
+    Invoke-Script $p
+    $want = "=http://127.0.0.1:8081", "0.0.0.0=http://127.0.0.1:8081", "localhost=http://127.0.0.1:8081", "192.168.1.20=http://192.168.1.20:8081", "my-pc=http://my-pc:8081", "::=http://[::1]:8081", "::1=http://[::1]:8081", "2001:db8::5=http://[2001:db8::5]:8081"
+    Check "every kind of server.host gives an address a client can open" (($text.Trim() -split "\s*`r?`n") -join "|" -ceq ($want -join "|"))
 }
 
 # ---- home model (4.4, muse-router 3)
@@ -691,6 +724,18 @@ Scenario "download" {
     Check "a damaged download never gets the pack's name" ($code -eq 1 -and -not (Test-Pack "muse"))
     Check "and is not continued next time" (-not (Test-Pack "muse" ".part"))
 }
+Scenario "download-cut" {
+    $f = Join-Path $serveDir $names["muse"]; Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $f
+    [IO.File]::WriteAllText("$f.faults", "cut:2500000`n403`ncut:1000000`nwhole`n")
+    Install @("-Models", "muse", "-NonInteractive")
+    Check "cut twice, refused once, given whole for a part: the download ends right and its hash comes with it" ($code -eq 0 -and (Test-Pack "muse") -and $text -match "resuming at" -and $text -notmatch "hashing .* to compare it")
+    Reset-Tree
+    Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $f; [IO.File]::WriteAllText("$f.faults", "cut:2500000`n403`n403`n")
+    Install @("-Models", "muse", "-NonInteractive")
+    Check "refused twice in a row: it stops and keeps what arrived" ($code -eq 1 -and $text -match "HTTP 403" -and (Get-Item -LiteralPath (Join-Path $root ("models\" + $names["muse"] + ".part"))).Length -eq 2500000)
+    Install @("-Models", "muse", "-NonInteractive")
+    Check "the next run goes on from there and reads the whole file to check it" ($code -eq 0 -and (Test-Pack "muse") -and $text -match "resuming at" -and $text -match "hashing .* to compare it")
+}
 Scenario "download-fallback" {
     Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $serveDir
     [IO.File]::WriteAllText((Join-Path $serveDir ($names["muse"] + ".refuse")), "emerald-installer")
@@ -728,6 +773,7 @@ Scenario "delta" {
     Install (@("-Models", "qwen4") + $link)
     Install @("-Models", "qwen4-abliterated", "-NonInteractive")
     Check "the 4.2 GB delta is used on a Qwen4 that came by -Source" ($code -eq 0 -and (Test-Pack "qwen4-abliterated") -and (Get-Requests) -match "basalt-p3-delta\.bin" -and (Get-Requests) -notmatch "abliterated-NVFP4")
+    Check "the pack it makes is not read again to be hashed" ($text -match "reconstructed_sha256=" -and $text -notmatch "hashing \S*abliterated")
     Reset-Tree
     Copy-Item -LiteralPath $deltaBin -Destination $serveDir
     [IO.File]::WriteAllText((Join-Path $serveDir "apply_basalt_delta.py"), "open('models/ran-the-wrong-script', 'w').close()`n")

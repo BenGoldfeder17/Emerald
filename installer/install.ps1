@@ -758,6 +758,9 @@ foreach ($item in $modelPlan) {
         if ($hfExit -ne 0) { Stop-Install "The download of $($m.FileName) did not finish. Check your internet connection and run the installer again." }
     }
     if (-not (Confirm-Pack $part $dest $m "delete" ([string]$dlHash["sha256"]))) { exit 1 }
+    if ($m.DeltaFile) {      # left by a run that was cut off after it had built this pack
+        foreach ($f in $m.DeltaFile, $m.DeltaScript) { Remove-Item -LiteralPath (Join-Path $dlDir (Split-Path -Leaf $f)) -Force -ErrorAction SilentlyContinue }
+    }
 }
 
 # ---------------------------------------------------------------- 5. basalt_config.json & DeskDive config
@@ -841,6 +844,7 @@ if ($enableDeskDive) {
         if ($DryRun) { Say-Dry "write deskdive.toml ($endpoint, model $deskDiveName, $mode) and run bin\deskdive.exe --config deskdive.toml self-check" }
         else {
             [IO.File]::WriteAllText($deskdiveToml, (New-DeskDiveToml $endpoint $deskDiveName $mode $slow))
+            Save-DeskDiveAddress $endpoint
             Say-Ok "wrote deskdive.toml (model $deskDiveName, mode $mode)"
         }
     } elseif ((Get-TomlValue $tomlText "providers.emerald" "endpoint") -eq $null) {
@@ -849,7 +853,8 @@ if ($enableDeskDive) {
     } else {
         $t = $tomlText
         $ep = Get-TomlValue $t "providers.emerald" "endpoint"
-        if ($ep -ne $endpoint -and $ep -match '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/v1/?$') { $t = Set-TomlValue $t "providers.emerald" "endpoint" "`"$endpoint`"" }
+        $follows = Test-FollowsConfig $ep $endpoint
+        if ($follows) { $t = Set-TomlValue $t "providers.emerald" "endpoint" "`"$endpoint`"" } else { $endpoint = $ep }
         if ((Get-TomlValue $t "providers.emerald" "model") -cne $deskDiveName) { $t = Set-TomlValue $t "providers.emerald" "model" "`"$deskDiveName`"" }
         $timeout = Get-TomlValue $t "providers.emerald" "timeout_secs"
         if ($slow -and $timeout -eq $null) { $t = Set-TomlValue $t "providers.emerald" "timeout_secs" "120" }
@@ -860,6 +865,7 @@ if ($enableDeskDive) {
         else {
             $kept = Backup-File $deskdiveToml
             [IO.File]::WriteAllText($deskdiveToml, $t)
+            if ($follows) { Save-DeskDiveAddress $endpoint }
             Say-Ok "changed deskdive.toml (model $deskDiveName, $endpoint); the file before it is $kept"
         }
     }

@@ -3,11 +3,14 @@
     python -I stub_server.py <port> <folder> <request-log>
 
 A path's last part names a file in <folder>; Range is honoured. A file named "<name>.refuse" beside it holds a
-user-agent prefix that gets a 503 for that file. /health and /v1/models answer from <folder>/models.json when it exists.
+user-agent prefix that gets a 503 for that file. One named "<name>.faults" holds a line for each of its next answers:
+`cut:<bytes>` ends it early, `whole` ignores the Range, a number is the HTTP status it gets instead; then all is well.
+/health and /v1/models answer from <folder>/models.json when it exists.
 """
 import hashlib
 import json
 import os
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -33,6 +36,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def next_fault(self, path: str) -> str:
+        if self.command != "GET" or not os.path.isfile(path + ".faults"):
+            return ""
+        with open(path + ".faults", encoding="ascii") as f:
+            lines = f.read().split()
+        with open(path + ".faults", "w", encoding="ascii") as f:
+            f.write("\n".join(lines[1:]))
+        return lines[0] if lines else ""
+
     def do_HEAD(self):
         self.do_GET()
 
@@ -48,14 +60,17 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"object": "list", "data": [{"id": n, "object": "model"} for n in names]})
             return self.plain(200, body.encode(), "application/json")
         path = os.path.join(FOLDER, name)
-        if not name or name.endswith((".refuse", ".json")) or not os.path.isfile(path):
+        if not name or name.endswith((".refuse", ".faults", ".json")) or not os.path.isfile(path):
             return self.plain(404, b"no such file")
         if os.path.isfile(path + ".refuse"):
             if self.headers.get("User-Agent", "").startswith(open(path + ".refuse").read().strip()):
                 return self.plain(503, b"refused")
+        fault = self.next_fault(path)
+        if fault.isdigit():
+            return self.plain(int(fault), b"no")
         size = os.path.getsize(path)
         start, end, status = 0, size - 1, 200
-        rng = self.headers.get("Range", "")
+        rng = "" if fault == "whole" else self.headers.get("Range", "")
         if rng.startswith("bytes="):
             a, _, b = rng[6:].partition("-")
             start, end, status = int(a or 0), int(b) if b else size - 1, 206
@@ -76,12 +91,17 @@ class Handler(BaseHTTPRequestHandler):
         with open(path, "rb") as f:
             f.seek(start)
             left = end - start + 1
+            if fault.startswith("cut:"):
+                left = min(left, int(fault[4:]))
             while left > 0:
                 block = f.read(min(left, 1 << 20))
                 if not block:
                     break
                 self.wfile.write(block)
                 left -= len(block)
+        if fault.startswith("cut:"):
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
 
 
 ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

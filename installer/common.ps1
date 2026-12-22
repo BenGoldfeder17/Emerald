@@ -310,7 +310,7 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
         $have0 = (Get-Item -LiteralPath $part).Length
         if ($ExpectedSize -gt 0 -and $have0 -gt $ExpectedSize) { Remove-Item -LiteralPath $part -Force; $have0 = 0 }
     }
-    $attempt = 0; $best = $have0; $sha = $null; $hashed = [int64]0
+    $attempt = 0; $refused = 0; $best = $have0; $sha = $null; $hashed = [int64]0
     if ($HashOut -ne $null -and $have0 -eq 0) { $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider }
     try {
         while ($true) {
@@ -331,7 +331,7 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
                 $req.Timeout = 60000
                 $req.ReadWriteTimeout = 60000
                 if ($have -gt 0) { $req.AddRange([int64]$have) }
-                $resp = $req.GetResponse()
+                $resp = $req.GetResponse(); $refused = 0
                 $mode = [IO.FileMode]::Create
                 if ($have -gt 0) {
                     if ([int]$resp.StatusCode -eq 206) { $mode = [IO.FileMode]::Append; Say-Do ("resuming at {0:N0} MB" -f ($have / 1MB)) }
@@ -346,12 +346,12 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
                 $fs = New-Object IO.FileStream($part, $mode, [IO.FileAccess]::Write)
                 $in = $resp.GetResponseStream()
                 $buf = New-Object byte[] (1MB)
-                $total = $have; $last = Get-Date
+                $total = $have; $clock = [Diagnostics.Stopwatch]::StartNew()      # Get-Date after every 16 KB would cost more than the hash
                 while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
                     $fs.Write($buf, 0, $n); $total += $n
                     if ($sha -ne $null) { [void]$sha.TransformBlock($buf, 0, $n, $null, 0); $hashed += $n }
-                    if (((Get-Date) - $last).TotalSeconds -ge 5) {
-                        $last = Get-Date
+                    if ($clock.ElapsedMilliseconds -ge 5000) {
+                        $clock.Restart()
                         if ($ExpectedSize -gt 0) { Write-Host ("      {0:N0} / {1:N0} MB" -f ($total / 1MB), ($ExpectedSize / 1MB)) }
                         else { Write-Host ("      {0:N0} MB" -f ($total / 1MB)) }
                     }
@@ -360,7 +360,8 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
             } catch [Net.WebException] {
                 $r = $_.Exception.Response
                 $code = if ($r -ne $null) { [int]$r.StatusCode } else { 0 }
-                if ($code -in 401, 403, 404, 410) { throw "download refused (HTTP $code): $Url" }
+                if ($code -eq 403) { $refused++ }      # a proxy or a signed address that ran out may answer one of these: asked once more
+                if ($code -in 401, 404, 410 -or $refused -ge 2) { throw "download refused (HTTP $code): $Url" }
                 if ($code -eq 416) {
                     if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
                     if ($HashOut -ne $null) {
@@ -464,13 +465,15 @@ function Resolve-ModelPath([string]$ModelValue) {
     if ([IO.Path]::IsPathRooted($ModelValue)) { return [IO.Path]::GetFullPath($ModelValue) }
     return [IO.Path]::GetFullPath((Join-Path $script:EmeraldRoot $ModelValue))
 }
-# The address clients on this computer reach the server at, from a server dict or config file (default port 8080).
+# The address clients on this computer reach the server at, from a server dict or config file (default port 8080). A server on
+# "::" answers IPv6 alone on Windows.
 function Format-ServerAddress($Srv) {
     $hostName = "127.0.0.1"; $port = 8080
     if ($Srv -ne $null) {
         if ($Srv["port"]) { $port = [int]$Srv["port"] }
         $h = [string]$Srv["host"]
-        if ($h -and $h -notin "0.0.0.0", "::", "localhost", "::1") { $hostName = $h }
+        if ($h -in "::", "::1") { $hostName = "[::1]" }
+        elseif ($h -and $h -notin "0.0.0.0", "localhost") { $hostName = if ($h.Contains(":")) { "[$h]" } else { $h } }
     }
     return "http://${hostName}:$port"
 }
@@ -512,6 +515,19 @@ function Set-TomlValue([string]$Text, [string]$Section, [string]$Key, $Literal) 
         foreach ($l in "", "[$Section]", "$Key = $Literal") { [void]$lines.Add($l) }
     }
     return ($lines -join "`r`n")
+}
+# Whether deskdive.toml's address $Now becomes $Want, the one of basalt_config.json: when it is one on this computer or the last
+# one these scripts wrote. Any other was written by hand and stays; so does "localhost" where it reaches the same server.
+$script:DeskDiveAddressFile = Join-Path $script:StateDir "deskdive-address.txt"
+function Test-FollowsConfig([string]$Now, [string]$Want) {
+    if ($Now.TrimEnd("/") -ieq $Want) { return $false }
+    if ((Test-Path -LiteralPath $script:DeskDiveAddressFile) -and [IO.File]::ReadAllText($script:DeskDiveAddressFile).Trim() -ieq $Now) { return $true }
+    if ($Now -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/v1/?$') { return $false }
+    return -not ($Matches[1] -ieq "localhost" -and $Want -match ('^http://(127\.0\.0\.1|\[::1\])' + $Matches[2] + '/v1$'))
+}
+function Save-DeskDiveAddress([string]$Address) {
+    if (-not (Test-Path -LiteralPath $script:StateDir)) { New-Item -ItemType Directory -Force $script:StateDir | Out-Null }
+    [IO.File]::WriteAllText($script:DeskDiveAddressFile, $Address)
 }
 # Copies a file to <name>.bak-<time> before it is replaced or removed; returns the copy's name.
 function Backup-File([string]$Path) {

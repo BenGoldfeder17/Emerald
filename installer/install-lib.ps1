@@ -93,6 +93,7 @@ function Invoke-DeltaApply([string]$VenvPy, [string]$DeltaPy, [string]$SrcPath, 
     if (Test-Path -LiteralPath $hf) { Remove-Item -LiteralPath $hf -Force }
     $boot = @"
 import sys, runpy, hashlib
+sys.stdout.reconfigure(errors='backslashreplace')      # it prints the pack's path, whose letters the console's code page may lack
 try:
     import _sha2
     _base = _sha2.sha256
@@ -128,13 +129,14 @@ runpy.run_path(sys.argv[0], run_name='__main__')
     }
     return $rc
 }
-# Runs a native executable directly (no cmd.exe /c, so non-code-page Unicode paths and %VAR% stay intact).
+# Runs a native executable directly (no cmd.exe /c, so non-code-page Unicode paths and %VAR% stay intact) and returns its exit
+# code; 1 when Windows does not start it.
 function Invoke-NativeCheck([string]$ExePath, [string[]]$ArgList, [switch]$ReportEmpty) {
     $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    $lines = @()
-    try { $lines = @(& $ExePath @ArgList 2>&1 | ForEach-Object { "$_" }) }
+    $lines = @(); $rc = 1
+    try { $lines = @(& $ExePath @ArgList 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE }
+    catch { $lines = @($_.Exception.Message) }
     finally { $ErrorActionPreference = $old }
-    $rc = $LASTEXITCODE
     foreach ($l in $lines) { Write-Host "  $l" }
     if ($ReportEmpty -and $lines.Count -eq 0) { Write-Host "  (no output: the config has no problems)" }
     return $rc
@@ -226,7 +228,7 @@ function New-DeskDiveToml([string]$Endpoint, [string]$Model, [string]$Mode, [boo
         ""
         "[providers.emerald]"
         'kind = "openai-compat"'
-        "# start-deskdive.ps1 and the installer keep the port equal to basalt_config.json's"
+        "# start-deskdive.ps1 and the installer keep this equal to basalt_config.json's address; one on another computer stays"
         "endpoint = `"$Endpoint`""
         "# a model of basalt_config.json that can see (not Cascade-3)"
         "model = `"$Model`""

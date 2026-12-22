@@ -35,9 +35,10 @@ driver, an internet connection, and free disk space for the model(s) you pick.
        of disk while it runs). NVIDIA's model, under the OpenMDW-1.1 license:
        https://openmdw.ai/license/1-1/
 
-   Every pack is compared with a pinned SHA-256 (in flight during fresh
-   downloads and delta builds, or once from disk for resumed/existing files and
-   -Source packs, plus the one Cascade-3 is converted to).
+   Every pack is checked against its known SHA-256 before it is used. A fresh
+   download is checked while it arrives. A pack you bring with -Source, or one
+   whose download was cut off, is read once more for it (1 to 3 minutes for a
+   large one).
 
 4. Choose whether to set up DeskDive v0.4.1 (bundled), a desktop controller: the
    model looks at your screen, moves the mouse and types.

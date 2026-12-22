@@ -338,14 +338,18 @@ def download(repo: str, revision: str, folder: pathlib.Path, download_only: bool
         say(f"downloading {repo} @ {revision[:12]}: {gb(total - have)} of {gb(total)} still to come. "
             "It can be stopped and run again; it goes on where it stopped.")
         progress, curl = Progress(total, have), curl_path()
-        with concurrent.futures.ThreadPoolExecutor(1) as hasher:        # a resumed file is hashed while the next one arrives
+        with concurrent.futures.ThreadPoolExecutor(1) as hasher:        # a file continued from an earlier run is hashed while the next one arrives
             checks = []
             for f in todo:
                 path = folder / f["path"]
                 part = path.with_name(path.name + ".part")
                 got = fetch(curl, f"{ENDPOINT}/{repo}/resolve/{revision}/{f['path']}", part, f["size"], progress,
                             hasher_factory=lambda f=f: digest_for(f))
-                checks.append((f, path, hasher.submit(check, part, path, f, got)))
+                if got is not None:             # hashed as it came: a wrong one stops here, a right one is not read again
+                    check(part, path, f, got)
+                    checked.add(path, f)
+                else:
+                    checks.append((f, path, hasher.submit(check, part, path, f)))
                 while checks and (checks[0][2].done() or f is todo[-1]):
                     g, done, result = checks.pop(0)
                     result.result()
@@ -397,6 +401,7 @@ def fetch_and_convert(a: argparse.Namespace, root: pathlib.Path, folder: pathlib
     if a.sha256:
         got = hash_file(tmp_out, sha256()).hexdigest()
         if got != a.sha256.lower():
+            (folder / CHECKED).unlink(missing_ok=True)      # the next run hashes every shard again and finds one that went bad
             raise Stop(7, f"the converted pack has SHA-256 {got}, expected {a.sha256.lower()}. It is {tmp_out}; the "
                           f"checkpoint is kept in {folder}.")
         say("pack SHA-256 as expected")

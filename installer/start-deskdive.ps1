@@ -1,4 +1,4 @@
-# start-deskdive.ps1 - opens DeskDive v0.4.1 on the running Emerald, after checking that Emerald answers at the port of
+# start-deskdive.ps1 - opens DeskDive v0.4.1 on the running Emerald, after checking that Emerald answers at the address of
 # basalt_config.json and serves the model deskdive.toml names (a multi-model server would answer a wrong name with its
 # home model).
 #   -CheckOnly    only do the checks: exit 0 when DeskDive could start
@@ -24,14 +24,15 @@ function Stop-Here([string]$Msg) {
 if (-not (Test-Path -LiteralPath $dd)) { Stop-Here "bin\deskdive.exe is missing." }
 if (-not (Test-Path -LiteralPath $cfgPath)) { Stop-Here "'$Config' was not found. Run 'Install Emerald' with DeskDive enabled." }
 
-# The port is basalt_config.json's: an endpoint on this computer follows it.
+# deskdive.toml's address follows basalt_config.json's (Test-FollowsConfig in common.ps1 says when).
 $toml = [IO.File]::ReadAllText($cfgPath)
 $endpoint = Get-TomlValue $toml "providers.emerald" "endpoint"
 $model = Get-TomlValue $toml "providers.emerald" "model"
 if (-not $endpoint -or -not $model) { Stop-Here "'$Config' has no [providers.emerald] endpoint and model." }
 $want = (Get-ServerAddress (Join-Path $root "basalt_config.json")) + "/v1"
-if ($endpoint -match '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/v1/?$' -and $endpoint.TrimEnd('/') -ne $want.TrimEnd('/')) {
+if (Test-FollowsConfig $endpoint $want) {
     [IO.File]::WriteAllText($cfgPath, (Set-TomlValue $toml "providers.emerald" "endpoint" "`"$want`""))
+    Save-DeskDiveAddress $want
     Write-Host "$Config now uses the address of basalt_config.json: $want (it had $endpoint)"
     $endpoint = $want
 }
