@@ -194,7 +194,8 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
         const bool as_windows = windows || n <= chunk_from();
         const bool before = keep_at > 0 && at < keep_at && at > r.tail_from;
-        if (before && as_windows && keep_at < at + kRows) keep_here(0, at);
+        // in windows: the last boundary at or before the point (a pass that ends on it keeps nothing itself)
+        if (keep_at > 0 && at > r.tail_from && as_windows && at <= keep_at && keep_at < at + kRows) keep_here(0, at);
         const bool keep_start = before && r.tail_keep > 1 && !(as_windows && in_windows);
         in_windows = as_windows;
         if (!prefill_step(r.tokens + t0, nullptr, n, at, windows, err, keep_at, keep_start))
