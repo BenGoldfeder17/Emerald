@@ -424,6 +424,7 @@ void unit_tests() {
         std::vector<int32_t> doc;   // a 16-token stretch quoted once more: a 16-token match behind the tail
         for (int i = 0; i < 32; ++i) doc.push_back(7000 + i);
         for (int i = 0; i < 16; ++i) doc.push_back(7000 + i);
+        SuffixDrafter d;
         d.append(doc.data(), doc.size());
         int32_t out[16] = {};
         int match = 0;
