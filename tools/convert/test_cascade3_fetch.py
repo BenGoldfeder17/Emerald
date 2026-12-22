@@ -1,0 +1,279 @@
+"""installer/cascade3-fetch.py against a local server that stands in for the model hub: the whole path, a download that is
+cut off, wrong contents, a failed conversion. No network and no model."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import http.server
+import importlib.util
+import io
+import json
+import re
+import shutil
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location("cascade3_fetch", ROOT / "installer" / "cascade3-fetch.py")
+F = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(F)
+
+REPO, REV = "maker/Model", "0123456789abcdef0123456789abcdef01234567"
+SHARDS = [f"model-{i:05d}-of-00003.safetensors" for i in (1, 2, 3)]
+
+# A stand-in for tools/convert/convert.py: the pack is the names and contents of the folder's files; `fail` in the
+# Emerald folder makes it exit with 9.
+CONVERTER = '''
+import hashlib, pathlib, sys
+a = sys.argv
+ck, out = pathlib.Path(a[a.index("--checkpoint") + 1]), pathlib.Path(a[a.index("--out") + 1])
+if (pathlib.Path(__file__).parent / "fail").exists():
+    sys.exit(9)
+names = sorted(p.name for p in ck.iterdir() if p.suffix in (".safetensors", ".json", ".jinja", ".md"))
+out.write_text("".join(f"{n} {hashlib.sha256((ck / n).read_bytes()).hexdigest()}\\n" for n in names))
+'''
+
+
+class Hub(http.server.BaseHTTPRequestHandler):
+    """`files`: name -> bytes. `cut`: name -> how many bytes to send before the connection is closed, once for each entry
+    of the list. `ranges`: whether parts of a file are served."""
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        s = self.server
+        s.asked.append((self.path, self.headers.get("Range")))
+        if self.path.startswith(f"/api/models/{REPO}/tree/{REV}"):
+            if s.down:
+                return self.send_error(503)
+            tree = [{"type": "directory", "path": "scripts", "size": 0, "oid": "0"},
+                    {"type": "file", "path": "scripts/x.json", "size": 3, "oid": "0"},
+                    {"type": "file", "path": "safety.md", "size": 3, "oid": "0"}]
+            for n, b in s.listed.items():
+                f = {"type": "file", "path": n, "size": len(b), "oid": hashlib.sha1(b"blob %d\0" % len(b) + b).hexdigest()}
+                if n.endswith(".safetensors"):
+                    f["lfs"] = {"oid": hashlib.sha256(b).hexdigest(), "size": len(b)}
+                tree.append(f)
+            return self.reply(200, json.dumps(tree).encode())
+        name = self.path.rsplit("/", 1)[1]
+        if self.path != f"/{REPO}/resolve/{REV}/{name}" or name not in s.files:
+            return self.send_error(404)
+        b, start = s.files[name], 0
+        m = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range") or "")
+        if m and s.ranges:
+            start = int(m[1])
+        cut = s.cut.get(name)
+        self.reply(206 if m and s.ranges else 200, b[start:], cut.pop(0) if cut else None,
+                   f"bytes {start}-{len(b) - 1}/{len(b)}" if m and s.ranges else None)
+
+    def reply(self, code, body, cut=None, content_range=None):
+        self.send_response(code)
+        self.send_header("Content-Length", str(len(body)))
+        if content_range:
+            self.send_header("Content-Range", content_range)
+        self.end_headers()
+        self.wfile.write(body if cut is None else body[:cut])
+        if cut is not None:
+            self.wfile.flush()
+            self.close_connection = True
+
+
+@unittest.skipUnless(shutil.which("curl"), "needs curl")
+class Cascade3FetchTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "Emerald (new) folder"
+        conv = self.root / "tools" / "convert"
+        conv.mkdir(parents=True)
+        (conv / "convert.py").write_text(CONVERTER, encoding="utf-8")
+        self.fail_mark = conv / "fail"
+        self.pack = self.root / "models" / "M-NVFP4.basalt"
+        self.folder = self.pack.parent / ".cascade3-bf16"
+        files = {n: bytes([i]) * 700_000 + n.encode() for i, n in enumerate(SHARDS)}
+        files |= {n: f"content of {n}".encode() for n in F.REQUIRED}
+        files["model.safetensors.index.json"] = b"{}"
+        self.hub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
+        self.hub.files, self.hub.listed = dict(files), dict(files)
+        self.hub.cut, self.hub.asked, self.hub.ranges, self.hub.down = {}, [], True, False
+        threading.Thread(target=self.hub.serve_forever, daemon=True).start()
+        self.addCleanup(self.hub.server_close)
+        self.addCleanup(self.hub.shutdown)
+        for name, v in (("ENDPOINT", f"http://127.0.0.1:{self.hub.server_port}"), ("RETRY_SECONDS", 0.01),
+                        ("PACK_BYTES", 1000), ("SPARE_BYTES", 1000), ("TRIES", 3)):
+            p = mock.patch.object(F, name, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def run_it(self, *options):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = F.main([REPO, REV, str(self.root), str(self.pack), "--workers", "2", *options])
+        return code, out.getvalue(), err.getvalue()
+
+    def asked_for(self, name):
+        return [r for p, r in self.hub.asked if p.endswith("/" + name)]
+
+    def expected_pack(self):
+        names = sorted(self.hub.listed)
+        return "".join(f"{n} {hashlib.sha256(self.hub.listed[n]).hexdigest()}\n" for n in names)
+
+    def test_download_convert_and_remove(self):
+        code, out, err = self.run_it()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+        self.assertIn("README.md ", self.pack.read_text())           # the licence fields come from it
+        self.assertEqual([p.name for p in self.pack.parent.iterdir()], [self.pack.name])
+        self.assertIn("sizes and hashes as listed", out)
+        self.assertEqual(self.asked_for("safety.md") + self.asked_for("x.json"), [])
+
+    def test_keep_shards_and_a_second_run_downloads_nothing(self):
+        self.assertEqual(self.run_it("--keep-shards")[0], 0)
+        self.assertTrue(all((self.folder / n).is_file() for n in SHARDS))
+        self.hub.asked.clear()
+        self.hub.down = True                                          # and it needs no connection either
+        with mock.patch.object(F, "hash_file", side_effect=AssertionError("read again")):
+            code, out, err = self.run_it("--keep-shards")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual([p for p, _ in self.hub.asked if "/resolve/" in p], [])
+        self.assertIn("using the one saved", out)
+
+    def test_download_only(self):
+        self.assertEqual(self.run_it("--download-only")[0], 0)
+        self.assertFalse(self.pack.exists())
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertTrue(self.pack.exists())
+
+    def test_a_cut_connection_goes_on_inside_the_file(self):
+        self.hub.cut = {SHARDS[1]: [300_000, 100_000]}
+        code, _, err = self.run_it()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.asked_for(SHARDS[1]), [None, "bytes=300000-", "bytes=400000-"])
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+
+    def test_giving_up_keeps_the_part_and_the_next_run_goes_on(self):
+        self.hub.cut = {SHARDS[1]: [300_000, 0, 0, 0]}
+        code, _, err = self.run_it()
+        self.assertEqual(code, 3)
+        self.assertIn("run this again", err)
+        self.assertEqual((self.folder / (SHARDS[1] + ".part")).stat().st_size, 300_000)
+        self.assertTrue((self.folder / SHARDS[0]).is_file())
+        self.hub.asked.clear()
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.asked_for(SHARDS[0]), [])
+        self.assertEqual(self.asked_for(SHARDS[1]), ["bytes=300000-"])
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+
+    def test_a_server_without_ranges_starts_the_file_again(self):
+        self.hub.ranges = False
+        self.hub.cut = {SHARDS[0]: [300_000]}
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+
+    def test_wrong_content_of_the_right_size(self):
+        good = self.hub.files[SHARDS[2]]
+        self.hub.files[SHARDS[2]] = b"x" + good[1:]
+        code, _, err = self.run_it()
+        self.assertEqual(code, 4)
+        self.assertIn(SHARDS[2], err)
+        self.assertFalse((self.folder / SHARDS[2]).exists())
+        self.assertFalse(self.pack.exists())
+        self.assertTrue((self.folder / SHARDS[0]).is_file())
+        self.hub.files[SHARDS[2]] = good
+        self.assertEqual(self.run_it()[0], 0)
+
+    def test_a_shard_changed_on_disk_is_downloaded_again(self):
+        self.assertEqual(self.run_it("--download-only")[0], 0)
+        for damage in (b"short", b"x" * len(self.hub.files[SHARDS[0]])):
+            (self.folder / SHARDS[0]).write_bytes(damage)
+            self.hub.asked.clear()
+            code, out, _ = self.run_it("--download-only")
+            self.assertEqual(code, 0)
+            self.assertIn(SHARDS[0], out)
+            self.assertEqual((self.folder / SHARDS[0]).read_bytes(), self.hub.files[SHARDS[0]])
+            self.assertEqual([p.rsplit("/", 1)[1] for p, _ in self.hub.asked if "/resolve/" in p], [SHARDS[0]])
+
+    def test_missing_file_on_the_server(self):
+        del self.hub.files[SHARDS[1]]
+        code, _, err = self.run_it()
+        self.assertEqual(code, 3)
+        self.assertIn("404", err)
+        del self.hub.listed["README.md"]
+        code, _, err = self.run_it()
+        self.assertEqual(code, 4)
+        self.assertIn("README.md", err)
+
+    def test_no_file_list(self):
+        self.hub.down = True
+        code, _, err = self.run_it()
+        self.assertEqual(code, 3)
+        self.assertIn("file list", err)
+
+    def test_failed_conversion_keeps_the_shards_and_the_old_pack(self):
+        self.pack.parent.mkdir()
+        self.pack.write_text("the old pack")
+        self.fail_mark.touch()
+        code, _, err = self.run_it()
+        self.assertEqual(code, 6)
+        self.assertIn("exit code 9", err)
+        self.assertTrue(all((self.folder / n).is_file() for n in SHARDS))
+        self.assertEqual(self.pack.read_text(), "the old pack")
+        self.fail_mark.unlink()
+        self.hub.asked.clear()
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual([p for p, _ in self.hub.asked if "/resolve/" in p], [])
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+
+    def test_pack_hash(self):
+        code, _, err = self.run_it("--sha256", "0" * 64)
+        self.assertEqual(code, 7)
+        self.assertFalse(self.pack.exists())
+        self.assertTrue(all((self.folder / n).is_file() for n in SHARDS))
+        want = hashlib.sha256(Path(str(self.pack) + ".converting").read_bytes()).hexdigest()
+        self.assertEqual(self.run_it("--sha256", want.upper())[0], 0)
+        self.assertFalse(self.folder.exists())
+        self.assertEqual([p.name for p in self.pack.parent.iterdir()], [self.pack.name])
+
+    def test_not_enough_disk_space(self):
+        with mock.patch.object(F.shutil, "disk_usage", return_value=mock.Mock(free=2_000_000)):
+            code, _, err = self.run_it()
+        self.assertEqual(code, 5)
+        self.assertIn("not enough free disk space", err)
+        self.assertEqual([p for p, _ in self.hub.asked if "/resolve/" in p], [])
+
+    def test_a_file_held_by_another_program(self):
+        real, held = F.os.replace, []
+
+        def replace(old, new):
+            if str(new).endswith(SHARDS[0]) and len(held) < self.times:
+                held.append(new)
+                raise PermissionError(13, "in use", str(old))
+            return real(old, new)
+
+        self.times = 1000
+        with mock.patch.object(F.os, "replace", replace):
+            code, _, err = self.run_it()
+        self.assertEqual(code, 1)
+        self.assertIn("run this again", err)
+        self.assertEqual((self.folder / (SHARDS[0] + ".part")).stat().st_size, len(self.hub.files[SHARDS[0]]))
+        held.clear()
+        self.hub.asked.clear()
+        self.times = 3
+        with mock.patch.object(F.os, "replace", replace):
+            self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual(self.asked_for(SHARDS[0]), [])              # it was complete
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+
+    def test_no_converter(self):
+        (self.root / "tools" / "convert" / "convert.py").unlink()
+        self.assertEqual(self.run_it()[0], 2)
+        self.assertEqual(self.hub.asked, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

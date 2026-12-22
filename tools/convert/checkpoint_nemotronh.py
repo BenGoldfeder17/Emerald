@@ -66,6 +66,18 @@ class Tensor:
         return {"F32": 4 * n, "BF16": 2 * n, "F8_E4M3": n}[self.form]
 
 
+def _refuse_non_finite(path, off: int, n: int, dt: str, name: str, step: int = 1 << 25) -> None:
+    """Raise ConvertError when the BF16 or F32 values in bytes [off, off + n) of `path` hold an infinity or a NaN (all
+    exponent bits set). Reads `step` bytes at a time, so a large tensor costs no more memory than that."""
+    word, mask = {"BF16": ("<u2", 0x7F80), "F32": ("<u4", 0x7F800000)}[dt]
+    size = np.dtype(word).itemsize
+    step -= step % size
+    for o in range(0, n, step):
+        u = np.fromfile(path, dtype=word, count=min(step, n - o) // size, offset=off + o)
+        if ((u & mask) == mask).any():
+            raise S.ConvertError(f"{name} has a non-finite value")
+
+
 def _slice_row_amax(ck: C.Checkpoint, src: str, row0: int, nrows: int) -> np.ndarray:
     p, off, dt, (rows, cols), _ = ck.t[src]
     if dt == "BF16":
@@ -317,6 +329,28 @@ class Plan:
         sname = name[:-len(".weight")] + ".scale"
         self.tensors[sname] = Tensor(sname, "F32", src, "scale", [1], {"base_row": base_row, "src_rows": src_rows})
 
+    # Tensors stored in the checkpoint in their pack form (BF16 -> BF16, F32 -> F32, or a row slice of one) are copied
+    # from their bytes. The older path widened them to float64 and rounded back: the same bytes for every finite value
+    # (test_checkpoint_nemotronh goes through all BF16 codes), but many times the size of Cascade-3's 704 MB embedding
+    # in memory. False brings the older path back, to compare the two packs.
+    raw_copy = True
+
+    def part(self, name):
+        """A non-F8 tensor as a part for ModelWriter.add_parts: a (path, offset, size) range of the checkpoint when the
+        tensor is stored in its pack form, else the bytes of float_bytes. Non-finite values are refused either way."""
+        t = self.tensors[name]
+        if self.raw_copy and t.how in ("id", "bf16_slice"):
+            p, off, dt, shape, n = self.ck.t[t.src]
+            if dt == t.form:
+                if t.how == "bf16_slice":
+                    width = 2 * int(np.prod(shape[1:]))
+                    off, n = off + t.extra["base_row"] * width, t.extra["src_rows"] * width
+                if n != t.expected_bytes():
+                    raise S.ConvertError(f"{name}: {n} bytes in the checkpoint, expected {t.expected_bytes()}")
+                _refuse_non_finite(p, off, n, dt, name)
+                return (str(p), off, n)
+        return self.float_bytes(name)
+
     def float_bytes(self, name) -> bytes:
         t = self.tensors[name]
         if t.how == "neg_exp":
@@ -504,7 +538,7 @@ def build(a, Job, fingerprint, die) -> None:
                 if info.form == "F8_E4M3":
                     parts.append(Stream(info.expected_bytes(), plan.chunks(n, pool)))
                 else:
-                    parts.append(plan.float_bytes(n))
+                    parts.append(plan.part(n))
                 names.append(n)
             offs = w.add_parts("gguf", parts, TENSOR_ALIGN)
             job._report("gguf", w.entries[-1][2], time.time() - t)
