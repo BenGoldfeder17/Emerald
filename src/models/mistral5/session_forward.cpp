@@ -151,16 +151,24 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
         gdp_conv_prep(w.proj, P, b.gdp.conv, cst, rows, s, w.conv, nullptr, ab, lab, b.gdp.a_log, b.gdp.dt_bias, stream_);
         gdp_conv_commit(w.proj, P, 0, cst, 1, rows, s, stream_);
         gdp_gram(w.conv, ab, lab, rows, s, stream_);
-        const int k = keep_to_ ? keep_row_ : 0;
-        if (k > 0) {   // a tail checkpoint inside the chunk: the scan in two parts, the state between them kept (the same bits)
-            float* const to = (float*) keep_to_ + (size_t) b.state * sf;
-            gdp_scan_prompt(w.conv, ab, lab, st, to, k, s, w.go, stream_);
-            gdp_conv_commit(w.proj, P, 0, (float*) (keep_to_ + gs_bytes()) + (size_t) b.state * (s.conv - 1) * cc, 1, k, s, stream_);
-            if (k < rows)
-                gdp_scan_prompt(w.conv + (size_t) k * cc, ab + (size_t) k * lab, lab, to, st, rows - k, s,
-                                w.go + (size_t) k * s.heads * kGdpV, stream_);
+        if (keep_n_ > 0) {   // tail checkpoints inside the chunk: split the scan in ascending row order (the same bits)
+            const float* prev_st = st;
+            int prev_row = 0;
+            for (int j = 0; j < keep_n_; ++j) {
+                const int k = keep_rows_[j];
+                float* const to = (float*) keep_to_[j] + (size_t) b.state * sf;
+                gdp_scan_prompt(w.conv + (size_t) prev_row * cc, ab + (size_t) prev_row * lab, lab, prev_st, to,
+                                k - prev_row, s, w.go + (size_t) prev_row * s.heads * kGdpV, stream_);
+                gdp_conv_commit(w.proj, P, 0, (float*) (keep_to_[j] + gs_bytes()) + (size_t) b.state * (s.conv - 1) * cc,
+                                1, k, s, stream_);
+                prev_st = to;
+                prev_row = k;
+            }
+            if (prev_row < rows)
+                gdp_scan_prompt(w.conv + (size_t) prev_row * cc, ab + (size_t) prev_row * lab, lab, prev_st, st,
+                                rows - prev_row, s, w.go + (size_t) prev_row * s.heads * kGdpV, stream_);
             else
-                cudaMemcpyAsync(st, to, sf * 4, cudaMemcpyDeviceToDevice, stream_);
+                cudaMemcpyAsync(st, prev_st, sf * 4, cudaMemcpyDeviceToDevice, stream_);
         } else {
             gdp_scan_prompt(w.conv, ab, lab, st, st, rows, s, w.go, stream_);
         }

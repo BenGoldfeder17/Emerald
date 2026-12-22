@@ -86,9 +86,6 @@ public:
         if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt mistral5")) return code;
         // the MTP block drafts its depth of tokens after the anchor unless --spec caps it
         if (!o.spec_given) o.spec = 4;
-        // one tail checkpoint, near the prompt's end: a read keeps it without a stop (Session::tail_kept), so it costs no
-        // sweep of the experts off the card
-        if (!o.prompt_cache_tail_given) o.prompt_cache_tail = 1;
         int n_used = 10;
         core::ModelFile file;
         std::string err;

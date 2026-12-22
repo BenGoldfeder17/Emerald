@@ -18,15 +18,15 @@ constexpr int kStopEvery = 4;   // blocks between looks for a stop inside a pass
 
 // Up to `rows` rows at pos0 through the prompt path (tokens, or picture rows `embeds` on the host), as many as a pass of
 // its buffers holds, `rows` set to those: the DeltaProduct states kept as they go, the MTP block's caches of the rows whose
-// next token is known, the conversation at pos0 + rows. The state at `keep_at` is taken inside the chunk that holds it: only
-// the DeltaProduct scans part there (Session::gdp), every product runs over the chunk's rows as it would without it, so the
-// read's bits are the same and no expert is copied in again.
+// next token is known, the conversation at pos0 + rows. The states at `keep_at[0..kTailKept)` are taken inside the chunks
+// that hold them: only the DeltaProduct scans part there (Session::gdp), every product runs over the chunk's rows as it
+// would without it, so the read's bits are the same and no expert is copied in again.
 bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, bool& windows, std::string& err,
-                           int64_t keep_at, bool keep_start) {
+                           const int64_t* keep_at) {
+    static_assert(kTailKept == PromptPath::kKept, "tail checkpoint slot count mismatch");
     const int E = g_.n_embd;
     const bool tail = rows <= chunk_from();
     if (!windows && !tail && !prompt_->begin(stream_, rows, windows, err)) return false;
-    if (keep_start) keep_here(1, pos0);   // the path is open by now
     if (windows || tail) {
         rows = std::min(kRows, rows);
         if (embeds && cudaMemcpyAsync(w_.hn, embeds, (size_t) rows * E * 4, cudaMemcpyHostToDevice, stream_) != cudaSuccess) {
@@ -44,15 +44,45 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     Work& w = prompt_->work();
     const auto n_of = [&](int s) { return std::min(R, rows - s * R); };
     const auto at = [&](int s) { return pos0 + (int64_t) s * R; };
-    uint8_t* const kept = keep_at > pos0 && keep_at <= pos0 + rows ? prompt_->keep_buf(0, running_bytes()) : nullptr;
-    const int keep_chunk = kept ? (int) ((keep_at - 1 - pos0) / R) : -1;
-    // after more rows than the convolution's taps, so its history there is the chunk's own
-    const int keep_row = kept ? std::min(n_of(keep_chunk), std::max(kRows, (int) (keep_at - at(keep_chunk)))) : 0;
-    const auto keep_in = [&](int s) { keep_row_ = keep_row, keep_to_ = s == keep_chunk ? kept : nullptr; };
+    uint8_t* kept_buf[kTailKept] = {};
+    int kept_chunk[kTailKept] = {-1, -1};
+    int kept_row[kTailKept] = {};
+    if (keep_at) {
+        for (int j = 0; j < kTailKept; ++j) {
+            if (keep_at[j] <= pos0 || keep_at[j] > pos0 + rows) continue;
+            kept_buf[j] = prompt_->keep_buf(j, running_bytes());
+            if (!kept_buf[j]) continue;
+            kept_chunk[j] = (int) ((keep_at[j] - 1 - pos0) / R);
+            // after more rows than the convolution's taps, so its history there is the chunk's own
+            kept_row[j] = std::min(n_of(kept_chunk[j]), std::max(kRows, (int) (keep_at[j] - at(kept_chunk[j]))));
+        }
+    }
+    const auto keep_in = [&](int s) {
+        keep_n_ = 0;
+        for (int j = kTailKept - 1; j >= 0; --j) {
+            if (!kept_buf[j] || kept_chunk[j] != s) continue;
+            const int row = kept_row[j];
+            // insert sorted strictly ascending by row (skip duplicates if two points collapse to one row)
+            int pos = keep_n_;
+            bool dup = false;
+            for (int k = 0; k < keep_n_; ++k) {
+                if (keep_rows_[k] == row) { dup = true; break; }
+                if (keep_rows_[k] > row) { pos = k; break; }
+            }
+            if (dup) continue;
+            for (int k = keep_n_; k > pos; --k) {
+                keep_rows_[k] = keep_rows_[k - 1];
+                keep_to_[k] = keep_to_[k - 1];
+            }
+            keep_rows_[pos] = row;
+            keep_to_[pos] = kept_buf[j];
+            ++keep_n_;
+        }
+    };
     struct KeepScope {
-        uint8_t*& to;
-        ~KeepScope() { to = nullptr; }
-    } keep_scope{keep_to_};
+        int& n;
+        ~KeepScope() { n = 0; }
+    } keep_scope{keep_n_};
     try {
         for (int s = 0; s < S; ++s) {
             prompt_->use(s);
@@ -101,11 +131,13 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
                 const StreamRead read{m_.readout(), m_.output_norm(), w.hn, nullptr};
                 stream_step(w.streams, nullptr, nullptr, nullptr, nullptr, g_.max_forget, &read, 1, g_.rms_eps, n, E, stream_);
             }
-            if (s == keep_chunk) {
+            for (int j = 0; j < kTailKept; ++j) {
+                if (!kept_buf[j] || s != kept_chunk[j]) continue;
                 if (m_.mtp())
-                    cudaMemcpyAsync(kept + gs_bytes() + gconv_bytes(), w.hn + (size_t) (keep_row - 1) * E, (size_t) E * 4,
+                    cudaMemcpyAsync(kept_buf[j] + gs_bytes() + gconv_bytes(),
+                                    w.hn + (size_t) (kept_row[j] - 1) * E, (size_t) E * 4,
                                     cudaMemcpyDeviceToDevice, stream_);
-                prompt_->kept(0).pos = p0 + keep_row;
+                prompt_->kept(j).pos = p0 + kept_row[j];
             }
             if (!m_.mtp()) continue;
             std::vector<int32_t> next((size_t) n);
@@ -133,10 +165,11 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
 bool Session::prompt_end(std::string& err) { return prompt_->end(stream_, err); }
 
 // The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
-// a second from RAM, longer when off-card experts stream from SSD), so raise the threshold when experts spill to file.
+// a second from RAM, ~12.4 s when off-card experts stream from SSD on N1X, crossing over 16-row windows around 1,200
+// tokens), so raise the threshold when experts spill to file.
 int Session::chunk_from() const {
     constexpr int kCopiedFrom = 320;
-    constexpr int kFileCopiedFrom = 640;
+    constexpr int kFileCopiedFrom = 1200;
     if (!m_.experts()->off_card()) return 2 * kRows;
     return m_.tier() && m_.tier()->spill().experts > 0 ? kFileCopiedFrom : kCopiedFrom;
 }
@@ -172,13 +205,14 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     m_.draft_ctx(r.tokens, r.n_tokens, -1, stream_);   // the prompt's tokens the draft vocabulary lacks
     int done = 0;
     bool windows = false;
-    // the states kept on the way for the tail checkpoints: the point kTailRows before the turn (a question of up to that many
-    // tokens parts after it) and, with two, the start of the pass that holds it. A read shorter than the chunks' shortest is
-    // as cheap again as from there.
-    const int64_t keep_at = r.tail_keep > 0 && r.tail_turn - kTailRows - r.tail_from >= chunk_from() ? r.tail_turn - kTailRows : -1;
+    // the states kept on the way for the tail checkpoints: kTailRows (256) before the turn for short follow-ups and
+    // kTailFarRows (2048) before it for longer follow-ups (so even single-pass <= 16K reads keep both). A read shorter
+    // than chunk_from() from tail_from is already fast in decode windows.
+    int64_t keep_at[kTailKept] = {-1, -1};
+    if (r.tail_keep > 0 && r.tail_turn - kTailRows - r.tail_from >= chunk_from()) keep_at[0] = r.tail_turn - kTailRows;
+    if (r.tail_keep > 1 && r.tail_turn - kTailFarRows - r.tail_from >= chunk_from()) keep_at[1] = r.tail_turn - kTailFarRows;
     if (r.tail_keep <= 0 || r.pos <= r.tail_from || prompt_->kept_by != this) prompt_->drop_kept();
     prompt_->kept_by = this;
-    bool in_windows = false;
     for (int t0 = 0; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
         const int64_t at = r.pos + t0;
@@ -193,12 +227,11 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         int n = std::min(bulk, (chunks + passes_left - 1) / passes_left * PromptPath::kMaxChunk);
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
         const bool as_windows = windows || n <= chunk_from();
-        const bool before = keep_at > 0 && at < keep_at && at > r.tail_from;
-        // in windows: the last boundary at or before the point (a pass that ends on it keeps nothing itself)
-        if (keep_at > 0 && at > r.tail_from && as_windows && at <= keep_at && keep_at < at + kRows) keep_here(0, at);
-        const bool keep_start = before && r.tail_keep > 1 && !(as_windows && in_windows);
-        in_windows = as_windows;
-        if (!prefill_step(r.tokens + t0, nullptr, n, at, windows, err, keep_at, keep_start))
+        // in windows: the last boundary at or before each target point (a pass that ends on it keeps nothing itself)
+        for (int j = 0; j < kTailKept; ++j)
+            if (keep_at[j] > 0 && at > r.tail_from && as_windows && at <= keep_at[j] && keep_at[j] < at + kRows)
+                keep_here(j, at);
+        if (!prefill_step(r.tokens + t0, nullptr, n, at, windows, err, keep_at))
             return {model::Status::Error, "mistral5: " + err};
         if (n == 0) break;   // a stop inside the pass: its rows are not in
         hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
