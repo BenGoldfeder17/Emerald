@@ -59,24 +59,29 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 
 ## Prompt and decode
 
-- **Prompt:** a read longer than 320 rows with off-card experts or 32 rows with all experts on the card runs in chunks
+- **Prompt:** a read longer than 320 rows with off-card experts in RAM, 1,200 rows when experts spill to the file tier
+  (SSD — measured crossover on N1X against 16-row windows, cutting 748–1,116 token cold prompts and DeskDive screenshots from
+  12.4–12.7 s to 7.0–11.2 s), or 32 rows with all experts on the card runs in chunks
   of up to 16,384 rows. Up to three chunks share a pass (fewer when the card has no room for the extra chunks' residual
   streams, about 0.56 GiB each, or when a full chunk cannot fit and smaller chunks share it). Each layer stages its experts
   once for the pass while each chunk keeps its own residual streams and positions.
-  A final tail of up to 320 rows with off-card experts or 32 rows with all experts on the card stays on the decode windows.
+  A final tail within that threshold stays on the decode windows.
   The MXFP8 projections are W8A8 products on the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32 values); the experts are grouped by expert on the
   int8 tensor cores against their MXFP4 bytes in place; the DeltaProduct state is kept as the rows go. Shorter reads run
   as decode windows.
-- **Tail checkpoints** (`--prompt-cache-tail N`, default 1, `0` = off): a read of 900 fresh tokens or more keeps the running
-  state 256 tokens before the prompt's end, so another chat with the same document and a different question reads only what
-  comes after it, in decode windows. The read does not stop for it, because a stop costs one more sweep of the experts off
-  the card: inside the chunk that holds the point only the DeltaProduct scan runs in two parts, and the read's results are
-  bit for bit those of a read without it. The answer that resumes from it comes from decode windows where a whole read uses
-  the prompt path, so its text can differ from the text after a whole read. When the first question itself is longer than about
-  250 tokens the point lies inside it and does not help; `2` keeps the start of the last pass too, from which such a read
-  costs one sweep. Where the card has no room for the copy (30 MiB) the read goes on without the checkpoint.
-  On the N1X laptop at the shipped preset, seconds to the first token without and with it: a first question on 8.4K, 11.7K and
-  20.9K tokens 15.0 / 15.2 / 29.5 and 14.8 / 15.2 / 29.6, a second question 14.4 / 15.1 / 29.7 and 5.1 / 4.2 / 3.7.
+- **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): a chunked read keeps the running state in-pass at up
+  to two points — **256 tokens** (`tail_turn - 256`) and **2,048 tokens** (`tail_turn - 2048`) before the prompt's end (each
+  when at least the chunk threshold past the read start) — so another chat with the same document and a different question or
+  edited tail reads only what comes after the matching checkpoint. The read does not stop for either point, because a stop
+  costs one more sweep of the experts off the card: inside the chunk that holds the point(s) only the DeltaProduct scan runs
+  in two or three parts, and the read's results are bit for bit those of a read without them. The answer that resumes from a
+  tail checkpoint comes from decode windows (or a shorter chunk) where a whole read uses the full prompt path, so its text
+  can differ from the text after a whole read. Where the card has no room for the copies (~30 MiB each) the read goes on
+  without them.
+  On the N1X laptop at the shipped preset, seconds to the first token: a first question on 8.4K, 11.7K and 20.9K tokens takes
+  14.3–14.8 / 15.2 / 29.6 s (no overhead), a second short question starts in 3.6–5.5 / 4.2 / 3.7 s from the `-256` checkpoint,
+  and an edit ~1,300 tokens back on an 8.4K prompt starts in 7.5–8.5 s from the `-2048` checkpoint instead of re-reading the
+  whole document.
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
