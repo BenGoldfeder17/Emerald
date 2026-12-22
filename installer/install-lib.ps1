@@ -1,0 +1,209 @@
+# install-lib.ps1 - functions of install.ps1 (dot-sourced by it, after common.ps1; ASCII only, Windows PowerShell 5.1).
+# They read install.ps1's variables: $root, $modelsDir, $ps, $served (the models of the new config), $generated (the config
+# the installer wrote last), $deskDiveItem, $q4 and $q4Path (the standard Qwen4 and its place in models\), $Source.
+
+# ---------------------------------------------------------------- models and their entries
+function Get-ModelByFile([string]$PathText) {
+    $leaf = ($PathText -split '[\\/]')[-1]
+    foreach ($m in $script:ModelCatalog) { if ($m.FileName -ieq $leaf) { return $m } }
+    return $null
+}
+function Get-GeneratedEntry($Model) {
+    if ($generated -eq $null) { return $null }
+    foreach ($e in $generated["models"]) { if ((($e["model"] -split '[\\/]')[-1]) -ieq $Model.FileName) { return $e } }
+    return $null
+}
+
+function Get-Served($Model) { foreach ($s in $served) { if ($s.Model -eq $Model) { return $s } }; return $null }
+function Get-ServedName($Item) {     # what clients call it
+    if ($Item.Now -ne $null -and $Item.Now["alias"]) { return [string]$Item.Now["alias"] }
+    if ($Item.Model -ne $null) { return $Item.Model.Alias }
+    return ($Item.Path -split '[\\/]')[-1]
+}
+# A model named on the command line or typed: catalog key, number, name or file, or the name a config entry has.
+function Find-Served([string]$Token) {
+    foreach ($s in $served) { if ((Get-ServedName $s) -ieq $Token.Trim()) { return $s } }
+    $m = Get-ModelEntry $Token
+    if ($m -ne $null) { return (Get-Served $m) }
+    return $null
+}
+
+# ---------------------------------------------------------------- packs
+# The file of this model in -Source, or $null.
+function Find-SourcePack($Model) {
+    if (-not $Source) { return $null }
+    if ($script:sourceIndex -eq $null) {
+        if (Test-Path -LiteralPath $Source -PathType Leaf) { $script:sourceIndex = @(Get-Item -LiteralPath $Source) }
+        else {     # five levels down; the file nearest to the top wins
+            $script:sourceIndex = @(Get-ChildItem -LiteralPath $Source -Filter "*.basalt" -File -Recurse -Depth 5 -ErrorAction SilentlyContinue |
+                Sort-Object { ($_.FullName -split '\\').Count }, FullName)
+        }
+    }
+    $dest = Join-Path $modelsDir $Model.FileName
+    foreach ($f in $script:sourceIndex) { if ($f.Name -ieq $Model.FileName -and $f.FullName -ine $dest) { return $f.FullName } }
+    return $null
+}
+
+# A pack counts as installed only after this. $Path is the file to look at, $Dest its place in models\; a file that has
+# another name so far gets its own here, after its hash was right. $OnBad says what becomes of a wrong one: "delete" (this
+# run fetched it), "unlink" (this run linked it; the source stays) or "aside" (it was there: renamed to .bad-<time>).
+function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad) {
+    $why = ""
+    if (-not (Test-BasaltMagic $Path)) { $why = "is not a .basalt pack (wrong header)" }
+    elseif (-not (Test-PackSize $Path $Model)) { $why = "has $((Get-Item -LiteralPath $Path).Length) bytes instead of $($Model.Size)" }
+    elseif ($Model.Hashes.Count -gt 0) {
+        $gb = (Get-Item -LiteralPath $Path).Length / 1GB
+        $low = [Math]::Max(1, [Math]::Round($gb / 40))
+        Say-Do ("hashing {0} ({1}) to compare it with its pinned SHA-256: once, about {2} to {3} minutes" -f $Model.FileName, (Format-GB ($gb * 1GB)), $low, ($low * 3))
+        $h = Get-LargeFileSha256 $Path
+        if ($Model.Hashes -notcontains $h) { $why = "has SHA-256 $h, which is not the pinned one" }
+    }
+    if ($why) {
+        if ($OnBad -eq "aside") {
+            $bad = (Split-Path -Leaf $Dest) + ".bad-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+            Rename-Item -LiteralPath $Path -NewName $bad
+            $then = "Moved aside as $bad (delete it when you want); run the installer again to download the right one."
+        } else {
+            Remove-Item -LiteralPath $Path -Force
+            $then = if ($OnBad -eq "unlink") { "The link was removed; the file it came from was not touched." } else { "It was deleted; run the installer again." }
+        }
+        Say-Fail "$($Model.FileName) $why. $then"
+        return $false
+    }
+    if ($Path -ine $Dest) { Move-Item -LiteralPath $Path -Destination $Dest }
+    if ($Model.Hashes.Count -gt 0) {
+        Save-VerifiedStamp $Dest $h
+        Say-Ok "verified: the SHA-256 is the pinned one ($h)"
+    } else {
+        Save-VerifiedStamp $Dest "" "header"
+        Say-Ok "header and size look right; there is no pinned hash for $($Model.FileName) yet, so its content was not checked"
+    }
+    return $true
+}
+# Another file has the pack's name (it is not the pack: its size is wrong). It is renamed, not deleted.
+function Move-OtherAside([string]$Dest) {
+    if (-not (Test-Path -LiteralPath $Dest)) { return }
+    $aside = (Split-Path -Leaf $Dest) + ".other-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+    Rename-Item -LiteralPath $Dest -NewName $aside
+    Say-Warn "models\ already held another file named $(Split-Path -Leaf $Dest); renamed to $aside"
+}
+# The installed standard Qwen4 is the one the abliterated delta was made from.
+function Test-DeltaBase($Model) {
+    if (-not (Test-PackSize $q4Path $q4)) { return $false }
+    if ((Get-PackState $q4Path $q4) -eq "verified") { $h = [string](Get-VerifiedStore)[$q4.FileName].sha256 }
+    else {
+        Say-Do "hashing $($q4.FileName) (a few minutes) to see whether the 4.2 GB delta applies to it"
+        $h = Get-LargeFileSha256 $q4Path
+        if ($q4.Hashes -contains $h) { Save-VerifiedStamp $q4Path $h }
+    }
+    if ($h -ieq $Model.DeltaBaseHash) { return $true }
+    Say-Warn "the installed Qwen4 is not the revision the 4.2 GB delta was made from, so the whole pack is downloaded"
+    return $false
+}
+
+# ---------------------------------------------------------------- basalt_config.json
+# The three-way rule of the header, for one group of settings: $Now is the file's, $Was what the installer generated last
+# ($null: no record), $New what it generates now, $Forced the settings this run was told to set.
+function Merge-Settings($Now, $Was, $New, [string[]]$Forced = @()) {
+    $o = [ordered]@{}
+    if ($Now -eq $null) { foreach ($k in $New.Keys) { $o[$k] = $New[$k] }; return $o }
+    foreach ($k in $Now.Keys) {
+        $yours = $Was -eq $null -or -not $Was.Contains($k) -or (ConvertTo-PlainJson $Was[$k]) -cne (ConvertTo-PlainJson $Now[$k])
+        if ($yours -and $Forced -notcontains $k) { $o[$k] = $Now[$k] }
+        elseif ($New.Contains($k)) { $o[$k] = $New[$k] }
+    }
+    foreach ($k in $New.Keys) {
+        if ($Now.Contains($k)) { continue }
+        $removed = $Was -ne $null -and $Was.Contains($k)      # you deleted it
+        if (-not $removed -or $Forced -contains $k) { $o[$k] = $New[$k] }
+    }
+    return $o
+}
+function New-Entry($Item, [bool]$IsHome) {
+    $m = $Item.Model
+    $x = if ($Item.Context -eq "1m") { $script:LongContext[$m.Key] } else { @{ MaxContext = $m.MaxContext; Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = [ordered]@{} } }
+    $sees = $Item.Vision -or $Item -eq $deskDiveItem
+    $e = [ordered]@{
+        model            = "models/" + $m.FileName
+        alias            = $m.Alias
+        gpu              = "0"
+        "max-context"    = $x.MaxContext
+        kv               = $x.Kv
+        "fit-max-tokens" = $true
+        "max-running"    = 4
+    }
+    if ($x.Spec -gt 0) { $e["spec"] = $x.Spec }
+    if ($x.EmbeddingGpu) { $e["embedding-gpu"] = $true }
+    foreach ($k in $x.Extra.Keys) { $e[$k] = $x.Extra[$k] }
+    if ($m.ReasoningEffort) { $e["reasoning-effort"] = $m.ReasoningEffort }
+    if ($sees) { $e["vision"] = "dynamic" }
+    $budget = if ($sees) { $m.VisionBudget } else { $m.ResidentBudget }
+    if ($budget -gt 0) { $e["resident-budget-gib"] = $budget }
+    if ($served.Count -gt 1 -and -not $IsHome) { $e["idle-unload"] = 60 }
+    return $e
+}
+
+# ---------------------------------------------------------------- DeskDive
+function Get-Sighted { foreach ($k in $script:DeskDiveOrder) { foreach ($s in $served) { if ($s.Model -ne $null -and $s.Model.Key -eq $k) { $s } } } }
+function Write-DeskDiveModes([string]$Indent) {
+    Write-Host "${Indent}Mode step_confirm (set for a new DeskDive): it shows every action and waits for you to confirm it."
+    Write-Host "${Indent}Mode standard: it asks only before risky keys (Enter, Delete, Alt+F4), typed shell commands, and buttons it"
+    Write-Host "${Indent}finds by a label such as Send or Delete. A click aimed by position on the screen is NOT confirmed."
+    Write-Host "${Indent}To change it: install.ps1 -DeskDiveMode standard (or step_confirm), or execution_mode in deskdive.toml."
+}
+# The text of a new deskdive.toml.
+function New-DeskDiveToml([string]$Endpoint, [string]$Model, [string]$Mode, [bool]$Slow) {
+    $lines = @(
+        "# Written by the Emerald installer for DeskDive v0.4.1. Your changes are kept when it runs again."
+        "version = 1"
+        ""
+        "[providers.emerald]"
+        'kind = "openai-compat"'
+        "# start-deskdive.ps1 and the installer keep the port equal to basalt_config.json's"
+        "endpoint = `"$Endpoint`""
+        "# a model of basalt_config.json that can see (not Cascade-3)"
+        "model = `"$Model`""
+        "# Qwen4 then answers without thinking; Muse and Mistral 5 still think briefly before every step"
+        "thinking = false"
+    )
+    if ($Slow) { $lines += "timeout_secs = 120" }
+    $lines += @(
+        ""
+        "[routing]"
+        'speech = "disabled"'
+        'brain = "emerald"'
+        'decide = "local"'
+        'motor = "direct"'
+        'verify = "os"'
+        ""
+        "[control]"
+        '# "step_confirm": every action waits for your confirmation. "standard": only risky keys (Enter, Delete, Alt+F4),'
+        "# typed shell commands and buttons found by a label such as Send do; a click aimed by position does not."
+        "execution_mode = `"$Mode`""
+        'pacing = "standard"'
+        "action_block_enabled = false"
+        ""
+        "[ui]"
+        'locale = "en"'
+        "hud_scale = 1.0"
+        ""
+    )
+    return ($lines -join "`r`n")
+}
+
+# ---------------------------------------------------------------- shortcuts
+function Set-Lnk([string]$Path, $Def) {
+    $args2 = "-NoProfile -ExecutionPolicy Bypass -File `"{0}`"{1}" -f (Join-Path $PSScriptRoot $Def.Script), $Def.Extra
+    $sh = New-Object -ComObject WScript.Shell
+    $l = $sh.CreateShortcut($Path)
+    $l.TargetPath = $ps; $l.Arguments = $args2; $l.WorkingDirectory = $root; $l.IconLocation = "$($Def.Icon),0"
+    $l.Description = $Def.Name
+    $l.Save()
+}
+function Test-Lnk([string]$Path, $Def) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $sh = New-Object -ComObject WScript.Shell
+    $l = $sh.CreateShortcut($Path)
+    $expectedScript = Join-Path $PSScriptRoot $Def.Script
+    return ($l.Arguments.IndexOf($expectedScript, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $l.WorkingDirectory -ieq $root)
+}

@@ -35,14 +35,14 @@ driver, an internet connection, and free disk space for the model(s) you pick.
        https://openmdw.ai/license/1-1/
 
    Every pack is compared with a pinned SHA-256 once (it takes a few minutes),
-   also one you bring with -Source. Cascade-3 is converted on your computer;
-   while the installer has no pinned hash for the result, it says so.
+   also one you bring with -Source and the one Cascade-3 is converted to.
 
 4. Choose whether to set up DeskDive v0.4.1 (bundled), a desktop controller: the
    model looks at your screen, moves the mouse and types.
    - It needs a model that can see: #1, #2, #3 or #4. The installer takes the
      first of them that is installed and makes it the home model. Muse and
-     Mistral 5 still think briefly before every step.
+     Mistral 5 still think briefly before every step, and Mistral 5 is slow
+     here: it needs 15 to 19 seconds to read each screenshot.
    - Moving the mouse or pressing any key pauses it; Esc twice stops it.
    - Mode "step_confirm" (what the installer sets): every action is shown and
      waits for your confirmation.
@@ -79,8 +79,9 @@ Power-user options (run installer\install.ps1 in PowerShell):
    -Models qwen4,muse          choose models by key (qwen4, qwen4-abliterated, muse, mistral5, cascade3, all)
    -RemoveModel muse           stop serving a model (its pack stays in models\)
    -HomeModel muse             the model that is loaded at the start
-   -Context 1m | 262k          context of Qwen4, Qwen4 abliterated and Muse. 1m stores the cache in 4 bits
-                               (a little less accurate); with Qwen4 the disk cache becomes 32 GiB
+   -Context 1m | 262k          context of Qwen4, Qwen4 abliterated and Muse. 1m: Qwen4 stores its cache in 4 bits
+                               (a little less accurate) and gets a 32 GiB disk cache; Muse reads prompts 15 to
+                               30% slower, a little more accurately
    -Vision / -NoVision         image input. On by default for the two Qwen4 (0.9 GB of RAM), off for Muse
                                (1.6 GB) and Mistral 5 (3.1 GB) unless DeskDive uses them
                                (these three apply to the models in -Models; without it, to all installed ones)

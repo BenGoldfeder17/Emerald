@@ -10,7 +10,7 @@ $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 #   Hashes         SHA-256 of the pack at the pinned revision (older accepted revisions after it). Empty: no pinned hash
 #                  yet, so only the header can be checked. With a hash, Size must match to the byte as well.
 #   NgramBytes     what the engine writes beside the pack at the first start (<pack>.ngram)
-#   DeskDive       the model can see, so DeskDive can use it
+#   DeskDive       the model can see, so DeskDive can use it; DeskDiveNote is what the menu says about its speed there
 #   Vision         image input on by default; VisionCost is what it takes while no image is read
 #   VisionBudget   resident-budget-gib with image input on, ResidentBudget without (0: the engine's own choice)
 $script:ModelCatalog = @(
@@ -95,6 +95,7 @@ $script:ModelCatalog = @(
         EmbeddingGpu    = $false
         Vision          = $false
         VisionCost      = "1.6 GB of RAM"
+        DeskDiveNote    = "slower: it still thinks before each step"
         Kv              = "int8"
         MaxContext      = 262144
         Spec            = 64
@@ -121,12 +122,13 @@ $script:ModelCatalog = @(
         NgramBytes      = [int64]0
         EmbeddingGpu    = $false
         Vision          = $false
-        VisionCost      = "3.1 GB of RAM; the installer then sets the RAM tier to 4 GiB instead of 6"
+        VisionCost      = "3.1 GB of RAM; its experts in RAM then get 2 GiB instead of 6"
+        DeskDiveNote    = "slow: 15 to 19 s to read each screenshot, and it still thinks before each step"
         Kv              = "fp8"
         MaxContext      = 262144
         Spec            = 0
         ResidentBudget  = 6
-        VisionBudget    = 4
+        VisionBudget    = 2
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -135,12 +137,14 @@ $script:ModelCatalog = @(
         Label           = "Nemotron-Labs Cascade-3 30B A3B (NVFP4, local convert)"
         Alias           = "Nemotron-Labs-Cascade-3-30B-A3B"
         FileName        = "Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt"
-        Size            = [int64]19706309635      # with Hashes filled in, the converted pack must have exactly this size
+        Size            = [int64]19706309633
         SizeText        = "19.7 GB (downloads 63 GB and converts it here, about 8 min; 85 GB of disk meanwhile)"
         Repo            = "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
         Revision        = "69f8b672dd1512d2c3025183798d2276ef400c52"
         SourceBytes     = [int64]63182000000
-        Hashes          = @()                      # the converted pack's SHA-256; the conversion gives the same bytes each time
+        Hashes          = @(                       # of the pack tools\convert makes here: the same bytes each time
+            "5ff182bbcc49fd82d68d049a9b8dad0d428414900f4dd3e0b4d94da01a34c8d2"
+        )
         LicenseLine     = "Cascade-3 is NVIDIA's, under the OpenMDW-1.1 license: https://openmdw.ai/license/1-1/"
         Kind            = "convert"
         DeskDive        = $false
@@ -163,11 +167,12 @@ $script:ModelCatalog = @(
 # conversation cache on disk gets, and Extra goes into the entry as it is. As basalt_config.long-context.json and
 # basalt_config.muse.long-context.json have it.
 $script:LongContext = @{
-    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 0; EmbeddingGpu = $true; DiskCacheGiB = 32
+    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32
                              Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
-    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 0; EmbeddingGpu = $true; DiskCacheGiB = 32
+    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32
                              Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
-    "muse"              = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 8; Extra = [ordered]@{} }
+    "muse"              = @{ MaxContext = 1048576; Kv = "int8"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 8
+                             Extra = [ordered]@{ "prompt-a16" = "all" } }
 }
 $script:DefaultDiskGiB = 8                       # the conversation cache on disk, per model, at 262K
 $script:TableFloorBytes = [int64](4GB)         # the engine writes <pack>.ngram only when this much stays free after it

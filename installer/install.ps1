@@ -51,6 +51,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "common.ps1")
+. (Join-Path $PSScriptRoot "install-lib.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -137,20 +138,9 @@ if ($current -ne $null -and $generated -eq $null -and $current["models"].Count -
     }
 }
 
-function Get-ModelByFile([string]$PathText) {
-    $leaf = ($PathText -split '[\\/]')[-1]
-    foreach ($m in $script:ModelCatalog) { if ($m.FileName -ieq $leaf) { return $m } }
-    return $null
-}
-function Get-GeneratedEntry($Model) {
-    if ($generated -eq $null) { return $null }
-    foreach ($e in $generated["models"]) { if ((($e["model"] -split '[\\/]')[-1]) -ieq $Model.FileName) { return $e } }
-    return $null
-}
-
 # One item per model of the new config: Model (its catalog entry, $null for a pack this installer does not know),
 # Now (its present entry in the config, $null for a new one), Path (its pack).
-$served = New-Object System.Collections.ArrayList
+$served = New-Object System.Collections.ArrayList; $sourceIndex = $null
 $lost = @()
 if ($current -ne $null) {
     foreach ($e in $current["models"]) {
@@ -167,42 +157,12 @@ if ($served.Count -eq 0) {     # no working config: the packs that are in models
         if ((Test-PackSize $path $m) -and (Test-BasaltMagic $path)) { [void]$served.Add(@{ Model = $m; Now = $null; Path = $path }) }
     }
 }
-function Get-Served($Model) { foreach ($s in $served) { if ($s.Model -eq $Model) { return $s } }; return $null }
-function Get-ServedName($Item) {     # what clients call it
-    if ($Item.Now -ne $null -and $Item.Now["alias"]) { return [string]$Item.Now["alias"] }
-    if ($Item.Model -ne $null) { return $Item.Model.Alias }
-    return ($Item.Path -split '[\\/]')[-1]
-}
-# A model named on the command line or typed: catalog key, number, name or file, or the name a config entry has.
-function Find-Served([string]$Token) {
-    foreach ($s in $served) { if ((Get-ServedName $s) -ieq $Token.Trim()) { return $s } }
-    $m = Get-ModelEntry $Token
-    if ($m -ne $null) { return (Get-Served $m) }
-    return $null
-}
-
 foreach ($tok in ($RemoveModel | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
     $s = Find-Served $tok
     if ($s -eq $null -and @($lost | Where-Object { $_.Now["alias"] -ieq $tok.Trim() -or ($_.Model -ne $null -and $_.Model -eq (Get-ModelEntry $tok)) }).Count -gt 0) { continue }     # its pack is gone, so its entry goes anyway
     if ($s -eq $null) { Stop-Install "-RemoveModel: '$tok' is not in basalt_config.json. Nothing was changed." }
     $served.Remove($s)
     Say-Ok "$(Get-ServedName $s) will no longer be served. Its pack stays; to free the space delete $($s.Path)"
-}
-
-# ---------------------------------------------------------------- helper: find pack in -Source
-$sourceIndex = $null
-function Find-SourcePack($Model) {
-    if (-not $Source) { return $null }
-    if ($script:sourceIndex -eq $null) {
-        if (Test-Path -LiteralPath $Source -PathType Leaf) { $script:sourceIndex = @(Get-Item -LiteralPath $Source) }
-        else {     # five levels down; the file nearest to the top wins
-            $script:sourceIndex = @(Get-ChildItem -LiteralPath $Source -Filter "*.basalt" -File -Recurse -Depth 5 -ErrorAction SilentlyContinue |
-                Sort-Object { ($_.FullName -split '\\').Count }, FullName)
-        }
-    }
-    $dest = Join-Path $modelsDir $Model.FileName
-    foreach ($f in $script:sourceIndex) { if ($f.Name -ieq $Model.FileName -and $f.FullName -ine $dest) { return $f.FullName } }
-    return $null
 }
 
 # ---------------------------------------------------------------- 0. choose models, DeskDive, home model, settings
@@ -224,7 +184,7 @@ if ($modelsAsked) {
         $tag = ""
         if ((Get-Served $m) -ne $null) { $tag = " [installed]" }
         elseif (Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)) { $tag = " [in models\, not in the config]" }
-        $ddTag = if (-not $m.DeskDive) { "DeskDive: NO (text-only)" } elseif ($m.Key -in "muse", "mistral5") { "DeskDive: YES (slower: it still thinks before each step)" } else { "DeskDive: YES" }
+        $ddTag = if (-not $m.DeskDive) { "DeskDive: NO (text-only)" } elseif ($m.DeskDiveNote) { "DeskDive: YES ($($m.DeskDiveNote))" } else { "DeskDive: YES" }
         Write-Host ("  [{0}] {1}{2}" -f $m.Number, $m.Label, $tag) -ForegroundColor White
         Write-Host ("      Size: {0}  |  {1}" -f $m.SizeText, $ddTag)
         Write-Host ("      {0}" -f $m.Summary) -ForegroundColor DarkGray
@@ -265,13 +225,6 @@ function Add-Picks {
 Add-Picks
 
 # DeskDive: on when asked for, else as it was.
-function Get-Sighted { foreach ($k in $script:DeskDiveOrder) { foreach ($s in $served) { if ($s.Model -ne $null -and $s.Model.Key -eq $k) { $s } } } }
-function Write-DeskDiveModes([string]$Indent) {
-    Write-Host "${Indent}Mode step_confirm (set for a new DeskDive): it shows every action and waits for you to confirm it."
-    Write-Host "${Indent}Mode standard: it asks only before risky keys (Enter, Delete, Alt+F4), typed shell commands, and buttons it"
-    Write-Host "${Indent}finds by a label such as Send or Delete. A click aimed by position on the screen is NOT confirmed."
-    Write-Host "${Indent}To change it: install.ps1 -DeskDiveMode standard (or step_confirm), or execution_mode in deskdive.toml."
-}
 $deskDiveWas = ($state -ne $null -and [bool]$state.deskdive) -or ($state -eq $null -and (Test-Path -LiteralPath $deskdiveToml))
 $haveDeskDive = Test-Path -LiteralPath $deskdiveExe
 $enableDeskDive = $deskDiveWas
@@ -286,7 +239,8 @@ elseif ((-not $NonInteractive) -and (-not $PSBoundParameters.ContainsKey("SkipMo
     Write-Host "  Moving the mouse or pressing a key pauses it; Esc twice stops it."
     Write-DeskDiveModes "  "
     Write-Host "  It needs a model that can see: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano."
-    Write-Host "  Muse and Mistral 5 still think briefly before every step. Cascade-3 is text-only and does not work."
+    Write-Host "  Muse and Mistral 5 still think briefly before every step, and Mistral 5 needs 15 to 19 s to read each"
+    Write-Host "  screenshot. Cascade-3 is text-only and does not work."
     if ($deskDiveWas) { $enableDeskDive = ((Read-Host "Keep DeskDive set up? [Y/n]") -notmatch '^\s*[nN]') }
     else { $enableDeskDive = ((Read-Host "Set up DeskDive with Emerald? [y/N]") -match '^\s*[yY]') }
 }
@@ -373,8 +327,8 @@ if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $
     if ((Read-Host "Change them? [y/N]") -match '^\s*[yY]') {
         $long = @($targets | Where-Object { $script:LongContext.ContainsKey($_.Model.Key) })
         if ($long.Count -gt 0) {
-            Write-Host "  1m: conversations of up to 1M tokens. The cache of each token is then stored in 4 bits (nvfp4) instead of 8, which"
-            Write-Host "  costs a little accuracy, and Qwen4 gets a 32 GiB conversation cache on disk."
+            Write-Host "  1m: conversations of up to 1M tokens. Qwen4 then keeps each token's cache in 4 bits instead of 8, a little less"
+            Write-Host "  accurate, with a 32 GiB conversation cache on disk. Muse reads prompts 15 to 30% slower and a little more accurately."
             $a = ([string](Read-Host ("Context for {0}: 262k or 1m [default: {1}]" -f (($long | ForEach-Object { Get-ServedName $_ }) -join ", "), $long[0].Context))).Trim()
             if ($a -and $a -notin "262k", "1m") { Stop-Install "Unrecognized context '$a': 262k or 1m. Nothing was changed." }
             if ($a) { $Context = $a.ToLowerInvariant() }
@@ -659,63 +613,6 @@ else {
 Write-Host ""
 Write-Host "Step 4: model packs" -ForegroundColor Cyan
 
-# A pack counts as installed only after this. $Path is the file to look at, $Dest its place in models\; a file that has
-# another name so far gets its own here, after its hash was right. $OnBad says what becomes of a wrong one: "delete" (this
-# run fetched it), "unlink" (this run linked it; the source stays) or "aside" (it was there: renamed to .bad-<time>).
-function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad) {
-    $why = ""
-    if (-not (Test-BasaltMagic $Path)) { $why = "is not a .basalt pack (wrong header)" }
-    elseif (-not (Test-PackSize $Path $Model)) { $why = "has $((Get-Item -LiteralPath $Path).Length) bytes instead of $($Model.Size)" }
-    elseif ($Model.Hashes.Count -gt 0) {
-        $gb = (Get-Item -LiteralPath $Path).Length / 1GB
-        $low = [Math]::Max(1, [Math]::Round($gb / 40))
-        Say-Do ("hashing {0} ({1}) to compare it with its pinned SHA-256: once, about {2} to {3} minutes" -f $Model.FileName, (Format-GB ($gb * 1GB)), $low, ($low * 3))
-        $h = Get-LargeFileSha256 $Path
-        if ($Model.Hashes -notcontains $h) { $why = "has SHA-256 $h, which is not the pinned one" }
-    }
-    if ($why) {
-        if ($OnBad -eq "aside") {
-            $bad = (Split-Path -Leaf $Dest) + ".bad-" + (Get-Date -Format "yyyyMMdd-HHmmss")
-            Rename-Item -LiteralPath $Path -NewName $bad
-            $then = "Moved aside as $bad (delete it when you want); run the installer again to download the right one."
-        } else {
-            Remove-Item -LiteralPath $Path -Force
-            $then = if ($OnBad -eq "unlink") { "The link was removed; the file it came from was not touched." } else { "It was deleted; run the installer again." }
-        }
-        Say-Fail "$($Model.FileName) $why. $then"
-        return $false
-    }
-    if ($Path -ine $Dest) { Move-Item -LiteralPath $Path -Destination $Dest }
-    if ($Model.Hashes.Count -gt 0) {
-        Save-VerifiedStamp $Dest $h
-        Say-Ok "verified: the SHA-256 is the pinned one ($h)"
-    } else {
-        Save-VerifiedStamp $Dest "" "header"
-        Say-Ok "header and size look right; there is no pinned hash for $($Model.FileName) yet, so its content was not checked"
-    }
-    return $true
-}
-# Another file has the pack's name (it is not the pack: its size is wrong). It is renamed, not deleted.
-function Move-OtherAside([string]$Dest) {
-    if (-not (Test-Path -LiteralPath $Dest)) { return }
-    $aside = (Split-Path -Leaf $Dest) + ".other-" + (Get-Date -Format "yyyyMMdd-HHmmss")
-    Rename-Item -LiteralPath $Dest -NewName $aside
-    Say-Warn "models\ already held another file named $(Split-Path -Leaf $Dest); renamed to $aside"
-}
-# The installed standard Qwen4 is the one the abliterated delta was made from.
-function Test-DeltaBase($Model) {
-    if (-not (Test-PackSize $q4Path $q4)) { return $false }
-    if ((Get-PackState $q4Path $q4) -eq "verified") { $h = [string](Get-VerifiedStore)[$q4.FileName].sha256 }
-    else {
-        Say-Do "hashing $($q4.FileName) (a few minutes) to see whether the 4.2 GB delta applies to it"
-        $h = Get-LargeFileSha256 $q4Path
-        if ($q4.Hashes -contains $h) { Save-VerifiedStamp $q4Path $h }
-    }
-    if ($h -ieq $Model.DeltaBaseHash) { return $true }
-    Say-Warn "the installed Qwen4 is not the revision the 4.2 GB delta was made from, so the whole pack is downloaded"
-    return $false
-}
-
 if ($modelPlan.Count -eq 0) { Say-Ok "skipped (no models). Run the installer again anytime to add models." }
 foreach ($item in $modelPlan) {
     $m = $item.Model; $dest = $item.Dest; $srcFile = $item.Src; $act = $item.Action
@@ -847,47 +744,6 @@ foreach ($item in $modelPlan) {
 Write-Host ""
 Write-Host "Step 5: configuration (basalt_config.json & DeskDive)" -ForegroundColor Cyan
 
-# The three-way rule of the header, for one group of settings: $Now is the file's, $Was what the installer generated last
-# ($null: no record), $New what it generates now, $Forced the settings this run was told to set.
-function Merge-Settings($Now, $Was, $New, [string[]]$Forced = @()) {
-    $o = [ordered]@{}
-    if ($Now -eq $null) { foreach ($k in $New.Keys) { $o[$k] = $New[$k] }; return $o }
-    foreach ($k in $Now.Keys) {
-        $yours = $Was -eq $null -or -not $Was.Contains($k) -or (ConvertTo-PlainJson $Was[$k]) -cne (ConvertTo-PlainJson $Now[$k])
-        if ($yours -and $Forced -notcontains $k) { $o[$k] = $Now[$k] }
-        elseif ($New.Contains($k)) { $o[$k] = $New[$k] }
-    }
-    foreach ($k in $New.Keys) {
-        if ($Now.Contains($k)) { continue }
-        $removed = $Was -ne $null -and $Was.Contains($k)      # you deleted it
-        if (-not $removed -or $Forced -contains $k) { $o[$k] = $New[$k] }
-    }
-    return $o
-}
-function New-Entry($Item, [bool]$IsHome) {
-    $m = $Item.Model
-    $x = if ($Item.Context -eq "1m") { $script:LongContext[$m.Key] } else { @{ MaxContext = $m.MaxContext; Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = [ordered]@{} } }
-    $sees = $Item.Vision -or $Item -eq $deskDiveItem
-    $e = [ordered]@{
-        model            = "models/" + $m.FileName
-        alias            = $m.Alias
-        gpu              = "0"
-        "max-context"    = $x.MaxContext
-        kv               = $x.Kv
-        "fit-max-tokens" = $true
-        "max-running"    = 4
-    }
-    if ($x.Spec -gt 0) { $e["spec"] = $x.Spec }
-    if ($x.EmbeddingGpu) { $e["embedding-gpu"] = $true }
-    foreach ($k in $x.Extra.Keys) { $e[$k] = $x.Extra[$k] }
-    if ($m.ReasoningEffort) { $e["reasoning-effort"] = $m.ReasoningEffort }
-    if ($sees) { $e["vision"] = "dynamic" }
-    $budget = if ($sees) { $m.VisionBudget } else { $m.ResidentBudget }
-    if ($budget -gt 0) { $e["resident-budget-gib"] = $budget }
-    if ($served.Count -gt 1 -and -not $IsHome) { $e["idle-unload"] = 60 }
-    return $e
-}
-
 $finalCfg = $null
 if ($served.Count -eq 0) {
     Say-Ok "no model is installed, so basalt_config.json stays as it is"
@@ -959,44 +815,9 @@ if ($enableDeskDive) {
     $endpoint = "http://127.0.0.1:$port/v1"
     if (-not $tomlText) {
         $mode = if ($DeskDiveMode) { $DeskDiveMode } else { "step_confirm" }
-        $lines = @(
-            "# Written by the Emerald installer for DeskDive v0.4.1. Your changes are kept when it runs again."
-            "version = 1"
-            ""
-            "[providers.emerald]"
-            'kind = "openai-compat"'
-            "# start-deskdive.ps1 and the installer keep the port equal to basalt_config.json's"
-            "endpoint = `"$endpoint`""
-            "# a model of basalt_config.json that can see (not Cascade-3)"
-            "model = `"$deskDiveName`""
-            "# Qwen4 then answers without thinking; Muse and Mistral 5 still think briefly before every step"
-            "thinking = false"
-        )
-        if ($slow) { $lines += "timeout_secs = 120" }
-        $lines += @(
-            ""
-            "[routing]"
-            'speech = "disabled"'
-            'brain = "emerald"'
-            'decide = "local"'
-            'motor = "direct"'
-            'verify = "os"'
-            ""
-            "[control]"
-            '# "step_confirm": every action waits for your confirmation. "standard": only risky keys (Enter, Delete, Alt+F4),'
-            "# typed shell commands and buttons found by a label such as Send do; a click aimed by position does not."
-            "execution_mode = `"$mode`""
-            'pacing = "standard"'
-            "action_block_enabled = false"
-            ""
-            "[ui]"
-            'locale = "en"'
-            "hud_scale = 1.0"
-            ""
-        )
         if ($DryRun) { Say-Dry "write deskdive.toml ($endpoint, model $deskDiveName, $mode) and run bin\deskdive.exe --config deskdive.toml self-check" }
         else {
-            [IO.File]::WriteAllText($deskdiveToml, ($lines -join "`r`n"))
+            [IO.File]::WriteAllText($deskdiveToml, (New-DeskDiveToml $endpoint $deskDiveName $mode $slow))
             Say-Ok "wrote deskdive.toml (model $deskDiveName, mode $mode)"
         }
     } elseif ((Get-TomlValue $tomlText "providers.emerald" "endpoint") -eq $null) {
@@ -1019,7 +840,7 @@ if ($enableDeskDive) {
             Say-Ok "changed deskdive.toml (model $deskDiveName, $endpoint); the file before it is $kept"
         }
     }
-    if ($deskDiveItem.Model.Key -in "muse", "mistral5") { Say-Ok "note: Muse and Mistral 5 still think briefly before every DeskDive step; Qwen4 does not" }
+    if ($deskDiveItem.Model.DeskDiveNote) { Say-Ok "note: with DeskDive $(Get-ServedName $deskDiveItem) is $($deskDiveItem.Model.DeskDiveNote); Qwen4 is the fastest" }
 } elseif ($tomlText) {
     if ($DryRun) { Say-Dry "put deskdive.toml away as a .bak file (DeskDive is off)" }
     else {
@@ -1033,13 +854,14 @@ if ($enableDeskDive) {
 Write-Host ""
 Write-Host "Step 6: checking the install" -ForegroundColor Cyan
 if ($DryRun) {
-    Say-Dry "run bin\basalt.exe doctor and bin\basalt.exe config check basalt_config.json"
+    Say-Dry "run bin\basalt.exe doctor --config basalt_config.json and bin\basalt.exe config check basalt_config.json"
     if ($enableDeskDive) { Say-Dry "run bin\deskdive.exe --config deskdive.toml self-check" }
 } else {
     Push-Location -LiteralPath $root
     try {
-        Write-Host "> bin\basalt.exe doctor"
-        $o = & cmd.exe /c "`"$exe`" doctor 2>&1"
+        $with = if ($served.Count -gt 0) { " --config basalt_config.json" } else { "" }      # its port and its packs
+        Write-Host "> bin\basalt.exe doctor$with"
+        $o = & cmd.exe /c "`"$exe`" doctor$with 2>&1"
         $docExit = $LASTEXITCODE
         $o | ForEach-Object { Write-Host "  $_" }
         if ($served.Count -gt 0) {
@@ -1078,21 +900,6 @@ $defs = @(
 )
 if ($enableDeskDive) {
     $defs += @{ Name = "Start DeskDive"; Script = "start-deskdive.ps1"; Extra = ""; Icon = $deskdiveExe }
-}
-function Set-Lnk([string]$Path, $Def) {
-    $args2 = "-NoProfile -ExecutionPolicy Bypass -File `"{0}`"{1}" -f (Join-Path $PSScriptRoot $Def.Script), $Def.Extra
-    $sh = New-Object -ComObject WScript.Shell
-    $l = $sh.CreateShortcut($Path)
-    $l.TargetPath = $ps; $l.Arguments = $args2; $l.WorkingDirectory = $root; $l.IconLocation = "$($Def.Icon),0"
-    $l.Description = $Def.Name
-    $l.Save()
-}
-function Test-Lnk([string]$Path, $Def) {
-    if (-not (Test-Path -LiteralPath $Path)) { return $false }
-    $sh = New-Object -ComObject WScript.Shell
-    $l = $sh.CreateShortcut($Path)
-    $expectedScript = Join-Path $PSScriptRoot $Def.Script
-    return ($l.Arguments.IndexOf($expectedScript, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $l.WorkingDirectory -ieq $root)
 }
 foreach ($d in $defs) {
     $p = Join-Path $menuDir ($d.Name + ".lnk")
