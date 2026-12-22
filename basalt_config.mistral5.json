@@ -3,6 +3,7 @@
   "models": [
     {
       "model": "models/Mistral-5-Nano-Preview-MXFP4.basalt",
+      "alias": "Mistral-5-Nano-Preview",
       "gpu": "0",
       "max-context": 262144,
       "kv": "fp8",

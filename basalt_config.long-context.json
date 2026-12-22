@@ -3,11 +3,13 @@
   "models": [
     {
       "model": "models/Qwen4-35B-A3B-NVFP4.basalt",
+      "alias": "Qwen4-35B-A3B",
       "gpu": "0",
       "max-context": 1048576,
       "kv": "nvfp4",
       "fit-max-tokens": true,
-      "max-running": 4
+      "max-running": 4,
+      "embedding-gpu": true
     }
   ],
   "engine": {
@@ -18,7 +20,8 @@
     "conversation-cache-disk-mib": 32768,
     "conversation-cache-disk-queue-mib": 12288,
     "gpu-wait": "lazy",
-    "ple-io": "direct"
+    "ple-io": "direct",
+    "spec": 64
   },
   "server": { "host": "127.0.0.1", "port": 8080 }
 }
