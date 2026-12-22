@@ -31,12 +31,12 @@ if (Test-Path -LiteralPath $modelsDir) {
         $ng = $p + ".ngram"
         if (Test-Path -LiteralPath $ng) { $leftoverItems += $ng }
     }
-    foreach ($pat in "*.part", "*.bad-*", "*.other-*") {
+    foreach ($pat in "*.part", "*.part.tmp", "*.copying", "*.converting", "*.partial", "*.bad-*", "*.other-*", "*.ngram.*.tmp") {
         foreach ($f in (Get-ChildItem -LiteralPath $modelsDir -Filter $pat -File -ErrorAction SilentlyContinue)) {
             $leftoverItems += $f.FullName
         }
     }
-    foreach ($dirName in ".cache", ".cascade3-bf16") {
+    foreach ($dirName in ".cache", ".cascade3-bf16", ".hf-download") {
         $dp = Join-Path $modelsDir $dirName
         if (Test-Path -LiteralPath $dp) { $leftoverItems += $dp }
     }
@@ -99,6 +99,20 @@ if ($doRemoveModel) {
 Remove-Safe $script:StateDir $root -Recurse
 
 Write-Host ""
-Write-Host "Emerald is uninstalled. The folder $root is still there; delete it when you want."
+if ($DryRun) { Write-Host "Dry run finished. Nothing was changed." }
+else { Write-Host "Emerald is uninstalled. The folder $root is still there; delete it when you want." }
+# What this script leaves outside the folder: other programs may use it.
+$cache = Join-Path $env:USERPROFILE ".cache\basalt"
+Write-Host "Left outside this folder:"
+$size = ""
+if (Test-Path -LiteralPath $cache) {
+    $sum = (Get-ChildItem -LiteralPath $cache -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+    $size = " ({0:N1} GB now)" -f ([double]$sum / 1GB)
+}
+Write-Host "  $cache$size"
+Write-Host "    engine logs and conversations kept on disk, for every Emerald or Basalt folder of this user. If you use no other"
+Write-Host "    one, delete it by hand."
+Write-Host "  $(Join-Path $env:USERPROFILE '.config\deskdive')"
+Write-Host "    DeskDive's own state (history, usage, recordings), if DeskDive ever ran. Other programs that use DeskDive share it."
 if ($Pause) { Read-Host "Press Enter to close" }
 exit 0

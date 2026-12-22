@@ -1,9 +1,14 @@
-# start-deskdive.ps1 - opens DeskDive v0.4.1 wired to Emerald (http://127.0.0.1:8080/v1).
-# Compatible models (vision): Qwen4-35B-A3B, Qwen4-35B-A3B-abliterated, Muse-Glimmer-1.5-30B, Mistral-5-Nano-Preview.
-# Text-only (not compatible with DeskDive screenshots): Nemotron-Labs-Cascade-3-30B-A3B.
+# start-deskdive.ps1 - opens DeskDive v0.4.1 on the running Emerald, after checking that Emerald answers at the port of
+# basalt_config.json and serves the model deskdive.toml names (a multi-model server would answer a wrong name with its
+# home model).
+#   -CheckOnly    only do the checks: exit 0 when DeskDive could start
+#   -Run          text mode instead of the window
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string]$Config = "deskdive.toml",
-    [switch]$Run
+    [switch]$Run,
+    [switch]$CheckOnly,
+    [int]$WaitSeconds = 30      # how long to wait for an Emerald that is still starting
 )
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "common.ps1")
@@ -11,31 +16,48 @@ $root = $script:EmeraldRoot
 $dd = Join-Path $root "bin\deskdive.exe"
 $cfgPath = if ([IO.Path]::IsPathRooted($Config)) { $Config } else { Join-Path $root $Config }
 
-if (-not (Test-Path -LiteralPath $dd)) {
-    Write-Host "Cannot start DeskDive: bin\deskdive.exe is missing." -ForegroundColor Red
-    Read-Host "Press Enter to close"
+function Stop-Here([string]$Msg) {
+    Write-Host "Cannot start DeskDive: $Msg" -ForegroundColor Red
+    if (-not $CheckOnly) { [void](Read-Host "Press Enter to close") }
     exit 1
 }
-if (-not (Test-Path -LiteralPath $cfgPath)) {
-    Write-Host "Cannot start DeskDive: '$Config' was not found. Run 'Install Emerald' with DeskDive enabled." -ForegroundColor Red
-    Read-Host "Press Enter to close"
-    exit 1
+if (-not (Test-Path -LiteralPath $dd)) { Stop-Here "bin\deskdive.exe is missing." }
+if (-not (Test-Path -LiteralPath $cfgPath)) { Stop-Here "'$Config' was not found. Run 'Install Emerald' with DeskDive enabled." }
+
+# The port is basalt_config.json's: an endpoint on this computer follows it.
+$toml = [IO.File]::ReadAllText($cfgPath)
+$endpoint = Get-TomlValue $toml "providers.emerald" "endpoint"
+$model = Get-TomlValue $toml "providers.emerald" "model"
+if (-not $endpoint -or -not $model) { Stop-Here "'$Config' has no [providers.emerald] endpoint and model." }
+$want = "http://127.0.0.1:{0}/v1" -f ([Uri](Get-ServerAddress (Join-Path $root "basalt_config.json"))).Port
+if ($endpoint -match '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/v1/?$' -and ([Uri]$endpoint).Port -ne ([Uri]$want).Port) {
+    [IO.File]::WriteAllText($cfgPath, (Set-TomlValue $toml "providers.emerald" "endpoint" "`"$want`""))
+    Write-Host "$Config now uses the port of basalt_config.json: $want (it had $endpoint)"
+    $endpoint = $want
 }
 
-$emeraldUp = $false
-try {
-    $r = Invoke-RestMethod -UseBasicParsing -TimeoutSec 2 "http://127.0.0.1:8080/health"
-    if ($r -ne $null) { $emeraldUp = $true }
-} catch { }
-if (-not $emeraldUp) {
-    Write-Host "[WARN] Emerald does not appear to be listening on http://127.0.0.1:8080/ yet." -ForegroundColor Yellow
-    Write-Host "       Start 'Start Emerald' from the Start Menu first so DeskDive can reach your local model."
-    Write-Host ""
+$names = $null
+$end = (Get-Date).AddSeconds($WaitSeconds)
+while ($true) {
+    try { $names = @((Invoke-RestMethod -UseBasicParsing -TimeoutSec 5 ($endpoint.TrimEnd('/') + "/models")).data | ForEach-Object { $_.id }); break } catch { }
+    if ((Get-Date) -ge $end) { break }
+    Start-Sleep -Seconds 1
 }
+if ($names -eq $null) { Stop-Here "Emerald does not answer at $endpoint. Click 'Start Emerald' in the Start Menu first." }
+if ($names -cnotcontains $model) {
+    Stop-Here "$Config asks for the model '$model', and Emerald serves: $($names -join ', '). Run the installer again, or correct 'model' in $Config."
+}
+Write-Host "Emerald answers at $endpoint and serves $model."
+if ($CheckOnly) { exit 0 }
 
-Write-Host "Starting DeskDive (native Rust desktop controller)..." -ForegroundColor Green
-Write-Host "  Safety: move mouse or press any key to pause; press Esc twice to stop."
-Write-Host "  Vision-capable models: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5, Mistral 5 Nano."
+$mode = Get-TomlValue $toml "control" "execution_mode"
+Write-Host "Starting DeskDive (native Rust desktop controller), mode $mode..." -ForegroundColor Green
+Write-Host "  Moving the mouse or pressing any key pauses it; Esc twice stops it."
+if ($mode -eq "step_confirm") { Write-Host "  Every action waits for your confirmation." }
+elseif ($mode -eq "standard") {
+    Write-Host "  It asks only before risky keys, typed shell commands and buttons found by a label such as Send or Delete."
+    Write-Host "  A click aimed by position on the screen is NOT confirmed."
+}
 Write-Host ""
 
 Set-Location -LiteralPath $root
@@ -44,5 +66,5 @@ if ($Run) {
 } else {
     & $dd --config $cfgPath ui
 }
-if ($LASTEXITCODE -ne 0) { Read-Host "Press Enter to close" }
+if ($LASTEXITCODE -ne 0) { [void](Read-Host "Press Enter to close") }
 exit $LASTEXITCODE

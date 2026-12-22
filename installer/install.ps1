@@ -1,22 +1,46 @@
 # install.ps1 - unified interactive installer for Emerald (Windows 11 on Arm, RTX Spark N1X). Windows PowerShell 5.1, no admin needed.
 #
 #   Install Emerald.cmd                                 double-click: interactive model picker + optional DeskDive controller
-#   install.ps1 -Models qwen4,muse -DeskDive            non-interactive: install selected models + DeskDive
+#   install.ps1 -Models qwen4,muse -DeskDive            install these models + DeskDive without questions
 #   install.ps1 -DryRun                                 print what each step would do, change nothing
 #   install.ps1 -Source D:\packs -Link                  take model packs from a folder (hard link when on the same drive)
-#   install.ps1 -SkipModel                              set up runtime only (add models later by running this again)
-#   install.ps1 -Verify                                 also hash already-present model packs (several minutes)
+#   install.ps1 -SkipModel                              repair the runtime, the config and the shortcuts; no model is added
+#   install.ps1 -RemoveModel muse                       take a model out of the config (its pack stays on the disk)
+#   install.ps1 -HomeModel muse                         the model that is loaded at the start and answers unnamed requests
+#   install.ps1 -Context 1m                             1M context for Qwen4, Qwen4 abliterated or Muse (262k goes back)
+#   install.ps1 -Vision / -NoVision                     image input on or off
+#   install.ps1 -DiskCacheGiB 32                        conversation cache on disk, per model
+#   install.ps1 -ResetConfig                            write the config anew, without the changes made by hand
+#   install.ps1 -Verify                                 hash the model packs again (minutes)
 #   install.ps1 -Autostart                              also start Emerald when you sign in to Windows
 #
-# Running it again repairs or updates: every step that is already right is skipped.
+# Running it again repairs or updates: every step that is already right is skipped, installed models stay installed, and
+# what you changed in basalt_config.json or deskdive.toml stays changed. The rule for basalt_config.json: the installer
+# keeps the config it generated last (.emerald\basalt_config.generated.json). A setting that differs from it is yours and
+# is kept, also one you added or deleted; the others follow the installer. A switch given on the command line wins. When
+# the installer has no such record, everything in the file counts as yours. A file is copied to <name>.bak-<time> before
+# it is changed.
+#
+# -Context, -Vision and -NoVision are for the models named by -Models (or picked in the menu); without any, for every
+# installed model.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [switch]$DryRun,
     [string[]]$Models = @(),
+    [string[]]$RemoveModel = @(),
+    [string]$HomeModel = "",
+    [ValidateSet("", "262k", "1m")][string]$Context = "",
+    [switch]$Vision,
+    [switch]$NoVision,
+    [ValidateRange(0, 4096)][int]$DiskCacheGiB = 0,
     [switch]$DeskDive,
     [switch]$NoDeskDive,
+    [string]$DeskDiveModel = "",
+    [ValidateSet("", "standard", "step_confirm")][string]$DeskDiveMode = "",
     [string]$Source = "",
     [switch]$Link,
     [switch]$SkipModel,
+    [switch]$ResetConfig,
     [switch]$Verify,
     [switch]$Autostart,
     [switch]$NonInteractive,
@@ -37,6 +61,8 @@ $modelsDir = Join-Path $root "models"
 $venvPy = Join-Path $root ".venv\Scripts\python.exe"
 $uvDir = Join-Path $script:StateDir "uv"
 $dlDir = Join-Path $script:StateDir "downloads"
+$cfgPath = Join-Path $root "basalt_config.json"
+$generatedPath = Join-Path $script:StateDir "basalt_config.generated.json"
 
 # Pinned: official standalone uv for Windows ARM64 (github.com/astral-sh/uv releases; the .sha256 file there says the same).
 $uvVersion = "0.13.8"
@@ -55,15 +81,18 @@ Write-Host "  folder: $root"
 if ($DryRun) { Write-Host "  DRY RUN: nothing will be changed." -ForegroundColor Cyan }
 Write-Host ""
 
-if (-not (Test-Path -LiteralPath $exe)) {
-    Say-Fail "bin\basalt.exe is not in $root. Run this installer from inside the unzipped Emerald folder (the one that holds bin, serve and data)."
-    exit 1
-}
+# Ends the run with a message. Only for problems found before anything was changed, or where a re-run goes on.
+function Stop-Install([string]$Msg) { Say-Fail $Msg; exit 1 }
 
-if ($DeskDive -and $NoDeskDive) {
-    Say-Fail "Do not pass both -DeskDive and -NoDeskDive."
-    exit 1
+if (-not (Test-Path -LiteralPath $exe)) {
+    Stop-Install "bin\basalt.exe is not in $root. Run this installer from inside the unzipped Emerald folder (the one that holds bin, serve and data)."
 }
+if ($DeskDive -and $NoDeskDive) { Stop-Install "Do not pass both -DeskDive and -NoDeskDive." }
+if ($NoDeskDive -and ($DeskDiveModel -or $DeskDiveMode)) { Stop-Install "-DeskDiveModel and -DeskDiveMode turn DeskDive on; do not pass them with -NoDeskDive." }
+if ($Vision -and $NoVision) { Stop-Install "Do not pass both -Vision and -NoVision." }
+if ($DeskDiveModel -or $DeskDiveMode) { $DeskDive = $true }
+if ($Source -and -not (Test-Path -LiteralPath $Source)) { Stop-Install "-Source '$Source' does not exist. Nothing was changed." }
+if ($Link -and -not $Source) { Say-Warn "-Link does nothing without -Source." }
 
 # ---------------------------------------------------------------- hub check only
 if ($CheckModelOnHub) {
@@ -83,168 +112,342 @@ if ($CheckModelOnHub) {
     if ($allOk) { exit 0 } else { exit 1 }
 }
 
-# ---------------------------------------------------------------- helper: find pack in -Source
-function Find-SourcePack([string]$SourceArg, $Model) {
-    if (-not $SourceArg) { return $null }
-    if (Test-Path -LiteralPath $SourceArg -PathType Leaf) {
-        if ((Split-Path -Leaf $SourceArg) -ieq $Model.FileName) { return $SourceArg }
-        return $null
+# ---------------------------------------------------------------- what is installed now
+$state = Get-StateInfo
+if ($state -ne $null -and $state.startMenuName -and -not $PSBoundParameters.ContainsKey("StartMenuName")) { $StartMenuName = [string]$state.startMenuName }
+
+$current = $null; $generated = $null
+if (Test-Path -LiteralPath $cfgPath) {
+    try { $current = Read-Config $cfgPath }
+    catch {
+        if (-not $ResetConfig) { Stop-Install "basalt_config.json cannot be read: $($_.Exception.Message) Correct it, or add -ResetConfig to write a new one (yours is kept as a .bak file). Nothing was changed." }
+        Say-Warn "basalt_config.json cannot be read; it is written anew (yours is kept as a .bak file)."
     }
-    if (-not (Test-Path -LiteralPath $SourceArg -PathType Container)) { return $null }
-    # Check flat folder and common subdirectories (models\muse, models\mistral5, models\nemotronh).
-    $candidates = @(
-        (Join-Path $SourceArg $Model.FileName),
-        (Join-Path (Join-Path $SourceArg $Model.Key) $Model.FileName),
-        (Join-Path (Join-Path $SourceArg "nemotronh") $Model.FileName)
-    )
-    foreach ($c in $candidates) {
-        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
+}
+if (Test-Path -LiteralPath $generatedPath) { try { $generated = Read-Config $generatedPath } catch { } }
+
+# In a file with one model and no record of ours (the shipped presets have this shape) the model's own settings may stand
+# under "engine". They mean the same in its entry, and there they do not spread to the models added now.
+if ($current -ne $null -and $generated -eq $null -and $current["models"].Count -eq 1) {
+    foreach ($k in "spec", "resident-budget-gib", "embedding-gpu", "ple-io", "ple-file", "prompt-a16", "kv", "route-coprune", "drift-guard") {
+        if ($current["engine"].Contains($k)) {
+            if (-not $current["models"][0].Contains($k)) { $current["models"][0][$k] = $current["engine"][$k] }
+            $current["engine"].Remove($k)
+        }
     }
+}
+
+function Get-ModelByFile([string]$PathText) {
+    $leaf = ($PathText -split '[\\/]')[-1]
+    foreach ($m in $script:ModelCatalog) { if ($m.FileName -ieq $leaf) { return $m } }
+    return $null
+}
+function Get-GeneratedEntry($Model) {
+    if ($generated -eq $null) { return $null }
+    foreach ($e in $generated["models"]) { if ((($e["model"] -split '[\\/]')[-1]) -ieq $Model.FileName) { return $e } }
     return $null
 }
 
-# ---------------------------------------------------------------- 0. select models and DeskDive
-$flatModels = @()
-foreach ($item in $Models) {
-    foreach ($tok in ($item -split ',')) {
-        $t = $tok.Trim()
-        if ($t) { $flatModels += $t }
+# One item per model of the new config: Model (its catalog entry, $null for a pack this installer does not know),
+# Now (its present entry in the config, $null for a new one), Path (its pack).
+$served = New-Object System.Collections.ArrayList
+$lost = @()
+if ($current -ne $null) {
+    foreach ($e in $current["models"]) {
+        $path = Resolve-ModelPath ([string]$e["model"])
+        $m = Get-ModelByFile $path
+        if ($m -ne $null -and @($served | Where-Object { $_.Model -eq $m }).Count -gt 0) { $m = $null }     # a second entry for one pack: left as it is
+        if (Test-Path -LiteralPath $path -PathType Leaf) { [void]$served.Add(@{ Model = $m; Now = $e; Path = $path }) }
+        else { $lost += @{ Model = $m; Now = $e } }
     }
 }
-
-$interactive = (-not $NonInteractive) -and (-not $SkipModel) -and ($flatModels.Count -eq 0) -and (-not $DeskDive) -and (-not $NoDeskDive)
-$selectedModels = @()
-$enableDeskDive = $false
-
-if ($SkipModel) {
-    $selectedModels = @()
-    $enableDeskDive = [bool]$DeskDive
-} elseif ($flatModels.Count -gt 0) {
-    $seen = @{}
-    foreach ($tok in $flatModels) {
-        if ($tok -ieq "all") {
-            foreach ($m in $script:ModelCatalog) {
-                if (-not $seen[$m.Key]) { $seen[$m.Key] = $true; $selectedModels += $m }
-            }
-            continue
-        }
-        $m = Get-ModelEntry $tok
-        if ($m -eq $null) {
-            $valid = ($script:ModelCatalog | ForEach-Object { $_.Key }) -join ", "
-            Say-Fail "Unknown model '$tok'. Valid names: $valid, all"
-            exit 1
-        }
-        if (-not $seen[$m.Key]) { $seen[$m.Key] = $true; $selectedModels += $m }
+if ($served.Count -eq 0) {     # no working config: the packs that are in models\ are the installed ones
+    foreach ($m in $script:ModelCatalog) {
+        $path = Join-Path $modelsDir $m.FileName
+        if ((Test-PackSize $path $m) -and (Test-BasaltMagic $path)) { [void]$served.Add(@{ Model = $m; Now = $null; Path = $path }) }
     }
-    if ($DeskDive) { $enableDeskDive = $true }
-    elseif ($NoDeskDive) { $enableDeskDive = $false }
-    elseif (-not $NonInteractive) {
-        Write-Host ""
-        Write-Host "Optional: DeskDive v0.4.1 (native Rust desktop controller)" -ForegroundColor Cyan
-        Write-Host "  Lets Emerald observe your screen and click/type with local safety gates."
-        Write-Host "  Works with: Qwen4-35B-A3B, Qwen4-35B-A3B Abliterated, Muse Glimmer 1.5, Mistral 5 Nano."
-        Write-Host "  Does NOT work with: Nemotron-Labs Cascade-3 30B A3B (text-only, no vision encoder)."
-        $ans = Read-Host "Enable DeskDive desktop controller? [y/N]"
-        $enableDeskDive = ($ans -match '^[yY]')
+}
+function Get-Served($Model) { foreach ($s in $served) { if ($s.Model -eq $Model) { return $s } }; return $null }
+function Get-ServedName($Item) {     # what clients call it
+    if ($Item.Now -ne $null -and $Item.Now["alias"]) { return [string]$Item.Now["alias"] }
+    if ($Item.Model -ne $null) { return $Item.Model.Alias }
+    return ($Item.Path -split '[\\/]')[-1]
+}
+# A model named on the command line or typed: catalog key, number, name or file, or the name a config entry has.
+function Find-Served([string]$Token) {
+    foreach ($s in $served) { if ((Get-ServedName $s) -ieq $Token.Trim()) { return $s } }
+    $m = Get-ModelEntry $Token
+    if ($m -ne $null) { return (Get-Served $m) }
+    return $null
+}
+
+foreach ($tok in ($RemoveModel | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
+    $s = Find-Served $tok
+    if ($s -eq $null -and @($lost | Where-Object { $_.Now["alias"] -ieq $tok.Trim() -or ($_.Model -ne $null -and $_.Model -eq (Get-ModelEntry $tok)) }).Count -gt 0) { continue }     # its pack is gone, so its entry goes anyway
+    if ($s -eq $null) { Stop-Install "-RemoveModel: '$tok' is not in basalt_config.json. Nothing was changed." }
+    $served.Remove($s)
+    Say-Ok "$(Get-ServedName $s) will no longer be served. Its pack stays; to free the space delete $($s.Path)"
+}
+
+# ---------------------------------------------------------------- helper: find pack in -Source
+$sourceIndex = $null
+function Find-SourcePack($Model) {
+    if (-not $Source) { return $null }
+    if ($script:sourceIndex -eq $null) {
+        if (Test-Path -LiteralPath $Source -PathType Leaf) { $script:sourceIndex = @(Get-Item -LiteralPath $Source) }
+        else {     # five levels down; the file nearest to the top wins
+            $script:sourceIndex = @(Get-ChildItem -LiteralPath $Source -Filter "*.basalt" -File -Recurse -Depth 5 -ErrorAction SilentlyContinue |
+                Sort-Object { ($_.FullName -split '\\').Count }, FullName)
+        }
     }
-} elseif ($NonInteractive) {
-    $selectedModels = @($script:ModelCatalog[0])
-    $enableDeskDive = [bool]$DeskDive
-} else {
+    $dest = Join-Path $modelsDir $Model.FileName
+    foreach ($f in $script:sourceIndex) { if ($f.Name -ieq $Model.FileName -and $f.FullName -ine $dest) { return $f.FullName } }
+    return $null
+}
+
+# ---------------------------------------------------------------- 0. choose models, DeskDive, home model, settings
+$picks = New-Object System.Collections.ArrayList
+function Add-Pick([string]$Token) {     # $false when no model has that name
+    if ($Token -ieq "all") { foreach ($m in $script:ModelCatalog) { if (-not $picks.Contains($m)) { [void]$picks.Add($m) } }; return $true }
+    $m = Get-ModelEntry $Token
+    if ($m -eq $null) { return $false }
+    if (-not $picks.Contains($m)) { [void]$picks.Add($m) }
+    return $true
+}
+$modelTokens = @($Models | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+$modelsAsked = (-not $NonInteractive) -and (-not $SkipModel) -and ($modelTokens.Count -eq 0) -and ($RemoveModel.Count -eq 0)
+
+if ($modelsAsked) {
     Write-Host "Select which tested models to install for Emerald:" -ForegroundColor Cyan
     Write-Host ""
     foreach ($m in $script:ModelCatalog) {
-        $present = Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)
-        $tag = if ($present) { " [already in models\]" } else { "" }
-        $ddTag = if ($m.DeskDive) { "DeskDive: YES" } else { "DeskDive: NO (text-only)" }
+        $tag = ""
+        if ((Get-Served $m) -ne $null) { $tag = " [installed]" }
+        elseif (Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)) { $tag = " [in models\, not in the config]" }
+        $ddTag = if (-not $m.DeskDive) { "DeskDive: NO (text-only)" } elseif ($m.Key -in "muse", "mistral5") { "DeskDive: YES (slower: it still thinks before each step)" } else { "DeskDive: YES" }
         Write-Host ("  [{0}] {1}{2}" -f $m.Number, $m.Label, $tag) -ForegroundColor White
         Write-Host ("      Size: {0}  |  {1}" -f $m.SizeText, $ddTag)
         Write-Host ("      {0}" -f $m.Summary) -ForegroundColor DarkGray
     }
     Write-Host ""
-    Write-Host "Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models."
-    $pick = Read-Host "Models to install [default: 1 (Qwen4-35B-A3B)]"
-    if ([string]::IsNullOrWhiteSpace($pick)) { $pick = "1" }
-    if ($pick.Trim() -ieq "none" -or $pick.Trim() -ieq "skip") {
-        $SkipModel = $true
-        $selectedModels = @()
+    if ($served.Count -gt 0) {
+        Write-Host "Enter numbers separated by commas (e.g. 1 or 1,3) or 'all' to add models. Installed models stay installed."
+        $pick = Read-Host "Models to add [default: none]"
     } else {
-        $seen = @{}
-        foreach ($tok in ($pick -split '[,\s]+')) {
-            $t = $tok.Trim()
-            if (-not $t) { continue }
-            if ($t -ieq "all") {
-                foreach ($m in $script:ModelCatalog) {
-                    if (-not $seen[$m.Key]) { $seen[$m.Key] = $true; $selectedModels += $m }
-                }
-                continue
-            }
-            $m = Get-ModelEntry $t
-            if ($m -eq $null) {
-                Say-Fail "Unrecognized choice '$t'. Run the installer again and enter 1-5, 'all', or 'none'."
-                exit 1
-            }
-            if (-not $seen[$m.Key]) { $seen[$m.Key] = $true; $selectedModels += $m }
+        Write-Host "Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models."
+        $pick = Read-Host "Models to install [default: 1 (Qwen4-35B-A3B)]"
+        if ([string]::IsNullOrWhiteSpace($pick)) { $pick = "1" }
+    }
+    if ($pick -match '^\s*(none|skip)\s*$') { $SkipModel = $true }
+    else {
+        foreach ($t in ($pick -split '[,\s]+' | Where-Object { $_ })) {
+            if (-not (Add-Pick $t)) { Stop-Install "Unrecognized choice '$t'. Run the installer again and enter 1-5, 'all', or 'none'." }
         }
     }
+} elseif (-not $SkipModel) {
+    foreach ($t in $modelTokens) {
+        if (-not (Add-Pick $t)) { Stop-Install "Unknown model '$t'. Valid names: $(($script:ModelCatalog | ForEach-Object { $_.Key }) -join ', '), all" }
+    }
+    if ($modelTokens.Count -eq 0 -and $served.Count -eq 0 -and $RemoveModel.Count -eq 0) { [void](Add-Pick "qwen4") }
+}
+if ($RemoveModel.Count -gt 0 -and $served.Count -eq 0 -and $picks.Count -eq 0) { Stop-Install "That would leave no model. Add another one first, or uninstall. Nothing was changed." }
+# The picks join in the order of preference, after what is there. (Catalog order when they are fetched: the abliterated
+# Qwen4 is built from the standard one.)
+function Add-Picks {
+    foreach ($k in $script:HomeOrder) {
+        foreach ($m in $picks) {
+            if ($m.Key -ne $k -or (Get-Served $m) -ne $null) { continue }
+            $old = $null; foreach ($l in $lost) { if ($l.Model -eq $m) { $old = $l.Now } }      # its entry was there, its pack was not
+            [void]$served.Add(@{ Model = $m; Now = $old; Path = (Join-Path $modelsDir $m.FileName) })
+        }
+    }
+}
+Add-Picks
 
+# DeskDive: on when asked for, else as it was.
+function Get-Sighted { foreach ($k in $script:DeskDiveOrder) { foreach ($s in $served) { if ($s.Model -ne $null -and $s.Model.Key -eq $k) { $s } } } }
+function Write-DeskDiveModes([string]$Indent) {
+    Write-Host "${Indent}Mode step_confirm (set for a new DeskDive): it shows every action and waits for you to confirm it."
+    Write-Host "${Indent}Mode standard: it asks only before risky keys (Enter, Delete, Alt+F4), typed shell commands, and buttons it"
+    Write-Host "${Indent}finds by a label such as Send or Delete. A click aimed by position on the screen is NOT confirmed."
+    Write-Host "${Indent}To change it: install.ps1 -DeskDiveMode standard (or step_confirm), or execution_mode in deskdive.toml."
+}
+$deskDiveWas = ($state -ne $null -and [bool]$state.deskdive) -or ($state -eq $null -and (Test-Path -LiteralPath $deskdiveToml))
+$haveDeskDive = Test-Path -LiteralPath $deskdiveExe
+$enableDeskDive = $deskDiveWas
+$deskDiveAsked = $false
+if ($DeskDive) { $enableDeskDive = $true }
+elseif ($NoDeskDive) { $enableDeskDive = $false }
+elseif ((-not $NonInteractive) -and (-not $PSBoundParameters.ContainsKey("SkipModel")) -and $RemoveModel.Count -eq 0 -and $haveDeskDive -and $served.Count -gt 0) {
+    $deskDiveAsked = $true
     Write-Host ""
-    Write-Host "Optional: DeskDive v0.4.1 (native Rust desktop controller)" -ForegroundColor Cyan
-    Write-Host "  Gives Emerald local desktop observation and control (CLI/TUI + MCP server)"
-    Write-Host "  with physical takeover (move mouse/key to pause, Esc-Esc to stop, Confirm gate)."
-    Write-Host "  Compatible models (vision):  1. Qwen4-35B-A3B, 2. Qwen4 Abliterated,"
-    Write-Host "                               3. Muse Glimmer 1.5, 4. Mistral 5 Nano"
-    Write-Host "  Not compatible (text-only):  5. Nemotron-Labs Cascade-3 30B A3B"
-    $ddAns = Read-Host "Set up DeskDive desktop controller with Emerald? [y/N]"
-    $enableDeskDive = ($ddAns -match '^[yY]')
+    Write-Host "Optional: DeskDive v0.4.1, a desktop controller (native Rust; command line, window and MCP server)" -ForegroundColor Cyan
+    Write-Host "  The model looks at your screen, moves the mouse and types."
+    Write-Host "  Moving the mouse or pressing a key pauses it; Esc twice stops it."
+    Write-DeskDiveModes "  "
+    Write-Host "  It needs a model that can see: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano."
+    Write-Host "  Muse and Mistral 5 still think briefly before every step. Cascade-3 is text-only and does not work."
+    if ($deskDiveWas) { $enableDeskDive = ((Read-Host "Keep DeskDive set up? [Y/n]") -notmatch '^\s*[nN]') }
+    else { $enableDeskDive = ((Read-Host "Set up DeskDive with Emerald? [y/N]") -match '^\s*[yY]') }
+}
+if ($enableDeskDive -and -not $haveDeskDive) {
+    Say-Warn "bin\deskdive.exe is not in this folder, so DeskDive is not set up."
+    $enableDeskDive = $false
+}
+if ($enableDeskDive -and @(Get-Sighted).Count -eq 0) {
+    Say-Warn "DeskDive needs a model that can see, and none is installed or picked (Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano)."
+    if ($deskDiveAsked -and (Read-Host "Add #1 (Qwen4-35B-A3B) for DeskDive? [Y/n]") -notmatch '^\s*[nN]') {
+        [void](Add-Pick "qwen4"); Add-Picks
+    } else {
+        Say-Warn "DeskDive stays off. Add one of these models, then run the installer with -DeskDive."
+        $enableDeskDive = $false
+    }
+}
+$tomlText = if (Test-Path -LiteralPath $deskdiveToml) { [IO.File]::ReadAllText($deskdiveToml) } else { "" }
+$deskDiveItem = $null; $deskDiveChosen = $false
+if ($enableDeskDive) {
+    $sighted = @(Get-Sighted)
+    if ($DeskDiveModel) {
+        $deskDiveItem = Find-Served $DeskDiveModel
+        if ($deskDiveItem -eq $null) { Stop-Install "-DeskDiveModel '$DeskDiveModel' is not installed or picked. Nothing was changed." }
+        if (-not $sighted.Contains($deskDiveItem)) { Stop-Install "-DeskDiveModel '$DeskDiveModel' cannot see (text-only). Nothing was changed." }
+        $deskDiveChosen = $true
+    } else {
+        # a model chosen earlier, or written into deskdive.toml by hand, stays; otherwise the best one installed
+        $named = Get-TomlValue $tomlText "providers.emerald" "model"
+        if ($named -and ($state -eq $null -or [bool]$state.deskdiveModelChosen -or $named -cne [string]$state.deskdiveModel)) {
+            $s = Find-Served $named
+            if ($s -ne $null -and $sighted.Contains($s)) { $deskDiveItem = $s; $deskDiveChosen = $true }
+        }
+        if ($deskDiveItem -eq $null) { $deskDiveItem = $sighted[0] }
+    }
 }
 
-# Check DeskDive compatibility against the selected models.
-$visionModels = @($selectedModels | Where-Object { $_.DeskDive })
-$textOnlyModels = @($selectedModels | Where-Object { -not $_.DeskDive })
-if ($enableDeskDive) {
-    if (-not (Test-Path -LiteralPath $deskdiveExe)) {
-        Say-Warn "bin\deskdive.exe is not bundled in this folder. DeskDive config will be skipped."
-        $enableDeskDive = $false
-    } elseif ($selectedModels.Count -gt 0 -and $visionModels.Count -eq 0) {
-        Write-Host ""
-        Say-Warn "You enabled DeskDive, but only selected text-only model(s): $(($textOnlyModels | ForEach-Object { $_.Alias }) -join ', ')."
-        Say-Warn "DeskDive requires a vision-capable model (Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5, or Mistral 5 Nano)."
-        if ($interactive) {
-            $addQ4 = Read-Host "Add #1 (Qwen4-35B-A3B) so DeskDive has a vision model? [Y/n]"
-            if ($addQ4 -notmatch '^[nN]') {
-                $selectedModels = @($script:ModelCatalog[0]) + $selectedModels
-                $visionModels = @($selectedModels | Where-Object { $_.DeskDive })
-            }
+# The home model: -HomeModel, else one set in the config by hand, else one chosen earlier, else DeskDive's model, else the
+# order of preference.
+$homeItem = $null; $homeChosen = $false
+$homeNow = if ($current -ne $null) { [string]$current["server"]["home-model"] } else { "" }
+if ($HomeModel) {
+    $homeItem = Find-Served $HomeModel
+    if ($homeItem -eq $null) { Stop-Install "-HomeModel '$HomeModel' is not installed or picked. Nothing was changed." }
+    $homeChosen = $true
+}
+if ($homeItem -eq $null -and $homeNow -and -not $ResetConfig -and ($generated -eq $null -or $homeNow -cne [string]$generated["server"]["home-model"])) {
+    $homeItem = Find-Served $homeNow; $homeChosen = ($homeItem -ne $null)
+}
+if ($homeItem -eq $null -and $state -ne $null -and $state.homeChosen -and -not $ResetConfig) { $homeItem = Find-Served ([string]$state.homeChosen); $homeChosen = ($homeItem -ne $null) }
+if ($homeItem -eq $null) { $homeItem = $deskDiveItem }
+if ($homeItem -eq $null) { foreach ($k in $script:HomeOrder) { if ($homeItem -eq $null) { $homeItem = Find-Served $k } } }
+if ($homeItem -eq $null -and $served.Count -gt 0) { $homeItem = $served[0] }
+if ($modelsAsked -and -not $HomeModel -and $served.Count -gt 1) {
+    Write-Host ""
+    Write-Host "Home model: loaded at the start, and the one that answers when a request names no model." -ForegroundColor Cyan
+    Write-Host ("  Installed or picked: " + (($served | ForEach-Object { if ($_.Model -ne $null) { "$($_.Model.Number) $(Get-ServedName $_)" } else { Get-ServedName $_ } }) -join ", "))
+    $a = [string](Read-Host "Home model [default: $(Get-ServedName $homeItem)]")
+    if ($a.Trim()) {
+        $s = Find-Served $a
+        if ($s -eq $null) { Stop-Install "Unrecognized home model '$a'. Nothing was changed." }
+        $homeItem = $s; $homeChosen = $true
+    }
+}
+if ($enableDeskDive -and $served.Count -gt 1 -and $homeItem -ne $deskDiveItem) {
+    Say-Warn "DeskDive uses $(Get-ServedName $deskDiveItem), which is not the home model: after a pause of 60 s it is unloaded, and the next step waits 7 to 15 s for it."
+}
+
+# Context and image input per model: what was chosen before, then this run's switches or answers.
+$targets = @($served | Where-Object { $_.Model -ne $null -and ($picks.Count -eq 0 -or $picks.Contains($_.Model)) })
+foreach ($s in $served) {
+    if ($s.Model -eq $null) { continue }
+    $s.Context = "262k"; $s.Vision = [bool]$s.Model.Vision; $s.Forced = @()
+    if ($ResetConfig) { continue }
+    $old = if ($state -ne $null -and $state.choices -ne $null) { $state.choices.($s.Model.Key) } else { $null }
+    if ($old -ne $null -and $old.context) { $s.Context = [string]$old.context }
+    elseif ($s.Now -ne $null -and $script:LongContext.ContainsKey($s.Model.Key) -and [int64]$s.Now["max-context"] -ge 1048576) { $s.Context = "1m" }
+    if ($old -ne $null -and $old.vision -ne $null) { $s.Vision = [bool]$old.vision }
+}
+$diskGiB = if ($ResetConfig -or $state -eq $null -or -not $state.diskCacheGiB) { 0 } else { [int]$state.diskCacheGiB }      # 0: not chosen
+$askedVision = @{}
+if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $NoVision -or $DiskCacheGiB)) {
+    Write-Host ""
+    Write-Host "Advanced settings: context size, image input, conversation cache on disk." -ForegroundColor Cyan
+    if ((Read-Host "Change them? [y/N]") -match '^\s*[yY]') {
+        $long = @($targets | Where-Object { $script:LongContext.ContainsKey($_.Model.Key) })
+        if ($long.Count -gt 0) {
+            Write-Host "  1m: conversations of up to 1M tokens. The cache of each token is then stored in 4 bits (nvfp4) instead of 8, which"
+            Write-Host "  costs a little accuracy, and Qwen4 gets a 32 GiB conversation cache on disk."
+            $a = ([string](Read-Host ("Context for {0}: 262k or 1m [default: {1}]" -f (($long | ForEach-Object { Get-ServedName $_ }) -join ", "), $long[0].Context))).Trim()
+            if ($a -and $a -notin "262k", "1m") { Stop-Install "Unrecognized context '$a': 262k or 1m. Nothing was changed." }
+            if ($a) { $Context = $a.ToLowerInvariant() }
+        }
+        foreach ($s in $targets) {
+            if (-not $s.Model.VisionCost -or $s -eq $deskDiveItem) { continue }
+            $yn = if ($s.Vision) { "[Y/n]" } else { "[y/N]" }
+            $a = Read-Host "Image input for $(Get-ServedName $s) (takes $($s.Model.VisionCost))? $yn"
+            if ($a -match '^\s*[yYnN]') { $askedVision[$s.Model.Key] = ($a -match '^\s*[yY]') }
+        }
+        $a = ([string](Read-Host "Conversation cache on disk in GiB, per model [default: $(if ($diskGiB) { $diskGiB } else { "$($script:DefaultDiskGiB), 32 with Qwen4 at 1m" })]")).Trim()
+        if ($a) {
+            if ($a -notmatch '^\d{1,4}$' -or [int]$a -lt 1) { Stop-Install "Unrecognized size '$a': a whole number of GiB. Nothing was changed." }
+            $DiskCacheGiB = [int]$a
         }
     }
+}
+foreach ($s in $targets) {
+    if ($Context) {
+        if ($script:LongContext.ContainsKey($s.Model.Key)) {
+            $s.Context = $Context
+            $s.Forced += @("max-context", "kv", "spec", "embedding-gpu") + @($script:LongContext[$s.Model.Key].Extra.Keys)
+        } elseif ($Context -eq "1m") { Say-Warn "$(Get-ServedName $s) has no 1M setting here; it stays at 262K." }
+    }
+    $v = $null
+    if ($Vision) { $v = $true } elseif ($NoVision) { $v = $false } elseif ($askedVision.ContainsKey($s.Model.Key)) { $v = $askedVision[$s.Model.Key] }
+    if ($v -ne $null) {
+        if (-not $s.Model.VisionCost) { if ($v) { Say-Warn "$(Get-ServedName $s) is text-only: no image input." } }
+        else { $s.Vision = $v; $s.Forced += @("vision", "resident-budget-gib") }
+    }
+}
+if ($deskDiveItem -ne $null -and $NoVision -and $targets.Contains($deskDiveItem)) { Say-Warn "DeskDive needs image input on $(Get-ServedName $deskDiveItem), so it stays on there." }
+if ($DiskCacheGiB -gt 0) { $diskGiB = $DiskCacheGiB }
+$diskCache = $diskGiB
+if ($diskCache -eq 0) {
+    $diskCache = $script:DefaultDiskGiB
+    foreach ($s in $served) { if ($s.Model -ne $null -and $s.Context -eq "1m") { $diskCache = [Math]::Max($diskCache, $script:LongContext[$s.Model.Key].DiskCacheGiB) } }
 }
 
 Write-Host ""
-if ($selectedModels.Count -eq 0) {
-    Say-Ok "Selected models: none (runtime setup only)"
+if ($served.Count -eq 0) {
+    Say-Ok "Models: none (runtime setup only)"
 } else {
-    $names = ($selectedModels | ForEach-Object {
-        $dd = if ($_.DeskDive) { "DeskDive OK" } else { "text-only" }
-        "$($_.Alias) [$dd]"
-    }) -join ", "
-    Say-Ok "Selected models: $names"
+    Say-Ok ("Models: " + (($served | ForEach-Object {
+        $n = Get-ServedName $_
+        if ($picks.Contains($_.Model)) { "$n (picked)" } else { "$n (installed)" }
+    }) -join ", "))
 }
-if ($enableDeskDive) {
-    $ddTargets = if ($visionModels.Count -gt 0) { ($visionModels | ForEach-Object { $_.Alias }) -join ", " } else { "none selected yet" }
-    Say-Ok "DeskDive desktop controller: ENABLED (compatible selected models: $ddTargets)"
-} else {
-    Say-Ok "DeskDive desktop controller: not enabled (re-run installer with -DeskDive anytime)"
+if ($state -ne $null -or $generated -ne $null) {
+    foreach ($l in $lost) {
+        if ($l.Model -ne $null -and (Get-Served $l.Model) -ne $null) { continue }
+        Say-Warn "'$($l.Now['model'])' is in basalt_config.json but not on the disk; its entry is taken out. Pick the model again to download it."
+    }
 }
+foreach ($m in $script:ModelCatalog) {
+    if ((Get-Served $m) -eq $null -and $served.Count -gt 0 -and (Test-PackSize (Join-Path $modelsDir $m.FileName) $m)) {
+        Say-Ok "$($m.Alias) is in models\ but not served; -Models $($m.Key) adds it without a download"
+    }
+}
+foreach ($m in $picks) { if ($m.LicenseLine) { Say-Ok $m.LicenseLine } }
+if ($enableDeskDive) { Say-Ok "DeskDive desktop controller: on, with $(Get-ServedName $deskDiveItem)" }
+else { Say-Ok "DeskDive desktop controller: off (install.ps1 -DeskDive turns it on)" }
 Write-Host ""
 
 # ---------------------------------------------------------------- 1. checks
 Write-Host "Step 1: checking this computer" -ForegroundColor Cyan
 $fatal = $false
 
-$arch = $env:PROCESSOR_ARCHITECTURE
-try { $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() } catch { }
-if ($arch -match "Arm64|ARM64") { Say-Ok "Windows on ARM64" }
+# The machine's own architecture. PROCESSOR_ARCHITECTURE and OSArchitecture both say x64 under an x64 terminal on ARM64.
+$arch = ""
+try { $arch = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment").PROCESSOR_ARCHITECTURE } catch { }
+if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
+if ($arch -match "ARM64") { Say-Ok "Windows on ARM64" }
 else { Say-Fail "This is Windows for $arch. Emerald needs Windows 11 on Arm (the RTX Spark N1X laptops). It will not run here."; $fatal = $true }
 
 $gpuRows = @()
@@ -271,72 +474,84 @@ $ramBytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
 if ($ramBytes / 1GB -lt 20) { Say-Warn ("Windows sees only {0:N0} GB of RAM (the GPU's share is not counted). Emerald needs roughly 20 GB or more for itself; with less, lower max-context in basalt_config.json." -f ($ramBytes / 1GB)) }
 else { Say-Ok ("RAM: {0:N0} GB" -f ($ramBytes / 1GB)) }
 
-# Compute disk space needed across all selected models, accounting for already-complete packs, partial .part files,
-# hard-links on the same volume, SC117 delta patching, and Cascade-3 temporary BF16 conversion headroom.
+# What is still to do for each pack, and the disk space it takes: what is there already, partial downloads, hard links,
+# the abliterated delta, the checkpoint Cascade-3 is converted from, and the table copy the engine writes at the first start.
 $needBytes = [int64](1GB)   # runtime + cuBLAS + .venv + safety margin
+$tableBytes = [int64]0; $tableFor = @()
 $modelPlan = @()
-$qwen4SelectedOrPresent = @($selectedModels | Where-Object { $_.Key -eq "qwen4" }).Count -gt 0 -or (Test-Path -LiteralPath (Join-Path $modelsDir "Qwen4-35B-A3B-NVFP4.basalt"))
-
-foreach ($m in $selectedModels) {
+$q4 = $script:ModelCatalog[0]
+$q4Path = Join-Path $modelsDir $q4.FileName
+foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Qwen4 is built from the standard one
+    $s = Get-Served $m
+    if ($s -eq $null) { continue }
     $dest = Join-Path $modelsDir $m.FileName
-    $verified = Test-VerifiedStamp $dest $m
-    $existsRightSize = (Test-Path -LiteralPath $dest) -and (
-        ($m.Kind -eq "pack" -and (Get-Item -LiteralPath $dest).Length -eq $m.Size) -or
-        ($m.Kind -eq "convert" -and (Get-Item -LiteralPath $dest).Length -ge 1GB -and (Test-BasaltMagic $dest))
-    )
-    $srcFile = Find-SourcePack $Source $m
-    $action = "download"
-    $addBytes = [int64]0
+    $picked = $picks.Contains($m)
     $partPath = $dest + ".part"
     $partBytes = if (Test-Path -LiteralPath $partPath) { [int64](Get-Item -LiteralPath $partPath).Length } else { [int64]0 }
-
-    if ($verified) {
-        $action = "present-verified"
-    } elseif ($existsRightSize) {
-        $action = "present-unverified"
-    } elseif ($srcFile) {
-        $sameVol = ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($srcFile)) -ieq [IO.Path]::GetPathRoot($root))
-        if ($Link -and $sameVol) { $action = "link"; $addBytes = 0 }
-        else { $action = "copy"; $addBytes = (Get-Item -LiteralPath $srcFile).Length }
-    } elseif ($m.Kind -eq "convert") {
-        $action = "convert"
-        $bf16Dir = Join-Path $modelsDir ".cascade3-bf16"
-        $haveBf16 = [int64]0
-        if (Test-Path -LiteralPath $bf16Dir) {
-            $haveBf16 = [int64]((Get-ChildItem -LiteralPath $bf16Dir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
-        }
-        $remBf16 = [Math]::Max([int64]0, $m.SourceBytes - $haveBf16)
-        $addBytes = $remBf16 + $m.Size + [int64](2GB)
-    } else {
-        $action = "download"
-        $addBytes = [Math]::Max([int64]0, $m.Size - $partBytes) + [int64](2GB)
-        if ($m.Key -eq "qwen4-abliterated" -and $qwen4SelectedOrPresent) {
-            # Delta patch writes the 34.4 GB destination plus temporary 4.2 GB delta file.
-            $deltaPart = Join-Path $dlDir "basalt-p3-delta.bin.part"
-            $deltaHave = if (Test-Path -LiteralPath $deltaPart) { [int64](Get-Item -LiteralPath $deltaPart).Length } else { [int64]0 }
-            $addBytes = $m.Size + [Math]::Max([int64]0, $m.DeltaSize - $deltaHave) + [int64](1GB)
+    $srcFile = $null; $addBytes = [int64]0
+    if ($s.Path -ine $dest) { $action = "elsewhere" }                     # the config names the pack in another folder
+    elseif ($SkipModel -and -not $Verify) { $action = "keep" }
+    elseif (Test-PackSize $dest $m) {
+        $action = switch (Get-PackState $dest $m) { "verified" { "verified" } "header" { "header" } default { "unchecked" } }
+    } elseif (-not $picked) { $action = "wrong-size" }
+    else {
+        $srcFile = Find-SourcePack $m
+        if ($Source -and $srcFile -eq $null) { Say-Warn "$($m.FileName) is not in -Source '$Source'; it will be downloaded." }
+        if ($srcFile -ne $null) {
+            $sameVol = ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($srcFile)) -ieq [IO.Path]::GetPathRoot($root))
+            if ($Link -and -not $sameVol) { Say-Warn "-Link works only within one drive; $($m.FileName) is on another one and will be copied." }
+            if ($Link -and $sameVol) { $action = "link" }
+            else { $action = "copy"; $addBytes = (Get-Item -LiteralPath $srcFile).Length }
+        } elseif ($m.Kind -eq "convert") {
+            $action = "convert"
+            $bf16Dir = Join-Path $modelsDir ".cascade3-bf16"
+            $haveBf16 = [int64]0
+            if (Test-Path -LiteralPath $bf16Dir) {
+                $haveBf16 = [int64]((Get-ChildItem -LiteralPath $bf16Dir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+            }
+            $addBytes = [Math]::Max([int64]0, $m.SourceBytes - $haveBf16) + $m.Size + [int64](2GB)
+        } else {
+            $action = "download"
+            $addBytes = [Math]::Max([int64]0, $m.Size - $partBytes) + [int64](2GB)
+            if ($m.Key -eq "qwen4-abliterated" -and ((Get-Served $q4) -ne $null -or (Test-PackSize $q4Path $q4))) {
+                # the delta writes the 34.4 GB pack from the installed Qwen4 and a temporary 4.2 GB file
+                $deltaPart = Join-Path $dlDir "basalt-p3-delta.bin.part"
+                $deltaHave = if (Test-Path -LiteralPath $deltaPart) { [int64](Get-Item -LiteralPath $deltaPart).Length } else { [int64]0 }
+                $addBytes = $m.Size + [Math]::Max([int64]0, $m.DeltaSize - $deltaHave) + [int64](1GB)
+            }
         }
     }
     $needBytes += $addBytes
-    $modelPlan += [ordered]@{ Model = $m; Dest = $dest; Src = $srcFile; Action = $action; NeedBytes = $addBytes }
+    if ($m.NgramBytes -gt 0 -and $action -ne "elsewhere" -and -not (Test-Path -LiteralPath ($dest + ".ngram")) -and
+        -not ($action -eq "link" -and (Test-Path -LiteralPath ($srcFile + ".ngram")))) { $tableBytes += $m.NgramBytes; $tableFor += $m.Alias }
+    $modelPlan += @{ Model = $m; Dest = $dest; Src = $srcFile; Action = $action }
 }
 
-if ($Source -and ($selectedModels.Count -gt 0)) {
-    $anyFound = @($modelPlan | Where-Object { $_.Src -ne $null -or $_.Action -like "present-*" }).Count -gt 0
-    if (-not $anyFound) {
-        Say-Warn "-Source '$Source' did not contain any of the selected pack files; missing models will be downloaded from Hugging Face."
-    }
-}
-
-$needGB = [Math]::Ceiling($needBytes / 1GB)
+$wantBytes = $needBytes
+if ($tableBytes -gt 0) { $wantBytes += $tableBytes + $script:TableFloorBytes }
+$needGB = [Math]::Ceiling($wantBytes / 1GB)
 $drive = Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).Substring(0, 1)) -ErrorAction SilentlyContinue
 if ($drive -ne $null) {
     $freeGB = $drive.Free / 1GB
-    if ($freeGB -lt $needGB) {
+    if ($drive.Free -lt $needBytes) {
         Say-Fail ("Only {0:N1} GB is free on {1}: and this selection needs about {2} GB. Free some space, pick fewer models, or move the Emerald folder to a bigger drive." -f $freeGB, $drive.Name, $needGB)
         $fatal = $true
     } else {
-        Say-Ok ("free disk space: {0:N0} GB (need about {1} GB)" -f $freeGB, $needGB)
+        if ($drive.Free -lt $wantBytes) {
+            Say-Warn ("Only {0:N1} GB is free on {1}: and this selection needs about {2} GB. It will run, but {3} reads new text 21 to 34% slower when the disk has no room for its table (11.5 GB, written at the first start while 4 GB stay free)." -f $freeGB, $drive.Name, $needGB, ($tableFor -join " and "))
+        } else { Say-Ok ("free disk space: {0:N0} GB (need about {1} GB)" -f $freeGB, $needGB) }
+        if ($tableBytes -gt 0) { Say-Ok ("  of that, {0:N1} GB is written beside the pack at the first start (the table copy of {1}), and 4 GB stay free" -f ($tableBytes / 1e9), ($tableFor -join " and ")) }
+    }
+}
+$cacheModels = @($served | Where-Object { $_.Model -ne $null }).Count
+if ($cacheModels -gt 0 -and $diskCache -gt $script:DefaultDiskGiB) {
+    $cacheDrive = Get-PSDrive -Name $env:USERPROFILE.Substring(0, 1) -ErrorAction SilentlyContinue
+    if ($cacheDrive -ne $null) {
+        $left = $cacheDrive.Free / 1GB
+        if ($drive -ne $null -and $cacheDrive.Name -ieq $drive.Name) { $left -= $wantBytes / 1GB }
+        $line = "the conversation cache may grow to {0} GiB per model in {1} ({2} for {3} model(s))" -f $diskCache, (Join-Path $env:USERPROFILE ".cache\basalt"), "$($diskCache * $cacheModels) GiB", $cacheModels
+        if ($left -lt $diskCache * $cacheModels) { Say-Warn ("$line, and only {0:N0} GB is left for it on {1}:. A smaller one: -DiskCacheGiB 8" -f [Math]::Max(0, $left), $cacheDrive.Name) }
+        else { Say-Ok $line }
     }
 }
 if ($fatal) { Write-Host ""; Say-Fail "Fix the problems above and run the installer again. Nothing was changed."; exit 1 }
@@ -444,326 +659,373 @@ else {
 Write-Host ""
 Write-Host "Step 4: model packs" -ForegroundColor Cyan
 
-function Verify-And-Quarantine([string]$Path, $Model) {
-    if ($Model.Hashes.Count -eq 0) {
-        if (-not (Test-BasaltMagic $Path)) {
-            $bad = (Split-Path -Leaf $Path) + ".bad-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+# A pack counts as installed only after this. $Path is the file to look at, $Dest its place in models\; a file that has
+# another name so far gets its own here, after its hash was right. $OnBad says what becomes of a wrong one: "delete" (this
+# run fetched it), "unlink" (this run linked it; the source stays) or "aside" (it was there: renamed to .bad-<time>).
+function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad) {
+    $why = ""
+    if (-not (Test-BasaltMagic $Path)) { $why = "is not a .basalt pack (wrong header)" }
+    elseif (-not (Test-PackSize $Path $Model)) { $why = "has $((Get-Item -LiteralPath $Path).Length) bytes instead of $($Model.Size)" }
+    elseif ($Model.Hashes.Count -gt 0) {
+        $gb = (Get-Item -LiteralPath $Path).Length / 1GB
+        $low = [Math]::Max(1, [Math]::Round($gb / 40))
+        Say-Do ("hashing {0} ({1}) to compare it with its pinned SHA-256: once, about {2} to {3} minutes" -f $Model.FileName, (Format-GB ($gb * 1GB)), $low, ($low * 3))
+        $h = Get-LargeFileSha256 $Path
+        if ($Model.Hashes -notcontains $h) { $why = "has SHA-256 $h, which is not the pinned one" }
+    }
+    if ($why) {
+        if ($OnBad -eq "aside") {
+            $bad = (Split-Path -Leaf $Dest) + ".bad-" + (Get-Date -Format "yyyyMMdd-HHmmss")
             Rename-Item -LiteralPath $Path -NewName $bad
-            Say-Fail "$($Model.FileName) does not have a valid BASALTMF header. Moved aside as $bad."
-            return $false
+            $then = "Moved aside as $bad (delete it when you want); run the installer again to download the right one."
+        } else {
+            Remove-Item -LiteralPath $Path -Force
+            $then = if ($OnBad -eq "unlink") { "The link was removed; the file it came from was not touched." } else { "It was deleted; run the installer again." }
         }
-        $h = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-        Save-VerifiedStamp $Path $h
-        Say-Ok "verified $($Model.FileName) (sha256 $($h.Substring(0,12))...)"
-        return $true
+        Say-Fail "$($Model.FileName) $why. $then"
+        return $false
     }
-    Say-Do ("hashing {0} ({1}): this may take a few minutes, please wait" -f $Model.FileName, (Format-GB (Get-Item -LiteralPath $Path).Length))
-    $h = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($Model.Hashes -contains $h) {
-        Save-VerifiedStamp $Path $h
-        Say-Ok "SHA-256 verified ($h)"
-        return $true
+    if ($Path -ine $Dest) { Move-Item -LiteralPath $Path -Destination $Dest }
+    if ($Model.Hashes.Count -gt 0) {
+        Save-VerifiedStamp $Dest $h
+        Say-Ok "verified: the SHA-256 is the pinned one ($h)"
+    } else {
+        Save-VerifiedStamp $Dest "" "header"
+        Say-Ok "header and size look right; there is no pinned hash for $($Model.FileName) yet, so its content was not checked"
     }
-    # Quarantine damaged/wrong pack so a re-run never accepts it by size alone.
-    $bad = (Split-Path -Leaf $Path) + ".bad-" + (Get-Date -Format "yyyyMMdd-HHmmss")
-    Rename-Item -LiteralPath $Path -NewName $bad
-    Say-Fail "SHA-256 is $h, which does not match the pinned hash for $($Model.FileName). Moved aside as $bad; run the installer again to re-download."
+    return $true
+}
+# Another file has the pack's name (it is not the pack: its size is wrong). It is renamed, not deleted.
+function Move-OtherAside([string]$Dest) {
+    if (-not (Test-Path -LiteralPath $Dest)) { return }
+    $aside = (Split-Path -Leaf $Dest) + ".other-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+    Rename-Item -LiteralPath $Dest -NewName $aside
+    Say-Warn "models\ already held another file named $(Split-Path -Leaf $Dest); renamed to $aside"
+}
+# The installed standard Qwen4 is the one the abliterated delta was made from.
+function Test-DeltaBase($Model) {
+    if (-not (Test-PackSize $q4Path $q4)) { return $false }
+    if ((Get-PackState $q4Path $q4) -eq "verified") { $h = [string](Get-VerifiedStore)[$q4.FileName].sha256 }
+    else {
+        Say-Do "hashing $($q4.FileName) (a few minutes) to see whether the 4.2 GB delta applies to it"
+        $h = Get-LargeFileSha256 $q4Path
+        if ($q4.Hashes -contains $h) { Save-VerifiedStamp $q4Path $h }
+    }
+    if ($h -ieq $Model.DeltaBaseHash) { return $true }
+    Say-Warn "the installed Qwen4 is not the revision the 4.2 GB delta was made from, so the whole pack is downloaded"
     return $false
 }
 
-if ($modelPlan.Count -eq 0) {
-    Say-Ok "skipped (no models selected). Run the installer again anytime to download models."
-} else {
-    foreach ($item in $modelPlan) {
-        $m = $item.Model
-        $dest = $item.Dest
-        $srcFile = $item.Src
-        $act = $item.Action
-        Write-Host ""
-        Write-Host ("  -> {0} ({1})" -f $m.Label, $m.FileName) -ForegroundColor White
+if ($modelPlan.Count -eq 0) { Say-Ok "skipped (no models). Run the installer again anytime to add models." }
+foreach ($item in $modelPlan) {
+    $m = $item.Model; $dest = $item.Dest; $srcFile = $item.Src; $act = $item.Action
+    $part = $dest + ".part"
+    Write-Host ""
+    Write-Host ("  -> {0} ({1})" -f $m.Label, $m.FileName) -ForegroundColor White
 
-        if ($act -eq "present-verified") {
-            if ($Verify) {
-                if (-not $DryRun) { if (-not (Verify-And-Quarantine $dest $m)) { exit 1 } }
-                else { Say-Dry "re-hash $dest" }
-            } else {
-                Say-Ok "already installed and verified in models\"
-            }
-            continue
-        }
-
-        if ($act -eq "present-unverified") {
-            if ($DryRun) {
-                if ($Verify -or $m.Hashes.Count -gt 0) { Say-Dry "verify existing $dest (hash check) and record stamp" }
-                else { Say-Dry "check BASALTMF header on existing $dest" }
-            } else {
-                if ($Verify) {
-                    if (-not (Verify-And-Quarantine $dest $m)) { exit 1 }
-                } else {
-                    # Unstamped existing file with matching size: check magic header; recommend -Verify for full SHA-256.
-                    if (-not (Test-BasaltMagic $dest)) {
-                        $bad = (Split-Path -Leaf $dest) + ".bad-" + (Get-Date -Format "yyyyMMdd-HHmmss")
-                        Rename-Item -LiteralPath $dest -NewName $bad
-                        Say-Fail "$($m.FileName) in models\ is not a valid BASALTMF pack (moved aside as $bad). Re-run to download."
-                        exit 1
-                    }
-                    Say-Ok "already present in models\ with expected size and header (add -Verify to hash it)"
-                }
-            }
-            continue
-        }
-
-        if ($act -eq "link" -or $act -eq "copy") {
-            if ($DryRun) {
-                Say-Dry "$act $srcFile -> $dest"
-                continue
-            }
-            if ($m.Kind -eq "pack" -and (Get-Item -LiteralPath $srcFile).Length -ne $m.Size) {
-                Say-Fail "$srcFile is not $($m.Size) bytes, so it is not the expected $($m.FileName) pack."
-                exit 1
-            }
-            New-Item -ItemType Directory -Force $modelsDir | Out-Null
-            if (Test-Path -LiteralPath $dest) {
-                $aside = (Split-Path -Leaf $dest) + ".other-" + (Get-Date -Format "yyyyMMdd-HHmmss")
-                Rename-Item -LiteralPath $dest -NewName $aside
-                Say-Warn "models\ already held another file named $($m.FileName); renamed to $aside"
-            }
-            if ($act -eq "link") {
-                try {
-                    New-Item -ItemType HardLink -Path $dest -Target $srcFile | Out-Null
-                    Say-Ok "hard-linked $srcFile (no extra disk space)"
-                } catch {
-                    Say-Warn "hard link failed ($($_.Exception.Message)); copying instead"
-                    $act = "copy"
-                }
-            }
-            if ($act -eq "copy") {
-                Say-Do ("copying {0}, please wait" -f (Format-GB (Get-Item -LiteralPath $srcFile).Length))
-                Copy-Item -LiteralPath $srcFile -Destination $dest
-                Say-Ok "copied"
-            }
-            if ($Verify) {
-                if (-not (Verify-And-Quarantine $dest $m)) { exit 1 }
-            } elseif (Test-BasaltMagic $dest) {
-                if ($m.Hashes.Count -eq 0) { Save-VerifiedStamp $dest "source-magic-ok" }
-            } else {
-                $bad = (Split-Path -Leaf $dest) + ".bad-" + (Get-Date -Format "yyyyMMdd-HHmmss")
-                Rename-Item -LiteralPath $dest -NewName $bad
-                Say-Fail "Copied file is not a valid BASALTMF pack (moved aside as $bad)."
-                exit 1
-            }
-            continue
-        }
-
-        if ($act -eq "convert") {
-            if ($DryRun) {
-                Say-Dry "download $($m.Repo) @ $($m.Revision.Substring(0,8)) (~58.8 GB BF16), convert locally via tools\convert\convert.py to $dest (19.7 GB), then delete temporary BF16 shards"
-                continue
-            }
-            New-Item -ItemType Directory -Force $modelsDir | Out-Null
-            if (Test-Path -LiteralPath $dest) {
-                $aside = (Split-Path -Leaf $dest) + ".other-" + (Get-Date -Format "yyyyMMdd-HHmmss")
-                Rename-Item -LiteralPath $dest -NewName $aside
-                Say-Warn "models\ already held another file named $($m.FileName); renamed to $aside"
-            }
-            Say-Do "downloading $($m.Repo) BF16 checkpoint (~58.8 GB, resumable) and converting to NVFP4 .basalt (~8 min)..."
-            & $venvPy -I (Join-Path $PSScriptRoot "cascade3-fetch.py") $m.Repo $m.Revision $root $dest
-            if ($LASTEXITCODE -ne 0) {
-                Say-Fail "Cascade-3 download/conversion did not finish. Run the installer again to resume."
-                exit 1
-            }
-            if (-not (Verify-And-Quarantine $dest $m)) { exit 1 }
-            continue
-        }
-
-        # Standard pack download (with SC117 delta optimization when standard Qwen4 e986e975 is already present!)
-        $usedDelta = $false
-        $q4Path = Join-Path $modelsDir "Qwen4-35B-A3B-NVFP4.basalt"
-        if ($m.Key -eq "qwen4-abliterated" -and (Test-Path -LiteralPath $q4Path)) {
-            $store = Get-VerifiedStore
-            $q4CanDelta = $false
-            if ($store.ContainsKey("Qwen4-35B-A3B-NVFP4.basalt") -and ([string]$store["Qwen4-35B-A3B-NVFP4.basalt"].sha256 -ieq $m.DeltaBaseHash)) {
-                $q4CanDelta = $true
-            }
-            if ($q4CanDelta) {
-                $usedDelta = $true
-                if ($DryRun) {
-                    Say-Dry "download 4.2 GB SC117 delta patch from $($m.Repo) @ $($m.Revision.Substring(0,8)) and patch $q4Path -> $dest"
-                    continue
-                }
-                Say-Do "standard Qwen4 (e986e975) is installed: using 4.2 GB delta patch instead of 34.4 GB full download"
-                New-Item -ItemType Directory -Force $dlDir | Out-Null
-                $deltaBin = Join-Path $dlDir "basalt-p3-delta.bin"
-                $deltaPy = Join-Path $dlDir "apply_basalt_delta.py"
-                $deltaUrl = "https://huggingface.co/$($m.Repo)/resolve/$($m.Revision)/$($m.DeltaFile)"
-                $scriptUrl = "https://huggingface.co/$($m.Repo)/resolve/$($m.Revision)/$($m.DeltaScript)"
-                Get-Download $scriptUrl $deltaPy 0
-                Get-Download $deltaUrl $deltaBin $m.DeltaSize
-                $dh = (Get-FileHash -LiteralPath $deltaBin -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ($dh -ine $m.DeltaHash) {
-                    Remove-Item -LiteralPath $deltaBin -Force
-                    Say-Fail "SC117 delta SHA-256 mismatch ($dh). Deleted delta; run the installer again."
-                    exit 1
-                }
-                Say-Ok "SC117 delta SHA-256 verified"
-                Say-Do "applying binary delta to build $($m.FileName)..."
-                & $venvPy -I $deltaPy --src $q4Path --patch $deltaBin --dst $dest
-                if ($LASTEXITCODE -ne 0) {
-                    Say-Fail "Applying SC117 delta failed (exit $LASTEXITCODE)."
-                    exit 1
-                }
-                Remove-Item -LiteralPath $deltaBin -Force -ErrorAction SilentlyContinue
-                Remove-Item -LiteralPath $deltaPy -Force -ErrorAction SilentlyContinue
-                if (-not (Verify-And-Quarantine $dest $m)) { exit 1 }
-            }
-        }
-
-        if (-not $usedDelta) {
-            $url = "https://huggingface.co/$($m.Repo)/resolve/$($m.Revision)/$($m.FileName)"
-            if ($DryRun) {
-                Say-Dry "download $($m.FileName) ($($m.SizeText)) from $($m.Repo) @ $($m.Revision.Substring(0,8)) into models\ (resumable), then verify size & SHA-256"
-                continue
-            }
-            Say-Do ("downloading {0} ({1}) from Hugging Face (Ctrl+C safe; re-running resumes)" -f $m.FileName, $m.SizeText)
-            New-Item -ItemType Directory -Force $modelsDir | Out-Null
-            if (Test-Path -LiteralPath $dest) {
-                $aside = (Split-Path -Leaf $dest) + ".other-" + (Get-Date -Format "yyyyMMdd-HHmmss")
-                Rename-Item -LiteralPath $dest -NewName $aside
-                Say-Warn "models\ already held a file of another size named $($m.FileName); renamed to $aside"
-            }
-            try {
-                Get-Download $url $dest $m.Size
-            } catch {
-                Say-Warn "direct download failed ($($_.Exception.Message)); falling back to huggingface_hub"
-                # Delete partial HTTP file before fallback so disk usage does not double (D6).
-                $part = $dest + ".part"
-                if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
-                & $venvPy -I (Join-Path $PSScriptRoot "hf-fetch.py") $m.Repo $m.FileName $m.Revision $modelsDir
-                if ($LASTEXITCODE -ne 0) {
-                    Say-Fail "download of $($m.FileName) did not finish. Check your internet connection and run the installer again."
-                    exit 1
-                }
-            }
-            if ((Get-Item -LiteralPath $dest).Length -ne $m.Size) {
-                $bad = (Split-Path -Leaf $dest) + ".bad-" + (Get-Date -Format "yyyyMMdd-HHmmss")
-                Rename-Item -LiteralPath $dest -NewName $bad
-                Say-Fail "downloaded $($m.FileName) has the wrong size (moved aside as $bad)."
-                exit 1
-            }
-            if (-not (Verify-And-Quarantine $dest $m)) { exit 1 }
-        }
+    if ($act -eq "elsewhere") { Say-Ok "served from $((Get-Served $m).Path) (your setting); not checked"; continue }
+    if ($act -eq "keep") { Say-Ok "in models\, not looked at (-SkipModel)"; continue }
+    if ($act -eq "wrong-size") { Say-Warn "the file in models\ does not have the pack's size, so it is damaged or another version. To replace it: -Models $($m.Key)"; continue }
+    if ($act -eq "verified" -and -not $Verify) { Say-Ok "already installed and verified in models\"; continue }
+    if ($act -eq "header" -and -not $Verify) { Say-Ok "already in models\ (only its header was checked: there is no pinned hash for it yet)"; continue }
+    if ($act -in "verified", "header", "unchecked") {
+        if ($DryRun) { Say-Dry "check $dest (header, size and pinned SHA-256)" }
+        elseif (-not (Confirm-Pack $dest $dest $m "aside")) { exit 1 }
+        continue
     }
+
+    if ($act -in "link", "copy") {
+        $table = $srcFile + ".ngram"
+        $linkTable = $act -eq "link" -and $m.NgramBytes -gt 0 -and (Test-Path -LiteralPath $table) -and -not (Test-Path -LiteralPath ($dest + ".ngram"))
+        if ($DryRun) {
+            Say-Dry "$act $srcFile -> $dest, then check its SHA-256"
+            if ($linkTable) { Say-Dry "link $table as well" }
+            continue
+        }
+        if (-not (Test-PackSize $srcFile $m)) { Stop-Install "$srcFile has $((Get-Item -LiteralPath $srcFile).Length) bytes, so it is not the $($m.FileName) this installer expects ($($m.Size) bytes)." }
+        New-Item -ItemType Directory -Force $modelsDir | Out-Null
+        Move-OtherAside $dest
+        if ($act -eq "link") {
+            try {
+                New-Item -ItemType HardLink -Path $dest -Target $srcFile | Out-Null
+                Say-Ok "hard-linked $srcFile (no extra disk space)"
+            } catch {
+                Say-Warn "hard link failed ($($_.Exception.Message)); copying instead"
+                $act = "copy"
+            }
+        }
+        if ($act -eq "copy") {
+            $tmp = $dest + ".copying"
+            Say-Do ("copying {0}, please wait" -f (Format-GB (Get-Item -LiteralPath $srcFile).Length))
+            Copy-Item -LiteralPath $srcFile -Destination $tmp -Force
+            if (-not (Confirm-Pack $tmp $dest $m "delete")) { exit 1 }
+        } elseif (-not (Confirm-Pack $dest $dest $m "unlink")) { exit 1 }
+        if ($linkTable -and $act -eq "link") {
+            try { New-Item -ItemType HardLink -Path ($dest + ".ngram") -Target $table | Out-Null; Say-Ok "hard-linked its table copy too (saves 11.5 GB and writing it at the first start)" }
+            catch { Say-Warn "the table copy $table could not be linked ($($_.Exception.Message)); the first start writes a new one" }
+        }
+        continue
+    }
+
+    if ($act -eq "convert") {
+        if ($DryRun) {
+            Say-Dry "download $($m.Repo) @ $($m.Revision.Substring(0,8)) (63 GB BF16), convert it with tools\convert\convert.py to $dest (19.7 GB), then delete the download"
+            continue
+        }
+        New-Item -ItemType Directory -Force $modelsDir | Out-Null
+        Move-OtherAside $dest
+        if ((Test-PackSize $part $m) -and (Test-BasaltMagic $part)) { Say-Ok "the conversion was finished by an earlier run" }
+        else {
+            Say-Do "downloading $($m.Repo) (63 GB, goes on where it stopped) and converting it to NVFP4 (about 8 minutes)..."
+            $fetch = @("-I", (Join-Path $PSScriptRoot "cascade3-fetch.py"), $m.Repo, $m.Revision, $root, $part)
+            if ($m.Hashes.Count -gt 0) { $fetch += @("--sha256", $m.Hashes[0]) }      # checked before the 63 GB are deleted
+            & $venvPy $fetch
+            if ($LASTEXITCODE -ne 0) { Stop-Install "The Cascade-3 download or conversion did not finish; the reason is above. Run the installer again to go on." }
+        }
+        if (-not (Confirm-Pack $part $dest $m "aside")) { exit 1 }
+        continue
+    }
+
+    # A pack from Hugging Face: the abliterated one as a delta on the installed Qwen4 when that is the right revision.
+    $url = "https://huggingface.co/$($m.Repo)/resolve/$($m.Revision)/"
+    if ($DryRun) {
+        if ($m.Key -eq "qwen4-abliterated" -and ((Get-Served $q4) -ne $null -or (Test-PackSize $q4Path $q4))) { Say-Dry "download the 4.2 GB delta from $($m.Repo) and apply it to $q4Path (the whole 34.4 GB pack when that is another revision)" }
+        else { Say-Dry "download $($m.FileName) ($(Format-GB $m.Size)) from $($m.Repo) @ $($m.Revision.Substring(0,8)) into models\ (resumable), then check its SHA-256" }
+        continue
+    }
+    New-Item -ItemType Directory -Force $modelsDir, $dlDir | Out-Null
+    Move-OtherAside $dest
+    $partDone = Test-PackSize $part $m
+    if ($m.Key -eq "qwen4-abliterated" -and -not $partDone -and (Test-DeltaBase $m)) {
+        Say-Do "the standard Qwen4 is installed: using the 4.2 GB delta instead of the 34.4 GB download"
+        $deltaBin = Join-Path $dlDir "basalt-p3-delta.bin"
+        $deltaPy = Join-Path $dlDir "apply_basalt_delta.py"
+        foreach ($f in $deltaPy, ($deltaPy + ".part")) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
+        Get-Download ($url + $m.DeltaScript) $deltaPy 0
+        $h = (Get-FileHash -LiteralPath $deltaPy -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($h -ine $m.DeltaScriptHash) {
+            Remove-Item -LiteralPath $deltaPy -Force
+            Stop-Install "apply_basalt_delta.py from $($m.Repo) has SHA-256 $h, not the pinned one. It was not run and is deleted."
+        }
+        if (-not (Test-Path -LiteralPath $deltaBin) -or (Get-Item -LiteralPath $deltaBin).Length -ne $m.DeltaSize) { Get-Download ($url + $m.DeltaFile) $deltaBin $m.DeltaSize }
+        $h = (Get-FileHash -LiteralPath $deltaBin -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($h -ine $m.DeltaHash) {
+            Remove-Item -LiteralPath $deltaBin -Force
+            Stop-Install "The delta has SHA-256 $h, not the pinned one. It was deleted; run the installer again."
+        }
+        Say-Ok "delta and its script have the pinned SHA-256"
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }      # a cut-off download of the whole pack
+        Say-Do "building $($m.FileName) from $($q4.FileName) and the delta, about 2 minutes..."
+        # hashlib in this Python for ARM64 does 110 MB/s and Python's own SHA-256 380, so the script is given that one, and
+        # it need not hash the source again (its SHA-256 was compared above): 2 minutes instead of 10. It checks the result.
+        $boot = "import sys, runpy, hashlib`ntry:`n    import _sha2`n    hashlib.sha256 = _sha2.sha256`nexcept ImportError:`n    pass`nsys.argv = sys.argv[1:]`nrunpy.run_path(sys.argv[0], run_name='__main__')"
+        & $venvPy -I -c $boot $deltaPy --src $q4Path --patch $deltaBin --dst $part --skip-src-hash
+        if ($LASTEXITCODE -ne 0) { Stop-Install "Applying the delta failed (exit $LASTEXITCODE); the reason is above. Run the installer again." }
+        if (-not (Confirm-Pack $part $dest $m "delete")) { exit 1 }
+        Remove-Item -LiteralPath $deltaBin, $deltaPy -Force -ErrorAction SilentlyContinue
+        continue
+    }
+    if (-not $partDone) { Say-Do ("downloading {0} ({1}) from Hugging Face (Ctrl+C is safe; running this again goes on)" -f $m.FileName, (Format-GB $m.Size)) }
+    try { Get-Download ($url + $m.FileName) $dest $m.Size -KeepPart }
+    catch {
+        # huggingface_hub starts the file from the beginning, so it only steps in when nothing arrived the plain way.
+        if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt 0) { Stop-Install "The download was cut off ($($_.Exception.Message)). What arrived is kept; run the installer again to go on." }
+        Say-Warn "direct download failed ($($_.Exception.Message)); trying huggingface_hub"
+        $hfDir = Join-Path $modelsDir ".hf-download"
+        New-Item -ItemType Directory -Force $hfDir | Out-Null
+        & $venvPy -I (Join-Path $PSScriptRoot "hf-fetch.py") $m.Repo $m.FileName $m.Revision $hfDir
+        $hfExit = $LASTEXITCODE
+        if ($hfExit -eq 0) { Move-Item -LiteralPath (Join-Path $hfDir $m.FileName) -Destination $part -Force }
+        Assert-Inside $hfDir $modelsDir
+        Remove-Item -LiteralPath $hfDir -Recurse -Force -ErrorAction SilentlyContinue
+        if ($hfExit -ne 0) { Stop-Install "The download of $($m.FileName) did not finish. Check your internet connection and run the installer again." }
+    }
+    if (-not (Confirm-Pack $part $dest $m "delete")) { exit 1 }
 }
 
-# ---------------------------------------------------------------- 5. generate basalt_config.json & DeskDive config
+# ---------------------------------------------------------------- 5. basalt_config.json & DeskDive config
 Write-Host ""
 Write-Host "Step 5: configuration (basalt_config.json & DeskDive)" -ForegroundColor Cyan
 
-# Decide which models go into basalt_config.json: selected models, or fall back to default Qwen4 when -SkipModel.
-$cfgModels = New-Object System.Collections.ArrayList
-if ($selectedModels.Count -gt 0) {
-    foreach ($sm in $selectedModels) { [void]$cfgModels.Add($sm) }
-} else {
-    [void]$cfgModels.Add($script:ModelCatalog[0])
+# The three-way rule of the header, for one group of settings: $Now is the file's, $Was what the installer generated last
+# ($null: no record), $New what it generates now, $Forced the settings this run was told to set.
+function Merge-Settings($Now, $Was, $New, [string[]]$Forced = @()) {
+    $o = [ordered]@{}
+    if ($Now -eq $null) { foreach ($k in $New.Keys) { $o[$k] = $New[$k] }; return $o }
+    foreach ($k in $Now.Keys) {
+        $yours = $Was -eq $null -or -not $Was.Contains($k) -or (ConvertTo-PlainJson $Was[$k]) -cne (ConvertTo-PlainJson $Now[$k])
+        if ($yours -and $Forced -notcontains $k) { $o[$k] = $Now[$k] }
+        elseif ($New.Contains($k)) { $o[$k] = $New[$k] }
+    }
+    foreach ($k in $New.Keys) {
+        if ($Now.Contains($k)) { continue }
+        $removed = $Was -ne $null -and $Was.Contains($k)      # you deleted it
+        if (-not $removed -or $Forced -contains $k) { $o[$k] = $New[$k] }
+    }
+    return $o
 }
-$isMulti = ($cfgModels.Count -gt 1)
-$modelEntries = New-Object System.Collections.ArrayList
-for ($idx = 0; $idx -lt $cfgModels.Count; $idx++) {
-    $m = $cfgModels[$idx]
-    $entry = [ordered]@{
+function New-Entry($Item, [bool]$IsHome) {
+    $m = $Item.Model
+    $x = if ($Item.Context -eq "1m") { $script:LongContext[$m.Key] } else { @{ MaxContext = $m.MaxContext; Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = [ordered]@{} } }
+    $sees = $Item.Vision -or $Item -eq $deskDiveItem
+    $e = [ordered]@{
         model            = "models/" + $m.FileName
         alias            = $m.Alias
         gpu              = "0"
-        "max-context"    = $m.MaxContext
-        kv               = $m.Kv
+        "max-context"    = $x.MaxContext
+        kv               = $x.Kv
         "fit-max-tokens" = $true
         "max-running"    = 4
     }
-    if ($m.Spec -gt 0) { $entry["spec"] = $m.Spec }
-    if ($m.ReasoningEffort) { $entry["reasoning-effort"] = $m.ReasoningEffort }
-    if ($enableDeskDive -and $m.DeskDive) {
-        $entry["vision"] = "dynamic"
-        if ($m.VisionBudget -gt 0) { $entry["resident-budget-gib"] = $m.VisionBudget }
-    } elseif ($m.ResidentBudget -gt 0) {
-        $entry["resident-budget-gib"] = $m.ResidentBudget
-    }
-    if ($isMulti -and $idx -gt 0) {
-        $entry["idle-unload"] = 60
-    }
-    [void]$modelEntries.Add($entry)
+    if ($x.Spec -gt 0) { $e["spec"] = $x.Spec }
+    if ($x.EmbeddingGpu) { $e["embedding-gpu"] = $true }
+    foreach ($k in $x.Extra.Keys) { $e[$k] = $x.Extra[$k] }
+    if ($m.ReasoningEffort) { $e["reasoning-effort"] = $m.ReasoningEffort }
+    if ($sees) { $e["vision"] = "dynamic" }
+    $budget = if ($sees) { $m.VisionBudget } else { $m.ResidentBudget }
+    if ($budget -gt 0) { $e["resident-budget-gib"] = $budget }
+    if ($served.Count -gt 1 -and -not $IsHome) { $e["idle-unload"] = 60 }
+    return $e
 }
 
-$engineBlock = [ordered]@{
-    "vram-reserve-mib"            = 1024
-    "ram-reserve-mib"             = 4096
-    "conversation-cache-mib"      = 2048
-    "conversation-cache-disk-mib" = 8192
-    "gpu-wait"                    = "lazy"
-}
-if ($isMulti -or @($cfgModels | Where-Object { $_.Key -eq "mistral5" }).Count -gt 0) {
-    $engineBlock["conversation-cache-disk-min-tokens"] = 2048
-}
-$serverBlock = [ordered]@{
-    host = "127.0.0.1"
-    port = 8080
-}
-if ($isMulti) {
-    $serverBlock["home-model"] = $cfgModels[0].Alias
-}
-
-$cfgObj = [ordered]@{
-    version = 2
-    models  = $modelEntries
-    engine  = $engineBlock
-    server  = $serverBlock
-}
-$cfgPath = Join-Path $root "basalt_config.json"
-
-if ($DryRun) {
-    Say-Dry ("write basalt_config.json for: " + (($cfgModels | ForEach-Object { $_.Alias }) -join ", "))
+$finalCfg = $null
+if ($served.Count -eq 0) {
+    Say-Ok "no model is installed, so basalt_config.json stays as it is"
 } else {
-    [IO.File]::WriteAllText($cfgPath, ($cfgObj | ConvertTo-Json -Depth 8) + "`r`n")
-    Say-Ok ("wrote basalt_config.json ({0} model(s), home={1})" -f $cfgModels.Count, $cfgModels[0].Alias)
+    if ($homeItem -ne $null -and $served.IndexOf($homeItem) -ne 0) { $served.Remove($homeItem); $served.Insert(0, $homeItem) }      # clients that take the first model get this one
+    $newEntries = New-Object System.Collections.ArrayList; $entries = New-Object System.Collections.ArrayList
+    foreach ($s in $served) {
+        $isHome = ($s -eq $homeItem)
+        if ($s.Model -eq $null) { [void]$entries.Add($s.Now); continue }      # not one of ours: as it is
+        $new = New-Entry $s $isHome
+        [void]$newEntries.Add($new)
+        $forced = @($s.Forced)
+        if ($s -eq $deskDiveItem) { $forced += "vision" }
+        if ($s.Now -ne $null -and -not $s.Now["alias"]) { $forced += "alias" }
+        if ($isHome -and $homeNow -and (Get-ServedName $s) -cne $homeNow) { $forced += "idle-unload" }
+        $now = if ($ResetConfig) { $null } else { $s.Now }
+        if ($now -ne $null -and $s.Path -ine (Join-Path $modelsDir $s.Model.FileName)) { $new["model"] = $now["model"] }
+        [void]$entries.Add((Merge-Settings $now (Get-GeneratedEntry $s.Model) $new $forced))
+    }
+    $homeName = [string]$entries[0]["alias"]; if (-not $homeName) { $homeName = ([string]$entries[0]["model"] -split '[\\/]')[-1] }
+
+    $newEngine = [ordered]@{
+        "vram-reserve-mib"            = 1024
+        "ram-reserve-mib"             = 4096
+        "conversation-cache-mib"      = 2048
+        "conversation-cache-disk-mib" = $diskCache * 1024
+        "gpu-wait"                    = "lazy"
+    }
+    if ($served.Count -gt 1 -or @($served | Where-Object { $_.Model -ne $null -and $_.Model.Key -eq "mistral5" }).Count -gt 0) {
+        $newEngine["conversation-cache-disk-min-tokens"] = 2048
+    }
+    $newServer = [ordered]@{ host = "127.0.0.1"; port = 8080 }
+    if ($served.Count -gt 1) { $newServer["home-model"] = $homeName }
+
+    $nowEngine = $null; $nowServer = $null; $wasEngine = $null; $wasServer = $null
+    if ($current -ne $null -and -not $ResetConfig) { $nowEngine = $current["engine"]; $nowServer = $current["server"] }
+    if ($generated -ne $null) { $wasEngine = $generated["engine"]; $wasServer = $generated["server"] }
+    $forcedEngine = @(); if ($DiskCacheGiB -gt 0 -or $Context) { $forcedEngine += "conversation-cache-disk-mib" }
+    $finalCfg = [ordered]@{
+        version = 2
+        models  = $entries
+        engine  = (Merge-Settings $nowEngine $wasEngine $newEngine $forcedEngine)
+        server  = (Merge-Settings $nowServer $wasServer $newServer @("home-model"))
+    }
+    $newText = (ConvertTo-PlainJson $finalCfg) + "`r`n"
+    $nowText = if ($current -ne $null) { (ConvertTo-PlainJson $current) + "`r`n" } else { "" }
+    $what = "{0} model(s){1}" -f $entries.Count, $(if ($entries.Count -gt 1) { ", home model $homeName" } else { ": $homeName" })
+    if ($newText -ceq $nowText) { Say-Ok "already right: basalt_config.json ($what)" }
+    elseif ($DryRun) { Say-Dry "write basalt_config.json ($what), keeping the present one as a .bak file and what you changed in it" }
+    else {
+        $kept = if (Test-Path -LiteralPath $cfgPath) { "; the file before it is $(Backup-File $cfgPath)" } else { "" }
+        [IO.File]::WriteAllText($cfgPath, $newText)
+        Say-Ok "wrote basalt_config.json ($what)$kept"
+    }
+    if (-not $DryRun) {
+        New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+        $record = [ordered]@{ version = 2; models = $newEntries; engine = $newEngine; server = $newServer }
+        [IO.File]::WriteAllText($generatedPath, (ConvertTo-PlainJson $record) + "`r`n")
+    }
 }
 
+# deskdive.toml: written once; afterwards only the settings that follow from the config or this run's switches change.
+$deskDiveName = ""
 if ($enableDeskDive) {
-    $ddModel = if ($visionModels.Count -gt 0) { $visionModels[0].Alias } else { "Qwen4-35B-A3B" }
-    $tomlLines = @(
-        "# Generated by the Emerald installer for DeskDive v0.4.1."
-        "# Vision-capable models compatible with DeskDive:"
-        "#   Qwen4-35B-A3B, Qwen4-35B-A3B-abliterated, Muse-Glimmer-1.5-30B, Mistral-5-Nano-Preview"
-        "# Text-only (NOT compatible with DeskDive screenshots):"
-        "#   Nemotron-Labs-Cascade-3-30B-A3B"
-        "version = 1"
-        ""
-        "[providers.emerald]"
-        'kind = "openai-compat"'
-        'endpoint = "http://127.0.0.1:8080/v1"'
-        ('model = "{0}"' -f $ddModel)
-        "thinking = false"
-        ""
-        "[routing]"
-        'speech = "disabled"'
-        'brain = "emerald"'
-        'decide = "local"'
-        'motor = "direct"'
-        'verify = "os"'
-        ""
-        "[control]"
-        'execution_mode = "standard"'
-        'pacing = "standard"'
-        "action_block_enabled = false"
-        ""
-        "[ui]"
-        'locale = "en"'
-        "hud_scale = 1.0"
-        ""
-    )
-    if ($DryRun) {
-        Say-Dry "write deskdive.toml wired to http://127.0.0.1:8080/v1 (model: $ddModel) and run bin\deskdive.exe --config deskdive.toml self-check"
+    $at = -1; for ($i = 0; $i -lt $served.Count; $i++) { if ($served[$i] -eq $deskDiveItem) { $at = $i } }
+    $deskDiveName = [string]$finalCfg.models[$at]["alias"]
+    $slow = $deskDiveItem.Model.Key -eq "mistral5"
+    $port = if ($finalCfg.server["port"]) { [int]$finalCfg.server["port"] } else { 8080 }
+    $endpoint = "http://127.0.0.1:$port/v1"
+    if (-not $tomlText) {
+        $mode = if ($DeskDiveMode) { $DeskDiveMode } else { "step_confirm" }
+        $lines = @(
+            "# Written by the Emerald installer for DeskDive v0.4.1. Your changes are kept when it runs again."
+            "version = 1"
+            ""
+            "[providers.emerald]"
+            'kind = "openai-compat"'
+            "# start-deskdive.ps1 and the installer keep the port equal to basalt_config.json's"
+            "endpoint = `"$endpoint`""
+            "# a model of basalt_config.json that can see (not Cascade-3)"
+            "model = `"$deskDiveName`""
+            "# Qwen4 then answers without thinking; Muse and Mistral 5 still think briefly before every step"
+            "thinking = false"
+        )
+        if ($slow) { $lines += "timeout_secs = 120" }
+        $lines += @(
+            ""
+            "[routing]"
+            'speech = "disabled"'
+            'brain = "emerald"'
+            'decide = "local"'
+            'motor = "direct"'
+            'verify = "os"'
+            ""
+            "[control]"
+            '# "step_confirm": every action waits for your confirmation. "standard": only risky keys (Enter, Delete, Alt+F4),'
+            "# typed shell commands and buttons found by a label such as Send do; a click aimed by position does not."
+            "execution_mode = `"$mode`""
+            'pacing = "standard"'
+            "action_block_enabled = false"
+            ""
+            "[ui]"
+            'locale = "en"'
+            "hud_scale = 1.0"
+            ""
+        )
+        if ($DryRun) { Say-Dry "write deskdive.toml ($endpoint, model $deskDiveName, $mode) and run bin\deskdive.exe --config deskdive.toml self-check" }
+        else {
+            [IO.File]::WriteAllText($deskdiveToml, ($lines -join "`r`n"))
+            Say-Ok "wrote deskdive.toml (model $deskDiveName, mode $mode)"
+        }
+    } elseif ((Get-TomlValue $tomlText "providers.emerald" "endpoint") -eq $null) {
+        Say-Warn "deskdive.toml has no [providers.emerald] endpoint, so it is left as it is. For a new one, delete it and run the installer with -DeskDive."
+        $deskDiveName = ""
     } else {
-        [IO.File]::WriteAllText($deskdiveToml, ($tomlLines -join "`r`n"))
-        Say-Ok "wrote deskdive.toml (provider=emerald, model=$ddModel)"
+        $t = $tomlText
+        $ep = Get-TomlValue $t "providers.emerald" "endpoint"
+        if ($ep -ne $endpoint -and $ep -match '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/v1/?$') { $t = Set-TomlValue $t "providers.emerald" "endpoint" "`"$endpoint`"" }
+        if ((Get-TomlValue $t "providers.emerald" "model") -cne $deskDiveName) { $t = Set-TomlValue $t "providers.emerald" "model" "`"$deskDiveName`"" }
+        $timeout = Get-TomlValue $t "providers.emerald" "timeout_secs"
+        if ($slow -and $timeout -eq $null) { $t = Set-TomlValue $t "providers.emerald" "timeout_secs" "120" }
+        elseif (-not $slow -and $timeout -eq "120") { $t = Set-TomlValue $t "providers.emerald" "timeout_secs" $null }
+        if ($DeskDiveMode -and (Get-TomlValue $t "control" "execution_mode") -cne $DeskDiveMode) { $t = Set-TomlValue $t "control" "execution_mode" "`"$DeskDiveMode`"" }
+        if ($t -ceq $tomlText) { Say-Ok "already right: deskdive.toml (model $deskDiveName)" }
+        elseif ($DryRun) { Say-Dry "change deskdive.toml (model $deskDiveName, $endpoint), keeping the present one as a .bak file" }
+        else {
+            $kept = Backup-File $deskdiveToml
+            [IO.File]::WriteAllText($deskdiveToml, $t)
+            Say-Ok "changed deskdive.toml (model $deskDiveName, $endpoint); the file before it is $kept"
+        }
+    }
+    if ($deskDiveItem.Model.Key -in "muse", "mistral5") { Say-Ok "note: Muse and Mistral 5 still think briefly before every DeskDive step; Qwen4 does not" }
+} elseif ($tomlText) {
+    if ($DryRun) { Say-Dry "put deskdive.toml away as a .bak file (DeskDive is off)" }
+    else {
+        $kept = Backup-File $deskdiveToml
+        Remove-Item -LiteralPath $deskdiveToml -Force
+        Say-Ok "DeskDive is off: deskdive.toml is now $kept"
     }
 }
 
@@ -780,23 +1042,25 @@ if ($DryRun) {
         $o = & cmd.exe /c "`"$exe`" doctor 2>&1"
         $docExit = $LASTEXITCODE
         $o | ForEach-Object { Write-Host "  $_" }
-        Write-Host "> bin\basalt.exe config check basalt_config.json"
-        $o = & cmd.exe /c "`"$exe`" config check basalt_config.json 2>&1"
-        $cfgExit = $LASTEXITCODE
-        $o | ForEach-Object { Write-Host "  $_" }
-        if (@($o).Count -eq 0) { Write-Host "  (no output: the config has no problems)" }
+        if ($served.Count -gt 0) {
+            Write-Host "> bin\basalt.exe config check basalt_config.json"
+            $o = & cmd.exe /c "`"$exe`" config check basalt_config.json 2>&1"
+            $cfgExit = $LASTEXITCODE
+            $o | ForEach-Object { Write-Host "  $_" }
+            if (@($o).Count -eq 0) { Write-Host "  (no output: the config has no problems)" }
+        }
     } finally { Pop-Location }
     if ($docExit -eq 0) { Say-Ok "doctor passed" } else { Say-Warn "doctor reported a problem (exit $docExit); read its output above" }
-    if ($cfgExit -eq 0) { Say-Ok "config check passed" }
-    elseif ($SkipModel) { Say-Warn "config check failed (exit $cfgExit), expected while models were skipped" }
+    if ($served.Count -eq 0) { Say-Ok "config check skipped: no model is installed yet" }
+    elseif ($cfgExit -eq 0) { Say-Ok "config check passed (it reads the settings; it does not load a model)" }
     else { Say-Warn "config check failed (exit $cfgExit); read its output above" }
 
-    if ($enableDeskDive -and (Test-Path -LiteralPath $deskdiveExe)) {
+    if ($enableDeskDive) {
         Write-Host "> bin\deskdive.exe --config deskdive.toml self-check"
         $o = & cmd.exe /c "`"$deskdiveExe`" --config `"$deskdiveToml`" self-check 2>&1"
         $ddExit = $LASTEXITCODE
         $o | ForEach-Object { Write-Host "  $_" }
-        if ($ddExit -eq 0) { Say-Ok "DeskDive self-check passed" } else { Say-Warn "DeskDive self-check reported warnings (exit $ddExit)" }
+        if ($ddExit -eq 0) { Say-Ok "DeskDive self-check passed (it looks at this computer only, not at the model)" } else { Say-Warn "DeskDive self-check reported warnings (exit $ddExit)" }
     }
 }
 
@@ -836,45 +1100,66 @@ foreach ($d in $defs) {
     elseif ($DryRun) { Say-Dry "create shortcut '$($d.Name)' in $menuDir" }
     else { New-Item -ItemType Directory -Force $menuDir | Out-Null; Set-Lnk $p $d; Say-Ok "created '$($d.Name)'" }
 }
+if (-not $enableDeskDive) {
+    $p = Join-Path $menuDir "Start DeskDive.lnk"
+    if (Test-Lnk $p @{ Script = "start-deskdive.ps1" }) {
+        if ($DryRun) { Say-Dry "remove the shortcut 'Start DeskDive'" } else { Remove-Item -LiteralPath $p -Force; Say-Ok "removed 'Start DeskDive' (DeskDive is off)" }
+    }
+}
 $startupLnk = Join-Path ([Environment]::GetFolderPath("Startup")) ("Start " + $StartMenuName + ".lnk")
-if ($Autostart) {
-    $d = $defs[0]
-    if (Test-Lnk $startupLnk $d) { Say-Ok "already done: starts with Windows" }
-    elseif ($DryRun) { Say-Dry "create $startupLnk so Emerald starts when you sign in" }
-    else { Set-Lnk $startupLnk $d; Say-Ok "Emerald will start when you sign in to Windows" }
-} else { Say-Ok "not starting with Windows (add -Autostart to change that)" }
+$d = $defs[0]
+if (Test-Lnk $startupLnk $d) { Say-Ok "already done: starts with Windows" }
+elseif (-not $Autostart) { Say-Ok "not starting with Windows (add -Autostart to change that)" }
+elseif ($DryRun) { Say-Dry "create $startupLnk so Emerald starts when you sign in" }
+else { Set-Lnk $startupLnk $d; Say-Ok "Emerald will start when you sign in to Windows" }
 
 if (-not $DryRun) {
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
-    $stateModels = New-Object System.Collections.ArrayList
-    foreach ($sm in $selectedModels) { [void]$stateModels.Add($sm.Key) }
-    $state = [ordered]@{
-        startMenuName = $StartMenuName
-        autostart     = [bool]$Autostart
-        deskdive      = [bool]$enableDeskDive
-        models        = $stateModels
-        installedAt   = (Get-Date).ToString("s")
+    $keys = New-Object System.Collections.ArrayList; $choices = [ordered]@{}
+    foreach ($s in $served) {
+        if ($s.Model -eq $null) { continue }
+        [void]$keys.Add($s.Model.Key)
+        $choices[$s.Model.Key] = [ordered]@{ context = $s.Context; vision = [bool]$s.Vision }
     }
-    if ((-not $Autostart) -and (Test-Path -LiteralPath $script:StateFile)) {
-        $old = Get-StateInfo; if ($old -ne $null -and $old.autostart) { $state.autostart = $true }
+    $record = [ordered]@{
+        startMenuName       = $StartMenuName
+        autostart           = [bool]($Autostart -or ($state -ne $null -and $state.autostart))
+        deskdive            = [bool]$enableDeskDive
+        deskdiveModel       = $deskDiveName
+        deskdiveModelChosen = [bool]$deskDiveChosen
+        homeChosen          = $(if ($homeChosen -and $homeItem -ne $null) { Get-ServedName $homeItem } else { "" })
+        diskCacheGiB        = $diskGiB
+        models              = $keys
+        choices             = $choices
+        installedAt         = (Get-Date).ToString("s")
     }
-    [IO.File]::WriteAllText($script:StateFile, ($state | ConvertTo-Json -Depth 4))
+    [IO.File]::WriteAllText($script:StateFile, (ConvertTo-PlainJson $record) + "`r`n")
 }
 
 Write-Host ""
-if ($DryRun) { Write-Host "Dry run finished. Nothing was changed." -ForegroundColor Cyan }
-else {
-    Write-Host "Emerald is installed." -ForegroundColor Green
-    Write-Host "Open the Start Menu, find '$StartMenuName', and click 'Start Emerald'."
-    Write-Host "Then open http://127.0.0.1:8080/ in your browser."
-    if ($enableDeskDive) {
-        Write-Host ""
-        Write-Host "DeskDive desktop controller is ready:" -ForegroundColor Green
-        Write-Host "  1. Start Emerald first, then click 'Start DeskDive' in the Start Menu (or run:"
-        Write-Host "     bin\deskdive.exe --config deskdive.toml ui)"
-        Write-Host "  2. For MCP clients (Claude Code, Cursor, OpenCode), run:"
-        Write-Host "     bin\deskdive.exe --config deskdive.toml mcp --print-config"
-        Write-Host "  Safety: move mouse or press any key to pause, press Esc twice to stop."
+if ($DryRun) { Write-Host "Dry run finished. Nothing was changed." -ForegroundColor Cyan; exit 0 }
+Write-Host "Emerald is installed." -ForegroundColor Green
+if ((Get-OurServer) -ne $null) { Say-Warn "Emerald is running with its earlier settings. Stop and start it to use the new ones." }
+Write-Host "Open the Start Menu, find '$StartMenuName', and click 'Start Emerald'."
+Write-Host "Then open $(Get-ServerAddress $cfgPath)/ in your browser."
+if ($finalCfg -ne $null) {
+    Write-Host ""
+    Write-Host "Model names to put in the `"model`" field of an API request (spell them exactly like this):"
+    foreach ($e in $finalCfg.models) {
+        $n = if ($e["alias"]) { [string]$e["alias"] } else { ([string]$e["model"] -split '[\\/]')[-1] }
+        Write-Host ("  {0}{1}" -f $n, $(if ($finalCfg.models.Count -gt 1 -and $n -ceq [string]$finalCfg.server["home-model"]) { "   (home model: also answers a request with another name, or with none)" } else { "" }))
     }
+    if ($finalCfg.models.Count -eq 1) { Write-Host "  (with one model installed it answers whatever name is sent)" }
+} else {
+    Write-Host "No model is installed yet: run the installer again and pick one before you start Emerald."
+}
+if ($enableDeskDive) {
+    Write-Host ""
+    Write-Host "DeskDive desktop controller is ready:" -ForegroundColor Green
+    Write-Host "  1. Start Emerald first, then click 'Start DeskDive' in the Start Menu."
+    Write-Host "  2. For MCP clients (Claude Code, Cursor, OpenCode), run:"
+    Write-Host "     bin\deskdive.exe --config deskdive.toml mcp --print-config"
+    Write-Host "  Moving the mouse or pressing any key pauses it; Esc twice stops it."
+    Write-DeskDiveModes "  "
 }
 exit 0

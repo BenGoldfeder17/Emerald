@@ -1,0 +1,87 @@
+"""Stands in for Hugging Face (and for a running Emerald) in run-scenarios.ps1. Loopback only.
+
+    python -I stub_server.py <port> <folder> <request-log>
+
+A path's last part names a file in <folder>; Range is honoured. A file named "<name>.refuse" beside it holds a
+user-agent prefix that gets a 503 for that file. /health and /v1/models answer from <folder>/models.json when it exists.
+"""
+import hashlib
+import json
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT, FOLDER, LOG = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def note(self, status: int) -> None:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(f"{self.command} {self.path} {status} {self.headers.get('User-Agent', '')}\n")
+
+    def plain(self, status: int, body: bytes, kind: str = "text/plain") -> None:
+        self.note(status)
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        name = os.path.basename(self.path.split("?")[0])
+        models = os.path.join(FOLDER, "models.json")
+        if self.path in ("/health", "/v1/models"):
+            if not os.path.isfile(models):
+                return self.plain(404, b"no")
+            if self.path == "/health":
+                return self.plain(200, b'{"status":"ok"}', "application/json")
+            names = json.load(open(models, encoding="utf-8"))
+            body = json.dumps({"object": "list", "data": [{"id": n, "object": "model"} for n in names]})
+            return self.plain(200, body.encode(), "application/json")
+        path = os.path.join(FOLDER, name)
+        if not name or name.endswith((".refuse", ".json")) or not os.path.isfile(path):
+            return self.plain(404, b"no such file")
+        if os.path.isfile(path + ".refuse"):
+            if self.headers.get("User-Agent", "").startswith(open(path + ".refuse").read().strip()):
+                return self.plain(503, b"refused")
+        size = os.path.getsize(path)
+        start, end, status = 0, size - 1, 200
+        rng = self.headers.get("Range", "")
+        if rng.startswith("bytes="):
+            a, _, b = rng[6:].partition("-")
+            start, end, status = int(a or 0), int(b) if b else size - 1, 206
+            if start >= size:
+                return self.plain(416, b"")
+        self.note(status)
+        self.send_response(status)
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("ETag", '"' + hashlib.sha256(name.encode()).hexdigest() + '"')
+        parts = self.path.split("/")
+        self.send_header("X-Repo-Commit", parts[parts.index("resolve") + 1] if "resolve" in parts else "0" * 40)
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                block = f.read(min(left, 1 << 20))
+                if not block:
+                    break
+                self.wfile.write(block)
+                left -= len(block)
+
+
+ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
