@@ -540,7 +540,7 @@ if ($drive -ne $null) {
         if ($drive.Free -lt $wantBytes) {
             Say-Warn ("Only {0:N1} GB is free on {1}: and this selection needs about {2} GB. It will run, but {3} reads new text 21 to 34% slower when the disk has no room for its table (11.5 GB, written at the first start while 4 GB stay free)." -f $freeGB, $drive.Name, $needGB, ($tableFor -join " and "))
         } else { Say-Ok ("free disk space: {0:N0} GB (need about {1} GB)" -f $freeGB, $needGB) }
-        if ($tableBytes -gt 0) { Say-Ok ("  of that, {0:N1} GB is the table copy {1} writes beside the pack at the first start, and 4 GB stay free" -f ($tableBytes / 1e9), ($tableFor -join " and ")) }
+        if ($tableBytes -gt 0) { Say-Ok ("  of that, {0:N1} GB is written beside the pack at the first start (the table copy of {1}), and 4 GB stay free" -f ($tableBytes / 1e9), ($tableFor -join " and ")) }
     }
 }
 $cacheModels = @($served | Where-Object { $_.Model -ne $null }).Count
@@ -815,8 +815,11 @@ foreach ($item in $modelPlan) {
         }
         Say-Ok "delta and its script have the pinned SHA-256"
         if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }      # a cut-off download of the whole pack
-        Say-Do "building $($m.FileName) from $($q4.FileName) and the delta..."
-        & $venvPy -I $deltaPy --src $q4Path --patch $deltaBin --dst $part
+        Say-Do "building $($m.FileName) from $($q4.FileName) and the delta, about 2 minutes..."
+        # hashlib in this Python for ARM64 does 110 MB/s and Python's own SHA-256 380, so the script is given that one, and
+        # it need not hash the source again (its SHA-256 was compared above): 2 minutes instead of 10. It checks the result.
+        $boot = "import sys, runpy, hashlib`ntry:`n    import _sha2`n    hashlib.sha256 = _sha2.sha256`nexcept ImportError:`n    pass`nsys.argv = sys.argv[1:]`nrunpy.run_path(sys.argv[0], run_name='__main__')"
+        & $venvPy -I -c $boot $deltaPy --src $q4Path --patch $deltaBin --dst $part --skip-src-hash
         if ($LASTEXITCODE -ne 0) { Stop-Install "Applying the delta failed (exit $LASTEXITCODE); the reason is above. Run the installer again." }
         if (-not (Confirm-Pack $part $dest $m "delete")) { exit 1 }
         Remove-Item -LiteralPath $deltaBin, $deltaPy -Force -ErrorAction SilentlyContinue
