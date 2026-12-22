@@ -10,6 +10,7 @@ param(
     [switch]$Pause
 )
 $ErrorActionPreference = "Stop"
+trap { Write-Host "[FAIL] $($_.Exception.Message)" -ForegroundColor Red; if ($Pause) { [void](Read-Host "Press Enter to close") }; exit 1 }
 . (Join-Path $PSScriptRoot "common.ps1")
 $root = $script:EmeraldRoot
 

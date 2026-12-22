@@ -502,6 +502,19 @@ Scenario "models-is-a-link" {
         Check "uninstall -RemoveModel leaves the packs behind it" ($code -eq 0 -and (Test-Path -LiteralPath $pack) -and (Test-Path -LiteralPath $link2) -and $text -match "a link to another folder" -and -not (Test-Path (Join-Path $script:root ".venv")))
     } finally { if (Test-Path -LiteralPath $link2) { [IO.Directory]::Delete($link2) }; $script:root = $keep }      # the junction alone
 }
+Scenario "letters-outside-the-code-page" {
+    Install (@("-Models", "qwen4") + $link)
+    $keep = $script:root; $odd = Join-Path $Work ("folder " + [char]0x0416 + [char]0x4E2D)      # a Cyrillic and a Chinese letter: no code page has both
+    if (Test-Path -LiteralPath $odd) { Remove-Item -LiteralPath $odd -Recurse -Force }
+    [IO.Directory]::Move($keep, $odd)
+    try {
+        $script:root = $odd
+        Install @("-SkipModel", "-NonInteractive")
+        Check "the installer finishes and its shortcuts are made" ($code -eq 0 -and $text -match "created 'Start Emerald'" -and $text -notmatch "could not be made")
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $menuDir "Start Emerald.lnk"))
+        Check "they hold the folder's letters" ([Text.Encoding]::Unicode.GetString($bytes).Contains([string][char]0x4E2D) -or [Text.Encoding]::Unicode.GetString($bytes, 1, $bytes.Length - 1).Contains([string][char]0x4E2D))
+    } finally { [IO.Directory]::Move($odd, $keep); $script:root = $keep }
+}
 Scenario "shortcut-arguments" {
     Install (@("-Models", "qwen4") + $link)
     $l = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $menuDir "Uninstall Emerald.lnk"))

@@ -201,16 +201,50 @@ function New-DeskDiveToml([string]$Endpoint, [string]$Model, [string]$Mode, [boo
 
 # ---------------------------------------------------------------- shortcuts
 function Get-LnkArguments($Def) { return ("-NoProfile -ExecutionPolicy Bypass -File `"{0}`"{1}" -f (Join-Path $PSScriptRoot $Def.Script), $Def.Extra) }
-# Windows Script Host writes the letters of this Windows' code page only: in a folder with others the shortcut would not work.
+# Windows Script Host writes only the letters of this Windows' code page. With others in the folder's or the user's name it
+# throws, or stores "?" for them; the shortcut is then written through the shell's own interface, which takes them all.
 function Set-Lnk([string]$Path, $Def) {
-    $sh = New-Object -ComObject WScript.Shell
-    $l = $sh.CreateShortcut($Path)
-    $l.TargetPath = $ps; $l.Arguments = Get-LnkArguments $Def; $l.WorkingDirectory = $root; $l.IconLocation = "$($Def.Icon),0"
-    $l.Description = $Def.Name
-    $l.Save()
-    if (Test-Lnk $Path $Def) { Say-Ok "created '$($Def.Name)'" }
-    else { Say-Warn "the shortcut '$($Def.Name)' does not work, because Windows cannot store this folder's name in it. Move the folder to a path with plain letters and run the installer again, or start $(Join-Path $PSScriptRoot $Def.Script) in PowerShell." }
+    try {
+        $sh = New-Object -ComObject WScript.Shell
+        $l = $sh.CreateShortcut($Path)
+        $l.TargetPath = $ps; $l.Arguments = Get-LnkArguments $Def; $l.WorkingDirectory = $root; $l.IconLocation = "$($Def.Icon),0"
+        $l.Description = $Def.Name
+        $l.Save()
+    } catch { }
+    if (Test-Lnk $Path $Def) { Say-Ok "created '$($Def.Name)'"; return }
+    try {
+        if (-not ("EmeraldLink" -as [type])) { Add-Type -TypeDefinition $script:LinkCode }
+        [EmeraldLink]::Save($Path, $ps, (Get-LnkArguments $Def), $root, $Def.Icon, $Def.Name)
+        if ([EmeraldLink]::Arguments($Path) -cne (Get-LnkArguments $Def)) { throw "it reads back differently" }
+        Say-Ok "created '$($Def.Name)'"
+    } catch { Say-Warn "the shortcut '$($Def.Name)' could not be made ($($_.Exception.Message)). In PowerShell, this does the same: & '$(Join-Path $PSScriptRoot $Def.Script)'" }
 }
+$script:LinkCode = @"
+using System; using System.Text; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes;
+[ComImport, Guid("00021401-0000-0000-C000-000000000046")] class ShellLinkObject { }
+[ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")] interface IShellLinkW {
+    void GetPath([MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, IntPtr data, uint flags);
+    void GetIDList(out IntPtr list); void SetIDList(IntPtr list);
+    void GetDescription([MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size); void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+    void GetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] StringBuilder dir, int size); void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string dir);
+    void GetArguments([MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int size); void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+    void GetHotkey(out short key); void SetHotkey(short key); void GetShowCmd(out int show); void SetShowCmd(int show);
+    void GetIconLocation([MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, out int index); void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+    void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved); void Resolve(IntPtr window, uint flags);
+    void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+}
+public static class EmeraldLink {
+    public static void Save(string file, string target, string args, string dir, string icon, string text) {
+        var l = (IShellLinkW) new ShellLinkObject();
+        l.SetPath(target); l.SetArguments(args); l.SetWorkingDirectory(dir); l.SetIconLocation(icon, 0); l.SetDescription(text);
+        ((IPersistFile) l).Save(file, true);
+    }
+    public static string Arguments(string file) {
+        var l = (IShellLinkW) new ShellLinkObject(); var args = new StringBuilder(4096);
+        ((IPersistFile) l).Load(file, 0); l.GetArguments(args, args.Capacity); return args.ToString();
+    }
+}
+"@
 function Test-Lnk([string]$Path, $Def) {
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
     $sh = New-Object -ComObject WScript.Shell
