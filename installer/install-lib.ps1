@@ -217,7 +217,7 @@ function Set-Lnk([string]$Path, $Def) {
         [EmeraldLink]::Save($Path, $ps, (Get-LnkArguments $Def), $root, $Def.Icon, $Def.Name)
         if ([EmeraldLink]::Arguments($Path) -cne (Get-LnkArguments $Def)) { throw "it reads back differently" }
         Say-Ok "created '$($Def.Name)'"
-    } catch { Say-Warn "the shortcut '$($Def.Name)' could not be made ($($_.Exception.Message)). In PowerShell, this does the same: & '$(Join-Path $PSScriptRoot $Def.Script)'" }
+    } catch { Say-Warn "the shortcut '$($Def.Name)' could not be made ($($_.Exception.Message)). This command does the same: powershell -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot $Def.Script)`"" }
 }
 $script:LinkCode = @"
 using System; using System.Text; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes;

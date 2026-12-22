@@ -78,7 +78,8 @@ To remove: click "Uninstall Emerald" in the Start Menu (asks before deleting mod
 It leaves %USERPROFILE%\.cache\basalt (engine logs, conversations kept on disk) and
 %USERPROFILE%\.config\deskdive (DeskDive's own state), and says so.
 
-Power-user options (run installer\install.ps1 in PowerShell):
+Power-user options. In a command prompt or PowerShell in the unzipped folder, for example:
+   powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Models qwen4,muse
    -Models qwen4,muse          choose models by key (qwen4, qwen4-abliterated, muse, mistral5, cascade3, all)
    -RemoveModel muse           stop serving a model (its pack stays in models\)
    -HomeModel muse             the model that is loaded at the start
