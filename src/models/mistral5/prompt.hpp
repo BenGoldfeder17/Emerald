@@ -86,6 +86,21 @@ public:
     uint64_t held_bytes() const;
     Work& work() { return *w_; }
 
+    /// The running states a read keeps as it passes them (Session::keep_state, Session::keep_row_), for its tail checkpoints: device
+    /// copies in the path's margin, gone with its buffers.
+    static constexpr int kKept = 2;
+    struct Kept {
+        int64_t pos = -1;       // -1: none
+        uint8_t* at = nullptr;
+    };
+    /// Place `i`'s buffer of `bytes`, taken at its first use; null when the path is not open or the card has no room.
+    uint8_t* keep_buf(int i, size_t bytes);
+    Kept& kept(int i) { return kept_[i]; }
+    void drop_kept() {
+        for (Kept& k : kept_) k.pos = -1;
+    }
+    const Session* kept_by = nullptr;   // whose read keeps them
+
     /// The chunk's tokens (null: picture rows) and positions pos0.. to the work's io.
     void stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream_t st);
     /// The first two MoE layers' staging copies, at a chunk's start.
@@ -126,6 +141,8 @@ private:
     cudaEvent_t copied_[2] = {}, done_[2] = {}, staged_ = nullptr;
     int32_t* io_h_ = nullptr;           // pinned [2][kMaxChunk]
     std::vector<void*> bufs_;
+    Kept kept_[kKept];
+    bool keep_full_ = false;            // no room for a kept state in this read
     bool began_ = false;
     int rows_ = 0;                      // the open buffers' rows
     int fit_ = kMaxChunk;               // the widest buffers the card had room for in this read

@@ -429,6 +429,19 @@ void test_gdp() {
         std::printf("gdp_scan vs FP64: output %.2e state %.2e; gdp_scan_prompt: output %.2e state %.2e\n", rel_err(out, oref, 1e-2),
                     rel_err(host(d_S, S.size()), S, 1e-2), rel_err(host(d_o2, oref.size()), oref, 1e-2),
                     rel_err(host(d_S2, S.size()), S, 1e-2));
+        // a tail checkpoint's state inside a chunk (Session::gdp): the scan in two calls, the state between them in a buffer of
+        // its own
+        const auto whole_o = host(d_o2, oref.size()), whole_s = host(d_S2, S.size());
+        bool same = true;
+        for (int k = 1; k < R; ++k) {
+            float *d_S3 = dev(S0), *d_mid = zeros<float>(S.size()), *d_o3 = zeros<float>(oref.size());
+            gdp_scan_prompt(d_conv, d_abw, LW, d_S3, d_mid, k, s, d_o3, nullptr);
+            gdp_scan_prompt(d_conv + (size_t) k * C, d_abw + (size_t) k * LW, LW, d_mid, d_S3, R - k, s,
+                            d_o3 + (size_t) k * H * kGdpV, nullptr);
+            same = same && host(d_o3, oref.size()) == whole_o && host(d_S3, S.size()) == whole_s;
+            cudaFree(d_S3), cudaFree(d_mid), cudaFree(d_o3);
+        }
+        expect(same, "gdp_scan_prompt in two parts is bitwise the call, at every row");
         cudaFree(d_abw), cudaFree(d_S2), cudaFree(d_o2);
     }
 

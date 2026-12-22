@@ -285,6 +285,11 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.total_tokens = (int) (n - 1 - at);
             pr.rows_after = to - end;
             pr.more = end < n - 1;
+            if (runtime_.o.prompt_cache > 0 && turn_at > 0) {   // a model that keeps states inside a read (tail_kept)
+                pr.tail_keep = runtime_.o.prompt_cache_tail;
+                pr.tail_turn = turn_at;
+                pr.tail_from = std::max(read_from, root_at);
+            }
             if (gs.next_n > 0) {
                 pr.next_tokens = ids32.data() + end;
                 pr.next_n = gs.next_n;
@@ -367,6 +372,17 @@ Flow SessionRequest::read_to(int64_t to) {
         if (image && at < to && can_yield && n - 1 - at > kWindowReadMax && yield_requested()) return park_prompt(0);
     }
     mark_first_phase(FirstTokenTiming::Other);
+    // the states the read kept on its way (they go with the save of the state at its end)
+    if (to == turn_at && runtime_.o.prompt_cache > 0 && runtime_.o.prompt_cache_tail > 0)
+        for (const int64_t k : rt_.session().tail_kept()) {
+            if (k <= std::max(read_from, root_at) || k >= to) continue;
+            if (!rt_.checkpoint_at(k, ConvCheckpoint::kPeriodic, ids, true)) {
+                std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
+                return Flow::error;
+            }
+            basalt::log::info("basalt serve", "prompt tail checkpoint at %lld, inside the read (turn at %lld)", (long long) k,
+                              (long long) turn_at);
+        }
     // a tail checkpoint only where no other stop is (a stride: the turn end, the root or a picture's edge outrank it)
     const ConvCheckpoint::Source source = to == root_at ? ConvCheckpoint::kRoot
                                           : to == turn_at || to == media_at || to == media_prefix_at || !tail_part(to)

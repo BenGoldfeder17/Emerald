@@ -18,11 +18,15 @@ constexpr int kStopEvery = 4;   // blocks between looks for a stop inside a pass
 
 // Up to `rows` rows at pos0 through the prompt path (tokens, or picture rows `embeds` on the host), as many as a pass of
 // its buffers holds, `rows` set to those: the DeltaProduct states kept as they go, the MTP block's caches of the rows whose
-// next token is known, the conversation at pos0 + rows.
-bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, bool& windows, std::string& err) {
+// next token is known, the conversation at pos0 + rows. The state at `keep_at` is taken inside the chunk that holds it: only
+// the DeltaProduct scans part there (Session::gdp), every product runs over the chunk's rows as it would without it, so the
+// read's bits are the same and no expert is copied in again.
+bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, bool& windows, std::string& err,
+                           int64_t keep_at, bool keep_start) {
     const int E = g_.n_embd;
     const bool tail = rows <= chunk_from();
     if (!windows && !tail && !prompt_->begin(stream_, rows, windows, err)) return false;
+    if (keep_start) keep_here(1, pos0);   // the path is open by now
     if (windows || tail) {
         rows = std::min(kRows, rows);
         if (embeds && cudaMemcpyAsync(w_.hn, embeds, (size_t) rows * E * 4, cudaMemcpyHostToDevice, stream_) != cudaSuccess) {
@@ -40,6 +44,15 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
     Work& w = prompt_->work();
     const auto n_of = [&](int s) { return std::min(R, rows - s * R); };
     const auto at = [&](int s) { return pos0 + (int64_t) s * R; };
+    uint8_t* const kept = keep_at > pos0 && keep_at <= pos0 + rows ? prompt_->keep_buf(0, running_bytes()) : nullptr;
+    const int keep_chunk = kept ? (int) ((keep_at - 1 - pos0) / R) : -1;
+    // after more rows than the convolution's taps, so its history there is the chunk's own
+    const int keep_row = kept ? std::min(n_of(keep_chunk), std::max(kRows, (int) (keep_at - at(keep_chunk)))) : 0;
+    const auto keep_in = [&](int s) { keep_row_ = keep_row, keep_to_ = s == keep_chunk ? kept : nullptr; };
+    struct KeepScope {
+        uint8_t*& to;
+        ~KeepScope() { to = nullptr; }
+    } keep_scope{keep_to_};
     try {
         for (int s = 0; s < S; ++s) {
             prompt_->use(s);
@@ -52,7 +65,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             }
         }
         prompt_->start(stream_);
-        if (S == 1) body(w, rows, 0, keys_of(pos0 + rows - 1), false);
+        if (S == 1) keep_in(0), body(w, rows, 0, keys_of(pos0 + rows - 1), false);
         bool stopped = false;
         for (int bi = 0; S > 1 && bi < (int) m_.blocks().size(); ++bi) {
             // The host runs well ahead of the card, so a stop is looked for every few blocks after the card has caught up
@@ -68,6 +81,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             for (int s = 0; s < S; ++s) {
                 prompt_->use(s);
                 prompt_->hold(s + 1 < S);
+                keep_in(s);
                 body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi);
             }
         }
@@ -86,6 +100,12 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
             if (S > 1) {
                 const StreamRead read{m_.readout(), m_.output_norm(), w.hn, nullptr};
                 stream_step(w.streams, nullptr, nullptr, nullptr, nullptr, g_.max_forget, &read, 1, g_.rms_eps, n, E, stream_);
+            }
+            if (s == keep_chunk) {
+                if (m_.mtp())
+                    cudaMemcpyAsync(kept + gs_bytes() + gconv_bytes(), w.hn + (size_t) (keep_row - 1) * E, (size_t) E * 4,
+                                    cudaMemcpyDeviceToDevice, stream_);
+                prompt_->kept(0).pos = p0 + keep_row;
             }
             if (!m_.mtp()) continue;
             std::vector<int32_t> next((size_t) n);
@@ -152,6 +172,13 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     m_.draft_ctx(r.tokens, r.n_tokens, -1, stream_);   // the prompt's tokens the draft vocabulary lacks
     int done = 0;
     bool windows = false;
+    // the states kept on the way for the tail checkpoints: the point kTailRows before the turn (a question of up to that many
+    // tokens parts after it) and, with two, the start of the pass that holds it. A read shorter than the chunks' shortest is
+    // as cheap again as from there.
+    const int64_t keep_at = r.tail_keep > 0 && r.tail_turn - kTailRows - r.tail_from >= chunk_from() ? r.tail_turn - kTailRows : -1;
+    if (r.tail_keep <= 0 || r.pos <= r.tail_from || prompt_->kept_by != this) prompt_->drop_kept();
+    prompt_->kept_by = this;
+    bool in_windows = false;
     for (int t0 = 0; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
         const int64_t at = r.pos + t0;
@@ -165,7 +192,13 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         const int passes_left = (chunks + prompt_->pass_limit() - 1) / prompt_->pass_limit();
         int n = std::min(bulk, (chunks + passes_left - 1) / passes_left * PromptPath::kMaxChunk);
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
-        if (!prefill_step(r.tokens + t0, nullptr, n, at, windows, err)) return {model::Status::Error, "mistral5: " + err};
+        const bool as_windows = windows || n <= chunk_from();
+        const bool before = keep_at > 0 && at < keep_at && at > r.tail_from;
+        if (before && as_windows && keep_at < at + kRows) keep_here(0, at);
+        const bool keep_start = before && r.tail_keep > 1 && !(as_windows && in_windows);
+        in_windows = as_windows;
+        if (!prefill_step(r.tokens + t0, nullptr, n, at, windows, err, keep_at, keep_start))
+            return {model::Status::Error, "mistral5: " + err};
         if (n == 0) break;   // a stop inside the pass: its rows are not in
         hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
         t0 += n;

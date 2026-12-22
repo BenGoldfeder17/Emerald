@@ -178,7 +178,11 @@ public:
     /// them: the prompt path lends the expert tier the windows read, and gives it back before the next round).
     int prefill_window_rows() const override { return m_.slots() > 1 ? kGridRows : 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
-    int tail_checkpoint_grid() const override { return 8192; }
+    /// Tail checkpoints: a stop would cost a read one more sweep of the experts off the card, so the read runs through and
+    /// keeps the state at two points: one kTailRows rows before the turn checkpoint (what is left from there runs in
+    /// decode windows), and the start of the last pass (from there a longer question costs one sweep).
+    std::vector<int64_t> tail_kept() const override;
+    model::Result tail_state(int64_t pos, core::RunningState& st) override;
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid,
@@ -248,8 +252,18 @@ private:
     void decode_send(Work& w, const MoeWeights& mw, int rows, bool ring);
     void decode_own(Work& w, const MoeWeights& mw, int rows);
     int chunk_from() const;
+    static constexpr int kTailRows = 256;
+    size_t gs_bytes() const { return gs_floats_ * 4; }
+    size_t gconv_bytes() const { return (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4; }
+    /// The settled running state into `to`, laid out as running_state()'s regions follow each other.
+    void keep_state(uint8_t* to);
+    /// The settled state at `pos` into place `i` of PromptPath::kept (nothing when the path is closed or the card is full).
+    void keep_here(int i, int64_t pos);
     /// Up to `rows` rows through the prompt path; `rows` comes back as those taken (the path's buffers may hold fewer).
-    bool prefill_step(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, bool& windows, std::string& err);
+    /// `keep_at`: a position in it whose running state the pass keeps as it goes by (place 0 of PromptPath::kept), or -1;
+    /// `keep_start`: the state at pos0 too (place 1).
+    bool prefill_step(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, bool& windows, std::string& err,
+                      int64_t keep_at = -1, bool keep_start = false);
     bool prompt_end(std::string& err);
     void shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out, bool xq = false);
     void glu(Work& w, float* h, int64_t n);
@@ -300,6 +314,10 @@ private:
     uint64_t stage_n_ = 0;
     std::vector<int32_t> hist_;
     bool stale_ = false;
+    // the state inside a prompt chunk that a tail checkpoint wants (tail_kept): after the chunk's first keep_row_ rows
+    // (0: none), into keep_to_
+    int keep_row_ = 0;
+    uint8_t* keep_to_ = nullptr;
     const std::function<bool()>* stop_ = nullptr;   // the read in hand's stop test (prefill_chunk only)
     core::HeadDraws draws_;
     int32_t* d_hist_ = nullptr;
