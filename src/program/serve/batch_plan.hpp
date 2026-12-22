@@ -406,13 +406,13 @@ public:
 /// Adapted from NInfer (Apache-2.0), src/models/common/speculative/cost_model.cpp and controller.cpp.
 class DraftCost {
 public:
+    /// The experts of a layer and those a token uses (ModelSession::routed_experts): the fewer are the token's.
     void set_experts(int n_expert, int k) {
-        e_ = n_expert;
-        k_ = k;
+        e_ = std::max(n_expert, k);
+        k_ = std::min(n_expert, k);
     }
     double uniq(int rows) const {
-        if (e_ <= 0 || k_ <= 0) return 0.0;
-        if (k_ >= e_) return (double) e_;
+        if (k_ <= 0) return 0.0;
         return (double) e_ * (1.0 - std::pow(1.0 - (double) k_ / (double) e_, (double) rows));
     }
     /// A window of `rows` rows took `ms`.

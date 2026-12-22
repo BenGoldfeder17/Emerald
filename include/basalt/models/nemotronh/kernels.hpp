@@ -65,12 +65,13 @@ void mamba2_scan(const float* xbc, const float* dt_raw, const float* A, const fl
 void mamba2_gated_group_rmsnorm(const float* y, const float* gate, int64_t ld_gate, const float* w, float eps,
                                 int rows, const MambaShape& s, float* out, void* act, void* stream);
 
-/// Per-segment Mamba-2 buffers for a batched decode window (layer 0 pointers; MambaOff adds a layer's offset).
+/// Per-segment Mamba-2 buffers for a batched decode window (layer 0 pointers; MambaOff adds a layer's offset). `rec`: the rows a
+/// session records of a window (NemotronHModel::rec_rows: 64, or 16 with experts off the card), at least the segment's.
 struct MambaSeg {
     const float* conv_state = nullptr;   ///< [n_mamba][conv_kernel - 1][conv_dim]
-    float* rec_in = nullptr;             ///< [n_mamba][kRows][conv_dim]
-    float* rec_conv = nullptr;           ///< [n_mamba][kRows][conv_dim]
-    float* rec_dt = nullptr;             ///< [n_mamba][kRows][n_heads]
+    float* rec_in = nullptr;             ///< [n_mamba][rec][conv_dim]
+    float* rec_conv = nullptr;           ///< [n_mamba][rec][conv_dim]
+    float* rec_dt = nullptr;             ///< [n_mamba][rec][n_heads]
     const float* ssm = nullptr;          ///< [n_mamba][n_heads][head_dim][d_state]
     float* ssm_win = nullptr;            ///< [n_mamba][n_heads][head_dim][d_state]
     int row0 = 0, rows = 0;

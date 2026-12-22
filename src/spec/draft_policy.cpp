@@ -258,6 +258,7 @@ void DraftPolicy::observe_chances(const float* chance, int t, int accepted) {
 
 void DraftPolicy::observe_cost(int t, double round_ms) {
     t = std::clamp(t, 1, kMaxT);
+    if (timed_ && round_ms <= 0) return;   // it teaches no cost (own_window_ms), so it does not age the learned ones either
     ++round_;
     if (!timed_) round_ms = shape_[t];
     if (round_ms > 0) {

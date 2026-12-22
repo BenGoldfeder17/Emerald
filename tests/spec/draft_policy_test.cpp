@@ -21,6 +21,9 @@
 //  14. drafting that commits more tokens per ms than plain rounds keeps drafting (after a short plain probe);
 //  15. drafting that loses pauses for most rounds, measures itself again, and drafts again when its rounds get cheap;
 //  16. an untimed policy always drafts.
+// A round of several slots (own_window_ms):
+//  17. its time is all the slots' and teaches no window's cost, or a wide window looks as cheap as one row;
+//  18. nor does it age what lone windows taught.
 #include "basalt/spec/draft_policy.hpp"
 
 #include <cmath>
@@ -298,6 +301,35 @@ int run_draft_policy_test() {
         for (int t = 1; t <= DraftPolicy::kMaxT; ++t)
             finite_after = finite_after && std::isfinite(full.cost_ms(t)) && full.cost_ms(t) > 0.0;
         check(finite_after, "observe_cost(17, 40.0) keeps every cost finite and positive");
+    }
+    // 17. Cascade-3 on an RTX Spark N1X: 12.9 ms for a row alone, 39.9 ms for 16; a round of 16 + 1 + 1 + 1 rows takes 44 ms
+    {
+        using basalt::spec::own_window_ms;
+        DraftPolicy p(DraftPolicy::kMaxT, 0.03, true, 0.0);
+        for (int i = 0; i < 8; ++i) {
+            p.observe(false, 1, 0, 0, own_window_ms(true, false, 12.9, 0.0));
+            p.observe(true, 16, 15, 30, own_window_ms(true, false, 42.9, 3.0));
+        }
+        const double alone = p.cost_ms(16) / p.cost_ms(1);
+        check(alone > 2.8 && alone < 3.4, "a lone window's time less its graph capture is its cost");
+        for (int i = 0; i < 60; ++i) {   // a short match of 15 drafts, of which the first is right
+            p.observe(true, 16, 1, 8, own_window_ms(false, false, 44.0, 0.0));
+            for (int s = 0; s < 3; ++s) p.observe(false, 1, 0, 0, own_window_ms(false, false, 44.0, 0.0));
+        }
+        check(p.cost_ms(16) / p.cost_ms(1) > 2.8, "a shared round's time is not the cost of one slot's rows");
+        check(p.choose(1, 15, 8).t <= 4, "... so a poor match gets a few rows, not all its drafts");
+        check(own_window_ms(true, true, 12.9, 0.0) == 0.0, "a cold window teaches no cost");
+    }
+    // 18. costs far from the prior shape (64 rows at 6.9 times one row, where it says 9.8) stay known through 25 rounds of four slots
+    {
+        DraftPolicy p(DraftPolicy::kMaxT, 0.03, true, 0.0);
+        for (int i = 0; i < 12; ++i) p.observe_cost(1, 12.9), p.observe_cost(16, 39.9), p.observe_cost(64, 88.5);
+        const double one = p.cost_ms(1), some = p.cost_ms(16), wide = p.cost_ms(64);
+        for (int i = 0; i < 100; ++i) p.observe(false, 1, 0, 0, 0.0);
+        check(p.cost_ms(1) == one && p.cost_ms(16) == some && p.cost_ms(64) == wide, "rounds that teach no cost leave the learned ones");
+        DraftPolicy untimed(DraftPolicy::kMaxT, 0.03, false, 0.0);
+        untimed.observe(false, 1, 0, 0, 0.0);
+        check(untimed.cost_ms(1) > 0.0, "an untimed policy goes on with the prior shape");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;

@@ -452,7 +452,8 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
     // and a bad decision can never be unlearned. (w.sfx_skip is the NEXT window's match, never this one's.)
     if (fin == nullptr) {
         if (w.solo || !w.drafting) {
-            const double ms = s.window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count() - s.window_capture_ms();
+            const double ms = basalt::spec::own_window_ms(w.solo, s.window_cold(), std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count(),
+                                                          s.window_capture_ms());
             if (!w.from_grammar) {
                 if (w.from_sfx) bpolicy->observe(true, T, a, w.match, ms);
                 else bpolicy->observe_window(w.chance, T, a, ms);

@@ -36,6 +36,12 @@
 
 namespace basalt::spec {
 
+/// What a window's round of `round_ms` teaches the policy about the cost of its rows (observe's round_ms): its time less the
+/// graph capture in it. 0, nothing, for a window that ran cold or shared the round with other slots' rows: that time is theirs too.
+constexpr double own_window_ms(bool alone, bool cold, double round_ms, double capture_ms) {
+    return alone && !cold ? round_ms - capture_ms : 0.0;
+}
+
 class DraftPolicy {
 public:
     static constexpr int kMaxT = 64;   // the widest window any model verifies (Qwen4's lookup-filled solo window)

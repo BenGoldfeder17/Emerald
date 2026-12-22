@@ -45,6 +45,8 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
 }
 
 bool Session::batch_reserve(const model::DecodeRequest& r, std::string& err) {
+    window_cold_ = false;   // (the last lone window's: a batch window has neither)
+    capture_ms_ = 0.0;
     if (stale_ && r.pos > 0) {
         err = stale().message;
         return false;

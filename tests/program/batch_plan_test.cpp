@@ -130,6 +130,27 @@ void prompt_windows() {
         check(b.end == 16384 && b.between, "the least chunk leaves a read beside running slots on its grid");
     }
     {
+        // Parts that start where the read does (Mistral 5 with experts on the SSD: a pass over them is 32,768 rows alone, a part beside running
+        // slots 16,384), a rest of at most 1,000 rows with the part before it.
+        const auto ends = [&](int64_t at, int64_t end, bool running) {
+            std::vector<int64_t> out;
+            for (; at < end; at = out.back())
+                out.push_back(plan_prompt_grid(at, end, true, running, 16384, 32768, kInf, false, 0, 1000).end);
+            return out;
+        };
+        using Ends = std::vector<int64_t>;
+        check(ends(16000, 67000, false) == Ends({48768, 67000}), "51,000 rows behind 16,000: two passes, not three");
+        check(ends(20000, 82000, false) == Ends({52768, 82000}), "62,000 rows behind 20,000: two passes");
+        check(ends(0, 33768, false) == Ends({33768}), "a rest of 1,000 rows goes with the part before it");
+        check(ends(0, 33769, false) == Ends({32768, 33769}), "a longer one is a part, before which a shorter request may take its turn");
+        check(ends(0, 33500, true) == Ends({16384, 33500}), "beside running slots too, so the last part passes the checkpoint near its end");
+        check(ends(5000, 43000, true) == Ends({21384, 37768, 43000}), "... whose parts start where the read does as well");
+        const PromptGridSlice q = plan_prompt_grid(16000, 100000, true, false, 16384, 32768, kInf, false, 0, 1000);
+        check(q.end == 48768 && q.next_n == 32768, "the lookahead follows the same cuts");
+        const PromptGridSlice z = plan_prompt_grid(0, 32768 + 32768 + 900, true, false, 16384, 32768, kInf, false, 0, 1000);
+        check(z.end == 32768 && z.next_n == 33668, "... the joined rest included");
+    }
+    {
         // Peer between-chunks model (window_rows=4096, alone_rows=0): chunks only when another slot decodes and span >= 2*4096.
         const PromptGridSlice bp = plan_prompt_grid(0, 20000, true, true, 4096, 0, kInf, false);
         check(bp.grid == 4096 && bp.end == 4096 && bp.between && !bp.beside && bp.next_n == 0,
@@ -227,6 +248,16 @@ void prompt_yield() {
           "a model without between-rounds chunking does not take a fresh first turn");
     check(!prompt_first_windows_before_read(true, 100000, 4096, 0, 64),
           "a beside-decode model already overlaps chunk 1 and skips the fresh first turn");
+    using basalt::program::serve::first_turn_before_read;
+    using basalt::program::serve::FirstTurn;
+    check(first_turn_before_read(false, false, true, 27232, 16384, 1001, kNoBeside) == FirstTurn::read_windows &&
+          first_turn_before_read(false, false, true, 1000, 16384, 1001, kNoBeside) == FirstTurn::none,
+          "a fresh read of a pass over the experts lets the slot admitted before it write first, a shorter one does not");
+    check(first_turn_before_read(true, false, true, 27232, 16384, 1001, kNoBeside) == FirstTurn::read_windows,
+          "a read that gave way does too when it goes on: the request it gave way to has one token by then");
+    check(first_turn_before_read(true, false, true, 900, 16384, 1001, kNoBeside) == FirstTurn::none, "... not for a short rest");
+    check(first_turn_before_read(true, true, true, 27232, 16384, 1001, kNoBeside) == FirstTurn::prompt_windows,
+          "a model whose reads yield anywhere keeps its own windows for that");
     check(prompt_first_windows_before_read(true, 8192, 8192, 0, kNoBeside),
           "without a between_min_rows override, window_rows is the floor");
 
@@ -602,10 +633,12 @@ int run_batch_plan_test() {
         }
         check(dense.ready() && std::isfinite(dense.predict(8)) && std::fabs(dense.predict(8) - 7.4) < 0.5,
               "DraftCost: dense (0, 0) model calibrates cleanly");
-        // Clamped k >= e: uniq(R) stays bounded and non-negative
-        basalt::program::serve::DraftCost clamped;
-        clamped.set_experts(4, 128);
-        check(clamped.uniq(1) == 4.0 && clamped.uniq(16) == 4.0, "DraftCost: k >= e clamps uniq(R) to e");
+        // The pair the wrong way round: a token never uses more experts than a layer has, so it means the same
+        basalt::program::serve::DraftCost swapped, all;
+        swapped.set_experts(8, 384);
+        check(swapped.uniq(1) == dc.uniq(1) && swapped.uniq(16) == dc.uniq(16), "DraftCost: a swapped expert pair models the same rounds");
+        all.set_experts(4, 4);
+        check(all.uniq(1) == 4.0 && all.uniq(16) == 4.0, "DraftCost: a token that uses every expert");
     }
 
     std::printf("%s\n", failures ? "FAILED" : "all passed");

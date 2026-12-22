@@ -1,7 +1,8 @@
 // tests/models/nemotronh/forward_test.cpp - end-to-end Nemotron-H engine test on a .basalt pack (synthetic or real):
 // checks step-by-step decode, multi-token window, prompt prefill_chunk (> kRows), Mamba-2 settle rollback, checkpoint
 // save/restore (running_state + save_cells), multi-session decode_batch parity, pos==0 reset bit-identity, and the lone
-// windows prompt lookup fills (every width and every rollback of kRows rows against one-row decode).
+// windows prompt lookup fills (every width and every rollback of kRows rows against one-row decode; the draws, log
+// probabilities and masked redraws of 16 and 64 rows).
 // Optional `--dump-logits FILE` dumps FP32 logits for external Python/PyTorch reference verification.
 // Skips with exit code 77 when no pack (argv[1] or BASALT_NEMOTRONH_PACK) or GPU is present.
 #include "models/nemotronh/adapter.hpp"
@@ -9,6 +10,8 @@
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/device_copy.hpp"
+#include "basalt/kernels/logprobs.hpp"
+#include "basalt/kernels/sampler.hpp"
 #include "basalt/models/nemotronh/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -338,10 +341,13 @@ int main(int argc, char** argv) {
                                 std::to_string(bad) + " rows differ)");
             check(off == N7 && state_of(s0, P0 + N7) == ref_state, "the running state after the rollbacks is one-row decode's BIT-EXACT");
         }
-        // a window rolled back, then a multi-row batch window with the other session, then a lone window again
+        // a window rolled back, then a multi-row batch window with the other session, then a lone window again: behind all of the
+        // batch's rows, then behind the first five of them
+        for (const int keep : {kRowsT, 5}) {
         read_prefix(s0);
         read_prefix(s1);
-        int bad = window(s0, 0, lone_max, 6) + window(s1, 0, lone_max, 11);
+        int bad = window(s0, 0, keep == kRowsT ? lone_max : 13, 6) + window(s1, 0, lone_max, 11);
+        check(s0.window_cold() == (keep != kRowsT), "a width's first window alone runs direct");
         const int bn0 = s0.max_window() >= kRowsT ? kRowsT : 1;
         const int bn1 = s1.max_window() >= kRowsT ? kRowsT : 1;
         std::vector<int32_t> bp0_out((size_t) bn0, -1), bp1_out((size_t) bn1, -1);
@@ -358,8 +364,59 @@ int main(int argc, char** argv) {
         for (int i = 0; i < bn0; ++i) batch_ok = batch_ok && bp0_out[(size_t) i] == ref_pick[(size_t) (6 + i)];
         for (int i = 0; i < bn1; ++i) batch_ok = batch_ok && bp1_out[(size_t) i] == ref_pick[(size_t) (11 + i)];
         check(batch_ok, "batch rows behind rolled-back windows BIT-EXACT");
-        bad += window(s0, 6 + bn0, lone_max, lone_max) + window(s1, 11 + bn1, lone_max, lone_max);
-        check(bad == 0, "lone windows before and after a batch window BIT-EXACT (" + std::to_string(bad) + " rows differ)");
+        check(!s0.window_cold() && s0.window_capture_ms() == 0.0, "a batch window has no lone window's cold mark or capture time");
+        bad += window(s0, 6 + std::min(keep, bn0), lone_max, lone_max) + window(s1, 11 + std::min(keep, bn1), lone_max, lone_max);
+        check(bad == 0, "lone windows before and after a batch window of which " + std::to_string(std::min(keep, bn0)) +
+                            " rows stay BIT-EXACT (" + std::to_string(bad) + " rows differ)");
+        }
+
+        // 8. What a window draws beside the greedy picks: seeded draws under penalties (each row behind its own last 64
+        // tokens), the picks' log probabilities and a redraw under a mask, each row against its one-row window
+        constexpr int kHist = 64, kTop = 5, kStride = kernels::kLogprobStride;
+        const std::vector<uint32_t> mask((size_t) (V + 31) / 32, 0x49249249u);   // about every third token
+        struct Drawn {
+            std::vector<int32_t> pick, masked;
+            std::vector<float> lp;
+        };
+        const auto drawn = [&](int off, int n) {
+            Drawn d{std::vector<int32_t>((size_t) n), std::vector<int32_t>((size_t) n), std::vector<float>((size_t) n * kStride)};
+            std::vector<int32_t> h;
+            for (int i = 0; i < n; ++i) h.insert(h.end(), text.begin() + P0 + off + i + 1 - kHist, text.begin() + P0 + off + i + 1);
+            kernels::SamplerParams sp;   // Cascade-3's own temperature 1 and top-k 20
+            sp.seed = 1234, sp.counter = (uint64_t) off;
+            sp.penalty_last_n = kHist, sp.penalty_repeat = 1.1f, sp.penalty_present = 0.3f;
+            model::DecodeRequest r;
+            r.tokens = &text[(size_t) (P0 + off)]; r.n_tokens = n; r.pos = P0 + off; r.row_tokens = d.pick.data();
+            r.sampling = &sp; r.history = h.data(); r.history_len = kHist;
+            bool ok = s0.decode_window(r).ok() && s0.row_logprobs(0, n, d.pick.data(), kTop, d.lp.data()).ok();
+            for (int i = 0; i < n; ++i) ok = ok && s0.resample_row(i, mask.data(), nullptr, d.masked[(size_t) i]).ok();
+            if (!ok) { std::fprintf(stderr, "a sampled window of %d rows failed\n", n); std::exit(1); }
+            return d;
+        };
+        read_prefix(s0);
+        std::vector<Drawn> one;
+        for (int i = 0; i < lone_max; ++i) one.push_back(drawn(i, 1));
+        int greedy = 0, off_mask = 0;
+        for (int i = 0; i < lone_max; ++i) {
+            greedy += one[(size_t) i].pick[0] == ref_pick[(size_t) i];
+            const uint32_t t = (uint32_t) one[(size_t) i].masked[0];
+            off_mask += (mask[t / 32] >> (t % 32) & 1u) == 0;
+        }
+        check(greedy < lone_max && off_mask == 0, "one-row draws leave the greedy pick (" + std::to_string(greedy) + " of " +
+                                                      std::to_string(lone_max) + " take it) and redraws keep to the mask");
+        for (const int n : {kRowsT, lone_max}) {
+            read_prefix(s0);
+            const Drawn d = drawn(0, n);
+            int picks = 0, lps = 0, redraws = 0;
+            for (int i = 0; i < n; ++i) {
+                const Drawn& o = one[(size_t) i];
+                picks += d.pick[(size_t) i] != o.pick[0];
+                redraws += d.masked[(size_t) i] != o.masked[0];
+                lps += std::memcmp(&d.lp[(size_t) i * kStride], o.lp.data(), (size_t) (2 + 2 * kTop) * 4) != 0;
+            }
+            check(picks + lps + redraws == 0, "a sampled window of " + std::to_string(n) + " rows: draws, log probabilities and masked "
+                  "redraws are one-row windows' (" + std::to_string(picks) + ", " + std::to_string(lps) + ", " + std::to_string(redraws) + " differ)");
+        }
     }
 
     if (!dump_path.empty()) {
