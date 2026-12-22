@@ -3,12 +3,14 @@
   "models": [
     {
       "model": "models/Muse-Glimmer-1.5-30B-NVFP4.basalt",
+      "alias": "Muse-Glimmer-1.5-30B",
       "gpu": "0",
       "max-context": 1048576,
-      "kv": "nvfp4",
+      "kv": "int8",
       "fit-max-tokens": true,
       "max-running": 4,
-      "reasoning-effort": "low"
+      "reasoning-effort": "low",
+      "prompt-a16": "all"
     }
   ],
   "engine": {
