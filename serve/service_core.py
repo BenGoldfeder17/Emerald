@@ -474,6 +474,21 @@ class ServiceCore:
             raise ValueError(f"reasoning_budget_tokens: expected a whole number (0 = none), not {value!r}")
         return value if value > 0 else None
 
+    def budget_request(self, req):
+        """The request as its thinking budget is read. When thinking stays on in a request that turned it off
+        (request_kwargs), a budget of 0 or less in it meant "no thinking", not "no limit": it is left out, so the
+        server's default budget and the room kept for the answer apply."""
+        if not getattr(self.request_ctx, "thinking_kept", False) or not isinstance(req, dict):
+            return req
+
+        def limits(value) -> bool:
+            return isinstance(value, (int, float)) and value > 0
+        out = {k: v for k, v in req.items()
+               if k not in ("reasoning_budget_tokens", "thinking_budget_tokens", "reasoning_budget") or limits(v)}
+        if isinstance(out.get("thinking"), dict) and not limits(out["thinking"].get("budget_tokens")):
+            out["thinking"] = {k: v for k, v in out["thinking"].items() if k != "budget_tokens"}
+        return out
+
     def with_defaults(self, sampling):
         """The request's sampling with the server's defaults in the fields it leaves out. A greedy request
         (temperature 0) takes no default penalty: its own penalties stay, a preset's would still move its argmax."""

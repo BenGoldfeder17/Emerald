@@ -254,7 +254,9 @@ class ServicePrompt:
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
         connection may name as an image; without one, the remote policy."""
         self.embeddings.path = None
+        off = self.thinking_kwargs(kwargs).get("enable_thinking", True) is False
         kwargs = self.request_kwargs(messages, tools, kwargs, force)
+        self.request_ctx.thinking_kept = off and kwargs.get("enable_thinking", True) is not False       # budget_request reads it
         try:
             return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
         except BaseException:

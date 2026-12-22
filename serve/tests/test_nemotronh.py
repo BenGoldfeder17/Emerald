@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import unittest
+import urllib.request
 from pathlib import Path
 
 from serve.engine.mock import MockEngine
+from serve.handler import serve
 from serve.models import dialect_for
 from serve.models.nemotronh import NemotronH
+from serve.router import Router
 from serve.service import Service
 from serve.util.text import ByteTokenizer
 
@@ -148,6 +152,59 @@ class NemotronHDialectTest(unittest.TestCase):
         svc = make_service()
         self.assertEqual(svc.supported_efforts(), ["none"])
         self.assertIsNone(svc.default_effort())
+
+
+class KeptThinkingBudget(unittest.TestCase):
+    """A request with tools that turns thinking off keeps it on (Cascade-3): a budget of 0 in it is no "no limit"."""
+    TOOLS = [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}}}]
+    ASK = [{"role": "user", "content": "2+2?"}]
+
+    def setUp(self):
+        tok, dialect = ByteTokenizer(), NemotronH()
+        reply = "I think about it. " * 400 + "</think>Four."                     # thinks past every cap below
+        template = dialect.template(TEMPLATE.read_text(encoding="utf-8"))
+        self.svc = Service(MockEngine(tok, reply, max_context=16384), tok, template, model_name="C", dialect=dialect)
+        out = contextlib.redirect_stdout(io.StringIO())
+        out.__enter__()
+        self.addCleanup(out.__exit__, None, None, None)
+        self.httpd = serve(Router([self.svc]), port=0)
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def post(self, path, **body):
+        url = f"http://127.0.0.1:{self.httpd.server_address[1]}{path}"
+        q = urllib.request.Request(url, json.dumps({"model": "C", "max_tokens": 1000, "messages": self.ASK, **body}).encode(),
+                                   {"Content-Type": "application/json"})
+        with urllib.request.urlopen(q, timeout=60) as r:
+            return json.loads(r.read())
+
+    def thought(self, **body) -> int:
+        """The characters thought before the answer, which has to be there."""
+        m = self.post("/v1/chat/completions", **body)["choices"][0]["message"]
+        self.assertTrue(m["content"], body)
+        return len(m["reasoning_content"])
+
+    def test_a_zero_budget_beside_no_thinking_keeps_the_answers_room(self):
+        plain = self.thought(tools=self.TOOLS, enable_thinking=False)
+        self.assertLess(plain, 1000)
+        for fields in ({"reasoning_budget": 0}, {"enable_thinking": False, "reasoning_budget_tokens": 0},
+                       {"enable_thinking": False, "thinking_budget_tokens": 0}):
+            self.assertEqual(self.thought(tools=self.TOOLS, **fields), plain, fields)
+        r = self.post("/v1/messages", thinking={"type": "disabled", "budget_tokens": 0},
+                      tools=[{"name": "w", "input_schema": {"type": "object"}}])
+        self.assertIn("text", [c["type"] for c in r["content"]])
+
+    def test_the_servers_budget_holds_and_a_requests_own_limit_too(self):
+        self.svc.reasoning_budget_tokens = 100
+        want = self.thought(tools=self.TOOLS, enable_thinking=False)
+        self.assertLess(want, 400)
+        self.assertEqual(self.thought(tools=self.TOOLS, reasoning_budget=0), want)
+        self.assertLess(self.thought(tools=self.TOOLS, enable_thinking=False, reasoning_budget_tokens=50), want)
+
+    def test_no_limit_asked_with_thinking_on_is_no_limit(self):
+        for fields in ({"reasoning_budget": -1}, {"reasoning_budget_tokens": 0}):
+            m = self.post("/v1/chat/completions", tools=self.TOOLS, **fields)["choices"][0]
+            self.assertEqual((m["finish_reason"], len(m["message"]["reasoning_content"])), ("length", 1000), fields)
 
 
 if __name__ == "__main__":

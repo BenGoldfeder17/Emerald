@@ -62,9 +62,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             # thinking
             sampling = {**(sampling or {}), GRAMMAR_KEY: dict(
                 spec if isinstance(spec, dict) else {"kind": "text", "calls": bool(tools)}, think=False)}
-        budget = self.reasoning_budget(sampling) if thinking else None
+        budget_req = self.budget_request(sampling) if thinking else sampling
+        budget = self.reasoning_budget(budget_req) if thinking else None
         budget_asked = budget           # the request's own budget, before the answer room
-        budget_req = sampling
         budget_ready = False
         sampling = self.with_defaults(sampling)
         # A request that runs its thinking at its own temperature needs the tag that ends it: the engine reads the
