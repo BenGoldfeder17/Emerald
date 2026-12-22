@@ -187,6 +187,20 @@ function Invoke-Script([string]$Script, [string[]]$ArgList = @(), [string[]]$Ans
 function Install([string[]]$ArgList = @(), [string[]]$Answers = @(), [hashtable]$Env = @{}, [int]$Seconds = 240) {
     Invoke-Script (Join-Path $script:root "installer\install.ps1") ($ArgList + @("-StartMenuName", $StartMenuName)) $Answers $Env $Seconds
 }
+# the same from a PowerShell prompt, where the script has a scope of its own (-File runs it in the global one)
+function Install-FromPrompt([string[]]$ArgList) {
+    $script:runNo++
+    $o = Join-Path $out ("{0:000}.txt" -f $script:runNo)
+    $line = "& '$((Join-Path $script:root 'installer\install.ps1').Replace("'", "''"))' $($ArgList -join ' ') -StartMenuName '$StartMenuName'; exit `$LASTEXITCODE"
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($line))
+    & cmd.exe /c "`"$psExe`" -NoProfile -ExecutionPolicy Bypass -EncodedCommand $enc > `"$o`" 2>&1 < nul"
+    $script:code = $LASTEXITCODE; $script:text = [IO.File]::ReadAllText($o)
+}
+# puts a config in place as if the installer had never run here
+function Set-UnrecordedCfg($Cfg) {
+    foreach ($f in "basalt_config.generated.json", "install.json") { $p = Join-Path $script:root ".emerald\$f"; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force } }
+    if ($Cfg -is [string]) { Copy-Item -LiteralPath (Join-Path $src $Cfg) -Destination (& $cfgFile) } else { [IO.File]::WriteAllText((& $cfgFile), ($Cfg | ConvertTo-Json -Depth 8)) }
+}
 $cfgFile = { Join-Path $script:root "basalt_config.json" }
 $tomlFile = { Join-Path $script:root "deskdive.toml" }
 function Get-Cfg { return ([IO.File]::ReadAllText((& $cfgFile)) | ConvertFrom-Json) }
@@ -385,6 +399,116 @@ Scenario "pack-elsewhere" {
     Check "an entry whose pack is in another folder stays, with its path and settings" ($m.model -eq $p -and $m.alias -eq "m" -and $m.'max-context' -eq 65536 -and $m.kv -eq "int8")
     Check "the server's reader accepts the config" (Test-ServerReads)
 }
+Scenario "from-a-prompt" {
+    Install (@("-Models", "qwen4,muse") + $link)
+    Install-FromPrompt @("-SkipModel", "-HomeModel", "muse", "-NonInteractive")
+    Check "a second run from a PowerShell prompt works" ($code -eq 0 -and $text -match "already done: \.venv" -and (Get-Cfg).server.'home-model' -eq $alias["muse"])
+}
+Scenario "engine-settings-are-yours" {
+    Install (@("-Models", "qwen4,muse") + $link)
+    Set-UnrecordedCfg "basalt_config.qwen4-muse.json"
+    Edit-Cfg { param($c) $c.engine.'resident-budget-gib' = 10 }
+    Install @("-SkipModel", "-NonInteractive")
+    Check "two models: a setting under engine is not overruled by an entry's" ((Get-Entry "qwen4").PSObject.Properties.Name -notcontains "resident-budget-gib" -and (Get-Cfg).engine.'resident-budget-gib' -eq 10)
+    Install (@("-Models", "qwen4") + $link)
+    Check "nor by a later run" ((Get-Entry "qwen4").PSObject.Properties.Name -notcontains "resident-budget-gib" -and (Get-Cfg).engine.'resident-budget-gib' -eq 10)
+    Install @("-SkipModel", "-RemoveModel", "muse", "-NonInteractive")
+    Set-UnrecordedCfg ([ordered]@{ version = 2; models = @(@{ model = "models/" + $names["qwen4"] }); engine = @{ "max-context" = 65536; "max-running" = 1; vision = "off"; kv = "nvfp4" }; server = @{ port = 8080 } })
+    Install (@("-Models", "muse") + $link)
+    $q = Get-Entry "qwen4"; $m = Get-Entry "muse"
+    Check "one model: its settings under engine stay its own" ($q.'max-context' -eq 65536 -and $q.'max-running' -eq 1 -and $q.vision -eq "off" -and $q.kv -eq "nvfp4")
+    Check "and do not spread to a model added now" ($m.'max-context' -eq 262144 -and $m.'max-running' -eq 4 -and (Get-Cfg).engine.PSObject.Properties.Name -notcontains "kv")
+    Set-UnrecordedCfg ([ordered]@{ version = 2; models = @(@{ model = "models/" + $names["muse"] }); engine = @{ "ple-io" = "direct" }; server = @{ port = 8080 } })
+    Install @("-SkipModel", "-NonInteractive")
+    Check "a setting the model does not take is not moved into its entry" ((Get-Entry "muse").PSObject.Properties.Name -notcontains "ple-io" -and (Test-ServerReads))
+}
+Scenario "unzipped-over" {
+    Install (@("-Models", "qwen4,muse") + $link)
+    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile) -Force
+    Install @("-SkipModel", "-NonInteractive")
+    Check "the download's config over an installed folder: the models are back" ($code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])")
+    Check "with their settings, and it is said" ((Get-Entry "qwen4").vision -eq "dynamic" -and $text -match "the one of the download again")
+}
+Scenario "moved-packs" {
+    $gone = Join-Path $Work "gone"; $else = Join-Path $Work "else where"; New-Item -ItemType Directory -Force $else | Out-Null
+    $there = Join-Path $else $names["muse"]; if (-not (Test-Path -LiteralPath $there)) { Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $there }
+    Install (@("-Models", "qwen4,muse") + $link)
+    Remove-Item -LiteralPath (Join-Path $root ("models\" + $names["muse"])) -Force
+    Edit-Cfg { param($c) ($c.models | Where-Object { $_.alias -eq $alias["muse"] }).model = (Join-Path $gone $names["muse"]) }
+    Install (@("-Models", "muse") + $link)
+    Check "a model picked again after its folder went is read from models\" ((Get-Entry "muse").model -eq "models/$($names['muse'])" -and (Test-ServerReads))
+    Remove-Item -LiteralPath (Join-Path $root ("models\" + $names["muse"])) -Force
+    Edit-Cfg { param($c) ($c.models | Where-Object { $_.alias -eq $alias["muse"] }).model = $there }
+    Install @("-SkipModel", "-ResetConfig", "-NonInteractive")
+    Check "-ResetConfig keeps the path of a pack in another folder" ((Get-Entry "muse").model -eq $there -and (Test-ServerReads))
+    Set-UnrecordedCfg (Get-Cfg)
+    Edit-Cfg { param($c) ($c.models | Where-Object { $_.alias -eq $alias["muse"] }).model = (Join-Path $gone $names["muse"]) }
+    Install @("-SkipModel", "-NonInteractive")
+    Check "an entry that is taken out is named, also without a record" ((Get-Aliases) -eq $alias["qwen4"] -and $text -match "not on the disk")
+}
+Scenario "own-values-kept" {
+    Install (@("-Models", "qwen4,muse", "-DeskDive") + $link)
+    Edit-Cfg { param($c) $c.engine.'conversation-cache-disk-mib' = 65536; ($c.models | Where-Object { $_.alias -eq $alias["qwen4"] }).vision = "cpu" }
+    Install @("-SkipModel", "-Models", "muse", "-Context", "1m", "-NonInteractive")
+    Check "a disk cache of your own survives -Context" ((Get-Cfg).engine.'conversation-cache-disk-mib' -eq 65536)
+    Check "and image input of your own DeskDive" ((Get-Entry "qwen4").vision -eq "cpu")
+    Edit-Cfg { param($c) $c.engine.'conversation-cache-disk-mib' = 16384 }
+    Install (@("-Models", "qwen4", "-Context", "1m") + $link)
+    Check "a smaller one is raised to what 1M needs" ((Get-Cfg).engine.'conversation-cache-disk-mib' -eq 32768)
+}
+Scenario "mistral-image-budget" {
+    Install (@("-Models", "mistral5") + $link)
+    Set-UnrecordedCfg "basalt_config.mistral5.json"
+    Install @("-SkipModel", "-DeskDive", "-NonInteractive")
+    Check "image input for DeskDive brings the smaller RAM tier, also without a record" ((Get-Entry "mistral5").vision -eq "dynamic" -and (Get-Entry "mistral5").'resident-budget-gib' -eq 2)
+    Install @("-SkipModel", "-NoDeskDive", "-NonInteractive")
+    Install @("-SkipModel", "-NoVision", "-NonInteractive")
+    Check "without it the larger one is back" ((Get-Entry "mistral5").'resident-budget-gib' -eq 6)
+    Edit-Cfg { param($c) $c.models[0].'resident-budget-gib' = 3 }
+    Install @("-SkipModel", "-Vision", "-NonInteractive")
+    Check "a tier of your own stays" ((Get-Entry "mistral5").vision -eq "dynamic" -and (Get-Entry "mistral5").'resident-budget-gib' -eq 3)
+}
+Scenario "accents-and-brackets" {
+    $e = [string][char]0xE9
+    Install (@("-Models", "qwen4,muse") + $link)
+    Edit-Cfg { param($c) $c.server.port = $StubPort + 50; ($c.models | Where-Object { $_.alias -eq $alias["muse"] }).alias = "Muse $e" }
+    Install @("-SkipModel", "-HomeModel", "Muse $e", "-NonInteractive")
+    Install @("-SkipModel", "-NonInteractive")
+    Check "a home model with an accent in its name is remembered" ((Get-Cfg).server.'home-model' -eq "Muse $e")
+    $dir = Join-Path $Work "Jos$e"; New-Item -ItemType Directory -Force $dir | Out-Null
+    $there = Join-Path $dir $names["muse"]; if (-not (Test-Path -LiteralPath $there)) { Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $there }
+    Edit-Cfg { param($c) $c.models = @($c.models | Where-Object { $_.model -match "Muse" }); $c.models[0].model = $there; $c.server.PSObject.Properties.Remove("home-model") }
+    Invoke-Script (Join-Path $root "installer\start-emerald.ps1") @() @("", "")
+    Check "start-emerald.ps1 finds a pack in a folder with an accent, and says the exit code" ($text -notmatch "missing model pack" -and $text -match "exit code \d")
+    $keep = $script:root; $odd = Join-Path $Work "My [test] folder"
+    if (Test-Path -LiteralPath $odd) { Remove-Item -LiteralPath $odd -Recurse -Force }
+    [IO.Directory]::Move($keep, $odd)
+    try {
+        $script:root = $odd
+        Invoke-Script (Join-Path $odd "installer\start-emerald.ps1") @() @("", "")
+        Check "and starts from a folder with brackets" ($text -match "exit code \d")
+    } finally { [IO.Directory]::Move($odd, $keep); $script:root = $keep }
+}
+Scenario "models-is-a-link" {
+    $store = Join-Path $Work "my packs"; New-Item -ItemType Directory -Force $store | Out-Null
+    $pack = Join-Path $store $names["muse"]; if (-not (Test-Path -LiteralPath $pack)) { Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $pack }
+    $keep = $script:root; $script:root = Join-Path $Work "linked tree"; $link2 = Join-Path $script:root "models"
+    try {
+        New-Tree $script:root
+        & cmd.exe /c "mklink /J `"$link2`" `"$store`"" | Out-Null
+        Install @("-Models", "muse", "-NonInteractive") @() @{} 600
+        Check "a models\ folder that is a link works" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"])
+        Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-RemoveModel", "-StartMenuName", "`"$StartMenuName`"")
+        Check "uninstall -RemoveModel leaves the packs behind it" ($code -eq 0 -and (Test-Path -LiteralPath $pack) -and (Test-Path -LiteralPath $link2) -and $text -match "a link to another folder" -and -not (Test-Path (Join-Path $script:root ".venv")))
+    } finally { if (Test-Path -LiteralPath $link2) { [IO.Directory]::Delete($link2) }; $script:root = $keep }      # the junction alone
+}
+Scenario "shortcut-arguments" {
+    Install (@("-Models", "qwen4") + $link)
+    $l = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $menuDir "Uninstall Emerald.lnk"))
+    Check "the uninstaller's window waits to be read" ($l.Arguments -match "-Pause$")
+    Install @("-SkipModel", "-NonInteractive")
+    Check "shortcuts that are right are left" (([regex]::Matches($text, "already done: (Start|Stop|Uninstall) Emerald")).Count -eq 3)
+}
 Scenario "remove-model" {
     Install (@("-Models", "qwen4,muse") + $link)
     Install @("-RemoveModel", "qwen4", "-SkipModel", "-NonInteractive")
@@ -560,6 +684,19 @@ Scenario "conversion-finished-earlier" {
     Install @("-Models", "cascade3", "-NonInteractive")
     Check "a converted pack left as .part is used, not converted again" ($code -eq 0 -and (Test-Pack "cascade3") -and (Get-Requests) -eq "")
 }
+Scenario "conversion-disk-space" {
+    $real = @{ EMERALD_TEST_SIZES = "real" }
+    function Get-Need { Install @("-Models", "cascade3", "-DryRun", "-NonInteractive") @() $real; if ($text -match "need about (\d+) GB") { return [int]$Matches[1] } else { return -1 } }
+    $all = Get-Need
+    Check "a fresh Cascade-3 needs the download and the pack ($all GB)" ($all -ge 78 -and $all -le 84)
+    $cut = Join-Path $root ("models\." + $names["cascade3"] + ".part.converting.1a2b.partial"); New-SparsePack $cut 15000000000
+    $need = Get-Need
+    Check "what a cut-off conversion left is not asked for twice ($need GB)" ($need -ge $all - 15 -and $need -le $all - 13)
+    Remove-Item -LiteralPath $cut -Force
+    New-SparsePack (Join-Path $root ("models\" + $names["cascade3"] + ".part")) $realSize["cascade3"]
+    $need = Get-Need
+    Check "a finished conversion needs no room ($need GB), and is not downloaded again" ($need -le 1 -and $text -match "an earlier run left" -and $text -notmatch "63 GB BF16")
+}
 Scenario "conversion-fails" {
     Install @("-Models", "cascade3", "-NonInteractive")
     Check "no checkpoint to be had: the run stops, says so and leaves no pack" ($code -eq 1 -and -not (Test-Pack "cascade3") -and $text -match "did not finish")
@@ -658,6 +795,7 @@ Scenario "presets-agree" {
         Check "$key at $size as in $file" ($code -eq 0 -and $mine -ceq $preset)
     }
     Check "doctor is given the config, for its port and packs" ($text -match "doctor --config basalt_config\.json")
+    Check "the installer knows the download's own config" ([IO.File]::ReadAllText((Join-Path $root "installer\basalt_config.shipped.json")).Replace("`r`n", "`n") -ceq [IO.File]::ReadAllText((Join-Path $src "basalt_config.json")).Replace("`r`n", "`n"))
 }
 Scenario "advanced-questions" {
     Install @("-Source", $packs, "-Link") @("1", "n", "n")

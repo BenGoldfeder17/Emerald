@@ -71,6 +71,9 @@ To stop: close the Emerald window, or click "Stop Emerald" in the Start Menu.
 To add a model: run the installer again. Installed models stay, and so does what
 you changed in basalt_config.json and deskdive.toml: the installer changes only
 settings you did not touch, and keeps the file it replaces as <name>.bak-<time>.
+To update: unzip the new version into a new folder and bring your models along with
+-Source and -Link (below), or unzip it over the old folder and run the installer:
+it puts your models back into the configuration.
 To remove: click "Uninstall Emerald" in the Start Menu (asks before deleting models).
 It leaves %USERPROFILE%\.cache\basalt (engine logs, conversations kept on disk) and
 %USERPROFILE%\.config\deskdive (DeskDive's own state), and says so.

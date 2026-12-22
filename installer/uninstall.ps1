@@ -24,7 +24,10 @@ Write-Host "This removes Emerald's shortcuts ('$StartMenuName' in the Start Menu
 $modelsDir = Join-Path $root "models"
 $modelFiles = @()
 $leftoverItems = @()
-if (Test-Path -LiteralPath $modelsDir) {
+# a junction or symbolic link: what is behind it is another folder, which this script leaves alone
+$modelsIsLink = (Test-Path -LiteralPath $modelsDir) -and [bool]((Get-Item -LiteralPath $modelsDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+if ($modelsIsLink) { Say-Ok "models\ is a link to another folder: nothing in it is deleted" }
+elseif (Test-Path -LiteralPath $modelsDir) {
     foreach ($m in $script:ModelCatalog) {
         $p = Join-Path $modelsDir $m.FileName
         if (Test-Path -LiteralPath $p) { $modelFiles += $p }
@@ -36,7 +39,7 @@ if (Test-Path -LiteralPath $modelsDir) {
             $leftoverItems += $f.FullName
         }
     }
-    foreach ($dirName in ".cache", ".cascade3-bf16", ".hf-download") {
+    foreach ($dirName in ".cache", ".cascade3-bf16", ".cascade3-bf16.lock", ".hf-download") {
         $dp = Join-Path $modelsDir $dirName
         if (Test-Path -LiteralPath $dp) { $leftoverItems += $dp }
     }
@@ -56,15 +59,17 @@ if ($modelFiles.Count -gt 0 -or $leftoverItems.Count -gt 0) {
 }
 if (-not $Yes -and -not $DryRun -and -not $RemoveModel -and -not $KeepModel) {
     $a = Read-Host "Continue? [y/N]"
-    if ($a -notmatch '^[yY]') { Write-Host "Cancelled."; exit 0 }
+    if ($a -notmatch '^[yY]') { Write-Host "Cancelled. Nothing was changed."; if ($Pause) { Start-Sleep -Seconds 3 }; exit 0 }
 }
 
 function Remove-Safe([string]$Path, [string]$Base, [switch]$Recurse) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
     Assert-Inside $Path $Base
     if ($DryRun) { Say-Dry "delete $Path"; return }
-    if ($Recurse) { Remove-Item -LiteralPath $Path -Recurse -Force } else { Remove-Item -LiteralPath $Path -Force }
-    Say-Ok "removed $Path"
+    try {
+        if ($Recurse) { Remove-Item -LiteralPath $Path -Recurse -Force } else { Remove-Item -LiteralPath $Path -Force }
+        Say-Ok "removed $Path"
+    } catch { Say-Warn "could not remove all of $Path ($($_.Exception.Message)) A program is still using it: close it and delete the rest by hand, or run this again." }
 }
 
 # Start Menu: only the shortcuts we made, then the folder if that leaves it empty.

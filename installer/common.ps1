@@ -175,6 +175,12 @@ $script:LongContext = @{
                              Extra = [ordered]@{ "prompt-a16" = "all" } }
 }
 $script:DefaultDiskGiB = 8                       # the conversation cache on disk, per model, at 262K
+
+# Settings that can stand in a model's entry as well as under "engine", and the models of those that only some take
+# (data\flags.toml). A setting its model does not take stops the start when it is in the entry; under "engine" it is left out.
+$script:EntryKeys = @("max-context", "max-running", "fit-max-tokens", "kv", "spec", "resident-budget-gib", "vision", "reasoning-effort",
+    "drift-guard", "conversation-cache-disk-queue-mib", "embedding-gpu", "ple-io", "ple-file", "route-coprune", "prompt-a16")
+$script:OnlyFor = @{ "embedding-gpu" = "qwen4*"; "ple-io" = "qwen4*"; "ple-file" = "qwen4*"; "route-coprune" = "qwen4*"; "prompt-a16" = "muse" }
 $script:TableFloorBytes = [int64](4GB)         # the engine writes <pack>.ngram only when this much stays free after it
 
 # The model that is loaded at the start and answers when a request names no model: the first of these that is installed.
@@ -217,7 +223,7 @@ function Get-VerifiedStore {
     $map = @{}
     if (Test-Path -LiteralPath $script:VerifiedFile) {
         try {
-            $obj = Get-Content -LiteralPath $script:VerifiedFile -Raw | ConvertFrom-Json
+            $obj = [IO.File]::ReadAllText($script:VerifiedFile) | ConvertFrom-Json
             if ($obj -ne $null) {
                 foreach ($p in $obj.PSObject.Properties) { $map[$p.Name] = $p.Value }
             }
@@ -483,7 +489,7 @@ function Backup-File([string]$Path) {
 
 function Get-StateInfo {
     if (Test-Path -LiteralPath $script:StateFile) {
-        try { return (Get-Content -LiteralPath $script:StateFile -Raw | ConvertFrom-Json) } catch { }
+        try { return ([IO.File]::ReadAllText($script:StateFile) | ConvertFrom-Json) } catch { }      # UTF-8, which Get-Content is not here
     }
     return $null
 }

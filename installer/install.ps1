@@ -18,8 +18,9 @@
 # what you changed in basalt_config.json or deskdive.toml stays changed. The rule for basalt_config.json: the installer
 # keeps the config it generated last (.emerald\basalt_config.generated.json). A setting that differs from it is yours and
 # is kept, also one you added or deleted; the others follow the installer. A switch given on the command line wins. When
-# the installer has no such record, everything in the file counts as yours. A file is copied to <name>.bak-<time> before
-# it is changed.
+# the installer has no such record, everything in the file counts as yours. What you have under "engine" is not overruled by
+# an entry's. The download's own basalt_config.json, back in place after unzipping over the folder, is nobody's change. A
+# file is copied to <name>.bak-<time> before it is changed.
 #
 # -Context, -Vision and -NoVision are for the models named by -Models (or picked in the menu); without any, for every
 # installed model.
@@ -126,17 +127,27 @@ if (Test-Path -LiteralPath $cfgPath) {
     }
 }
 if (Test-Path -LiteralPath $generatedPath) { try { $generated = Read-Config $generatedPath } catch { } }
+$onDiskText = if ($current -ne $null) { ConvertTo-PlainJson $current } else { "" }
+
+# The download's own config over an installed folder (unzipped again to repair or update it): what was installed comes back.
+$shippedCfg = Join-Path $PSScriptRoot "basalt_config.shipped.json"
+$pristine = $current -ne $null -and (Test-Path -LiteralPath $shippedCfg) -and $onDiskText -ceq (ConvertTo-PlainJson (Read-Config $shippedCfg))
+if ($pristine -and $generated -ne $null -and -not $ResetConfig) {
+    $current = Read-Config $generatedPath
+    Say-Warn "basalt_config.json is the one of the download again, as after unzipping it over this folder. The installed models and the installer's settings are put back; changes you had made by hand are only in a basalt_config.json.bak-<time>, if there is one."
+}
 
 # In a file with one model and no record of ours (the shipped presets have this shape) the model's own settings may stand
 # under "engine". They mean the same in its entry, and there they do not spread to the models added now.
 if ($current -ne $null -and $generated -eq $null -and $current["models"].Count -eq 1) {
-    foreach ($k in "spec", "resident-budget-gib", "embedding-gpu", "ple-io", "ple-file", "prompt-a16", "kv", "route-coprune", "drift-guard") {
-        if ($current["engine"].Contains($k)) {
-            if (-not $current["models"][0].Contains($k)) { $current["models"][0][$k] = $current["engine"][$k] }
-            $current["engine"].Remove($k)
-        }
+    $only = Get-ModelByFile ([string]$current["models"][0]["model"])
+    foreach ($k in $script:EntryKeys) {
+        if ($only -eq $null -or -not $current["engine"].Contains($k) -or ($script:OnlyFor[$k] -and $only.Key -notlike $script:OnlyFor[$k])) { continue }
+        if (-not $current["models"][0].Contains($k)) { $current["models"][0][$k] = $current["engine"][$k] }
+        $current["engine"].Remove($k)
     }
 }
+$held = @(if ($current -ne $null) { $current["engine"].Keys | Where-Object { $generated -eq $null -or -not $generated["engine"].Contains($_) } })      # yours, for every model
 
 # One item per model of the new config: Model (its catalog entry, $null for a pack this installer does not know),
 # Now (its present entry in the config, $null for a new one), Path (its pack).
@@ -357,7 +368,7 @@ foreach ($s in $targets) {
     if ($Vision) { $v = $true } elseif ($NoVision) { $v = $false } elseif ($askedVision.ContainsKey($s.Model.Key)) { $v = $askedVision[$s.Model.Key] }
     if ($v -ne $null) {
         if (-not $s.Model.VisionCost) { if ($v) { Say-Warn "$(Get-ServedName $s) is text-only: no image input." } }
-        else { $s.Vision = $v; $s.Forced += @("vision", "resident-budget-gib") }
+        else { $s.Vision = $v; $s.Forced += Get-VisionKeys $s }
     }
 }
 if ($deskDiveItem -ne $null -and $NoVision -and $targets.Contains($deskDiveItem)) { Say-Warn "DeskDive needs image input on $(Get-ServedName $deskDiveItem), so it stays on there." }
@@ -377,7 +388,7 @@ if ($served.Count -eq 0) {
         if ($picks.Contains($_.Model)) { "$n (picked)" } else { "$n (installed)" }
     }) -join ", "))
 }
-if ($state -ne $null -or $generated -ne $null) {
+if (-not $pristine -or $generated -ne $null) {      # the download's own config names a Qwen4 that nobody has installed yet
     foreach ($l in $lost) {
         if ($l.Model -ne $null -and (Get-Served $l.Model) -ne $null) { continue }
         Say-Warn "'$($l.Now['model'])' is in basalt_config.json but not on the disk; its entry is taken out. Pick the model again to download it."
@@ -458,12 +469,18 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
             else { $action = "copy"; $addBytes = (Get-Item -LiteralPath $srcFile).Length }
         } elseif ($m.Kind -eq "convert") {
             $action = "convert"
-            $bf16Dir = Join-Path $modelsDir ".cascade3-bf16"
-            $haveBf16 = [int64]0
-            if (Test-Path -LiteralPath $bf16Dir) {
-                $haveBf16 = [int64]((Get-ChildItem -LiteralPath $bf16Dir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+            if ((Test-PackSize $partPath $m) -and (Test-BasaltMagic $partPath)) { $addBytes = [int64]0 }      # converted by an earlier run
+            else {
+                $bf16Dir = Join-Path $modelsDir ".cascade3-bf16"
+                $haveBf16 = [int64]0
+                if (Test-Path -LiteralPath $bf16Dir) {
+                    $haveBf16 = [int64]((Get-ChildItem -LiteralPath $bf16Dir -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum)
+                }
+                # what a conversion that was cut off left behind is deleted before the next one writes
+                $cutOff = [int64]((Get-ChildItem -LiteralPath $modelsDir -File -Force -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -like "*$($m.FileName).part.converting*" } | Measure-Object -Property Length -Sum).Sum)
+                $addBytes = [Math]::Max([int64]0, [Math]::Max([int64]0, $m.SourceBytes - $haveBf16) + $m.Size + [int64](2GB) - $cutOff)
             }
-            $addBytes = [Math]::Max([int64]0, $m.SourceBytes - $haveBf16) + $m.Size + [int64](2GB)
         } else {
             $action = "download"
             $addBytes = [Math]::Max([int64]0, $m.Size - $partBytes) + [int64](2GB)
@@ -591,7 +608,7 @@ $stampFile = Join-Path $script:StateDir "venv.stamp"
 $stamp = ((Get-FileHash -LiteralPath (Join-Path $root "pyproject.toml") -Algorithm SHA256).Hash + (Get-FileHash -LiteralPath (Join-Path $root "uv.lock") -Algorithm SHA256).Hash)
 $venvOk = $false
 if ((Test-Path -LiteralPath $venvPy) -and (Test-Path -LiteralPath $stampFile) -and ((Get-Content -LiteralPath $stampFile -Raw).Trim() -eq $stamp)) {
-    $LASTEXITCODE = 1
+    $global:LASTEXITCODE = 1      # the global one: from a prompt this script has a scope of its own, and a local one would hide it
     try { & $venvPy -I -c "import numpy, jinja2, psutil, huggingface_hub" 2>$null } catch { }
     if ($LASTEXITCODE -eq 0) { $venvOk = $true }
 }
@@ -666,7 +683,8 @@ foreach ($item in $modelPlan) {
 
     if ($act -eq "convert") {
         if ($DryRun) {
-            Say-Dry "download $($m.Repo) @ $($m.Revision.Substring(0,8)) (63 GB BF16), convert it with tools\convert\convert.py to $dest (19.7 GB), then delete the download"
+            if ((Test-PackSize $part $m) -and (Test-BasaltMagic $part)) { Say-Dry "check the converted pack an earlier run left ($part) and give it its name" }
+            else { Say-Dry "download $($m.Repo) @ $($m.Revision.Substring(0,8)) (63 GB BF16), convert it with tools\convert\convert.py to $dest (19.7 GB), then delete the download" }
             continue
         }
         New-Item -ItemType Directory -Force $modelsDir | Out-Null
@@ -756,12 +774,14 @@ if ($served.Count -eq 0) {
         $new = New-Entry $s $isHome
         [void]$newEntries.Add($new)
         $forced = @($s.Forced)
-        if ($s -eq $deskDiveItem) { $forced += "vision" }
+        if ($s -eq $deskDiveItem -and ($s.Now -eq $null -or -not $s.Now["vision"] -or $s.Now["vision"] -eq "off")) { $forced += Get-VisionKeys $s }
         if ($s.Now -ne $null -and -not $s.Now["alias"]) { $forced += "alias" }
         if ($isHome -and $homeNow -and (Get-ServedName $s) -cne $homeNow) { $forced += "idle-unload" }
         $now = if ($ResetConfig) { $null } else { $s.Now }
-        if ($now -ne $null -and $s.Path -ine (Join-Path $modelsDir $s.Model.FileName)) { $new["model"] = $now["model"] }
-        [void]$entries.Add((Merge-Settings $now (Get-GeneratedEntry $s.Model) $new $forced))
+        $own = Join-Path $modelsDir $s.Model.FileName
+        if ($s.Now -ne $null -and $s.Path -ine $own) { $new["model"] = $s.Now["model"] }                                      # its pack is in another folder
+        elseif ($now -ne $null -and (Resolve-ModelPath ([string]$now["model"])) -ine $own) { $forced += "model" }      # was there; it is in models\ now
+        [void]$entries.Add((Merge-Settings $now (Get-GeneratedEntry $s.Model) $new $forced $held))
     }
     $homeName = [string]$entries[0]["alias"]; if (-not $homeName) { $homeName = ([string]$entries[0]["model"] -split '[\\/]')[-1] }
 
@@ -781,7 +801,9 @@ if ($served.Count -eq 0) {
     $nowEngine = $null; $nowServer = $null; $wasEngine = $null; $wasServer = $null
     if ($current -ne $null -and -not $ResetConfig) { $nowEngine = $current["engine"]; $nowServer = $current["server"] }
     if ($generated -ne $null) { $wasEngine = $generated["engine"]; $wasServer = $generated["server"] }
-    $forcedEngine = @(); if ($DiskCacheGiB -gt 0 -or $Context) { $forcedEngine += "conversation-cache-disk-mib" }
+    # a size of your own stays when the context changes, unless the new context needs more (0 turns the cache off)
+    $forcedEngine = @(); $diskNow = if ($nowEngine -ne $null) { [int64]$nowEngine["conversation-cache-disk-mib"] } else { 0 }
+    if ($DiskCacheGiB -gt 0 -or ($Context -and $diskNow -gt 0 -and $diskNow -lt $diskCache * 1024)) { $forcedEngine += "conversation-cache-disk-mib" }
     $finalCfg = [ordered]@{
         version = 2
         models  = $entries
@@ -789,7 +811,7 @@ if ($served.Count -eq 0) {
         server  = (Merge-Settings $nowServer $wasServer $newServer @("home-model"))
     }
     $newText = (ConvertTo-PlainJson $finalCfg) + "`r`n"
-    $nowText = if ($current -ne $null) { (ConvertTo-PlainJson $current) + "`r`n" } else { "" }
+    $nowText = $onDiskText + "`r`n"
     $what = "{0} model(s){1}" -f $entries.Count, $(if ($entries.Count -gt 1) { ", home model $homeName" } else { ": $homeName" })
     if ($newText -ceq $nowText) { Say-Ok "already right: basalt_config.json ($what)" }
     elseif ($DryRun) { Say-Dry "write basalt_config.json ($what), keeping the present one as a .bak file and what you changed in it" }
@@ -850,6 +872,30 @@ if ($enableDeskDive) {
     }
 }
 
+# This run's choices, for the next one. With the config they belong to, before anything else can be cut off.
+if (-not $DryRun) {
+    New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+    $keys = New-Object System.Collections.ArrayList; $choices = [ordered]@{}
+    foreach ($s in $served) {
+        if ($s.Model -eq $null) { continue }
+        [void]$keys.Add($s.Model.Key)
+        $choices[$s.Model.Key] = [ordered]@{ context = $s.Context; vision = [bool]$s.Vision }
+    }
+    $record = [ordered]@{
+        startMenuName       = $StartMenuName
+        autostart           = [bool]($Autostart -or ($state -ne $null -and $state.autostart))
+        deskdive            = [bool]$enableDeskDive
+        deskdiveModel       = $deskDiveName
+        deskdiveModelChosen = [bool]$deskDiveChosen
+        homeChosen          = $(if ($homeChosen -and $homeItem -ne $null) { Get-ServedName $homeItem } else { "" })
+        diskCacheGiB        = $diskGiB
+        models              = $keys
+        choices             = $choices
+        installedAt         = (Get-Date).ToString("s")
+    }
+    [IO.File]::WriteAllText($script:StateFile, (ConvertTo-PlainJson $record) + "`r`n")
+}
+
 # ---------------------------------------------------------------- 6. doctor + config check
 Write-Host ""
 Write-Host "Step 6: checking the install" -ForegroundColor Cyan
@@ -874,7 +920,7 @@ if ($DryRun) {
     } finally { Pop-Location }
     if ($docExit -eq 0) { Say-Ok "doctor passed" } else { Say-Warn "doctor reported a problem (exit $docExit); read its output above" }
     if ($served.Count -eq 0) { Say-Ok "config check skipped: no model is installed yet" }
-    elseif ($cfgExit -eq 0) { Say-Ok "config check passed (it reads the settings; it does not load a model)" }
+    elseif ($cfgExit -eq 0) { Say-Ok "config check passed (it reads the settings and the packs' headers; it does not load a model)" }
     else { Say-Warn "config check failed (exit $cfgExit); read its output above" }
 
     if ($enableDeskDive) {
@@ -896,7 +942,7 @@ $icon = $exe
 $defs = @(
     @{ Name = "Start Emerald";     Script = "start-emerald.ps1"; Extra = ""; Icon = $exe },
     @{ Name = "Stop Emerald";      Script = "stop-emerald.ps1";  Extra = " -Pause"; Icon = $exe },
-    @{ Name = "Uninstall Emerald"; Script = "uninstall.ps1";     Extra = " -StartMenuName `"$StartMenuName`""; Icon = $exe }
+    @{ Name = "Uninstall Emerald"; Script = "uninstall.ps1";     Extra = " -StartMenuName `"$StartMenuName`" -Pause"; Icon = $exe }
 )
 if ($enableDeskDive) {
     $defs += @{ Name = "Start DeskDive"; Script = "start-deskdive.ps1"; Extra = ""; Icon = $deskdiveExe }
@@ -905,7 +951,7 @@ foreach ($d in $defs) {
     $p = Join-Path $menuDir ($d.Name + ".lnk")
     if (Test-Lnk $p $d) { Say-Ok "already done: $($d.Name)" }
     elseif ($DryRun) { Say-Dry "create shortcut '$($d.Name)' in $menuDir" }
-    else { New-Item -ItemType Directory -Force $menuDir | Out-Null; Set-Lnk $p $d; Say-Ok "created '$($d.Name)'" }
+    else { New-Item -ItemType Directory -Force $menuDir | Out-Null; Set-Lnk $p $d }
 }
 if (-not $enableDeskDive) {
     $p = Join-Path $menuDir "Start DeskDive.lnk"
@@ -918,30 +964,7 @@ $d = $defs[0]
 if (Test-Lnk $startupLnk $d) { Say-Ok "already done: starts with Windows" }
 elseif (-not $Autostart) { Say-Ok "not starting with Windows (add -Autostart to change that)" }
 elseif ($DryRun) { Say-Dry "create $startupLnk so Emerald starts when you sign in" }
-else { Set-Lnk $startupLnk $d; Say-Ok "Emerald will start when you sign in to Windows" }
-
-if (-not $DryRun) {
-    New-Item -ItemType Directory -Force $script:StateDir | Out-Null
-    $keys = New-Object System.Collections.ArrayList; $choices = [ordered]@{}
-    foreach ($s in $served) {
-        if ($s.Model -eq $null) { continue }
-        [void]$keys.Add($s.Model.Key)
-        $choices[$s.Model.Key] = [ordered]@{ context = $s.Context; vision = [bool]$s.Vision }
-    }
-    $record = [ordered]@{
-        startMenuName       = $StartMenuName
-        autostart           = [bool]($Autostart -or ($state -ne $null -and $state.autostart))
-        deskdive            = [bool]$enableDeskDive
-        deskdiveModel       = $deskDiveName
-        deskdiveModelChosen = [bool]$deskDiveChosen
-        homeChosen          = $(if ($homeChosen -and $homeItem -ne $null) { Get-ServedName $homeItem } else { "" })
-        diskCacheGiB        = $diskGiB
-        models              = $keys
-        choices             = $choices
-        installedAt         = (Get-Date).ToString("s")
-    }
-    [IO.File]::WriteAllText($script:StateFile, (ConvertTo-PlainJson $record) + "`r`n")
-}
+else { Set-Lnk $startupLnk $d; Say-Ok "it is in the Startup folder: Emerald starts when you sign in to Windows" }
 
 Write-Host ""
 if ($DryRun) { Write-Host "Dry run finished. Nothing was changed." -ForegroundColor Cyan; exit 0 }

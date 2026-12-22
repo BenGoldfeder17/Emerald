@@ -103,8 +103,9 @@ function Test-DeltaBase($Model) {
 
 # ---------------------------------------------------------------- basalt_config.json
 # The three-way rule of the header, for one group of settings: $Now is the file's, $Was what the installer generated last
-# ($null: no record), $New what it generates now, $Forced the settings this run was told to set.
-function Merge-Settings($Now, $Was, $New, [string[]]$Forced = @()) {
+# ($null: no record), $New what it generates now, $Forced the settings this run was told to set, $Held those you have under
+# "engine": one in an entry would win over it, so none is added there.
+function Merge-Settings($Now, $Was, $New, [string[]]$Forced = @(), [string[]]$Held = @()) {
     $o = [ordered]@{}
     if ($Now -eq $null) { foreach ($k in $New.Keys) { $o[$k] = $New[$k] }; return $o }
     foreach ($k in $Now.Keys) {
@@ -115,9 +116,16 @@ function Merge-Settings($Now, $Was, $New, [string[]]$Forced = @()) {
     foreach ($k in $New.Keys) {
         if ($Now.Contains($k)) { continue }
         $removed = $Was -ne $null -and $Was.Contains($k)      # you deleted it
-        if (-not $removed -or $Forced -contains $k) { $o[$k] = $New[$k] }
+        if (-not ($removed -or $Held -contains $k) -or $Forced -contains $k) { $o[$k] = $New[$k] }
     }
     return $o
+}
+# The settings that follow when image input is switched on or off: with it Mistral 5 keeps fewer experts in RAM, unless the
+# file has a number of your own.
+function Get-VisionKeys($Item) {
+    $m = $Item.Model; $b = if ($Item.Now -ne $null) { $Item.Now["resident-budget-gib"] } else { $null }
+    if ($m.ResidentBudget -ne $m.VisionBudget -and ($b -eq $null -or $b -in $m.ResidentBudget, $m.VisionBudget)) { return @("vision", "resident-budget-gib") }
+    return @("vision")
 }
 function New-Entry($Item, [bool]$IsHome) {
     $m = $Item.Model
@@ -192,18 +200,20 @@ function New-DeskDiveToml([string]$Endpoint, [string]$Model, [string]$Mode, [boo
 }
 
 # ---------------------------------------------------------------- shortcuts
+function Get-LnkArguments($Def) { return ("-NoProfile -ExecutionPolicy Bypass -File `"{0}`"{1}" -f (Join-Path $PSScriptRoot $Def.Script), $Def.Extra) }
+# Windows Script Host writes the letters of this Windows' code page only: in a folder with others the shortcut would not work.
 function Set-Lnk([string]$Path, $Def) {
-    $args2 = "-NoProfile -ExecutionPolicy Bypass -File `"{0}`"{1}" -f (Join-Path $PSScriptRoot $Def.Script), $Def.Extra
     $sh = New-Object -ComObject WScript.Shell
     $l = $sh.CreateShortcut($Path)
-    $l.TargetPath = $ps; $l.Arguments = $args2; $l.WorkingDirectory = $root; $l.IconLocation = "$($Def.Icon),0"
+    $l.TargetPath = $ps; $l.Arguments = Get-LnkArguments $Def; $l.WorkingDirectory = $root; $l.IconLocation = "$($Def.Icon),0"
     $l.Description = $Def.Name
     $l.Save()
+    if (Test-Lnk $Path $Def) { Say-Ok "created '$($Def.Name)'" }
+    else { Say-Warn "the shortcut '$($Def.Name)' does not work, because Windows cannot store this folder's name in it. Move the folder to a path with plain letters and run the installer again, or start $(Join-Path $PSScriptRoot $Def.Script) in PowerShell." }
 }
 function Test-Lnk([string]$Path, $Def) {
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
     $sh = New-Object -ComObject WScript.Shell
     $l = $sh.CreateShortcut($Path)
-    $expectedScript = Join-Path $PSScriptRoot $Def.Script
-    return ($l.Arguments.IndexOf($expectedScript, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $l.WorkingDirectory -ieq $root)
+    return ($l.Arguments -ieq (Get-LnkArguments $Def) -and $l.WorkingDirectory -ieq $root)
 }

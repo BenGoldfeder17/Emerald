@@ -25,13 +25,8 @@ elseif (-not (Test-Path -LiteralPath (Join-Path $root "bin\cublas64_13.dll"))) {
 elseif (-not (Test-Path -LiteralPath $cfgPath)) { $problem = "config file '$Config' was not found. Run 'Install Emerald' again." }
 else {
     try {
-        $cfg = Get-Content -LiteralPath $cfgPath -Raw | ConvertFrom-Json
         $missingModels = @()
-        foreach ($m in $cfg.models) {
-            $mp = [string]$m.model
-            $full = if ([IO.Path]::IsPathRooted($mp)) { $mp } else { Join-Path $root $mp }
-            if (-not (Test-Path -LiteralPath $full)) { $missingModels += $mp }
-        }
+        foreach ($m in (Read-Config $cfgPath)["models"]) { if (-not (Test-Path -LiteralPath (Resolve-ModelPath ([string]$m["model"])))) { $missingModels += [string]$m["model"] } }
         if ($missingModels.Count -gt 0) {
             $problem = "missing model pack(s): $($missingModels -join ', '). Run 'Install Emerald' again to download them."
         }
@@ -44,8 +39,10 @@ if ($problem -ne $null) { Write-Host "Cannot start: $problem" -ForegroundColor R
 Set-Location -LiteralPath $root
 Write-Host "Starting Emerald (loading the model takes about 15 to 25 seconds)..."
 Write-Host "The web UI will be at $url/ . Close this window or press Ctrl+C to stop."
-$argLine = 'serve --config "' + $Config.Replace('"', '\"') + '"'
-$p = Start-Process -FilePath $exe -ArgumentList $argLine -WorkingDirectory $root -NoNewWindow -PassThru
+# Through .NET, in this window: Start-Process takes a folder with [ ] in its name for a pattern, and forgets the exit code.
+$start = New-Object Diagnostics.ProcessStartInfo $exe, ('serve --config "' + $Config.Replace('"', '\"') + '"')
+$start.WorkingDirectory = $root; $start.UseShellExecute = $false
+$p = [Diagnostics.Process]::Start($start)
 New-Item -ItemType Directory -Force $script:StateDir | Out-Null
 [IO.File]::WriteAllText($script:PidFile, ("{0}|{1}" -f $p.Id, $p.StartTime.ToFileTimeUtc()))
 try { $p.WaitForExit() } finally {
