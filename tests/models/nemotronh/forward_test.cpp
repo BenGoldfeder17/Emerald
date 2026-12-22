@@ -60,11 +60,13 @@ int main(int argc, char** argv) {
     std::string tokens_arg;
     std::string kv_fmt = "fp16";
     int diag_tier_vram = -1;
+    bool diag_tier_frozen = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--dump-logits") == 0 && i + 1 < argc) dump_path = argv[++i];
         else if (std::strcmp(argv[i], "--tokens") == 0 && i + 1 < argc) tokens_arg = argv[++i];
         else if (std::strcmp(argv[i], "--kv") == 0 && i + 1 < argc) kv_fmt = argv[++i];
         else if (std::strcmp(argv[i], "--diag-tier-vram") == 0 && i + 1 < argc) diag_tier_vram = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--diag-tier-frozen") == 0) diag_tier_frozen = true;
         else if (pack.empty()) pack = argv[i];
     }
     if (pack.empty()) {
@@ -83,6 +85,7 @@ int main(int argc, char** argv) {
     req.sessions = 2;
     req.kv = kv_fmt;
     req.diag_tier_vram = diag_tier_vram;
+    req.diag_tier_frozen = diag_tier_frozen;
     model::Started started;
     if (const model::Result e = a->start(req, started); !e.ok()) {
         std::fprintf(stderr, "start failed: %s\n", e.message.c_str());
@@ -133,6 +136,17 @@ int main(int argc, char** argv) {
     bool all_finite = true;
     for (float v : step_logits[N - 1]) all_finite = all_finite && std::isfinite(v);
     check(all_finite, "step-by-step logits are finite");
+
+    // the same again. With experts off the card (--diag-tier-vram N) this fails unless --diag-tier-frozen holds their places:
+    // an expert that moves between the card and the CPU rounds otherwise, whatever the windows' widths
+    int unlike = 0;
+    for (int i = 0; i < N; ++i) {
+        int32_t pick = -1;
+        std::vector<float> lg;
+        run_decode(s0, &prompt[i], 1, i, pick, lg);
+        unlike += std::memcmp(lg.data(), step_logits[i].data(), (size_t) V * 4) != 0;
+    }
+    check(unlike == 0, "step-by-step decode repeats itself BIT-EXACT (" + std::to_string(unlike) + " rows differ)");
 
     // 2. Re-run from pos == 0: multi-token window (10) + multi-token window (15) -> must match step-by-step bit-for-bit!
     int32_t p10 = -1, p25 = -1;
