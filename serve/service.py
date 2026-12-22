@@ -17,7 +17,7 @@ from serve.markup import TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, 
 from serve.util.text import IM_END, Detokenizer, StopMatcher, stop_strings
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
 from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, QUOTE_CONTINUE_MAX, RATE_SAMPLES, ServiceCore, WRAP_SOFT_MAX,
-                                pass_effective)
+                                WRAP_SOFT_MIN, pass_effective)
 from serve.service_load import ServiceLoad
 from serve.service_status import ServiceStatus
 from serve.service_prompt import ServicePrompt, continued_reply
@@ -255,7 +255,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             else:
                                 prompt_n = len(prompt)
                             return max_new - n_pass0 == ctx_now - CTX_SLACK - prompt_n
-                        over = False                    # the budget was reached in a pass it does not cap: stopping soon
+                        over = 0                        # the budget was reached in a pass it does not cap: stopping soon,
+                                                        # with at most this many tokens past it
                         looped = False                  # the wrap is for a repeated token or code-block limit, not the budget
                         loop_reason = ""                # human-readable reason for the loop/stagnation wrap log line
                         reopened = False                # the wrap is for a second thinking block: write a forced call
@@ -384,14 +385,15 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                             self.engine, pass_last0, cap, max_new, n, len(seg),
                                             rest_of_ctx=is_rest_of_ctx(), live=True,
                                         )
-                                        if capped or soft is None or live_room - self.wrap_up_cost() < 2 * WRAP_SOFT_MAX:
+                                        past = min(WRAP_SOFT_MAX, (live_room - self.wrap_up_cost()) // 2)
+                                        if capped or soft is None or past < WRAP_SOFT_MIN:
                                             wrap = True
                                             break
                                         # the pass goes on past the budget: the engine stops at its own pace and the
                                         # tokens it still writes are kept, so the next pass extends what it holds
                                         soft.set()
-                                        over = True
-                                    elif over and thought >= budget + WRAP_SOFT_MAX and not parser.buf and not detok.pending():
+                                        over = past
+                                    elif over and thought >= budget + over and not parser.buf and not detok.pending():
                                         wrap = True     # the engine did not stop soon enough: the answer keeps its room
                                         break
                                 if live is not None:

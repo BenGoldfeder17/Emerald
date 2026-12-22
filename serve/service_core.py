@@ -32,7 +32,9 @@ REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my 
 GREEDY_DROPS = ("presence_penalty", "frequency_penalty", "repetition_penalty", "penalty_last_n")  # defaults a greedy request skips
 ANSWER_ROOM_MIN_CAP = 32
 ANSWER_RESERVE_MIN = 512
-WRAP_SOFT_MAX = 32          # tokens a budget wrap that stops the engine softly may keep past the budget
+# tokens a budget wrap that stops the engine softly may keep past the budget: half the room left, at most the rest of a
+# lone request's 64-token window and the one already running; with less than the minimum the wrap stops on the budget
+WRAP_SOFT_MIN, WRAP_SOFT_MAX = 32, 128
 QUOTE_CONTINUE_MAX = 8      # markers the answer may end on inside a quote that the reply goes on past
 QUEUE_BEAT_S = 10.0         # a request waiting for the single turn sends a keep-alive this often
 KEEPALIVE_S = 10.0          # a stream quiet this long (a held-back tool argument) gets a keep-alive

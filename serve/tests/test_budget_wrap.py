@@ -183,10 +183,25 @@ class BudgetWrap(unittest.TestCase):
         self.assertEqual(msg["content"], WindowEngine.ANSWER)
         self.assertEqual(b["choices"][0]["finish_reason"], "stop")
 
+    def test_the_rest_of_a_wide_window_is_kept(self):
+        # a lone request's lookup window holds up to 64 tokens: wherever in one the budget lies, the next pass extends what
+        # the engine holds, or it would read the whole thinking again
+        tok = ByteTokenizer()
+        self.engine = WindowEngine(tok)
+        self.engine.THOUGHT = WindowEngine.THOUGHT * 5
+        svc = Service(self.engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"), fit_max_tokens=True)
+        text = svc.render_text([{"role": "user", "content": "two plus two?"}], None, {})[0]
+        for window in (16, 64):
+            for cap in range(800, 864, 3):
+                with self.subTest(window=window, cap=cap):
+                    self.engine.WINDOW, self.engine.passes = window, []
+                    list(svc.run(PromptText(tok, text, clip=True), True, None, cap, {}, threading.Event()))
+                    self.assert_extends()
+
     def test_a_soft_wrap_keeps_at_most_its_bound_past_the_budget(self):
         self.start(WindowEngine)
         self.engine.THOUGHT = WindowEngine.THOUGHT * 5
-        self.engine.WINDOW = 80                                 # an engine that stops only after many tokens
+        self.engine.WINDOW = 200                                # an engine that stops only after many tokens
         code, b = self.chat()
         self.assertEqual(code, 200, b)
         msg = b["choices"][0]["message"]
