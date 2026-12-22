@@ -19,10 +19,14 @@ parts at section boundaries (tools/resplit.py is their command).
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import struct
+
+try:
+    from _sha2 import sha256 as _sha256   # Python's own SHA-256: ~375 MB/s on Windows ARM64 vs ~112 in hashlib/OpenSSL
+except ImportError:
+    from hashlib import sha256 as _sha256
 
 MAGIC = b"BASALTMF"
 VERSION = 3                                    # what a writer writes for a pack in parts
@@ -60,7 +64,7 @@ def part_path(first: str, index: int) -> str:
 
 def pack_id_of(table: list[tuple[str, int, int, int, bytes]]) -> bytes:
     """The identity of a pack across its parts: the SHA-256 of its section table (name, part, offset, bytes, sha256)."""
-    h = hashlib.sha256()
+    h = _sha256()
     for name, part, off, size, digest in table:
         h.update(name.encode() + b"\0" + struct.pack("<BQQ", part, off, size) + digest)
     return h.digest()
@@ -110,7 +114,7 @@ class ModelWriter:
         off = self._start(name)
         self.f.write(data)
         self._check(name, len(data))
-        self.entries.append((name, off, len(data), hashlib.sha256(data).digest()))
+        self.entries.append((name, off, len(data), _sha256(data).digest()))
 
     def _check(self, name: str, size: int) -> None:
         if self.section_limit is not None and _align(HEADER_BYTES) + size > self.section_limit:
@@ -119,7 +123,7 @@ class ModelWriter:
     def add_file(self, name: str, src: str, offset: int = 0, size: int | None = None) -> None:
         """Copy `size` bytes of `src` from `offset` (the whole rest of the file by default)."""
         off = self._start(name)
-        h = hashlib.sha256()
+        h = _sha256()
         left = (os.path.getsize(src) - offset) if size is None else size
         self._check(name, left)
         n = 0
@@ -138,7 +142,7 @@ class ModelWriter:
     def add_chunks(self, name: str, chunks) -> int:
         """One section from an iterator of byte chunks (streamed, hashed as written).  Returns its size."""
         off = self._start(name)
-        h = hashlib.sha256()
+        h = _sha256()
         n = 0
         for b in chunks:
             h.update(b)
@@ -152,7 +156,7 @@ class ModelWriter:
         """One section of several parts, each at a multiple of `align` (zero padded). A part is bytes, a Stream or
         (src_path, offset, size); returns each part's offset. The hash covers the whole section."""
         off = self._start(name)
-        h = hashlib.sha256()
+        h = _sha256()
         pos, offsets = 0, []
 
         def put(b: bytes) -> None:
@@ -244,7 +248,7 @@ def append_section(path: str, name: str, src: str, new_meta: bytes, undo_dir: st
             off = _align(file_bytes)
             f.seek(file_bytes)
             _write_zeros(f, off - file_bytes)
-            h = hashlib.sha256()
+            h = _sha256()
             size = 0
             with open(src, "rb") as s:
                 while b := s.read(COPY_CHUNK):
@@ -259,7 +263,7 @@ def append_section(path: str, name: str, src: str, new_meta: bytes, undo_dir: st
 
             table = [(k, 0, v[0], v[1], v[2]) for k, v in m.sections.items() if k != "meta"]
             table += [(name, 0, off, size, h.digest()),
-                      ("meta", 0, meta_off, len(new_meta), hashlib.sha256(new_meta).digest())]
+                      ("meta", 0, meta_off, len(new_meta), _sha256(new_meta).digest())]
             new_head = build_header(0, 0, b"\0" * 32, end, table, version=version)
             header_touched = True
             f.seek(0)
@@ -301,7 +305,7 @@ def undo_append(path: str, undo_dir: str) -> None:
     if "meta" not in old_sections:
         raise ValueError(f"{undo_dir}: not what append_section kept")
     old_off, old_size, old_digest = old_sections["meta"]
-    if old_off + old_size > file_bytes or len(old_meta) != old_size or hashlib.sha256(old_meta).digest() != old_digest:
+    if old_off + old_size > file_bytes or len(old_meta) != old_size or _sha256(old_meta).digest() != old_digest:
         raise ValueError(f"{undo_dir}: meta.bin does not match header.bin")
     cur = ModelFile(path)
     for k, v in old_sections.items():
@@ -407,7 +411,7 @@ class ModelFile:
     def verify(self, name: str, chunk_bytes: int = COPY_CHUNK) -> bool:
         digest = self.sections[name][2]
         path, off, size = self.at(name)
-        h = hashlib.sha256()
+        h = _sha256()
         with open(path, "rb") as f:
             f.seek(off)
             left = size
@@ -535,7 +539,7 @@ def resplit(src: str, out_dir: str, limit: int) -> list[str]:
                 for n in plan.plan[k]:
                     path, off, size = m.at(n)
                     f.seek(plan.where[n][1])
-                    h = hashlib.sha256()
+                    h = _sha256()
                     with open(path, "rb") as s:
                         s.seek(off)
                         left = size

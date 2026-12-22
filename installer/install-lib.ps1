@@ -47,15 +47,21 @@ function Find-SourcePack($Model) {
 # A pack counts as installed only after this. $Path is the file to look at, $Dest its place in models\; a file that has
 # another name so far gets its own here, after its hash was right. $OnBad says what becomes of a wrong one: "delete" (this
 # run fetched it), "unlink" (this run linked it; the source stays) or "aside" (it was there: renamed to .bad-<time>).
-function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad) {
-    $why = ""
+# When $VerifiedSha256 is given (computed in flight by Get-Download, cascade3-fetch --sha256, or delta apply), skip the
+# redundant full-file re-read while still verifying magic, exact byte size, and catalog hash membership.
+function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad, [string]$VerifiedSha256 = "") {
+    $why = ""; $h = ""
     if (-not (Test-BasaltMagic $Path)) { $why = "is not a .basalt pack (wrong header)" }
     elseif (-not (Test-PackSize $Path $Model)) { $why = "has $((Get-Item -LiteralPath $Path).Length) bytes instead of $($Model.Size)" }
     elseif ($Model.Hashes.Count -gt 0) {
-        $gb = (Get-Item -LiteralPath $Path).Length / 1GB
-        $low = [Math]::Max(1, [Math]::Round($gb / 40))
-        Say-Do ("hashing {0} ({1}) to compare it with its pinned SHA-256: once, about {2} to {3} minutes" -f $Model.FileName, (Format-GB ($gb * 1GB)), $low, ($low * 3))
-        $h = Get-LargeFileSha256 $Path
+        if ($VerifiedSha256) {
+            $h = $VerifiedSha256.ToLowerInvariant()
+        } else {
+            $gb = (Get-Item -LiteralPath $Path).Length / 1GB
+            $low = [Math]::Max(1, [Math]::Round($gb / 40))
+            Say-Do ("hashing {0} ({1}) to compare it with its pinned SHA-256: once, about {2} to {3} minutes" -f $Model.FileName, (Format-GB ($gb * 1GB)), $low, ($low * 3))
+            $h = Get-LargeFileSha256 $Path
+        }
         if ($Model.Hashes -notcontains $h) { $why = "has SHA-256 $h, which is not the pinned one" }
     }
     if ($why) {
@@ -79,6 +85,59 @@ function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad) {
         Say-Ok "header and size look right; there is no pinned hash for $($Model.FileName) yet, so its content was not checked"
     }
     return $true
+}
+# Runs apply_basalt_delta.py using Python's faster _sha2.sha256 and captures any full-pack output SHA-256 it computes so
+# Confirm-Pack does not re-read 34 GB from disk. Returns the script's exit code.
+function Invoke-DeltaApply([string]$VenvPy, [string]$DeltaPy, [string]$SrcPath, [string]$PatchPath, [string]$DstPath, [int64]$WantSize, [hashtable]$HashOut) {
+    $hf = $DstPath + ".sha256"
+    if (Test-Path -LiteralPath $hf) { Remove-Item -LiteralPath $hf -Force }
+    $boot = @"
+import sys, runpy, hashlib
+try:
+    import _sha2
+    _base = _sha2.sha256
+except ImportError:
+    _base = hashlib.sha256
+_want = int(sys.argv[1]); _out = sys.argv[2]
+class _Track:
+    def __init__(self, data=b''): self._h = _base(data); self._n = len(data)
+    def update(self, b): self._n += len(b); self._h.update(b)
+    def digest(self): return self._h.digest()
+    def hexdigest(self):
+        d = self._h.hexdigest()
+        if self._n == _want:
+            with open(_out, 'w', encoding='ascii') as f: f.write(d)
+        return d
+    def copy(self):
+        c = _Track.__new__(_Track); c._h = self._h.copy(); c._n = self._n; return c
+    @property
+    def digest_size(self): return self._h.digest_size
+    @property
+    def block_size(self): return self._h.block_size
+    @property
+    def name(self): return self._h.name
+hashlib.sha256 = _Track
+sys.argv = sys.argv[3:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"@
+    & $VenvPy -I -c $boot ([string]$WantSize) $hf $DeltaPy --src $SrcPath --patch $PatchPath --dst $DstPath --skip-src-hash | Out-Host
+    $rc = $LASTEXITCODE
+    if (Test-Path -LiteralPath $hf) {
+        if ($rc -eq 0 -and $HashOut -ne $null) { $HashOut["sha256"] = ([IO.File]::ReadAllText($hf)).Trim().ToLowerInvariant() }
+        Remove-Item -LiteralPath $hf -Force -ErrorAction SilentlyContinue
+    }
+    return $rc
+}
+# Runs a native executable directly (no cmd.exe /c, so non-code-page Unicode paths and %VAR% stay intact).
+function Invoke-NativeCheck([string]$ExePath, [string[]]$ArgList, [switch]$ReportEmpty) {
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    $lines = @()
+    try { $lines = @(& $ExePath @ArgList 2>&1 | ForEach-Object { "$_" }) }
+    finally { $ErrorActionPreference = $old }
+    $rc = $LASTEXITCODE
+    foreach ($l in $lines) { Write-Host "  $l" }
+    if ($ReportEmpty -and $lines.Count -eq 0) { Write-Host "  (no output: the config has no problems)" }
+    return $rc
 }
 # Another file has the pack's name (it is not the pack: its size is wrong). It is renamed, not deleted.
 function Move-OtherAside([string]$Dest) {

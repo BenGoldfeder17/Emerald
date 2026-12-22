@@ -618,6 +618,12 @@ Scenario "deskdive-start-check" {
     Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
     Check "the model is listed at the port of basalt_config.json: ready" ($code -eq 0)
     Check "the toml's endpoint follows the port" ((Get-Toml) -match "127\.0\.0\.1:$StubPort/v1")
+    [IO.File]::WriteAllText((Join-Path $serveDir "models.json"), '["qwen4-35b-a3b", "Muse-Glimmer-1.5-30B"]')
+    Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
+    Check "start-deskdive matches model aliases case-insensitively" ($code -eq 0)
+    Edit-Cfg { param($c) $c.server.host = "127.0.0.2" }
+    Install @("-SkipModel", "-NonInteractive")
+    Check "deskdive.toml follows a non-default server.host" ((Get-Toml) -match "http://127\.0\.0\.2:$StubPort/v1")
 }
 
 # ---- home model (4.4, muse-router 3)
@@ -678,7 +684,7 @@ Scenario "hash-interrupted" {
 Scenario "download" {
     Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $serveDir
     Install @("-Models", "muse", "-NonInteractive")
-    Check "a download is hashed and installed" ($code -eq 0 -and (Test-Pack "muse") -and -not (Test-Pack "muse" ".part") -and (Get-Aliases) -eq $alias["muse"])
+    Check "a download is hashed in flight and installed without re-reading" ($code -eq 0 -and (Test-Pack "muse") -and -not (Test-Pack "muse" ".part") -and (Get-Aliases) -eq $alias["muse"] -and $text -match "verified: the SHA-256 is the pinned one" -and $text -notmatch "hashing .* to compare it with its pinned SHA-256")
     Reset-Tree
     New-Pack (Join-Path $serveDir $names["muse"]) "damaged"
     Install @("-Models", "muse", "-NonInteractive")
@@ -850,14 +856,15 @@ Scenario "link-other-drive" {
     } finally { & subst.exe "${letter}:" /D }
 }
 
-# ---- everything once in a folder with spaces and parentheses, then uninstall
+# ---- everything once in a folder with spaces, parentheses, and non-code-page Unicode, then uninstall
 Scenario "odd-path-and-uninstall" {
     $keep = $script:root
-    $script:root = Join-Path $Work "My Emerald (test) folder"
+    $lodz = ([string][char]0x0141) + ([string][char]0x00F3) + "d" + ([string][char]0x017A)
+    $script:root = Join-Path $Work "My Emerald ($lodz) folder"
     try {
         New-Tree $script:root
         Install (@("-Models", "qwen4,muse", "-DeskDive") + $link) @() @{} 600
-        Check "installs in a folder with spaces and parentheses" ($code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])" -and (Test-Link "Start DeskDive"))
+        Check "installs in a folder with spaces, parentheses and non-ASCII Unicode (incl. Step 6 checks)" ($code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])" -and (Test-Link "Start DeskDive") -and $text -match "doctor passed" -and $text -match "config check passed")
         Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-Yes")
         Check "uninstall removes shortcuts, environment, DLLs and the toml" ($code -eq 0 -and -not (Test-Path -LiteralPath $menuDir) -and -not (Test-Path (Join-Path $script:root ".venv")) -and -not (Test-Path (Join-Path $script:root ".emerald")) -and -not (Test-Path (Join-Path $script:root "bin\cublas64_13.dll")) -and (Get-Toml) -eq "")
         Check "and keeps the packs" ((Test-Pack "qwen4") -and (Test-Pack "muse"))

@@ -224,15 +224,21 @@ def size_of(path: pathlib.Path) -> int:
         return 0
 
 
-def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress) -> None:
-    """The bytes of one file into `part`, going on from the ones an earlier run left there. Raises Stop."""
+def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress, hasher_factory=None) -> str | None:
+    """The bytes of one file into `part`, going on from the ones an earlier run left there. When starting from byte 0
+    with `hasher_factory`, hashes bytes in flight and returns the hex digest so `check()` need not re-read the file from
+    disk. Raises Stop."""
     name = part.name[:-len(".part")]
     if size_of(part) > size:
         part.unlink()
     if size_of(part):
         say(f"  {name}: going on at {gb(size_of(part))} of {gb(size)}")
     failures, best, whole, proxy = 0, size_of(part), False, proxy_options(url)
+    h = hasher_factory() if hasher_factory is not None and best == 0 else None
+    hashed = 0
     while (pos := size_of(part)) < size:
+        if pos != hashed:
+            h = None
         # -q: no .curlrc; --speed-*: a connection that brings under 1 kB/s for a minute is given up and opened again;
         # --ssl-revoke-best-effort: a proxy that blocks the certificates' revocation servers is no reason to stop (every
         # file's hash is checked). The bytes come through a pipe: when this process is ended, curl ends too, and no other
@@ -245,10 +251,14 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
             try:
                 while b := memoryview(p.stdout.read(CHUNK)):
                     progress.add(len(b))
+                    if h is not None:
+                        h.update(b)
+                        hashed += len(b)
                     while b:                        # a disk that is filling up may take a part of them
                         b = b[out.write(b):]
             except OSError as e:
                 p.kill()
+                h = None
                 full = e
             except BaseException:
                 p.kill()
@@ -266,6 +276,8 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
             whole = True
             part.unlink(missing_ok=True)
             progress.add(-end)
+            h = hasher_factory() if hasher_factory is not None else None
+            hashed = 0
         if end < size:
             failures = 0 if end > best else failures + 1      # further than ever: a file begun again is no progress
             best = max(best, end)
@@ -275,11 +287,12 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
                                  "it again." if whole else "What is here is kept; run this again to go on from there.")
                               + " Behind a proxy that Windows does not know, set the HTTPS_PROXY variable first.")
             time.sleep(min(60.0, RETRY_SECONDS * 2 ** failures))
+    return h.hexdigest() if h is not None and hashed == size and size_of(part) == size else None
 
 
-def check(part: pathlib.Path, path: pathlib.Path, f: dict) -> None:
+def check(part: pathlib.Path, path: pathlib.Path, f: dict, prehashed: str | None = None) -> None:
     """Gives a complete .part its name when it holds what the revision lists. Raises Stop."""
-    got = hash_file(part, digest_for(f)).hexdigest()
+    got = prehashed if prehashed is not None else hash_file(part, digest_for(f)).hexdigest()
     if size_of(part) != f["size"] or got != listed_hash(f):
         rename(part, path.with_name(path.name + ".bad"))
         raise Stop(4, f"{f['path']} is not the file the revision lists (hash {got[:16]}, listed {listed_hash(f)[:16]}). It "
@@ -287,7 +300,7 @@ def check(part: pathlib.Path, path: pathlib.Path, f: dict) -> None:
     rename(part, path)
 
 
-def download(repo: str, revision: str, folder: pathlib.Path) -> None:
+def download(repo: str, revision: str, folder: pathlib.Path, download_only: bool = False) -> None:
     """Every wanted file of the revision in `folder`, each with the listed size and hash. Raises Stop."""
     files = revision_files(repo, revision, folder)
     total = sum(f["size"] for f in files)
@@ -316,20 +329,23 @@ def download(repo: str, revision: str, folder: pathlib.Path) -> None:
             part = folder / (f["path"] + ".part")
             if part.is_file() and part.stat().st_size <= f["size"]:
                 have += part.stat().st_size
-        need, free = total - have + PACK_BYTES + SPARE_BYTES, shutil.disk_usage(folder).free
+        pack_need = 0 if download_only else PACK_BYTES
+        need, free = total - have + pack_need + SPARE_BYTES, shutil.disk_usage(folder).free
         if free < need:
+            extra = "" if download_only else f" and {gb(PACK_BYTES)} for the pack"
             raise Stop(5, f"not enough free disk space on {folder.drive or folder.anchor}: {gb(need)} needed "
-                          f"({gb(total - have)} still to download and {gb(PACK_BYTES)} for the pack), {gb(free)} free.")
+                          f"({gb(total - have)} still to download{extra}), {gb(free)} free.")
         say(f"downloading {repo} @ {revision[:12]}: {gb(total - have)} of {gb(total)} still to come. "
             "It can be stopped and run again; it goes on where it stopped.")
         progress, curl = Progress(total, have), curl_path()
-        with concurrent.futures.ThreadPoolExecutor(1) as hasher:        # a file is hashed while the next one arrives
+        with concurrent.futures.ThreadPoolExecutor(1) as hasher:        # a resumed file is hashed while the next one arrives
             checks = []
             for f in todo:
                 path = folder / f["path"]
                 part = path.with_name(path.name + ".part")
-                fetch(curl, f"{ENDPOINT}/{repo}/resolve/{revision}/{f['path']}", part, f["size"], progress)
-                checks.append((f, path, hasher.submit(check, part, path, f)))
+                got = fetch(curl, f"{ENDPOINT}/{repo}/resolve/{revision}/{f['path']}", part, f["size"], progress,
+                            hasher_factory=lambda f=f: digest_for(f))
+                checks.append((f, path, hasher.submit(check, part, path, f, got)))
                 while checks and (checks[0][2].done() or f is todo[-1]):
                     g, done, result = checks.pop(0)
                     result.result()
@@ -374,7 +390,7 @@ def run(a: argparse.Namespace) -> None:
 
 def fetch_and_convert(a: argparse.Namespace, root: pathlib.Path, folder: pathlib.Path, tmp_out: pathlib.Path,
                       out_pack: pathlib.Path) -> None:
-    download(a.repo, a.revision, folder)
+    download(a.repo, a.revision, folder, download_only=a.download_only)
     if a.download_only:
         return
     convert(root, folder, tmp_out, a.workers)

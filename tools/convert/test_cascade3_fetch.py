@@ -125,13 +125,24 @@ class Cascade3FetchTest(unittest.TestCase):
         return "".join(f"{n} {hashlib.sha256(self.hub.listed[n]).hexdigest()}\n" for n in names)
 
     def test_download_convert_and_remove(self):
-        code, out, err = self.run_it()
+        with mock.patch.object(F, "hash_file", side_effect=AssertionError("fresh download should hash in flight")):
+            code, out, err = self.run_it()
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(self.pack.read_text(), self.expected_pack())
         self.assertIn("README.md ", self.pack.read_text())           # the licence fields come from it
         self.assertEqual([p.name for p in self.pack.parent.iterdir()], [self.pack.name])
         self.assertIn("sizes and hashes as listed", out)
         self.assertEqual(self.asked_for("safety.md") + self.asked_for("x.json"), [])
+
+    def test_download_only_does_not_require_pack_disk_space(self):
+        total = sum(len(b) for b in self.hub.files.values())
+        with mock.patch.object(F, "PACK_BYTES", 50_000_000), \
+                mock.patch.object(F.shutil, "disk_usage", return_value=mock.Mock(free=total + 20_000_000)):
+            code, _, err = self.run_it("--download-only")
+            self.assertEqual((code, err), (0, ""))
+            code_full, _, err_full = self.run_it()
+            self.assertEqual(code_full, 5)
+            self.assertIn("not enough free disk space", err_full)
 
     def test_keep_shards_and_a_second_run_downloads_nothing(self):
         self.assertEqual(self.run_it("--keep-shards")[0], 0)

@@ -120,13 +120,7 @@ def entry_problems(i: int, entry: ModelEntry) -> tuple[list[str], list[str]]:
     return errors, notes
 
 
-def pack_problems(path: str) -> tuple[list[dict], list[dict]]:
-    """(errors, notes) of the model files a config file names and of the settings their architectures decide; nothing for a
-    config whose structure cannot be read (`problems` says why)."""
-    try:
-        models = load_config_file(path, build_parser(), []).models
-    except ValueError:
-        return [], []
+def _pack_problems(models: list[ModelEntry]) -> tuple[list[dict], list[dict]]:
     errors, notes = [], []
     for i, entry in enumerate(models):
         if Path(entry.path).name == "?":                    # an entry that names no file: `problems` says so
@@ -135,6 +129,16 @@ def pack_problems(path: str) -> tuple[list[dict], list[dict]]:
         errors += found[0]
         notes += found[1]
     return placed(errors), placed(notes)
+
+
+def pack_problems(path: str) -> tuple[list[dict], list[dict]]:
+    """(errors, notes) of the model files a config file names and of the settings their architectures decide; nothing for a
+    config whose structure cannot be read (`problems` says why)."""
+    try:
+        models = load_config_file(path, build_parser(), []).models
+    except ValueError:
+        return [], []
+    return _pack_problems(models)
 
 
 def placed(messages: list[str]) -> list[dict]:
@@ -153,10 +157,9 @@ def check_choice(group: list[str], where: str) -> None:
         raise ValueError(f"{where}: {group[0]} takes {', '.join(facts['choices'])}, not {group[1]!r}")
 
 
-def problems(path: str, engine_bin: str | None = None) -> list[dict]:
-    """The errors in the settings of the config file at `path`, each {"path", "message"}; empty when they are fine. The model
-    files are `pack_problems`' to read."""
+def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list[dict], list[ModelEntry]]:
     messages: list[str] = []
+    models: list[ModelEntry] = []
     ap = build_parser()
 
     def error(message: str) -> None:        # argparse's own exit becomes a message
@@ -164,18 +167,41 @@ def problems(path: str, engine_bin: str | None = None) -> list[dict]:
     ap.error = error                        # type: ignore[method-assign]
     try:
         cfg = load_config_file(path, ap, messages)
+        models = cfg.models
         if not messages:
             try:
                 settings = model_settings(ap, ["--config", path])  # the values, as the command-line parser reads them
                 why = home_model_refusal(settings)
                 if why:
                     messages.append(why)
-                first: dict[str, int] = {}
+                first: dict[str, tuple[int, str]] = {}
                 for i, (m, *_) in enumerate(settings):
-                    if m.alias and first.setdefault(m.alias, i) != i:
-                        messages.append(f"models[{i}].alias: {m.alias!r} is the alias of models[{first[m.alias]}] too")
+                    if m.alias:
+                        key = m.alias.casefold()
+                        prev = first.setdefault(key, (i, m.alias))
+                        if prev[0] != i:
+                            same = "" if prev[1] == m.alias else f" ({prev[1]!r}, matched without case)"
+                            messages.append(f"models[{i}].alias: {m.alias!r} is the alias of models[{prev[0]}] too{same}")
             except ValueError as e:
                 messages.append(str(e))
+        if len(cfg.models) > 1:
+            cache_dirs: dict[str, int] = {}
+            for i, entry in enumerate(cfg.models):
+                cdir = flag_value(entry.shared_words + entry.own_words, "--conversation-cache-dir")
+                if not cdir:
+                    continue
+                norm = os.path.normcase(os.path.normpath(os.path.expanduser(cdir)))
+                prev_i = cache_dirs.setdefault(norm, i)
+                if prev_i != i:
+                    if flag_value(entry.own_words, "--conversation-cache-dir") is None:
+                        messages.append(
+                            f"engine.conversation-cache-dir: {cdir!r} is shared by models[{prev_i}] and models[{i}] "
+                            "(give each model its own folder, or omit it to use each model's own cache folder)"
+                        )
+                    else:
+                        messages.append(
+                            f"models[{i}].conversation-cache-dir: {cdir!r} is the conversation-cache-dir of models[{prev_i}] too"
+                        )
         known = engine_flags_of(engine_bin) if engine_bin else None
         # the "engine" flags are the same in every entry: say each unknown one once
         shared = list(dict.fromkeys(tuple(g) for entry in cfg.models for g in engine_groups(entry.shared_words)))
@@ -189,7 +215,13 @@ def problems(path: str, engine_bin: str | None = None) -> list[dict]:
                 messages.append(str(e))
     except ValueError as e:
         messages.append(str(e))
-    return placed(messages)
+    return placed(messages), models
+
+
+def problems(path: str, engine_bin: str | None = None) -> list[dict]:
+    """The errors in the settings of the config file at `path`, each {"path", "message"}; empty when they are fine. The model
+    files are `pack_problems`' to read."""
+    return _problems_and_models(path, engine_bin)[0]
 
 
 def main(argv: list[str]) -> int:
@@ -203,8 +235,9 @@ def main(argv: list[str]) -> int:
         return 2
     if hasattr(sys.stdout, "reconfigure"):          # a path outside the console's code page must not end the check
         sys.stdout.reconfigure(errors="backslashreplace")
-    of_packs, notes = pack_problems(a.file)
-    errors = problems(a.file, a.engine_bin) + of_packs
+    cfg_errors, models = _problems_and_models(a.file, a.engine_bin)
+    of_packs, notes = _pack_problems(models) if models else ([], [])
+    errors = cfg_errors + of_packs
     if a.json:
         print(json.dumps({"file": a.file, "ok": not errors, "errors": errors, "notes": notes}, indent=2))
     else:

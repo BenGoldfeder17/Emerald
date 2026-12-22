@@ -29,10 +29,10 @@ $toml = [IO.File]::ReadAllText($cfgPath)
 $endpoint = Get-TomlValue $toml "providers.emerald" "endpoint"
 $model = Get-TomlValue $toml "providers.emerald" "model"
 if (-not $endpoint -or -not $model) { Stop-Here "'$Config' has no [providers.emerald] endpoint and model." }
-$want = "http://127.0.0.1:{0}/v1" -f ([Uri](Get-ServerAddress (Join-Path $root "basalt_config.json"))).Port
-if ($endpoint -match '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/v1/?$' -and ([Uri]$endpoint).Port -ne ([Uri]$want).Port) {
+$want = (Get-ServerAddress (Join-Path $root "basalt_config.json")) + "/v1"
+if ($endpoint -match '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/v1/?$' -and $endpoint.TrimEnd('/') -ne $want.TrimEnd('/')) {
     [IO.File]::WriteAllText($cfgPath, (Set-TomlValue $toml "providers.emerald" "endpoint" "`"$want`""))
-    Write-Host "$Config now uses the port of basalt_config.json: $want (it had $endpoint)"
+    Write-Host "$Config now uses the address of basalt_config.json: $want (it had $endpoint)"
     $endpoint = $want
 }
 
@@ -44,7 +44,7 @@ while ($true) {
     Start-Sleep -Seconds 1
 }
 if ($names -eq $null) { Stop-Here "Emerald does not answer at $endpoint. Click 'Start Emerald' in the Start Menu first." }
-if ($names -cnotcontains $model) {
+if ($names -inotcontains $model) {
     Stop-Here "$Config asks for the model '$model', and Emerald serves: $($names -join ', '). Run the installer again, or correct 'model' in $Config."
 }
 Write-Host "Emerald answers at $endpoint and serves $model."

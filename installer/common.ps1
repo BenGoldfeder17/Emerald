@@ -300,60 +300,92 @@ function Test-BasaltMagic([string]$FilePath) {
 
 # Resumable download: writes <Dest>.part, continues with an HTTP Range request after a cut-off, retries, then renames.
 # -KeepPart leaves the .part name, for a file that only gets its own name once its hash is right.
-function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [switch]$KeepPart) {
+# -HashOut (optional hashtable): when starting from byte 0, computes SHA-256 in flight and stores it under "sha256".
+function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [switch]$KeepPart, [hashtable]$HashOut = $null) {
     $part = $Dest + ".part"
     $dir = Split-Path -Parent $Dest
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
-    $attempt = 0
-    while ($true) {
-        $have = [int64]0
-        if (Test-Path -LiteralPath $part) { $have = (Get-Item -LiteralPath $part).Length }
-        if ($ExpectedSize -gt 0 -and $have -eq $ExpectedSize) { break }
-        if ($ExpectedSize -gt 0 -and $have -gt $ExpectedSize) { Remove-Item -LiteralPath $part -Force; $have = 0 }
-        $attempt++
-        $startHave = $have
-        if ($attempt -gt 8) { throw "download failed after 8 attempts: $Url" }
-        $resp = $null; $fs = $null; $in = $null; $ok = $false
-        try {
-            $req = [Net.HttpWebRequest]::Create($Url)
-            $req.UserAgent = "emerald-installer"
-            $req.Timeout = 60000
-            $req.ReadWriteTimeout = 60000
-            if ($have -gt 0) { $req.AddRange([int64]$have) }
-            $resp = $req.GetResponse()
-            $mode = [IO.FileMode]::Create
-            if ($have -gt 0) {
-                if ([int]$resp.StatusCode -eq 206) { $mode = [IO.FileMode]::Append; Say-Do ("resuming at {0:N0} MB" -f ($have / 1MB)) }
-                else { $have = 0 }
+    $have0 = [int64]0
+    if (Test-Path -LiteralPath $part) {
+        $have0 = (Get-Item -LiteralPath $part).Length
+        if ($ExpectedSize -gt 0 -and $have0 -gt $ExpectedSize) { Remove-Item -LiteralPath $part -Force; $have0 = 0 }
+    }
+    $attempt = 0; $best = $have0; $sha = $null; $hashed = [int64]0
+    if ($HashOut -ne $null -and $have0 -eq 0) { $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider }
+    try {
+        while ($true) {
+            $have = [int64]0
+            if (Test-Path -LiteralPath $part) { $have = (Get-Item -LiteralPath $part).Length }
+            if ($ExpectedSize -gt 0 -and $have -eq $ExpectedSize) { break }
+            if ($ExpectedSize -gt 0 -and $have -gt $ExpectedSize) {
+                Remove-Item -LiteralPath $part -Force; $have = 0
+                if ($sha -ne $null) { $sha.Dispose(); $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider; $hashed = 0 }
             }
-            $fs = New-Object IO.FileStream($part, $mode, [IO.FileAccess]::Write)
-            $in = $resp.GetResponseStream()
-            $buf = New-Object byte[] (1MB)
-            $total = $have; $last = Get-Date
-            while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-                $fs.Write($buf, 0, $n); $total += $n
-                if (((Get-Date) - $last).TotalSeconds -ge 5) {
-                    $last = Get-Date
-                    if ($ExpectedSize -gt 0) { Write-Host ("      {0:N0} / {1:N0} MB" -f ($total / 1MB), ($ExpectedSize / 1MB)) }
-                    else { Write-Host ("      {0:N0} MB" -f ($total / 1MB)) }
+            if ($sha -ne $null -and $have -ne $hashed) { $sha.Dispose(); $sha = $null }
+            $attempt++
+            if ($attempt -gt 8) { throw "download failed after 8 attempts: $Url" }
+            $resp = $null; $fs = $null; $in = $null; $ok = $false
+            try {
+                $req = [Net.HttpWebRequest]::Create($Url)
+                $req.UserAgent = "emerald-installer"
+                $req.Timeout = 60000
+                $req.ReadWriteTimeout = 60000
+                if ($have -gt 0) { $req.AddRange([int64]$have) }
+                $resp = $req.GetResponse()
+                $mode = [IO.FileMode]::Create
+                if ($have -gt 0) {
+                    if ([int]$resp.StatusCode -eq 206) { $mode = [IO.FileMode]::Append; Say-Do ("resuming at {0:N0} MB" -f ($have / 1MB)) }
+                    else {
+                        $have = 0
+                        if ($HashOut -ne $null) {
+                            if ($sha -ne $null) { $sha.Dispose() }
+                            $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider; $hashed = 0
+                        }
+                    }
                 }
+                $fs = New-Object IO.FileStream($part, $mode, [IO.FileAccess]::Write)
+                $in = $resp.GetResponseStream()
+                $buf = New-Object byte[] (1MB)
+                $total = $have; $last = Get-Date
+                while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                    $fs.Write($buf, 0, $n); $total += $n
+                    if ($sha -ne $null) { [void]$sha.TransformBlock($buf, 0, $n, $null, 0); $hashed += $n }
+                    if (((Get-Date) - $last).TotalSeconds -ge 5) {
+                        $last = Get-Date
+                        if ($ExpectedSize -gt 0) { Write-Host ("      {0:N0} / {1:N0} MB" -f ($total / 1MB), ($ExpectedSize / 1MB)) }
+                        else { Write-Host ("      {0:N0} MB" -f ($total / 1MB)) }
+                    }
+                }
+                $ok = $true
+            } catch [Net.WebException] {
+                $r = $_.Exception.Response
+                $code = if ($r -ne $null) { [int]$r.StatusCode } else { 0 }
+                if ($code -in 401, 403, 404, 410) { throw "download refused (HTTP $code): $Url" }
+                if ($code -eq 416) {
+                    if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+                    if ($HashOut -ne $null) {
+                        if ($sha -ne $null) { $sha.Dispose() }
+                        $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider; $hashed = 0
+                    }
+                } else { Say-Warn ("download interrupted ({0}); retrying" -f $_.Exception.Message); Start-Sleep -Seconds 3 }
+            } catch [IO.IOException] {
+                Say-Warn ("download interrupted ({0}); retrying" -f $_.Exception.Message); Start-Sleep -Seconds 3
+            } finally {
+                if ($in -ne $null) { $in.Close() }
+                if ($fs -ne $null) { $fs.Close() }
+                if ($resp -ne $null) { $resp.Close() }
             }
-            $ok = $true
-        } catch [Net.WebException] {
-            $r = $_.Exception.Response
-            if ($r -ne $null -and [int]$r.StatusCode -eq 416) { if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force } }
-            else { Say-Warn ("download interrupted ({0}); retrying" -f $_.Exception.Message); Start-Sleep -Seconds 3 }
-        } catch [IO.IOException] {
-            Say-Warn ("download interrupted ({0}); retrying" -f $_.Exception.Message); Start-Sleep -Seconds 3
-        } finally {
-            if ($in -ne $null) { $in.Close() }
-            if ($fs -ne $null) { $fs.Close() }
-            if ($resp -ne $null) { $resp.Close() }
+            if ($ok -and $ExpectedSize -le 0) { break }
+            $now = [int64]0
+            if (Test-Path -LiteralPath $part) { $now = (Get-Item -LiteralPath $part).Length }
+            if ($now -gt $best) { $attempt = 0; $best = $now }      # only past high-water mark counts as progress
         }
-        if ($ok -and $ExpectedSize -le 0) { break }
-        $now = [int64]0
-        if (Test-Path -LiteralPath $part) { $now = (Get-Item -LiteralPath $part).Length }
-        if ($now -gt $startHave) { $attempt = 0 }      # progress was made, so a later cut-off gets a fresh set of retries
+        if ($sha -ne $null -and (Test-Path -LiteralPath $part) -and $hashed -eq (Get-Item -LiteralPath $part).Length) {
+            [void]$sha.TransformFinalBlock((New-Object byte[] 0), 0, 0)
+            $HashOut["sha256"] = ([BitConverter]::ToString($sha.Hash) -replace '-', '').ToLowerInvariant()
+        }
+    } finally {
+        if ($sha -ne $null) { $sha.Dispose() }
     }
     if ($KeepPart) { return }
     if (Test-Path -LiteralPath $Dest) { Remove-Item -LiteralPath $Dest -Force }
@@ -432,16 +464,18 @@ function Resolve-ModelPath([string]$ModelValue) {
     if ([IO.Path]::IsPathRooted($ModelValue)) { return [IO.Path]::GetFullPath($ModelValue) }
     return [IO.Path]::GetFullPath((Join-Path $script:EmeraldRoot $ModelValue))
 }
-# The address clients on this computer reach the server at, from the config's "server" (its default port is 8080).
-function Get-ServerAddress([string]$ConfigPath) {
+# The address clients on this computer reach the server at, from a server dict or config file (default port 8080).
+function Format-ServerAddress($Srv) {
     $hostName = "127.0.0.1"; $port = 8080
-    try {
-        $srv = (Read-Config $ConfigPath)["server"]
-        if ($srv["port"]) { $port = [int]$srv["port"] }
-        $h = [string]$srv["host"]
+    if ($Srv -ne $null) {
+        if ($Srv["port"]) { $port = [int]$Srv["port"] }
+        $h = [string]$Srv["host"]
         if ($h -and $h -notin "0.0.0.0", "::", "localhost", "::1") { $hostName = $h }
-    } catch { }
+    }
     return "http://${hostName}:$port"
+}
+function Get-ServerAddress([string]$ConfigPath) {
+    try { return (Format-ServerAddress (Read-Config $ConfigPath)["server"]) } catch { return "http://127.0.0.1:8080" }
 }
 
 # ---- deskdive.toml: one key of one [section], in place; everything else in the file stays as it is.

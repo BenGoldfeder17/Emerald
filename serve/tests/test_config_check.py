@@ -113,6 +113,22 @@ class ConfigCheck(unittest.TestCase):
     def test_two_models_of_one_alias_are_refused(self):
         errors = self.check({"version": 2, "models": [{"model": "m", "alias": "a"}, {"model": "n", "alias": "a"}]})
         self.assertEqual(errors, [{"path": "models[1].alias", "message": "'a' is the alias of models[0] too"}])
+        errors = self.check({"version": 2, "models": [{"model": "m", "alias": "MyModel"}, {"model": "n", "alias": "mymodel"}]})
+        self.assertEqual(errors, [{"path": "models[1].alias",
+                                   "message": "'mymodel' is the alias of models[0] too ('MyModel', matched without case)"}])
+
+    def test_shared_conversation_cache_dir_across_models_is_refused(self):
+        errors = self.check({"version": 2, "engine": {"conversation-cache-dir": "/tmp/shared"},
+                             "models": [{"model": "m", "alias": "a"}, {"model": "n", "alias": "b"}]})
+        self.assertEqual([e["path"] for e in errors], ["engine.conversation-cache-dir"])
+        # per-model overrides to distinct folders are allowed
+        self.assertEqual(self.check({"version": 2, "engine": {"conversation-cache-dir": "/tmp/shared"},
+                                     "models": [{"model": "m", "alias": "a", "conversation-cache-dir": "/tmp/a"},
+                                                {"model": "n", "alias": "b", "conversation-cache-dir": "/tmp/b"}]}), [])
+        # duplicate explicit per-model cache dirs are refused
+        errors = self.check({"version": 2, "models": [{"model": "m", "alias": "a", "conversation-cache-dir": "/tmp/same"},
+                                                      {"model": "n", "alias": "b", "conversation-cache-dir": "/tmp/same"}]})
+        self.assertEqual([e["path"] for e in errors], ["models[1].conversation-cache-dir"])
 
     def test_a_model_file_that_is_missing_or_no_pack_is_an_error(self):
         self.pack("cut")

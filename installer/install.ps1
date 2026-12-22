@@ -689,6 +689,7 @@ foreach ($item in $modelPlan) {
         }
         New-Item -ItemType Directory -Force $modelsDir | Out-Null
         Move-OtherAside $dest
+        $preSha = ""
         if ((Test-PackSize $part $m) -and (Test-BasaltMagic $part)) { Say-Ok "the conversion was finished by an earlier run" }
         else {
             Say-Do "downloading $($m.Repo) (63 GB, goes on where it stopped) and converting it to NVFP4 (about 8 minutes)..."
@@ -696,8 +697,9 @@ foreach ($item in $modelPlan) {
             if ($m.Hashes.Count -gt 0) { $fetch += @("--sha256", $m.Hashes[0]) }      # checked before the 63 GB are deleted
             & $venvPy $fetch
             if ($LASTEXITCODE -ne 0) { Stop-Install "The Cascade-3 download or conversion did not finish; the reason is above. Run the installer again to go on." }
+            if ($m.Hashes.Count -gt 0) { $preSha = $m.Hashes[0] }
         }
-        if (-not (Confirm-Pack $part $dest $m "aside")) { exit 1 }
+        if (-not (Confirm-Pack $part $dest $m "aside" $preSha)) { exit 1 }
         continue
     }
 
@@ -722,8 +724,9 @@ foreach ($item in $modelPlan) {
             Remove-Item -LiteralPath $deltaPy -Force
             Stop-Install "apply_basalt_delta.py from $($m.Repo) has SHA-256 $h, not the pinned one. It was not run and is deleted."
         }
-        if (-not (Test-Path -LiteralPath $deltaBin) -or (Get-Item -LiteralPath $deltaBin).Length -ne $m.DeltaSize) { Get-Download ($url + $m.DeltaFile) $deltaBin $m.DeltaSize }
-        $h = (Get-FileHash -LiteralPath $deltaBin -Algorithm SHA256).Hash.ToLowerInvariant()
+        $deltaHashOut = @{}
+        if (-not (Test-Path -LiteralPath $deltaBin) -or (Get-Item -LiteralPath $deltaBin).Length -ne $m.DeltaSize) { Get-Download ($url + $m.DeltaFile) $deltaBin $m.DeltaSize -HashOut $deltaHashOut }
+        $h = if ($deltaHashOut["sha256"]) { [string]$deltaHashOut["sha256"] } else { (Get-FileHash -LiteralPath $deltaBin -Algorithm SHA256).Hash.ToLowerInvariant() }
         if ($h -ine $m.DeltaHash) {
             Remove-Item -LiteralPath $deltaBin -Force
             Stop-Install "The delta has SHA-256 $h, not the pinned one. It was deleted; run the installer again."
@@ -731,17 +734,16 @@ foreach ($item in $modelPlan) {
         Say-Ok "delta and its script have the pinned SHA-256"
         if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }      # a cut-off download of the whole pack
         Say-Do "building $($m.FileName) from $($q4.FileName) and the delta, about 2 minutes..."
-        # hashlib in this Python for ARM64 does 110 MB/s and Python's own SHA-256 380, so the script is given that one, and
-        # it need not hash the source again (its SHA-256 was compared above): 2 minutes instead of 10. It checks the result.
-        $boot = "import sys, runpy, hashlib`ntry:`n    import _sha2`n    hashlib.sha256 = _sha2.sha256`nexcept ImportError:`n    pass`nsys.argv = sys.argv[1:]`nrunpy.run_path(sys.argv[0], run_name='__main__')"
-        & $venvPy -I -c $boot $deltaPy --src $q4Path --patch $deltaBin --dst $part --skip-src-hash
-        if ($LASTEXITCODE -ne 0) { Stop-Install "Applying the delta failed (exit $LASTEXITCODE); the reason is above. Run the installer again." }
-        if (-not (Confirm-Pack $part $dest $m "delete")) { exit 1 }
+        $outHash = @{}
+        $dRc = Invoke-DeltaApply $venvPy $deltaPy $q4Path $deltaBin $part $m.Size $outHash
+        if ($dRc -ne 0) { Stop-Install "Applying the delta failed (exit $dRc); the reason is above. Run the installer again." }
+        if (-not (Confirm-Pack $part $dest $m "delete" ([string]$outHash["sha256"]))) { exit 1 }
         Remove-Item -LiteralPath $deltaBin, $deltaPy -Force -ErrorAction SilentlyContinue
         continue
     }
     if (-not $partDone) { Say-Do ("downloading {0} ({1}) from Hugging Face (Ctrl+C is safe; running this again goes on)" -f $m.FileName, (Format-GB $m.Size)) }
-    try { Get-Download ($url + $m.FileName) $dest $m.Size -KeepPart }
+    $dlHash = @{}
+    try { Get-Download ($url + $m.FileName) $dest $m.Size -KeepPart -HashOut $dlHash }
     catch {
         # huggingface_hub starts the file from the beginning, so it only steps in when nothing arrived the plain way.
         if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt 0) { Stop-Install "The download was cut off ($($_.Exception.Message)). What arrived is kept; run the installer again to go on." }
@@ -755,7 +757,7 @@ foreach ($item in $modelPlan) {
         Remove-Item -LiteralPath $hfDir -Recurse -Force -ErrorAction SilentlyContinue
         if ($hfExit -ne 0) { Stop-Install "The download of $($m.FileName) did not finish. Check your internet connection and run the installer again." }
     }
-    if (-not (Confirm-Pack $part $dest $m "delete")) { exit 1 }
+    if (-not (Confirm-Pack $part $dest $m "delete" ([string]$dlHash["sha256"]))) { exit 1 }
 }
 
 # ---------------------------------------------------------------- 5. basalt_config.json & DeskDive config
@@ -833,8 +835,7 @@ if ($enableDeskDive) {
     $at = -1; for ($i = 0; $i -lt $served.Count; $i++) { if ($served[$i] -eq $deskDiveItem) { $at = $i } }
     $deskDiveName = [string]$finalCfg.models[$at]["alias"]
     $slow = $deskDiveItem.Model.Key -eq "mistral5"
-    $port = if ($finalCfg.server["port"]) { [int]$finalCfg.server["port"] } else { 8080 }
-    $endpoint = "http://127.0.0.1:$port/v1"
+    $endpoint = (Format-ServerAddress $finalCfg.server) + "/v1"
     if (-not $tomlText) {
         $mode = if ($DeskDiveMode) { $DeskDiveMode } else { "step_confirm" }
         if ($DryRun) { Say-Dry "write deskdive.toml ($endpoint, model $deskDiveName, $mode) and run bin\deskdive.exe --config deskdive.toml self-check" }
@@ -905,17 +906,12 @@ if ($DryRun) {
 } else {
     Push-Location -LiteralPath $root
     try {
-        $with = if ($served.Count -gt 0) { " --config basalt_config.json" } else { "" }      # its port and its packs
-        Write-Host "> bin\basalt.exe doctor$with"
-        $o = & cmd.exe /c "`"$exe`" doctor$with 2>&1"
-        $docExit = $LASTEXITCODE
-        $o | ForEach-Object { Write-Host "  $_" }
+        $docArgs = if ($served.Count -gt 0) { @("doctor", "--config", "basalt_config.json") } else { @("doctor") }
+        Write-Host ("> bin\basalt.exe " + ($docArgs -join " "))
+        $docExit = Invoke-NativeCheck $exe $docArgs
         if ($served.Count -gt 0) {
             Write-Host "> bin\basalt.exe config check basalt_config.json"
-            $o = & cmd.exe /c "`"$exe`" config check basalt_config.json 2>&1"
-            $cfgExit = $LASTEXITCODE
-            $o | ForEach-Object { Write-Host "  $_" }
-            if (@($o).Count -eq 0) { Write-Host "  (no output: the config has no problems)" }
+            $cfgExit = Invoke-NativeCheck $exe @("config", "check", "basalt_config.json") -ReportEmpty
         }
     } finally { Pop-Location }
     if ($docExit -eq 0) { Say-Ok "doctor passed" } else { Say-Warn "doctor reported a problem (exit $docExit); read its output above" }
@@ -925,9 +921,7 @@ if ($DryRun) {
 
     if ($enableDeskDive) {
         Write-Host "> bin\deskdive.exe --config deskdive.toml self-check"
-        $o = & cmd.exe /c "`"$deskdiveExe`" --config `"$deskdiveToml`" self-check 2>&1"
-        $ddExit = $LASTEXITCODE
-        $o | ForEach-Object { Write-Host "  $_" }
+        $ddExit = Invoke-NativeCheck $deskdiveExe @("--config", $deskdiveToml, "self-check")
         if ($ddExit -eq 0) { Say-Ok "DeskDive self-check passed (it looks at this computer only, not at the model)" } else { Say-Warn "DeskDive self-check reported warnings (exit $ddExit)" }
     }
 }
