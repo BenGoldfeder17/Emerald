@@ -316,7 +316,7 @@ if ($modelsAsked -and -not $HomeModel -and $served.Count -gt 1) {
     }
 }
 if ($enableDeskDive -and $served.Count -gt 1 -and $homeItem -ne $deskDiveItem) {
-    Say-Warn "DeskDive uses $(Get-ServedName $deskDiveItem), which is not the home model: after a pause of 60 s it is unloaded, and the next step waits 7 to 15 s for it."
+    Say-Warn "DeskDive uses $(Get-ServedName $deskDiveItem), which is not the home model: after a pause of 60 s it is unloaded, and the next step waits 7 to 17 s for it."
 }
 
 # Context and image input per model: what was chosen before, then this run's switches or answers.

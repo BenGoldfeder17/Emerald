@@ -19,7 +19,8 @@ driver, an internet connection, and free disk space for the model(s) you pick.
        Fast default for chat and coding, image input, 262K context or 1M.
 
    [2] Qwen4-35B-A3B Abliterated (SC117 NVFP4): 46 GB, as [1]
-       4.2 GB download when [1] is installed. Reduced refusals.
+       4.2 GB download when [1] is installed (not with the pack of 0.4.1 to
+       0.5.68: then 34.4 GB). Reduced refusals.
 
    [3] Muse Glimmer 1.5 30B (Meta NVFP4): 19.3 GB
        30B dense, all in GPU memory, image input, 262K context or 1M.
@@ -40,8 +41,8 @@ driver, an internet connection, and free disk space for the model(s) you pick.
 4. Choose whether to set up DeskDive v0.4.1 (bundled), a desktop controller: the
    model looks at your screen, moves the mouse and types.
    - It needs a model that can see: #1, #2, #3 or #4. The installer takes the
-     first of them that is installed and makes it the home model. Muse and
-     Mistral 5 still think briefly before every step, and Mistral 5 is slow
+     first of them that is installed and makes it the home model, unless you
+     chose another. Muse and Mistral 5 still think briefly before every step, and Mistral 5 is slow
      here: it needs 15 to 19 seconds to read each screenshot.
    - Moving the mouse or pressing any key pauses it; Esc twice stops it.
    - Mode "step_confirm" (what the installer sets): every action is shown and
@@ -55,7 +56,7 @@ driver, an internet connection, and free disk space for the model(s) you pick.
 
 5. With more than one model: choose the home model. It is loaded at the start and
    answers when a request names no model, or a name the server does not know. The
-   others are loaded when a request names them (7 to 15 seconds).
+   others are loaded when a request names them (7 to 17 seconds).
 
 6. "Advanced settings": Enter leaves them as they are. "y" asks for the context
    size (262K or 1M), image input, and the size of the conversation cache on disk.
@@ -73,7 +74,8 @@ you changed in basalt_config.json and deskdive.toml: the installer changes only
 settings you did not touch, and keeps the file it replaces as <name>.bak-<time>.
 To update: unzip the new version into a new folder and bring your models along with
 -Source and -Link (below), or unzip it over the old folder and run the installer:
-it puts your models back into the configuration.
+it puts your models back into the configuration. Unzipping over it replaces
+basalt_config.json: copy that file first if you changed it by hand.
 To remove: click "Uninstall Emerald" in the Start Menu (asks before deleting models).
 It leaves %USERPROFILE%\.cache\basalt (engine logs, conversations kept on disk) and
 %USERPROFILE%\.config\deskdive (DeskDive's own state), and says so.

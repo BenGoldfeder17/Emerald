@@ -49,11 +49,14 @@ On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a 
 
 | Reply | One token a window | With prompt lookup |
 |---|---|---|
-| A ~200-line file returned with three edits | 77-78 | 352-389 |
+| A ~200-line file returned with three edits | 77-78 | 352-390 |
 | The same with a word renamed throughout | 78 | 281-329 |
 | 90 lines copied from a 12,000-token prompt | 76-77 | 346 |
 | New code | 78 | 85-90 |
 | An essay | 78-79 | 79 |
+
+The model's own editing is not exact, with prompt lookup or without. Asked for three one-line edits in each of two files, it
+changed one line too many in the first, and left out two edits and changed a comment in the second.
 
 `--gpu-wait lazy` lets the host thread sleep through most of a window: 0.35 CPU cores while decoding instead of 1.08, at the
 same speed.
