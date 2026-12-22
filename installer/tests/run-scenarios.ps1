@@ -1,6 +1,7 @@
 # run-scenarios.ps1 - runs the installer through scripted scenarios on a scratch copy of a release tree and checks the
 # files it writes and the text it prints. Windows PowerShell 5.1. No model is loaded and nothing large is downloaded:
-# packs are small placeholders (or sparse files of the real size), and a local stub answers for Hugging Face.
+# packs are valid miniatures without weights (make_packs.py) or sparse files of the real size, and a local stub answers
+# for Hugging Face.
 #
 #   run-scenarios.ps1 -Tree <release zip or unzipped folder> -Work <scratch folder>
 #
@@ -70,9 +71,10 @@ $alias = @{
     "qwen4" = "Qwen4-35B-A3B"; "qwen4-abliterated" = "Qwen4-35B-A3B-abliterated"; "muse" = "Muse-Glimmer-1.5-30B"
     "mistral5" = "Mistral-5-Nano-Preview"; "cascade3" = "Nemotron-Labs-Cascade-3-30B-A3B"
 }
-$realSize = @{ "qwen4" = 34384266513; "qwen4-abliterated" = 34384266513; "muse" = 19307681408; "mistral5" = 59214119810; "cascade3" = 19706309635 }
+$realSize = @{ "qwen4" = 34384266513; "qwen4-abliterated" = 34384266513; "muse" = 19307681408; "mistral5" = 59214119810; "cascade3" = 19706309633 }
 
-function New-Pack([string]$Path, [string]$Text, [int]$Bytes = 3000000) {
+$packBytes = 6000000
+function New-Pack([string]$Path, [string]$Text, [int]$Bytes = $packBytes) {     # the magic and other content: a wrong pack
     $b = New-Object byte[] $Bytes
     $h = [Text.Encoding]::ASCII.GetBytes("BASALTMF" + $Text)
     [Array]::Copy($h, $b, $h.Length)
@@ -85,10 +87,11 @@ function New-SparsePack([string]$Path, [int64]$Bytes) {
     $fs = [IO.File]::OpenWrite($Path)
     try { $fs.SetLength($Bytes); $h = [Text.Encoding]::ASCII.GetBytes("BASALTMF"); $fs.Write($h, 0, 8) } finally { $fs.Close() }
 }
-foreach ($k in $names.Keys) {
-    if ($k -eq "cascade3") { New-SparsePack (Join-Path $packs $names[$k]) 1181116006 }   # the installer wants 1 GB or more
-    else { New-Pack (Join-Path $packs $names[$k]) $k }
-}
+& uv run --no-project python -I (Join-Path $PSScriptRoot "make_packs.py") $src $packs $packBytes
+if ($LASTEXITCODE -ne 0) { Write-Host "the miniature packs could not be made"; exit 2 }
+$c3 = Join-Path $packs $names["cascade3"]     # a converted pack without a pinned hash has to be 1 GB or more
+& fsutil sparse setflag "$c3" | Out-Null
+$fs = [IO.File]::OpenWrite($c3); try { $fs.SetLength(1181116006) } finally { $fs.Close() }
 [IO.File]::WriteAllText((Join-Path $packs ($names["qwen4"] + ".ngram")), "table of qwen4")
 $sha = @{}; foreach ($k in $names.Keys) { $sha[$k] = (Get-FileHash -LiteralPath (Join-Path $packs $names[$k])).Hash.ToLower() }
 # the stub's delta "patch" is the finished pack, and its script copies it
@@ -102,15 +105,15 @@ $catalogPatch = @"
 # ---- appended by run-scenarios.ps1 to this scratch copy only
 if (`$env:EMERALD_TEST_SIZES -ne "real") {
     foreach (`$m in `$script:ModelCatalog) {
-        if (`$m.Key -eq "qwen4")    { `$m.Size = [int64]3000000; `$m.Hashes = @("$($sha['qwen4'])") }
-        if (`$m.Key -eq "muse")     { `$m.Size = [int64]3000000; `$m.Hashes = @("$($sha['muse'])") }
-        if (`$m.Key -eq "mistral5") { `$m.Size = [int64]3000000; `$m.Hashes = @("$($sha['mistral5'])") }
+        if (`$m.Key -eq "qwen4")    { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['qwen4'])") }
+        if (`$m.Key -eq "muse")     { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['muse'])") }
+        if (`$m.Key -eq "mistral5") { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['mistral5'])") }
         if (`$m.Key -eq "cascade3") {
             `$m.Size = [int64]1181116006; `$m.Hashes = @()
             if (`$env:EMERALD_TEST_CASCADE_HASH) { `$m.Hashes = @(`$env:EMERALD_TEST_CASCADE_HASH) }
         }
         if (`$m.Key -eq "qwen4-abliterated") {
-            `$m.Size = [int64]3000000; `$m.Hashes = @("$($sha['qwen4-abliterated'])"); `$m.DeltaSize = [int64]3000000
+            `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['qwen4-abliterated'])"); `$m.DeltaSize = [int64]$packBytes
             `$m.DeltaHash = "$($sha['qwen4-abliterated'])"; `$m.DeltaBaseHash = "$($sha['qwen4'])"; `$m.DeltaScriptHash = "$deltaPySha"
         }
     }
@@ -197,7 +200,7 @@ function Edit-Cfg([scriptblock]$Change) {
     $c = Get-Cfg; & $Change $c
     [IO.File]::WriteAllText((& $cfgFile), ($c | ConvertTo-Json -Depth 8))
 }
-function Test-ServerReads {   # the server's own reader accepts the file (the engine's flags are not checked here)
+function Test-ServerReads {   # the server's own reader accepts the file, each entry against its pack's architecture
     Push-Location -LiteralPath $script:root
     try {
         $ErrorActionPreference = "Continue"
@@ -448,8 +451,8 @@ Scenario "deskdive-model-choice" {
     Install @("-SkipModel", "-DeskDiveModel", "mistral5", "-NonInteractive")
     $t = Get-Toml
     Check "-DeskDiveModel mistral5 is followed, with a longer timeout" ($t -match "(?m)^model = `"Mistral-5-Nano-Preview`"" -and $t -match "(?ms)^\[providers\.emerald\][^\[]*^timeout_secs = 120")
-    Check "it sees, with the smaller RAM tier, and is the home model" ((Get-Entry "mistral5").vision -eq "dynamic" -and (Get-Entry "mistral5").'resident-budget-gib' -eq 4 -and (Get-Cfg).server.'home-model' -eq "Mistral-5-Nano-Preview")
-    Check "the text says Muse and Mistral 5 still think briefly" ($text -match "still think")
+    Check "it sees, with the smaller RAM tier, and is the home model" ((Get-Entry "mistral5").vision -eq "dynamic" -and (Get-Entry "mistral5").'resident-budget-gib' -eq 2 -and (Get-Cfg).server.'home-model' -eq "Mistral-5-Nano-Preview")
+    Check "the text says that Mistral 5 is slow here" ($text -match "still think" -and $text -match "15 to 19 s")
     Install @("-SkipModel", "-DeskDiveModel", "cascade3", "-NonInteractive")
     Check "a model that cannot see is refused" ($code -ne 0)
 }
@@ -621,18 +624,40 @@ Scenario "choices" {
 Scenario "one-million" {
     Install (@("-Models", "qwen4,muse,mistral5", "-Context", "1m") + $link)
     $q = Get-Entry "qwen4"; $m = Get-Entry "muse"; $e = (Get-Cfg).engine
-    Check "Qwen4 as in basalt_config.long-context.json" ($q.'max-context' -eq 1048576 -and $q.kv -eq "nvfp4" -and $q.'ple-io' -eq "direct")
+    Check "Qwen4 at 1M" ($q.'max-context' -eq 1048576 -and $q.kv -eq "nvfp4" -and $q.'ple-io' -eq "direct" -and $q.spec -eq 64 -and $q.'embedding-gpu' -eq $true)
     Check "disk cache 32 GiB with its queue" ($e.'conversation-cache-disk-mib' -eq 32768 -and $q.'conversation-cache-disk-queue-mib' -eq 12288)
-    Check "Muse at 1M" ($m.'max-context' -eq 1048576 -and $m.kv -in "nvfp4", "int8")
+    Check "Muse at 1M" ($m.'max-context' -eq 1048576 -and $m.kv -eq "int8" -and $m.'prompt-a16' -eq "all")
     Check "Mistral 5 stays at 262K" ((Get-Entry "mistral5").'max-context' -eq 262144)
     Install @("-SkipModel", "-NonInteractive")
     Check "a later run keeps 1M" ((Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Entry "qwen4").kv -eq "nvfp4")
     Check "the server's reader accepts the config" (Test-ServerReads)
     Install @("-SkipModel", "-Context", "262k", "-NonInteractive")
     $q = Get-Entry "qwen4"
-    Check "-Context 262k goes back" ($q.'max-context' -eq 262144 -and $q.kv -eq "int8" -and $q.PSObject.Properties.Name -notcontains "ple-io" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 8192)
+    Check "-Context 262k goes back" ($q.'max-context' -eq 262144 -and $q.kv -eq "int8" -and $q.PSObject.Properties.Name -notcontains "ple-io" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 8192 -and (Get-Entry "muse").PSObject.Properties.Name -notcontains "prompt-a16")
     Install @("-SkipModel", "-Context", "2m", "-NonInteractive")
     Check "another size is refused" ($code -ne 0)
+}
+# ---- what the installer writes for one model is what that model's shipped preset sets
+Scenario "presets-agree" {
+    # what a model ends up with: its entry over the engine settings. Image input is the installer's own default.
+    function Get-Effective($Cfg) {
+        $o = @{}
+        foreach ($g in $Cfg.engine, $Cfg.models[0]) { foreach ($p in $g.PSObject.Properties) { $o[$p.Name] = $p.Value } }
+        $o.Remove("vision")
+        return (($o.Keys | Sort-Object | ForEach-Object { "$_=$($o[$_])" }) -join "; ")
+    }
+    foreach ($c in @("qwen4 262k basalt_config.json", "qwen4-abliterated 262k basalt_config.abliterated.json", "muse 262k basalt_config.muse.json",
+                     "mistral5 262k basalt_config.mistral5.json", "cascade3 262k basalt_config.cascade3.json",
+                     "qwen4 1m basalt_config.long-context.json", "muse 1m basalt_config.muse.long-context.json")) {
+        $key, $size, $file = $c -split " "
+        Reset-Tree
+        Install (@("-Models", $key, "-Context", $size) + $link)
+        $mine = Get-Effective (Get-Cfg)
+        $preset = Get-Effective ([IO.File]::ReadAllText((Join-Path $src $file)) | ConvertFrom-Json)
+        if ($mine -cne $preset) { Write-Host "      installer: $mine`n      preset:    $preset" }
+        Check "$key at $size as in $file" ($code -eq 0 -and $mine -ceq $preset)
+    }
+    Check "doctor is given the config, for its port and packs" ($text -match "doctor --config basalt_config\.json")
 }
 Scenario "advanced-questions" {
     Install @("-Source", $packs, "-Link") @("1", "n", "n")
