@@ -213,7 +213,7 @@ Two config files beside `basalt_config.json`, both checked with `basalt config c
 
 | Key | Value | Why |
 | --- | --- | --- |
-| `max-running` | 4 | batch windows are sized for it |
+| `max-running` | 4 | batch windows are sized for it; agents that work side by side each take a slot |
 | `spec` | 64 | a request running alone verifies long prompt-lookup copies in 64-row windows (rewrites 211-216 -> 433-448 tok/s); 16 rows a request while several run |
 | `gpu-wait` | `lazy` | a decode that spun one core (1.03 cores) uses 0.24-0.27, same speed |
 | `reasoning-effort` | `low` | see below |

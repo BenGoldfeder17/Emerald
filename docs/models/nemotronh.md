@@ -38,29 +38,33 @@ from there.
 
 ## Prompt lookup
 
-The pack has no drafter (`--spec` stays 0). With every expert on the card (the N1X's layout), prompt lookup copies text the
-conversation already holds in windows of up to **64 tokens** when running alone (for long matches; shorter matches keep up to
-16 rows) and up to **16 tokens per slot** when several requests run at once (up to 64 rows across a batch), each checked
-against the model's own picks; the Mamba-2 state is rolled back to the last accepted token, bit for bit what one-token decode
-leaves. Output is the same as without prompt lookup. With experts in RAM, off-card `TierExperts` stays within 16-row lone /
-1-row concurrent windows, and because card and CPU round differently, exact repeatability holds only for a fixed placement.
-`--suffix-draft 0` turns prompt lookup off.
+The pack has no drafter (`--spec` stays 0). Text the conversation already holds is copied in windows, each checked against the
+model's own picks: with every expert on the card (the N1X's layout) up to 64 tokens for a request running alone, where the
+repeat it copies is long, and 16 tokens a request while several run, up to 64 in one round. The Mamba-2 state is rolled back to the last accepted token, bit
+for bit what one-token decode leaves, so the output is the same as without it, with one exception: where the server cuts long
+reasoning at its own limit, the cut can fall up to 128 tokens later. With experts in RAM a window has 16 tokens, for a request alone only;
+card and CPU round differently, so the output is the same for a fixed placement, and one-token decode does not repeat itself either
+while experts move. `--suffix-draft 0` turns it off.
 
 On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a second at temperature 0:
 
 | Reply | One token a window | With prompt lookup |
 |---|---|---|
-| A ~200-line file returned with three edits (Python / C++, alone) | 77-78 | 580-672 |
-| Four ~200-line rewrites at once (all tokens together) | 154-155 | 574-582 |
-| The same with a word renamed throughout (16-row baseline) | 78 | 281-329 |
-| 90 lines copied from a 12,000-token prompt (16-row baseline) | 76-77 | 346 |
-| New code (alone / four at once) | 78 / 184 | 88-96 / 211-220 |
-| An essay | 78-79 | 75-79 |
+| A ~200-line file returned with three edits (Python / C++) | 77-78 | 523-575 / 640-676 |
+| Four of them at once, all together | 154-155 | 541-604 / 570-577 |
+| The same with a word renamed throughout | 78 | 422 / 531 |
+| 90 lines copied from a 12,000-token prompt | 76-77 | 515-520 |
+| New code | 78 | 87-98 |
+| Four copies of one code request at once, all together | 184 | 225-236 |
+| An essay | 78-79 | 75 |
+
+Four different requests at once (an essay, code, a tool call, JSON) made 119-120 together. While one request copies a file, a reply
+written beside it runs at 21-22 tok/s instead of 44 among writers only.
 
 The model's own editing is not exact, with prompt lookup or without. Asked for three one-line edits in each of two files, it
 changed one line too many in the first, and left out two edits and changed a comment in the second.
 
-`--gpu-wait lazy` lets the host thread sleep through most of a window: 0.35 CPU cores while decoding instead of 1.08, at the
+`--gpu-wait lazy` lets the host thread sleep through most of a window: 0.36 to 0.38 CPU cores while decoding instead of 1.08, at the
 same speed.
 
 ## Chat

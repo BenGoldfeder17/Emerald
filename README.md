@@ -30,9 +30,8 @@ engines (`-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh`) on **Basalt 
 - **Three more engines on the N1X:** Muse Glimmer 1.5, Mistral 5 Nano and Cascade-3, one or several behind one server that loads
   the model a request names.
 - **Speed and memory:** a Qwen4 n-gram table left on the SSD is read past the Windows file cache (`--ple-file auto`), Cascade-3
-  copies text it has already seen in 64-token lone / 16-token concurrent windows, Mistral 5 keeps two in-pass tail checkpoints
-  (256 and 2,048 tokens before turn end) and skips SSD chunk sweeps below 1,200 tokens, and `"spec": 64` is on in the Qwen4
-  and Muse presets, now at 1M context too.
+  copies text it has already seen up to 64 tokens at a time, Mistral 5 answers another question about the same document without
+  reading it again, and `"spec": 64` is on in the Qwen4 and Muse presets, now at 1M context too.
 
 ## Recent benchmarks
 
@@ -104,8 +103,8 @@ The 949,417-token row was measured on 2026-12-21 with the same preset on the bui
 | | |
 |---|---|
 | Works | Five tested models on four engines (`-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh`): **Qwen4-35B-A3B** and **Qwen4-35B-A3B abliterated (`SC117`)** (34.4 GB each), **Muse Glimmer 1.5 30B** (19.3 GB), **Mistral 5 Nano Preview** (59.2 GB) and **Nemotron-Labs Cascade-3 30B A3B** (19.7 GB, converted from 63.2 GB of BF16), one or several behind `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache, image input on the first four, and optional **DeskDive `v0.4.1`** desktop control with those four. |
-| Changed in 1.2.0 | **One installer** for the five models that keeps what is installed and what you changed, checks every pack against a pinned SHA-256 (in flight during fresh downloads and delta builds), uses SC117's 4.2 GB delta where it applies, and sets up DeskDive in the mode that asks before every action. **Four engines** on Basalt `0.10.0` (`d59294d97`) and several models behind one server (`home-model`). **`--ple-file auto`** for Qwen4's table on the SSD. **Cascade-3:** 64-row lone / 16-row concurrent prompt lookup (lone rewrites 77 to 580-672 tok/s, 4× concurrent rewrites 154 to 574-582 tok/s), `--gpu-wait lazy`, thinking kept on when a request offers tools. **Mistral 5:** two in-pass tail checkpoints (256 and 2,048 tokens before turn end), 1,200-token SSD chunk threshold (cutting 748-1,116 token reads and screenshots from 12.4-12.7 s to 7.0-11.2 s), and fixed concurrent `DraftCost` expert saturation. **1M context:** Qwen4 rewrites 354-359 to 687-727 tok/s; Muse keeps `int8` K/V and reads prompts more accurately and more slowly. **`basalt config check`** reads the head of each model file and rejects case-insensitive duplicate aliases or shared `conversation-cache-dir` across models. **Fixes:** the `json_schema` regression after 0.8.0, Muse's truncated streamed tool calls, a model name in another case, a home model that did not come back after another model failed to load, and `basalt_config.128gb.json` included in the release zip. [Details](#multi-model-installer-deskdive-and-new-engines-120). |
-| Tested on ARM64 | 1.2.0, on a 64 GB HP OmniBook X 14 (2026-12-21 and 22): each of the five models installed by the installer and loaded with the configuration it writes, with an essay, code, a long document, a tool call and four requests at once, whose text at temperature 0 was the same as alone on all but Mistral 5 Nano; Qwen4 with prompts of up to 193,475 tokens and three such conversations at once, and the same text as 1.0.0 in 13 of 13 requests; Qwen4, Muse and Cascade-3 behind one server, started and stopped with the installer's scripts; one Cascade-3 install from NVIDIA's download to the checked pack (22 minutes); the installer's 185 checks in 59 scenarios; and the C++ tests, of which one check fails here: the Muse drafter's confidences are up to 0.023 from the reference (limit 0.018), with the same drafted tokens. |
+| Changed in 1.2.0 | **One installer** for the five models that keeps what is installed and what you changed, checks every pack against a pinned SHA-256 (also one you bring, and the converted Cascade-3), uses SC117's 4.2 GB delta where it applies, and sets up DeskDive in the mode that asks before every action. **Four engines** on Basalt `0.10.0` (`d59294d97`) and several models behind one server (`home-model`). **`--ple-file auto`** for Qwen4's table on the SSD. **Cascade-3:** prompt lookup (a file returned with small edits at 523 to 676 tok/s instead of 77), `--gpu-wait lazy`, thinking kept on when a request offers tools. **Mistral 5:** a second short question about the same document starts in 1 to 5 s instead of 7 to 18, and a prompt of 20,000 tokens in 18 s. **1M context:** Qwen4 rewrites 354-359 to 687-727 tok/s; Muse keeps `int8` K/V and reads prompts more accurately and more slowly. **`basalt config check`** reads the head of each model file and finds two models that would share a cache folder. **Fixes:** the `json_schema` regression after 0.8.0, Muse's truncated streamed tool calls, a model name in another case, a home model that did not come back after another model failed to load. [Details](#multi-model-installer-deskdive-and-new-engines-120). |
+| Tested on ARM64 | 1.2.0, on a 64 GB HP OmniBook X 14 (22 December 2026): each of the five models installed by the installer and loaded with the configuration it writes, with an essay, code, a long document, a tool call and four requests at once, whose text at temperature 0 was the same as alone on all but Mistral 5 Nano; Qwen4 with prompts of up to 193,475 tokens and three such conversations at once, and the same text as 1.0.0 in 13 of 13 requests; Qwen4, Muse and Cascade-3 behind one server, started and stopped with the installer's scripts; one Cascade-3 install from NVIDIA's download to the checked pack (21 minutes) and one of Qwen4 with the abliterated model (12 minutes); the installer's 197 checks in 62 scenarios; and the C++ tests, of which one check fails here: the Muse drafter's confidences are up to 0.023 from the reference (limit 0.018), with the same drafted tokens. |
 | Changed in 1.1.0 | **One-step installer** (`installer\Install Emerald.cmd`). **64-row lookup windows** (opt-in `"spec": 64`, now default on Qwen4 and Muse presets in 1.2.0, [measurements](#64-row-windows-table-placement-and-fixes-110)): a file returned with a few edits decodes at 823–874 tok/s for a request running alone on the shipped four-request config, against 620–647 at `"spec": 32` and 346–355 at the default, with the same text; a request alone now takes the full window on any server. **`--ple-io auto` places the n-gram table by what the conversations can take**: on a 64 GB laptop with the shipped config it stays on the SSD, which frees 10.8 GiB of GPU memory and keeps three 193k-token conversations answering together in 5.6 s instead of 14.6 s with experts in RAM. **Fixes:** two engine exits in 1.0.0 with `"spec"` above 8 on a server for several requests; a follow-up that repeated its conversation's previous answer under `--drift-guard`; long idle conversations pushing experts into RAM that is not there. |
 | Changed in 1.0.0 | Rebased on Basalt `v0.8.0` (`bb70ebec`, 2026-12-15) plus post-`v0.8.0` Windows and Blackwell updates: `basalt doctor`, `basalt config check`, `--kv-pool`, `--gpu-plan`, static CUDA runtime with lazy cuBLAS loading, `pyproject.toml`/`uv.lock`, compact integrated-GPU NVFP4 bulk MoE tiles (`#2324`), exact int8 LM head screening (`#2417`), fused `hc_fp8_mix` Q8_1 up kernel (`#2225`), exact `:turn` slot continuation, Windows iGPU `StayAwake` (`#2320`), Windows working-set conversation-switch fix (`#2906`), zero-spill Blackwell prefill kernels, sparse MoE L2 fix (`+2.5%` Qwen4 16K prefill), unified-memory elastic-KV RAM skip (`-4.9 s` cold start, `-5.52 GiB` locked RAM on `4×262K int8`), `--embedding-gpu` for Qwen4-35B-A3B ([PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5)), and opt-in `--route-coprune` and `--drift-guard`. |
 | Rebuilt 2026-12-17 | The 1.0.0 download was replaced with a build that adds wide lookup windows for rewrites (`"spec": 32`, [measurements](#wide-lookup-windows-for-rewrites-100-build-of-2026-12-17)). |
@@ -406,12 +405,13 @@ The repository's default `basalt_config.json` is the Qwen4-35B-A3B configuration
   `basalt_config.long-context.json` (Qwen4 1M, `nvfp4` K/V), `basalt_config.muse.json` (Muse Glimmer 1.5 262K),
   `basalt_config.muse.long-context.json` (Muse 1M, `int8` K/V and A16 prompts: closer to the model, prompts read 15 to 30% slower),
   `basalt_config.mistral5.json` (Mistral 5 Nano 262K, `fp8` K/V), `basalt_config.cascade3.json` (Cascade-3 262K, `fp16` K/V),
-  `basalt_config.128gb.json` (Qwen4 on 128 GB N1X machines, untested here), and
+  `basalt_config.128gb.json` (Qwen4 for a machine with 128 GB, not run on one), and
   `basalt_config.qwen4-muse.json` (Qwen4 and Muse behind one server, `"home-model": "Qwen4-35B-A3B"`). For one model the installer
   writes the same settings as that model's preset, plus image input for the two Qwen4.
 - **A key the engine does not know stops the start.** `bin\basalt.exe --list-flags` prints the options a build accepts,
   `bin\basalt.exe config check basalt_config.json` checks a config file and the model files it names without loading one (a
-  missing or cut-off pack, a damaged header, a setting or K/V format the model does not take; the weights are not checked), and `bin\basalt.exe doctor --config basalt_config.json`
+  missing or cut-off pack, a damaged header, a setting or K/V format the model does not take, two models that would share a cache
+  folder; the weights are not checked), and `bin\basalt.exe doctor --config basalt_config.json`
   checks the driver, GPU, Python environment, cuBLAS libraries and the config's port.
 - **Everything else:** Basalt's [configuration](docs/configuration/index.md), [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md),
   [Muse Glimmer 1.5](docs/models/museglimmer.md), [Mistral 5 Nano](docs/models/mistral5.md), and
@@ -445,21 +445,21 @@ Off by default (zero overhead and identical output unless passed on the command 
   (`qwen4exp;museglimmer;mistral5;nemotronh`). Several models can share one server, one loaded at a time: a request loads the model
   it names, and the `home-model` comes back when another one has been idle for a minute or did not load.
 
-What 1.2.0 does on the laptop above with the configuration the installer writes for each model (2026-12-21, one run, with
+What 1.2.0 does on the laptop above with the configuration the installer writes for each model (22 December 2026, one run, with
 thinking turned off in the request, where Muse and Mistral 5 still think briefly; essay at temperature 0.4, the rest at 0):
 
 | | Ready | GPU memory | Essay | Code | File rewrite (Python / C++) | Cold read, 8,419 to 8,891 tokens | Four code requests at once |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **Qwen4-35B-A3B** | 20.3 s | 23,140 MiB | 109 tok/s | 233 tok/s | 792 / 816 tok/s | 1.7 s (5,120 tok/s) | 558 tok/s |
-| **Qwen4-35B-A3B abliterated** | 20.3 s | 23,140 MiB | 102 tok/s | 248 tok/s | 777 / 838 tok/s | 1.9 s (4,689 tok/s) | 496 tok/s |
-| **Muse Glimmer 1.5 30B** | 12.9 s | 19,378 MiB | 33 tok/s | 96 tok/s | 418 / 447 tok/s | 2.9 s (2,862 tok/s) | 150 tok/s |
-| **Mistral 5 Nano Preview** | 17.3 s | 32,480 MiB | 40–43 tok/s | 40–44 tok/s | 94–103 / 119–120 tok/s | 14.5 s (579 tok/s) | 88 tok/s |
-| **Cascade-3 30B A3B** | 9.2 s | 20,300 MiB | 75–76 tok/s | 84–88 tok/s | 580 / 672 tok/s | 1.8 s (4,877 tok/s) | 211 tok/s |
+| **Qwen4-35B-A3B** | 25.3 s | 23,249 MiB | 92 tok/s | 208 tok/s | 794 / 838 tok/s | 1.7 s (5,208 tok/s) | 495 tok/s |
+| **Qwen4-35B-A3B abliterated** | 20.3 s | 23,249 MiB | 109 tok/s | 244 tok/s | 775 / 826 tok/s | 1.8 s (4,886 tok/s) | 492 tok/s |
+| **Muse Glimmer 1.5 30B** | 12.9 s | 19,487 MiB | 38 tok/s | 89 tok/s | 409 / 443 tok/s | 3.0 s (2,798 tok/s) | 148 tok/s |
+| **Mistral 5 Nano Preview** | 17.3 s | 32,489 MiB | 41 tok/s | 36 tok/s | 106 / 118 tok/s | 14.9 s (566 tok/s) | 107 tok/s |
+| **Cascade-3 30B A3B** | 9.2 s | 20,477 MiB | 75 tok/s | 87 tok/s | 523 / 640 tok/s | 1.9 s (4,803 tok/s) | 225 tok/s |
 
 The file rewrite asks for a file of about 200 lines back with three one-line edits. Four of the models returned exactly that file.
 **Cascade-3 did not:** in the Python file it also changed a line nobody asked about, and in the C++ file it left out two of the three
 edits and changed a comment. It does the same without prompt lookup: check what it edits. Mistral 5's speed moves with the places of
-its experts (the essay at 40 and 51 tok/s in two runs).
+its experts (the essay between 41 to 56 tok/s in several runs).
 
 - **Muse Glimmer 1.5 30B (`museglimmer`):** the drafter's windows share the reads of the conversation they start from (a 16-row
   window at 200,000 tokens takes 97 ms instead of 123 to 130), narrower windows at depth, tail checkpoints, so another question
@@ -468,22 +468,21 @@ its experts (the essay at 40 and 51 tok/s in two runs).
   ([measurements](docs/models/museglimmer.md#arithmetic)).
 - **Mistral 5 Nano Preview (`mistral5`):** the expert cache sized for the N1X's GPU share, a bounded RAM tier, experts kept on the
   card by how often they are used, prompt reads through pinned memory (a 67,000-token prompt at 851 tok/s instead of 298),
-  drafting that no longer waits for the expert cache, 16-row copy windows, `--gpu-wait lazy`, fixed concurrent `DraftCost`
-  expert-count ordering, and image input. When experts spill to the SSD, prompts up to 1,200 tokens stay on 16-row decode
-  windows instead of triggering a ~12.4 s full-expert SSD sweep (cutting 748–1,116 token reads and DeskDive screenshots from
-  12.4–12.7 s to 7.0–11.2 s). A chunked read keeps the state in-pass at **256 and 2,048 tokens** before its end
-  (`prompt-cache-tail`, default 2), so **a second short question about the same document** starts in 3.6–5.5 s (8.4K tokens),
-  4.2 s (11.7K) or 3.7 s (20.9K) instead of 14.3–29.7 s, and edits up to ~2,000 tokens back also resume from the second
-  checkpoint (e.g., 7.5–8.5 s on an 8.4K prompt) at no cost to the first read. **Its text does
+  drafting that no longer waits for the expert cache, 16-row copy windows, `--gpu-wait lazy`, and image input. A long prompt
+  costs one pass over the experts on the SSD for every 32,768 tokens (20,000 tokens start in 18 s, 50,000 in 39 s), one of up to
+  1,000 tokens none. The state is kept shortly before a prompt's end (`prompt-cache-tail`), so **a second short question about the same document**
+  starts in 1 to 3 s (600 to 750 tokens), 4 to 5 s (8,400) or 4 s (20,000) instead of 7 to 12, 15 and 18,
+  also while the first answer is still being written. When more than 1,000 tokens are left to read (a question longer than about 750, or a change further
+  up in the document) it takes one pass, 13 to 14 s. A screenshot takes 15 to 19 s to read, the first step of a session about 35 s. **Its text does
   not repeat at temperature 0 on a 64 GB laptop:** about half of its experts are on the card and the rest are computed by the CPU or
   read from the SSD, which ones fit on the card is settled at each start, the engine moves them as a conversation
   goes, and card and CPU round differently ([details](docs/models/mistral5.md)).
 - **Nemotron-Labs Cascade-3 30B A3B (`nemotronh`):** a new engine for this hybrid of Mamba-2, MoE and attention without positions,
-  and the BF16-to-NVFP4 converter (`tools/convert/checkpoint_nemotronh.py`). All experts are in GPU memory. Prompt lookup copies
-  text the conversation already holds in windows of up to **64 tokens** when running alone and **16 tokens per slot** concurrently
-  (up to 64 rows across a batch), with bit-identical output: a file returned with three edits at **580–672 tok/s** alone
-  (instead of 77; 4 concurrent rewrites at **574–582 tok/s** instead of 154), new code at **88–96 tok/s** alone (**211–220 tok/s**
-  for four at once). `gpu-wait lazy` takes 0.32–0.35 of a CPU core instead of 1.08. Accuracy against NVIDIA's BF16 model: mean KLD 0.088, the same top token at 86.8% of 1,758
+  and the BF16-to-NVFP4 converter (`tools/convert/checkpoint_nemotronh.py`). All experts are in GPU memory. Text the
+  conversation already holds is copied in windows of up to 64 tokens for a request running alone and 16 a request while several run,
+  with the same output: a file returned with three edits at 523 to 676 tok/s instead of 77 (four at once: 541 to 604 together
+  instead of 154), new code at 87-98 instead of 78. While one request copies, one that writes beside it runs at 21-22 tok/s. `gpu-wait lazy` takes
+  0.36 to 0.38 of a CPU core instead of 1.08. Accuracy against NVIDIA's BF16 model: mean KLD 0.088, the same top token at 86.8% of 1,758
   positions of short texts ([table](docs/models/nemotronh.md#quality)). With thinking off the model answers for its tools instead of
   calling them, so the server keeps thinking on for a request that offers tools.
 - **`--ple-file auto` (Qwen4's n-gram table on the SSD):** the first start copies the 11.5 GB table once to `<model>.ngram`, and
@@ -494,7 +493,8 @@ its experts (the essay at 40 and 51 tok/s in two runs).
   Muse's 1M preset keeps `int8` K/V and reads prompts in A16, which is closer to the model than `nvfp4` and slower to read
   (899,809 tokens in 2,094 s).
 - **`basalt config check`** reads the head of each model file: a missing or cut-off pack, a damaged header, a setting or a K/V format
-  the model does not take, and image input for a model without an encoder are errors before a start. The weights are not checked.
+  the model does not take, image input for a model without an encoder, and two models that would keep their conversations in one folder are
+  errors before a start. The weights are not checked.
 - **Fixes:** the `json_schema` regression that came after 0.8.0 (multi-byte tokens such as `{"` were split), a lookup handle leak
   across session restarts, Mistral 5's `expert_used_count` flag, a model name spelled in another case (now found) or not known
   (answered by the home model, and said once in the server's window), and `tools/sync_benchmarks.py`.
@@ -577,7 +577,7 @@ GPU memory whatever the conversations may take, and `"ple-io": "direct"` keeps i
 **Presets.** `basalt_config.long-context.json` (in the download) serves four conversations of 1,048,576 tokens with
 `"kv": "nvfp4"`, the table on the SSD and a 32 GiB disk tier: a 949,417-token conversation read in 204 s, sent again
 answers in under a second, and short requests beside it keep their speed and text. The price of `nvfp4` against `int8` K/V
-is in [the precision page](docs/precision/qwen4-35b-a3b.md). `basalt_config.128gb.json` (in the download) is for a
+is in [the precision page](docs/precision/qwen4-35b-a3b.md). `basalt_config.128gb.json` (in the download since 1.2.0) is for a
 128 GB machine and has not been run: no such machine was at hand.
 
 ### Wide lookup windows for rewrites (1.0.0 build of 2026-12-17)
