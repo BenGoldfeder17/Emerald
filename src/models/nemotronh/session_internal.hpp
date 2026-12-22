@@ -95,7 +95,7 @@ public:
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
     int prefill_window_rows() const override { return pooled_.empty() ? 0 : kChunk; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
-    int tail_checkpoint_grid() const override { return kChunk; }
+    int tail_checkpoint_grid(int64_t) const override { return kChunk; }
 
     model::Result set_logit_bias(const float* bias) override;
     model::Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;

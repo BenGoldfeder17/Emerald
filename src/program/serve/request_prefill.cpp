@@ -93,8 +93,9 @@ Flow Request::read_prompt() {
     // (--prompt-cache-tail): a new chat with the same document and another question parts inside the turn, before the
     // turn checkpoint, and resumes from the deepest of them it reaches.
     tail_at.clear();
-    if (runtime_.o.prompt_cache > 0 && runtime_.o.prompt_cache_tail > 0 && turn_at > 0)
-        tail_at = tail_boundaries(std::max(read_from, root_at), turn_at, tail_grid(), runtime_.o.prompt_cache_tail,
+    if (const int64_t from = std::max<int64_t>({read_from, root_at, 0});
+        runtime_.o.prompt_cache > 0 && runtime_.o.prompt_cache_tail > 0 && turn_at > 0)
+        tail_at = tail_boundaries(from, turn_at, tail_grid(turn_at - from), runtime_.o.prompt_cache_tail,
                                   [&](int64_t g) { return is_pad(ids[(size_t) g - 1]) && is_pad(ids[(size_t) g]); });
     if (!tail_at.empty())
         basalt::log::info("basalt serve", "prompt tail checkpoints at %lld%s (turn at %lld)", (long long) tail_at.front(),

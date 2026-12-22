@@ -217,28 +217,36 @@ public:
     /// The fewest rows a chunk of that grid holds; a shorter first or last one is read with its neighbor (a model whose
     /// prompt path computes a short chunk in another precision). 0: the first and last chunks are what the grid leaves.
     virtual int prefill_alone_min_rows() const { return 0; }
+    /// Above 0: the parts of a read, alone and beside running slots, start where it does and not at multiples of the grid, and a rest of
+    /// at most this many rows is read with the part before it (prefill_alone_min_rows then does not apply). For a model whose
+    /// passes cost the same whatever their rows and start where their part does. 0: parts end at multiples of the grid.
+    virtual int prefill_rest_rows() const { return 0; }
     /// The fewest rows of such a chunk that read beside the windows; a shorter chunk is read on the serving thread between
     /// rounds (a model that reads it as decode windows on the windows' scratch).
     virtual int prefill_beside_rows() const { return 1; }
     /// The fewest rows of a read beside running slots that goes in chunks between their rounds; a shorter read is one
     /// part (it stalls the running slots about as long as a chunk and its windows would). 0: every read follows the grid.
     virtual int64_t prefill_between_min_rows() const { return 0; }
+    /// The fewest rows of a read behind a slot admitted just now before which that slot writes its first tokens, instead of
+    /// waiting for the whole read. 0: prefill_window_rows().
+    virtual int64_t prefill_first_turn_rows() const { return prefill_between_min_rows(); }
     /// A text read can return at a committed boundary, keeping the session's KV, running state and draft context.
     virtual bool prefill_yieldable() const { return false; }
     /// True when prefill_chunk accepts mixed text + PrefillImageSpan blocks in a single call.
     virtual bool prefill_mixed_images() const { return false; }
     /// Preferred token span when coalescing mixed text + image blocks (0: engine default).
     virtual int prefill_mixed_chunk_rows() const { return 0; }
-    /// The grid of a prompt's tail checkpoints (--prompt-cache-tail): a read of fresh text also stops at the last
+    /// The grid of a prompt's tail checkpoints (--prompt-cache-tail) for a read of `rows` fresh rows before its turn
+    /// checkpoint: a read of fresh text also stops at the last
     /// multiples of it before its turn checkpoint and saves the running state there, so another prompt that shares the
     /// start and parts inside the last turn (the same document with another question, in a new chat) resumes from
     /// there. A model returns its prompt path's own chunk, where every read already cuts its pieces, so a read stopped
     /// at a multiple takes the same arithmetic as one that runs through it; and only where running_state() can save
     /// at such a point. 0: no tail checkpoints.
-    virtual int tail_checkpoint_grid() const { return 0; }
+    virtual int tail_checkpoint_grid(int64_t rows) const { (void) rows; return 0; }
     /// The tail checkpoints of a model whose read costs more when it stops: the read runs through and keeps a copy of the
     /// running state at points of its own choice (PrefillRequest::tail_keep). The positions kept by the read in hand,
-    /// shortest first, until the state at its end is saved or a window runs. Such a model has no grid.
+    /// shortest first, until the state at its end is saved or a window runs. Such a model has no grid for that read.
     virtual std::vector<int64_t> tail_kept() const { return {}; }
     /// The state kept at `pos`, as running_state() gives the current one (the same regions' sizes).
     virtual Result tail_state(int64_t pos, core::RunningState& s) { (void) pos; (void) s; return {Status::NotImplemented, "this model keeps no states inside a read"}; }

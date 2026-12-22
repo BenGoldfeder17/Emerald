@@ -429,27 +429,22 @@ void test_gdp() {
         std::printf("gdp_scan vs FP64: output %.2e state %.2e; gdp_scan_prompt: output %.2e state %.2e\n", rel_err(out, oref, 1e-2),
                     rel_err(host(d_S, S.size()), S, 1e-2), rel_err(host(d_o2, oref.size()), oref, 1e-2),
                     rel_err(host(d_S2, S.size()), S, 1e-2));
-        // 2-part and 3-part interior tail checkpoints in one chunk (Session::gdp): bitwise identical to one call
+        // the tail checkpoints' states inside a chunk (Session::gdp): the scan in two or three calls, the states between them kept
         const auto whole_o = host(d_o2, oref.size()), whole_s = host(d_S2, S.size());
-        auto split_ok = [&](int k1, int k2) {
-            float *d_S3 = dev(S0), *d_m1 = zeros<float>(S.size()), *d_m2 = k2 ? zeros<float>(S.size()) : nullptr, *d_o3 = zeros<float>(oref.size());
-            gdp_scan_prompt(d_conv, d_abw, LW, d_S3, d_m1, k1, s, d_o3, nullptr);
-            if (k2) {
-                gdp_scan_prompt(d_conv + (size_t) k1 * C, d_abw + (size_t) k1 * LW, LW, d_m1, d_m2, k2 - k1, s, d_o3 + (size_t) k1 * H * kGdpV, nullptr);
-                gdp_scan_prompt(d_conv + (size_t) k2 * C, d_abw + (size_t) k2 * LW, LW, d_m2, d_S3, R - k2, s, d_o3 + (size_t) k2 * H * kGdpV, nullptr);
-            } else {
-                gdp_scan_prompt(d_conv + (size_t) k1 * C, d_abw + (size_t) k1 * LW, LW, d_m1, d_S3, R - k1, s, d_o3 + (size_t) k1 * H * kGdpV, nullptr);
+        bool same = true;
+        for (int a = 1; a < R; ++a)
+            for (int b = a; b < R; b += 7) {   // b == a: two parts
+                float *d_S3 = dev(S0), *d_a = zeros<float>(S.size()), *d_b = zeros<float>(S.size()), *d_o3 = zeros<float>(oref.size());
+                const auto part = [&](const float* from, float* to, size_t r, size_t end) {
+                    gdp_scan_prompt(d_conv + r * C, d_abw + r * LW, LW, from, to, (int) (end - r), s, d_o3 + r * H * kGdpV, nullptr);
+                };
+                part(d_S3, d_a, 0, a);
+                if (b > a) part(d_a, d_b, a, b);
+                part(b > a ? d_b : d_a, d_S3, b, R);
+                same = same && host(d_o3, oref.size()) == whole_o && host(d_S3, S.size()) == whole_s;
+                cudaFree(d_S3), cudaFree(d_a), cudaFree(d_b), cudaFree(d_o3);
             }
-            const bool ok = host(d_o3, oref.size()) == whole_o && host(d_S3, S.size()) == whole_s;
-            cudaFree(d_S3), cudaFree(d_m1), cudaFree(d_m2), cudaFree(d_o3);
-            return ok;
-        };
-        bool same = true, same3 = true;
-        for (int k = 1; k < R; ++k) same = same && split_ok(k, 0);
-        for (int k1 = 1; k1 < R - 1; k1 += 5)
-            for (int k2 = k1 + 1; k2 < R; k2 += 5) same3 = same3 && split_ok(k1, k2);
-        expect(same, "gdp_scan_prompt in two parts is bitwise the call, at every row");
-        expect(same3, "gdp_scan_prompt in three parts (two tail checkpoints) is bitwise the call");
+        expect(same, "gdp_scan_prompt in two or three parts is bitwise the call");
         cudaFree(d_abw), cudaFree(d_S2), cudaFree(d_o2);
     }
 
@@ -867,7 +862,9 @@ void test_vision() {
             herr = std::max(herr, std::fabs(bf16(hh[r * 40 + i]) - ref) / (std::fabs(ref) + 1e-2));
         }
     expect(herr < 8e-3, "v_swiglu");
-    for (void* x : {(void*) d_qkv, (void*) d_q, (void*) d_k, (void*) d_v, (void*) d_s, (void*) d_p, (void*) d_x, (void*) d_u, (void*) d_gu, (void*) d_h}) cudaFree(x);
+    for (void* x : {(void*) d_qkv, (void*) d_q, (void*) d_k, (void*) d_v, (void*) d_s, (void*) d_p, (void*) d_x, (void*) d_u,
+                    (void*) d_gu, (void*) d_h})
+        cudaFree(x);
 }
 
 // The head's 2-bit screen (mx_screen_top1) and its exact rows (native_mxfp8_mmvq_rows) against the full MXFP8 head.
@@ -960,7 +957,9 @@ void test_head_screen() {
         expect(same, "mx_screen_pack_rows: the bytes of a whole pack");
         for (void* p : {(void*) d_h2, (void*) d_s2, (void*) d_s3}) cudaFree(p);
     }
-    for (void* p : {(void*) d_head, (void*) d_screen, (void*) d_scr, (void*) d_y, (void*) d_xq, (void*) d_id, (void*) d_lp, (void*) d_list, (void*) d_cnt, (void*) d_ex}) cudaFree(p);
+    for (void* p : {(void*) d_head, (void*) d_screen, (void*) d_scr, (void*) d_y, (void*) d_xq, (void*) d_id, (void*) d_lp,
+                    (void*) d_list, (void*) d_cnt, (void*) d_ex})
+        cudaFree(p);
     cudaStreamDestroy(st);
 }
 
@@ -971,13 +970,31 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i)
         if (std::strcmp(argv[i], "--bench") == 0) do_bench = true;
     int n = 0;
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) { std::printf("mistral5_kernels_parity: no GPU\n"); return 1; }
+    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
+        std::printf("mistral5_kernels_parity: no GPU\n");
+        return 1;
+    }
     try {
-        test_residual(); test_gdp(); test_sdsa(KvFmt::Fp8); test_sdsa(KvFmt::Int8);
-        test_topk_split(); test_vision(); test_head_screen();
-        if (do_bench) { decode_bench_detail::run_decode_grouped_bench(); mma_peak_detail::run_mma_peak_bench(); prefill_bench_detail::run_prompt_prefill_bench(); }
-    } catch (const std::exception& e) { std::printf("FAIL %s\n", e.what()); return 1; }
-    if (const cudaError_t e = cudaDeviceSynchronize(); e != cudaSuccess) { std::printf("FAIL %s\n", cudaGetErrorString(e)); return 1; }
+        test_residual();
+        test_gdp();
+        test_sdsa(KvFmt::Fp8);
+        test_sdsa(KvFmt::Int8);
+        test_topk_split();
+        test_vision();
+        test_head_screen();
+        if (do_bench) {
+            decode_bench_detail::run_decode_grouped_bench();
+            mma_peak_detail::run_mma_peak_bench();
+            prefill_bench_detail::run_prompt_prefill_bench();
+        }
+    } catch (const std::exception& e) {
+        std::printf("FAIL %s\n", e.what());
+        return 1;
+    }
+    if (const cudaError_t e = cudaDeviceSynchronize(); e != cudaSuccess) {
+        std::printf("FAIL %s\n", cudaGetErrorString(e));
+        return 1;
+    }
     std::printf(g_fail ? "mistral5_kernels_parity: %d failed\n" : "mistral5_kernels_parity: all passed\n", g_fail);
     return g_fail ? 1 : 0;
 }

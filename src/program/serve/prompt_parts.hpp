@@ -222,11 +222,14 @@ void select_slot_checkpoints(std::vector<Checkpoint>& checks, const std::vector<
     if (on.empty()) return;
     std::stable_sort(on.begin(), on.end(),
                      [&](size_t a, size_t b) { return checks[a].ids.size() < checks[b].ids.size(); });
-    // the root and the longest ones; with an anchor past the root, one more
+    // the root and the longest ones; with an anchor past the root, one more. Tail checkpoints have places of their own below, or
+    // the two of a long message would push out the turn before it
     const bool anchored = std::any_of(on.begin() + 1, on.end(), [&](size_t i) { return checks[i].anchor; });
     const size_t most = basalt::program::conv_cache::kSlotCheckpoints + (anchored ? 1 : 0);
-    std::vector<size_t> keep{on.front()};
-    for (size_t k = on.size() > most ? on.size() - (most - 1) : 1; k < on.size(); ++k) keep.push_back(on[k]);
+    std::vector<size_t> keep{on.front()}, longest;
+    for (size_t k = 1; k < on.size(); ++k)
+        if (tails == 0 || !periodic_checkpoint(checks[on[k]])) longest.push_back(on[k]);
+    keep.insert(keep.end(), longest.end() - (std::ptrdiff_t) std::min(longest.size(), most - 1), longest.end());
     // Optional media anchors share the existing checkpoint pool; pressure may evict them as usual.
     for (const size_t i : on)
         if (((int64_t) checks[i].ids.size() == media_a || (int64_t) checks[i].ids.size() == media_b) &&

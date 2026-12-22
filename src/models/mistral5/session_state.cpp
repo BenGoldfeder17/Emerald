@@ -223,4 +223,22 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
     return {};
 }
 
+bool Session::can_copy_cells_from(const model::ModelSession& from, int64_t positions) const {
+    const Session* f = dynamic_cast<const Session*>(&from);
+    return f != nullptr && f != this && &f->m_ == &m_ && positions > 0 && positions <= f->backed_;
+}
+
+// On the stream every session shares, so behind the source's last window and before this one's next.
+model::Result Session::copy_cells_from(model::ModelSession& from, int64_t positions) {
+    if (!can_copy_cells_from(from, positions)) return {model::Status::Error, "mistral5: the slot does not hold those cells"};
+    if (model::Result r = ensured(positions); !r.ok()) return r;
+    const Session& f = static_cast<const Session&>(from);
+    hist_.assign(f.hist_.begin(), f.hist_.begin() + (std::ptrdiff_t) std::min<int64_t>(positions, (int64_t) f.hist_.size()));
+    if (cudaMemcpyAsync(cells_, f.cells_, (size_t) positions * (size_t) cs_, cudaMemcpyDeviceToDevice, stream_) != cudaSuccess) {
+        cudaGetLastError();
+        return {model::Status::Error, "mistral5: copying the cells of another slot failed"};
+    }
+    return {};
+}
+
 }  // namespace basalt::models::mistral5

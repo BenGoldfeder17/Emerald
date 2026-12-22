@@ -48,6 +48,16 @@ inline bool prompt_first_windows_before_read(bool batch_running, int64_t remaini
     return remaining >= floor;
 }
 
+/// The first turn of slots admitted just now before a read starts, or goes on after it gave way to them (`resumed`), and the windows
+/// it takes: those of a model whose reads give way at any chunk (`yieldable`), or those that run between a read's chunks.
+enum class FirstTurn { none, prompt_windows, read_windows };
+inline FirstTurn first_turn_before_read(bool resumed, bool yieldable, bool batch_running, int64_t remaining, int window_rows,
+                                        int64_t first_turn_rows, int beside_rows) {
+    if (resumed && yieldable) return FirstTurn::prompt_windows;
+    return prompt_first_windows_before_read(batch_running, remaining, window_rows, first_turn_rows, beside_rows) ? FirstTurn::read_windows
+                                                                                                                 : FirstTurn::none;
+}
+
 /// Apply leading stops for active slots. Lines that change nothing a window runs are passed over and stay in the queue
 /// for dispatch: "TRACE" (its trace_reply is a no-op once a window's gaps_flush answered it), a held prompt's PFREE, and
 /// a stop for a slot that is not running (one that ended meanwhile, or the slot being admitted). The server sends PFREE
@@ -110,23 +120,25 @@ inline bool admission_can_yield(int admit_slot, size_t n_slots, bool has_ppl, in
 }
 
 /// `one_part`: a read beside running slots shorter than the model's prefill_between_min_rows, read whole.
-/// `alone_min_rows`: the fewest rows a chunk holds with no slot running (prefill_alone_min_rows).
+/// `alone_min_rows`: the fewest rows a chunk holds with no slot running (prefill_alone_min_rows). `rest_rows` above 0: parts of the
+/// grid's size from where the read starts, a rest of at most that many rows with the part before it (prefill_rest_rows).
 inline PromptGridSlice plan_prompt_grid(int64_t at, int64_t text_end, bool gridded, bool batch_running,
                                         int window_rows, int alone_rows, int beside_rows, bool one_part = false,
-                                        int alone_min_rows = 0) {
+                                        int alone_min_rows = 0, int rest_rows = 0) {
     PromptGridSlice s;
     s.grid = gridded ? (batch_running ? (one_part ? 0 : window_rows) : alone_rows) : 0;
-    s.end = s.grid > 0 ? std::min(text_end, (at / s.grid + 1) * s.grid) : text_end;
-    if (s.grid > 0 && !batch_running) {
+    const auto part_end = [&](int64_t from) {
+        if (rest_rows <= 0) return std::min(text_end, (from / s.grid + 1) * s.grid);
+        return text_end - from - s.grid <= rest_rows ? text_end : from + s.grid;
+    };
+    s.end = s.grid > 0 ? part_end(at) : text_end;
+    if (s.grid > 0 && !batch_running && rest_rows <= 0) {
         if (s.end - at < alone_min_rows) s.end = std::min(text_end, s.end + s.grid);
         if (text_end - s.end < alone_min_rows) s.end = text_end;
     }
     s.beside = s.grid > 0 && batch_running && s.end - at >= beside_rows;
     s.between = s.grid > 0 && batch_running && !s.beside;
-    if (s.grid > 0 && s.end < text_end && !s.between && !s.beside) {
-        const int64_t next_end = std::min(text_end, (s.end / s.grid + 1) * s.grid);
-        s.next_n = (int) (next_end - s.end);
-    }
+    if (s.grid > 0 && s.end < text_end && !s.between && !s.beside) s.next_n = (int) (part_end(s.end) - s.end);
     return s;
 }
 

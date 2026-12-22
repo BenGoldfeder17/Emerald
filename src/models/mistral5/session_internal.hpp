@@ -19,6 +19,7 @@
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 #include "models/mistral5/model.hpp"
+#include "models/mistral5/prompt_plan.hpp"
 
 #include <cuda_runtime.h>
 
@@ -33,7 +34,8 @@ namespace basalt::models::mistral5 {
 
 constexpr int kStage = 4;   // pinned staging slots for a call's tokens and positions
 /// The canonical prompt grid with other slots running (prefill_window_rows): a read's chunks end at multiples of it, the
-/// prompt path's widest chunk (PromptPath::kMaxChunk), so a prompt's chunks are the same alone and beside other slots.
+/// prompt path's widest chunk (PromptPath::kMaxChunk), so a prompt's chunks are the same alone and beside other slots
+/// (experts on the SSD excepted: Session::prefill_alone_rows).
 constexpr int kGridRows = 16384;
 
 /// The forward's scratch for `R` rows (a decode window's, or a prompt slice's).
@@ -163,6 +165,11 @@ public:
     size_t cells_bytes(int64_t positions) const override { return (size_t) positions * (size_t) cs_; }
     model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;
     model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override;
+    /// A request in another slot goes on from a checkpoint of this one (a document or a system prompt they share), also while
+    /// this one decodes: the cells below a checkpoint never change.
+    bool copies_cells() const override { return m_.slots() > 1; }
+    bool can_copy_cells_from(const model::ModelSession& from, int64_t positions) const override;
+    model::Result copy_cells_from(model::ModelSession& from, int64_t positions) override;
     int batch_rows() const override { return m_.batch_rows(); }
 
     // session_mtp.cpp
@@ -178,9 +185,17 @@ public:
     /// them: the prompt path lends the expert tier the windows read, and gives it back before the next round).
     int prefill_window_rows() const override { return m_.slots() > 1 ? kGridRows : 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
-    /// Tail checkpoints: a stop would cost a read one more sweep of the experts off the card, so the read runs through and
-    /// keeps the state at up to two points: one kTailRows rows before the turn checkpoint (short follow-ups run in decode
-    /// windows) and one kTailFarRows rows before it (longer follow-ups skip the bulk of the prompt even on single-pass reads).
+    /// With experts on the SSD the cut decides how often a read sweeps them. With no other slot running it goes in parts of a sweep
+    /// (a shorter request may take its turn between two), beside other slots a read of up to a sweep is one part. The parts and their
+    /// chunks then start where the read does, not on the grid, and round otherwise; a rest that windows read (chunk_from) goes with the
+    /// part before it, whose open prompt path keeps the tail checkpoints in it.
+    int prefill_alone_rows() const override { return m_.slots() > 1 && spilled() ? kSweepRows : prefill_window_rows(); }
+    int prefill_rest_rows() const override { return spilled() ? chunk_from() : 0; }
+    int64_t prefill_between_min_rows() const override { return spilled() ? kSweepRows + 1 : 0; }
+    int64_t prefill_first_turn_rows() const override { return spilled() ? chunk_from() + 1 : 0; }   // before any sweep
+    /// Tail checkpoints (prompt_plan.hpp): a stop would cost a read in chunks one more sweep of the experts off the card, so such
+    /// a read runs through and keeps the state at two points on its way; a read in windows stops at its points.
+    int tail_checkpoint_grid(int64_t rows) const override { return tail_stop_grid(rows, chunk_from()); }
     std::vector<int64_t> tail_kept() const override;
     model::Result tail_state(int64_t pos, core::RunningState& st) override;
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
@@ -251,10 +266,9 @@ private:
     void moe_route(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring);
     void decode_send(Work& w, const MoeWeights& mw, int rows, bool ring);
     void decode_own(Work& w, const MoeWeights& mw, int rows);
-    int chunk_from() const;
-    static constexpr int kTailKept = 2;
-    static constexpr int kTailRows = 256;
-    static constexpr int kTailFarRows = 2048;
+    int chunk_from(bool picture = false) const;
+    bool spilled() const;   // some of the experts are read from the SSD
+    static constexpr int kTailKept = 2;   // prompt_plan.hpp's tail_points
     size_t gs_bytes() const { return gs_floats_ * 4; }
     size_t gconv_bytes() const { return (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4; }
     /// The settled running state into `to`, laid out as running_state()'s regions follow each other.
@@ -262,9 +276,10 @@ private:
     /// The settled state at `pos` into place `i` of PromptPath::kept (nothing when the path is closed or the card is full).
     void keep_here(int i, int64_t pos);
     /// Up to `rows` rows through the prompt path; `rows` comes back as those taken (the path's buffers may hold fewer).
-    /// `keep_at`: optional array of `kTailKept` positions whose running states the pass keeps as it goes by (-1: none).
-    bool prefill_step(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, bool& windows, std::string& err,
-                      const int64_t* keep_at = nullptr);
+    /// `ahead`: the rows that follow on the same open path, these included (PromptPath::begin). `keep_at`: the positions whose
+    /// running states the pass keeps as it goes by (tail_points; -1: none).
+    bool prefill_step(const int32_t* tokens, const float* embeds, int& rows, int64_t ahead, int64_t pos0, bool& windows,
+                      std::string& err, const std::array<int64_t, kTailKept>& keep_at = {-1, -1});
     bool prompt_end(std::string& err);
     void shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out, bool xq = false);
     void glu(Work& w, float* h, int64_t n);

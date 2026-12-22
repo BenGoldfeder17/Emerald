@@ -638,6 +638,13 @@ int run_prompt_parts_test() {
         check(kept.size() == 5 && kept[0].ids.size() == 2500 && kept[1].ids.size() == 6144 && kept[2].ids.size() == 8192 &&
                   kept[3].ids.size() == 9618 && kept[4].ids.size() == 9918,
               "five turns later the slot holds the root, both tails and the two latest turn ends");
+        // a long message in a chat: the tails take no place of the turn ends, so the turn before it stays and the message sent
+        // again with another text resumes there
+        std::vector<Ck> later{ck(2500, Ck::kRoot), ck(5000, Ck::kTurnEnd), ck(5600, Ck::kTurnEnd), ck(6144, Ck::kPeriodic),
+                              ck(8192, Ck::kPeriodic), ck(8418, Ck::kTurnEnd)}, held;
+        select_slot_checkpoints(later, live, same, held, -1, -1, 2);
+        check(held.size() == 5 && held[1].ids.size() == 5600 && held[2].ids.size() == 6144 && held[4].ids.size() == 8418,
+              "the root, the two latest turn ends and two tails: the turn before a long message stays");
         std::vector<Ck> no_root{ck(6144, Ck::kPeriodic), ck(8192, Ck::kPeriodic), ck(8418, Ck::kTurnEnd)};
         check(slot_tail_places(no_root, 2) == 1, "a tail that is the chain's shortest counts as its root");
         check(slot_checkpoint_victim(no_root, -1, -1, 2) == 2 && slot_checkpoint_victim(no_root) == 1,

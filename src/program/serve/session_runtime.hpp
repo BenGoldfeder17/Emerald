@@ -354,7 +354,7 @@ private:
     void slot_set_sampling(int slot) override { rt_.set_slot_sampling(slot, req_sp); }
     Flow prompt_end() override;
     bool turn_checkpoint_at_last_token() const override { return true; }
-    int64_t tail_grid() const override { return rt_.session().tail_checkpoint_grid(); }
+    int64_t tail_grid(int64_t rows) const override { return rt_.session().tail_checkpoint_grid(rows); }
     DoneCounts done_counts() override;
     void report_request(const DoneCounts& dc) override { report_expert_counts(dc); }
     void progress_line(const char* tag, int64_t at_pos);

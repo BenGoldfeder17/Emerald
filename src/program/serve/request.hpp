@@ -224,8 +224,8 @@ protected:
     virtual Flow prompt_end() { return Flow::proceed; }
     /// A template whose turn token opens the user's turn: the turn's checkpoint sits before the prompt's last token.
     virtual bool turn_checkpoint_at_last_token() const { return false; }
-    /// The model's tail checkpoint grid (ModelSession::tail_checkpoint_grid; 0: none).
-    virtual int64_t tail_grid() const { return 0; }
+    /// The model's tail checkpoint grid for a read of `rows` rows before the turn (ModelSession::tail_checkpoint_grid; 0: none).
+    virtual int64_t tail_grid(int64_t rows) const { (void) rows; return 0; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.
     /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent).
     virtual bool cvec_wanted() const { return req_cvec != 0; }

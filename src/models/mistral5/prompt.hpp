@@ -64,9 +64,10 @@ public:
     static uint64_t reserve_bytes(const Geometry& g, int64_t context);
 
     /// Before a read of `rows` more rows: the tier lends the room, the buffers (for up to kMaxChunk of them) and the
-    /// staging open and the experts' tables are written. Nothing when already begun with buffers that wide.
-    /// On a memory shortage, restore the tier and set windows for the rest of this read.
-    bool begin(cudaStream_t st, int rows, bool& windows, std::string& err);
+    /// staging open and the experts' tables are written. Nothing when already begun with buffers that wide and passes of
+    /// that many chunks. `ahead`: the rows that follow on the open path, these included; with experts on the SSD its passes
+    /// are sized to them. On a memory shortage, restore the tier and set windows for the rest of this read.
+    bool begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, std::string& err);
     /// The rows a chunk of the open buffers takes.
     int chunk_rows() const { return rows_; }
     /// A pass: up to pass_cap() chunks of chunk_rows() rows, each with its own streams and rows (use), run block by
@@ -145,6 +146,7 @@ private:
     bool keep_full_ = false;            // no room for a kept state in this read
     bool began_ = false;
     int rows_ = 0;                      // the open buffers' rows
+    int chunks_ = 0;                    // the chunks a pass that begin() asked room for (pass_cap(): those it got)
     int fit_ = kMaxChunk;               // the widest buffers the card had room for in this read
     // the buffers of the products
     int32_t *bounds1_ = nullptr, *blk1_ = nullptr;   // {0, rows} and its GEMM blocks, for plan_rows_ rows

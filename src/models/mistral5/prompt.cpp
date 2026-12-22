@@ -38,6 +38,7 @@ uint64_t pass_row_bytes(const Geometry& g) { return (uint64_t) kStreams * g.n_em
 }  // namespace
 
 static_assert(PromptPath::kMaxChunk == kGridRows, "a grid chunk is one chunk of the prompt path");
+static_assert(kSweepRows == 8 * PromptPath::kHomeChunk, "a sweep is a pass of 8 chunks");
 
 PromptPath::PromptPath(Mistral5Model& m) : m_(m), w_(std::make_unique<Work>()) {}
 
@@ -229,13 +230,16 @@ void PromptPath::use(int s) {
     w_->io = pass_io_[(size_t) s];
 }
 
-bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& err) {
+bool PromptPath::begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, std::string& err) {
     // When experts spill to file, prefer kHomeChunk (4096) work buffers so the VRAM freed by shrink() goes into
     // multi-chunk pass streams (up to 8-9 chunks = 32K-36K tokens per single SSD sweep) instead of oversized buffers.
     const bool file_spill = m_.tier() && m_.tier()->spill().experts > 0;
+    if (file_spill) rows = (int) std::max<int64_t>(rows, std::min<int64_t>(ahead, kSweepRows));
     if (!began_) fit_ = file_spill ? kHomeChunk : kMaxChunk;   // a fresh read tries the widest buffers again
     const int want = std::min(fit_, (std::max(rows, 1) + kMinChunk - 1) / kMinChunk * kMinChunk);
-    if (began_ && rows_ >= want) return true;
+    // The chunks of a pass with streams of their own. For more than a sweep's the tier would lend so much that fewer fit.
+    const auto pass_chunks = [&] { return std::min(file_spill ? kSweepRows / kHomeChunk : pass_limit(), (rows + rows_ - 1) / rows_); };
+    if (began_ && rows_ >= want && chunks_ >= pass_chunks()) return true;
     if (began_ && !end(st, err)) return false;
     rows_ = want;
     const Geometry& g = m_.geo();
@@ -267,7 +271,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
     uint64_t own = work_bytes(rows_) + kMargin;
     int most = most_off();
     // the streams of the chunks beside the first one of a pass (a pass copies each layer's experts in once for all of them)
-    const int want_chunks = std::min(file_spill ? kMaxPass : pass_limit(), (rows + rows_ - 1) / rows_);
+    const int want_chunks = pass_chunks();
     uint64_t extra = most > 0 && want_chunks > 1 ? (uint64_t) (want_chunks - 1) * rows_ * pass_row_bytes(g) : 0;
     for (int round = 0;; ++round) {
         const uint64_t need = own + extra + 2 * (uint64_t) most * slot;   // above the tier's floor
@@ -341,6 +345,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, bool& windows, std::string& er
         err = std::string("cannot prepare the prompt buffers: ") + cudaGetErrorString(status);
         return false;
     }
+    chunks_ = pass_chunks();
     pass_streams_.assign(1, w_->streams);
     pass_io_.assign(1, w_->io);
     for (int s = 1; s < pass; ++s) {
