@@ -781,6 +781,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     # home-model: no name, or a name no model answers to, goes to the home model
                     router.await_model(router.home_name)
                     self.svc = router.home_service()
+                    if self.svc is not None and isinstance(requested, str) and requested.strip():
+                        router.note_unknown_name(requested, self.svc)     # one line per distinct unknown name
                 if self.svc is None:
                     self._unknown_model(path, requested)
                     return

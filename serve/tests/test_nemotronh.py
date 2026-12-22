@@ -2,6 +2,8 @@
 preservation, and Qwen3-Coder XML tool-call parsing."""
 from __future__ import annotations
 
+import contextlib
+import io
 import unittest
 from pathlib import Path
 
@@ -84,6 +86,63 @@ class NemotronHDialectTest(unittest.TestCase):
         events = p.feed("Direct answer without think tags.") + p.finish()
         self.assertEqual("".join(e.text for e in events if e.kind == "reasoning"), "")
         self.assertEqual("".join(e.text for e in events if e.kind == "content"), "Direct answer without think tags.")
+
+    WEATHER = [{"name": "get_weather", "description": "Current weather for a city",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}]
+    ASK = [{"role": "user", "content": "Weather in Paris?"}]
+    OFF = "<|im_start|>assistant\n<think></think>"
+    ON = "<|im_start|>assistant\n<think>"
+
+    def prompt(self, svc, tools, kwargs, force=None, messages=None):
+        ids, thinking, _ = svc.prepare(messages or self.ASK, tools, kwargs, 64, force=force)
+        return svc.tok.decode(ids), thinking
+
+    def test_thinking_off_differs_from_on_by_the_closing_tag_alone(self):
+        tpl = make_service().template
+        on, off = (tpl.render(self.ASK, tools=self.WEATHER, enable_thinking=v) for v in (True, False))
+        self.assertEqual(off, on + "</think>")
+
+    def test_a_request_with_tools_keeps_its_thinking_on_and_says_so_once(self):
+        svc = make_service()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            for kwargs in ({"enable_thinking": False}, {"reasoning_effort": "minimal"}, {}):
+                text, thinking = self.prompt(svc, self.WEATHER, kwargs)
+                self.assertTrue(text.endswith(self.ON), text[-60:])
+                self.assertTrue(thinking)
+            svc.reasoning_effort = "none"                    # the server's own default is no reason to make results up
+            self.assertTrue(self.prompt(svc, self.WEATHER, {})[0].endswith(self.ON))
+        self.assertEqual(out.getvalue().count("thinking stays on for such requests"), 1)
+        # the count of the prompt is the count of the prompt that is generated from
+        self.assertEqual(svc.encode_prompt(self.ASK, self.WEATHER, {"enable_thinking": False}),
+                         svc.prepare(self.ASK, self.WEATHER, {"enable_thinking": False}, 64)[0])
+
+    def test_thinking_stays_off_without_tools_for_a_forced_call_and_for_a_begun_reply(self):
+        svc = make_service()
+        off = {"enable_thinking": False}
+        text, thinking = self.prompt(svc, None, off)
+        self.assertTrue(text.endswith(self.OFF))
+        self.assertFalse(thinking)
+        force = svc.dialect.forced_opening("get_weather")
+        text, thinking = self.prompt(svc, self.WEATHER, off, force=force)
+        self.assertTrue(text.endswith(self.OFF + svc.dialect.nothink_lead + force))
+        self.assertFalse(thinking)
+        text, thinking = self.prompt(svc, self.WEATHER, off, messages=self.ASK + [{"role": "assistant", "content": "It is"}])
+        self.assertTrue(text.endswith(self.OFF + "It is"))
+        self.assertFalse(thinking)
+
+    def test_no_other_dialect_changes_a_request_that_turns_thinking_off(self):
+        from serve.models import Dialect
+        from serve.models.mistral5 import Mistral5
+        from serve.models.museglimmer import MuseGlimmer
+        from serve.models.qwen import Qwen
+        from serve.models.qwen4 import Qwen4
+        for dialect in (Dialect, Qwen, Qwen4, MuseGlimmer, Mistral5):
+            self.assertFalse(dialect.tools_need_thinking)
+            svc = make_service()
+            svc.dialect = dialect()
+            self.assertEqual(svc.request_kwargs(self.ASK, self.WEATHER, {"enable_thinking": False}),
+                             {"enable_thinking": False})
 
     def test_effort_tiers_switch_only(self):
         svc = make_service()

@@ -82,6 +82,20 @@ def tokenizer_files(mf: ModelFile) -> dict[str, bytes]:
     return {n: mf.read("tokenizer/" + n) for n in TOKENIZER_SECTIONS if "tokenizer/" + n in mf.sections}
 
 
+def vision_refusal(mf: ModelFile, meta: dict, vision: bool | str) -> str | None:
+    """Why the model in the pack cannot read images as `vision` asks, or None. The pack's side alone: whether the encoder's
+    program is there is vision_config's to say."""
+    kv = meta.get("gguf_kv") or {}
+    dialect = dialect_for(kv.get("general.architecture"))
+    if dialect.in_engine_vision and vision != "dynamic":
+        return f"this model's images are encoded in the engine: --vision dynamic, not {vision}"
+    if dialect.in_engine_vision and dialect.vision_layers_key:
+        return None if kv.get(dialect.vision_layers_key) else "this model file has no image encoder; drop --vision"
+    if "vision/mmproj" not in mf.sections:
+        return "this model file has no vision projector (vision/mmproj); drop --vision"
+    return None
+
+
 def vision_config(mf: ModelFile, engine_bin: str, sidecar: bool = True, vision_exe: str | None = None) -> dict:
     """The vision sidecar's config, which names the model file (the sidecar opens `vision/mmproj` inside it);
     ValueError names what is missing."""
@@ -90,8 +104,6 @@ def vision_config(mf: ModelFile, engine_bin: str, sidecar: bool = True, vision_e
         side = Path(vision_exe).resolve()
     else:
         side = engine.parent / (VISION_EXE + engine.suffix)   # with the engine's suffix: basalt-vision.exe on Windows
-    if "vision/mmproj" not in mf.sections:
-        raise ValueError("this model file has no vision projector (vision/mmproj); drop --vision")
     if sidecar and not side.is_file():
         raise ValueError(f"{side} not found (build the vision sidecar), or drop --vision")
     return {"vision_bin": str(side), "model": os.path.abspath(mf.path)}
@@ -134,14 +146,10 @@ def model_config(spec: ModelSpec, engine_bin: str) -> dict:
            "arch": (meta.get("gguf_kv") or {}).get("general.architecture"),
            "chat_protocol": chat_protocol(meta.get("gguf_kv") or {}), "log": str(cdir / "engine.log"),
            "tokenizer": tokenizer_files(mf)}
-    if vision and (dialect := dialect_for(cfg["arch"])).in_engine_vision:
-        if vision != "dynamic":
-            raise ValueError(f"this model's images are encoded in the engine: --vision dynamic, not {vision}")
-        if dialect.vision_layers_key:
-            if not (meta.get("gguf_kv") or {}).get(dialect.vision_layers_key):
-                raise ValueError("this model file has no image encoder; drop --vision")
-        elif "vision/mmproj" not in mf.sections:
-            raise ValueError("this model file has no vision projector (vision/mmproj); drop --vision")
+    why = vision_refusal(mf, meta, vision) if vision else None
+    if why:
+        raise ValueError(why)
+    if vision and dialect_for(cfg["arch"]).in_engine_vision:
         args.append("--vision")
         cfg["vision"] = {"mode": "dynamic", "gpu": True, "engine_bin": cfg["engine_bin"]}
         return cfg

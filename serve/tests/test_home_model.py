@@ -70,6 +70,36 @@ class Routing(Home):
         status, body = self.ask()
         self.assertIn("answer of A", body)
 
+    def unknown_lines(self):
+        return [ln for ln in self.out.getvalue().splitlines() if "is no model's name" in ln]
+
+    def test_an_unknown_name_served_by_the_home_model_is_logged_once(self):
+        for name in ("gpt-4o", "gpt-4o", "muse-1.5"):
+            self.assertIn("answer of A", self.ask(model=name)[1])
+        self.assertEqual(self.unknown_lines(),
+                         ["[server] model 'gpt-4o' is no model's name: served by home A",
+                          "[server] model 'muse-1.5' is no model's name: served by home A"])
+
+    def test_a_known_or_missing_name_logs_nothing(self):
+        for fields in ({"model": "A"}, {"model": "B"}, {"model": "b"}, {"model": "B.basalt"}, {}, {"model": ""},
+                       {"model": "  "}, {"model": None}):
+            self.assertEqual(self.ask(**fields)[0], 200)
+        self.assertEqual(self.unknown_lines(), [])
+
+    def test_a_name_in_another_case_goes_to_its_model_and_the_reply_names_the_model(self):
+        for name in ("b", "b.BASALT"):
+            status, body = self.ask(model=name)
+            self.assertEqual((status, json.loads(body)["model"]), (200, "B"))
+            self.assertIn("answer of B", body)
+
+    def test_the_log_keeps_a_bounded_number_of_names_on_one_line_each(self):
+        with mock.patch("serve.router.UNKNOWN_NAMES_MAX", 2):
+            for name in ("x\ny", "z" * 500, "one too many"):
+                self.router.note_unknown_name(name, self.svcs["A"])
+        first, second = self.unknown_lines()
+        self.assertIn("'x\\ny'", first)
+        self.assertIn("'" + "z" * 120 + "...'", second)
+
     def test_the_other_routes_still_refuse_a_name_no_model_answers_to(self):
         self.assertEqual(self.post("/v1/unload", {"model": "gpt-4o"})[0], 404)
 
@@ -80,6 +110,8 @@ class WithoutHome(Home):
     def test_no_name_is_a_404_and_an_idle_unload_loads_nothing(self):
         self.assertEqual(self.ask()[0], 404)
         self.assertEqual(self.ask(model="gpt-4o")[0], 404)
+        self.assertNotIn("is no model's name", self.out.getvalue())
+        self.assertEqual(self.ask(model="b")[0], 200)     # case is not part of a name, home model or not
         self.assertIsNone(self.router.home_service())
         self.assertEqual(self.ask(model="B")[0], 200)
         self.settle()
@@ -87,6 +119,11 @@ class WithoutHome(Home):
         time.sleep(0.2)
         self.assertEqual(self.loaded(), [])
         self.assertEqual(self.order(), [("start", "B"), ("end", "B")])
+        self.engines["B"].fail = "no memory for it"
+        self.assertEqual(self.ask(model="B")[0], 503)
+        self.settle()
+        time.sleep(0.2)
+        self.assertEqual(self.order(), [("start", "B"), ("end", "B"), ("start", "B")])
 
 
 class ComingHome(Home):
@@ -115,6 +152,40 @@ class ComingHome(Home):
         self.assertEqual(self.post("/v1/unload", {"model": "B"})[0], 200)
         time.sleep(0.2)
         self.assertEqual(self.loaded(), [])
+
+    def test_a_model_that_does_not_load_brings_the_home_model_back(self):
+        self.assertEqual(self.ask()[0], 200)
+        self.engines["B"].fail = "no memory for it"
+        status, body = self.ask(model="B")
+        self.assertEqual(status, 503)
+        self.assertIn("no memory for it", body)
+        self.wait_until(lambda: self.loaded() == ["A"])
+        self.assertEqual(self.order(), [("start", "A"), ("end", "A"), ("start", "B"), ("start", "A")])
+        self.assertIn("[server] B did not load: loading A (home-model)", self.out.getvalue())
+
+    def test_a_home_model_that_does_not_load_is_not_tried_again_by_itself(self):
+        self.engines["A"].fail = self.engines["B"].fail = "no memory for it"
+        self.assertEqual(self.ask(model="B")[0], 503)
+        self.wait_until(lambda: self.order() == [("start", "B"), ("start", "A")])
+        self.settle()
+        time.sleep(0.2)
+        self.assertEqual(self.order(), [("start", "B"), ("start", "A")])
+        self.assertEqual(self.loaded(), [])
+
+    def test_a_request_waiting_when_a_model_does_not_load_is_served_before_the_home_model(self):
+        self.engines["B"].fail = "no memory for it"
+        self.engines["B"].hold_start = True
+        out = {}
+        failing = self.chat_later("B", out)
+        self.wait_until(lambda: ("start", "B") in self.events)
+        waiting = self.chat_later("A", out)
+        self.wait_until(lambda: self.queued() == ["B", "A"])
+        self.engines["B"].gate.set()
+        failing.join(10)
+        waiting.join(10)
+        self.assertEqual((out["B"][0], out["A"][0]), (503, 200))
+        self.assertEqual(self.order(), [("start", "B"), ("start", "A")])
+        self.assertNotIn("(home-model)", self.out.getvalue())
 
     def test_a_request_for_another_model_queued_before_the_home_load_starts_goes_first(self):
         with self.router.cv:                            # the worker waits for the lock: both turns are queued first

@@ -36,6 +36,20 @@ class Shared:
         self.settings_view: dict = {}                 # the --config file and command line, secrets dropped, for /api/salty/config
 
 
+def pick_named(name, items, names_of):
+    """The item of `items` that answers to the model name `name`: the first whose `names_of(item)` holds it exactly,
+    else the one item that holds it without regard to case ("qwen4-35b-a3b" for "Qwen4-35B-A3B"). None when no item
+    does, when `name` is not a string, or when several match only without regard to case (the name is ambiguous)."""
+    if not isinstance(name, str):
+        return None
+    for item in items:
+        if name in names_of(item):
+            return item
+    folded = name.casefold()
+    hits = [item for item in items if any(isinstance(n, str) and n.casefold() == folded for n in names_of(item))]
+    return hits[0] if len(hits) == 1 else None
+
+
 @dataclass
 class Slot:
     name: str                                   # the id /v1/models lists: the alias, else the model file's name
@@ -45,9 +59,6 @@ class Slot:
     svc: object | None = None
     names: list[str] = field(default_factory=list)
     max_context: int = 0
-
-    def answers_to(self, name: str) -> bool:
-        return name == self.name or name == self.file or name in self.names
 
 
 class Registry:
@@ -59,11 +70,7 @@ class Registry:
         self.fatal: str | None = None           # a failure of the whole start, not of one model: the server ends
 
     def slot_for(self, name) -> Slot | None:
-        if isinstance(name, str):
-            for slot in self.slots:
-                if slot.answers_to(name):
-                    return slot
-        return None
+        return pick_named(name, self.slots, lambda s: [s.name, s.file, *s.names])
 
     def ready(self, index: int, svc) -> None:
         with self.cv:

@@ -30,6 +30,12 @@ check that both pages still render.
   the two pages need no key; they carry none of the server's state.
 - Basalt's fields beyond OpenAI's (the reasoning effort tiers, `thinking`, `repetition_penalty`,
   `penalty_last_n`, `session_id`) are named in each request's schema and kept where the model takes them.
+- A model that makes up a tool's result when its thinking is off keeps thinking on for a request that offers tools, whatever
+  the request says (`enable_thinking: false`, `reasoning_effort: "none"`, Anthropic's `thinking: {"type": "disabled"}`) or
+  the server's `reasoning-effort` default is. Of Emerald's models only Nemotron-Labs Cascade-3 does. Its reply then carries
+  `reasoning_content` and spends output tokens on it, so leave `max_tokens` room; the console says so once. Thinking stays
+  off as asked for a request without tools (or with `tool_choice: "none"`), for a forced call (`tool_choice` `required` or a
+  named tool) and for a request that ends with the start of the assistant's reply.
 - The three routes answer on both listeners of `--web-port`, as `/health` does: the API's documentation belongs
   to the API's port.
 

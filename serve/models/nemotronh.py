@@ -19,6 +19,11 @@ class NemotronH(Qwen):
     video_pad = ""
     video_marker = ""
     grammar_bans_thinking = True
+    # After the empty `<think></think>` that turns its thinking off, this model mostly answers for the tool instead of calling
+    # it. The two prompts differ only in that `</think>`, which is the template's own. Measured on 24 raw prompts, 12 that need
+    # a tool and 12 that do not: `<think>` right on all 24; `<think></think>` calls on 3 of 12; with a newline after it (as the
+    # template writes past calls) it calls on every prompt that needs a tool and on 11 of the 12 that do not.
+    tools_need_thinking = True
     caps = {
         "supports_tool_calls": True,
         "supports_parallel_tool_calls": True,

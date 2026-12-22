@@ -54,8 +54,19 @@ reason, and the others serve. The server exits with status 2 only when no model 
 
 ## Requests and turns
 
-A request's `model` is the alias or the file's name on every API. Any other name is a 404, and so is no name at all while several
-models are configured. With one model configured, a request may leave `model` out or send it as null and that model answers.
+A request's `model` is the alias or the file's name on every API, in any case as long as only one model matches that way
+(`qwen4-35b-a3b` finds `Qwen4-35B-A3B`; an exact match always wins). What another name does depends on the models configured:
+
+| | A name no model answers to | No name |
+|---|---|---|
+| One model | that model answers | that model answers; an empty name is a 404 |
+| Several, with a [home model](#a-home-model) | the home model answers, and the console says once per name `[server] model 'gpt-4o' is no model's name: served by home Qwen4-35B-A3B` | the home model answers |
+| Several, without one | 404 | 404 |
+
+Where another model answers for it, a misspelt name does not fail: the reply's `model`, always the name of the model that answered,
+and the home model's console line are the only signs. The installer's names are `Qwen4-35B-A3B`, `Qwen4-35B-A3B-abliterated`, `Muse-Glimmer-1.5-30B`, `Mistral-5-Nano-Preview`
+and `Nemotron-Labs-Cascade-3-30B-A3B`; `/v1/models` lists those a server has.
+
 `/v1/models` shows `loaded`, `loading`, `unloaded` or `failed`. A checked model's row also names its context as `context_length`
 (beside `meta.n_ctx`) and the reasoning effort tiers its template takes as `reasoning.supported_efforts`, the two fields following
 OpenRouter's /models shape: the tiers run highest first and `none` (thinking off) last, so a client already parsing OpenRouter's
@@ -79,7 +90,8 @@ Clients wait through a swap; they do not get a 503 for it. A streamed response s
 - With [several models loaded at once](#several-models-loaded-at-once), a request waits only behind a request that needs its
   model gone.
 - A failed load answers its batch with a 503 naming the model, and the queue goes on. A load tries twice. With one model, a failed start
-  load ends the server.
+  load ends the server. With a [home model](#a-home-model) and nothing else waiting, that one comes back by itself, as the swap had
+  ended it; if it fails too, it waits for the next request.
 
 ## A home model
 
@@ -91,11 +103,11 @@ time".
 {
   "version": 2,
   "models": [
-    { "alias": "qwen4", "model": "Qwen4-35B-A3B-NVFP4.basalt", "gpu": "0", "kv": "int8", "max-running": 4 },
-    { "alias": "muse", "model": "Muse-Glimmer-1.5-30B-NVFP4.basalt", "gpu": "0", "kv": "int8", "max-running": 4,
-      "idle-unload": 120 }
+    { "alias": "Qwen4-35B-A3B", "model": "Qwen4-35B-A3B-NVFP4.basalt", "gpu": "0", "kv": "int8", "max-running": 4 },
+    { "alias": "Muse-Glimmer-1.5-30B", "model": "Muse-Glimmer-1.5-30B-NVFP4.basalt", "gpu": "0", "kv": "int8",
+      "max-running": 4, "idle-unload": 120 }
   ],
-  "server": { "home-model": "qwen4" }
+  "server": { "home-model": "Qwen4-35B-A3B" }
 }
 ```
 
