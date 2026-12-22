@@ -67,9 +67,24 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   The MXFP8 projections are W8A8 products on the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32 values); the experts are grouped by expert on the
   int8 tensor cores against their MXFP4 bytes in place; the DeltaProduct state is kept as the rows go. Shorter reads run
   as decode windows.
+- **Tail checkpoints** (`--prompt-cache-tail N`, default 1, `0` = off): a read of 900 fresh tokens or more keeps the running
+  state 256 tokens before the prompt's end, so another chat with the same document and a different question reads only what
+  comes after it, in decode windows. The read does not stop for it, because a stop costs one more sweep of the experts off
+  the card: inside the chunk that holds the point only the DeltaProduct scan runs in two parts, and the read's results are
+  bit for bit those of a read without it. The answer that resumes from it comes from decode windows where a whole read uses
+  the prompt path, so its text can differ from the text after a whole read. When the first question itself is longer than about
+  250 tokens the point lies inside it and does not help; `2` keeps the start of the last pass too, from which such a read
+  costs one sweep. Where the card has no room for the copy (30 MiB) the read goes on without the checkpoint.
+  On the N1X laptop at the shipped preset, seconds to the first token without and with it: a first question on 8.4K, 11.7K and
+  20.9K tokens 15.0 / 15.2 / 29.5 and 14.8 / 15.2 / 29.6, a second question 14.4 / 15.1 / 29.7 and 5.1 / 4.2 / 3.7.
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
+- **Repeatable text:** at temperature 0 a reply repeats, alone or beside three others, while no expert changes its place and
+  no thinking budget cuts the reasoning (checked with `--diag-tier-frozen --diag-tier-ram 0` and `reasoning_budget_tokens: -1`).
+  With experts off the card the default moves them between the card and the CPU as the conversations go, and the two round
+  differently, so the same request asked again can part from its first answer after a few dozen words. The server's
+  thinking budget cuts the reasoning where an engine window ends, which moves with the timing.
 
 ## Memory
 

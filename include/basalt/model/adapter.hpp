@@ -193,6 +193,11 @@ struct PrefillRequest : PrefillCallbacks {
     int next_n = 0;                      ///< count of tokens at next_tokens (0: none)
     const PrefillImageSpan* images = nullptr; ///< optional: sorted image blocks inside [pos, pos + n_tokens)
     int n_images = 0;                    ///< count of image blocks in `images`
+    /// Tail checkpoints (--prompt-cache-tail) of a model that keeps states inside a read (ModelSession::tail_kept): how many
+    /// the read may keep, the turn checkpoint they lie before and the position they lie past.
+    int tail_keep = 0;
+    int64_t tail_turn = -1;
+    int64_t tail_from = 0;
 };
 
 /// Model-owned per-conversation state (recurrent state, KV, windows).
@@ -231,6 +236,12 @@ public:
     /// at a multiple takes the same arithmetic as one that runs through it; and only where running_state() can save
     /// at such a point. 0: no tail checkpoints.
     virtual int tail_checkpoint_grid() const { return 0; }
+    /// The tail checkpoints of a model whose read costs more when it stops: the read runs through and keeps a copy of the
+    /// running state at points of its own choice (PrefillRequest::tail_keep). The positions kept by the read in hand,
+    /// shortest first, until the state at its end is saved or a window runs. Such a model has no grid.
+    virtual std::vector<int64_t> tail_kept() const { return {}; }
+    /// The state kept at `pos`, as running_state() gives the current one (the same regions' sizes).
+    virtual Result tail_state(int64_t pos, core::RunningState& s) { (void) pos; (void) s; return {Status::NotImplemented, "this model keeps no states inside a read"}; }
     /// The rows a decode_batch call holds in all; 0: this model's sessions do not batch their windows.
     virtual int batch_rows() const { return 0; }
     /// The rows one batch window may hold: what decode_batch accepts. A model whose packing cap (batch_rows) can move between

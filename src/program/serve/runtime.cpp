@@ -445,13 +445,13 @@ void Runtime::keep_check(ConvCheckpoint&& c) {
 }
 
 bool Runtime::capture_check(basalt::model::ModelSession& s, int64_t to, ConvCheckpoint::Source source, const int32_t* ids,
-                            std::vector<ImgKey> imgs, ConvCheckpoint& c) {
+                            std::vector<ImgKey> imgs, ConvCheckpoint& c, bool kept) {
     c.source = source;
     c.ids.assign(ids, ids + to);
     c.imgs = std::move(imgs);
     basalt::core::RunningState rs;
     state_refused = false;
-    if (const basalt::model::Result r = s.running_state(to, true, rs); !r.ok()) {
+    if (const basalt::model::Result r = kept ? s.tail_state(to, rs) : s.running_state(to, true, rs); !r.ok()) {
         err = r.message;
         state_refused = true;
         return false;

@@ -205,6 +205,21 @@ void PromptPath::free_all() {
     pass_streams_.clear();
     pass_io_.clear();
     hold_ = false;
+    for (Kept& k : kept_) k = Kept{};   // their buffers were in bufs_
+    keep_full_ = false;
+}
+
+uint8_t* PromptPath::keep_buf(int i, size_t bytes) {
+    Kept& k = kept_[i];
+    if (k.at || !began_ || keep_full_) return k.at;
+    bool ok = true;
+    k.at = (uint8_t*) core::device_take(bufs_, bytes, ok);
+    if (!ok) {
+        (void) cudaGetLastError();
+        keep_full_ = true;
+        k.at = nullptr;
+    }
+    return k.at;
 }
 
 int PromptPath::pass_limit() const { return kPassChunks; }

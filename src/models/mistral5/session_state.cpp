@@ -2,6 +2,7 @@
 // (every cache's of a position side by side in one range) backed as the conversation grows, its state (one fixed region)
 // with its first position; and the conversation's running state and cells for checkpoints and swap preemption.
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/prompt.hpp"
 #include "models/mistral5/session_internal.hpp"
 
 #include "basalt/core/conversation_cache.hpp"
@@ -142,6 +143,41 @@ model::Result Session::running_state(int64_t pos, bool save, core::RunningState&
     if (m_.mtp()) st.regions.push_back({h_last_, (size_t) g_.n_embd * 4});
     st.stream = stream_;
     return {};
+}
+
+void Session::keep_state(uint8_t* to) {
+    cudaMemcpyAsync(to, gs_, gs_bytes(), cudaMemcpyDeviceToDevice, stream_);
+    cudaMemcpyAsync(to + gs_bytes(), gconv_, gconv_bytes(), cudaMemcpyDeviceToDevice, stream_);
+    if (m_.mtp())
+        cudaMemcpyAsync(to + gs_bytes() + gconv_bytes(), h_last_, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_);
+}
+
+void Session::keep_here(int i, int64_t pos) {
+    if (uint8_t* to = prompt_->keep_buf(i, running_bytes())) {
+        keep_state(to);
+        prompt_->kept(i).pos = pos;
+    }
+}
+
+std::vector<int64_t> Session::tail_kept() const {
+    std::vector<int64_t> out;
+    if (stale_ || prompt_->kept_by != this) return out;
+    for (int i = PromptPath::kKept - 1; i >= 0; --i)   // the pass's start before the point inside it
+        if (const int64_t p = prompt_->kept(i).pos; p > 0 && (out.empty() || p > out.back())) out.push_back(p);
+    return out;
+}
+
+model::Result Session::tail_state(int64_t pos, core::RunningState& st) {
+    for (int i = 0; i < PromptPath::kKept; ++i) {
+        const PromptPath::Kept& k = prompt_->kept(i);
+        if (prompt_->kept_by != this || k.pos != pos || !k.at) continue;
+        st.regions.push_back({k.at, gs_bytes()});
+        st.regions.push_back({k.at + gs_bytes(), gconv_bytes()});
+        if (m_.mtp()) st.regions.push_back({k.at + gs_bytes() + gconv_bytes(), (size_t) g_.n_embd * 4});
+        st.stream = stream_;
+        return {};
+    }
+    return {model::Status::Error, "mistral5: no state kept at that position"};
 }
 
 model::Result Session::running_restored(int64_t pos, const uint8_t*) {

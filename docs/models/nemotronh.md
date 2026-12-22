@@ -32,7 +32,31 @@ python3 tools/convert/convert.py --checkpoint DIR --out Nemotron-Labs-Cascade-3-
 
 Only 6 layers carry KV caches (`--kv fp16` default: 6 KiB/tok; `--kv int8` / `--kv fp8`: 3.375 KiB/tok per-head scaled).
 Conversation checkpoints (`--prompt-cache`, `--prompt-cache-tail`) save the 23 Mamba-2 layers' FP32 `ssm_state` (48.2 MiB)
-and `conv_state` (1.7 MiB) alongside the 6 attention layers' cells.
+and `conv_state` (1.7 MiB) alongside the 6 attention layers' cells. `--prompt-cache-tail` (default 2, `0` = off) also takes
+one at the last multiples of 2,048 tokens before the turn checkpoint, so another question about the same document reads only
+from there.
+
+## Prompt lookup
+
+The pack has no drafter (`--spec` stays 0). A request running alone copies text its conversation already holds in windows of
+up to 16 tokens, each checked against the model's own picks; the Mamba-2 state is rolled back to the last accepted token, bit
+for bit what one-token decode leaves. With every expert on the card (the N1X's layout) output is the same as without it;
+with experts in RAM, which card and CPU round differently, that holds for a fixed placement, and one-token decode does not
+repeat itself either while experts move. `--suffix-draft 0` turns it off. Several requests at once decode one token each a
+round.
+
+On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a second at temperature 0:
+
+| Reply | One token a window | With prompt lookup |
+|---|---|---|
+| A ~200-line file returned with three edits | 77-78 | 352-389 |
+| The same with a word renamed throughout | 78 | 281-329 |
+| 90 lines copied from a 12,000-token prompt | 76-77 | 346 |
+| New code | 78 | 85-90 |
+| An essay | 78-79 | 79 |
+
+`--gpu-wait lazy` lets the host thread sleep through most of a window: 0.35 CPU cores while decoding instead of 1.08, at the
+same speed.
 
 ## Chat
 

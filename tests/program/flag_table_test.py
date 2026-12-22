@@ -36,6 +36,7 @@ CASES = [
     ("-", ["--prompt-cache", "-4"], None, "prompt_cache=0"),                          # raised to the flag's minimum
     ("qwen4exp", ["--suffix-draft", "-3"], None, "suffix_draft=0"),                   # a minimum some models have
     ("gemma4", ["--suffix-draft", "-3"], None, "suffix_draft=-3"),
+    ("nemotronh", ["--suffix-draft", "0"], None, "suffix_draft=0"),
     ("-", ["--conversation-cache-slots", "7"], None, "conversation_cache_slots=7"),   # a count: digits only
     ("-", ["--conversation-cache-slots", "7x"], 2, "--conversation-cache-slots needs a nonnegative integer within range"),
     ("-", ["--ram-reserve-mib", "9999999999999"], 2, "--ram-reserve-mib needs a nonnegative integer within range"),
@@ -66,11 +67,13 @@ CASES = [
     ("-", ["--gpu-wait", "lazy"], None, 'gpu_wait="lazy"'),
     ("-", ["--gpu-wait", "bad"], 2, "--gpu-wait: auto, spin, yield, block or lazy"),
     ("museglimmer", ["--prompt-cache-tail", "0"], None, "prompt_cache_tail=0"),         # a flag of some models
-    ("mistral5", ["--prompt-cache-tail", "1"], None, "prompt_cache_tail=1"),
+    ("mistral5", ["--prompt-cache-tail", "2"], None, "prompt_cache_tail=2"),
+    ("mistral5", ["--max-running", "2"], None, "prompt_cache_tail=1"),                   # its own default
+    ("nemotronh", ["--prompt-cache-tail", "1"], None, "prompt_cache_tail=1"),
     ("museglimmer", ["--prompt-a16"], None, "prompt_a16=1"),
     ("museglimmer", ["--prompt-a16", "global"], None, "prompt_a16=2"),
-    ("mistral5", ["--route-prior"], None, "route.prior=-1"),
-    ("mistral5", ["--route-tail-skip"], None, "route.tail_skip=-1"),
+    ("mistral5", ["--route-prior"], None, "route.prior=0.0500000007"),
+    ("mistral5", ["--route-tail-skip"], None, "route.tail_skip=9"),
     ("qwen4exp", ["--prompt-cache-tail", "2"], 2, "unknown argument: --prompt-cache-tail"),
     ("-", ["--max-running", "2"], None, "max_running=2"),                             # a flag of every model but two
     ("ernie55", ["--max-running", "2"], 2, "unknown argument: --max-running"),
