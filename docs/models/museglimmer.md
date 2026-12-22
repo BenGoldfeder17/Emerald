@@ -208,7 +208,7 @@ five, prose about one in eight. From 8 requests on the drafter adds little: the 
 
 Two config files beside `basalt_config.json`, both checked with `basalt config check`, both started and measured as written
 (only the port changed): `basalt_config.muse.json` (262,144 context, `--kv int8`, Emerald's shipped choice) and
-`basalt_config.muse.long-context.json` (1,048,576 context, `--kv nvfp4`). The model path is `models/Muse-Glimmer-1.5-30B-NVFP4.basalt`
+`basalt_config.muse.long-context.json` (1,048,576 context, `--kv int8`, `--prompt-a16 all`). The model path is `models/Muse-Glimmer-1.5-30B-NVFP4.basalt`
 (relative to the file, as in the other presets). What they set, and what they leave out:
 
 | Key | Value | Why |
@@ -219,6 +219,7 @@ Two config files beside `basalt_config.json`, both checked with `basalt config c
 | `reasoning-effort` | `low` | see below |
 | `conversation-cache-mib` / `-disk-mib` | 2048 / 8192 | as `basalt_config.json`; a finished turn's conversation is kept for the next |
 | `vram-reserve-mib`, `ram-reserve-mib` | 1024, 4096 | as `basalt_config.json` |
+| `prompt-a16` (the 1M file only) | `all` | see below |
 
 Left out because Muse does not take them (the server skips each with a line in the log, so they would only read as if they did
 something): `relaxed-drafting`, `route-coprune`, `route-tail-skip`, `route-prior`, `ple-io`, `embedding-gpu`, `prefill`,
@@ -226,10 +227,13 @@ something): `relaxed-drafting`, `route-coprune`, `route-tail-skip`, `route-prior
 has no experts to budget). `drift-guard` is left out too (it changes output). `vision` is left out: add `"vision": "dynamic"` to
 the model entry to read pictures and video (the tower's weights stay in page-locked RAM).
 
-**Which one.** `nvfp4` is Meta's recipe and its cells are 3.7 KiB a position against 6.9 KiB for `int8`; its quality against BF16
-is mean KLD 0.0538 against 0.0493 (top-1 92.74% against 93.09%). The long-context file costs the same GPU memory to start
-(19.3 GiB after load either way) and reads at the same speed; its only price is that small quality difference, so use it when a
-conversation needs more than 262,144 positions, and the first file otherwise.
+**Which one.** Both files keep `int8` K/V cells. The long-context file costs the same GPU memory to start (about 19 GiB after
+load) and reads its prompts A16 (`--prompt-a16 all`), which is closer to the model on answers after long documents (KLD 0.0417
+against 0.0457, the table under [Arithmetic](#arithmetic)) and slower: a 254,107-token prompt took 255 s against 217 s without
+it. Use it when a conversation needs more than 262,144 positions, and the first file otherwise. On a 37.4 GB GPU share about two
+full conversations of 1,048,576 tokens fit beside the model with `int8` (6.9 KiB a position; worked out, not run). For about
+four, or for the faster reads, set `"kv": "nvfp4"` (3.7 KiB a position, Meta's recipe; mean KLD 0.0538 against 0.0493, top-1
+92.74% against 93.09%) or take `prompt-a16` out. Either change changes the text.
 
 **Reasoning effort.** Muse starts at `xhigh` (strength 512) and every thinking token costs 12-60 ms here. `reasoning-effort`
 (model entry or `engine`) sets the effort of a request that names none; a request's own `reasoning_effort` always wins. Three
@@ -247,12 +251,11 @@ what they buy on hard problems, which this test did not measure. Put `medium` or
 reasoning and coding. Thinking "off" is `low` on Muse (the template has no off switch), and a short `max_tokens` still gets its
 answer.
 
-**A near-1M read** (`basalt_config.muse.long-context.json`, one request of 899,862 tokens of English documents with two notes
-planted at 20% and 80% depth, asked for at the end): the read took 2,737 s (329 tok/s over the whole read: 898 tok/s at
-262,144 tokens, 526 at 524,288, 372 at 786,432; the last 114K tokens read at ~190 tok/s, so a read slows as the context
-grows); both notes answered right; the answer then decoded at 12.6 tok/s. A follow-up in the same conversation reused 899,860
-tokens and began after 9.4 s, decoding at 8.3 tok/s at that depth; an unrelated short request ran at 85 tok/s. GPU memory 19.3 GiB
-after load, 22.8 GiB during and after (the 37 GiB limit untouched); Windows free RAM stayed between 8.4 and 9.8 GB.
+**A near-1M read** (`basalt_config.muse.long-context.json`, one request of 899,809 tokens of English documents with two notes
+planted at 20% and 80% depth, asked for at the end; one run, 2026-12-21): the read took 2,094 s (430 tok/s over the whole read,
+which slows as the context grows); both notes answered right; the answer decoded at 28 tok/s. A follow-up in the same
+conversation reused 899,807 tokens and began after 1.7 s, decoding at 27 tok/s; an unrelated short request ran at 83 tok/s. GPU
+memory 19.0 GiB after load and 25.2 GiB at the most; Windows had 11.7 GiB of RAM free at the least.
 
 ## Not supported
 

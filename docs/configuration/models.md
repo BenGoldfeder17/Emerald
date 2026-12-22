@@ -113,8 +113,8 @@ time".
 
 `basalt_config.qwen4-muse.json` is this setup with Emerald's shipped settings for both models. Measured on an RTX Spark
 N1X (37.4 GB GPU share), one model loaded at a time: Qwen4 holds ~21 GiB, Muse ~18 GiB; a swap to Muse takes ~9-10 s
-to its first token and one back to Qwen4 ~15 s; a conversation under the disk tier's floor (8,192 tokens) is read again
-after a swap, a longer one comes back from disk.
+to its first token and one back to Qwen4 ~15 s; a conversation under the disk tier's floor
+(`conversation-cache-disk-min-tokens`, 2,048 in that file) is read again after a swap, a longer one comes back from disk.
 
 - The home model loads at the start (in place of the first entry).
 - A request naming no model, or a name no model answers to, goes to the home model instead of a 404, as a server with

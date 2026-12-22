@@ -62,4 +62,19 @@ same speed.
 
 The `nemotronh` dialect (`serve/models/nemotronh.py`) renders the checkpoint's ChatML template with `<think>...</think>`
 reasoning (`enable_thinking`, `preserve_reasoning` mapped to `truncate_history_thinking`) and Qwen3-Coder XML tool calls
-(`<tool_call><function=...><parameter=...>`).
+(`<tool_call><function=...><parameter=...>`). With thinking off the model answers for its tools instead of calling them, so
+the server keeps thinking on for a request that offers tools ([API](../api.md)); a forced `tool_choice` still runs without it.
+
+## Quality
+
+Against NVIDIA's BF16 checkpoint (a forward pass over it in FP32), over the whole vocabulary at 1,758 positions of 12 texts of
+at most 161 tokens, decoded on the RTX Spark N1X (16-token windows and one-token decode give the same bits):
+
+| `--kv` | mean KLD | standard error, over positions / over texts | same top-1 | paired against `fp16` |
+|---|---:|---:|---:|---:|
+| `fp16` | 0.0883 | 0.0059 / 0.022 | 86.8% | |
+| `int8` | 0.0869 | 0.0055 / 0.021 | 86.8% | -0.0014 +- 0.0012 |
+| `fp8` | 0.1019 | 0.0066 / 0.022 | 86.1% | +0.0136 +- 0.0025 |
+
+The texts are few and short: longer contexts were not measured, and the figures do not compare with the
+[quality suite's](../precision/quality-suite.md) of the other models.
