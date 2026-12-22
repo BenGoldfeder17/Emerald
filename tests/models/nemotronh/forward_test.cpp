@@ -93,7 +93,9 @@ int main(int argc, char** argv) {
     model::ModelSession& s1 = *started.sessions[1];
     const int64_t V = started.model->desc().n_vocab;
 
-    // 25 deterministic prompt tokens within vocab (avoid Tekken reserved <SPECIAL_*> 0..999 on full-vocab packs)
+    // 25 deterministic prompt tokens within vocab (avoid Tekken reserved <SPECIAL_*> 0..999 on full-vocab packs); on the real
+    // vocabulary the start of a sentence: the prompt path's NVFP4 activations are held to decode's rows on text (cos 0.998),
+    // and token ids that make no text take them further off (0.969, with the same pick)
     const int N = 25;
     std::vector<int32_t> prompt;
     if (!tokens_arg.empty()) {
@@ -106,6 +108,9 @@ int main(int argc, char** argv) {
             p = (*end == ',') ? end + 1 : end;
         }
     }
+    if (prompt.empty() && V == 131072)   // "The Odyssey tells how Odysseus, king of Ithaca, spends ten years sailing home ..."
+        prompt = {1784, 119734, 20209, 2606, 86146, 1415, 1374, 1044, 12566, 1307, 1362, 1411, 13039,
+                  1044, 102658, 4361, 3351, 75878, 4590, 1562, 45366, 1317, 1794, 11444, 14616};
     const int64_t base_id = V >= 2048 ? 1024 : 3;
     while ((int) prompt.size() < N) prompt.push_back((int32_t) ((base_id + (int64_t) prompt.size() * 7) % V));
 
