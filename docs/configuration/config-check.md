@@ -44,6 +44,12 @@ no error: it names the settings under `engine` that a model leaves out because i
 - Each model entry against the architecture its file names: a setting that architecture does not take, a `kv` it has no format of,
   image input (`vision`) with no encoder in the file. The same settings under `engine` are left out for that model, as a start does,
   and named in a note; a `kv` there that one of the models refuses is an error.
+- The model entries against each other. Errors, as the server would not start or would leave a model out: two entries with the same
+  `alias`, two files of one name without an `alias` to tell them apart, two names of the same letters and digits (`qwen4` and `Qwen-4`:
+  both would keep their lifetime counters in one file, unless `totals-file` is `none`), a name without any letter from a to z or digit, and two
+  entries that keep conversations on disk in the same folder (one `conversation-cache-dir` for both, or one file twice without any).
+  A note: two aliases that differ only in case and are served because no counters are kept.
+- The limits of `max-loaded-models`, `max-queue`, `queue-timeout` and `max-payload-mib`.
 
 What only a start finds out is not checked: that this build holds the engine for a file's architecture, that the port is free, which
 GPUs are there, whether the context fits in memory, limits inside a value a model does take (`max-context` past its maximum).

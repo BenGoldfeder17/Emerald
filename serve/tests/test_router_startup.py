@@ -120,6 +120,31 @@ class Startup(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertRegex(err, "no model passed its checks: .*a.basalt: unknown argument: --spec")
 
+    def named(self, a, b, **server):
+        """main() with two models of these aliases: (exit code, stderr, the names that serve)."""
+        code, err, _, reg = self.run_main({"version": 2, "server": server, "models": [{"model": "m", "alias": a}, {"model": "n", "alias": b}]})
+        return code, err, [s.svc.model for s in reg.slots if s.svc is not None] if reg else []
+
+    def test_names_of_the_same_letters_and_digits_serve_only_without_a_totals_file(self):
+        # each model's lifetime counters are kept in a file named by its letters and digits (config_check says the same)
+        for a, b in (("mymodel", "MyModel"), ("qwen4", "qwen-4")):
+            code, err, serving = self.named(a, b)
+            self.assertEqual((code, serving), (0, [a]), err)
+            self.assertIn("would share the totals file", err)
+            code, err, serving = self.named(a, b, **{"totals-file": "none"})
+            self.assertEqual((code, serving), (0, [a, b]), err)
+
+    def test_a_totals_file_that_names_no_file_stops_the_start(self):
+        code, err, serving = self.named("a", "b", **{"totals-file": "."})
+        self.assertEqual((code, serving), (2, []), err)
+        self.assertIn("--totals-file '.' names no file", err)
+        self.assertNotIn("alias", err)
+
+    def test_a_name_without_letters_or_digits_leaves_only_its_own_model_out(self):
+        code, err, serving = self.named("\u6a21\u578b", "other")
+        self.assertEqual((code, serving), (0, ["other"]), err)
+        self.assertIn("has no letters or digits", err)
+
     def test_removed_kv_in_final_error(self):
         def plan(*args, **kwargs):
             raise ValueError("bad format")

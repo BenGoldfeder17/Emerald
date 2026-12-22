@@ -29,9 +29,10 @@ from pathlib import Path
 
 from serve import flag_table
 from serve.config import (ENGINE_FLAGS, ModelEntry, build_parser, check_engine_flags, check_engine_values, engine_flags_of,
-                          engine_groups, home_model_refusal, load_config_file, model_settings)
+                          engine_groups, home_model_refusal, limit_problems, load_config_file, model_settings)
 from serve.engine.flags import conversation_folder, flag_value
-from serve.engine.modelfile import ModelFile, vision_refusal
+from serve.engine.modelfile import ModelFile, cache_dir, vision_refusal, with_conversation_dir
+from serve.totals import totals_path_for_model, totals_path_of
 
 # the --kv values each architecture takes, its default first: the engine's own lists (`kv_formats()` of
 # src/models/*/adapter.cpp), which serve/tests/test_config_check.py compares with these
@@ -120,8 +121,62 @@ def entry_problems(i: int, entry: ModelEntry) -> tuple[list[str], list[str]]:
     return errors, notes
 
 
-def _pack_problems(models: list[ModelEntry]) -> tuple[list[dict], list[dict]]:
-    errors, notes = [], []
+class CounterFiles:
+    """The rule of the lifetime counters' files (server.py, register): with several models each has one, named by the letters and digits
+    of the model's name. A name without any, or with those of an earlier model's, leaves its model out. `path`: the config's own
+    file (totals_path_of), None when no counters are kept or one model is served."""
+
+    def __init__(self, path: str | None):
+        self.path, self.first = path, {}                    # {file: (entry, whether its name is an alias)}
+
+    def problem(self, i: int, name: str, aliased: bool) -> str | None:
+        if self.path is None:
+            return None
+        try:
+            where = totals_path_for_model(self.path, name)
+        except ValueError as e:
+            return None if aliased else f"{e}: give it an alias with some, or set server.totals-file to \"none\""     # (as below)
+        j, other = self.first.setdefault(where, (i, aliased))
+        if j == i or aliased and other:                     # name_problems has two aliases
+            return None
+        return self.clash(name, j)
+
+    @staticmethod
+    def clash(name: str, j: int) -> str:
+        return (f"{name!r} has the letters and digits of the name of models[{j}], so both would keep their lifetime counters in one file: "
+                "rename one of them, or set server.totals-file to \"none\"")
+
+
+def pack_clashes(models: list[ModelEntry], counters: str | None = None) -> list[str]:
+    """What the files tell of the server's rules for the entries together: two models of one name without an alias to tell them apart,
+    two names that give one counters' file (`counters`: CounterFiles.path), and two entries of one file whose conversations would go to its
+    one default folder. The start leaves the later entry out."""
+    out: list[str] = []
+    files = CounterFiles(counters)
+    names: dict[str, tuple[int, bool]] = {}
+    folders: dict[str, int] = {}
+    for i, entry in enumerate(models):
+        try:
+            pack, meta = read_pack(entry.path)
+        except ValueError:                                  # entry_problems says why
+            continue
+        alias = flag_value(entry.argv, "--alias")
+        name = alias or meta.get("name") or "basalt"
+        j, aliased = names.setdefault(name, (i, bool(alias)))
+        if j != i and not (alias and aliased):              # name_problems has two aliases that are the same
+            out.append(f"models[{i}]: its name is {name!r}, as that of models[{j}]: give each its own \"alias\"")
+        elif why := files.problem(i, name, bool(alias)):
+            out.append(f"models[{i}]: {why}")
+        words = entry.shared_words + entry.own_words
+        where = conversation_folder(with_conversation_dir(words, cache_dir(pack)))
+        if where and not flag_value(words, "--conversation-cache-dir") and (j := folders.setdefault(where, i)) != i:
+            out.append(f"models[{i}]: the same model file as models[{j}], so both would keep their conversations in one folder: give "
+                       "one of them a conversation-cache-dir")
+    return out
+
+
+def _pack_problems(models: list[ModelEntry], counters: str | None = None) -> tuple[list[dict], list[dict]]:
+    errors, notes = pack_clashes(models, counters), []
     for i, entry in enumerate(models):
         if Path(entry.path).name == "?":                    # an entry that names no file: `problems` says so
             continue
@@ -134,11 +189,8 @@ def _pack_problems(models: list[ModelEntry]) -> tuple[list[dict], list[dict]]:
 def pack_problems(path: str) -> tuple[list[dict], list[dict]]:
     """(errors, notes) of the model files a config file names and of the settings their architectures decide; nothing for a
     config whose structure cannot be read (`problems` says why)."""
-    try:
-        models = load_config_file(path, build_parser(), []).models
-    except ValueError:
-        return [], []
-    return _pack_problems(models)
+    _, _, models, counters = _problems_and_models(path)
+    return _pack_problems(models, counters)
 
 
 def placed(messages: list[str]) -> list[dict]:
@@ -157,19 +209,38 @@ def check_choice(group: list[str], where: str) -> None:
         raise ValueError(f"{where}: {group[0]} takes {', '.join(facts['choices'])}, not {group[1]!r}")
 
 
+def counters_file(settings) -> str | None:
+    """CounterFiles.path of a start with these settings (None also for a path that names no file: limit_problems says so)."""
+    path = totals_path_of(settings[0][0].totals_file, settings[0][0].config) if len(settings) > 1 else None
+    return path if path and Path(path).name else None
+
+
 def name_problems(settings) -> tuple[list[str], list[str]]:
-    """(errors, notes) of the models' aliases: one alias for two models stops the start; two that differ only in case do not,
-    but a request that spells neither exactly reaches neither (startup.pick_named)."""
+    """(errors, notes) of the models' aliases: one alias for two models stops the start, and two that give one counters' file
+    (CounterFiles) leave the later model out. Two that differ only in case are served where no counters are kept, but a request that
+    spells neither exactly reaches neither (startup.pick_named)."""
     errors, notes = [], []
     first: dict[str, int] = {}
     folded: dict[str, int] = {}
+    counters = counters_file(settings)
+    files: dict[str, int] = {}
     aliases = [m.alias for m, *_ in settings]
     for i, alias in enumerate(aliases):
         if not alias:
             continue
         if (j := first.setdefault(alias, i)) != i:
             errors.append(f"models[{i}].alias: {alias!r} is the alias of models[{j}] too")
-        elif (j := folded.setdefault(alias.casefold(), i)) != i:
+            continue
+        if counters is not None:
+            try:
+                j = files.setdefault(totals_path_for_model(counters, alias), i)
+            except ValueError as e:
+                errors.append(f"models[{i}].alias: {e}: give it one with some, or set server.totals-file to \"none\"")
+                continue
+            if j != i:
+                errors.append(f"models[{i}].alias: {CounterFiles.clash(alias, j)}")
+                continue
+        if (j := folded.setdefault(alias.casefold(), i)) != i:
             notes.append(f"models[{i}].alias: {alias!r} and {aliases[j]!r} (models[{j}]) differ only in case: a request has to spell "
                          "the one it wants exactly")
     return errors, notes
@@ -182,22 +253,23 @@ def folder_problems(models: list[ModelEntry]) -> list[str]:
         where = conversation_folder(entry.shared_words + entry.own_words)
         if not where:
             continue
-        j = first.setdefault(os.path.normcase(os.path.normpath(os.path.expanduser(where))), i)
+        j = first.setdefault(where, i)                      # as it is spelled: so the server compares them
         if j == i:
             continue
         if flag_value(entry.own_words, "--conversation-cache-dir") is None:
             out.append(f"engine.conversation-cache-dir: {where!r} is shared by models[{j}] and models[{i}] (give each model its own "
-                       "folder, or leave the setting out: each model then has one of its own)")
+                       "folder, or leave the setting out: each model file then has one of its own)")
         else:
             out.append(f"models[{i}].conversation-cache-dir: {where!r} is the conversation-cache-dir of models[{j}] too")
     return out
 
 
-def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list[dict], list[dict], list[ModelEntry]]:
-    """(errors, notes, model entries) of the settings of the config file at `path`."""
+def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list[dict], list[dict], list[ModelEntry], str | None]:
+    """(errors, notes, model entries, CounterFiles.path) of the settings of the config file at `path`."""
     messages: list[str] = []
     notes: list[str] = []
     models: list[ModelEntry] = []
+    counters: str | None = None
     ap = build_parser()
 
     def error(message: str) -> None:        # argparse's own exit becomes a message
@@ -212,8 +284,10 @@ def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list
                 why = home_model_refusal(settings)
                 if why:
                     messages.append(why)
+                messages += [f"server.{option}: {why}" for option, why in limit_problems(settings[0][0])]
                 of_names, notes = name_problems(settings)
                 messages += of_names
+                counters = counters_file(settings)
             except ValueError as e:
                 messages.append(str(e))
         messages += folder_problems(cfg.models)
@@ -230,7 +304,7 @@ def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list
                 messages.append(str(e))
     except ValueError as e:
         messages.append(str(e))
-    return placed(messages), placed(notes), models
+    return placed(messages), placed(notes), models, counters
 
 
 def problems(path: str, engine_bin: str | None = None) -> list[dict]:
@@ -250,8 +324,8 @@ def main(argv: list[str]) -> int:
         return 2
     if hasattr(sys.stdout, "reconfigure"):          # a path outside the console's code page must not end the check
         sys.stdout.reconfigure(errors="backslashreplace")
-    errors, notes, models = _problems_and_models(a.file, a.engine_bin)
-    of_packs, pack_notes = _pack_problems(models)
+    errors, notes, models, counters = _problems_and_models(a.file, a.engine_bin)
+    of_packs, pack_notes = _pack_problems(models, counters)
     errors, notes = errors + of_packs, notes + pack_notes
     if a.json:
         print(json.dumps({"file": a.file, "ok": not errors, "errors": errors, "notes": notes}, indent=2))

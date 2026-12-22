@@ -114,10 +114,48 @@ class ConfigCheck(unittest.TestCase):
         errors = self.check({"version": 2, "models": [{"model": "m", "alias": "a"}, {"model": "n", "alias": "a"}]})
         self.assertEqual(errors, [{"path": "models[1].alias", "message": "'a' is the alias of models[0] too"}])
 
+    def test_names_that_would_share_a_totals_file_are_refused(self):
+        # the start leaves the later model out (test_router_startup): the file is named by a name's letters and digits
+        for a, b in (("mymodel", "MyModel"), ("qwen4", "qwen-4")):
+            doc = {"version": 2, "models": [{"model": self.pack("m"), "alias": a}, {"model": self.pack("n"), "alias": b}]}
+            errors = self.check(doc)
+            self.assertEqual([e["path"] for e in errors], ["models[1].alias"])
+            self.assertIn("models[0]", errors[0]["message"])
+            self.assertIn("totals-file", errors[0]["message"])
+            self.assertEqual(self.check({**doc, "server": {"totals-file": "off"}}), [])
+        # a model without an alias has its file's name
+        doc["models"][0].pop("alias")
+        doc["models"][1]["alias"] = "Tiny-NemotronH"
+        errors, _ = self.packs(doc)
+        self.assertEqual(list(errors), ["models[1]"])
+        self.assertIn("totals-file", errors["models[1]"])
+        self.assertEqual(self.packs({**doc, "server": {"totals-file": "none"}})[0], {})
+
+    def test_a_name_without_letters_or_digits_names_no_totals_file(self):
+        doc = {"version": 2, "models": [{"model": self.pack("m"), "alias": "\u6a21\u578b"}, {"model": self.pack("n"), "alias": "b"}]}
+        errors = self.check(doc)
+        self.assertEqual([e["path"] for e in errors], ["models[0].alias"])
+        self.assertIn("no letters or digits", errors[0]["message"])
+        self.assertEqual(self.check({"version": 2, "models": doc["models"][:1]}), [], "one model keeps the config's own file")
+
+    def test_a_totals_file_that_names_no_file_is_the_settings_fault_and_not_the_names(self):
+        for count in (1, 2):
+            errors = self.check({"version": 2, "server": {"totals-file": "."},
+                                 "models": [{"model": "m", "alias": "a"}, {"model": "n", "alias": "b"}][:count]})
+            self.assertEqual([(e["path"], e["message"]) for e in errors], [("server.totals-file", "'.' names no file")])
+
+    def test_the_servers_limits_are_the_starts(self):
+        errors = self.check({"version": 2, "server": {"max-queue": -1, "queue-timeout": -5, "max-loaded-models": 0, "max-payload-mib": 0},
+                             "models": [{"model": "m"}]})
+        self.assertEqual([(e["path"], e["message"]) for e in errors],
+                         [("server.max-loaded-models", "0 must be at least 1"), ("server.max-queue", "-1 must be 0 (no limit) or more"),
+                          ("server.queue-timeout", "-5.0 must be 0 (no limit) or more seconds"),
+                          ("server.max-payload-mib", "0 must be at least 1")])
+
     def test_aliases_that_differ_only_in_case_are_noted_and_not_refused(self):
-        # the server serves both: startup.pick_named takes the exact name first
-        path = self.write({"version": 2, "models": [{"model": self.pack("m"), "alias": "MyModel"},
-                                                    {"model": self.pack("n"), "alias": "mymodel"}]})
+        # without totals files the server serves both: startup.pick_named takes the exact name first
+        path = self.write({"version": 2, "server": {"totals-file": "none"}, "models": [
+            {"model": self.pack("m"), "alias": "MyModel"}, {"model": self.pack("n"), "alias": "mymodel"}]})
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(config_check.main([path]), 0)
@@ -140,6 +178,31 @@ class ConfigCheck(unittest.TestCase):
         errors = self.check({"version": 2, "engine": {"conversation-cache-disk-mib": 8192},
                              "models": [{**m, "conversation-cache-dir": "/tmp/same"} for m in two]})
         self.assertEqual([e["path"] for e in errors], ["models[1].conversation-cache-dir"])
+
+    def test_two_entries_of_one_file_cannot_share_its_default_conversation_folder(self):
+        doc = {"version": 2, "engine": {"conversation-cache-disk-mib": 64},
+               "models": [{"model": self.pack("m"), "alias": "a"}, {"model": "m", "alias": "b"}]}
+        errors, _ = self.packs(doc)
+        self.assertEqual(list(errors), ["models[1]"])
+        self.assertIn("conversation-cache-dir", errors["models[1]"])
+        doc["models"][1]["conversation-cache-dir"] = "D:/other"
+        self.assertEqual(self.packs(doc)[0], {}, "a folder of its own")
+        del doc["models"][1]["conversation-cache-dir"], doc["engine"]
+        self.assertEqual(self.packs(doc)[0], {}, "nothing is kept on disk")
+
+    def test_two_files_of_one_model_name_need_an_alias(self):
+        doc = {"version": 2, "models": [{"model": self.pack("m")}, {"model": self.pack("n", extra=1)}]}
+        errors, _ = self.packs(doc)
+        self.assertEqual(list(errors), ["models[1]"])
+        self.assertIn("alias", errors["models[1]"])
+        doc["models"][1]["alias"] = "other"
+        self.assertEqual(self.packs(doc)[0], {})
+
+    def test_true_is_refused_where_the_engine_needs_a_value(self):
+        errors = self.check({"version": 2, "engine": {"max-context": True, "stop-eos": True, "drift-guard": True},
+                             "models": [{"model": "m", "kv": True}]}, {"--max-context", "--stop-eos", "--drift-guard", "--kv"})
+        self.assertEqual([(e["path"], e["message"]) for e in errors],
+                         [("engine", "--max-context needs a value"), ("models[0]", "--kv needs a value")])
 
     def test_a_model_file_that_is_missing_or_no_pack_is_an_error(self):
         self.pack("cut")

@@ -354,6 +354,22 @@ def home_model_refusal(settings: list[tuple]) -> str | None:
     return None
 
 
+def limit_problems(a) -> list[tuple[str, str]]:
+    """The server's own settings (parsed) with a value a start refuses, as (option, what is wrong with it)."""
+    out = []
+    if a.max_loaded_models < 1:
+        out.append(("max-loaded-models", f"{a.max_loaded_models} must be at least 1"))
+    if a.max_queue < 0:
+        out.append(("max-queue", f"{a.max_queue} must be 0 (no limit) or more"))
+    if not (a.queue_timeout >= 0 and math.isfinite(a.queue_timeout)):
+        out.append(("queue-timeout", f"{a.queue_timeout} must be 0 (no limit) or more seconds"))
+    if a.max_payload_mib < 1:
+        out.append(("max-payload-mib", f"{a.max_payload_mib} must be at least 1"))
+    if a.totals_file and not Path(a.totals_file).name:
+        out.append(("totals-file", f"{a.totals_file!r} names no file"))
+    return out
+
+
 def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) -> list[tuple]:
     """parse_settings() for each model the server runs: the --config file's entries, else the command line's one.
     `refused(path, group)` says a model has no such engine flag; a top-level setting it refuses is left out of that model's
@@ -433,11 +449,14 @@ COUNT_LIMITS = {"i32": (1 << 31) - 1, "mib": ((1 << 63) - 1) // (1024 * 1024)}
 
 
 def check_engine_values(group: list[str], where: str) -> None:
-    """ValueError for an engine flag whose whole-number word the engine would refuse, worded as the engine words it;
+    """ValueError for an engine flag without the value it needs (the engine would take the next flag for it), or whose
+    whole-number word the engine would refuse, worded as the engine words it;
     `group` is one [flag, value, ...] from engine_groups. A value below an int flag's minimum is accepted: the engine
     raises it to that minimum."""
     entry = ENGINE_FLAGS.get(group[0][2:]) if group and group[0].startswith("--") else None
     facts = flag_table.facts(entry) if entry else {}
+    if len(group) == 1 and "value" in facts and facts.get("form") != "optional":     # `true` in a config file, say
+        raise ValueError(f"{where}: {group[0]} needs a value")
     kind = facts.get("type")
     if kind not in ("int", "i64", "count") or len(group) != 2:
         return

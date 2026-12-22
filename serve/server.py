@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import faulthandler
 import json
-import math
 import os
 import secrets
 import signal
@@ -34,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
 from serve import ROOT, service  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
-                          engine_flags_of, grammar_words, home_model_refusal, model_line, model_settings,
+                          engine_flags_of, grammar_words, home_model_refusal, limit_problems, model_line, model_settings,
                           more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
                           start_items, with_spec)
@@ -590,12 +589,8 @@ def check_model_cache(a, models: int) -> None:
 
 def check_router_limits(a) -> None:
     """The router's own settings, before the server listens; fail() for one out of range."""
-    if a.max_loaded_models < 1:
-        fail(f"--max-loaded-models {a.max_loaded_models} must be at least 1")
-    if a.max_queue < 0:
-        fail(f"--max-queue {a.max_queue} must be 0 (no limit) or more")
-    if not (a.queue_timeout >= 0 and math.isfinite(a.queue_timeout)):
-        fail(f"--queue-timeout {a.queue_timeout} must be 0 (no limit) or more seconds")
+    for option, why in limit_problems(a):
+        fail(f"--{option} {why}")
 
 
 def check_home_model(settings) -> None:
@@ -703,8 +698,6 @@ def main() -> int:
         # an empty key would silently disable authentication
         print("[server] error: --api-key is empty (give a key, or leave it out)", file=sys.stderr)
         return 2
-    if a.max_payload_mib < 1:
-        fail(f"--max-payload-mib {a.max_payload_mib} must be at least 1")
     shared.max_payload = a.max_payload_mib << 20
     shared.health_loading_503 = a.health_loading == "503"
     if a.api_key_file:
@@ -843,7 +836,10 @@ def main() -> int:
                     replica.share_model_state(s)
                 tp = totals_path_of(a.totals_file, a.config)
                 if tp and multi:
-                    tp = totals_path_for_model(tp, s.model)
+                    try:
+                        tp = totals_path_for_model(tp, s.model)
+                    except ValueError as e:                 # leaves this model out, not the start
+                        raise ModelError(f"{e}: give it an alias with some") from None
                     if tp in totals_owner:
                         raise ModelError(f"models {totals_owner[tp]!r} and {s.model!r} would share the totals file {tp}; "
                                          "rename one of them")
