@@ -109,16 +109,19 @@ public:
     ExpertCounts expert_counts() const override;
     std::vector<CardExperts> experts_by_card() const override;
 
-    // No drafter: a round's window is one row. A request running alone takes the session's own window, which prompt
-    // lookup fills from text the conversation holds (--suffix-draft 0 proposes nothing: one row again).
-    int max_window() const override { return 1; }
-    int widest_window() const override { return kRows; }
+    // No neural drafter: non-matching steps decode 1 row, while prompt lookup (--suffix-draft) and grammar extension
+    // verify up to kRows (16) rows per slot in concurrent rounds and up to kLoneRows (64) rows when running alone
+    // (when all experts fit in VRAM; off-card experts keep TierExperts within kRows).
+    int max_window() const override { return m_.experts_off() ? 1 : kRows; }
+    int widest_window() const override { return m_.rec_rows(); }
     int lone_window() const override { return widest_window(); }
-    int max_verify_window() const override { return kRows; }
+    int max_verify_window() const override { return m_.rec_rows(); }
+    int window_rows_fit(int rows) const override { return rows <= kRows ? rows : (rows & ~7); }
     bool window_cold() const override { return window_cold_; }
     double window_capture_ms() const override { return capture_ms_; }
     bool copy_drafts() const override { return true; }
-    std::pair<int, int> routed_experts() const override { return {g_.n_used, g_.n_expert}; }
+    bool full_draft_windows(int slots) const override { return !m_.experts_off() && slots >= 2; }
+    std::pair<int, int> routed_experts() const override { return {g_.n_expert, g_.n_used}; }
 
     // Checkpoints & KV pool
     size_t running_bytes() const override;
@@ -179,9 +182,9 @@ private:
     float *rec_in_ = nullptr, *rec_conv_ = nullptr, *rec_dt_ = nullptr;
     size_t ssm_bytes_ = 0, conv_bytes_ = 0;
 
-    // The lone windows' graphs by shape (keys' bound, head rows, rows): the most recently used kept, about every width
-    // at one bound, so a long conversation of many widths does not outgrow kSessionGraphs.
-    static constexpr size_t kGraphs = 20;
+    // The lone windows' graphs by shape (keys' bound, head rows, rows): the most recently used kept, covering all
+    // widths at one bound (1..16 + multiples of 8 up to 64 = 22 shapes) without LRU thrashing.
+    static constexpr size_t kGraphs = 24;
     model::GraphLru<core::CapturedGraph, uint64_t> graphs_{kGraphs};
     std::set<uint64_t> direct_;              // the shapes whose first window has run
     std::set<uint64_t> nocapture_;           // the shapes whose graph found no device memory: they run direct
@@ -189,6 +192,7 @@ private:
     double capture_ms_ = 0.0;                // host ms the last decode_window spent capturing (window_capture_ms)
     const model::BatchView* view_ = nullptr;
     int batch_max_seg_rows_ = 0;
+    int rec_rows_ = kRows;
 
     float* logits_ = nullptr;
     float* lp_ = nullptr;
@@ -208,7 +212,7 @@ private:
     int64_t lookups_ = 0;
     // --gpu-wait lazy: what the waits foretell, a decode window's by its rows and a prompt chunk's by its 128-row class (a
     // short part behind a long one must not sleep the long one's time)
-    std::array<core::LazyWait, kRows + 1> lazy_win_{};
+    std::array<core::LazyWait, kLoneRows + 1> lazy_win_{};
     std::array<core::LazyWait, kChunk / 128 + 1> lazy_prompt_{};
 };
 

@@ -65,7 +65,7 @@ void lay_shared(Shared& s, const Geometry& g, int64_t R, bool blog, A&& a) {
 
 template <class A>
 void lay_own(int32_t*& pick, float*& lp, const Geometry& g, A&& a) {
-    pick = (int32_t*) a(4 * 32);
+    pick = (int32_t*) a(4 * (size_t) (kLoneRows + kRows + 8));
     lp = (float*) a((bk::row_logprobs_scratch_floats(kRows, g.n_vocab) + (size_t) kRows * bk::kLogprobStride) * 4);
 }
 
@@ -133,20 +133,21 @@ bool Session::init(std::string& err) {
         err = "cannot create a stream";
         return false;
     }
-    uint8_t* fixed = (uint8_t*) pooled_.add_fixed(pool_fixed_bytes(g_), err);
+    rec_rows_ = m_.rec_rows();
+    uint8_t* fixed = (uint8_t*) pooled_.add_fixed(pool_fixed_bytes(g_, rec_rows_), err);
     if (!fixed) return false;
     auto carve = [&](size_t bytes) -> void* {
         void* p = fixed;
         fixed += (bytes + 255) & ~(size_t) 255;
         return p;
     };
-    logits_ = (float*) carve((size_t) kRows * (size_t) g_.n_vocab * 4);
+    logits_ = (float*) carve((size_t) rec_rows_ * (size_t) g_.n_vocab * 4);
     if (g_.n_mamba > 0) {
         const MambaShape& ms = g_.mamba;
         ssm_bytes_ = (size_t) g_.n_mamba * ms.ssm_floats() * 4;
         conv_bytes_ = (size_t) g_.n_mamba * ms.conv_state_floats() * 4;
-        const size_t rec_conv_b = (size_t) g_.n_mamba * (size_t) kRows * (size_t) ms.conv_dim() * 4;
-        const size_t rec_dt_b = (size_t) g_.n_mamba * (size_t) kRows * (size_t) ms.n_heads * 4;
+        const size_t rec_conv_b = (size_t) g_.n_mamba * (size_t) rec_rows_ * (size_t) ms.conv_dim() * 4;
+        const size_t rec_dt_b = (size_t) g_.n_mamba * (size_t) rec_rows_ * (size_t) ms.n_heads * 4;
         ssm_ = (float*) carve(ssm_bytes_);
         ssm_win_ = (float*) carve(ssm_bytes_);
         conv_state_ = (float*) carve(conv_bytes_);
@@ -175,7 +176,7 @@ bool Session::init(std::string& err) {
         if (!took) cudaGetLastError();
         return p;
     });
-    if (ok && cudaMallocHost((void**) &pick_h_, 4 * 32) != cudaSuccess) ok = false;
+    if (ok && cudaMallocHost((void**) &pick_h_, 4 * (size_t) (kLoneRows + 8)) != cudaSuccess) ok = false;
     else if (ok) pinned_.push_back(pick_h_);
     if (ok && cudaMallocHost((void**) &io_h_, (size_t) kStage * 2 * kBatchRows * 4) != cudaSuccess) ok = false;
     else if (ok) pinned_.push_back(io_h_);
@@ -236,14 +237,14 @@ bool Session::settle(int64_t pos, std::string& err) {
                 const LayerWeights& w = m_.layer(l);
                 if (w.kind != LayerKind::Mamba) continue;
                 const int mi = w.kind_idx;
-                mamba2_scan(rec_conv_ + (size_t) mi * (size_t) kRows * (size_t) cd,
-                            rec_dt_ + (size_t) mi * (size_t) kRows * (size_t) nh,
+                mamba2_scan(rec_conv_ + (size_t) mi * (size_t) rec_rows_ * (size_t) cd,
+                            rec_dt_ + (size_t) mi * (size_t) rec_rows_ * (size_t) nh,
                             w.ssm_a, w.dt_bias, w.ssm_d,
                             ssm_ + (size_t) mi * sf, ssm_ + (size_t) mi * sf,
                             n, ms, nullptr, stream_);
             }
         }
-        mamba2_conv_commit(rec_in_, cd, (int64_t) kRows * cd, conv_state_, g_.n_mamba, n, ms, stream_);
+        mamba2_conv_commit(rec_in_, cd, (int64_t) rec_rows_ * cd, conv_state_, g_.n_mamba, n, ms, stream_);
     }
     win_pos_ = pos;
     win_rows_ = 0;

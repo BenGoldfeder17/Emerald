@@ -602,6 +602,10 @@ int run_batch_plan_test() {
         }
         check(dense.ready() && std::isfinite(dense.predict(8)) && std::fabs(dense.predict(8) - 7.4) < 0.5,
               "DraftCost: dense (0, 0) model calibrates cleanly");
+        // Clamped k >= e: uniq(R) stays bounded and non-negative
+        basalt::program::serve::DraftCost clamped;
+        clamped.set_experts(4, 128);
+        check(clamped.uniq(1) == 4.0 && clamped.uniq(16) == 4.0, "DraftCost: k >= e clamps uniq(R) to e");
     }
 
     std::printf("%s\n", failures ? "FAILED" : "all passed");

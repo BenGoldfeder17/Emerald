@@ -62,23 +62,23 @@ std::vector<uint64_t> pool_cell_sizes(const Geometry& g, KvType kv) {
     return per;
 }
 
-uint64_t pool_fixed_bytes(const Geometry& g) {
+uint64_t pool_fixed_bytes(const Geometry& g, int rec_rows) {
     uint64_t sum = 0;
-    sum += align256((uint64_t) kRows * (uint64_t) g.n_vocab * 4);   // logits
+    sum += align256((uint64_t) rec_rows * (uint64_t) g.n_vocab * 4);   // logits
     if (g.n_mamba > 0) {
         const uint64_t ssm = (uint64_t) g.n_mamba * (uint64_t) g.mamba.ssm_floats() * 4;
         const uint64_t conv = (uint64_t) g.n_mamba * (uint64_t) g.mamba.conv_state_floats() * 4;
-        const uint64_t rec_conv = (uint64_t) g.n_mamba * (uint64_t) kRows * (uint64_t) g.mamba.conv_dim() * 4;
-        const uint64_t rec_dt = (uint64_t) g.n_mamba * (uint64_t) kRows * (uint64_t) g.mamba.n_heads * 4;
+        const uint64_t rec_conv = (uint64_t) g.n_mamba * (uint64_t) rec_rows * (uint64_t) g.mamba.conv_dim() * 4;
+        const uint64_t rec_dt = (uint64_t) g.n_mamba * (uint64_t) rec_rows * (uint64_t) g.mamba.n_heads * 4;
         sum += align256(ssm) * 2 + align256(conv) + align256(rec_conv) * 2 + align256(rec_dt);
     }
     return sum + 4096;
 }
 
-uint64_t session_bytes(const Geometry& g, int64_t context, KvType kv) {
+uint64_t session_bytes(const Geometry& g, int64_t context, KvType kv, int rec_rows) {
     uint64_t pos_b = 0;
     for (const uint64_t c : pool_cell_sizes(g, kv)) pos_b += (c + 15) & ~(uint64_t) 15;
-    return pool_fixed_bytes(g) + (uint64_t) context * pos_b;
+    return pool_fixed_bytes(g, rec_rows) + (uint64_t) context * pos_b;
 }
 
 uint64_t shared_bytes(const Geometry& g, int sessions) {
@@ -501,6 +501,8 @@ uint64_t NemotronHModel::position_bytes() const {
 }
 
 bool NemotronHModel::experts_off() const { return experts_ && experts_->off_card(); }
+
+int NemotronHModel::rec_rows() const { return experts_off() ? kRows : kLoneRows; }
 
 int NemotronHModel::window_rows() const {
     return nemotronh::window_rows(sessions(), !experts_off());

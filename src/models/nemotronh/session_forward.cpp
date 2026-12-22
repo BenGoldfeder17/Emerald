@@ -146,9 +146,9 @@ void Session::body(int rows, int head, int64_t full_keys, float* logits) {
             wg::norm_pack(x.x, w.norm, eps, E, rows, x.act, x.xn, stream_);
             product(w.mamba_in, x.proj, ms.in_cols(), rows);
             if (!view_) {
-                float* r_dt = rec_dt_ + (size_t) mi * (size_t) kRows * (size_t) ms.n_heads;
-                float* r_in = rec_in_ + (size_t) mi * (size_t) kRows * (size_t) ms.conv_dim();
-                float* r_cv = rec_conv_ + (size_t) mi * (size_t) kRows * (size_t) ms.conv_dim();
+                float* r_dt = rec_dt_ + (size_t) mi * (size_t) rec_rows_ * (size_t) ms.n_heads;
+                float* r_in = rec_in_ + (size_t) mi * (size_t) rec_rows_ * (size_t) ms.conv_dim();
+                float* r_cv = rec_conv_ + (size_t) mi * (size_t) rec_rows_ * (size_t) ms.conv_dim();
                 const float* cs = conv_state_ + (size_t) mi * ms.conv_state_floats();
                 const float* ss = ssm_ + (size_t) mi * ms.ssm_floats();
                 float* sw = ssm_win_ + (size_t) mi * ms.ssm_floats();
@@ -159,8 +159,8 @@ void Session::body(int rows, int head, int64_t full_keys, float* logits) {
                 bk::bf16_rows_dot(x.xn, w.mamba_dt, x.dt, rows, ms.n_heads, E, stream_);
                 MambaOff off;
                 off.conv_state = (int64_t) mi * (int64_t) ms.conv_state_floats();
-                off.rec_conv = (int64_t) mi * (int64_t) kRows * (int64_t) ms.conv_dim();
-                off.rec_dt = (int64_t) mi * (int64_t) kRows * (int64_t) ms.n_heads;
+                off.rec_conv = (int64_t) mi * (int64_t) rec_rows_ * (int64_t) ms.conv_dim();
+                off.rec_dt = (int64_t) mi * (int64_t) rec_rows_ * (int64_t) ms.n_heads;
                 off.ssm = (int64_t) mi * (int64_t) ms.ssm_floats();
                 mamba2_conv_silu_segs(x.proj, ms.in_cols(), ms.d_inner(), w.conv_w, w.conv_b, x.dt, ms,
                                       x.mseg, view_->n, off, batch_max_seg_rows_, stream_);
@@ -251,7 +251,7 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, st
     sp.logit_bias = draws_.bias();
     history_len_ = r.history != nullptr ? r.history_len : 0;
     if (history_len_ > 0) {
-        const size_t n = (size_t) kRows * (size_t) history_len_;
+        const size_t n = (size_t) rec_rows_ * (size_t) history_len_;
         if (d_hist_len_ < n) {
             bool ok = true;
             d_hist_ = (int32_t*) alloc(n * 4, ok);

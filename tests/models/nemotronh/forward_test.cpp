@@ -247,7 +247,7 @@ int main(int argc, char** argv) {
     {
         constexpr int kRowsT = models::nemotronh::kRows;
         const int P0 = 1000, N7 = 200;
-        std::vector<int32_t> text((size_t) (P0 + N7 + kRowsT));
+        std::vector<int32_t> text((size_t) (P0 + N7 + models::nemotronh::kLoneRows));
         for (size_t i = 0; i < text.size(); ++i) text[i] = (int32_t) ((base_id + (int64_t) (i * i * 31 + i * 7) % (V - base_id)) % V);
         const auto read_prefix = [&](model::ModelSession& s) {
             model::PrefillRequest q;
@@ -289,12 +289,41 @@ int main(int argc, char** argv) {
                     std::memcmp(row.data(), ref[(size_t) (off + i)].data(), (size_t) V * 4) != 0) ++bad;
             return bad;
         };
-        for (const int n : {2, 3, 7, 8, 9, 15, kRowsT}) {
+        const int lone_max = s0.lone_window();
+        std::vector<int> widths = {2, 3, 7, 8, 9, 15, kRowsT};
+        if (lone_max >= 64) {
+            widths.insert(widths.end(), {24, 32, 48, 64});
+            check(s0.max_window() == kRowsT && s0.window_rows_fit(63) == 56 && s0.window_rows_fit(64) == 64,
+                  "resident Cascade-3 exposes 16-row batch / 64-row lone lookup windows");
+        } else {
+            check(s0.max_window() == 1 && lone_max == kRowsT,
+                  "off-card Cascade-3 stays within kRows (16) for TierExperts");
+        }
+        for (const int n : widths) {
             int bad = 0;
             read_prefix(s0);
             for (int off = 0; off + n <= N7; off += n) bad += window(s0, off, n, n);
             check(bad == 0, "windows of " + std::to_string(n) + " rows behind a " + std::to_string(P0) +
                                 "-token prompt match one-row decode BIT-EXACT (" + std::to_string(bad) + " rows differ)");
+        }
+        if (lone_max >= 64) {
+            read_prefix(s0);
+            int off = 0, bad = 0;
+            for (const int kept : {1, 7, 17, 33, 63}) {
+                bad += window(s0, off, 64, kept);
+                off += kept;
+            }
+            bad += window(s0, off, 64, 64);
+            off += 64;
+            while (off < N7) {
+                const int step = std::min(15, N7 - off);
+                bad += window(s0, off, 64, step);
+                off += step;
+            }
+            check(bad == 0, "64-row windows rolled back to 1,7,17,33,63 kept rows BIT-EXACT (" +
+                                std::to_string(bad) + " rows differ)");
+            check(off == N7 && state_of(s0, P0 + N7) == ref_state,
+                  "the running state after 64-row rollbacks is one-row decode's BIT-EXACT");
         }
         for (int pass = 0; pass < 2; ++pass) {
             read_prefix(s0);
@@ -309,20 +338,27 @@ int main(int argc, char** argv) {
                                 std::to_string(bad) + " rows differ)");
             check(off == N7 && state_of(s0, P0 + N7) == ref_state, "the running state after the rollbacks is one-row decode's BIT-EXACT");
         }
-        // a window rolled back, then a batch window with the other session, then a lone window again
+        // a window rolled back, then a multi-row batch window with the other session, then a lone window again
         read_prefix(s0);
         read_prefix(s1);
-        int bad = window(s0, 0, kRowsT, 6) + window(s1, 0, kRowsT, 11);
-        int32_t q0 = -1, q1 = -1;
+        int bad = window(s0, 0, lone_max, 6) + window(s1, 0, lone_max, 11);
+        const int bn0 = s0.max_window() >= kRowsT ? kRowsT : 1;
+        const int bn1 = s1.max_window() >= kRowsT ? kRowsT : 1;
+        std::vector<int32_t> bp0_out((size_t) bn0, -1), bp1_out((size_t) bn1, -1);
         std::vector<float> g0((size_t) V), g1((size_t) V);
         model::DecodeRequest two[2];
-        two[0].tokens = &text[(size_t) (P0 + 6)]; two[0].n_tokens = 1; two[0].pos = P0 + 6; two[0].next_token = &q0; two[0].logits = g0.data();
-        two[1].tokens = &text[(size_t) (P0 + 11)]; two[1].n_tokens = 1; two[1].pos = P0 + 11; two[1].next_token = &q1; two[1].logits = g1.data();
-        check(s0.decode_batch(ss, two, 2).ok(), "decode_batch behind two rolled-back windows succeeds");
-        check(q0 == ref_pick[6] && std::memcmp(g0.data(), ref[6].data(), (size_t) V * 4) == 0 && q1 == ref_pick[11] &&
-                  std::memcmp(g1.data(), ref[11].data(), (size_t) V * 4) == 0,
-              "batch rows behind rolled-back windows BIT-EXACT");
-        bad += window(s0, 7, kRowsT, kRowsT) + window(s1, 12, kRowsT, kRowsT);
+        two[0].tokens = &text[(size_t) (P0 + 6)]; two[0].n_tokens = bn0; two[0].pos = P0 + 6;
+        (bn0 > 1 ? two[0].row_tokens : two[0].next_token) = bp0_out.data(); two[0].logits = g0.data();
+        two[1].tokens = &text[(size_t) (P0 + 11)]; two[1].n_tokens = bn1; two[1].pos = P0 + 11;
+        (bn1 > 1 ? two[1].row_tokens : two[1].next_token) = bp1_out.data(); two[1].logits = g1.data();
+        check(s0.decode_batch(ss, two, 2).ok(), "decode_batch (" + std::to_string(bn0) + "+" + std::to_string(bn1) +
+                                                    " rows) behind two rolled-back windows succeeds");
+        bool batch_ok = std::memcmp(g0.data(), ref[(size_t) (6 + bn0 - 1)].data(), (size_t) V * 4) == 0 &&
+                        std::memcmp(g1.data(), ref[(size_t) (11 + bn1 - 1)].data(), (size_t) V * 4) == 0;
+        for (int i = 0; i < bn0; ++i) batch_ok = batch_ok && bp0_out[(size_t) i] == ref_pick[(size_t) (6 + i)];
+        for (int i = 0; i < bn1; ++i) batch_ok = batch_ok && bp1_out[(size_t) i] == ref_pick[(size_t) (11 + i)];
+        check(batch_ok, "batch rows behind rolled-back windows BIT-EXACT");
+        bad += window(s0, 6 + bn0, lone_max, lone_max) + window(s1, 11 + bn1, lone_max, lone_max);
         check(bad == 0, "lone windows before and after a batch window BIT-EXACT (" + std::to_string(bad) + " rows differ)");
     }
 

@@ -412,6 +412,7 @@ public:
     }
     double uniq(int rows) const {
         if (e_ <= 0 || k_ <= 0) return 0.0;
+        if (k_ >= e_) return (double) e_;
         return (double) e_ * (1.0 - std::pow(1.0 - (double) k_ / (double) e_, (double) rows));
     }
     /// A window of `rows` rows took `ms`.

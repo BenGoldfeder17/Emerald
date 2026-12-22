@@ -15,10 +15,11 @@
 
 namespace basalt::models::nemotronh {
 
-constexpr int kRows = 16;          ///< rows of one session's decode window
+constexpr int kRows = 16;          ///< rows of one batch segment (and off-card decode window)
+constexpr int kLoneRows = 64;      ///< widest lone decode window when all experts are resident
 constexpr int kBatchRows = 64;     ///< widest batch window across sessions
 constexpr int window_rows(int sessions, bool wide) {
-    return model::batch_window_rows(sessions, kRows, wide ? kBatchRows : kRows);
+    return wide ? kLoneRows : model::batch_window_rows(sessions, kRows, kRows);
 }
 constexpr int kMaxHeads = 64;      ///< maximum attention query heads
 constexpr int kMaxGroup = 16;      ///< maximum attention query heads per KV head

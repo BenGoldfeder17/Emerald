@@ -98,6 +98,7 @@ public:
     int stage_experts() const { return stage_experts_; }
     uint64_t stage_slot() const { return stage_slot_; }
     bool experts_off() const;
+    int rec_rows() const;
     int window_rows() const;
 
     const std::vector<uint64_t>& layer_bytes() const { return layer_bytes_; }
@@ -152,9 +153,9 @@ private:
 std::unique_ptr<model::ModelSession> make_session(NemotronHModel& model, std::string& err);
 
 constexpr uint64_t kSessionGraphs = 48ull << 20;
-uint64_t pool_fixed_bytes(const Geometry& g);
+uint64_t pool_fixed_bytes(const Geometry& g, int rec_rows = kLoneRows);
 std::vector<uint64_t> pool_cell_sizes(const Geometry& g, KvType kv);
-uint64_t session_bytes(const Geometry& g, int64_t context, KvType kv);
+uint64_t session_bytes(const Geometry& g, int64_t context, KvType kv, int rec_rows = kLoneRows);
 uint64_t shared_bytes(const Geometry& g, int sessions);
 uint64_t attach_bytes(const Geometry& g, int sessions);
 core::KvFloorShape kv_floor_shape(const Pack& pack, KvType kv, int64_t context, int sessions, uint64_t gran);
