@@ -4,7 +4,10 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -195,6 +198,26 @@ class ConfigCheck(unittest.TestCase):
         self.assertEqual(sorted(errors), ["models[0].vision", "models[2].vision"])
         self.assertIn("no vision projector", errors["models[0].vision"])
         self.assertIn("encoded in the engine", errors["models[2].vision"])
+
+    def test_image_input_turned_off_needs_no_encoder(self):
+        doc = {"version": 2, "engine": {"vision": "dynamic"},
+               "models": [{"model": self.pack("q", "qwen4exp", vision=True)},
+                          {"model": self.pack("c", "nemotronh"), "vision": "off"},
+                          {"model": self.pack("m", "museglimmer"), "vision": None}]}
+        self.assertEqual(self.packs(doc)[0], {})
+        doc["models"][1].pop("vision")                          # the engine's setting then holds for it too
+        self.assertEqual(list(self.packs(doc)[0]), ["models[1].vision"])
+
+    def test_a_path_outside_the_consoles_code_page_does_not_end_the_check(self):
+        folder = self.here / "\u0141\u00f3d\u017a"
+        folder.mkdir()
+        self.here = folder
+        path = self.write({"version": 2, "engine": {"ple-io": "direct"}, "models": [{"model": self.pack("m", "museglimmer")}]})
+        env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+        r = subprocess.run([sys.executable, "-B", "-m", "serve.config_check", path], capture_output=True, env=env,
+                           cwd=str(Path(config_check.__file__).resolve().parents[1]))
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
+        self.assertIn(b"note: ", r.stdout)
 
     def test_a_file_that_cannot_be_read(self):
         self.assertEqual(self.check("{")[0]["path"], None)

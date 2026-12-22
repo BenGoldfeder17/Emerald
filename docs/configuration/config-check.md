@@ -45,6 +45,6 @@ no error: it names the settings under `engine` that a model leaves out because i
   image input (`vision`) with no encoder in the file. The same settings under `engine` are left out for that model, as a start does,
   and named in a note; a `kv` there that one of the models refuses is an error.
 
-What only a start finds out is not checked: that the port is free, which GPUs are there, whether the context fits in memory, limits
-inside a value a model does take (`max-context` past its maximum).
+What only a start finds out is not checked: that this build holds the engine for a file's architecture, that the port is free, which
+GPUs are there, whether the context fits in memory, limits inside a value a model does take (`max-context` past its maximum).
 `basalt doctor --config FILE` checks those.

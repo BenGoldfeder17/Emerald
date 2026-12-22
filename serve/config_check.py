@@ -114,7 +114,7 @@ def entry_problems(i: int, entry: ModelEntry) -> tuple[list[str], list[str]]:
     if kv is not None and formats and kv not in formats:    # a family without the flag was named above
         errors.append(f"{kv_at}: {kv!r} is not a KV format of {name}: {', '.join(formats)}")
     vision = flag_value(entry.argv, "--vision")
-    why = vision_refusal(pack, meta, vision) if vision else None
+    why = vision_refusal(pack, meta, vision) if vision and vision != "off" else None
     if why:
         errors.append(f"{where}.vision: {why}")
     return errors, notes
@@ -201,6 +201,8 @@ def main(argv: list[str]) -> int:
         a = ap.parse_args(argv)
     except SystemExit:
         return 2
+    if hasattr(sys.stdout, "reconfigure"):          # a path outside the console's code page must not end the check
+        sys.stdout.reconfigure(errors="backslashreplace")
     of_packs, notes = pack_problems(a.file)
     errors = problems(a.file, a.engine_bin) + of_packs
     if a.json:
