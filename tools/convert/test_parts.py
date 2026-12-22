@@ -41,6 +41,15 @@ def write_pack(path, secs):
         raise
 
 
+class HashChoice(unittest.TestCase):
+    def test_pythons_own_sha256_is_used_only_in_a_python_for_windows_on_arm(self):
+        for platform in ("win-amd64", "linux-x86_64", "linux-aarch64", "macosx-14.0-arm64"):
+            self.assertIs(M.sha256_of(platform), hashlib.sha256, platform)
+        data = bytes(range(256)) * 9
+        self.assertEqual(M.sha256_of("win-arm64")(data).digest(), hashlib.sha256(data).digest())
+        self.assertIsNot(M.sha256_of("win-arm64"), hashlib.sha256)
+
+
 class Parts(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

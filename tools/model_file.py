@@ -19,14 +19,26 @@ parts at section boundaries (tools/resplit.py is their command).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import struct
+import sysconfig
 
-try:
-    from _sha2 import sha256 as _sha256   # Python's own SHA-256: ~375 MB/s on Windows ARM64 vs ~112 in hashlib/OpenSSL
-except ImportError:
-    from hashlib import sha256 as _sha256
+
+def sha256_of(platform: str):
+    """The SHA-256 a Python built for `platform` (sysconfig.get_platform()) hashes sections with: hashlib's, but Python's own on
+    Windows on Arm, where hashlib's was measured at 110 MB/s and this one at 290 to 380."""
+    if platform == "win-arm64":
+        try:
+            from _sha2 import sha256
+            return sha256
+        except ImportError:                    # another implementation of Python
+            pass
+    return hashlib.sha256
+
+
+_sha256 = sha256_of(sysconfig.get_platform())
 
 MAGIC = b"BASALTMF"
 VERSION = 3                                    # what a writer writes for a pack in parts
