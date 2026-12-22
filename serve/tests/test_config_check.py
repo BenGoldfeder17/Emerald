@@ -113,21 +113,32 @@ class ConfigCheck(unittest.TestCase):
     def test_two_models_of_one_alias_are_refused(self):
         errors = self.check({"version": 2, "models": [{"model": "m", "alias": "a"}, {"model": "n", "alias": "a"}]})
         self.assertEqual(errors, [{"path": "models[1].alias", "message": "'a' is the alias of models[0] too"}])
-        errors = self.check({"version": 2, "models": [{"model": "m", "alias": "MyModel"}, {"model": "n", "alias": "mymodel"}]})
-        self.assertEqual(errors, [{"path": "models[1].alias",
-                                   "message": "'mymodel' is the alias of models[0] too ('MyModel', matched without case)"}])
 
-    def test_shared_conversation_cache_dir_across_models_is_refused(self):
-        errors = self.check({"version": 2, "engine": {"conversation-cache-dir": "/tmp/shared"},
-                             "models": [{"model": "m", "alias": "a"}, {"model": "n", "alias": "b"}]})
+    def test_aliases_that_differ_only_in_case_are_noted_and_not_refused(self):
+        # the server serves both: startup.pick_named takes the exact name first
+        path = self.write({"version": 2, "models": [{"model": self.pack("m"), "alias": "MyModel"},
+                                                    {"model": self.pack("n"), "alias": "mymodel"}]})
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(config_check.main([path]), 0)
+        self.assertEqual(err.getvalue(), "")
+        self.assertEqual(out.getvalue().splitlines(), [
+            f"{path}: note: models[1].alias: 'mymodel' and 'MyModel' (models[0]) differ only in case: a request has to spell "
+            "the one it wants exactly"])
+
+    def test_a_conversation_folder_shared_by_models_is_refused_when_they_write_to_it(self):
+        two = [{"model": "m", "alias": "a"}, {"model": "n", "alias": "b"}]
+        shared = {"conversation-cache-dir": "/tmp/shared", "conversation-cache-disk-mib": 8192}
+        errors = self.check({"version": 2, "engine": shared, "models": two})
         self.assertEqual([e["path"] for e in errors], ["engine.conversation-cache-dir"])
-        # per-model overrides to distinct folders are allowed
-        self.assertEqual(self.check({"version": 2, "engine": {"conversation-cache-dir": "/tmp/shared"},
-                                     "models": [{"model": "m", "alias": "a", "conversation-cache-dir": "/tmp/a"},
-                                                {"model": "n", "alias": "b", "conversation-cache-dir": "/tmp/b"}]}), [])
-        # duplicate explicit per-model cache dirs are refused
-        errors = self.check({"version": 2, "models": [{"model": "m", "alias": "a", "conversation-cache-dir": "/tmp/same"},
-                                                      {"model": "n", "alias": "b", "conversation-cache-dir": "/tmp/same"}]})
+        # the server starts with a folder nobody writes to (server.check_models)
+        for unused in ({"conversation-cache-dir": "/tmp/shared"}, {**shared, "conversation-cache-disk-mib": 0}):
+            self.assertEqual(self.check({"version": 2, "engine": unused, "models": two}), [])
+        self.assertEqual(self.check({"version": 2, "engine": shared,
+                                     "models": [{**two[0], "conversation-cache-dir": "/tmp/a"},
+                                                {**two[1], "conversation-cache-dir": "/tmp/b"}]}), [])
+        errors = self.check({"version": 2, "engine": {"conversation-cache-disk-mib": 8192},
+                             "models": [{**m, "conversation-cache-dir": "/tmp/same"} for m in two]})
         self.assertEqual([e["path"] for e in errors], ["models[1].conversation-cache-dir"])
 
     def test_a_model_file_that_is_missing_or_no_pack_is_an_error(self):

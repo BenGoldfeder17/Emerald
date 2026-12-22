@@ -43,7 +43,7 @@ from serve.engine import lifeline  # noqa: E402
 from serve.engine import suspend  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
-from serve.engine.flags import flag_int, flag_value  # noqa: E402
+from serve.engine.flags import conversation_folder, flag_int, flag_value  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.engine.vision import (EngineVision, Vision, check_gpu, child_env, engine_args, flag_refused, gpu_card_name,  # noqa: E402
@@ -564,9 +564,8 @@ def check_models(services: list[Service], pools: dict[Service, list[Service]] | 
             raise ModelError(f"--config: {svc.model!r} names two models: give each its own alias")
         for replica in pools.get(svc, [svc]):
             args = getattr(replica.engine, "spawn", (None, []))[1]
-            where = flag_value(args, "--conversation-cache-dir")
-            if where and (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" and \
-                    folders.setdefault(where, svc.model) != svc.model:
+            where = conversation_folder(args)
+            if where and folders.setdefault(where, svc.model) != svc.model:
                 raise ModelError(f"--config: {svc.model} and {folders[where]} share the conversation folder {where}: give each its own")
 
 

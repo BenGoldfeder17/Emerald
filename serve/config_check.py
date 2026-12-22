@@ -30,7 +30,7 @@ from pathlib import Path
 from serve import flag_table
 from serve.config import (ENGINE_FLAGS, ModelEntry, build_parser, check_engine_flags, check_engine_values, engine_flags_of,
                           engine_groups, home_model_refusal, load_config_file, model_settings)
-from serve.engine.flags import flag_value
+from serve.engine.flags import conversation_folder, flag_value
 from serve.engine.modelfile import ModelFile, vision_refusal
 
 # the --kv values each architecture takes, its default first: the engine's own lists (`kv_formats()` of
@@ -157,8 +157,46 @@ def check_choice(group: list[str], where: str) -> None:
         raise ValueError(f"{where}: {group[0]} takes {', '.join(facts['choices'])}, not {group[1]!r}")
 
 
-def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list[dict], list[ModelEntry]]:
+def name_problems(settings) -> tuple[list[str], list[str]]:
+    """(errors, notes) of the models' aliases: one alias for two models stops the start; two that differ only in case do not,
+    but a request that spells neither exactly reaches neither (startup.pick_named)."""
+    errors, notes = [], []
+    first: dict[str, int] = {}
+    folded: dict[str, int] = {}
+    aliases = [m.alias for m, *_ in settings]
+    for i, alias in enumerate(aliases):
+        if not alias:
+            continue
+        if (j := first.setdefault(alias, i)) != i:
+            errors.append(f"models[{i}].alias: {alias!r} is the alias of models[{j}] too")
+        elif (j := folded.setdefault(alias.casefold(), i)) != i:
+            notes.append(f"models[{i}].alias: {alias!r} and {aliases[j]!r} (models[{j}]) differ only in case: a request has to spell "
+                         "the one it wants exactly")
+    return errors, notes
+
+
+def folder_problems(models: list[ModelEntry]) -> list[str]:
+    """One folder that two models would keep their conversations in, which stops the start (server.check_models)."""
+    out, first = [], {}
+    for i, entry in enumerate(models):
+        where = conversation_folder(entry.shared_words + entry.own_words)
+        if not where:
+            continue
+        j = first.setdefault(os.path.normcase(os.path.normpath(os.path.expanduser(where))), i)
+        if j == i:
+            continue
+        if flag_value(entry.own_words, "--conversation-cache-dir") is None:
+            out.append(f"engine.conversation-cache-dir: {where!r} is shared by models[{j}] and models[{i}] (give each model its own "
+                       "folder, or leave the setting out: each model then has one of its own)")
+        else:
+            out.append(f"models[{i}].conversation-cache-dir: {where!r} is the conversation-cache-dir of models[{j}] too")
+    return out
+
+
+def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list[dict], list[dict], list[ModelEntry]]:
+    """(errors, notes, model entries) of the settings of the config file at `path`."""
     messages: list[str] = []
+    notes: list[str] = []
     models: list[ModelEntry] = []
     ap = build_parser()
 
@@ -174,34 +212,11 @@ def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list
                 why = home_model_refusal(settings)
                 if why:
                     messages.append(why)
-                first: dict[str, tuple[int, str]] = {}
-                for i, (m, *_) in enumerate(settings):
-                    if m.alias:
-                        key = m.alias.casefold()
-                        prev = first.setdefault(key, (i, m.alias))
-                        if prev[0] != i:
-                            same = "" if prev[1] == m.alias else f" ({prev[1]!r}, matched without case)"
-                            messages.append(f"models[{i}].alias: {m.alias!r} is the alias of models[{prev[0]}] too{same}")
+                of_names, notes = name_problems(settings)
+                messages += of_names
             except ValueError as e:
                 messages.append(str(e))
-        if len(cfg.models) > 1:
-            cache_dirs: dict[str, int] = {}
-            for i, entry in enumerate(cfg.models):
-                cdir = flag_value(entry.shared_words + entry.own_words, "--conversation-cache-dir")
-                if not cdir:
-                    continue
-                norm = os.path.normcase(os.path.normpath(os.path.expanduser(cdir)))
-                prev_i = cache_dirs.setdefault(norm, i)
-                if prev_i != i:
-                    if flag_value(entry.own_words, "--conversation-cache-dir") is None:
-                        messages.append(
-                            f"engine.conversation-cache-dir: {cdir!r} is shared by models[{prev_i}] and models[{i}] "
-                            "(give each model its own folder, or omit it to use each model's own cache folder)"
-                        )
-                    else:
-                        messages.append(
-                            f"models[{i}].conversation-cache-dir: {cdir!r} is the conversation-cache-dir of models[{prev_i}] too"
-                        )
+        messages += folder_problems(cfg.models)
         known = engine_flags_of(engine_bin) if engine_bin else None
         # the "engine" flags are the same in every entry: say each unknown one once
         shared = list(dict.fromkeys(tuple(g) for entry in cfg.models for g in engine_groups(entry.shared_words)))
@@ -215,7 +230,7 @@ def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list
                 messages.append(str(e))
     except ValueError as e:
         messages.append(str(e))
-    return placed(messages), models
+    return placed(messages), placed(notes), models
 
 
 def problems(path: str, engine_bin: str | None = None) -> list[dict]:
@@ -235,9 +250,9 @@ def main(argv: list[str]) -> int:
         return 2
     if hasattr(sys.stdout, "reconfigure"):          # a path outside the console's code page must not end the check
         sys.stdout.reconfigure(errors="backslashreplace")
-    cfg_errors, models = _problems_and_models(a.file, a.engine_bin)
-    of_packs, notes = _pack_problems(models) if models else ([], [])
-    errors = cfg_errors + of_packs
+    errors, notes, models = _problems_and_models(a.file, a.engine_bin)
+    of_packs, pack_notes = _pack_problems(models)
+    errors, notes = errors + of_packs, notes + pack_notes
     if a.json:
         print(json.dumps({"file": a.file, "ok": not errors, "errors": errors, "notes": notes}, indent=2))
     else:

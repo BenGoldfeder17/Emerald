@@ -21,3 +21,9 @@ def flag_int(words: list[str], flag: str) -> int | None:
         return int(value) if value is not None else None
     except ValueError:
         return None
+
+
+def conversation_folder(words: list[str]) -> str | None:
+    """The folder an engine started with `words` keeps conversations in; None when it is given no budget on disk (the default)."""
+    where = flag_value(words, "--conversation-cache-dir")
+    return where if where and (flag_value(words, "--conversation-cache-disk-mib") or "0") != "0" else None
