@@ -47,6 +47,7 @@ class Hub(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         s = self.server
+        self.path = re.sub("^http://[^/]+", "", self.path)            # asked as a proxy: the whole address
         s.asked.append((self.path, self.headers.get("Range")))
         if self.path.startswith(f"/api/models/{REPO}/tree/{REV}"):
             if s.down:
@@ -174,6 +175,36 @@ class Cascade3FetchTest(unittest.TestCase):
         self.hub.cut = {SHARDS[0]: [300_000]}
         self.assertEqual(self.run_it()[0], 0)
         self.assertEqual(self.pack.read_text(), self.expected_pack())
+
+    def test_a_server_without_ranges_that_cuts_every_time_is_given_up(self):
+        self.hub.ranges = False
+        self.hub.cut[SHARDS[1]] = [300_000] * 50
+        code, _, err = self.run_it()
+        self.assertEqual(code, 3, err)
+        self.assertLess(len(self.asked_for(SHARDS[1])), 12)
+
+    def test_the_proxy_windows_is_set_to_use(self):
+        proxy = {"http": f"http://127.0.0.1:{self.hub.server_port}"}
+        with mock.patch.object(F, "ENDPOINT", "http://hub.invalid"), mock.patch("urllib.request._opener", None), \
+                mock.patch("urllib.request.getproxies", return_value=proxy), \
+                mock.patch("urllib.request.proxy_bypass", return_value=False):
+            code, _, err = self.run_it()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+        with mock.patch("urllib.request.getproxies", return_value=proxy), \
+                mock.patch("urllib.request.proxy_bypass", return_value=True):
+            self.assertEqual(F.proxy_options("http://intranet/x"), [])
+
+    @unittest.skipUnless(F.msvcrt, "the lock is Windows'")
+    def test_a_second_run_in_the_same_folder_is_refused(self):
+        self.folder.mkdir(parents=True)
+        with F.one_run(self.folder):
+            code, _, err = self.run_it()
+        self.assertEqual(code, 8)
+        self.assertIn("another installer", err)
+        self.assertEqual(self.hub.asked, [])
+        self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual([p.name for p in self.pack.parent.iterdir()], [self.pack.name])
 
     def test_wrong_content_of_the_right_size(self):
         good = self.hub.files[SHARDS[2]]

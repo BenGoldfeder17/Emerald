@@ -14,26 +14,34 @@ stopped: huggingface_hub 2.8 does not do that (it starts each unfinished file ag
 files here (Python's TLS would do, but on this ARM64 build it takes a whole core for 45 MB/s). No failure removes the
 checkpoint: run the same command again.
 
-Exit codes: 0 done; 1 a file could not be read or written; 2 wrong arguments or an incomplete Emerald folder; 3 download not finished; 4 a downloaded file is
-not the one the revision lists; 5 not enough free disk space; 6 conversion failed; 7 the pack is not the expected one or
-could not be put in place; 130 stopped with Ctrl+C.
+Exit codes: 0 done; 1 a file could not be read or written; 2 wrong arguments or an incomplete Emerald folder; 3 download
+not finished; 4 a downloaded file is not the one the revision lists; 5 not enough free disk space; 6 conversion failed;
+7 the pack is not the expected one or could not be put in place; 8 another run is at work in the same folder; 130 stopped
+with Ctrl+C.
 """
 from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import fnmatch
 import hashlib
 import http.client
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 
+try:
+    import msvcrt
+except ImportError:             # not Windows: no lock
+    msvcrt = None
 try:
     from _sha2 import sha256     # Python's own code: 375 MB/s here, where hashlib's OpenSSL build does 112
 except ImportError:
@@ -171,6 +179,36 @@ class Progress:
                 f"about {(self.total - self.have) / rate / 60:.0f} min left")
 
 
+@contextlib.contextmanager
+def one_run(folder: pathlib.Path):
+    """Holds <folder>.lock while it lasts: two runs at once would both write to the same unfinished file. Raises Stop."""
+    path = folder.with_name(folder.name + ".lock")
+    with open(path, "a+b") as f:
+        if msvcrt:
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                raise Stop(8, f"another installer is already downloading or converting Cascade-3 in {folder.parent}. Let it "
+                              "finish, or end it, and run this again.") from None
+        try:
+            yield
+        finally:
+            if msvcrt:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    with contextlib.suppress(OSError):
+        path.unlink()
+
+
+def proxy_options(url: str) -> list[str]:
+    """curl's options for the proxy this computer uses. curl itself reads only the *_proxy variables; the one set in
+    Windows (or by a VPN client) is where urllib finds it."""
+    parts, proxies = urllib.parse.urlsplit(url), urllib.request.getproxies()
+    proxy = proxies.get(parts.scheme) or proxies.get("all")
+    return ["--proxy", proxy] if proxy and not urllib.request.proxy_bypass(parts.hostname or "") else []
+
+
 def curl_path() -> str:
     own = pathlib.Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "curl.exe"
     found = str(own) if own.is_file() else shutil.which("curl")
@@ -193,38 +231,49 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
         part.unlink()
     if size_of(part):
         say(f"  {name}: going on at {gb(size_of(part))} of {gb(size)}")
-    failures = 0
+    failures, best, whole, proxy = 0, size_of(part), False, proxy_options(url)
     while (pos := size_of(part)) < size:
-        # -q: no .curlrc; --speed-*: a connection that brings under 1 kB/s for a minute is given up and opened again
+        # -q: no .curlrc; --speed-*: a connection that brings under 1 kB/s for a minute is given up and opened again;
+        # --ssl-revoke-best-effort: a proxy that blocks the certificates' revocation servers is no reason to stop (every
+        # file's hash is checked). The bytes come through a pipe: when this process is ended, curl ends too, and no other
+        # program writes the file.
         cmd = [curl, "-q", "--fail", "--location", "--silent", "--show-error", "--connect-timeout", "30", "--speed-limit", "1000",
-               "--speed-time", "60", "--continue-at", str(pos), "--output", str(part), "--write-out", "%{http_code}", url]
-        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace") as p:
+               "--speed-time", "60", "--ssl-revoke-best-effort", *proxy, "--continue-at", str(pos), "--output", "-",
+               "--write-out", "%{stderr}<%{http_code}>", url]
+        full = None
+        with open(part, "ab", buffering=0) as out, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
             try:
-                seen = pos
-                while p.poll() is None:
-                    time.sleep(0.2)
-                    now = size_of(part)
-                    progress.add(now - seen)
-                    seen = now
+                while b := memoryview(p.stdout.read(CHUNK)):
+                    progress.add(len(b))
+                    while b:                        # a disk that is filling up may take a part of them
+                        b = b[out.write(b):]
+            except OSError as e:
+                p.kill()
+                full = e
             except BaseException:
                 p.kill()
                 raise
-            status, why = p.stdout.read().strip(), p.stderr.read().strip()
+            why = p.stderr.read().decode("utf-8", "replace")
+        status = re.search(r"<(\d+)>", why)
+        why = re.sub(r"<\d+>", "", why).strip()
         end = size_of(part)
-        progress.add(end - seen)
-        if status in ("401", "403", "404", "410"):
-            raise Stop(3, f"{name}: the server refused it (HTTP {status}).")
-        if p.returncode == 23 or shutil.disk_usage(part.parent).free < 2 * CHUNK:
-            raise Stop(5, f"{name}: writing failed at {gb(end)} ({why}); {gb(shutil.disk_usage(part.parent).free)} free. "
+        if status and status[1] in ("401", "403", "404", "410"):
+            raise Stop(3, f"{name}: the server refused it (HTTP {status[1]}).")
+        if full or shutil.disk_usage(part.parent).free < 2 * CHUNK:
+            raise Stop(5, f"{name}: writing failed at {gb(end)} ({full or why}); {gb(shutil.disk_usage(part.parent).free)} free. "
                           "What is here is kept.")
         if p.returncode == 33:                      # the server does not send parts of a file: start it again
+            whole = True
             part.unlink(missing_ok=True)
             progress.add(-end)
         if end < size:
-            failures = 0 if end > pos else failures + 1
+            failures = 0 if end > best else failures + 1      # further than ever: a file begun again is no progress
+            best = max(best, end)
             if failures >= TRIES:
-                raise Stop(3, f"{name}: stopped at {gb(end)} of {gb(size)} ({why or 'the connection ended early'}). What is "
-                              "here is kept; run this again to go on from there.")
+                raise Stop(3, f"{name}: stopped at {gb(end)} of {gb(size)} ({why or 'the connection ended early'}). "
+                              + ("The server, or a proxy before it, does not send a file from the middle, so each cut-off starts "
+                                 "it again." if whole else "What is here is kept; run this again to go on from there.")
+                              + " Behind a proxy that Windows does not know, set the HTTPS_PROXY variable first.")
             time.sleep(min(60.0, RETRY_SECONDS * 2 ** failures))
 
 
@@ -319,6 +368,12 @@ def run(a: argparse.Namespace) -> None:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise Stop(2, f"{folder} cannot be made ({e}).") from None
+    with one_run(folder):
+        fetch_and_convert(a, root, folder, tmp_out, out_pack)
+
+
+def fetch_and_convert(a: argparse.Namespace, root: pathlib.Path, folder: pathlib.Path, tmp_out: pathlib.Path,
+                      out_pack: pathlib.Path) -> None:
     download(a.repo, a.revision, folder)
     if a.download_only:
         return
