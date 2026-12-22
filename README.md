@@ -459,7 +459,7 @@ thinking turned off in the request, where Muse and Mistral 5 still think briefly
 The file rewrite asks for a file of about 200 lines back with three one-line edits. Four of the models returned exactly that file.
 **Cascade-3 did not:** in the Python file it also changed a line nobody asked about, and in the C++ file it left out two of the three
 edits and changed a comment. It does the same without prompt lookup: check what it edits. Mistral 5's speed moves with the places of
-its experts (the essay between 41 to 56 tok/s in several runs).
+its experts (the essay ran at 41 to 56 tok/s in several runs).
 
 - **Muse Glimmer 1.5 30B (`museglimmer`):** the drafter's windows share the reads of the conversation they start from (a 16-row
   window at 200,000 tokens takes 97 ms instead of 123 to 130), narrower windows at depth, tail checkpoints, so another question
@@ -481,7 +481,7 @@ its experts (the essay between 41 to 56 tok/s in several runs).
   and the BF16-to-NVFP4 converter (`tools/convert/checkpoint_nemotronh.py`). All experts are in GPU memory. Text the
   conversation already holds is copied in windows of up to 64 tokens for a request running alone and 16 a request while several run,
   with the same output: a file returned with three edits at 523 to 676 tok/s instead of 77 (four at once: 541 to 604 together
-  instead of 154), new code at 87-98 instead of 78. While one request copies, one that writes beside it runs at 21-22 tok/s. `gpu-wait lazy` takes
+  instead of 154), new code at 87-98 instead of 78. While one request copies, one that writes beside it runs at 21-22 tok/s instead of 44. `gpu-wait lazy` takes
   0.36 to 0.38 of a CPU core instead of 1.08. Accuracy against NVIDIA's BF16 model: mean KLD 0.088, the same top token at 86.8% of 1,758
   positions of short texts ([table](docs/models/nemotronh.md#quality)). With thinking off the model answers for its tools instead of
   calling them, so the server keeps thinking on for a request that offers tools.

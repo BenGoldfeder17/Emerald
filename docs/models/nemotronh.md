@@ -58,7 +58,7 @@ On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a 
 | Four copies of one code request at once, all together | 184 | 225-236 |
 | An essay | 78-79 | 75 |
 
-Four different requests at once (an essay, code, a tool call, JSON) made 119-120 together. While one request copies a file, a reply
+Four different requests at once (an essay, code, a tool call, JSON) made 119-120 tok/s together. While one request copies a file, a reply
 written beside it runs at 21-22 tok/s instead of 44 among writers only.
 
 The model's own editing is not exact, with prompt lookup or without. Asked for three one-line edits in each of two files, it
