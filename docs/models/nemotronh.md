@@ -40,8 +40,10 @@ from there.
 
 The pack has no drafter (`--spec` stays 0). A request running alone copies text its conversation already holds in windows of
 up to 16 tokens, each checked against the model's own picks; the Mamba-2 state is rolled back to the last accepted token, bit
-for bit what one-token decode leaves. Output is the same as without it; `--suffix-draft 0` turns it off. Several requests at
-once decode one token each a round.
+for bit what one-token decode leaves. With every expert on the card (the N1X's layout) output is the same as without it;
+with experts in RAM, which card and CPU round differently, that holds for a fixed placement, and one-token decode does not
+repeat itself either while experts move. `--suffix-draft 0` turns it off. Several requests at once decode one token each a
+round.
 
 On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a second at temperature 0:
 
