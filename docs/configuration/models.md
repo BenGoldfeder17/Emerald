@@ -63,7 +63,9 @@ A request's `model` is the alias or the file's name on every API, in any case as
 | Several, with a [home model](#a-home-model) | the home model answers, and the console says once per name `[server] model 'gpt-4o' is no model's name: served by home Qwen4-35B-A3B` | the home model answers |
 | Several, without one | 404 | 404 |
 
-The reply's `model` is always the name of the model that answered, never the name asked for.
+Where another model answers for it, a misspelt name does not fail: the reply's `model`, always the name of the model that answered,
+and the home model's console line are the only signs. The installer's names are `Qwen4-35B-A3B`, `Qwen4-35B-A3B-abliterated`, `Muse-Glimmer-1.5-30B`, `Mistral-5-Nano-Preview`
+and `Nemotron-Labs-Cascade-3-30B-A3B`; `/v1/models` lists those a server has.
 
 `/v1/models` shows `loaded`, `loading`, `unloaded` or `failed`. A checked model's row also names its context as `context_length`
 (beside `meta.n_ctx`) and the reasoning effort tiers its template takes as `reasoning.supported_efforts`, the two fields following
@@ -88,7 +90,8 @@ Clients wait through a swap; they do not get a 503 for it. A streamed response s
 - With [several models loaded at once](#several-models-loaded-at-once), a request waits only behind a request that needs its
   model gone.
 - A failed load answers its batch with a 503 naming the model, and the queue goes on. A load tries twice. With one model, a failed start
-  load ends the server.
+  load ends the server. With a [home model](#a-home-model) and nothing else waiting, that one comes back by itself, as the swap had
+  ended it; if it fails too, it waits for the next request.
 
 ## A home model
 
@@ -108,9 +111,6 @@ time".
 }
 ```
 
-A client sends the alias as `model`. The installer writes these aliases: `Qwen4-35B-A3B`, `Qwen4-35B-A3B-abliterated`,
-`Muse-Glimmer-1.5-30B`, `Mistral-5-Nano-Preview` and `Nemotron-Labs-Cascade-3-30B-A3B`; `/v1/models` lists the ones a server has.
-
 `basalt_config.qwen4-muse.json` is this setup with Emerald's shipped settings for both models. Measured on an RTX Spark
 N1X (37.4 GB GPU share), one model loaded at a time: Qwen4 holds ~21 GiB, Muse ~18 GiB; a swap to Muse takes ~9-10 s
 to its first token and one back to Qwen4 ~15 s; a conversation under the disk tier's floor (8,192 tokens) is read again
@@ -118,12 +118,9 @@ after a swap, a longer one comes back from disk.
 
 - The home model loads at the start (in place of the first entry).
 - A request naming no model, or a name no model answers to, goes to the home model instead of a 404, as a server with
-  one model serves any name. A misspelt name of another model does too: the console's line for it is the only sign beside the
-  reply's `model`. The other routes (`/v1/load`, `/v1/unload`, `/metrics?model=`, ...) still want a listed name.
+  one model serves any name. The other routes (`/v1/load`, `/v1/unload`, `/metrics?model=`, ...) still want a listed name.
 - When another model ends on its `idle-unload`, the home model loads again at once, so the next chat request finds it in
-  place and does not pay for the swap. The same when another model does not load (it takes more memory than is free, say): the
-  request for it gets its 503 and the home model, which the swap had ended, comes back. A request for another model that
-  arrives before that load starts goes first. A home model that does not load is not tried again until a request asks. An
+  place and does not pay for the swap. A request for another model that arrives before that load starts goes first. An
   unload asked for (`POST /v1/unload`) and the home model's own `idle-unload` load nothing.
 - Without `idle-unload` on the other models, the home model comes back only with the next request for it, as without the
   setting. Clients that take the first row of `/v1/models` see the first entry: list the home model first for them.
