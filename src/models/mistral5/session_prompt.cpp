@@ -254,6 +254,7 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
     size_t free_b = 0, total_b = 0;
     if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) (void) cudaGetLastError();
     const bool lend = tier && free_b < tier->free_floor() + room;
+    if (!enc.ready(err)) return {model::Status::Error, "mistral5: " + err};   // the weights are read before slots are lent
     if (lend) {
         if (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) ||
             cudaStreamSynchronize(stream_) != cudaSuccess)

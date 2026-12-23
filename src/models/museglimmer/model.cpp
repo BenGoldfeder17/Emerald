@@ -363,7 +363,7 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     }
     load_dev_ = device_;
 
-    // [vision] the tower's weights staged in page-locked RAM; it keeps none of the card: a request's pictures borrow their
+    // [vision] the first picture reads the tower's weights into page-locked RAM; it keeps none of the card: a request's pictures borrow their
     // region from the prompt path's buffers (Session::encode_image) and give it back; only what those do not cover of the
     // region stays free beside the caches
     uint64_t vision_extra = 0;
@@ -377,9 +377,9 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
             type = t->type, off = t->offset, bytes = t->bytes;
             return true;
         };
-        if (!vis_.stage(vg, fd_, find, err)) return fail("vision: " + err);
+        if (!vis_.stage(vg, path, fd_, find, err)) return fail("vision: " + err);
         vision_extra = vision_room(pack_, true);
-        basalt::log::info("basalt museglimmer", "image encoder: %.2f GiB staged in page-locked RAM, a request's pictures take %.2f GiB "
+        basalt::log::info("basalt museglimmer", "image encoder: %.2f GiB of RAM kept free for it, taken at the first picture; a request's pictures take %.2f GiB "
                           "of the card while they are read, %.2f GiB of it lent by the prompt path's buffers",
                           (double) vis_.weights_bytes() / (double) kGiB, (double) vis_.region_bytes() / (double) kGiB,
                           (double) PromptPath::bytes(g) / (double) kGiB);

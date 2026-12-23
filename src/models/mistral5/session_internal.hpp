@@ -200,6 +200,8 @@ public:
     model::Result tail_state(int64_t pos, core::RunningState& st) override;
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
+    uint64_t image_weights_held() const override { return m_.encoder().held_bytes(); }
+    void image_weights_release() override { m_.encoder().release(); }
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid,
                                      const model::PrefillCallbacks&) override;
 

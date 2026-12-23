@@ -1,9 +1,22 @@
 // src/vision/encoder_region.cpp - see basalt/vision/encoder_region.hpp.
 #include "basalt/vision/encoder_region.hpp"
 
+#include "basalt/vision/host_weights.hpp"
+
 #include <cuda_runtime.h>
 
 namespace basalt::vision {
+
+const HostMemorySource kPinnedHostMemory = {
+    [](size_t bytes) -> void* {
+        void* p = nullptr;
+        if (cudaHostAlloc(&p, bytes, cudaHostAllocPortable) == cudaSuccess) return p;
+        (void) cudaGetLastError();
+        return nullptr;
+    },
+    [](void* p) {
+        if (cudaFreeHost(p) != cudaSuccess) (void) cudaGetLastError();
+    }};
 
 bool EncoderRegion::open(CudaEncoder& enc, int tokens, std::string& err) {
     drop();

@@ -10,6 +10,7 @@
 #include "basalt/core/device.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/host_plan.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/mapped_table.hpp"
 #include "basalt/core/ram_load.hpp"
@@ -379,12 +380,16 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         if (el.blob_bytes != (uint64_t) g.n_ff_exp * (g.n_latent / 32) * 17 + (uint64_t) g.n_latent * (g.n_ff_exp / 32) * 17)
             return fail("experts.layout: a blob is not an MXFP4 [up | down] expert of the geometry");
 
-    // [vision] the encoder's weights in page-locked RAM; an encode borrows its buffers from the expert tier's slots
+    // [vision] the first picture reads the encoder's weights into page-locked RAM. Their room is held while the experts'
+    // tier is sized (attach gives it back), so it stays free beside the tier; an encode borrows its buffers from the
+    // tier's slots
     if (req.vision) {
         if (!g.vision) return fail("--vision: the pack has no image encoder");
-        if (!vis_.stage(pack_, fd_, err)) return fail("vision: " + err);
-        basalt::log::info("basalt mistral5", "image encoder: %.2f GiB staged in page-locked RAM, a picture takes %.2f GiB of the card "
-                          "while it is read", (double) vis_.weights_bytes() / (double) kGiB, (double) vis_.region_bytes() / (double) kGiB);
+        if (!vis_.stage(pack_, path, err)) return fail("vision: " + err);
+        if (!core::host_plan((size_t) vis_.weights_bytes()))
+            return fail("vision: no RAM for the image encoder's " + std::to_string(vis_.weights_bytes() >> 20) + " MiB");
+        basalt::log::info("basalt mistral5", "image encoder: %.2f GiB of RAM kept free for it, taken at the first picture; a picture "
+                          "takes %.2f GiB of the card while it is read", (double) vis_.weights_bytes() / (double) kGiB, (double) vis_.region_bytes() / (double) kGiB);
     }
 
     // the context: what the weights leave, less the card's spare
@@ -538,6 +543,7 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
     std::string err;
     if (!tier_->attach(err) || !(experts_ = TierExperts::make(*this, *tier_, tier_rows_, err)))
         return {model::Status::Error, "mistral5: " + err};
+    (void) core::host_plan_release();   // the image encoder's room: the tier is placed beside it
     // With homes on the card nothing can be lent, so the KV growth keeps the prompt's room free beside them. Copies-only,
     // a prompt borrows the copies (PromptPath::begin) and the floor stays the tier's own. The staging counts the experts
     // the card holds no copy of now: copies beside the homes that a shrink drops free far more than their staging takes

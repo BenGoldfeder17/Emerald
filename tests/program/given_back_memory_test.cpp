@@ -1,0 +1,151 @@
+// tests/program/given_back_memory_test.cpp - RAM the serving core takes only when it is needed and gives back: checkpoint
+// blocks and the image encoder's weights (CPU only; the free RAM and the encoder are stand-ins).
+#include "session_runtime.hpp"
+
+#include "basalt/core/checkpoint_pool.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace basalt::program::serve;
+
+namespace {
+
+using Alloc = basalt::core::CheckpointBytes::allocator_type;
+constexpr size_t kBlock = size_t(4) << 20;
+
+int g_fail = 0;
+#define CHECK(c)                                                                         \
+    do {                                                                                 \
+        if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_fail; } \
+    } while (0)
+
+struct FakeSession final : basalt::model::ModelSession {
+    uint64_t weights = 0;
+    uint64_t image_weights_held() const override { return weights; }
+    void image_weights_release() override { weights = 0; }
+    basalt::model::Result set_logit_bias(const float*) override { return {}; }
+    basalt::model::Result set_history(const int32_t*, int64_t) override { return {}; }
+    basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest&) override { return {}; }
+    basalt::model::Result decode_window(const basalt::model::DecodeRequest&) override { return {}; }
+};
+
+struct FakeModel final : basalt::model::LoadedModel {
+    basalt::model::ModelDesc d{};
+    const basalt::model::ModelDesc& desc() const override { return d; }
+    basalt::model::Result plan(const basalt::model::LoadRequest&, basalt::core::LoadPlan&,
+                               std::vector<std::unique_ptr<basalt::model::ModelSession>>&) override { return {}; }
+    basalt::model::Result attach(const basalt::model::LoadRequest&,
+                                 std::vector<std::unique_ptr<basalt::model::ModelSession>>&) override { return {}; }
+};
+
+struct Harness {
+    basalt::program::CommonOptions opts;
+    basalt::core::ModelFile model_file;
+    std::string err;
+    basalt::model::Started started;
+    FakeSession* sess = nullptr;
+    std::unique_ptr<SessionRuntime> rt;
+    Harness() {
+        opts.max_context = 4096;
+        opts.prompt_cache = 4;
+        started.model = std::make_unique<FakeModel>();
+        auto s = std::make_unique<FakeSession>();
+        sess = s.get();
+        started.sessions.push_back(std::move(s));
+        rt = std::make_unique<SessionRuntime>(opts, model_file, err, started);
+        rt->conversations = basalt::core::ConversationCache(64 << 20, 4);
+    }
+};
+
+ConvCheckpoint checkpoint(uint64_t used) {
+    ConvCheckpoint c;
+    c.ids.assign(10, (int32_t) used);
+    c.state_a.resize(kBlock);
+    c.used = used;
+    return c;
+}
+
+bool g_room = true;
+
+// The pool may still grow, but the RAM is not there: the oldest checkpoints make the room, never a chain's first one.
+void room_for_a_checkpoint() {
+    Harness h;
+    Alloc::set_growth({kBlock, 8, nullptr, [](uint64_t) { return g_room; }});
+    h.rt->check_bytes = kBlock;
+    h.rt->check_pool = 7;
+    h.rt->bs.resize(1);
+    for (const uint64_t u : {1, 6, 4}) h.rt->checks.push_back(checkpoint(u));
+    for (const uint64_t u : {2, 3, 7}) h.rt->bs[0].checks.push_back(checkpoint(u));
+    CHECK(Alloc::reserved_bytes() == 6 * kBlock);
+    h.rt->check_room(kBlock);   // RAM is there: a block more, and every checkpoint stays
+    CHECK(Alloc::reserved_bytes() == 7 * kBlock && h.rt->checks.size() == 3 && h.rt->bs[0].checks.size() == 3);
+    const basalt::core::CheckpointBytes taken = [] { basalt::core::CheckpointBytes b; b.resize(kBlock); return b; }();
+    g_room = false;
+    h.rt->check_room(kBlock);   // now the least recently used one that no chain begins with
+    CHECK(Alloc::reserved_bytes() == 7 * kBlock);
+    CHECK(h.rt->checks.size() == 3 && h.rt->bs[0].checks.size() == 2 && h.rt->bs[0].checks[1].used == 7);
+    h.rt->check_room(kBlock);   // its block is free: nothing more goes
+    CHECK(h.rt->checks.size() == 3 && h.rt->bs[0].checks.size() == 2);
+    h.rt->checks_read = true;   // while a chain's bytes are read where they lie, none goes
+    basalt::core::CheckpointBytes second;
+    second.resize(kBlock);
+    h.rt->check_room(kBlock);
+    CHECK(h.rt->checks.size() == 3 && h.rt->bs[0].checks.size() == 2);
+    h.rt->checks_read = false;
+    h.rt->checks.resize(1);
+    h.rt->bs[0].checks.resize(1);
+    CHECK(Alloc::release_free(0) == 3 * kBlock);
+    h.rt->check_room(kBlock);   // only the first ones are left: they stay, and the save takes ordinary memory
+    CHECK(h.rt->checks.size() == 1 && h.rt->bs[0].checks.size() == 1);
+    g_room = true;
+}
+
+// What was promised is not lent to a parked conversation.
+void parks_leave_the_promise() {
+    Harness h;
+    Alloc::set_growth({});
+    static const int owner = 0;
+    CHECK(h.rt->capture_admit(1 << 20, 0));
+    basalt::platform::promise_ram(&owner, 1ull << 50);
+    basalt::core::Admission why;
+    CHECK(!h.rt->capture_admit(1 << 20, 0, &why) && why.check == basalt::core::AdmitCheck::Short);
+    CHECK(h.rt->park_recycle_limit() == 0);
+    basalt::platform::promise_ram(&owner, 0);
+    CHECK(h.rt->capture_admit(1 << 20, 0));
+}
+
+// Unused blocks and the encoder's weights go back at once under the RAM guard, the weights also when no picture comes.
+void given_back() {
+    Harness h;
+    CHECK(!h.rt->expire_image_weights());   // nothing held, nothing to look at again
+    h.sess->weights = 100 << 20;
+    h.rt->last_picture = Clock::now();
+    CHECK(h.rt->expire_image_weights() && h.sess->weights != 0);
+    *h.rt->last_picture -= std::chrono::seconds((int) Runtime::kImageWeightsIdle + 1);
+    CHECK(!h.rt->expire_image_weights() && h.sess->weights == 0);
+    h.sess->weights = 100 << 20;
+    Alloc::set_growth({kBlock, 8, nullptr, nullptr});
+    std::vector<basalt::core::CheckpointBytes> held(3);
+    for (auto& b : held) b.resize(kBlock);
+    held.clear();
+    const size_t before = Alloc::reserved_bytes();
+    CHECK(before >= 3 * kBlock);
+    CHECK(h.rt->release_unused() == (100 << 20) + before - kBlock);
+    CHECK(h.sess->weights == 0 && Alloc::reserved_bytes() == kBlock);   // one stays for the next save
+    h.rt->grow_checks_ahead();
+    CHECK(Alloc::reserved_bytes() == 2 * kBlock);
+}
+
+}  // namespace
+
+int main() {
+    room_for_a_checkpoint();
+    parks_leave_the_promise();
+    given_back();
+    std::printf("%s\n", g_fail == 0 ? "given_back_memory_test: PASS" : "given_back_memory_test: FAIL");
+    return g_fail == 0 ? 0 : 1;
+}
