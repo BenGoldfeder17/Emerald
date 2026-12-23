@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace basalt::program::cli {
 
@@ -35,19 +36,53 @@ std::string quote(const std::string& in) {
 
 std::string number_or_null(unsigned long long v) { return v ? std::to_string(v) : "null"; }
 
+// "616.41" as {616, 41}; empty when `text` is not numbers separated by dots
+std::vector<unsigned long> release_parts(const std::string& text) {
+    std::vector<unsigned long> parts;
+    unsigned long part = 0;
+    bool digits = false;
+    for (const char c : text) {
+        if (c >= '0' && c <= '9') {
+            part = part * 10 + (unsigned long) (c - '0');
+            digits = true;
+        } else if (c == '.' && digits) {
+            parts.push_back(part);
+            part = 0;
+            digits = false;
+        } else return {};
+    }
+    if (!digits) return {};
+    parts.push_back(part);
+    return parts;
+}
+
 }  // namespace
+
+bool driver_older_than(const std::string& installed, const std::string& least) {
+    std::vector<unsigned long> a = release_parts(installed), b = release_parts(least);
+    if (a.empty() || b.empty()) return false;
+    const size_t n = a.size() > b.size() ? a.size() : b.size();
+    a.resize(n);   // "580" is "580.0"
+    b.resize(n);
+    return a < b;
+}
 
 Finding check_driver(int driver_cuda, const std::string& driver_name, int need_major, const std::string& need_release) {
     const std::string named = driver_name.empty() ? std::string() : " " + driver_name;
     const std::string fix = "release " + need_release + " or newer from " + kDriverUrl;
-    if (driver_cuda <= 0)
-        return {true, driver_name.empty() ? "no NVIDIA driver was found: install the NVIDIA driver, " + fix
-                                          : "the NVIDIA driver" + named + " gives this program no CUDA: install " + fix};
+    if (driver_cuda <= 0) {
+        if (driver_name.empty()) return {true, "no NVIDIA driver was found: install the NVIDIA driver, " + fix};
+        const bool recent = !release_parts(driver_name).empty() && !driver_older_than(driver_name, need_release);
+        return {true, "the NVIDIA driver" + named + " gives this program no CUDA: " +
+                          (recent ? "restart the computer, or reinstall the driver, " : "install ") + fix};
+    }
     const int major = driver_cuda / 1000, minor = (driver_cuda % 1000) / 10;
     const std::string have = "the NVIDIA driver" + named + " (CUDA " + std::to_string(major) + "." + std::to_string(minor) + ")";
     if (major < need_major)
         return {true, have + " is older than Basalt needs (CUDA " + std::to_string(need_major) +
                           "): install " + fix};
+    if (driver_older_than(driver_name, need_release))
+        return {true, have + " is older than the least this build supports (" + need_release + "): install " + fix};
     return {false, have};
 }
 
@@ -91,7 +126,7 @@ std::string machine_json(const MachineReport& r) {
     else {
         out += "{\"name\":" + (r.driver_name.empty() ? std::string("null") : quote(r.driver_name)) + ",\"cuda\":";
         out += r.driver_cuda > 0 ? quote(cc_text(r.driver_cuda / 1000, (r.driver_cuda % 1000) / 10)) : std::string("null");
-        out += "}";
+        out += ",\"min\":" + quote(r.driver_min) + "}";
     }
     out += ",\"gpus\":";
     if (!r.queried || !r.cards_known) out += "null";
