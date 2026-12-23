@@ -137,6 +137,7 @@ class Eviction(CoResident):
         running.join(10)
         self.assertEqual(replies["A"][0], 200)
 
+    @mock.patch("serve.router_turns.PASS_MAX", 0)               # no request goes ahead: test_router_turns.py has those
     def test_a_model_needed_gone_drains_first_and_its_new_requests_wait(self):
         self.svcs["C"].gpu_indices = [0]
         self.chat("B")

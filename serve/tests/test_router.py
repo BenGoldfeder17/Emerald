@@ -602,7 +602,8 @@ class Turns(Base):
         self.assertLess(at, self.events.index(("end", "A")))
         self.assertLess(self.events.index(("end", "A")), self.events.index(("start", "B")))
 
-    def test_arrivals_for_the_loaded_model_do_not_overtake_a_waiting_swap(self):
+    @mock.patch("serve.router_turns.PASS_MAX", 0)
+    def test_past_the_limits_arrivals_for_the_loaded_model_do_not_overtake_a_waiting_swap(self):
         out, t = self.run_with_a_running_request()
         later = {}
         threads = [self.chat_later("B", later, "b1")]
