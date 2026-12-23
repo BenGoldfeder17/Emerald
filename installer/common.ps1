@@ -11,6 +11,9 @@ $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 #                  yet, so only the header can be checked. With a hash, Size must match to the byte as well.
 #   NgramBytes     what the engine writes beside the pack at the first start (<pack>.ngram)
 #   DeskDive       the model can see, so DeskDive can use it; DeskDiveNote is what the menu says about its speed there
+#   Commit         what its server charged to Windows' commit (RAM plus page file, the GPU's memory included), in MiB:
+#                  measured with 1.2.0 after a start on the 64 GB laptop with a 36.5 GB share, on 23 December 2026.
+#                  Not measured for the abliterated Qwen4, which is laid out as Qwen4 (install-memory.ps1)
 #   Vision         image input on by default; VisionCost is what it takes while no image is read
 #   VisionBudget   resident-budget-gib with image input on, ResidentBudget without (0: the engine's own choice)
 #   Share          the GPU's share of memory in MiB, at 262,144 tokens and four conversations (install-fit.ps1). Least: it
@@ -46,6 +49,7 @@ $script:ModelCatalog = @(
         ResidentBudget  = 6
         VisionBudget    = 6
         Share           = @{ Least = 12288; Good = 28672; Whole = 35130; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly, with 16 GB at a little over half the speed" }
+        Commit          = 27436
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -80,6 +84,7 @@ $script:ModelCatalog = @(
         ResidentBudget  = 6
         VisionBudget    = 6
         Share           = @{ Least = 12288; Good = 28672; Whole = 35130; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly, with 16 GB at a little over half the speed" }
+        Commit          = 27436
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -109,6 +114,7 @@ $script:ModelCatalog = @(
         ResidentBudget  = 0
         VisionBudget    = 0
         Share           = @{ Least = 24064; Good = 25088; Whole = 21170; Talk = 1958; SmallContext = 131072; Tight = "with less, its context is set to 131,072 tokens instead of 262,144" }
+        Commit          = 22689
         ReasoningEffort = "low"
     },
     [ordered]@{
@@ -138,6 +144,7 @@ $script:ModelCatalog = @(
         ResidentBudget  = 6
         VisionBudget    = 2
         Share           = @{ Least = 16384; Good = 32768; Whole = 0; Talk = 0; Tight = "with less, more of its experts come from the SSD, and it is slow: 14 tokens a second with 24 GB, 5 with 16 GB" }
+        Commit          = 34564
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -168,6 +175,7 @@ $script:ModelCatalog = @(
         ResidentBudget  = 0
         VisionBudget    = 0
         Share           = @{ Least = 12288; Good = 24576; Whole = 19930; Talk = 1747; Tight = "with less, a part of the model runs from RAM, and it answers a little more slowly" }
+        Commit          = 21954
         ReasoningEffort = $null
     }
 )
@@ -258,10 +266,11 @@ function Get-DoctorReport([string[]]$ArgList) {
 #   Gpus      the GPUs with memory of their own or a share: Index (nvidia-smi's number), Name, MemoryMiB, Arch (the compute
 #             capability by the engine's word, "" without it)
 #   RamBytes  what Windows sees, without the GPU's share
+#   PageFile  the page files (Get-PageFileFacts); $null when Windows did not tell
 #   Engine    what bin\basalt.exe says about driver and GPU (Get-DoctorReport); $null when it cannot run on this Windows
 function Get-ComputerFacts {
     $ErrorActionPreference = "Continue"
-    $f = @{ Arch = ""; Smi = $false; Driver = ""; Gpus = @(); RamBytes = [int64]0; Engine = $null }
+    $f = @{ Arch = ""; Smi = $false; Driver = ""; Gpus = @(); RamBytes = [int64]0; PageFile = $null; Engine = $null }
     try { $f.Arch = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
     if (-not $f.Arch) { $f.Arch = [string]$env:PROCESSOR_ARCHITECTURE }
     $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
@@ -275,6 +284,7 @@ function Get-ComputerFacts {
         }
     }
     try { $f.RamBytes = [int64](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory } catch { }
+    $f.PageFile = Get-PageFileFacts
     if ($f.Arch -match "ARM64") {
         # An interpreter that does not exist: Python comes in step 3, and without it the answer is the machine's part alone.
         $f.Engine = Get-DoctorReport @("--python", (Join-Path $script:StateDir "no-python-yet.exe"))
@@ -286,6 +296,21 @@ function Get-ComputerFacts {
         }
     }
     return $f
+}
+
+# The page files: Auto, "Windows manages the size for all drives", and one item for each file (none: it is turned off) with
+# its Drive ("C:"), MaxMiB (0: Windows chooses), NowMiB (allocated), and the drive's FreeBytes and DriveBytes.
+function Get-PageFileFacts {
+    try {
+        $auto = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).AutomaticManagedPagefile
+        $now = @{}; foreach ($u in @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop)) { $now[[string]$u.Name] = [int64]$u.AllocatedBaseSize }
+        $set = @{}; if (-not $auto) { foreach ($s in @(Get-CimInstance Win32_PageFileSetting -ErrorAction Stop)) { $set[[string]$s.Name] = [int64]$s.MaximumSize } }
+        $files = @(foreach ($n in @($(if ($auto) { $now.Keys } else { $set.Keys }))) {
+            $d = New-Object IO.DriveInfo ([string]$n).Substring(0, 1)
+            @{ Drive = ([string]$n).Substring(0, 2); MaxMiB = [int64]$set[$n]; NowMiB = [int64]$now[$n]; FreeBytes = $d.AvailableFreeSpace; DriveBytes = $d.TotalSize }
+        })
+        return @{ Auto = $auto; Files = $files }
+    } catch { return $null }
 }
 
 # -1, 0 or 1 as driver version $A is older than, equal to or newer than $B; $null when one of them is no version.

@@ -58,6 +58,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "install-lib.ps1")
 . (Join-Path $PSScriptRoot "install-checks.ps1")
 . (Join-Path $PSScriptRoot "install-fit.ps1")
+. (Join-Path $PSScriptRoot "install-memory.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -500,6 +501,7 @@ if ($drive -ne $null) {
         if ($tableBytes -gt 0) { Say-Ok ("  of that, {0:N1} GB is written beside the pack at the first start (the table copy of {1}), and 4 GB stay free" -f ($tableBytes / 1e9), ($tableFor -join " and ")) }
     }
 }
+if (-not $fatal) { Test-PageFile $facts $(if ($drive -ne $null) { "$($drive.Name):" }) ($needBytes + $tableBytes) }      # install-memory.ps1
 $cacheModels = @($served | Where-Object { $_.Model -ne $null }).Count
 if ($cacheModels -gt 0 -and $diskCache -gt $script:DefaultDiskGiB) {
     $cacheDrive = Get-PSDrive -Name $env:USERPROFILE.Substring(0, 1) -ErrorAction SilentlyContinue

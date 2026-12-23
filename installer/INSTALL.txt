@@ -133,8 +133,15 @@ If something goes wrong:
    ("gpu"). Not tried on such a laptop.
  - A model does not load, or Emerald stops, although memory looks free: Windows
    counts GPU memory against RAM plus page file. Let Windows manage the size of
-   the page file (System, Advanced system settings, Performance, Advanced,
-   Virtual memory) and keep space free on that drive.
+   the page file and keep space free on that drive: press the Windows key, type
+   "advanced system settings" and open it, then Performance: Settings, Advanced,
+   Virtual memory: Change. Tick "Automatically manage paging file size for all
+   drives", choose OK and restart Windows.
+   Step 1 of the installer warns when the page file is off, set too small, or on
+   a drive too full for it. On a 64 GB laptop whose GPU has 36.5 GB of it, a
+   loaded model took this much of RAM plus page file: Cascade-3 21 GB, Muse 22 GB,
+   Qwen4 27 GB, Mistral 5 34 GB; conversations that wait take up to 2 GB more,
+   and Windows and your other programs need their share.
  - Missing MSVCP140.dll or VCRUNTIME140.dll: install Microsoft's Visual C++
    Redistributable for ARM64 (https://aka.ms/vc14/vc_redist.arm64.exe).
  - What is known not to work yet: docs\known-issues.md

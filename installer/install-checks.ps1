@@ -18,7 +18,7 @@ function Test-Computer($Facts) {
     Test-DriverAndGpu $Facts
     $ram = $Facts.RamBytes / 1GB
     if ($ram -le 0) { Say-Warn "The amount of RAM could not be read." }
-    elseif ($ram -lt 20) { Say-Warn ("Windows sees only {0:N0} GB of RAM (the GPU's share is not counted). Emerald needs roughly 20 GB or more for itself; with less, lower max-context in basalt_config.json." -f $ram) }
+    elseif ($ram -lt 20) { Say-Warn ("Windows sees only {0:N0} GB of RAM (the GPU's share is not counted). Emerald needs roughly 20 GB or more for itself." -f $ram); Show-RamAdvice }
     else { Say-Ok ("RAM: {0:N0} GB" -f $ram) }
 }
 

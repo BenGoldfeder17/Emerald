@@ -109,6 +109,24 @@ worked out from the sizes in the engine's plan and were not tried on such a lapt
 The context stays at 262,144 tokens unless you ask for 1M. Settings you changed yourself stay. `basalt_config.128gb.json` has the 1M settings
 for Qwen4 as a file of its own.
 
+### The page file
+
+Windows counts the GPU's memory and page-locked RAM against RAM plus page file, and refuses new memory when that is used up,
+although RAM still looks free. The installer's step 1 checks the page file against what the largest of the chosen models needs, and
+warns when it is off, set to a size that is too small, or on a drive too full for it to grow (the installation goes on). What a
+server charged after a start with 1.2.0 on the 64 GB laptop (36.5 GB GPU share), with its conversations not yet counted:
+
+| Model | RAM plus page file |
+| --- | --- |
+| Muse Glimmer 1.5 | 22.2 GiB |
+| Cascade-3 | 21.4 GiB |
+| Qwen4-35B-A3B | 26.8 GiB |
+| Mistral 5 Nano | 33.8 GiB |
+
+The installer adds the conversation cache in RAM (`conversation-cache-mib`, 2048 on this laptop) and 8 GiB for Windows and other
+programs, which is an allowance and not a measurement. The abliterated Qwen4 is counted as Qwen4. On other shares these figures were
+not measured. A page file that Windows manages is the simplest answer.
+
 With several GPUs the installer takes the one of compute capability 12.1, else the one named N1X, and writes its number into `gpu`.
 
 ## Benchmarks
