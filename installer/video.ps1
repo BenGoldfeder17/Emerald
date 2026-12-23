@@ -58,7 +58,7 @@ function Read-VideoAnswer {
     $names = @(Get-VideoItems $targets | Where-Object { if ($askedVision.ContainsKey($_.Model.Key)) { $askedVision[$_.Model.Key] } else { Test-Sees $_ } } | ForEach-Object { Get-ServedName $_ })
     if ($names.Count -eq 0) { return }
     Write-Host ("  Video input needs FFmpeg's libraries, which the installer downloads ({0:N0} MB, licence LGPL 3)." -f ($script:FFmpeg.Size / 1MB))
-    if ((Read-Host "Video input for $($names -join ', ')? [y/N]") -match '^\s*[yY]') { $script:WithVideo = $true }
+    if (Read-YesNo "Video input for $($names -join ', ')? [y/N]" $false) { $script:WithVideo = $true }
 }
 # -WithVideo needs a model that takes images. When none of those that read video does, this run's get image input.
 function Set-VideoTargets {

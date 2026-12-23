@@ -157,6 +157,7 @@ function Invoke-NativeCheck([string]$ExePath, [string[]]$ArgList, [switch]$Repor
     try { $lines = @(& $ExePath @ArgList 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE }
     catch { $lines = @($_.Exception.Message) }
     finally { $ErrorActionPreference = $old }
+    $script:nativeLines = $lines
     foreach ($l in $lines) { Write-Host "  $l" }
     if ($ReportEmpty -and $lines.Count -eq 0) { Write-Host "  (no output: the config has no problems)" }
     return $rc
@@ -255,21 +256,21 @@ function Merge-Settings($Now, $Was, $New, [string[]]$Forced = @(), [string[]]$He
 # file has a number of your own.
 function Get-VisionKeys($Item) {
     $m = $Item.Model; $b = if ($Item.Now -ne $null) { $Item.Now["resident-budget-gib"] } else { $null }
-    if ($m.ResidentBudget -ne $m.VisionBudget -and ($b -eq $null -or $b -in $m.ResidentBudget, $m.VisionBudget)) { return @("vision", "resident-budget-gib") }
+    if ($m.ResidentBudget -ne $m.VisionBudget -and ($b -eq $null -or $b -in (Get-ExpertRamGiB $m $false), (Get-ExpertRamGiB $m $true))) { return @("vision", "resident-budget-gib") }
     return @("vision")
 }
 function New-Entry($Item, [bool]$IsHome) {
     $m = $Item.Model
-    $x = if ($Item.Context -eq "1m") { $script:LongContext[$m.Key] } else { @{ MaxContext = $m.MaxContext; Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = [ordered]@{} } }
+    $x = if ($Item.Context -eq "1m") { Get-LongContext $m } else { @{ MaxContext = (Get-Context262 $m); Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = [ordered]@{} } }
     $sees = $Item.Vision -or $Item -eq $deskDiveItem
     $e = [ordered]@{
         model            = "models/" + $m.FileName
         alias            = $m.Alias
-        gpu              = "0"
+        gpu              = (Get-GpuNumber)
         "max-context"    = $x.MaxContext
         kv               = $x.Kv
         "fit-max-tokens" = $true
-        "max-running"    = 4
+        "max-running"    = (Get-MaxRunning $m)
     }
     if ($x.Spec -gt 0) { $e["spec"] = $x.Spec }
     if ($x.EmbeddingGpu) { $e["embedding-gpu"] = $true }
@@ -277,7 +278,7 @@ function New-Entry($Item, [bool]$IsHome) {
     foreach ($k in $x.Extra.Keys) { $e[$k] = $x.Extra[$k] }
     if ($m.ReasoningEffort) { $e["reasoning-effort"] = $m.ReasoningEffort }
     if ($sees) { $e["vision"] = "dynamic" }
-    $budget = if ($sees) { $m.VisionBudget } else { $m.ResidentBudget }
+    $budget = Get-ExpertRamGiB $m $sees
     if ($budget -gt 0) { $e["resident-budget-gib"] = $budget }
     if ($served.Count -gt 1 -and -not $IsHome) { $e["idle-unload"] = 60 }
     elseif ($idle.Minutes -gt 0) { $e["idle-unload"] = $idle.Minutes * 60 }
@@ -294,10 +295,11 @@ function Get-IdleChoice([bool]$Given) {
 }
 function Read-IdleChoice($Idle) {
     Write-Host "  The screen stays on while a model is loaded. Unloaded after a pause, it is loaded again by the next request."
-    $a = ([string](Read-Host "Minutes without a request before the model is unloaded, 0 for never [default: $($Idle.Minutes)]")).Trim()
-    if (-not $a) { return }
-    if ($a -notmatch '^\d{1,5}$' -or [int]$a -gt 10080) { Stop-Install "Unrecognized time '$a': a whole number of minutes, 0 to 10080. Nothing was changed." }
-    $Idle.Minutes = [int]$a; $Idle.Saved = [int]$a; $Idle.Given = $true
+    $a = Read-Answer "Minutes without a request before the model is unloaded, 0 for never [default: $($Idle.Minutes)]" `
+        { param($t) if ($t -match '^\d{1,5}$' -and [int]$t -le 10080) { [int]$t } } "Enter a whole number of minutes, 0 to 10080." "$($Idle.Minutes)" `
+        "Unrecognized time '{0}': a whole number of minutes, 0 to 10080. Nothing was changed."
+    if ($null -eq $a) { return }
+    $Idle.Minutes = $a; $Idle.Saved = $a; $Idle.Given = $true
 }
 function Write-IdleNote($Cfg) {     # for the last screen, from what the config says
     $s = if ($Cfg.models[0].Contains("idle-unload")) { $Cfg.models[0]["idle-unload"] } else { $Cfg.engine["idle-unload"] }

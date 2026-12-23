@@ -11,6 +11,7 @@
 #   install.ps1 -Vision / -NoVision                     image input on or off
 #   install.ps1 -WithVideo                              video input: fetches FFmpeg's libraries (video.ps1)
 #   install.ps1 -DiskCacheGiB 32 -IdleMinutes 30        conversation cache on disk, per model; the home model leaves after this pause (0: never)
+#   install.ps1 -Port 8090                              the port of the server (a new config: 8080, or the next free one)
 #   install.ps1 -ResetConfig                            write the config anew, without the changes made by hand
 #   install.ps1 -Verify                                 hash the model packs again (minutes)
 #   install.ps1 -Autostart                              also start Emerald when you sign in to Windows
@@ -22,6 +23,8 @@
 # the installer has no such record, everything in the file counts as yours. What you have under "engine" is not overruled by
 # an entry's. The download's own basalt_config.json, back in place after unzipping over the folder, is nobody's change. A
 # file is copied to <name>.bak-<time> before it is changed.
+#
+# Exit code: 0 when all is well, 1 when the run stopped, 2 when everything is in place and a check of step 6 failed.
 #
 # -Context, -Vision and -NoVision are for the models named by -Models (or picked in the menu); without any, for every
 # installed model.
@@ -40,6 +43,7 @@ param(
     [switch]$DeskDive,
     [switch]$NoDeskDive,
     [string]$DeskDiveModel = "",
+    [ValidateRange(1, 65535)][int]$Port,
     [ValidateSet("", "standard", "step_confirm")][string]$DeskDiveMode = "",
     [string]$Source = "",
     [switch]$Link,
@@ -50,12 +54,22 @@ param(
     [switch]$NonInteractive,
     [string]$StartMenuName = "Emerald",
     [switch]$ForceDownloadUv,        # use the downloaded uv even when the one on PATH would do
+    [switch]$IgnoreChecks,           # go on although step 1 found a driver or GPU that Emerald cannot use
     [switch]$CheckModelOnHub,        # only ask Hugging Face for each pack's size and compare it with expected sizes
     [string]$CublasVersion = "13.4.2"
 )
 $ErrorActionPreference = "Stop"
+# Application control takes most of .NET from unsigned scripts: say so, using nothing it refuses, instead of PowerShell's errors.
+if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { Write-Host "[FAIL] PowerShell runs this script restricted ($($ExecutionContext.SessionState.LanguageMode)), as it does when a rule of this computer allows only signed scripts. Emerald's scripts are not signed, so the installer cannot work here. On a computer of your organisation, ask the IT department; do not try to get around the rule. Nothing was changed." -ForegroundColor Red; exit 1 }
 . (Join-Path $PSScriptRoot "common.ps1")
 . (Join-Path $PSScriptRoot "install-lib.ps1")
+. (Join-Path $PSScriptRoot "install-checks.ps1")
+. (Join-Path $PSScriptRoot "install-fit.ps1")
+. (Join-Path $PSScriptRoot "install-memory.ps1")
+. (Join-Path $PSScriptRoot "install-port.ps1")
+. (Join-Path $PSScriptRoot "install-onedrive.ps1")
+. (Join-Path $PSScriptRoot "install-signing.ps1")
+. (Join-Path $PSScriptRoot "install-cache.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -116,6 +130,7 @@ if (Test-Path -LiteralPath $cfgPath) {
     }
 }
 if (Test-Path -LiteralPath $generatedPath) { try { $generated = Read-Config $generatedPath } catch { } }
+$facts = Get-ComputerFacts; $gpu = Select-Gpu $facts      # what this computer is (common.ps1), and the GPU Emerald uses (install-fit.ps1)
 $onDiskText = if ($current -ne $null) { ConvertTo-PlainJson $current } else { "" }
 
 # The download's own config over an installed folder (unzipped again to repair or update it): what was installed comes back.
@@ -125,6 +140,9 @@ if ($pristine -and $generated -ne $null -and -not $ResetConfig) {
     $current = Read-Config $generatedPath
     Say-Warn "basalt_config.json is the one of the download again, as after unzipping it over this folder. The installed models and the installer's settings are put back; changes you had made by hand are only in a basalt_config.json.bak-<time>, if there is one."
 }
+# Before the first run it stands for what the installer wrote last: its numbers are nobody's choice.
+$firstRun = $pristine -and $generated -eq $null
+if ($firstRun) { $generated = Read-Config $shippedCfg }
 
 # In a file with one model and no record of ours (the shipped presets have this shape) the model's own settings may stand
 # under "engine". They mean the same in its entry, and there they do not spread to the models added now.
@@ -188,22 +206,25 @@ if ($modelsAsked) {
         Write-Host ("  [{0}] {1}{2}" -f $m.Number, $m.Label, $tag) -ForegroundColor White
         Write-Host ("      Size: {0}  |  {1}" -f $m.SizeText, $ddTag)
         Write-Host ("      {0}" -f $m.Summary) -ForegroundColor DarkGray
+        if ((Get-Fit $m) -in "no", "tight") { Write-Host "      GPU memory: $(Get-FitText $m)" -ForegroundColor Yellow }
     }
     Write-Host ""
+    $orDefault = if ($served.Count -gt 0) { "none" } else { "1" }
     if ($served.Count -gt 0) {
         Write-Host "Enter numbers separated by commas (e.g. 1 or 1,3) or 'all' to add models. Installed models stay installed."
-        $pick = Read-Host "Models to add [default: none]"
+        $prompt = "Models to add [default: none]"
     } else {
         Write-Host "Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models."
-        $pick = Read-Host "Models to install [default: 1 (Qwen4-35B-A3B)]"
-        if ([string]::IsNullOrWhiteSpace($pick)) { $pick = "1" }
+        $prompt = "Models to install [default: 1 (Qwen4-35B-A3B)]"
     }
-    if ($pick -match '^\s*(none|skip)\s*$') { $SkipModel = $true }
-    else {
-        foreach ($t in ($pick -split '[,\s]+' | Where-Object { $_ })) {
-            if (-not (Add-Pick $t)) { Stop-Install "Unrecognized choice '$t'. Run the installer again and enter 1-$($script:ModelCatalog.Count), 'all', or 'none'." }
-        }
-    }
+    $pick = Read-Answer $prompt {
+        param($t)
+        if ($t -match '^(none|skip|no|n|nein|non|nee|nej|nie)$') { return "none" }
+        if (@($t -split '[,\s]+' | Where-Object { $_ -and $_ -ine "all" -and (Get-ModelEntry $_) -eq $null }).Count -eq 0) { $t }
+    } "Enter numbers from 1 to $($script:ModelCatalog.Count), 'all', or 'none'; 'quit' stops the installer." $orDefault "Unrecognized choice '{0}'. Run the installer again and enter 1-$($script:ModelCatalog.Count), 'all', or 'none'. Nothing was changed." -Strict
+    if ($pick -eq $null) { $pick = $orDefault }
+    if ($pick -eq "none") { $SkipModel = $true }
+    else { foreach ($t in ($pick -split '[,\s]+' | Where-Object { $_ })) { [void](Add-Pick $t) } }
 } elseif (-not $SkipModel) {
     foreach ($t in $modelTokens) {
         if (-not (Add-Pick $t)) { Stop-Install "Unknown model '$t'. Valid names: $(($script:ModelCatalog | ForEach-Object { $_.Key }) -join ', '), all" }
@@ -214,6 +235,7 @@ if ($RemoveModel.Count -gt 0 -and $served.Count -eq 0 -and $picks.Count -eq 0) {
 # The picks join in the order of preference, after what is there. (Catalog order when they are fetched: the abliterated
 # Qwen4 is built from the standard one.)
 function Add-Picks {
+    Confirm-Fit      # install-fit.ps1: asks about a model that does not fit the GPU's share of memory
     foreach ($k in $script:HomeOrder) {
         foreach ($m in $picks) {
             if ($m.Key -ne $k -or (Get-Served $m) -ne $null) { continue }
@@ -222,7 +244,9 @@ function Add-Picks {
         }
     }
 }
+$hadPicks = $picks.Count -gt 0
 Add-Picks
+if ($hadPicks -and $served.Count -eq 0) { Stop-Install "No model is left to install. Nothing was changed." }
 
 # DeskDive: on when asked for, else as it was.
 $deskDiveWas = ($state -ne $null -and [bool]$state.deskdive) -or ($state -eq $null -and (Test-Path -LiteralPath $deskdiveToml))
@@ -235,8 +259,8 @@ elseif ((-not $NonInteractive) -and (-not $PSBoundParameters.ContainsKey("SkipMo
     $deskDiveAsked = $true
     Write-Host ""
     Write-DeskDiveOffer
-    if ($deskDiveWas) { $enableDeskDive = ((Read-Host "Keep DeskDive set up? [Y/n]") -notmatch '^\s*[nN]') }
-    else { $enableDeskDive = ((Read-Host "Set up DeskDive with Emerald? [y/N]") -match '^\s*[yY]') }
+    if ($deskDiveWas) { $enableDeskDive = Read-YesNo "Keep DeskDive set up? [Y/n]" $true }
+    else { $enableDeskDive = Read-YesNo "Set up DeskDive with Emerald? [y/N]" $false }
 }
 if ($enableDeskDive -and -not $haveDeskDive) {
     Say-Warn "bin\deskdive.exe is not in this folder, so DeskDive is not set up."
@@ -244,9 +268,10 @@ if ($enableDeskDive -and -not $haveDeskDive) {
 }
 if ($enableDeskDive -and @(Get-Sighted).Count -eq 0) {
     Say-Warn "DeskDive needs a model that can see, and none is installed or picked (Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano)."
-    if ($deskDiveAsked -and (Read-Host "Add #1 (Qwen4-35B-A3B) for DeskDive? [Y/n]") -notmatch '^\s*[nN]') {
+    if ($deskDiveAsked -and (Read-YesNo "Add #1 (Qwen4-35B-A3B) for DeskDive? [Y/n]" $true)) {
         [void](Add-Pick "qwen4"); Add-Picks
-    } else {
+    }
+    if (@(Get-Sighted).Count -eq 0) {
         Say-Warn "DeskDive stays off. Add one of these models, then run the installer with -DeskDive."
         $enableDeskDive = $false
     }
@@ -291,19 +316,22 @@ if ($modelsAsked -and -not $HomeModel -and $served.Count -gt 1) {
     Write-Host ""
     Write-Host "Home model: loaded at the start, and the one that answers when a request names no model." -ForegroundColor Cyan
     Write-Host ("  Installed or picked: " + (($served | ForEach-Object { if ($_.Model -ne $null) { "$($_.Model.Number) $(Get-ServedName $_)" } else { Get-ServedName $_ } }) -join ", "))
-    $a = [string](Read-Host "Home model [default: $(Get-ServedName $homeItem)]")
-    if ($a.Trim()) {
-        $s = Find-Served $a
-        if ($s -eq $null) { Stop-Install "Unrecognized home model '$a'. Nothing was changed." }
-        $homeItem = $s; $homeChosen = $true
-    }
+    $s = Read-Answer "Home model [default: $(Get-ServedName $homeItem)]" { param($t) Find-Served $t } "Enter the number or name of one of them." (Get-ServedName $homeItem) "Unrecognized home model '{0}'. Nothing was changed."
+    if ($s -ne $null) { $homeItem = $s; $homeChosen = $true }
 }
 if ($enableDeskDive -and $served.Count -gt 1 -and $homeItem -ne $deskDiveItem) {
     Say-Warn "DeskDive uses $(Get-ServedName $deskDiveItem), which is not the home model: after a pause of 60 s it is unloaded, and the next step waits 7 to 17 s for it."
 }
 
 # Context and image input per model: what was chosen before, then this run's switches or answers.
-$targets = @($served | Where-Object { $_.Model -ne $null -and ($picks.Count -eq 0 -or $picks.Contains($_.Model)) })
+# The switches are for the models this run named, for every installed one when it named none; a named model that was
+# declined (Confirm-Fit) counts as named, or its settings would go to the others.
+$anyNamed = $hadPicks -or $picks.Count -gt 0
+$targets = @($served | Where-Object { $_.Model -ne $null -and (-not $anyNamed -or $picks.Contains($_.Model)) })
+if ($anyNamed -and $targets.Count -eq 0 -and ($Context -or $Vision -or $NoVision)) {
+    Say-Warn "-Context, -Vision and -NoVision are not used: they were for a model that is left out. The installed models keep their settings."
+    $Context = ""; $Vision = $false; $NoVision = $false
+}
 foreach ($s in $served) {
     if ($s.Model -eq $null) { continue }
     $s.Context = "262k"; $s.Vision = [bool]$s.Model.Vision; $s.Forced = @()
@@ -319,29 +347,7 @@ $askedVision = @{}
 if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $NoVision -or $DiskCacheGiB)) {
     Write-Host ""
     Write-Host "Advanced settings: context size, image input, video input, conversation cache on disk, unloading an idle model." -ForegroundColor Cyan
-    if ((Read-Host "Change them? [y/N]") -match '^\s*[yY]') {
-        $long = @($targets | Where-Object { $script:LongContext.ContainsKey($_.Model.Key) })
-        if ($long.Count -gt 0) {
-            Write-Host "  1m: conversations of up to 1M tokens. Qwen4 then keeps each token's cache in 4 bits instead of 8, a little less"
-            Write-Host "  accurate, with a 32 GiB conversation cache on disk. Muse reads prompts 15 to 30% slower and a little more accurately."
-            $a = ([string](Read-Host ("Context for {0}: 262k or 1m [default: {1}]" -f (($long | ForEach-Object { Get-ServedName $_ }) -join ", "), $long[0].Context))).Trim()
-            if ($a -and $a -notin "262k", "1m") { Stop-Install "Unrecognized context '$a': 262k or 1m. Nothing was changed." }
-            if ($a) { $Context = $a.ToLowerInvariant() }
-        }
-        foreach ($s in $targets) {
-            if (-not $s.Model.VisionCost -or $s -eq $deskDiveItem) { continue }
-            $yn = if ($s.Vision) { "[Y/n]" } else { "[y/N]" }
-            $a = Read-Host "Image input for $(Get-ServedName $s) (takes $($s.Model.VisionCost))? $yn"
-            if ($a -match '^\s*[yYnN]') { $askedVision[$s.Model.Key] = ($a -match '^\s*[yY]') }
-        }
-        Read-VideoAnswer
-        $a = ([string](Read-Host "Conversation cache on disk in GiB, per model [default: $(if ($diskGiB) { $diskGiB } else { "$($script:DefaultDiskGiB), 32 with Qwen4 at 1m" })]")).Trim()
-        if ($a) {
-            if ($a -notmatch '^\d{1,4}$' -or [int]$a -lt 1) { Stop-Install "Unrecognized size '$a': a whole number of GiB. Nothing was changed." }
-            $DiskCacheGiB = [int]$a
-        }
-        Read-IdleChoice $idle
-    }
+    if (Read-YesNo "Change them? [y/N]" $false) { Read-AdvancedSettings; Read-IdleChoice $idle }
 }
 foreach ($s in $targets) {
     if ($Context) {
@@ -360,11 +366,8 @@ foreach ($s in $targets) {
 Set-VideoTargets
 if ($deskDiveItem -ne $null -and $NoVision -and $targets.Contains($deskDiveItem)) { Say-Warn "DeskDive needs image input on $(Get-ServedName $deskDiveItem), so it stays on there." }
 if ($DiskCacheGiB -gt 0) { $diskGiB = $DiskCacheGiB }
-$diskCache = $diskGiB
-if ($diskCache -eq 0) {
-    $diskCache = $script:DefaultDiskGiB
-    foreach ($s in $served) { if ($s.Model -ne $null -and $s.Context -eq "1m") { $diskCache = [Math]::Max($diskCache, $script:LongContext[$s.Model.Key].DiskCacheGiB) } }
-}
+$autoDisk = Get-AutoDiskGiB
+$diskCache = Get-DiskGiB
 
 Write-Host ""
 if ($served.Count -eq 0) {
@@ -375,7 +378,7 @@ if ($served.Count -eq 0) {
         if ($picks.Contains($_.Model)) { "$n (picked)" } else { "$n (installed)" }
     }) -join ", "))
 }
-if (-not $pristine -or $generated -ne $null) {      # the download's own config names a Qwen4 that nobody has installed yet
+if (-not $firstRun) {      # the download's own config names a Qwen4 that nobody has installed yet
     foreach ($l in $lost) {
         if ($l.Model -ne $null -and (Get-Served $l.Model) -ne $null) { continue }
         Say-Warn "'$($l.Now['model'])' is in basalt_config.json but not on the disk; its entry is taken out. Pick the model again to download it."
@@ -395,36 +398,8 @@ Write-Host ""
 Write-Host "Step 1: checking this computer" -ForegroundColor Cyan
 $fatal = $false
 
-# The machine's own architecture. PROCESSOR_ARCHITECTURE and OSArchitecture both say x64 under an x64 terminal on ARM64.
-$arch = ""
-try { $arch = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment").PROCESSOR_ARCHITECTURE } catch { }
-if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
-if ($arch -match "ARM64") { Say-Ok "Windows on ARM64" }
-else { Say-Fail "This is Windows for $arch. Emerald needs Windows 11 on Arm (the RTX Spark N1X laptops). It will not run here."; $fatal = $true }
-
-$gpuRows = @()
-$smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
-if ($smi -eq $null) {
-    Say-Fail "nvidia-smi was not found, so no NVIDIA driver is installed. Install the current NVIDIA driver for your RTX Spark laptop, restart, and run this again."
-    $fatal = $true
-} else {
-    $rows = & nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits
-    foreach ($r in $rows) { $c = $r -split ',\s*'; if ($c.Count -ge 3 -and $c[2] -match '^\d+$') { $gpuRows += ,$c } }
-    if ($gpuRows.Count -eq 0) {
-        Say-Fail "nvidia-smi ran but listed no GPU with memory. Update or reinstall the NVIDIA driver, restart, and run this again."
-        $fatal = $true
-    } else {
-        $g = $gpuRows[0]
-        Say-Ok ("GPU: {0}, driver {1}" -f $g[0], $g[1])
-        $gpuGB = [double]$g[2] / 1024
-        if ($gpuGB -lt 32) { Say-Warn ("The GPU can use only {0:N1} GB of memory. Emerald's default setup wants about 32 GB or more; it may not load. On N1X laptops the share is set in the BIOS or NVIDIA Control Panel." -f $gpuGB) }
-        else { Say-Ok ("GPU memory share: {0:N1} GB" -f $gpuGB) }
-    }
-}
-
-$ramBytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
-if ($ramBytes / 1GB -lt 20) { Say-Warn ("Windows sees only {0:N0} GB of RAM (the GPU's share is not counted). Emerald needs roughly 20 GB or more for itself; with less, lower max-context in basalt_config.json." -f ($ramBytes / 1GB)) }
-else { Say-Ok ("RAM: {0:N0} GB" -f ($ramBytes / 1GB)) }
+Test-Computer $facts      # install-checks.ps1 judges what common.ps1 found out
+if (-not $fatal) { Test-ModelsFit }
 
 # What is still to do for each pack, and the disk space it takes: what is there already, partial downloads, hard links,
 # the abliterated delta, the checkpoint Cascade-3 is converted from, and the table copy the engine writes at the first start.
@@ -501,18 +476,17 @@ if ($drive -ne $null) {
         if ($tableBytes -gt 0) { Say-Ok ("  of that, {0:N1} GB is written beside the pack at the first start (the table copy of {1}), and 4 GB stay free" -f ($tableBytes / 1e9), ($tableFor -join " and ")) }
     }
 }
-$cacheModels = @($served | Where-Object { $_.Model -ne $null }).Count
-if ($cacheModels -gt 0 -and $diskCache -gt $script:DefaultDiskGiB) {
-    $cacheDrive = Get-PSDrive -Name $env:USERPROFILE.Substring(0, 1) -ErrorAction SilentlyContinue
-    if ($cacheDrive -ne $null) {
-        $left = $cacheDrive.Free / 1GB
-        if ($drive -ne $null -and $cacheDrive.Name -ieq $drive.Name) { $left -= $wantBytes / 1GB }
-        $line = "the conversation cache may grow to {0} GiB per model in {1} ({2} for {3} model(s))" -f $diskCache, (Join-Path $env:USERPROFILE ".cache\basalt"), "$($diskCache * $cacheModels) GiB", $cacheModels
-        if ($left -lt $diskCache * $cacheModels) { Say-Warn ("$line, and only {0:N0} GB is left for it on {1}:. A smaller one: -DiskCacheGiB 8" -f [Math]::Max(0, $left), $cacheDrive.Name) }
-        else { Say-Ok $line }
-    }
+if (-not $fatal) { Test-OneDrive $facts }      # install-onedrive.ps1
+if (-not $fatal) { Test-PageFile $facts $(if ($drive -ne $null) { "$($drive.Name):" }) ($needBytes + $tableBytes) }      # install-memory.ps1
+if (-not $fatal) { Show-DiskCache $drive $wantBytes }      # install-cache.ps1
+if ($served.Count -eq 0) { if ($Port) { Say-Warn "-Port does nothing without a model." } }
+elseif (-not $fatal) { Select-Port }      # install-port.ps1
+if ($fatal) {
+    Write-Host ""
+    Say-Fail "Fix the problems above and run the installer again. Nothing was changed."
+    if ($ignorable) { Write-Host "To install all the same: $(Get-InstallCommand "-IgnoreChecks")" }
+    exit 1
 }
-if ($fatal) { Write-Host ""; Say-Fail "Fix the problems above and run the installer again. Nothing was changed."; exit 1 }
 
 # ---------------------------------------------------------------- 2. cuBLAS
 Write-Host ""
@@ -778,6 +752,8 @@ if ($served.Count -eq 0) {
         $new = New-Entry $s $isHome
         [void]$newEntries.Add($new)
         $forced = @($s.Forced)
+        $wrong = if ($s.Now -ne $null) { Get-WrongGpu $s.Now["gpu"] }
+        if ($wrong -ne $null) { $forced += "gpu"; Say-Warn "`"gpu`" of $(Get-ServedName $s) named GPU $($wrong.Index), $($wrong.Name), which cannot run Emerald. It is $(Get-GpuNumber) now." }
         if ($s -eq $deskDiveItem -and ($s.Now -eq $null -or -not $s.Now["vision"] -or $s.Now["vision"] -eq "off")) { $forced += Get-VisionKeys $s }
         if ($s.Now -ne $null -and -not $s.Now["alias"]) { $forced += "alias" }
         if ($isHome -and ($idle.Given -or ($homeNow -and (Get-ServedName $s) -cne $homeNow))) { $forced += "idle-unload" }
@@ -792,28 +768,31 @@ if ($served.Count -eq 0) {
     $newEngine = [ordered]@{
         "vram-reserve-mib"            = 1024
         "ram-reserve-mib"             = 4096
-        "conversation-cache-mib"      = 2048
+        "conversation-cache-mib"      = (Get-CacheMiB)
         "conversation-cache-disk-mib" = $diskCache * 1024
         "gpu-wait"                    = "lazy"
     }
     if ($served.Count -gt 1 -or @($served | Where-Object { $_.Model -ne $null -and $_.Model.Key -eq "mistral5" }).Count -gt 0) {
         $newEngine["conversation-cache-disk-min-tokens"] = 2048
     }
-    $newServer = [ordered]@{ host = "127.0.0.1"; port = 8080 }
+    # What is recorded as the installer's: the port this run chose, else the one it chose before (yours is kept by the merge).
+    $recorded = if ($generated -ne $null -and $generated["server"] -ne $null -and $generated["server"]["port"]) { $generated["server"]["port"] } else { $script:DefaultPort }
+    if ($script:forcePort -or $current -eq $null -or $firstRun -or $ResetConfig) { $recorded = $script:serverPort }
+    $newServer = [ordered]@{ host = "127.0.0.1"; port = $recorded }
     if ($served.Count -gt 1) { $newServer["home-model"] = $homeName }
 
     $nowEngine = $null; $nowServer = $null; $wasEngine = $null; $wasServer = $null
     if ($current -ne $null -and -not $ResetConfig) { $nowEngine = $current["engine"]; $nowServer = $current["server"] }
     if ($generated -ne $null) { $wasEngine = $generated["engine"]; $wasServer = $generated["server"] }
     # a size of your own stays when the context changes, unless the new context needs more (0 turns the cache off)
-    $forcedEngine = @(); $diskNow = if ($nowEngine -ne $null) { [int64]$nowEngine["conversation-cache-disk-mib"] } else { 0 }
-    if ($DiskCacheGiB -gt 0 -or ($Context -and $diskNow -gt 0 -and $diskNow -lt $diskCache * 1024)) { $forcedEngine += "conversation-cache-disk-mib" }
+    $forcedEngine = @(); if (Test-DiskForced) { $forcedEngine += $script:DiskKey }
     $finalCfg = [ordered]@{
         version = 2
         models  = $entries
         engine  = (Merge-Settings $nowEngine $wasEngine $newEngine $forcedEngine)
-        server  = (Merge-Settings $nowServer $wasServer $newServer @("home-model"))
+        server  = (Merge-Settings $nowServer $wasServer $newServer @(@("home-model") + @(if ($script:forcePort) { "port" })))
     }
+    Show-ShareSettings
     $newText = (ConvertTo-PlainJson $finalCfg) + "`r`n"
     $nowText = $onDiskText + "`r`n"
     $what = "{0} model(s){1}" -f $entries.Count, $(if ($entries.Count -gt 1) { ", home model $homeName" } else { ": $homeName" })
@@ -896,6 +875,8 @@ if (-not $DryRun) {
         homeChosen          = $(if ($homeChosen -and $homeItem -ne $null) { Get-ServedName $homeItem } else { "" })
         diskCacheGiB        = $diskGiB
         idleMinutes         = $idle.Saved
+        diskCacheAutoGiB    = $autoDisk           # chosen by the free space, for so many models
+        diskCacheAutoModels = @(Get-CacheModels).Count
         models              = $keys
         choices             = $choices
         installedAt         = (Get-Date).ToString("s")
@@ -909,28 +890,7 @@ Write-Host "Step 6: checking the install" -ForegroundColor Cyan
 if ($DryRun) {
     Say-Dry "run bin\basalt.exe doctor --config basalt_config.json and bin\basalt.exe config check basalt_config.json"
     if ($enableDeskDive) { Say-Dry "run bin\deskdive.exe --config deskdive.toml self-check" }
-} else {
-    Push-Location -LiteralPath $root
-    try {
-        $docArgs = if ($served.Count -gt 0) { @("doctor", "--config", "basalt_config.json") } else { @("doctor") }
-        Write-Host ("> bin\basalt.exe " + ($docArgs -join " "))
-        $docExit = Invoke-NativeCheck $exe $docArgs
-        if ($served.Count -gt 0) {
-            Write-Host "> bin\basalt.exe config check basalt_config.json"
-            $cfgExit = Invoke-NativeCheck $exe @("config", "check", "basalt_config.json") -ReportEmpty
-        }
-    } finally { Pop-Location }
-    if ($docExit -eq 0) { Say-Ok "doctor passed" } else { Say-Warn "doctor reported a problem (exit $docExit); read its output above" }
-    if ($served.Count -eq 0) { Say-Ok "config check skipped: no model is installed yet" }
-    elseif ($cfgExit -eq 0) { Say-Ok "config check passed (it reads the settings and the packs' headers; it does not load a model)" }
-    else { Say-Warn "config check failed (exit $cfgExit); read its output above" }
-
-    if ($enableDeskDive) {
-        Write-Host "> bin\deskdive.exe --config deskdive.toml self-check"
-        $ddExit = Invoke-NativeCheck $deskdiveExe @("--config", $deskdiveToml, "self-check")
-        if ($ddExit -eq 0) { Say-Ok "DeskDive self-check passed (it looks at this computer only, not at the model)" } else { Say-Warn "DeskDive self-check reported warnings (exit $ddExit)" }
-    }
-}
+} else { Test-Installation }
 
 # ---------------------------------------------------------------- 7. shortcuts
 Write-Host ""
@@ -968,7 +928,16 @@ else { Set-Lnk $startupLnk $d; Say-Ok "it is in the Startup folder: Emerald star
 
 Write-Host ""
 if ($DryRun) { Write-Host "Dry run finished. Nothing was changed." -ForegroundColor Cyan; exit 0 }
-Write-Host "Emerald is installed." -ForegroundColor Green
+$blocked = @($problems | Where-Object { $_.Blocks }).Count -gt 0
+if ($blocked) {      # the shortcuts and the record of this run are there all the same: Uninstall and the next run need them
+    Write-Host "Emerald is not ready yet: a check of the installation failed." -ForegroundColor Red
+    Show-Problems
+    Write-Host ""
+    Write-Host "The models, the configuration and the shortcuts are in place. The next run keeps them and checks again."
+    exit 2
+}
+if ($problems.Count -gt 0) { Write-Host "Emerald is installed, but a check failed; it is named at the end." -ForegroundColor Yellow }
+else { Write-Host "Emerald is installed." -ForegroundColor Green }
 if ((Get-OurServer) -ne $null) { Say-Warn "Emerald is running with its earlier settings. Stop and start it to use the new ones." }
 Write-Host "Open the Start Menu, find '$StartMenuName', and click 'Start Emerald'."
 Write-Host "Then open $(Get-ServerAddress $cfgPath)/ in your browser."
@@ -986,7 +955,7 @@ if ($finalCfg -ne $null) {
 }
 if ($enableDeskDive) {
     Write-Host ""
-    Write-Host "DeskDive desktop controller is ready:" -ForegroundColor Green
+    if ($problems.Count -gt 0) { Write-Host "DeskDive desktop controller:" } else { Write-Host "DeskDive desktop controller is ready:" -ForegroundColor Green }
     Write-Host "  1. Start Emerald first, then click 'Start DeskDive' in the Start Menu."
     Write-Host "  2. For MCP clients (Claude Code, Cursor, OpenCode), run:"
     Write-Host "     bin\deskdive.exe --config deskdive.toml mcp --print-config"
@@ -994,4 +963,5 @@ if ($enableDeskDive) {
     Write-DeskDiveModes "  "
 }
 Show-VideoResult
+if ($problems.Count -gt 0) { Show-Problems; exit 2 }
 exit 0

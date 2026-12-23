@@ -11,8 +11,9 @@
 #   -StubEngine    use a stand-in for basalt.exe (fast; `doctor` and `config check` then prove nothing)
 #   -KeepWork      leave the scratch folder
 #
-# The scratch copy is changed in two ways: Hugging Face's address becomes the stub's, and the model catalog gets the
-# placeholders' sizes and hashes unless a scenario asks for the real ones. The installer itself has no test hook.
+# The scratch copy is changed in three ways: Hugging Face's address becomes the stub's, the model catalog gets the
+# placeholders' sizes and hashes unless a scenario asks for the real ones, and a scenario can change what the installer
+# finds out about the computer (Install-On in scenarios-computer.ps1). The installer itself has no test hook.
 # Exit code: 0 when every check passed, 1 when one failed, 2 when the test could not run.
 param(
     [Parameter(Mandatory = $true)][string]$Tree,
@@ -120,6 +121,15 @@ if (`$env:EMERALD_TEST_SIZES -ne "real") {
         }
     }
 }
+if (`$env:EMERALD_TEST_PORT) { `$script:DefaultPort = [int]`$env:EMERALD_TEST_PORT }      # scenarios-port.ps1
+if (`$env:EMERALD_TEST_SAC) { function Get-SmartAppControl { return [int]`$env:EMERALD_TEST_SAC } }      # scenarios-signing.ps1
+`$script:hostFacts = `${function:Get-ComputerFacts}      # whatever this drive has free: a full one, where 8 GiB stay the size
+function Get-ComputerFacts { `$f = & `$script:hostFacts; `$f.CacheFreeBytes = [int64](50GB); return `$f }
+if (`$env:EMERALD_TEST_FACTS) {     # Install-On (scenarios-computer.ps1): what the installer finds out about this computer, changed
+    `$script:realFacts = `${function:Get-ComputerFacts}
+    `$script:changeFacts = [scriptblock]::Create([IO.File]::ReadAllText(`$env:EMERALD_TEST_FACTS))
+    function Get-ComputerFacts { `$f = & `$script:realFacts; & `$script:changeFacts `$f | Out-Null; return `$f }
+}
 "@
 
 # ------------------------------------------------------------------ building a tree
@@ -161,7 +171,7 @@ function Start-Script([string]$Script, [string[]]$ArgList, [string[]]$Answers, [
     foreach ($a in $ArgList) { $line += " " + $(if ($a -match '[\s()]') { "`"$a`"" } else { $a }) }
     [IO.File]::WriteAllText("$base.cmd", $line)
     $old = @{}
-    $all = @{ HF_ENDPOINT = "http://127.0.0.1:$StubPort"; EMERALD_TEST_SIZES = ""; EMERALD_TEST_CASCADE_HASH = "" }
+    $all = @{ HF_ENDPOINT = "http://127.0.0.1:$StubPort"; EMERALD_TEST_SIZES = ""; EMERALD_TEST_CASCADE_HASH = ""; EMERALD_TEST_FACTS = ""; EMERALD_TEST_ENGINE = ""; EMERALD_TEST_PORT = ""; EMERALD_TEST_SAC = "" }
     foreach ($k in $Env.Keys) { $all[$k] = $Env[$k] }
     foreach ($k in $all.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $all[$k]) }
     try {
@@ -284,7 +294,7 @@ Scenario "picker-none" {
     Check "the shipped config is left as it was" ([IO.File]::ReadAllText((& $cfgFile)) -eq [IO.File]::ReadAllText((Join-Path $src "basalt_config.json")))
 }
 Scenario "picker-bad-number" {
-    Install @() @("9", "n")
+    Install @() @("9")
     Check "a bad number stops the run" ($code -eq 1 -and $text -match "Unrecognized choice '9'")
     Check "nothing was written" (-not (Test-Link "Start Emerald") -and (Get-Baks).Count -eq 0)
 }
@@ -500,7 +510,7 @@ Scenario "models-is-a-link" {
         & cmd.exe /c "mklink /J `"$link2`" `"$store`"" | Out-Null
         Install @("-Models", "muse", "-NonInteractive") @() @{} 600
         Check "a models\ folder that is a link works" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"])
-        Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-RemoveModel", "-StartMenuName", "`"$StartMenuName`"")
+        Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-RemoveModel", "-StartMenuName", $StartMenuName)
         Check "uninstall -RemoveModel leaves the packs behind it" ($code -eq 0 -and (Test-Path -LiteralPath $pack) -and (Test-Path -LiteralPath $link2) -and $text -match "a link to another folder" -and -not (Test-Path (Join-Path $script:root ".venv")))
     } finally { if (Test-Path -LiteralPath $link2) { [IO.Directory]::Delete($link2) }; $script:root = $keep }      # the junction alone
 }
@@ -650,7 +660,7 @@ Scenario "deskdive-does-not-start" {
     try {
         [IO.File]::WriteAllText($dd, "not a program")
         Install (@("-Models", "qwen4", "-DeskDive") + $link)
-        Check "a deskdive.exe that Windows will not start: said, and the installer finishes" ($code -eq 0 -and $text -match "self-check reported" -and (Test-Link "Start Emerald") -and $text -match "Emerald is installed")
+        Check "a deskdive.exe that Windows will not start: said, exit code 2, and the installer finishes" ($code -eq 2 -and $text -match "self-check failed" -and (Test-Link "Start Emerald") -and $text -match "Emerald is installed, but")
     } finally { Remove-Item -LiteralPath $dd -Force; Move-Item -LiteralPath "$dd.real" -Destination $dd }
 }
 Scenario "server-addresses" {
@@ -904,45 +914,19 @@ Scenario "small-ones" {
     Install @("-Models", "muse", "-Contxt", "1m", "-NonInteractive")
     Check "a misspelt switch is refused" ($code -ne 0)
 }
-Scenario "x64-terminal" {
-    $o = Join-Path $out "x64.txt"
-    # a terminal that runs as x64 under Prism (Git Bash, some editors) hands that on to its children
-    & cmd.exe /c "start `"`" /b /wait /machine amd64 `"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'installer\install.ps1')`" -SkipModel -NonInteractive -DryRun -StartMenuName `"$StartMenuName`" > `"$o`" 2>&1"
-    $t = [IO.File]::ReadAllText($o)
-    Check "an x64 terminal on this ARM64 machine is not taken for an x64 Windows" ($t -match "Windows on ARM64" -and $t -match "Dry run finished")
-}
-Scenario "link-other-drive" {
-    $letter = @("Y", "X", "W", "V", "U", "T") | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
-    & subst.exe "${letter}:" $packs
-    try {
-        Install @("-Models", "muse", "-Source", "${letter}:\", "-Link", "-NonInteractive")
-        Check "-Link from another drive says it copies" ($code -eq 0 -and $text -match "\[WARN\][^\n]*-Link" -and (Test-Pack "muse"))
-    } finally { & subst.exe "${letter}:" /D }
-}
-
-# ---- everything once in a folder with spaces, parentheses, and non-code-page Unicode, then uninstall
-Scenario "odd-path-and-uninstall" {
-    $keep = $script:root
-    $lodz = ([string][char]0x0141) + ([string][char]0x00F3) + "d" + ([string][char]0x017A)
-    $script:root = Join-Path $Work "My Emerald ($lodz) folder"
-    try {
-        New-Tree $script:root
-        Install (@("-Models", "qwen4,muse", "-DeskDive") + $link) @() @{} 600
-        Check "installs in a folder with spaces, parentheses and non-ASCII Unicode (incl. Step 6 checks)" ($code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])" -and (Test-Link "Start DeskDive") -and $text -match "doctor passed" -and $text -match "config check passed")
-        Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-Yes")
-        Check "uninstall removes shortcuts, environment, DLLs and the toml" ($code -eq 0 -and -not (Test-Path -LiteralPath $menuDir) -and -not (Test-Path (Join-Path $script:root ".venv")) -and -not (Test-Path (Join-Path $script:root ".emerald")) -and -not (Test-Path (Join-Path $script:root "bin\cublas64_13.dll")) -and (Get-Toml) -eq "")
-        Check "and keeps the packs" ((Test-Pack "qwen4") -and (Test-Pack "muse"))
-        Check "it says what stays outside the folder" ($text -match "\.cache\\basalt" -and $text -match "\.config\\deskdive")
-        Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-RemoveModel")
-        Check "-RemoveModel deletes the links, not the source packs" (-not (Test-Pack "qwen4") -and -not (Test-Pack "qwen4" ".ngram") -and (Test-Path (Join-Path $packs $names["qwen4"])))
-    } finally { $script:root = $keep }
-}
-
+. (Join-Path $PSScriptRoot "scenarios-paths.ps1")
 . (Join-Path $PSScriptRoot "scenarios-idle.ps1")
 . (Join-Path $PSScriptRoot "proxy-scenarios.ps1")
 . (Join-Path $PSScriptRoot "tls-scenarios.ps1")
 . (Join-Path $PSScriptRoot "uv-scenarios.ps1")
 . (Join-Path $PSScriptRoot "video-scenarios.ps1")
+. (Join-Path $PSScriptRoot "scenarios-computer.ps1")
+. (Join-Path $PSScriptRoot "scenarios-fit.ps1")
+. (Join-Path $PSScriptRoot "scenarios-memory.ps1")
+. (Join-Path $PSScriptRoot "scenarios-port.ps1")
+. (Join-Path $PSScriptRoot "scenarios-onedrive.ps1")
+. (Join-Path $PSScriptRoot "scenarios-signing.ps1")
+. (Join-Path $PSScriptRoot "scenarios-answers.ps1")
 
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"
@@ -950,10 +934,7 @@ $script:stub = $null
 $script:stubExe = Join-Path $Work "stub-basalt.exe"
 $t0 = Get-Date
 try {
-    if ($StubEngine) {
-        Add-Type -OutputType ConsoleApplication -OutputAssembly $script:stubExe -TypeDefinition `
-            'public static class P { public static int Main(string[] a) { System.Console.WriteLine("stub engine: " + string.Join(" ", a)); return 0; } }'
-    }
+    Add-Type -OutputType ConsoleApplication -OutputAssembly $script:stubExe -TypeDefinition $script:stubEngineCode
     Write-Host "scratch: $Work"
     Write-Host "installer under test: $InstallerDir"
     New-Tree $script:root

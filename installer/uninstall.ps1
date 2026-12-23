@@ -54,14 +54,12 @@ if ($modelFiles.Count -gt 0 -or $leftoverItems.Count -gt 0) {
     elseif ($Yes) { $doRemoveModel = $false }
     else {
         $listTxt = if ($modelFiles.Count -gt 0) { ($modelFiles | ForEach-Object { Split-Path -Leaf $_ }) -join ", " } else { "cached/partial downloads" }
-        $a = Read-Host "Also delete model packs and download caches in models\ ($listTxt)? (Links only remove the link.) [y/N]"
-        $doRemoveModel = ($a -match '^[yY]')
+        $doRemoveModel = Read-YesNo "Also delete model packs and download caches in models\ ($listTxt)? (Links only remove the link.) [y/N]" $false
     }
     if ($doRemoveModel) { Say-Do "model packs and download caches in models\ WILL be deleted" } else { Say-Do "model packs in models\ will be kept" }
 }
 if (-not $Yes -and -not $DryRun -and -not $RemoveModel -and -not $KeepModel) {
-    $a = Read-Host "Continue? [y/N]"
-    if ($a -notmatch '^[yY]') { Write-Host "Cancelled. Nothing was changed."; if ($Pause) { Start-Sleep -Seconds 3 }; exit 0 }
+    if (-not (Read-YesNo "Continue? [y/N]" $false)) { Write-Host "Cancelled. Nothing was changed."; if ($Pause) { Start-Sleep -Seconds 3 }; exit 0 }
 }
 
 function Remove-Safe([string]$Path, [string]$Base, [switch]$Recurse) {
