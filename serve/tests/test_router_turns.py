@@ -50,9 +50,15 @@ class Machine:
 
     def ask(self, name, runs_s, then=None):
         """One request now, `runs_s` long; `then` runs at its end."""
-        turn = self.router.join(self.svcs[name])
+        turn = self.router.join(self.svcs[name], generation=True)
         self.waiting.append((turn, name, self.clock.now, runs_s, then))
         return turn
+
+    def loaded(self, name):
+        """Load a model and let it give the short replies after which the router knows it for one that gives such."""
+        for _ in range(router_turns.KNOWN):
+            self.ask(name, 1.0)
+        return self.run()
 
     def program(self, name, requests, runs_s, gap_s=0.1):
         """A program that sends its next request `gap_s` after the last reply."""
@@ -145,9 +151,7 @@ class Simulation(unittest.TestCase):
             self.assertLessEqual(m.waits["B"][0], router_turns.PASS_S + runs_s + router_turns.FOLLOW_UP_S + m.swap_s)
 
     def test_a_waiting_request_is_passed_at_most_so_often(self):
-        m = self.machine("A", "B", "C", slots=1)
-        m.ask("A", 1.0)
-        m.run(30)
+        m = self.machine("A", "B", "C", slots=1).loaded("A")
         m.program("A", 100, 0.01, gap_s=0.001)
         m.run(0.0001)
         b, c = m.ask("B", 1.0), m.ask("C", 1.0)
@@ -170,9 +174,7 @@ class Simulation(unittest.TestCase):
         """The case of the known issue: a 20 s reply runs, another model is asked for, then a short question comes."""
         waits = {}
         for strict in (True, False):
-            m = self.machine("A", "B", strict=strict)
-            m.ask("A", 1.0)
-            m.run(20)
+            m = self.machine("A", "B", strict=strict).loaded("A")
             m.ask("A", 20.0)
             m.at(1.0, lambda: m.ask("B", 1.0))
             m.at(2.0, lambda: m.ask("A", 1.0))
@@ -182,6 +184,63 @@ class Simulation(unittest.TestCase):
         self.assertEqual(waits[False][0], 0.0)
         self.assertEqual(waits[False][1], waits[True][1])    # it ended before the long reply: B waited no longer for it
 
+    def other_model_waits(self, m, *replies):
+        """How long a request for B waits that comes 1 s into the first of `replies`, a program's on A."""
+        def send(left):
+            if left:
+                m.ask("A", left[0], lambda: m.at(0.2, lambda: send(left[1:])))
+        send(replies)
+        m.at(1.0, lambda: m.ask("B", 1.0))
+        m.run()
+        return round(m.waits["B"][-1], 6)
+
+    def test_a_long_reply_does_not_go_ahead_on_a_model_not_known_for_short_ones(self):
+        """An agent that sends one step after the other on A: the other model waits for the step that runs, as in 1.2.0,
+        and not for a long one after it."""
+        for steps in ((5.0, 60.0, 5.0), (5.0, 300.0)):
+            m = self.machine("A", "B")
+            m.ask("A", 1.0)
+            m.run()
+            self.assertEqual(self.other_model_waits(m, *steps), 4.0 + m.swap_s)
+
+    def test_a_long_reply_beside_a_running_one_does_not_go_ahead_either(self):
+        m = self.machine("A", "B")
+        m.ask("A", 1.0)
+        m.run()
+        m.ask("A", 5.0)
+        m.at(1.0, lambda: m.ask("B", 1.0))
+        m.at(2.0, lambda: m.ask("A", 300.0))
+        m.run()
+        self.assertEqual(m.waits["B"], [4.0 + m.swap_s])
+
+    def test_one_long_reply_after_short_ones_holds_the_other_model_up_once(self):
+        """Nothing tells beforehand that a reply will be long. The one that goes ahead is finished first; from then on
+        the model has no request go ahead until its last RECENT replies are short again."""
+        m = self.machine("A", "B").loaded("A")
+        self.assertEqual(self.other_model_waits(m, 5.0, 300.0), 4.0 + 0.2 + 300.0 + m.swap_s)     # past PASS_S: no hold
+        m.loaded("A")
+        self.assertEqual(self.other_model_waits(m, 5.0, 300.0), 4.0 + m.swap_s)
+
+    def test_a_model_is_known_for_short_replies_again(self):
+        m = self.machine("A", "B")
+        m.ask("A", 300.0)
+        for _ in range(router_turns.RECENT - 1):
+            m.ask("A", 1.0)
+        m.run()                                              # the long one ends last
+        self.assertFalse(m.router._replies_short(m.svcs["A"]))
+        for i in range(router_turns.RECENT):
+            self.assertFalse(m.router._replies_short(m.svcs["A"]), i)
+            m.ask("A", 1.0)
+            m.run()
+        self.assertTrue(m.router._replies_short(m.svcs["A"]))
+
+    def test_only_replies_say_how_long_a_model_s_replies_are(self):
+        """Counting tokens or an embedding takes a turn too, of a few milliseconds."""
+        m = self.machine("A")
+        for _ in range(router_turns.RECENT):
+            m.router.leave(m.router.join(m.svcs["A"]))
+        self.assertFalse(m.router._replies_short(m.svcs["A"]))
+
     def test_one_program_that_changes_the_model_is_not_held_up(self):
         m = self.machine("A", "B")
         m.ask("A", 1.0, lambda: m.at(0.05, lambda: m.ask("B", 1.0, lambda: m.at(0.05, lambda: m.ask("A", 1.0)))))
@@ -189,12 +248,23 @@ class Simulation(unittest.TestCase):
         self.assertEqual([round(w, 6) for w in m.waits["A"] + m.waits["B"]], [m.swap_s] * 3)
 
     def test_the_change_waits_no_longer_than_the_follow_up_time(self):
-        m = self.machine("A", "B")
+        m = self.machine("A", "B").loaded("A")
         m.ask("A", 5.0)
-        m.run(m.swap_s + 1.0)
+        m.run(1.0)
         m.ask("B", 1.0)                                      # while A's last request runs, and no other comes
         m.run()
         self.assertAlmostEqual(m.waits["B"][0], 4.0 + router_turns.FOLLOW_UP_S + m.swap_s)
+
+    def test_a_clock_set_back_does_not_make_the_hold_longer(self):
+        m = self.machine("A", "B").loaded("A")
+        m.ask("A", 5.0)
+        m.run(1.0)
+        m.ask("B", 1.0)
+        m.run(4.0)                                           # A's reply has ended, the change is held for the next one
+        m.clock.now -= 3600
+        step, wait = m.router._next_swap()
+        self.assertIsNone(step)
+        self.assertLessEqual(wait, router_turns.FOLLOW_UP_S)
 
     def test_programs_that_pause_between_requests_pay_for_one_hold(self):
         ends = {}
@@ -206,21 +276,20 @@ class Simulation(unittest.TestCase):
         self.assertLessEqual(ends[False], ends[True] + 2 * router_turns.FOLLOW_UP_S)     # one for each model
 
     def test_a_load_asked_for_is_not_passed(self):
-        m = self.machine("A", "B")
+        m = self.machine("A", "B").loaded("A")
         m.ask("A", 5.0)
-        m.run(m.swap_s + 1.0)
+        begun = m.clock.now
+        m.run(1.0)
         m.router.preload(m.svcs["B"])                        # POST /v1/load
         late = m.ask("A", 1.0)
         m.run(1.0)
         self.assertNotEqual(late.state, GRANTED)
         m.run()
         self.assertEqual([name for _, name in m.swaps], ["A", "B", "A"])
-        self.assertAlmostEqual(m.swaps[1][0], START + m.swap_s + 5.0)       # as soon as the running reply ends
+        self.assertAlmostEqual(m.swaps[1][0], begun + 5.0)       # as soon as the running reply ends
 
     def test_a_sleeping_model_is_not_woken_to_go_ahead(self):
-        m = self.machine("A", "B")
-        m.ask("A", 1.0)
-        m.run()
+        m = self.machine("A", "B").loaded("A")
         m.ask("A", 30.0)
         m.run(1.0)
         m.ask("B", 1.0)
@@ -231,7 +300,8 @@ class Simulation(unittest.TestCase):
 class Served(Base):
     def test_a_short_question_is_answered_while_another_model_waits(self):
         a = self.engines["A"]
-        self.assertEqual(self.chat("A")[0], 200)
+        for _ in range(router_turns.KNOWN):
+            self.assertEqual(self.chat("A")[0], 200)
         with mock.patch.object(self.router, "_replica_slots", lambda replica: 2):
             a.release.clear()
             out = {}

@@ -85,8 +85,11 @@ it. A row of a model not checked yet carries the config's context alone.
 Clients wait through a swap; they do not get a 503 for it. A streamed response sends keep-alive comments every 10 s while it waits.
 
 - A request for the loaded model runs at once while nothing waits.
-- While a request waits for another model, later requests for the loaded one still go first if the model has a free slot. At most 8
+- While a request waits for another model, later requests for the loaded one still go first if the model has a free slot and its last
+  replies were short: at least 3 replies since the server started, and none of the last 8 longer than 15 s. At most 8
   go ahead of a waiting request, and only in its first 15 s, counted from the load of the model in its way. The rest queue behind it.
+- A reply that went ahead is finished first, however long it gets. Nobody knows that length beforehand, so after short replies one long
+  reply can still make the other model wait for its whole length. After that, none goes ahead until 8 short replies have followed.
 - When requests for the loaded model follow each other closely, the change waits up to 1 s after a reply for the next one. So two
   programs with two models do not cost a load for every request. A load asked for with `POST /v1/load` is not held up like this.
 - The head of the queue picks the next model; its swap starts when the running requests finish. A model that has loaded takes every
@@ -180,7 +183,8 @@ Requests that wait for their model's turn (a swap, or a model that must finish f
 - `max-queue` (server section or command line) is the most requests waiting. One more is answered at once with a `429` and
   `Retry-After`.
 - `queue-timeout` is the most seconds a request waits. Then it leaves the queue and is answered with a `503` and `Retry-After`. A
-  streamed request that already got keep-alive comments ends with an error event instead.
+  streamed request that already got keep-alive comments ends with an error event instead. The seconds run on while other replies finish or
+  [go ahead](#requests-and-turns) before the model changes, so leave room for a long one.
 - The error is OpenAI's shape (`"code": "rate_limit_exceeded"` or `"queue_timeout"`), and Anthropic's on `/v1/messages`
   (`rate_limit_error` or `overloaded_error`). The console prints `[server] queue    full: ...` or `[server] queue    timeout: ...`.
 - `/v1/status` and `/metrics` show `queue_limits` (the limits, the requests waiting, and the requests each limit answered), and the

@@ -5,8 +5,8 @@ the newcomer needs one of its cards (two models never share a card), or when the
 used idle one goes. A request holds a turn from before its model is used until its reply ends. Turns follow one rule, so
 mixed traffic cannot starve or thrash:
   * A request for a loaded model goes at once while no waiting request needs that model gone. Once one does, a few later
-    arrivals that can start at once still go first, limited in number and time; the rest queue behind that request
-    (`router_turns.py` has the limits).
+    arrivals that can start at once still go first, limited in number and time and only on a model whose last replies
+    were short; the rest queue behind that request (`router_turns.py` has the limits).
   * The first queued request whose model is not loaded decides the next swap. It starts when the models it ends have
     finished their running requests.
   * A model just loaded takes all the requests queued for it at that moment, in one batch.
@@ -72,13 +72,15 @@ def gib(mib: int) -> str:
 class Turn:
     """A request's place: waiting in the queue, then granted until it leaves. A preload holds nothing once granted;
     a `home` preload (home-model) also gives way to any request for another model queued before its load starts."""
-    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "session", "prefix", "home", "passed")
+    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "session", "prefix", "home", "passed",
+                 "granted")
 
     def __init__(self, svc, holds: bool = True, *, generation: bool = False, session: bytes | None = None, prefix: str = "",
                  home: bool = False):
         self.svc, self.holds, self.state, self.error, self.at = svc, holds, WAITING, None, time.time()
         self.home = home
         self.passed = 0                                 # the later requests that went ahead of it
+        self.granted = self.at                          # when it was let go
         self.replica, self.generation, self.session = svc, generation, session
         self.prefix = prefix[:POOL_PREFIX_CHARS]
 
@@ -107,6 +109,7 @@ class Router(RouterTurns, RouterStatus):
         self.busy = collections.Counter()               # each model's granted requests that have not left
         self.loaded_at: dict = {}                       # each loaded model's last load
         self.left_at: dict = {}                         # when each model's last request ended
+        self.reply_s: dict = {}                         # the seconds each model's last replies took
         self.no_follow_up: set = set()                  # the models a swap was last held for in vain
         self.slept: list = []                           # the models externally parked; no automatic turns until wake
         self.services = list(services)
@@ -413,6 +416,7 @@ class Router(RouterTurns, RouterStatus):
                 self.running -= 1
                 self.busy[turn.svc] -= 1
                 self.left_at[turn.svc] = time.time()
+                self._note_reply(turn)
                 if turn.generation and turn.svc in self.pools:
                     self.in_flight[turn.replica] -= 1
             elif turn.state == WAITING:
@@ -757,7 +761,7 @@ class Router(RouterTurns, RouterStatus):
                     recent.remove(turn.prefix)
                 recent.append(turn.prefix)
             self.in_flight[turn.replica] += 1
-        turn.state = GRANTED
+        turn.state, turn.granted = GRANTED, time.time()
         self.running += bool(turn.holds)
         self.busy[turn.svc] += bool(turn.holds)
         if turn.svc in self.active:

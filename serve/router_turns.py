@@ -1,6 +1,7 @@
 """Whose turn it is: the order in which the router lets requests go and changes the loaded model."""
 from __future__ import annotations
 
+import collections
 import time
 
 LEFT = "left"
@@ -8,12 +9,20 @@ LEFT = "left"
 # A change of model costs 6 to 14 s on a laptop, so a loaded model does a little more work before it goes. While a
 # request waits for another model, a later request for the loaded one still goes first when
 #   * it can start at once (the model has a free slot),
+#   * the model is known for short replies (below),
 #   * fewer than PASS_MAX requests went ahead of the waiting one, in its whole wait, and
 #   * the waiting one has waited less than PASS_S, counted from the load of the model that is in its way.
-# Both limits hold for each waiting request, so nobody starves: past either one the rule is strictly first come, first
-# served, and the change starts when the running replies end.
+# The two limits hold for each waiting request, so nobody starves: past either one the rule is strictly first come, first
+# served, and the change starts when the running replies end. They bound how many requests go ahead and when they start,
+# not how long they run: a reply that went ahead is finished first, however long it gets.
 PASS_MAX = 8
 PASS_S = 15.0
+# Nothing says beforehand how long a reply will be, so the model's last ones have to: requests go ahead only on a model
+# whose last RECENT replies, KNOWN of them at the least, all took LONG_S or less. One long reply can still go ahead after
+# short ones. It is then the last until RECENT short ones have followed it.
+LONG_S = 15.0
+RECENT = 8
+KNOWN = 3
 # A program that sends one request after the other has none in the queue between two of them. When another model's request
 # was already waiting while such a request ran, the change is held for this long after its end, for the next one to come.
 # A hold that was for nothing is the model's last, until requests for it follow each other that closely again.
@@ -42,10 +51,21 @@ class RouterTurns:
         """Whether turns for `svc` wait rather than go: it is leaving, or a request queued before its own needs it gone."""
         return self._leaving(svc) or self._wanting_out(svc) is not None
 
+    def _note_reply(self, turn) -> None:
+        """`turn` has ended: how long its reply took. Requests that generate nothing say nothing about replies."""
+        if turn.generation:
+            self.reply_s.setdefault(turn.svc, collections.deque(maxlen=RECENT)).append(time.time() - turn.granted)
+
+    def _replies_short(self, svc) -> bool:
+        """Whether the model's last replies were all short, and enough of them to tell."""
+        took = self.reply_s.get(svc, ())
+        return len(took) >= KNOWN and max(took) <= LONG_S
+
     def _patient(self, waiting, svc) -> bool:
         """Whether requests for the loaded `svc` may still go ahead of `waiting`."""
         since = max(waiting.at, self.loaded_at.get(svc, 0.0))
-        return waiting.holds and waiting.passed < PASS_MAX and time.time() - since < PASS_S
+        return (waiting.holds and waiting.passed < PASS_MAX and time.time() - since < PASS_S
+                and self._replies_short(svc))
 
     def _pass(self, svc) -> bool:
         """Let one request for `svc` go ahead of the one that waits for `svc` to leave, if the limits allow it; it is
@@ -65,7 +85,7 @@ class RouterTurns:
     def _follow_up_wait(self, waiting, victims) -> float:
         """The seconds the swap for `waiting` is still held for the next request of a program that uses a victim now."""
         now = time.time()
-        return max((self.left_at[v] + FOLLOW_UP_S - now for v in victims
+        return max((min(self.left_at[v] + FOLLOW_UP_S - now, FOLLOW_UP_S) for v in victims
                     if v not in self.no_follow_up and waiting.at < self.left_at.get(v, 0.0) and self._patient(waiting, v)),
                    default=0.0)
 
