@@ -45,7 +45,7 @@ exists. With a model file in the settings, its own folder is the one reported; `
 | `driver` | the NVIDIA driver is present, gives CUDA 13 and is not older than `driver.min` | never |
 | `gpu` | a Blackwell card of this build's compute capability is visible | never |
 | `cublas` | the cuBLAS library loads | never |
-| `video` | FFmpeg 6, 7, 8 or 9 loads for video input | when FFmpeg is not found or fails to load |
+| `video` | FFmpeg 6, 7, 8 or 9 loads for video input | never: without FFmpeg it says that video input is off, and why |
 | `ram` | the RAM the process can get | less than 8 GiB available |
 | `python` | the interpreter and the packages `uv.lock` pins | never |
 | `config`, `model`, `port` | the config file reads, the model files exist, the server's port is free or held by a running Basalt server | never |
