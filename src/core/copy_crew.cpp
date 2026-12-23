@@ -1,7 +1,7 @@
 // src/core/copy_crew.cpp - see copy_crew.hpp.
 #include "basalt/core/copy_crew.hpp"
 
-#include "basalt/platform/cpu.hpp"
+#include "basalt/platform/compiler.hpp"
 
 #include <algorithm>
 #include <cstring>
