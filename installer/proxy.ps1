@@ -245,24 +245,28 @@ public sealed class ProxyRelay : IDisposable {
         while (at < b.Length) { if ((got = s.Read(b, at, b.Length - at)) <= 0) throw new IOException("cut off"); at += got; }
         return b;
     }
-    // Reads the page that comes with a 407. False: the connection cannot be used on.
+    // Reads the page that comes with a 407. False: the connection cannot be used on. True does not mean that it can: HTTP/1.0
+    // closes without saying so, and some proxies of HTTP/1.1 do as well (see `again` in Serve).
     static bool SkipBody(Stream s, List<string> head, bool noBody) {
         bool close = Regex.IsMatch(Value(head, "Connection") + Value(head, "Proxy-Connection"), "close", RegexOptions.IgnoreCase);
         long n;
         if (noBody) return !close;
-        if (Value(head, "Transfer-Encoding").ToLowerInvariant().Contains("chunked")) {
-            while (true) {
-                string l = "";
-                for (int c; (c = s.ReadByte()) != '\n'; l += (char)c) if (c < 0 || l.Length > 100) return false;
-                n = Convert.ToInt64(l.Split(';')[0].Trim(), 16);
-                ReadBytes(s, n + 2);      // a trailer after the last one is not expected on a 407
-                if (n == 0) return !close;
+        try {
+            if (Value(head, "Transfer-Encoding").ToLowerInvariant().Contains("chunked")) {
+                while (true) {
+                    string l = "";
+                    for (int c; (c = s.ReadByte()) != '\n'; l += (char)c) if (c < 0 || l.Length > 100) return false;
+                    n = Convert.ToInt64(l.Split(';')[0].Trim(), 16);
+                    ReadBytes(s, n + 2);      // a trailer after the last one is not expected on a 407
+                    if (n == 0) return !close;
+                }
             }
-        }
-        if (!long.TryParse(Value(head, "Content-Length"), out n)) return false;
-        ReadBytes(s, n);
+            if (!long.TryParse(Value(head, "Content-Length"), out n)) return false;
+            ReadBytes(s, n);
+        } catch (IOException) { return false; }      // the page was cut off; its head says all that is needed
         return !close;
     }
+    static bool TimedOut(IOException e) { SocketException s = e.InnerException as SocketException; return s != null && s.SocketErrorCode == SocketError.TimedOut; }
 
     // The next Proxy-Authorization for this 407, or null when there is none left to try.
     static string SignIn(List<string> answer, bool sameConnection, NetworkCredential user, string host, List<string> tried, ref WindowsSignIn windows) {
@@ -296,7 +300,7 @@ public sealed class ProxyRelay : IDisposable {
     static List<string> Answer(string status) { return new List<string>(new string[] { "HTTP/1.1 " + status, "Content-Length: 0", "Connection: close" }); }
 
     void Serve(TcpClient client) {
-        TcpClient up = null; WindowsSignIn windows = null; Stream c = null; bool holding = false;
+        TcpClient up = null; WindowsSignIn windows = null; Stream c = null; bool holding = false, told = false;
         try {
             Keep(client); c = client.GetStream();
             List<string> head = ReadHead(c);
@@ -326,32 +330,39 @@ public sealed class ProxyRelay : IDisposable {
                 head.Add("Proxy-Connection: Keep-Alive");
                 if (!tunnel) head.Add("Connection: Keep-Alive");
                 List<string> tried = new List<string>(); string who = "";
+                bool again = false;      // no answer: once more on a new connection, because the proxy may have closed this one after its 407
                 while (true) {
-                    if (up == null) up = Keep(new TcpClient(via.DnsSafeHost, via.Port));
+                    if (up == null) { up = Keep(new TcpClient(via.DnsSafeHost, via.Port)); again = false; }
                     List<string> h = new List<string>(head);
                     if (who != "") h.Add("Proxy-Authorization: " + who);
                     Stream u = up.GetStream();
-                    Send(u, h, body);
-                    answer = ReadHead(u);
-                    if (answer == null) throw new IOException("the proxy closed the connection");
+                    try { Send(u, h, body); answer = ReadHead(u); }
+                    catch (IOException e) { if (!again || TimedOut(e)) throw; answer = null; }
+                    if (answer == null) {
+                        if (!again) throw new IOException("the proxy closed the connection");
+                        Drop(up); up = null; continue;
+                    }
                     if (!Regex.IsMatch(answer[0], @"^HTTP/1\.\d 407")) break;
                     bool usable = SkipBody(u, answer, first[0] == "HEAD");
+                    int turns = tried.Count;
                     who = SignIn(answer, usable, route.GetCredential(via, ""), via.DnsSafeHost, tried, ref windows);
                     if (who == null) { Refused = true; Send(c, Answer("407 Proxy Authentication Required"), null); return; }
                     if (!usable) { Drop(up); up = null; }
+                    again = tried.Count > turns;      // a sign-in begins; one in its middle belongs to this connection
                 }
                 letIn = true;
                 if (holding) { Monitor.Exit(gate); holding = false; }
             }
             if (tunnel && (answer == null || Regex.IsMatch(answer[0], @"^HTTP/1\.\d 2"))) answer = new List<string>(new string[] { "HTTP/1.1 200 Connection established" });
             else if (answer != null) { answer = Without(answer, "Connection", "Proxy-Connection", "Keep-Alive"); answer.Add("Connection: close"); }
+            told = true;
             if (answer != null) Send(c, answer, null);
             client.ReceiveTimeout = 0; up.ReceiveTimeout = 0;
             TcpClient far = up;
             Begin(delegate { Pump(client, far); try { far.Client.Shutdown(SocketShutdown.Send); } catch (Exception) { } });
             Pump(up, client);
         } catch (Exception) {
-            try { if (up == null && c != null) Send(c, Answer("502 Bad Gateway"), null); } catch (Exception) { }
+            try { if (!told && c != null) Send(c, Answer("502 Bad Gateway"), null); } catch (Exception) { }
         } finally {
             if (holding) Monitor.Exit(gate);
             if (windows != null) windows.Dispose();
@@ -443,7 +454,7 @@ function Invoke-Uv([string]$Uv, [string[]]$Arguments) {
     $ErrorActionPreference = "Continue"      # uv writes all it says to stderr
     $names = "UV_SYSTEM_CERTS", "UV_NATIVE_TLS", "SSL_CERT_FILE", "SSL_CERT_DIR"; $old = @{}      # UV_NATIVE_TLS: the first one's name in older versions
     foreach ($k in $names) { $old[$k] = [Environment]::GetEnvironmentVariable($k) }
-    $said = @{ Certificate = $false }
+    $said = @{ Certificate = $false }; $script:CertRefused = $false
     $run = {
         & $Uv @Arguments 2>&1 | ForEach-Object {
             $line = "$_"; if ($line -eq "System.Management.Automation.RemoteException") { $line = "" }      # an empty line

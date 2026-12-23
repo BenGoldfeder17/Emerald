@@ -10,6 +10,9 @@ The log has a line for each request: `<method> <address> <status> <sign-in>`. Wh
 With `--inspect <file.pem>` at the end (only with sign-in "none") it opens HTTPS as the proxies of some companies do: it answers for every
 site with the certificate and key of that file, reads the requests and asks the real site (a .test name: this computer, by http).
 The log then has `TLS <host> trusted|refused -` for each connection and `<method> https://<host>/<path> <status> -` for each request.
+
+With `--closes 1.0` (or 1.1) at the end it answers in that version of HTTP and closes the connection after a 407 without saying so, but not
+in the middle of a Windows sign-in, which belongs to one connection.
 """
 import base64
 import ctypes
@@ -26,6 +29,10 @@ INSPECT = None
 if "--inspect" in sys.argv:
     INSPECT = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     INSPECT.load_cert_chain(sys.argv.pop())
+    sys.argv.pop()
+CLOSES = ""
+if "--closes" in sys.argv:
+    CLOSES = sys.argv.pop()
     sys.argv.pop()
 PORT, LOG, SIGN_IN = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 NAME, PASSWORD = (sys.argv[4:] + ["", ""])[:2]
@@ -82,7 +89,7 @@ class Whole:
 
 
 class Proxy(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+    protocol_version = f"HTTP/{CLOSES or '1.1'}"
     inside = None             # (host, port) of the site whose HTTPS connection was opened
     signed_in = ""            # of this connection, as NTLM and Negotiate mean it
     windows = None
@@ -105,9 +112,13 @@ class Proxy(BaseHTTPRequestHandler):
         for o in OFFERS:
             self.send_header("Proxy-Authenticate", 'Basic realm="test"' if o == "Basic" else f"{o} {token}".strip())
         self.send_header("Content-Length", str(len(body)))
+        if CLOSES and token:
+            self.send_header("Proxy-Connection", "keep-alive")       # .NET goes on over HTTP/1.0 only when it is said
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
+        if CLOSES:
+            self.close_connection = not token
 
     def let_in(self) -> bool:
         if not OFFERS or self.signed_in:

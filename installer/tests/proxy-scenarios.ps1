@@ -8,11 +8,13 @@ $script:proxyBat = Join-Path $Work "through-proxy.ps1"
 
 # Runs $Body with the proxy up, the renamed addresses in the installer and the cuBLAS stand-ins in the stub.
 # -Inspect <file.pem>: the proxy opens HTTPS with this certificate, and the renamed addresses are https.
-function With-Proxy([string]$SignIn, [scriptblock]$Body, [string]$Name = "", [string]$Password = "", [switch]$NoCublas, [string]$Inspect = "") {
+# -Closes 1.0|1.1: it speaks that HTTP and closes the connection after a 407 without saying so.
+function With-Proxy([string]$SignIn, [scriptblock]$Body, [string]$Name = "", [string]$Password = "", [switch]$NoCublas, [string]$Inspect = "", [string]$Closes = "") {
     if (Test-Path -LiteralPath $script:proxyLog) { Remove-Item -LiteralPath $script:proxyLog -Force }
     $a = "-I `"$(Join-Path $PSScriptRoot 'proxy_server.py')`" $($script:proxyPort) `"$($script:proxyLog)`" $SignIn"
     if ($Name) { $a += " `"$Name`" `"$Password`"" }
     if ($Inspect) { $a += " --inspect `"$Inspect`"" }
+    if ($Closes) { $a += " --closes $Closes" }
     $http = $(if ($Inspect) { "https" } else { "http" })
     $p = Start-Process -FilePath (Join-Path $script:root ".venv\Scripts\python.exe") -ArgumentList $a -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $logs "proxy.err")
     $file = Join-Path $script:root "installer\install.ps1"; $was = [IO.File]::ReadAllText($file)
@@ -110,6 +112,38 @@ Scenario "proxy-refused" {
         try { Install @("-SkipModel", "-NonInteractive") @() $e } finally { [IO.File]::WriteAllText($stampFile, $stamp) }
         Check "the Python packages" ($code -eq 1 -and (& $script:adviceShown) -and (Test-Plain))
         Check "for which uv opens many connections: only the first one tries to sign in" (@((Get-Proxied) -split "`n" | Where-Object { $_ -match "files\.pythonhosted\.org" }).Count -in 1, 2, 3)
+    }
+}
+# Proxies that end the connection with the 407: HTTP/1.0 does it by default, and some do it without a "Connection: close".
+Scenario "proxy-closes-after-407" {
+    $t = Join-Path $Work "proxy-closes.ps1"
+    [IO.File]::WriteAllText($t, @'
+param([string]$Installer, [string]$Url, [string]$File)
+. (Join-Path $Installer "common.ps1"); . (Join-Path $Installer "proxy.ps1")
+$ErrorActionPreference = "Continue"
+if (-not $env:HTTP_PROXY) { [Net.WebRequest]::DefaultWebProxy = New-Object Net.WebProxy($env:TEST_WINDOWS_PROXY) }
+try { Get-Download $Url $File 5; Write-Output "net = $([IO.File]::ReadAllText($File))" } catch { Write-Output "net failed: $($_.Exception.Message)" }
+Invoke-ThroughProxy {
+    Write-Output "plain = $(& curl.exe -q -sS --max-time 20 -x $env:HTTP_PROXY $Url 2>&1) ($LASTEXITCODE)"
+    Write-Output "tunnel = $(& curl.exe -q -sS --max-time 20 -p -x $env:HTTP_PROXY $Url 2>&1) ($LASTEXITCODE)"
+}
+Write-Output "refused = $script:ProxyRefused"
+'@)
+    $asked = @("-Installer", (Join-Path $script:root "installer"), "-Url", "http://hub.test:$StubPort/hello.txt", "-File", (Join-Path $Work "hello.txt"))
+    [IO.File]::WriteAllText((Join-Path $serveDir "hello.txt"), "hello")
+    foreach ($version in "1.0", "1.1") {
+        foreach ($kind in "basic", "ntlm", "negotiate") {
+            With-Proxy $kind -Name "user" -Password "pass" -Closes $version {
+                $e = New-ProxyEnv $(if ($kind -eq "basic") { "user:pass" })
+                if ($kind -ne "basic") { $e.TEST_WINDOWS_PROXY = $e.HTTP_PROXY; $e.HTTP_PROXY = ""; $e.HTTPS_PROXY = "" }
+                Invoke-Script $t $asked @() $e
+                Check "HTTP/$version, ${kind}: .NET, a plain request and a tunnel get through" ($text -match "net = hello" -and $text -match "plain = hello \(0\)" -and $text -match "tunnel = hello \(0\)" -and $text -match "refused = False")
+            }
+        }
+        With-Proxy "deny-basic" -Closes $version {
+            Invoke-Script $t $asked @() (New-ProxyEnv "user:pass")
+            Check "HTTP/${version}: a wrong password ends in a refusal, and the relay sends it once" ($text -match "net failed: The proxy" -and $text -match "refused = True" -and $text -notmatch "= hello" -and [regex]::Matches((Get-Proxied), " 407 ").Count -eq 4)      # .NET and the relay: once without it, once with it
+        }
     }
 }
 # From the internet, about 40 MB: uv itself and the Python packages, both by https, so through CONNECT.
