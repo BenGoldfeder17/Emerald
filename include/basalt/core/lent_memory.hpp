@@ -37,6 +37,7 @@ public:
         const std::lock_guard<std::mutex> lk(mu_);
         give_ = give;
         self_ = self;
+        held_ = true;
     }
     /// Ends the holder's part; no call into it runs any more.  It still takes what it holds off the count itself.
     void clear_holder(void* self) {
@@ -44,13 +45,14 @@ public:
         if (self_ != self) return;
         give_ = nullptr;
         self_ = nullptr;
+        held_ = false;
     }
     uint64_t bytes() const { return bytes_.load(std::memory_order_relaxed); }
     void add(uint64_t b) { bytes_.fetch_add(b); }
     void sub(uint64_t b) { bytes_.fetch_sub(b); }
 
     void wanted(uint64_t b, LentAsk how) {
-        if (bytes() == 0 || own()) return;
+        if (!held_.load(std::memory_order_relaxed) || own()) return;
         const std::lock_guard<std::mutex> lk(mu_);
         if (give_ != nullptr) give_(self_, b, how);
     }
@@ -69,6 +71,7 @@ private:
     std::mutex mu_;
     Give give_ = nullptr;
     void* self_ = nullptr;
+    std::atomic<bool> held_{false};   // there is a holder
     std::atomic<uint64_t> bytes_{0};
 };
 

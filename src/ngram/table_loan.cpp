@@ -83,6 +83,7 @@ void TableLoan::give_back(uint64_t bytes) {
 
 void TableLoan::want(uint64_t bytes, core::LentAsk how) {
     const std::lock_guard<std::mutex> lk(take_mu_);
+    ++takes_;
     if (from_ == bytes_) return;
     const bool refused = how == core::LentAsk::Refused;
     const int64_t need = (int64_t) (bytes + o_.keep), taken = how == core::LentAsk::Ready ? 0 : (int64_t) bytes;
@@ -116,9 +117,15 @@ void TableLoan::want(uint64_t bytes, core::LentAsk how) {
 }
 
 bool TableLoan::fill_next() {
+    // what was taken since shows in the free memory once the device has caught up (not under the lock: takers go on)
+    if (const uint64_t n = takes_.load(); n != settled_takes_) {
+        ops_.settle();
+        settled_takes_ = n;
+    }
     uint64_t at = 0, end = 0;
     {
         const std::lock_guard<std::mutex> lk(take_mu_);
+        if (takes_.load() != settled_takes_) return false;   // someone took some meanwhile
         const Clock::time_point t = Clock::now();
         if (from_ == 0 || std::chrono::duration<double>(t - gave_at_).count() < o_.calm_s) return false;
         end = from_;

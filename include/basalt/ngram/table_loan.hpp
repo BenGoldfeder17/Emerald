@@ -107,6 +107,8 @@ private:
     std::atomic<uint64_t> held_{0};
     std::atomic<int64_t> read_at_ns_{0};         // the last reader
     std::atomic<int> fetching_{0};
+    std::atomic<uint64_t> takes_{0};             // calls of `want`
+    uint64_t settled_takes_ = 0;                 // the filler's: the takes its reading of the free memory knows of
 
     std::mutex take_mu_;                         // guards what follows: one taker, or the filler between two pieces
     uint64_t from_;                              // held: [from_, bytes_), whole pieces

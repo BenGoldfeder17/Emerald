@@ -167,6 +167,21 @@ void a_take_during_a_fill() {
     check("a piece that was not read is no piece", !loan.fill_next() && loan.first_row() == row_at(10 * MiB) && f.backed.size() == 1);
 }
 
+void takes_not_shown_yet() {
+    Fake f;
+    f.free = 9 * (int64_t) MiB;
+    int64_t hidden = 0;   // taken, and in the free memory only once the device has caught up
+    LoanOps ops = f.ops();
+    ops.settle = [&] {
+        f.free -= hidden;
+        hidden = 0;
+    };
+    TableLoan loan(kRows, kRow, options(), ops);
+    loan.want(4 * MiB, LentAsk::Take);
+    hidden = 4 * (int64_t) MiB;
+    check("no filling into memory that was just taken", !loan.fill_next() && f.filled.empty());
+}
+
 void readers_come_first() {
     Fake f;
     f.free = 17 * (int64_t) MiB;
@@ -198,9 +213,9 @@ void the_engines_way() {
     basalt::core::LentMemory& m = basalt::core::LentMemory::get();
     static uint64_t asked = 0;
     int self = 0;
-    m.set_holder([](void*, uint64_t b, LentAsk) { asked += b; }, &self);
     basalt::core::device_memory_wanted(7);
-    check("nobody is asked while nothing is held", asked == 0);
+    check("nobody is asked without a holder", asked == 0);
+    m.set_holder([](void*, uint64_t b, LentAsk) { asked += b; }, &self);
     m.add(100);
     basalt::core::device_memory_wanted(7);
     {
@@ -232,6 +247,7 @@ int main() {
     said_ahead();
     waits_for_a_prompt();
     a_take_during_a_fill();
+    takes_not_shown_yet();
     readers_come_first();
     the_rows_left();
     the_engines_way();
