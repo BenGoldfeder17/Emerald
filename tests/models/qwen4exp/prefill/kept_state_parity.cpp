@@ -39,6 +39,9 @@ template <class T> T* dev(const std::vector<T>& v) {
     T* d = nullptr;
     ck(cudaMalloc(&d, v.size() * sizeof(T)), "cudaMalloc");
     ck(cudaMemcpy(d, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice), "copy in");
+    // the call may return before the bytes are there, and the stream under test does not wait for the default one: zeros of a
+    // buffer that landed late were taken for the state kept in it
+    ck(cudaStreamSynchronize(nullptr), "landed");
     return d;
 }
 template <class T> T* zeros(size_t n) { return dev(std::vector<T>(n)); }
