@@ -57,6 +57,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "common.ps1")
 . (Join-Path $PSScriptRoot "install-lib.ps1")
 . (Join-Path $PSScriptRoot "install-checks.ps1")
+. (Join-Path $PSScriptRoot "install-fit.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -131,6 +132,7 @@ if (Test-Path -LiteralPath $cfgPath) {
     }
 }
 if (Test-Path -LiteralPath $generatedPath) { try { $generated = Read-Config $generatedPath } catch { } }
+$facts = Get-ComputerFacts; $gpu = Select-Gpu $facts      # what this computer is (common.ps1), and the GPU Emerald uses (install-fit.ps1)
 $onDiskText = if ($current -ne $null) { ConvertTo-PlainJson $current } else { "" }
 
 # The download's own config over an installed folder (unzipped again to repair or update it): what was installed comes back.
@@ -140,6 +142,9 @@ if ($pristine -and $generated -ne $null -and -not $ResetConfig) {
     $current = Read-Config $generatedPath
     Say-Warn "basalt_config.json is the one of the download again, as after unzipping it over this folder. The installed models and the installer's settings are put back; changes you had made by hand are only in a basalt_config.json.bak-<time>, if there is one."
 }
+# Before the first run it stands for what the installer wrote last: its numbers are nobody's choice.
+$firstRun = $pristine -and $generated -eq $null
+if ($firstRun) { $generated = Read-Config $shippedCfg }
 
 # In a file with one model and no record of ours (the shipped presets have this shape) the model's own settings may stand
 # under "engine". They mean the same in its entry, and there they do not spread to the models added now.
@@ -203,6 +208,7 @@ if ($modelsAsked) {
         Write-Host ("  [{0}] {1}{2}" -f $m.Number, $m.Label, $tag) -ForegroundColor White
         Write-Host ("      Size: {0}  |  {1}" -f $m.SizeText, $ddTag)
         Write-Host ("      {0}" -f $m.Summary) -ForegroundColor DarkGray
+        if ((Get-Fit $m) -in "no", "tight") { Write-Host "      GPU memory: $(Get-FitText $m)" -ForegroundColor Yellow }
     }
     Write-Host ""
     if ($served.Count -gt 0) {
@@ -229,6 +235,7 @@ if ($RemoveModel.Count -gt 0 -and $served.Count -eq 0 -and $picks.Count -eq 0) {
 # The picks join in the order of preference, after what is there. (Catalog order when they are fetched: the abliterated
 # Qwen4 is built from the standard one.)
 function Add-Picks {
+    Confirm-Fit      # install-fit.ps1: asks about a model that does not fit the GPU's share of memory
     foreach ($k in $script:HomeOrder) {
         foreach ($m in $picks) {
             if ($m.Key -ne $k -or (Get-Served $m) -ne $null) { continue }
@@ -237,7 +244,9 @@ function Add-Picks {
         }
     }
 }
+$hadPicks = $picks.Count -gt 0
 Add-Picks
+if ($hadPicks -and $served.Count -eq 0) { Stop-Install "No model is left to install. Nothing was changed." }
 
 # DeskDive: on when asked for, else as it was.
 $deskDiveWas = ($state -ne $null -and [bool]$state.deskdive) -or ($state -eq $null -and (Test-Path -LiteralPath $deskdiveToml))
@@ -267,7 +276,8 @@ if ($enableDeskDive -and @(Get-Sighted).Count -eq 0) {
     Say-Warn "DeskDive needs a model that can see, and none is installed or picked (Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano)."
     if ($deskDiveAsked -and (Read-Host "Add #1 (Qwen4-35B-A3B) for DeskDive? [Y/n]") -notmatch '^\s*[nN]') {
         [void](Add-Pick "qwen4"); Add-Picks
-    } else {
+    }
+    if (@(Get-Sighted).Count -eq 0) {
         Say-Warn "DeskDive stays off. Add one of these models, then run the installer with -DeskDive."
         $enableDeskDive = $false
     }
@@ -392,7 +402,7 @@ if ($served.Count -eq 0) {
         if ($picks.Contains($_.Model)) { "$n (picked)" } else { "$n (installed)" }
     }) -join ", "))
 }
-if (-not $pristine -or $generated -ne $null) {      # the download's own config names a Qwen4 that nobody has installed yet
+if (-not $firstRun) {      # the download's own config names a Qwen4 that nobody has installed yet
     foreach ($l in $lost) {
         if ($l.Model -ne $null -and (Get-Served $l.Model) -ne $null) { continue }
         Say-Warn "'$($l.Now['model'])' is in basalt_config.json but not on the disk; its entry is taken out. Pick the model again to download it."
@@ -412,7 +422,8 @@ Write-Host ""
 Write-Host "Step 1: checking this computer" -ForegroundColor Cyan
 $fatal = $false
 
-Test-Computer (Get-ComputerFacts)      # common.ps1 finds out, install-checks.ps1 judges
+Test-Computer $facts      # install-checks.ps1 judges what common.ps1 found out
+if (-not $fatal) { Test-ModelsFit }
 
 # What is still to do for each pack, and the disk space it takes: what is there already, partial downloads, hard links,
 # the abliterated delta, the checkpoint Cascade-3 is converted from, and the table copy the engine writes at the first start.
@@ -759,6 +770,8 @@ if ($served.Count -eq 0) {
         $new = New-Entry $s $isHome
         [void]$newEntries.Add($new)
         $forced = @($s.Forced)
+        $wrong = if ($s.Now -ne $null) { Get-WrongGpu $s.Now["gpu"] }
+        if ($wrong -ne $null) { $forced += "gpu"; Say-Warn "`"gpu`" of $(Get-ServedName $s) named GPU $($wrong.Index), $($wrong.Name), which cannot run Emerald. It is $(Get-GpuNumber) now." }
         if ($s -eq $deskDiveItem -and ($s.Now -eq $null -or -not $s.Now["vision"] -or $s.Now["vision"] -eq "off")) { $forced += Get-VisionKeys $s }
         if ($s.Now -ne $null -and -not $s.Now["alias"]) { $forced += "alias" }
         if ($isHome -and $homeNow -and (Get-ServedName $s) -cne $homeNow) { $forced += "idle-unload" }
@@ -773,7 +786,7 @@ if ($served.Count -eq 0) {
     $newEngine = [ordered]@{
         "vram-reserve-mib"            = 1024
         "ram-reserve-mib"             = 4096
-        "conversation-cache-mib"      = 2048
+        "conversation-cache-mib"      = (Get-CacheMiB)
         "conversation-cache-disk-mib" = $diskCache * 1024
         "gpu-wait"                    = "lazy"
     }
@@ -795,6 +808,7 @@ if ($served.Count -eq 0) {
         engine  = (Merge-Settings $nowEngine $wasEngine $newEngine $forcedEngine)
         server  = (Merge-Settings $nowServer $wasServer $newServer @("home-model"))
     }
+    Show-ShareSettings
     $newText = (ConvertTo-PlainJson $finalCfg) + "`r`n"
     $nowText = $onDiskText + "`r`n"
     $what = "{0} model(s){1}" -f $entries.Count, $(if ($entries.Count -gt 1) { ", home model $homeName" } else { ": $homeName" })

@@ -1,7 +1,7 @@
 # install-checks.ps1 - what install.ps1 checks: this computer before anything is downloaded (step 1), and the finished
 # installation (step 6), with the last screen that follows from it. Dot-sourced after install-lib.ps1; ASCII only, Windows
 # PowerShell 5.1. It reads install.ps1's variables: $root, $exe, $served, $enableDeskDive, $deskdiveExe, $deskdiveToml,
-# $modelPlan, $IgnoreChecks; and sets $script:fatal.
+# $modelPlan, $IgnoreChecks, $gpu; and sets $script:fatal. What the GPU's share of memory means is in install-fit.ps1.
 
 # ---------------------------------------------------------------- step 1: the computer
 # A finding that stops the installation, unless -IgnoreChecks was given: for what Emerald cannot work with, as far as we know.
@@ -40,12 +40,11 @@ function Test-DriverAndGpu($Facts) {
         $script:fatal = $true
         return
     }
-    $g = $Facts.Gpus[0]
+    $g = $script:gpu
     Say-Ok ("GPU: {0}, driver {1}" -f $g.Name, $Facts.Driver)
     if ($age -eq $null) { Say-Warn "The driver's version '$($Facts.Driver)' could not be compared. Emerald needs $($script:MinDriver) or newer." }
-    $gpuGB = [double]$g.MemoryMiB / 1024
-    if ($gpuGB -lt 32) { Say-Warn ("The GPU can use only {0:N1} GB of memory. Emerald's default setup wants about 32 GB or more; it may not load. On N1X laptops the share is set in the BIOS or NVIDIA Control Panel." -f $gpuGB) }
-    else { Say-Ok ("GPU memory share: {0:N1} GB" -f $gpuGB) }
+    Show-GpuChoice $Facts
+    Say-Ok "GPU memory share: $(Format-Share (Get-ShareMiB))"
     Test-EngineOnComputer $Facts $fix
 }
 
@@ -115,6 +114,7 @@ function Test-Installation {
             $cfgLines = @($script:nativeLines | Where-Object { $_ -notmatch ': note: ' })
         }
     } finally { Pop-Location }
+    if ($cfgExit -eq 0 -and $doc.Report -ne $null) { Test-MemoryPlans }
 
     if ($doc.Report -eq $null) {
         Say-Warn "doctor did not finish; read its output above"

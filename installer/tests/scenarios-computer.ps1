@@ -139,7 +139,8 @@ Scenario "double-click-exit-code" {
 $script:stubEngineCode = @'
 // a stand-in for basalt.exe and deskdive.exe in run-scenarios.ps1. It answers `doctor` in both forms (lines
 // and --json) and `config check`. EMERALD_TEST_ENGINE names what is wrong, separated by ";": the id of a doctor check
-// (driver, gpu, cublas, python, port), config-check, deskdive, dll-missing, no-report or crash-with-config.
+// (driver, gpu, cublas, python, port), config-check, deskdive, dll-missing, no-report or crash-with-config; plan-no,
+// plan-busy (other programs hold the GPU's memory) and plan-none for what --gpu-plan answers.
 using System;
 using System.Collections.Generic;
 
@@ -161,6 +162,14 @@ public static class P {
             if (!wrong.Contains("config-check")) return 0;
             Console.Error.WriteLine("basalt_config.json: engine: --not-a-setting is not an engine flag");
             return 1;
+        }
+        if (all.Contains("--gpu-plan")) {
+            if (wrong.Contains("plan-none")) { Console.WriteLine("{\"memory\":null,\"memory_reason\":\"no dry run\"}"); return 0; }
+            bool busy = wrong.Contains("plan-busy"), no = busy || wrong.Contains("plan-no");
+            Console.WriteLine("{\"error\":\"\",\"memory\":{\"verdict\":\"" + (no ? "no" : "fits") + "\",\"why\":\"" +
+                (no ? "museglimmer: out of device memory for 18985 MiB of weights, " + (busy ? "3634" : "35000") + " MiB are free" : "") +
+                "\",\"cards\":[{\"free\":" + (busy ? "3810525184" : "36700160000") + ",\"total\":39191576576}]}}");
+            return 0;
         }
         if (a.Length == 0 || a[0] != "doctor") { Console.WriteLine("stub engine: " + all); return 0; }
         if (wrong.Contains("no-report")) { Console.WriteLine("stub engine: " + all); return 0; }

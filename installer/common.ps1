@@ -13,6 +13,9 @@ $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 #   DeskDive       the model can see, so DeskDive can use it; DeskDiveNote is what the menu says about its speed there
 #   Vision         image input on by default; VisionCost is what it takes while no image is read
 #   VisionBudget   resident-budget-gib with image input on, ResidentBudget without (0: the engine's own choice)
+#   Share          the GPU's share of memory in MiB, at 262,144 tokens and four conversations (install-fit.ps1). Least: it
+#                  starts from here on. Good: from here on nothing is missing; Tight says what is below it. Whole: everything
+#                  the engine can keep on the card, its reserve included; Talk: one full conversation (0: they share one)
 $script:ModelCatalog = @(
     [ordered]@{
         Key             = "qwen4"
@@ -40,6 +43,7 @@ $script:ModelCatalog = @(
         Spec            = 64
         ResidentBudget  = 6
         VisionBudget    = 6
+        Share           = @{ Least = 10240; Good = 30720; Whole = 34300; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly" }
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -73,6 +77,7 @@ $script:ModelCatalog = @(
         Spec            = 64
         ResidentBudget  = 6
         VisionBudget    = 6
+        Share           = @{ Least = 10240; Good = 30720; Whole = 34300; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly" }
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -101,6 +106,7 @@ $script:ModelCatalog = @(
         Spec            = 64
         ResidentBudget  = 0
         VisionBudget    = 0
+        Share           = @{ Least = 24576; Good = 27648; Whole = 21170; Talk = 1958; Tight = "with less there is room for one long conversation at a time; others wait in RAM" }
         ReasoningEffort = "low"
     },
     [ordered]@{
@@ -129,6 +135,7 @@ $script:ModelCatalog = @(
         Spec            = 0
         ResidentBudget  = 6
         VisionBudget    = 2
+        Share           = @{ Least = 12288; Good = 32768; Whole = 0; Talk = 0; Tight = "with less, more of its experts come from RAM and the SSD, and it answers more slowly than the figures in README.md" }
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -158,6 +165,7 @@ $script:ModelCatalog = @(
         Spec            = 0
         ResidentBudget  = 0
         VisionBudget    = 0
+        Share           = @{ Least = 10240; Good = 25600; Whole = 19930; Talk = 1747; Tight = "with less, a part of the model runs from RAM, and it answers more slowly" }
         ReasoningEffort = $null
     }
 )
@@ -165,13 +173,14 @@ $script:ModelCatalog = @(
 # What -Context 1m changes in a model's entry; a model that is not here has no 1M setting. The one place to edit when a
 # new measurement at 1M arrives. Spec 0 leaves the key out (the engine's own window), DiskCacheGiB is the least the
 # conversation cache on disk gets, and Extra goes into the entry as it is. As basalt_config.long-context.json and
-# basalt_config.muse.long-context.json have it.
+# basalt_config.muse.long-context.json have it. LeastShare is Share.Least at 1M; LargeKv the cache's format where the GPU's
+# share holds two whole conversations of 1M beside the model (Get-LongContext).
 $script:LongContext = @{
-    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32
+    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 12288; LargeKv = "int8"
                              Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
-    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32
+    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 12288; LargeKv = "int8"
                              Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
-    "muse"              = @{ MaxContext = 1048576; Kv = "int8"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 8
+    "muse"              = @{ MaxContext = 1048576; Kv = "int8"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 8; LeastShare = 29696
                              Extra = [ordered]@{ "prompt-a16" = "all" } }
 }
 $script:DefaultDiskGiB = 8                       # the conversation cache on disk, per model, at 262K
@@ -222,6 +231,8 @@ function Format-GB([double]$Bytes) { return ("{0:N1} GB" -f ($Bytes / 1GB)) }
 # computer gets its fact here and its verdict there.
 $script:MinDriver = "616.41"       # the first NVIDIA driver with CUDA for the RTX Spark laptops (docs\platforms.md)
 $script:DriverUrl = "https://www.nvidia.com/drivers"
+$script:EngineArch = "12.1"        # the compute capability this build is for: the N1X's own GPU
+$script:OwnGpuName = 'N1X|RTX Spark'
 
 # `basalt.exe doctor --json`, which says the same as without --json. Exit is $null when Windows did not start the program;
 # Lines is what it printed when that was no report. Report is $null then, else the JSON object; Checks its list of
@@ -242,7 +253,8 @@ function Get-DoctorReport([string[]]$ArgList) {
 #   Arch      ARM64, AMD64 ...: the machine's own (PROCESSOR_ARCHITECTURE and OSArchitecture say x64 under an x64 terminal)
 #   Smi       nvidia-smi was found
 #   Driver    the NVIDIA driver's version, "" when nothing names one
-#   Gpus      the GPUs with memory of their own or a share: Index (nvidia-smi's number), Name, MemoryMiB
+#   Gpus      the GPUs with memory of their own or a share: Index (nvidia-smi's number), Name, MemoryMiB, Arch (the compute
+#             capability by the engine's word, "" without it)
 #   RamBytes  what Windows sees, without the GPU's share
 #   Engine    what bin\basalt.exe says about driver and GPU (Get-DoctorReport); $null when it cannot run on this Windows
 function Get-ComputerFacts {
@@ -257,7 +269,7 @@ function Get-ComputerFacts {
             if ("$r" -notmatch '^\s*(\d+),\s*(.+),\s*([^,]+?),\s*([^,]+?)\s*$') { continue }
             $n = $Matches[1]; $name = $Matches[2]; $version = $Matches[3]; $mem = $Matches[4]
             if (-not $f.Driver -and $version -match '^\d') { $f.Driver = $version }
-            if ($mem -match '^\d+$') { $f.Gpus += @{ Index = [int]$n; Name = $name; MemoryMiB = [int64]$mem } }     # the NPU is listed without
+            if ($mem -match '^\d+$') { $f.Gpus += @{ Index = [int]$n; Name = $name; MemoryMiB = [int64]$mem; Arch = "" } }     # the NPU is listed without
         }
     }
     try { $f.RamBytes = [int64](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory } catch { }
@@ -266,7 +278,9 @@ function Get-ComputerFacts {
         $f.Engine = Get-DoctorReport @("--python", (Join-Path $script:StateDir "no-python-yet.exe"))
         if ($f.Engine.Report -ne $null) {     # it asks the driver itself, so it can know what nvidia-smi does not
             if (-not $f.Driver -and $f.Engine.Report.driver -ne $null) { $f.Driver = [string]$f.Engine.Report.driver.name }
-            if ($f.Gpus.Count -eq 0) { foreach ($g in @($f.Engine.Report.gpus)) { if ($g -ne $null -and $g.vram_mib) { $f.Gpus += @{ Index = [int]$g.index; Name = [string]$g.name; MemoryMiB = [int64]$g.vram_mib } } } }
+            $own = @($f.Engine.Report.gpus | Where-Object { $_ -ne $null -and $_.index -ne $null })
+            if ($f.Gpus.Count -eq 0) { foreach ($g in $own) { if ($g.vram_mib) { $f.Gpus += @{ Index = [int]$g.index; Name = [string]$g.name; MemoryMiB = [int64]$g.vram_mib; Arch = "" } } } }
+            foreach ($g in $f.Gpus) { foreach ($o in $own) { if ([int]$o.index -eq $g.Index) { $g.Arch = [string]$o.arch } } }
         }
     }
     return $f

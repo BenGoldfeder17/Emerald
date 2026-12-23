@@ -186,28 +186,28 @@ function Merge-Settings($Now, $Was, $New, [string[]]$Forced = @(), [string[]]$He
 # file has a number of your own.
 function Get-VisionKeys($Item) {
     $m = $Item.Model; $b = if ($Item.Now -ne $null) { $Item.Now["resident-budget-gib"] } else { $null }
-    if ($m.ResidentBudget -ne $m.VisionBudget -and ($b -eq $null -or $b -in $m.ResidentBudget, $m.VisionBudget)) { return @("vision", "resident-budget-gib") }
+    if ($m.ResidentBudget -ne $m.VisionBudget -and ($b -eq $null -or $b -in (Get-ExpertRamGiB $m $false), (Get-ExpertRamGiB $m $true))) { return @("vision", "resident-budget-gib") }
     return @("vision")
 }
 function New-Entry($Item, [bool]$IsHome) {
     $m = $Item.Model
-    $x = if ($Item.Context -eq "1m") { $script:LongContext[$m.Key] } else { @{ MaxContext = $m.MaxContext; Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = [ordered]@{} } }
+    $x = if ($Item.Context -eq "1m") { Get-LongContext $m } else { @{ MaxContext = $m.MaxContext; Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = [ordered]@{} } }
     $sees = $Item.Vision -or $Item -eq $deskDiveItem
     $e = [ordered]@{
         model            = "models/" + $m.FileName
         alias            = $m.Alias
-        gpu              = "0"
+        gpu              = (Get-GpuNumber)
         "max-context"    = $x.MaxContext
         kv               = $x.Kv
         "fit-max-tokens" = $true
-        "max-running"    = 4
+        "max-running"    = (Get-MaxRunning $m)
     }
     if ($x.Spec -gt 0) { $e["spec"] = $x.Spec }
     if ($x.EmbeddingGpu) { $e["embedding-gpu"] = $true }
     foreach ($k in $x.Extra.Keys) { $e[$k] = $x.Extra[$k] }
     if ($m.ReasoningEffort) { $e["reasoning-effort"] = $m.ReasoningEffort }
     if ($sees) { $e["vision"] = "dynamic" }
-    $budget = if ($sees) { $m.VisionBudget } else { $m.ResidentBudget }
+    $budget = Get-ExpertRamGiB $m $sees
     if ($budget -gt 0) { $e["resident-budget-gib"] = $budget }
     if ($served.Count -gt 1 -and -not $IsHome) { $e["idle-unload"] = 60 }
     return $e
