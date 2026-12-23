@@ -25,6 +25,7 @@ class NemotronH(Qwen):
     # template writes past calls) it calls on every prompt that needs a tool and on 11 of the 12 that do not.
     tools_need_thinking = True
     states_schema = True
+    late_system = True                  # the template writes a system turn wherever the conversation holds one
     caps = {
         "supports_tool_calls": True,
         "supports_parallel_tool_calls": True,

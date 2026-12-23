@@ -16,9 +16,12 @@ check that both pages still render.
 - On `/v1/responses`, replayed `compaction` or `context_compaction` snapshots leave one
   `[Compacted context unavailable]` notice in the system prompt. Send readable conversation items too.
   A snapshot alone returns HTTP 400.
-- A `system` or `developer` message after the first keeps its role and its place on Muse Glimmer and Mistral 5 Nano,
-  whose prompt formats take a system turn anywhere. On the other models it is sent as a user message in its place, and so
-  is one that holds a picture.
+- A `system` or `developer` message after the first keeps its role and its place on Qwen4, Muse Glimmer, Mistral 5 Nano and
+  Cascade-3, whose prompt formats take a system turn anywhere. On the other models it is sent as a user message in its place,
+  and so is one that holds a picture. `/v1/responses` joins the text ones at the very start into one.
+- On `/v1/messages`, a system message among the messages may say `"clear_at": "next_user_message"`: it is left out once a
+  later user message (a tool result too) exists. The effort (`output_config`) and the tool changes such a message can carry
+  in Anthropic's API are not read.
 - `/v1/messages/count_tokens` counts visual tokens using the same encoder and image access rules as
   `/v1/messages`. A count with images can load the model and reads the images. A text-only count needs
   no model load. Neither generates a reply.

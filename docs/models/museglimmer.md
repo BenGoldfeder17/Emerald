@@ -177,6 +177,10 @@ texts with five schemas whose descriptions carry units, formats and codes (N1X, 
 as described with the schema enforced and not stated, 38 with it stated and the JSON written at once, and 50 with it stated and
 the model reasoning first (149 tokens a reply in place of 37).
 
+A system message after the first is a system turn in its place, as the template writes it. Of 24 replies (12 conversations whose
+instructions change, before or after the last question; N1X, temperature 0, effort `low`), 19 followed the change as a system turn
+and 16 as a user turn.
+
 ## Quality
 
 Against Meta's BF16 model over [quality suite v2](../precision/quality-suite.md) (417 conversations, 322,164 assistant

@@ -1,6 +1,6 @@
 """A system or developer message after the first turn. Where the model's template takes a system message only first, the
 server sends a later one as a user turn in its place, and the prompt before it is unchanged; where the template takes a
-system turn anywhere (Muse Glimmer, Mistral 5), it stays one."""
+system turn anywhere (the models Emerald serves), it stays one."""
 from __future__ import annotations
 
 import contextlib

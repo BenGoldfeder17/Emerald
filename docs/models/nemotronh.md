@@ -78,6 +78,10 @@ The template has no place for the schema of a `json_schema` response format, so 
 words of Muse Glimmer's template. On ten short texts with five schemas whose descriptions carry units, formats and codes (N1X,
 temperature 0), 48 of 50 values were as described, and 6 of 50 with the schema enforced but not stated (thinking off: 42 and 8).
 
+A system message after the first is a system turn in its place, as the template writes it. Of 48 replies (12 conversations whose
+instructions change, before or after the last question, with thinking and without; N1X, temperature 0), 42 followed the change as a
+system turn and 31 as a user turn, where the model often answered the instruction instead of the question.
+
 ## Quality
 
 Against NVIDIA's BF16 checkpoint (a forward pass over it in FP32), over the whole vocabulary at 1,758 positions of 12 texts of
