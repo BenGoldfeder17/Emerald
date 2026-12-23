@@ -197,5 +197,20 @@ int main(int argc, char** argv) {
         check(got == "--community runs the fixed preset: --route-tail-skip would make the row incomparable",
               "an engine that cannot plan (a model without the flag) still refuses it", got);
     }
+    {   // --community with experts on the SSD: what the user can do, and nothing that cannot help
+        using basalt::program::spill_refusal;
+        std::string got = spill_refusal(14.1, 8.2, "models/m.basalt");
+        check(got.find("14.1 GiB") != std::string::npos && got.find("No row was written") != std::string::npos, "the size and the outcome", got);
+        check(got.find("8.2 GiB") != std::string::npos && got.find("closing them cannot free enough") != std::string::npos &&
+                  got.find("and run again") == std::string::npos, "no advice to free more RAM than other programs hold", got);
+        check(got.find("basalt-bench --model models/m.basalt -t conv,struct,prose -p 16384 --ram-reserve-mib 4096 --gpu-wait lazy") !=
+                  std::string::npos && got.find("Benchmarks discussion") != std::string::npos, "the run that works, and where it goes", got);
+        got = spill_refusal(2.3, 9.0, "m.basalt");
+        check(got.find("close other programs to free at least 3 GiB of RAM and run again") != std::string::npos &&
+                  got.find("cannot free enough") == std::string::npos, "a small part: closing programs can help", got);
+        got = spill_refusal(2.3, 0, "my models/m.basalt");
+        check(got.find("cannot free enough") == std::string::npos && got.find("--model \"my models/m.basalt\"") != std::string::npos,
+              "RAM use unknown; a path with a space is quoted", got);
+    }
     return failures ? 1 : 0;
 }

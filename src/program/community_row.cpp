@@ -44,6 +44,8 @@ std::string num(double v, int decimals) {
 }
 }  // namespace
 
+double community_gpu_gib(double nvml_gib, double host_ram_gib) { return nvml_gib > 0 ? nvml_gib : host_ram_gib; }
+
 std::string cpu_label(const std::string& raw_name, int physical_cores) {
     std::string n = raw_name;
     const auto erase_all = [&](const std::string& what) {
@@ -87,6 +89,7 @@ std::string community_row_text(const CommunityRow& r) {
     t += "  \"date\": " + json_quote(r.date) + ",\n";
     t += "  \"commit\": " + json_quote(r.commit) + ",\n";
     if (!r.engine_version.empty()) t += "  \"engine_version\": " + json_quote(r.engine_version) + ",\n";
+    if (!r.emerald_version.empty()) t += "  \"emerald_version\": " + json_quote(r.emerald_version) + ",\n";
     t += "  \"preset\": " + json_quote(r.preset) + ",\n";
     t += "  \"model\": " + json_quote(r.model) + ",\n";
     t += "  \"gpus\": [\n";

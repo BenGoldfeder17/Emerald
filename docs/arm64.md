@@ -87,9 +87,11 @@ NVML reads little of an integrated GPU: no power limit or real PCIe link, and on
 carve-out alone). `basalt-bench` detects an integrated GPU from CUDA's `cudaDevAttrIntegrated` via `basalt-device`, falling back
 to the missing NVML memory size when `basalt-device` is absent. `basalt-bench --hardware` shows such a card as `integrated`, and
 an Arm CPU is named by its core types from `/proc/cpuinfo` (`10x Cortex-A725 + 10x Cortex-X925`); Windows names it from the
-registry instead (`NVIDIA RTX Spark N1X, 20 cores`). A `--community` row records the machine's unified memory (host RAM plus any
-carve-out the OS excludes) as both `ram_gib` and the GPU's `vram_gib`, and takes its power from `--power-label W`, which it
-requires on an integrated GPU (the SoC's limit is the system's, not the GPU's) and refuses beside a discrete card.
+registry instead (`NVIDIA RTX Spark N1X, 20 cores`). Under Windows a `--community` row records the GPU's carve-out as its `vram_gib`
+and the RAM left to Windows as `ram_gib`; the two add up to about the installed memory. On Linux, where the GPU has no memory of
+its own, both hold the memory they share. (Emerald 1.2.0 wrote the sum in both fields under Windows.) The row takes its power
+from `--power-label W`, which it requires on an integrated GPU (the SoC's limit is the system's, not the GPU's) and refuses
+beside a discrete card.
 
 ## Quality
 
