@@ -740,7 +740,8 @@ Result Session::save_reusing_cells(std::vector<basalt::core::ConversationKv>& kv
 Result Session::restore_cells(const std::vector<basalt::core::ConversationKv>& kv, int64_t positions) {
     clear_drawn();
     std::string err;
-    if (!e_.slot_restore_cells(b_, kv, positions, err)) return {Status::Error, err};
+    bool refused = false;
+    if (!e_.slot_restore_cells(b_, kv, positions, err, refused)) return {refused ? Status::Refused : Status::Error, err};
     return {};
 }
 
@@ -812,7 +813,8 @@ Result Session::restore_cells_read(const std::vector<basalt::core::ConversationK
     clear_drawn();
     std::string err;
     if (!streams_cells()) return {Status::NotImplemented, "a layer split's cells are copied"};
-    if (!e_.slot_restore_cells_read(b_, shapes, kv, positions, err)) return {Status::Error, err};
+    bool refused = false;
+    if (!e_.slot_restore_cells_read(b_, shapes, kv, positions, err, refused)) return {refused ? Status::Refused : Status::Error, err};
     return {};
 }
 

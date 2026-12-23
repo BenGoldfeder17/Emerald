@@ -83,7 +83,7 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
     if ((int) kv.size() != g_.n_attn) return {model::Status::Error, "nemotronh: parked conversation has wrong layer count"};
     for (int i = 0; i < g_.n_attn; ++i) {
         const core::ConversationKv& src = kv[(size_t) i];
-        if (src.format != cell_format() || src.cells != positions || src.heads != g_.attn.n_kv ||
+        if (src.format != cell_format() || src.cells < positions || src.heads != g_.attn.n_kv ||
             src.head_dim != g_.attn.hd || src.k.size() < run || src.v.size() < run)
             return {model::Status::Error, "nemotronh: parked conversation has incompatible caches"};
         const int64_t cs = caches_[(size_t) i].cs;

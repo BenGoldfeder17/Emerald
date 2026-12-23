@@ -464,6 +464,9 @@ public:
         if (reused_bytes) *reused_bytes = 0;
         return save_cells(kv, positions);
     }
+    /// The first `positions` cells of `kv` into the session, backed first. `kv` may hold more (a conversation the prompt
+    /// leaves at a checkpoint): a model that takes back only the whole of what save_cells gave answers with an error then.
+    /// Refused when the KV pool has no room for them: the caller keeps `kv`.
     virtual Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) { (void) kv; (void) positions; return {Status::NotImplemented, "this model keeps no cells"}; }
     /// The positional state below `positions` copied device to device from `from`, another session of this model whose
     /// cells below `positions` hold the conversation to continue; copies_cells() says whether the model does.
