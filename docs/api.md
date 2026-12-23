@@ -36,6 +36,10 @@ check that both pages still render.
   `reasoning_content` and spends output tokens on it, so leave `max_tokens` room; the console says so once. Thinking stays
   off as asked for a request without tools (or with `tool_choice: "none"`), for a forced call (`tool_choice` `required` or a
   named tool) and for a request that ends with the start of the assistant's reply.
+- A tool call that the token limit (or the context window) cuts is not sent as answer text and not as a whole call. The reply
+  says that the limit ended it (`finish_reason: "length"`, `stop_reason: "max_tokens"`, a Responses status `incomplete`).
+  Not streamed, the cut call is left out (the Responses API lists it as an `incomplete` item). Streamed, pieces already sent
+  cannot be taken back: they are a call whose arguments are not complete JSON. Do not run it.
 - The three routes answer on both listeners of `--web-port`, as `/health` does: the API's documentation belongs
   to the API's port.
 
