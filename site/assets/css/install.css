@@ -1,0 +1,87 @@
+/* Emerald: the install guide only. Tokens and shared parts are in site.css. */
+
+.page { padding-bottom: var(--s9); }
+.guide { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: var(--s8); align-items: start; }
+.guide b, .guide kbd { font: inherit; font-weight: 500; }
+.guide code { overflow-wrap: anywhere; }
+.one { white-space: nowrap; }
+.top .btn-row { margin-top: var(--s5); }
+.top .small { margin-top: var(--s4); }
+
+/* Contents: a column beside the guide. Below 1100 px the bar of site.css takes its place. */
+.toc { position: sticky; top: calc(var(--nav) + var(--s6)); font-size: var(--small); line-height: 1.35; }
+.toc h2 { font-size: inherit; line-height: inherit; letter-spacing: 0; color: var(--soft); margin-bottom: var(--s2); }
+.toc a { display: block; padding: 7px 0 7px var(--s4); border-left: 1px solid var(--line); text-decoration: none; }
+.toc a:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .3em; }
+.toc a[aria-current] { padding-left: 13px; border-left: 4px solid var(--data); font-weight: 500; }
+
+/* The end of the guide keeps the distance a section has. */
+.guide { padding-bottom: var(--s10); }
+
+/* One part of the guide */
+.part { scroll-margin-top: var(--s6); }
+.part + .part { margin-top: var(--s10); }
+.part > h2 + p, .part > h2 + p + p { max-width: 68ch; margin-top: var(--s4); }
+.part > h3 { margin-top: var(--s7); }
+.part > h3 + p { margin-top: var(--s2); max-width: 68ch; }
+.part > .table, .part > .rows, .part > .do, .part > .screen { margin-top: var(--s6); }
+.part > .table + p, .part > .rows + p, .part > .screen + p { margin-top: var(--s4); max-width: 68ch; }
+
+/* A thing and what to know about it: a requirement, a field, a message */
+.rows > div { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); gap: var(--s2) var(--s6); padding-block: var(--s5); border-top: 1px solid var(--line); }
+.do + .rows > div:first-child { border-top: 0; }
+.part > .do + .rows { margin-top: 0; }
+.rows > div:last-child { border-bottom: 1px solid var(--line); }
+.rows dt { font-weight: 500; line-height: 1.45; }
+.rows dt code { font-weight: 400; line-height: 1.55; }
+.rows dt small { display: block; margin-top: var(--s1); font-weight: 400; }
+.rows dd { max-width: 68ch; min-width: 0; }
+.rows dd > * + * { margin-top: var(--s3); }
+.rows dd .screen { margin-top: var(--s4); }
+
+/* What to do, in order, with what appears on the screen beside it */
+.do { counter-reset: step; }
+.do > li { counter-increment: step; display: grid; grid-template-columns: 40px minmax(0, 5fr) minmax(0, 7fr); column-gap: 0; padding-block: var(--s6); border-top: 1px solid var(--line); }
+.do > li:last-child { border-bottom: 1px solid var(--line); }
+.do > li::before { content: counter(step); font-size: var(--h3); line-height: 1.25; font-weight: 500; color: var(--link); }
+.do > li > div { padding-right: var(--s6); }
+.do p, .do ul { margin-top: var(--s3); max-width: 62ch; }
+.do ul { display: grid; gap: var(--s3); }
+.do > li > :only-child { grid-column: 2 / -1; }
+.do > li > .screen { align-self: start; }
+
+/* The warning of Windows, on a slab of its own */
+.slab { padding: var(--s7); background: var(--band); --step: 12px; }
+.slab .rows > div:last-child { padding-bottom: 0; border-bottom: 0; }
+
+/* Tables of two or three columns fit a phone without scrolling. */
+.fits table { min-width: 0; }
+.fits thead th:first-child, .fits tbody th { position: static; width: auto; background: none; box-shadow: none; }
+.fits td { white-space: normal; }
+.fits thead th:nth-child(2), .fits td:nth-child(2) { padding-left: 0; }
+.num-2 :is(td, thead th:not(:first-child)) { width: 24%; text-align: right; }
+.names tbody th { font-weight: 400; }
+.options tbody th { width: 34%; }
+.options tbody th small { color: var(--soft); }
+
+@media (max-width: 1279px) {
+  .do > li { grid-template-columns: 40px minmax(0, 1fr); }
+  .do > li > div { padding-right: 0; }
+  .do > li > .screen { grid-column: 2; margin-top: var(--s5); }
+}
+@media (max-width: 1099px) {
+  .guide { display: block; }
+  .toc { display: none; }
+  .part { scroll-margin-top: calc(48px + var(--s6)); }
+  .guide .tocbar { margin: 0 calc(-1 * var(--gut)) var(--s7); }
+}
+@media (max-width: 1099px) and (scripting: none) { .part { scroll-margin-top: var(--s6); } }
+@media (max-width: 639px) {
+  .part + .part { margin-top: var(--s9); }
+  .rows > div { grid-template-columns: 1fr; }
+  .do > li { grid-template-columns: 32px minmax(0, 1fr); }
+  .do > li > .screen { grid-column: 1 / -1; }
+  .slab { margin-inline: calc(-1 * var(--s3)); padding: var(--s6) var(--s4); --step: 8px; }
+  .fits :is(th, td):not(:last-child) { padding-right: var(--s3); }
+  .options tbody th { width: 146px; }
+}

@@ -1,0 +1,76 @@
+/* The page of known issues: a rail with the filter and the three groups beside the list. The items themselves are styled in site.css. */
+
+.head--page { margin-bottom: var(--s8); }
+.ki-cols { display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: var(--s8); align-items: start; }
+.ki-rail { display: grid; gap: var(--s6); }
+.ki-pick:empty { display: none; }
+
+/* The filter is the site's .switch, one choice a line, with the number of issues at the end of each. known-issues.js makes it. */
+.ki-pick p { font-weight: 500; }
+.ki-pick .switch { display: grid; width: auto; margin-block: var(--s2) var(--s3); }
+.ki-pick .switch span { justify-content: space-between; gap: var(--s3); min-height: 36px; padding-inline: var(--s3); }
+.ki-pick .switch b { font-weight: 400; font-variant-numeric: tabular-nums; }
+.ki-pick .small { font-weight: 400; line-height: 1.45; }
+@media (hover: hover) { .ki-pick .switch label:hover input:not(:checked) + span { background: var(--line); } }
+
+/* The groups. One block is one issue; those the filter leaves out go dark. */
+.ki-rail .ki-jump { display: grid; gap: var(--s2); }
+.ki-rail .ki-jump a { display: grid; grid-template-columns: 1fr auto; gap: var(--s2) var(--s3); padding-block: var(--s2); color: var(--link); text-decoration: none; }
+.ki-rail .ki-jump a > span { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .22em; }
+.ki-rail .ki-jump a:hover > span, .ki-rail .ki-jump [aria-current] > span { text-decoration-thickness: 2px; }
+.ki-rail .ki-jump [aria-current] { color: var(--ink); font-weight: 500; }
+.ki-rail .ki-jump b { color: var(--ink); font-weight: 400; font-variant-numeric: tabular-nums; }
+.ki-rail .cells { --b: 10px; grid-column: 1 / -1; }
+.ki-rail .cells .on { --c: var(--data); }
+
+/* The list. An item is laid out by the width of the list, not of the window. */
+.ki-list { container-type: inline-size; min-width: 0; scroll-margin-top: var(--s6); }
+.ki-list .ki-group:first-child { padding-top: 0; }
+.ki-list .ki-group:not(:first-child) { padding-top: var(--s9); }
+.ki-list .ki { grid-template-columns: minmax(0, 3fr) minmax(0, 5fr); gap: var(--s4) var(--s7); padding-block: var(--s6); }
+.ki-list .ki dl div { grid-template-columns: 120px minmax(0, 1fr); }
+.ki-list .ki dl div:nth-child(3) dt { color: var(--ink); font-weight: 500; }
+/* A short command stays in one piece; known-issues.js finds them. */
+.ki-list .whole, .ki-report .whole { white-space: nowrap; }
+/* Space and lines hang on the group, because the filter can hide its first and last item. */
+.ki-list .ki-group > h2 + p, .ki-list .ki-group > h2:not(:has(+ p:not(.ki-none))) { margin-bottom: var(--s6); }
+.ki-list .ki-group > .ki { margin-top: 0; border-bottom: 0; }
+.ki-list .ki-group { border-bottom: 1px solid var(--line); }
+.ki-list .ki[hidden] { display: none; }
+@container (max-width: 879px) { .ki-list .ki { grid-template-columns: minmax(0, 1fr); } .ki-list .ki h3 { font-size: 1.3125rem; max-width: 40ch; } }
+@container (max-width: 519px) { .ki-list .ki dl div { grid-template-columns: minmax(0, 1fr); } .ki-list .ki h3 { font-size: 1.1875rem; } }
+.ki-none { padding-block: var(--s5); border-top: 1px solid var(--line); color: var(--soft); }
+
+/* A title is the link to its item. */
+.ki-list .ki h3 a { color: inherit; text-decoration: none; }
+.ki-list .ki h3 a::after { content: "\00a0#"; content: "\00a0#" / ""; color: var(--soft); font-weight: 400; }
+.ki-list .ki h3 a:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .22em; }
+.ki-list .ki:target h3 a:hover { text-decoration-thickness: 2px; }
+
+.ki-report { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--s6) var(--s8); align-items: start; }
+.ki-report ul { margin-top: var(--s4); border-bottom: 1px solid var(--line); }
+.ki-report li { padding-block: var(--s3); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.ki-report .small { margin-top: var(--s4); }
+
+/* Beside the list the rail stays in view, if the window is high enough to show all of it. */
+@media (min-width: 1100px) and (min-height: 800px) { .ki-rail { position: sticky; top: calc(var(--nav) + var(--s6)); } }
+@media (max-width: 1099px) {
+  /* The rail moves into the bar under the header (known-issues.js). */
+  .ki-cols { display: block; }
+  .ki-cols > .ki-rail { display: none; }
+  .ki-cols .tocbar { margin: 0 calc(-1 * var(--gut)) var(--s7); }
+  .tocbar .ki-rail { padding-block: var(--s4) var(--s3); }
+  .ki-list, .ki-list .ki, .ki-list .ki-group { scroll-margin-top: 48px; }
+  .ki-list .ki-group:not(:first-child) { scroll-margin-top: 0; }
+  .ki-rail .ki-jump { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s6); align-items: start; }
+  .ki-pick .switch { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+  .ki-pick .switch span { min-height: 44px; }
+}
+@media (max-width: 899px) { .ki-report { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 639px) {
+  .head--page { margin-bottom: var(--s7); }
+  .ki-pick .switch { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ki-pick .switch span { padding-inline: 10px; gap: var(--s2); font-size: var(--small); }
+  .ki-rail .ki-jump { grid-template-columns: minmax(0, 1fr); gap: var(--s2); }
+}
+@media (max-width: 359px) { .ki-pick .switch { grid-template-columns: minmax(0, 1fr); } }

@@ -2,6 +2,8 @@
 
 # Emerald: local AI for the RTX Spark N1X, built on Basalt
 
+**[Website](https://bengoldfeder17.github.io/Emerald/)** · [Download 1.2.0](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.2.0) · [Install guide](https://bengoldfeder17.github.io/Emerald/install/) · [Choose a model](https://bengoldfeder17.github.io/Emerald/models/) · [Known issues](docs/known-issues.md)
+
 Emerald is a local AI inference platform for RTX Spark laptops with the N1X chip, running Windows on Arm. It is built on the
 architecture of [Basalt](https://github.com/jesdga95/basalt), Jesús Gulfo's inference engine for NVIDIA Blackwell GPUs, and
 ships **five tested models across four engines** (`qwen4exp`, `museglimmer`, `mistral5`, `nemotronh`) on the laptop's GPU

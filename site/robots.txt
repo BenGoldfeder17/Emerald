@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://bengoldfeder17.github.io/Emerald/sitemap.xml

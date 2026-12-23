@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Choose a model for Emerald 1.2.0</title>
+<meta name="description" content="The five models Emerald runs on an RTX Spark N1X laptop, compared: speed, memory, disk, images and context, what each is good for, and how several live together.">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#07120c" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f5faf6" media="(prefers-color-scheme: light)">
+<link rel="canonical" href="https://bengoldfeder17.github.io/Emerald/models/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Emerald">
+<meta property="og:url" content="https://bengoldfeder17.github.io/Emerald/models/">
+<meta property="og:title" content="Choose a model for Emerald 1.2.0">
+<meta property="og:description" content="Five models on one laptop, measured: which one to take, what it needs and how it behaves.">
+<meta property="og:image" content="https://bengoldfeder17.github.io/Emerald/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Emerald mark, a cut green stone built from small blocks, beside the words Local AI for RTX Spark laptops">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../favicon-32.png" sizes="32x32" type="image/png">
+<link rel="preload" href="../assets/fonts/host-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/css/models.css">
+<script type="module" src="../assets/js/site.js"></script>
+<script type="module" src="../assets/js/toc.js"></script>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="logo" href="../"><img src="../favicon.svg" alt="" width="32" height="32">Emerald</a>
+    <nav class="nav__links" aria-label="Main">
+      <a href="../#speed">Speed</a>
+      <a href="../models/" aria-current="page">Models</a>
+      <a href="../install/">Install</a>
+      <a href="../#api">API</a>
+      <a href="../known-issues/">Known issues</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald">GitHub</a>
+    </nav>
+    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.2.0/emerald-v1.2.0-windows-arm64.zip"><span>Download Emerald 1.2.0</span></a>
+    <details class="menu">
+      <summary class="btn"><span class="menu__shut">Menu</span><span class="menu__open">Close</span></summary>
+      <nav aria-label="Menu">
+        <a href="../#speed">Speed</a>
+        <a href="../models/" aria-current="page">Models</a>
+        <a href="../install/">Install</a>
+        <a href="../#api">API</a>
+        <a href="../known-issues/">Known issues</a>
+        <a href="https://github.com/BenGoldfeder17/Emerald">GitHub</a>
+      </nav>
+    </details>
+  </div>
+</header>
+
+<main id="top">
+
+<section class="section page">
+  <div class="wrap">
+    <div class="head head--page">
+      <h1>Choose a model</h1>
+      <p>Emerald is tested with five models. Most people need only the first one. You can start with it and add another later by running the installer again.</p>
+    </div>
+    <dl class="picks">
+      <div>
+        <dt>You want one model for chat, code and pictures, or you are not sure.</dt>
+        <dd><a href="#qwen4">Qwen4-35B-A3B</a>
+          <p>It writes new code at 208&nbsp;tokens a second (tok/s) and returns edited files at 794 and 838, the fastest of the five. It reads pictures as installed.</p></dd>
+      </div>
+      <div>
+        <dt>You like Qwen4, but it refuses things you have a good reason to ask.</dt>
+        <dd><a href="#abliterated">Qwen4-35B-A3B abliterated</a>
+          <p>The same model, changed so that it refuses less. Beside Qwen4 it is a 4.2&nbsp;GB download.</p></dd>
+      </div>
+      <div>
+        <dt>You have less than 46&nbsp;GB of disk to spare.</dt>
+        <dd><a href="#muse">Muse Glimmer&nbsp;1.5 30B</a>
+          <p>It takes 19.3&nbsp;GB, returned both edited files exactly, and can read pictures. New text comes at less than half of Qwen4's speed.</p></dd>
+      </div>
+      <div>
+        <dt>You want the largest of the five, and you can wait for it.</dt>
+        <dd><a href="#mistral5">Mistral&nbsp;5 Nano Preview</a>
+          <p>95B parameters, on 59.2&nbsp;GB of disk. Its first word about a new document of 8,500&nbsp;tokens comes after 14.9&nbsp;s, where Qwen4 needs 1.7&nbsp;s.</p></dd>
+      </div>
+    </dl>
+    <p><span>The fifth, <a class="link" href="#cascade3">Cascade-3&nbsp;30B A3B</a>, needs about as little disk as Muse and writes an essay about twice as fast. It reads text only, and in our test it did not return edited files exactly.</span></p>
+  </div>
+</section>
+
+<details class="tocbar">
+  <summary>On this page <span data-here></span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M1 3h2v2H1zM3 5h2v2H3zM5 7h2v2H5zM7 5h2v2H7zM9 3h2v2H9z"/></svg></summary>
+  <nav class="tocbar__panel tocbar__links" aria-label="On this page">
+    <a href="#compare">The five compared</a>
+    <a href="#qwen4">Qwen4-35B-A3B</a>
+    <a href="#abliterated">Qwen4-35B-A3B abliterated</a>
+    <a href="#muse">Muse Glimmer&nbsp;1.5 30B</a>
+    <a href="#mistral5">Mistral&nbsp;5 Nano Preview</a>
+    <a href="#cascade3">Cascade-3&nbsp;30B A3B</a>
+    <a href="#several">Several models on one laptop</a>
+  </nav>
+</details>
+
+<section class="section band" id="compare">
+  <div class="wrap">
+    <div class="head">
+      <h2>The five compared</h2>
+      <p>These are measurements of speed and size. We have not compared how good the answers are, so try the model you pick on your own work.</p>
+    </div>
+
+    <!-- The numbers are those of the table "All measurements" on the home page: change both. --v is the value of the bar. The roles keep it a table where the phone lays it out in groups. -->
+    <table class="compare" role="table">
+      <caption>One HP OmniBook X&nbsp;14 with 64&nbsp;GB of memory, 22 December 2026, one run each.</caption>
+      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col"><span class="vh">Measurement</span></th><th role="columnheader" scope="col">Qwen4-35B-A3B</th><th role="columnheader" scope="col">Qwen4-35B-A3B abliterated</th><th role="columnheader" scope="col">Muse Glimmer&nbsp;1.5 30B</th><th role="columnheader" scope="col">Mistral&nbsp;5 Nano Preview</th><th role="columnheader" scope="col">Cascade-3&nbsp;30B A3B</th></tr></thead>
+      <tbody class="bars" style="--max:900" role="rowgroup">
+        <tr class="group" role="row"><th role="rowheader" scope="rowgroup" colspan="6">Speed <small>tok/s, bars from 0 to 900</small></th></tr>
+        <tr role="row"><th role="rowheader" scope="row">Essay</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:92">92</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:109">109</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:38">38</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:41">41</span></td><td role="cell" data-of="Cascade-3"><span style="--v:75">75</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">New code</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:208">208</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:244">244</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:89">89</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:36">36</span></td><td role="cell" data-of="Cascade-3"><span style="--v:87">87</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Edited file, Python</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:794">794</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:775">775</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:409">409</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:106">106</span></td><td role="cell" data-of="Cascade-3" class="inexact"><span style="--v:523">523</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Edited file, C++</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:838">838</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:826">826</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:443">443</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:118">118</span></td><td role="cell" data-of="Cascade-3" class="inexact"><span style="--v:640">640</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Four code requests at once <small>together</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:495">495</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:492">492</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:148">148</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:107">107</span></td><td role="cell" data-of="Cascade-3"><span style="--v:225">225</span></td></tr>
+      </tbody>
+      <tbody class="bars" style="--max:25" role="rowgroup">
+        <tr class="group" role="row"><th role="rowheader" scope="rowgroup" colspan="6">Waiting <small>seconds, bars from 0 to 25, shorter is better</small></th></tr>
+        <tr role="row"><th role="rowheader" scope="row">New document <small>first word, about 8,500&nbsp;tokens</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:1.7">1.7</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:1.8">1.8</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:3.0">3.0</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:14.9">14.9</span></td><td role="cell" data-of="Cascade-3"><span style="--v:1.9">1.9</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Start <small>until ready</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:25">25</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:20">20</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:13">13</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:17">17</span></td><td role="cell" data-of="Cascade-3"><span style="--v:9">9</span></td></tr>
+      </tbody>
+      <tbody class="bars room" role="rowgroup">
+        <tr class="group" role="row"><th role="rowheader" scope="rowgroup" colspan="6">Room <small>one block is 2&nbsp;GiB of memory or 2&nbsp;GB of disk</small></th></tr>
+        <tr role="row"><th role="rowheader" scope="row">GPU memory <small>GiB</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:22.7">22.7</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:22.7">22.7</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:19.0">19.0</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:31.7">31.7</span></td><td role="cell" data-of="Cascade-3"><span style="--v:20.0">20.0</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Disk <small>GB</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:45.9">45.9</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:45.9">45.9</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:19.3">19.3</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:59.2">59.2</span></td><td role="cell" data-of="Cascade-3"><span style="--v:19.7">19.7</span></td></tr>
+      </tbody>
+      <tbody role="rowgroup">
+        <tr class="group" role="row"><th role="rowheader" scope="rowgroup" colspan="6">What it does</th></tr>
+        <tr role="row"><th role="rowheader" scope="row">Edited files <small>came back exactly</small></th><td role="cell" data-of="Qwen4-35B-A3B">Yes</td><td role="cell" data-of="Qwen4 abliterated">Yes</td><td role="cell" data-of="Muse Glimmer&nbsp;1.5">Yes</td><td role="cell" data-of="Mistral&nbsp;5 Nano">Yes</td><td role="cell" data-of="Cascade-3">No</td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Four requests at once <small>same text as alone, temperature&nbsp;0</small></th><td role="cell" data-of="Qwen4-35B-A3B">Yes</td><td role="cell" data-of="Qwen4 abliterated">Yes</td><td role="cell" data-of="Muse Glimmer&nbsp;1.5">Yes</td><td role="cell" data-of="Mistral&nbsp;5 Nano">No</td><td role="cell" data-of="Cascade-3">Yes</td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Images</th><td role="cell" data-of="Qwen4-35B-A3B">Yes</td><td role="cell" data-of="Qwen4 abliterated">Yes</td><td role="cell" data-of="Muse Glimmer&nbsp;1.5">If turned on</td><td role="cell" data-of="Mistral&nbsp;5 Nano">If turned on</td><td role="cell" data-of="Cascade-3">No</td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Context <small>tokens</small></th><td role="cell" data-of="Qwen4-35B-A3B">262K or 1M</td><td role="cell" data-of="Qwen4 abliterated">262K or 1M</td><td role="cell" data-of="Muse Glimmer&nbsp;1.5">262K or 1M</td><td role="cell" data-of="Mistral&nbsp;5 Nano">262K</td><td role="cell" data-of="Cascade-3">262K</td></tr>
+      </tbody>
+    </table>
+
+    <div class="notes">
+      <div>
+        <h3>How it was measured</h3>
+        <p>On AC power, with the settings the installer writes and thinking turned off in the request. Muse and Mistral&nbsp;5 have no off switch and still think briefly. The GPU's share of the memory is 36.5&nbsp;GiB. The edited files have about 200&nbsp;lines and get three edits.</p>
+      </div>
+      <div>
+        <h3>What to keep in mind</h3>
+        <p>With one run each, small differences mean little. The abliterated model is not the faster Qwen4: plain Qwen4 wrote an essay at 109&nbsp;tok/s and code at 233 the day before.</p>
+        <p>The hatched bars are Cascade-3's edited files, which had mistakes. The essay speed of Mistral&nbsp;5 moved between 41 and 56&nbsp;tok/s in several runs.</p>
+      </div>
+      <div>
+        <h3>Power and CPU</h3>
+        <p>The GPU draws 35 to 42&nbsp;W while Qwen4 writes.</p>
+        <p>Writing keeps 0.3 to 0.65 of one CPU core busy with Qwen4, Muse and Cascade-3, and about 12&nbsp;cores with Mistral&nbsp;5.</p>
+      </div>
+    </div>
+    <p class="after"><a class="link" href="../#speed">Watch these speeds in the replay</a></p>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap">
+    <article class="model" id="qwen4">
+      <div>
+        <h2><span class="whole">Qwen4-35B-A3B</span></h2>
+        <p>By Qwen. The installer's default.</p>
+        <dl class="facts">
+          <div><dt>Size</dt><dd>35B parameters, made of experts: about 3B work on each token</dd></div>
+          <div><dt>Disk</dt><dd>45.9&nbsp;GB: a 34.4&nbsp;GB download, and 11.5&nbsp;GB written at the first start</dd></div>
+          <div><dt>GPU memory</dt><dd>22.7&nbsp;GiB</dd></div>
+          <div><dt>Context</dt><dd>262K, or 1M if you choose it</dd></div>
+          <div><dt>Images</dt><dd>Yes, as installed</dd></div>
+          <div><dt>License</dt><dd>Apache-2.0</dd></div>
+          <div class="long"><dt>API name</dt><dd><code>Qwen4-35B-A3B</code></dd></div>
+          <div class="long"><dt>Links</dt><dd><a class="link" href="https://huggingface.co/Qwen/Qwen4-35B-A3B">Model card</a>, <a class="link" href="https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt">the file Emerald uses</a>, <a class="link" href="https://github.com/BenGoldfeder17/Emerald/blob/main/docs/models/qwen4-35b-a3b.md">technical notes</a></dd></div>
+        </dl>
+      </div>
+      <div class="model__text">
+        <h3>Good for</h3>
+        <p>Coding tools, chat, screenshots and long documents. It is also the one to take when a program sends several requests together: four code requests at once make 495&nbsp;tok/s.</p>
+        <h3>Less good for</h3>
+        <p>Asking about one document in many separate chats. Qwen4 reads the document again in each new chat, while Muse, Mistral&nbsp;5 and Cascade-3 read little more than the question. Within the same chat, a follow-up starts at once.</p>
+        <figure>
+          <dl class="spans" style="--max:204">
+            <div style="--v:9.8"><dt>A document of 70,415&nbsp;tokens</dt><dd>9.8&nbsp;s</dd></div>
+            <div style="--v:.16"><dt>The next question about it, in the same chat</dt><dd>0.16&nbsp;s</dd></div>
+            <div style="--v:30.2"><dt>A document of 193,475&nbsp;tokens</dt><dd>30.2&nbsp;s</dd></div>
+            <div style="--v:204"><dt>949,417&nbsp;tokens, with the 1M setting</dt><dd>204&nbsp;s</dd></div>
+          </dl>
+          <figcaption>Time until Qwen4 has read a text it has not seen before, and until it answers a follow-up. The longest was measured a day earlier than the others, on the build before the last fixes.</figcaption>
+        </figure>
+        <h3>How it behaves</h3>
+        <p>All of its experts fit in GPU memory. A large lookup table stays on the SSD, which leaves room for long conversations. In exchange, text it has not seen since the start is read and written a little more slowly.</p>
+        <p>It thinks before it answers. A request can set how much with <code>reasoning_effort</code>: <code>xhigh</code>, <code>high</code> (what you get if you say nothing), <code>low</code>, or <code>none</code> to turn it off.</p>
+        <h3>What the installer sets</h3>
+        <dl class="sets">
+          <div><dt><code>"spec": 64</code></dt><dd>Copies up to 64&nbsp;tokens at once when a reply repeats text from the conversation. Most of the speed of edited files comes from this.</dd></div>
+          <div><dt><code>"vision": "dynamic"</code></dt><dd>Image input. It takes 0.9&nbsp;GB of RAM; <code>-NoVision</code> turns it off.</dd></div>
+          <div><dt><code>"kv": "int8"</code></dt><dd>Keeps the conversation in 8&nbsp;bits a value. With the 1M context it is <code>nvfp4</code>, 4&nbsp;bits: smaller and a little less accurate.</dd></div>
+        </dl>
+      </div>
+    </article>
+
+    <article class="model" id="abliterated">
+      <div>
+        <h2><span class="whole">Qwen4-35B-A3B</span> abliterated</h2>
+        <p>By Qwen, changed by SC117.</p>
+        <dl class="facts">
+          <div><dt>Size</dt><dd>As Qwen4-35B-A3B</dd></div>
+          <div><dt>Disk</dt><dd>45.9&nbsp;GB, also when Qwen4 is installed</dd></div>
+          <div><dt>GPU memory</dt><dd>22.7&nbsp;GiB</dd></div>
+          <div><dt>Context</dt><dd>262K, or 1M if you choose it</dd></div>
+          <div><dt>Images</dt><dd>Yes, as installed</dd></div>
+          <div><dt>License</dt><dd>Apache-2.0</dd></div>
+          <div class="long"><dt>API name</dt><dd><code>Qwen4-35B-A3B-abliterated</code></dd></div>
+          <div class="long"><dt>Links</dt><dd><a class="link" href="https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-Basalt">Model card</a>, with the file Emerald uses</dd></div>
+        </dl>
+      </div>
+      <div class="model__text">
+        <h3>Good for</h3>
+        <p>Work where Qwen4 refuses although the question is legitimate. SC117 changed parts of layers 8 to 33 so that the model refuses less. The rest of the file, with the image encoder and the lookup table, is Qwen4's byte for byte.</p>
+        <h3>Less good for</h3>
+        <p>A server that other people use. The refusals are reduced on purpose, so read its answers before you rely on them, and control who can reach it.</p>
+        <figure class="delta">
+          <div class="cells" role="img" aria-label="34 blocks, 4 of them filled"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <figcaption>One block is 1&nbsp;GB of the 34.4&nbsp;GB model file. If Qwen4 is installed, the installer downloads the filled ones, 4.2&nbsp;GB, and takes the rest from the file you have. This does not work with the Qwen4 file of versions 0.4.1 to 0.5.68: then it downloads all of it.</figcaption>
+        </figure>
+        <h3>How it behaves</h3>
+        <p>As Qwen4, with the same settings. The differences in the table do not make it the faster one: they come from single runs.</p>
+        <p>It refuses least when it thinks first, which is the default.</p>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section class="section band">
+  <div class="wrap">
+    <article class="model" id="muse">
+      <div>
+        <h2>Muse Glimmer&nbsp;1.5 30B</h2>
+        <p>By Meta.</p>
+        <dl class="facts">
+          <div><dt>Size</dt><dd>30B parameters, dense: every token needs all of them</dd></div>
+          <div><dt>Disk</dt><dd>19.3&nbsp;GB</dd></div>
+          <div><dt>GPU memory</dt><dd>19.0&nbsp;GiB, and it has to fit there whole</dd></div>
+          <div><dt>Context</dt><dd>262K, or 1M if you choose it</dd></div>
+          <div><dt>Images</dt><dd>If you turn them on</dd></div>
+          <div><dt>License</dt><dd>Apache-2.0</dd></div>
+          <div class="long"><dt>API name</dt><dd><code>Muse-Glimmer-1.5-30B</code></dd></div>
+          <div class="long"><dt>Links</dt><dd><a class="link" href="https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B">Model card</a>, <a class="link" href="https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt">the file Emerald uses</a>, <a class="link" href="https://github.com/BenGoldfeder17/Emerald/blob/main/docs/models/museglimmer.md">technical notes</a></dd></div>
+        </dl>
+      </div>
+      <div class="model__text">
+        <h3>Good for</h3>
+        <p>A laptop with little free disk. It also suits questions about one document in several chats: a new chat reads only your question and at most about 2,000&nbsp;tokens before it.</p>
+        <h3>Less good for</h3>
+        <p>Very long documents. A first read takes 3.0&nbsp;s for about 8,500&nbsp;tokens, but 142&nbsp;s for 193,000 and 35&nbsp;minutes for 900,000. Take Qwen4 for those.</p>
+        <figure>
+          <dl class="spans" style="--max:53.3">
+            <div style="--v:12.1"><dt><code>low</code>, as installed</dt><dd>12.1&nbsp;s</dd></div>
+            <div style="--v:20.3"><dt><code>medium</code></dt><dd>20.3&nbsp;s</dd></div>
+            <div style="--v:51.4"><dt><code>high</code></dt><dd>51.4&nbsp;s</dd></div>
+            <div style="--v:53.3"><dt><code>xhigh</code></dt><dd>53.3&nbsp;s</dd></div>
+          </dl>
+          <figcaption>Time for the same three small questions at each level of <code>reasoning_effort</code>. All answers were right at every level, so here more thinking only cost time. What it gains on hard problems was not measured.</figcaption>
+        </figure>
+        <h3>How it behaves</h3>
+        <p>It always thinks a little. The model has no off switch, so <code>none</code> becomes <code>low</code>; leave a few hundred tokens of room in <code>max_tokens</code>. Ask for <code>medium</code> or <code>high</code> when a task is hard.</p>
+        <h3>What the installer sets</h3>
+        <dl class="sets">
+          <div><dt><code>"spec": 64</code></dt><dd>Copies up to 64&nbsp;tokens at once from the conversation, as with Qwen4.</dd></div>
+          <div><dt><code>"reasoning-effort": "low"</code></dt><dd>For requests that do not name a level. A level in the request always wins.</dd></div>
+          <div><dt><code>"kv": "int8"</code></dt><dd>Keeps the conversation in 8&nbsp;bits a value, also at 1M.</dd></div>
+          <div><dt><code>"prompt-a16": "all"</code></dt><dd>Only with the 1M context: reads prompts 15 to 30% more slowly and a little more accurately.</dd></div>
+        </dl>
+        <p class="more">Image input is off and would take 1.6&nbsp;GB of RAM. Turn it on under "Advanced settings" in the installer, or with <code>-Models muse -Vision</code>.</p>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap">
+    <article class="model" id="mistral5">
+      <div>
+        <h2>Mistral&nbsp;5 Nano Preview</h2>
+        <p>By Mistral AI.</p>
+        <dl class="facts">
+          <div><dt>Size</dt><dd>95B parameters, made of experts: about 7B work on each token</dd></div>
+          <div><dt>Disk</dt><dd>59.2&nbsp;GB</dd></div>
+          <div><dt>GPU memory</dt><dd>31.7&nbsp;GiB, for about half of its experts</dd></div>
+          <div><dt>Context</dt><dd>262K; tested up to 68,000&nbsp;tokens</dd></div>
+          <div class="long"><dt>Images</dt><dd>If you turn them on</dd></div>
+          <div class="long"><dt>License</dt><dd>Mistral&nbsp;5 Ecosystem Open-Weight License, a modified MIT license. Read its commercial terms, in <code>LICENSE.md</code> beside the model card, before you use it at work.</dd></div>
+          <div class="long"><dt>API name</dt><dd><code>Mistral-5-Nano-Preview</code></dd></div>
+          <div class="long"><dt>Links</dt><dd><a class="link" href="https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview">Model card</a>, <a class="link" href="https://huggingface.co/jesdga/Mistral-5-Nano-Basalt">the file Emerald uses</a>, <a class="link" href="https://github.com/BenGoldfeder17/Emerald/blob/main/docs/models/mistral5.md">technical notes</a></dd></div>
+        </dl>
+      </div>
+      <div class="model__text">
+        <h3>Good for</h3>
+        <p>One question at a time, where you want the largest model and the wait does not matter. Several short questions about the same document work too, even in new chats: only the first one has to wait for the whole reading.</p>
+        <h3>Less good for</h3>
+        <p>Prompts that change every time, many requests at once, and screenshots. Each picture takes 15 to 19&nbsp;s, the first of a session about 35&nbsp;s. One long prompt also holds up every other reply that is running.</p>
+        <figure>
+          <dl class="pairs">
+            <div><dt>A document of 754&nbsp;tokens</dt><dd>First question <b style="--v:12.2">12.2&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:2.6">2.0 to 2.6&nbsp;s</b></dd></div>
+            <div><dt>8,433&nbsp;tokens</dt><dd>First question <b style="--v:14.7">14.7&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:4.9">4.9&nbsp;s</b></dd></div>
+            <div><dt>50,956&nbsp;tokens</dt><dd>First question <b style="--v:38.8">38.8&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:4">4.0&nbsp;s</b></dd></div>
+          </dl>
+          <figcaption>From a separate test: time until the first word. The second question has to be short: with more than about 750&nbsp;tokens it costs a pass over the experts outside GPU memory, 13 to 14&nbsp;s.</figcaption>
+        </figure>
+        <h3>How it behaves</h3>
+        <p>The model is larger than the laptop's memory. About half of its experts are in GPU memory; the others are read from RAM and the SSD while it runs, and the CPU computes with them. That keeps about 12&nbsp;cores busy and leaves Windows little free memory, so close large programs first.</p>
+        <p>The experts move between GPU and CPU, and the two round differently. The same request can therefore get other words the second time, even at temperature&nbsp;0. It always thinks first: <code>low</code>, <code>high</code> (if you say nothing) or <code>max</code>, and <code>none</code> becomes <code>low</code>.</p>
+        <h3>What the installer sets</h3>
+        <dl class="sets">
+          <div><dt><code>"resident-budget-gib": 6</code></dt><dd>The most RAM its experts may take. With image input on, it is 2.</dd></div>
+          <div><dt><code>"kv": "fp8"</code></dt><dd>Keeps the conversation in 8&nbsp;bits a value.</dd></div>
+        </dl>
+        <p class="more">Image input is off and would take 3.1&nbsp;GB of RAM. Turn it on under "Advanced settings", or with <code>-Models mistral5 -Vision</code>.</p>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section class="section band">
+  <div class="wrap">
+    <article class="model" id="cascade3">
+      <div>
+        <h2>Cascade-3&nbsp;30B A3B</h2>
+        <p>By NVIDIA. In full: Nemotron-Labs Cascade-3&nbsp;30B A3B.</p>
+        <dl class="facts">
+          <div><dt>Size</dt><dd>30B parameters, made of experts: about 3B work on each token</dd></div>
+          <div><dt>Disk</dt><dd>19.7&nbsp;GB, and 85&nbsp;GB while it is made</dd></div>
+          <div><dt>GPU memory</dt><dd>20.0&nbsp;GiB, and it has to fit there whole</dd></div>
+          <div><dt>Context</dt><dd>262K; tested up to 87,000&nbsp;tokens with these settings</dd></div>
+          <div><dt>Images</dt><dd>No, text only</dd></div>
+          <div><dt>License</dt><dd><a class="link" href="https://openmdw.ai/license/1-1/">OpenMDW-1.1</a></dd></div>
+          <div class="long"><dt>API name</dt><dd><code>Nemotron-Labs-Cascade-3-30B-A3B</code></dd></div>
+          <div class="long"><dt>Links</dt><dd><a class="link" href="https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B">Model card</a>, <a class="link" href="https://github.com/BenGoldfeder17/Emerald/blob/main/docs/models/nemotronh.md">technical notes</a></dd></div>
+        </dl>
+      </div>
+      <div class="model__text">
+        <h3>Good for</h3>
+        <p>Text on a small disk, faster than Muse writes it: an essay at 75&nbsp;tok/s and four code requests at 225 together. It is ready 9&nbsp;s after the start, before all the others. A new chat about a document it has read goes on from a point near the document's end.</p>
+        <h3>Less good for</h3>
+        <p>Editing files. Asked for three one-line edits in each of two files, it changed a line nobody asked about in one and left out two edits in the other. It does the same without fast copying, so compare what it returns with your original.</p>
+        <figure>
+          <dl class="disk">
+            <div><dt>Download from NVIDIA</dt><dd>63&nbsp;GB</dd><dd class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></dd></div>
+            <div><dt>At the most, while your laptop converts it</dt><dd>85&nbsp;GB</dd><dd class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></dd></div>
+            <div class="kept"><dt>What stays</dt><dd>19.7&nbsp;GB</dd><dd class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></dd></div>
+          </dl>
+          <figcaption>Disk space for the installation. One block is 1&nbsp;GB. The conversion takes about 8&nbsp;minutes; a whole installation took 21.</figcaption>
+        </figure>
+        <h3>How it behaves</h3>
+        <p>With thinking turned off, this model makes up the results of tools instead of calling them. So Emerald keeps thinking on when a request offers tools, whatever the request says. Leave room for it in <code>max_tokens</code>.</p>
+        <p>While one request returns a file, replies beside it slow down to about half, from 44 to 21 or 22&nbsp;tok/s each.</p>
+        <h3>What the installer sets</h3>
+        <dl class="sets">
+          <div><dt><code>"kv": "fp16"</code></dt><dd>Keeps the conversation in 16&nbsp;bits a value. Only 6 of its 52 layers store text this way, so it stays small.</dd></div>
+          <div><dt><code>"max-context": 262144</code></dt><dd>NVIDIA's model card says 1M. We have not tested that, and the installer does not offer it.</dd></div>
+        </dl>
+      </div>
+    </article>
+  </div>
+</section>
+
+<section class="section" id="several">
+  <div class="wrap">
+    <div class="head">
+      <h2>Several models on one laptop</h2>
+      <p>Install as many as your disk holds. One is loaded at a time, and a request loads the model it names. The change takes 7 to 17&nbsp;s.</p>
+    </div>
+    <ol class="turns">
+      <li class="home"><h3>Qwen4 is loaded</h3><p>It is the home model here: the one Emerald loads at the start.</p></li>
+      <li class="change"><h3>A request names Muse</h3><p>Running replies finish first. Then the change takes 7 to 17&nbsp;s, and the request waits.</p></li>
+      <li class="other"><h3>Muse answers</h3><p>It takes all the requests that wait for it.</p></li>
+      <li class="idle"><h3>A minute without a request</h3><p>Then Muse is unloaded.</p></li>
+      <li class="home"><h3>Qwen4 comes back</h3><p>It loads by itself, before anyone asks for it.</p></li>
+    </ol>
+    <div class="many">
+      <div>
+        <h3>Which one should be the home model</h3>
+        <p>The one you use most. With several models the installer asks you, and suggests Qwen4 if you have it. The home model also answers requests that name no model, or a name Emerald does not know. If an answer surprises you, look at <code>model</code> in the reply: it names the model that wrote it.</p>
+        <p>Send requests for the same model together, so that Emerald changes less often. A conversation of fewer than 2,048&nbsp;tokens is read again after a change; a longer one can come back from the disk.</p>
+        <p>All five take 190&nbsp;GB of disk. The two Qwen4 models take 91.8&nbsp;GB of that, although the second is a small download.</p>
+        <p class="after"><a class="link" href="../install/">Read the install guide</a><a class="link" href="../known-issues/">See the known issues</a></p>
+      </div>
+      <div>
+        <figure class="screen" aria-label="Command for two models" data-copy="command for two models">
+          <figcaption><span>Install Qwen4 and Muse</span></figcaption>
+          <pre><code><span class="arg">powershell</span> <span class="arg">-ExecutionPolicy</span> <span class="arg">Bypass</span> <span class="arg">-File</span> <span class="arg">installer\install.ps1</span> <span class="arg">-Models</span> <span class="arg">qwen4,muse</span> <span class="arg">-HomeModel</span> <span class="arg">qwen4</span></code></pre>
+        </figure>
+        <figure class="screen" aria-label="Command that changes the home model" data-copy="command that changes the home model">
+          <figcaption><span>Make Muse the home model later</span></figcaption>
+          <pre><code><span class="arg">powershell</span> <span class="arg">-ExecutionPolicy</span> <span class="arg">Bypass</span> <span class="arg">-File</span> <span class="arg">installer\install.ps1</span> <span class="arg">-HomeModel</span> <span class="arg">muse</span> <span class="arg">-NonInteractive</span></code></pre>
+        </figure>
+        <p class="more small">Run them in Terminal, in the unzipped folder. The first still asks about DeskDive; the second asks nothing. Stop and start Emerald afterwards. The short names are <code>qwen4</code>, <code>qwen4-abliterated</code>, <code>muse</code>, <code>mistral5</code> and <code>cascade3</code>. You can also double-click the installer and answer its questions.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot__get">
+      <h2>Emerald 1.2.0 for Windows 11 on Arm</h2>
+      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.2.0/emerald-v1.2.0-windows-arm64.zip"><span>Download Emerald 1.2.0</span></a>
+    </div>
+    <nav class="foot__links" aria-label="Footer">
+      <a href="../install/">Install guide</a>
+      <a href="../models/">Models</a>
+      <a href="../known-issues/">Known issues</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.2.0">Release notes</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald">Source on GitHub</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald/discussions">Questions</a>
+    </nav>
+    <p class="foot__legal">Built on <a href="https://github.com/jesdga95/basalt">Basalt</a> by Jesús Gulfo and its contributors. Emerald is an independent project by BenGoldfeder17, not part of Basalt and not supported by its author. Models by Qwen, Meta, Mistral AI and NVIDIA. Not affiliated with NVIDIA; NVIDIA and RTX Spark are its trademarks.</p>
+    <p class="foot__self" data-self hidden></p>
+  </div>
+</footer>
+
+</body>
+</html>

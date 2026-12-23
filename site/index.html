@@ -1,0 +1,597 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Emerald: local AI for RTX Spark laptops</title>
+<meta name="description" content="Emerald runs large language models on the GPU of an RTX Spark N1X laptop with Windows 11 on Arm, and serves them through OpenAI- and Anthropic-compatible APIs. Free and open source.">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#07120c" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f5faf6" media="(prefers-color-scheme: light)">
+<link rel="canonical" href="https://bengoldfeder17.github.io/Emerald/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Emerald">
+<meta property="og:url" content="https://bengoldfeder17.github.io/Emerald/">
+<meta property="og:title" content="Emerald: local AI for RTX Spark laptops">
+<meta property="og:description" content="Large language models on the laptop's own GPU, for your editor, your scripts and your browser. Version 1.2.0.">
+<meta property="og:image" content="https://bengoldfeder17.github.io/Emerald/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Emerald mark, a cut green stone built from small blocks, beside the words Local AI for RTX Spark laptops">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="favicon-32.png" sizes="32x32" type="image/png">
+<link rel="preload" href="assets/fonts/host-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/home.css">
+<script type="module" src="assets/js/site.js"></script>
+<script type="module" src="assets/js/home.js"></script>
+<noscript><style>.replay__bar button, .lane__pick label, .lane .cells, .with-blocks, [data-pair] { display: none } .js-off { display: inline }</style></noscript>
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="logo" href="./" aria-current="page"><img src="favicon.svg" alt="" width="32" height="32">Emerald</a>
+    <nav class="nav__links" aria-label="Main">
+      <a href="#speed">Speed</a>
+      <a href="models/">Models</a>
+      <a href="install/">Install</a>
+      <a href="#api">API</a>
+      <a href="known-issues/">Known issues</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald">GitHub</a>
+    </nav>
+    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.2.0/emerald-v1.2.0-windows-arm64.zip"><span>Download Emerald 1.2.0</span></a>
+    <details class="menu">
+      <summary class="btn"><span class="menu__shut">Menu</span><span class="menu__open">Close</span></summary>
+      <nav aria-label="Menu">
+        <a href="#speed">Speed</a>
+        <a href="models/">Models</a>
+        <a href="install/">Install</a>
+        <a href="#api">API</a>
+        <a href="known-issues/">Known issues</a>
+        <a href="https://github.com/BenGoldfeder17/Emerald">GitHub</a>
+      </nav>
+    </details>
+  </div>
+</header>
+
+<main id="top">
+
+<section class="hero">
+  <div class="wrap">
+    <div class="hero__words">
+      <h1>Local AI for RTX&nbsp;Spark laptops</h1>
+      <p class="lead">Emerald runs large language models on your laptop's own GPU. Your editor, your scripts and your browser reach them through OpenAI- and Anthropic-compatible APIs. It is free and open source.</p>
+      <div class="btn-row">
+        <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.2.0/emerald-v1.2.0-windows-arm64.zip"><span>Download Emerald&nbsp;1.2.0</span></a>
+        <a class="btn" href="install/"><span>Read the install guide</span></a>
+      </div>
+      <p class="small">A 97&nbsp;MB zip, released 22 December 2026. The installer then downloads the models you pick.</p>
+      <p class="small on-phone" data-copy-link="https://bengoldfeder17.github.io/Emerald/">Emerald runs on the laptop. To go on there, open <b>bengoldfeder17.github.io/Emerald</b>.</p>
+    </div>
+    <!-- The picture is the same object in the pose the script starts from. -->
+    <div class="stone" data-stone>
+      <img src="assets/stone.webp" alt="The Emerald mark, a cut green stone built from small blocks" width="1200" height="1200" fetchpriority="high">
+    </div>
+    <button class="stone-button" type="button" data-stone-button hidden><svg viewBox="0 0 12 12" aria-hidden="true"><path class="i-stop" d="M2 2h3v8H2zM7 2h3v8H7z"/><path class="i-play" d="M3 1v10l7-5z"/></svg><span>Stop turning</span></button>
+    <dl class="needs">
+      <div><dt>Laptop</dt><dd>RTX Spark with the N1X chip. <a class="link" href="#runs">Owners' runs on Asus and MSI</a></dd></div>
+      <div><dt>Memory</dt><dd>Tested with 64&nbsp;GB. <a class="link" href="known-issues/#other-laptops">32, 96 and 128&nbsp;GB: not tested with 1.2.0</a></dd></div>
+      <div><dt>System</dt><dd>Windows 11 on Arm, a current NVIDIA driver</dd></div>
+      <div><dt>Disk</dt><dd>19.3 to 59.2&nbsp;GB for each model</dd></div>
+      <div><dt>Not needed</dt><dd>Compiler, Python, CUDA toolkit, administrator rights</dd></div>
+    </dl>
+  </div>
+</section>
+
+<section class="section" id="speed">
+  <div class="wrap">
+    <div class="head">
+      <h2>Measured speeds, replayed</h2>
+      <p>The same model twice. New code has to be worked out token by token; most of an edited file is already in the conversation, and Emerald copies it. The text runs at the rates measured on an HP OmniBook X 14 with 64&nbsp;GB of memory. This is a replay: no model runs in this page.</p>
+    </div>
+
+    <!-- The rates and times are right without a script too. assets/js/replay.js takes the rates from the table in #figures. -->
+    <div class="replay" id="replay" data-replay>
+      <div class="replay__bar">
+        <p role="status" data-status>First stream: 700&nbsp;tokens in 3.37&nbsp;s. Second: 3,105&nbsp;tokens in 3.71&nbsp;s.</p>
+        <button class="btn btn--primary" type="button" data-play><svg viewBox="0 0 12 12" aria-hidden="true"><path class="i-stop" d="M2 2h8v8H2z"/><path class="i-play" d="M3 1v10l7-5z"/></svg><span>Start both</span></button>
+      </div>
+      <div class="lanes">
+        <div class="lane screen" data-lane>
+          <div class="lane__pick">
+            <span class="js-off">Qwen4-35B-A3B</span>
+            <span class="js-off">Write new code</span>
+            <label>Model
+              <select data-model aria-label="Model of the first stream">
+                <option value="qwen4" selected>Qwen4-35B-A3B</option>
+                <option value="abliterated">Qwen4-35B-A3B abliterated</option>
+                <option value="muse">Muse Glimmer&nbsp;1.5 30B</option>
+                <option value="mistral5">Mistral&nbsp;5 Nano Preview</option>
+                <option value="cascade3">Cascade-3&nbsp;30B A3B</option>
+                <option value="old">Qwen4 in Emerald&nbsp;1.0.0</option>
+              </select></label>
+            <label>Task
+              <select data-task aria-label="Task of the first stream">
+                <option value="code" selected>Write new code</option>
+                <option value="python">Return an edited Python file</option>
+                <option value="cpp">Return an edited C++ file</option>
+              </select></label>
+          </div>
+          <p class="lane__rate"><b data-rate>208</b> tokens a second</p>
+          <p class="lane__count"><span><b data-tokens>700</b> <span class="lane__of">of <span data-total>700</span></span> tokens</span><span><b data-time>3.37</b> s</span></p>
+          <div class="cells" data-blocks aria-hidden="true"></div>
+          <pre tabindex="0" role="region" aria-label="Text of the first stream"><code data-text>import re
+
+
+def iso8601_duration_to_seconds(duration: str) -&gt; float:
+    """Parse an ISO-8601 duration string and return the total duration in seconds.
+
+    Supports durations with years, weeks, days, hours, minutes, seconds,
+    and fractional components.
+
+    Args:
+        duration: An ISO-8601 duration string (e.g. 'P3DT4H12M5S').
+
+    Returns:
+        The total duration expressed in seconds as a float.
+
+    Raises:
+        ValueError: If the duration string is not a valid ISO-8601 duration.
+
+    &gt;&gt;&gt; iso8601_duration_to_seconds('P3DT4H12M5S')
+    273125.0
+    &gt;&gt;&gt; iso8601_duration_to_seconds('P1Y')
+    31536000.0</code></pre>
+          <p class="lane__note" data-note hidden></p>
+        </div>
+        <div class="lane screen" data-lane>
+          <div class="lane__pick">
+            <span class="js-off">Qwen4-35B-A3B</span>
+            <span class="js-off">Return an edited C++ file</span>
+            <label>Model
+              <select data-model aria-label="Model of the second stream">
+                <option value="qwen4" selected>Qwen4-35B-A3B</option>
+                <option value="abliterated">Qwen4-35B-A3B abliterated</option>
+                <option value="muse">Muse Glimmer&nbsp;1.5 30B</option>
+                <option value="mistral5">Mistral&nbsp;5 Nano Preview</option>
+                <option value="cascade3">Cascade-3&nbsp;30B A3B</option>
+                <option value="old">Qwen4 in Emerald&nbsp;1.0.0</option>
+              </select></label>
+            <label>Task
+              <select data-task aria-label="Task of the second stream">
+                <option value="code">Write new code</option>
+                <option value="python">Return an edited Python file</option>
+                <option value="cpp" selected>Return an edited C++ file</option>
+              </select></label>
+          </div>
+          <p class="lane__rate"><b data-rate>838</b> tokens a second</p>
+          <p class="lane__count"><span><b data-tokens>3,105</b> <span class="lane__of">of <span data-total>3,105</span></span> tokens</span><span><b data-time>3.71</b> s</span></p>
+          <div class="cells" data-blocks aria-hidden="true"></div>
+          <pre tabindex="0" role="region" aria-label="Text of the second stream"><code data-text>// src/spec/suffix_drafter.cpp - see include/basalt/spec/suffix_drafter.hpp.
+#include "basalt/spec/suffix_drafter.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cstring&gt;
+
+namespace basalt::spec {
+
+namespace {
+uint64_t mix(uint64_t x) {
+    x ^= x &gt;&gt; 33;
+    x *= 0xff51afd7ed558ccdull;
+    x ^= x &gt;&gt; 33;
+    x *= 0xc4ceb9fe1a85ec53ull;
+    return x ^ (x &gt;&gt; 33);
+}
+}  // namespace
+
+SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_tokens)
+    : min_match_(std::max(3, min_match)), max_match_(std::max(min_match_, max_match)) {
+    while (max_cap_ &lt; capacity_tokens * 4) max_cap_ &lt;&lt;= 1;   // load factor &lt;= 0.5 at the nominal capacity
+    size_t cap = std::min(max_cap_, kFirstCap);</code></pre>
+          <p class="lane__note" data-note hidden></p>
+        </div>
+      </div>
+      <p class="replay__foot"><span class="js-off">The replay could not start here. Every rate is in the table below.</span> The clock starts at the first token. The time to read your request comes before it: 1.7&nbsp;s for a new document of about 8,500&nbsp;tokens with Qwen4. A token is a short piece of text, often part of a word. <span class="with-blocks">One block is ten tokens, and pale blocks hold the edited lines.</span> Every stream shows a text that Qwen4 wrote, counted in Qwen4's tokens.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section band" id="since">
+  <div class="wrap">
+    <div class="head">
+      <h2>2.4 times as fast as 1.0.0 with edited files</h2>
+      <p>Both versions ran on the same laptop, on the same day, with the same Qwen4 file and the settings each came with. The text they return is the same.</p>
+    </div>
+    <!-- --from and --to are the slowest and the fastest run, tok/s. -->
+    <dl class="since">
+      <div class="first"><dt>An edited file comes back<small class="small">About 200 lines, three edits. Two files, two runs each.</small></dt>
+        <dd class="was"><span>1.0.0</span><b><i style="--from:345;--to:357"></i>345 to 357&nbsp;tok/s</b></dd>
+        <dd class="is"><span>1.2.0</span><b><i style="--from:827;--to:871"></i>827 to 871&nbsp;tok/s</b></dd></div>
+      <div><dt>New code<small class="small">Nothing to copy, so no gain.</small></dt>
+        <dd class="was"><span>1.0.0</span><b><i style="--from:204;--to:219"></i>204 to 219&nbsp;tok/s</b></dd>
+        <dd class="is"><span>1.2.0</span><b><i style="--from:210;--to:218"></i>210 to 218&nbsp;tok/s</b></dd></div>
+    </dl>
+    <div class="since__foot">
+      <p>These runs were made separately from the replay above and the table below, where one run of each file gave 794 and 838&nbsp;tok/s, and new code 208.</p>
+      <p>1.0.0 could copy faster with a setting that was off, <code>"spec": 32</code>. If you had set it, the gain is smaller: such files came back at 462 to 476&nbsp;tok/s in an earlier test.</p>
+      <p>1.0.0 reads a new document a little faster: with 8,843&nbsp;tokens, its first word comes after 1.3&nbsp;s, and that of 1.2.0 after 1.6&nbsp;s.</p>
+      <p><a class="link" href="#replay" data-pair="old cpp qwen4 cpp">Play both versions in the replay</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="figures">
+  <div class="wrap">
+    <div class="head">
+      <h2>Five models on one laptop</h2>
+      <p>An essay and new code are written from nothing. An edited file is mostly text the model has just read, so it comes back several times as fast. Four at once adds up what four requests write at the same time.</p>
+    </div>
+
+    <!-- A table whose cells carry a bar: --v is the value. The roles keep it a table where the phone lays it out in groups. -->
+    <table class="chart" role="table">
+      <caption>Speed in tokens a second (tok/s from here on). All bars have one scale, 0 to 900.</caption>
+      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col"><span class="vh">Model</span></th><th role="columnheader" scope="col">Essay</th><th role="columnheader" scope="col">New code</th><th role="columnheader" scope="col">Edited C++ file</th><th role="columnheader" scope="col">Four code requests at once</th></tr></thead>
+      <tbody role="rowgroup">
+        <tr role="row"><th role="rowheader" scope="row">Qwen4-35B-A3B</th><td role="cell" data-task="Essay"><span style="--v:92">92</span></td><td role="cell" data-task="New code"><span style="--v:208">208</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:838">838</span></td><td role="cell" data-task="Four at once"><span style="--v:495">495</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Qwen4-35B-A3B abliterated</th><td role="cell" data-task="Essay"><span style="--v:109">109</span></td><td role="cell" data-task="New code"><span style="--v:244">244</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:826">826</span></td><td role="cell" data-task="Four at once"><span style="--v:492">492</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Muse Glimmer&nbsp;1.5 30B</th><td role="cell" data-task="Essay"><span style="--v:38">38</span></td><td role="cell" data-task="New code"><span style="--v:89">89</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:443">443</span></td><td role="cell" data-task="Four at once"><span style="--v:148">148</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Mistral&nbsp;5 Nano Preview</th><td role="cell" data-task="Essay"><span style="--v:41">41</span></td><td role="cell" data-task="New code"><span style="--v:36">36</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:118">118</span></td><td role="cell" data-task="Four at once"><span style="--v:107">107</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Cascade-3&nbsp;30B A3B</th><td role="cell" data-task="Essay"><span style="--v:75">75</span></td><td role="cell" data-task="New code"><span style="--v:87">87</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:640">640</span></td><td role="cell" data-task="Four at once"><span style="--v:225">225</span></td></tr>
+      </tbody>
+    </table>
+
+    <h3 id="all-figures">All measurements</h3>
+    <p class="small sideways">Scroll sideways for start time, GPU memory and disk. The <a class="link" href="models/#compare">comparison on the models page</a> shows them without scrolling.</p>
+    <div class="table more-right" role="region" aria-labelledby="all-figures" tabindex="0">
+      <!-- The one place to enter new measurements: the replay reads the cells with data-rate. -->
+      <table class="num">
+        <thead>
+          <tr><th scope="col">Model</th><th scope="col">Essay<small>tok/s</small></th><th scope="col">New code<small>tok/s</small></th><th scope="col">Edited file, Python<small>tok/s</small></th><th scope="col">Edited file, C++<small>tok/s</small></th><th scope="col">Four at once<small>tok/s together</small></th><th scope="col">New document<small>first word after</small></th><th scope="col">Start<small>until ready</small></th><th scope="col">GPU memory<small>GiB</small></th><th scope="col">Disk<small>GB</small></th></tr>
+        </thead>
+        <tbody>
+          <tr data-model="qwen4"><th scope="row">Qwen4-35B-A3B</th><td>92</td><td data-rate="code">208</td><td data-rate="python">794</td><td data-rate="cpp">838</td><td>495</td><td>1.7&nbsp;s</td><td>25&nbsp;s</td><td>22.7</td><td>45.9</td></tr>
+          <tr data-model="abliterated"><th scope="row">Qwen4-35B-A3B abliterated</th><td>109</td><td data-rate="code">244</td><td data-rate="python">775</td><td data-rate="cpp">826</td><td>492</td><td>1.8&nbsp;s</td><td>20&nbsp;s</td><td>22.7</td><td>45.9</td></tr>
+          <tr data-model="muse"><th scope="row">Muse Glimmer&nbsp;1.5 30B</th><td>38</td><td data-rate="code">89</td><td data-rate="python">409</td><td data-rate="cpp">443</td><td>148</td><td>3.0&nbsp;s</td><td>13&nbsp;s</td><td>19.0</td><td>19.3</td></tr>
+          <tr data-model="mistral5"><th scope="row">Mistral&nbsp;5 Nano Preview</th><td>41</td><td data-rate="code">36</td><td data-rate="python">106</td><td data-rate="cpp">118</td><td>107</td><td>14.9&nbsp;s</td><td>17&nbsp;s</td><td>31.7</td><td>59.2</td></tr>
+          <tr data-model="cascade3"><th scope="row">Cascade-3&nbsp;30B A3B</th><td>75</td><td data-rate="code">87</td><td data-rate="python">523</td><td data-rate="cpp">640</td><td>225</td><td>1.9&nbsp;s</td><td>9&nbsp;s</td><td>20.0</td><td>19.7</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="notes">
+      <div>
+        <h3>How it was measured</h3>
+        <p>HP OmniBook X 14 with 64&nbsp;GB of memory, of which the GPU's share is 36.5&nbsp;GiB. 22 December 2026, on AC power, with the settings the installer writes and thinking turned off in the request. Muse and Mistral&nbsp;5 have no off switch and still think briefly. One run each.</p>
+        <p>The edited files have about 200 lines and get three edits. The new document has about 8,500&nbsp;tokens.</p>
+      </div>
+      <div>
+        <h3>What to keep in mind</h3>
+        <p>With one run each, small differences mean little. The abliterated model is not the faster Qwen4: plain Qwen4 wrote an essay at 109&nbsp;tok/s and code at 233 the day before.</p>
+        <p>Cascade-3 did not return the edited files exactly: it changed a line nobody asked about in one and left out two edits in the other. The other four models returned both exactly.</p>
+        <p>The essay speed of Mistral&nbsp;5 moved between 41 and 56&nbsp;tok/s in several runs.</p>
+      </div>
+      <div>
+        <h3>Power and CPU</h3>
+        <p>The GPU draws 35 to 42&nbsp;W while Qwen4 writes.</p>
+        <p>Writing keeps 0.3 to 0.65 of one CPU core busy with Qwen4, Muse and Cascade-3, and about 12 cores with Mistral&nbsp;5.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section band" id="models">
+  <div class="wrap">
+    <div class="head">
+      <h2>Choosing a model</h2>
+      <p>Start with Qwen4-35B-A3B. You can install several and add more later: one is loaded at a time, and a request loads the model it names in 7 to 17&nbsp;s.</p>
+    </div>
+    <ul class="models">
+      <li>
+        <h3>Qwen4-35B-A3B <small>Qwen, the default</small></h3>
+        <p>Chat, coding and images. It writes code at 208&nbsp;tok/s and returns edited files the fastest of the five.</p>
+        <dl><div><dt>Images</dt><dd>Yes</dd></div><div><dt>Context</dt><dd>262K or 1M</dd></div><div><dt>Disk</dt><dd>45.9&nbsp;GB</dd></div></dl>
+      </li>
+      <li>
+        <h3>Qwen4 abliterated <small>Qwen, changed by SC117</small></h3>
+        <p>The same model with fewer refusals. Beside the first it is a 4.2&nbsp;GB download.</p>
+        <dl><div><dt>Images</dt><dd>Yes</dd></div><div><dt>Context</dt><dd>262K or 1M</dd></div><div><dt>Disk</dt><dd>45.9&nbsp;GB</dd></div></dl>
+      </li>
+      <li>
+        <h3>Muse Glimmer&nbsp;1.5 30B <small>Meta</small></h3>
+        <p>A dense model that fits in GPU memory whole and takes the least disk. It writes essays and code at less than half of Qwen4's speed.</p>
+        <dl><div><dt>Images</dt><dd>If turned on</dd></div><div><dt>Context</dt><dd>262K or 1M</dd></div><div><dt>Disk</dt><dd>19.3&nbsp;GB</dd></div></dl>
+      </li>
+      <li>
+        <h3>Mistral&nbsp;5 Nano Preview <small>Mistral AI</small></h3>
+        <p>The largest: 95B parameters, 7B active. It is larger than the laptop's memory: about half of its experts are read from RAM and the SSD while it runs, which makes it slower. It needs 15 to 19&nbsp;s for each screenshot.</p>
+        <dl><div><dt>Images</dt><dd>If turned on</dd></div><div><dt>Context</dt><dd>262K</dd></div><div><dt>Disk</dt><dd>59.2&nbsp;GB</dd></div></dl>
+      </li>
+      <li>
+        <h3>Cascade-3&nbsp;30B A3B <small>NVIDIA, Nemotron-Labs</small></h3>
+        <p>Text only, ready 9&nbsp;s after the start. The installer downloads 63&nbsp;GB and converts it on your laptop in about 8&nbsp;minutes, which takes 85&nbsp;GB of disk meanwhile. Check the files it edits: in the test they were not exact.</p>
+        <dl><div><dt>Images</dt><dd>No</dd></div><div><dt>Context</dt><dd>262K</dd></div><div><dt>Disk</dt><dd>19.7&nbsp;GB</dd></div></dl>
+      </li>
+    </ul>
+    <p class="after"><a class="link" href="models/">Compare the models in detail</a></p>
+  </div>
+</section>
+
+<section class="section" id="how">
+  <div class="wrap">
+    <div class="head">
+      <h2>Where the speed comes from</h2>
+      <p>A language model writes one token at a time, and each token is a pass over the whole model. Emerald makes a pass yield more, and skips the ones it has already done.</p>
+    </div>
+    <div class="how">
+      <article class="wide">
+        <div>
+          <h3>It copies what is already there</h3>
+          <p>When a model sends your file back with three small edits, nearly all of the reply is already in the conversation. The engine proposes up to 64&nbsp;tokens from there at once, and the model checks them in a single pass. Wrong ones are thrown away, so the text is the one the model would have written alone.</p>
+        </div>
+        <figure>
+          <div class="cells pass" role="img" aria-label="64 blocks: 41 kept, the 42nd wrong, the last 22 dropped"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <ol class="pass__steps">
+            <li><b>Propose</b> The next 64&nbsp;tokens are taken from the file in the conversation.</li>
+            <li><b>Check</b> One pass tells which of them the model would have written.</li>
+            <li><b>Keep</b> Here an edit begins at the 42nd. 41 stay, the model writes its own, 22 go.</li>
+            <li><b>Go on</b> After the edit the file matches again, and the next 64 are proposed.</li>
+          </ol>
+          <figcaption>A drawn example, one block a token. How many fit depends on the text. Up to 64 are proposed for a request that runs alone; 16 when several run, and always at most 16 with Mistral&nbsp;5.</figcaption>
+        </figure>
+      </article>
+      <article>
+        <h3>It does not read twice</h3>
+        <p>What the model has read of a conversation is kept on the GPU, in RAM and on disk. A follow-up question in the same chat starts at once, because only the question is new. A document of 193,475&nbsp;tokens takes Qwen4 30.2&nbsp;s, once.</p>
+        <figure class="how__figure">
+          <dl class="times">
+            <div style="--v:9.8"><dt>A 70,415-token document</dt><dd>9.8&nbsp;s</dd></div>
+            <div style="--v:.16"><dt>The next question about it</dt><dd>0.16&nbsp;s</dd></div>
+          </dl>
+          <figcaption>Qwen4, time until the answer starts.</figcaption>
+        </figure>
+      </article>
+      <article>
+        <h3>Four requests share each pass</h3>
+        <p>A coding tool often asks several things at once. Up to four requests go through the model together. Each is slower than it would be alone, and all of them are done sooner than one after the other.</p>
+        <figure class="how__figure">
+          <!-- One second of writing, ten tokens a block: 208 for one request, 495 / 4 = 123.75 for each of four. -->
+          <dl class="second">
+            <div><dt>One code request</dt><dd>208&nbsp;tok/s</dd><dd aria-hidden="true"><span class="cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="part" style="--p:.8"></i></span></dd></div>
+            <div><dt>Four code requests</dt><dd>495&nbsp;tok/s together</dd><dd aria-hidden="true"><span class="cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="part" style="--p:.4"></i></span><span class="cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="part" style="--p:.4"></i></span><span class="cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="part" style="--p:.4"></i></span><span class="cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="part" style="--p:.4"></i></span></dd></div>
+          </dl>
+          <figcaption>Qwen4, what is written in one second. One block is ten tokens.</figcaption>
+        </figure>
+      </article>
+      <article class="where">
+        <div class="where__intro">
+        <h3>Every part of the model sits where it fits</h3>
+        <p>GPU memory is the fastest place on the laptop, and a limited one. Most of these models are made of many small parts, called experts, and a token needs only a few of them. With Qwen4 and Cascade-3 all experts fit on the GPU. Mistral&nbsp;5 is too large for that: the experts used often stay on the GPU, others wait in RAM, and the rest is read from the SSD.</p>
+        </div>
+        <figure class="how__figure">
+          <div class="where__pick">
+            <fieldset class="switch">
+              <legend>Model in the figure</legend>
+              <label><input type="radio" name="where" value="qwen4"><span>Qwen4</span></label>
+              <label><input type="radio" name="where" value="muse"><span>Muse</span></label>
+              <label><input type="radio" name="where" value="mistral5" checked><span>Mistral&nbsp;5</span></label>
+              <label><input type="radio" name="where" value="cascade3"><span>Cascade-3</span></label>
+            </fieldset>
+            <p>One block is 1&nbsp;GiB, rounded.</p>
+          </div>
+          <div class="layers cut">
+            <div class="layer gpu">
+              <div><h4>GPU memory</h4><p>36.5&nbsp;GiB of this laptop's 64&nbsp;GB</p></div>
+              <div>
+                <p data-of="qwen4">22.7&nbsp;GiB in use after the start, for all of its experts. Long conversations take more as they grow.</p>
+                <p data-of="muse">19.0&nbsp;GiB in use. Muse is dense: every token needs the whole model, so all of it is here.</p>
+                <p data-of="mistral5">31.7&nbsp;GiB in use, for about half of the experts: the ones used often.</p>
+                <p data-of="cascade3">20.0&nbsp;GiB in use. All of its experts and layers fit here.</p>
+                <div class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+            </div>
+            <div class="layer ram">
+              <div><h4>RAM</h4><p>The rest, shared with Windows and your programs</p></div>
+              <div>
+                <p data-of="qwen4">No experts. The part that reads images (0.9&nbsp;GB) is here, and conversations wait here for your next question.</p>
+                <p data-of="muse">No part of the model. Conversations wait here for your next question.</p>
+                <p data-of="mistral5">Experts used less often, read from here while it writes, and conversations that wait.</p>
+                <p data-of="cascade3">A small table of the model (0.7&nbsp;GB). Conversations wait here for your next question.</p>
+                <div class="cells shared" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+            </div>
+            <div class="layer ssd">
+              <div><h4>SSD</h4><p>As much as you have free</p></div>
+              <div>
+                <p data-of="qwen4">45.9&nbsp;GB: the whole model, and a copy of its large lookup table <i class="swatch"></i>, read from here past the Windows cache.</p>
+                <p data-of="muse">19.3&nbsp;GB: the model file, read when the model is loaded.</p>
+                <p data-of="mistral5">59.2&nbsp;GB: the model file. It is larger than the laptop's memory, so the last experts are read from here while it writes.</p>
+                <p data-of="cascade3">19.7&nbsp;GB: the model file, made on your laptop from NVIDIA's 63&nbsp;GB.</p>
+                <div class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+              </div>
+            </div>
+          </div>
+          <figcaption>How much RAM a model uses moves with your programs and was not measured, so that layer has no filled blocks.</figcaption>
+        </figure>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="section band" id="install">
+  <div class="wrap">
+    <div class="head">
+      <h2>Installation in four steps</h2>
+      <p>Two real installs took 12&nbsp;minutes (Qwen4 with the abliterated model) and 21&nbsp;minutes (Cascade-3, with its conversion).</p>
+    </div>
+    <div class="install">
+      <div>
+      <ol class="steps">
+        <li><h3>Unzip the download</h3><p>Put it where you want to keep it, for example <code>C:\Emerald</code>.</p></li>
+        <li><h3>Open the installer</h3><p>In the unzipped folder, open <code>installer</code> and double-click <code>Install Emerald.cmd</code>. The programs are not code-signed, so Windows may say it protected your PC: choose More info, then Run anyway.</p></li>
+        <li><h3>Pick your models</h3><p>Press Enter for Qwen4, type <code>1,3</code> for two of them, or <code>all</code>.</p></li>
+        <li><h3>Start Emerald</h3><p>In the Start Menu, open the folder Emerald and click Start Emerald. Then open <code>http://127.0.0.1:8080/</code> in your browser to chat.</p></li>
+      </ol>
+      <div class="safe">
+        <h3>What it changes on your laptop</h3>
+        <ul>
+          <li>It needs no administrator rights.</li>
+          <li>It downloads Python, NVIDIA's cuBLAS library (147&nbsp;MB) and your models, and checks each against a pinned SHA-256.</li>
+          <li>The models run on the laptop, and the server listens on 127.0.0.1 unless you change it. There is no account.</li>
+          <li>Uninstall Emerald is in the Start Menu. It asks before it deletes models.</li>
+        </ul>
+        <p class="after"><a class="link" href="install/">Read the install guide</a></p>
+      </div>
+      </div>
+      <figure class="screen" aria-label="The model menu of the installer">
+        <figcaption><span>Install Emerald.cmd</span></figcaption>
+        <pre><code><span class="go">Emerald installer</span>
+  folder: C:\Emerald\emerald-v1.2.0-windows-arm64
+
+<span class="hi">Select which tested models to install for Emerald:</span>
+<span class="item">[1] Qwen4-35B-A3B (Standard NVFP4)</span><span class="sub">Size: 34.4&nbsp;GB, plus 11.5&nbsp;GB written at the first start  |  DeskDive: YES</span><span class="sub dim">35B-A3B MoE - fast default chat &amp; coding, image input, 262K ctx or 1M</span><span class="item">[2] Qwen4-35B-A3B Abliterated (SC117 NVFP4)</span><span class="sub dim">...</span><span class="item">[3] Muse Glimmer 1.5 30B (Meta NVFP4)</span><span class="sub dim">...</span><span class="item">[4] Mistral 5 Nano Preview 95B-A7B (MXFP4)</span><span class="sub dim">...</span><span class="item">[5] Nemotron-Labs Cascade-3 30B A3B (NVFP4, local convert)</span><span class="sub dim">...</span>
+Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models.
+Models to install [default: 1 (Qwen4-35B-A3B)]: <b>1,3</b><i class="caret"></i></code></pre>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="api">
+  <div class="wrap">
+    <div class="head">
+      <h2>Emerald in your own programs</h2>
+      <p>Anything that lets you set the address of an OpenAI or Anthropic API can use Emerald. No key is needed: where a program insists on one, type any word.</p>
+    </div>
+    <div class="api">
+      <dl class="ends">
+        <div><dt>OpenAI's API</dt><dd><code>http://127.0.0.1:8080/v1</code></dd></div>
+        <div><dt>Anthropic's API</dt><dd><code>http://127.0.0.1:8080</code></dd></div>
+        <div><dt>Chat in the browser</dt><dd><code>http://127.0.0.1:8080/</code></dd></div>
+        <div><dt>Model names</dt><dd><code>Qwen4-35B-A3B</code> <code>Qwen4-35B-A3B-abliterated</code> <code>Muse-Glimmer-1.5-30B</code> <code>Mistral-5-Nano-Preview</code> <code>Nemotron-Labs-Cascade-3-30B-A3B</code></dd></div>
+        <div><dt>Thinking</dt><dd>The three examples turn it off, as in the measurements. Leave out <code>reasoning_effort</code> to let the model think first.</dd></div>
+      </dl>
+      <div class="codes">
+        <figure class="screen" data-copy="PowerShell example" aria-label="PowerShell example">
+          <figcaption><span>PowerShell, which Terminal opens</span></figcaption>
+          <pre><code>$body = '{"model": "Qwen4-35B-A3B", "reasoning_effort": "none", "messages": [{"role": "user", "content": "Name three green minerals."}]}'
+$answer = Invoke-RestMethod http://127.0.0.1:8080/v1/chat/completions -Method Post -ContentType "application/json" -Body $body
+$answer.choices[0].message.content</code></pre>
+        </figure>
+        <figure class="screen" aria-label="curl example" data-copy="curl example">
+          <figcaption><span>curl, in the Command Prompt: type <code>cmd</code> in Terminal first</span></figcaption>
+          <pre><code>curl http://127.0.0.1:8080/v1/chat/completions ^
+  -H "Content-Type: application/json" ^
+  -d "{\"model\": \"Qwen4-35B-A3B\", \"reasoning_effort\": \"none\", \"messages\": [{\"role\": \"user\", \"content\": \"Name three green minerals.\"}]}"</code></pre>
+        </figure>
+        <figure class="screen" aria-label="Python example" data-copy="Python example">
+          <figcaption><span>Python, after <code>pip install openai</code></span></figcaption>
+          <pre><code>from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
+
+answer = client.chat.completions.create(
+    model="Qwen4-35B-A3B",
+    reasoning_effort="none",
+    messages=[{"role": "user", "content": "Name three green minerals."}],
+    stream=True,
+)
+for part in answer:
+    if part.choices:
+        print(part.choices[0].delta.content or "", end="", flush=True)</code></pre>
+        </figure>
+      </div>
+    </div>
+    <div class="aside">
+      <h3>DeskDive, if you want it</h3>
+      <p>The download contains DeskDive 0.4.1 by <a class="link" href="https://github.com/lymvista/DeskDive">lymvista</a>, with which a model looks at your screen, moves the mouse and types. It stays off unless you choose it, and in the mode the installer sets, every action waits for your confirmation. We have not tested it controlling a desktop.</p>
+    </div>
+  </div>
+</section>
+
+<section class="section band" id="runs">
+  <div class="wrap">
+    <div class="head">
+      <h2>Runs on other laptops</h2>
+      <p>Posted by their owners, all with Qwen4-35B-A3B on earlier versions of Emerald. Figures are tok/s; reading is the speed at which a long prompt is taken in. Most used the benchmark tool in the download, with other texts than our essay and code, so the figures do not compare with the tables above.</p>
+    </div>
+    <div class="table">
+      <table class="runs" role="table" aria-label="Runs on other laptops">
+        <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">By</th><th role="columnheader" scope="col">Laptop</th><th role="columnheader" scope="col">Emerald</th><th role="columnheader" scope="col">Conversation</th><th role="columnheader" scope="col">Structured</th><th role="columnheader" scope="col">Prose</th><th role="columnheader" scope="col">Reading</th><th role="columnheader" scope="col">Also</th><th role="columnheader" scope="col">Run</th></tr></thead>
+        <tbody role="rowgroup">
+          <tr role="row"><th role="rowheader" scope="row"><a class="link" href="https://github.com/Neg-Rey">Neg-Rey</a><small>15 December</small></th><td role="cell" data-label="Laptop">Asus ProArt P16, 128&nbsp;GB</td><td role="cell" data-label="Emerald">0.5.68</td><td role="cell" data-label="Conversation">152.6</td><td role="cell" data-label="Structured">314.4</td><td role="cell" data-label="Prose">121.0</td><td role="cell" data-label="Reading">7,964</td><td role="cell" data-label="Also">7,606 reading at 64K</td><td role="cell" data-label="Run"><a class="link" href="https://github.com/BenGoldfeder17/Emerald/discussions/9">Discussion 9</a></td></tr>
+          <tr role="row"><th role="rowheader" scope="row"><a class="link" href="https://github.com/codex22">codex22</a><small>11 December</small></th><td role="cell" data-label="Laptop">MSI Prestige N16 Flip AI+, 128&nbsp;GB</td><td role="cell" data-label="Emerald">0.5.68</td><td role="cell" data-label="Conversation">164</td><td role="cell" data-label="Structured">318</td><td role="cell" data-label="Prose">117</td><td role="cell" data-label="Reading">7,660 to 7,960</td><td role="cell" data-label="Also" class="none">–</td><td role="cell" data-label="Run"><a class="link" href="https://github.com/BenGoldfeder17/Emerald/discussions/8">Discussion 8</a></td></tr>
+          <tr role="row"><th role="rowheader" scope="row"><a class="link" href="https://github.com/Neg-Rey">Neg-Rey</a><small>10 December</small></th><td role="cell" data-label="Laptop">Asus ProArt P16, 96&nbsp;GB for the GPU</td><td role="cell" data-label="Emerald">0.5.67</td><td role="cell" data-label="Conversation" class="none">–</td><td role="cell" data-label="Structured" class="none">–</td><td role="cell" data-label="Prose">147</td><td role="cell" data-label="Reading" class="none">–</td><td role="cell" data-label="Also">181 code, 134 3D render</td><td role="cell" data-label="Run"><a class="link" href="https://github.com/BenGoldfeder17/Emerald/discussions/7">Discussion 7</a></td></tr>
+          <tr role="row"><th role="rowheader" scope="row"><a class="link" href="https://github.com/JHaerting">JHaerting</a><small>10 December</small></th><td role="cell" data-label="Laptop">Asus ProArt P16, 64&nbsp;GB for the GPU</td><td role="cell" data-label="Emerald">0.5.67</td><td role="cell" data-label="Conversation">143.1</td><td role="cell" data-label="Structured">304.9</td><td role="cell" data-label="Prose">111.2</td><td role="cell" data-label="Reading">7,573</td><td role="cell" data-label="Also">7,277 reading at 64K</td><td role="cell" data-label="Run"><a class="link" href="https://github.com/BenGoldfeder17/Emerald/discussions/6">Discussion 6</a></td></tr>
+          <tr role="row"><th role="rowheader" scope="row"><a class="link" href="https://github.com/StefanoMarchesi">StefanoMarchesi</a><small>8 December</small></th><td role="cell" data-label="Laptop">RTX Spark N1X, 44&nbsp;GiB for the GPU</td><td role="cell" data-label="Emerald">0.4.1</td><td role="cell" data-label="Conversation" class="none">–</td><td role="cell" data-label="Structured">263 to 278</td><td role="cell" data-label="Prose">88 to 91</td><td role="cell" data-label="Reading">5,338</td><td role="cell" data-label="Also">318 with four at once</td><td role="cell" data-label="Run"><a class="link" href="https://github.com/BenGoldfeder17/Emerald/pull/1">Pull request 1</a></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="after"><a class="link" href="https://github.com/BenGoldfeder17/Emerald/discussions/new?category=benchmarks">Post your own run</a></p>
+  </div>
+</section>
+
+<section class="section" id="known-issues">
+  <div class="wrap state">
+    <div>
+      <h2>Known issues</h2>
+      <p>The first of the faults we are fixing now. The full list also has the limits of 1.2.0 and what has not been tested.</p>
+      <!-- known-issues-top:start -->
+<ul class="ki-top">
+  <li><a href="known-issues/#memory-limit">Emerald can fail to load, or stop, when Windows runs out of RAM plus page file</a><p>Windows counts GPU memory against RAM plus page file. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load, or the engine may stop while it reads a saved conversation from the SSD. The installer does not check the page file. The stop was found by reading the code.</p></li>
+  <li><a href="known-issues/#installed-despite-failure">The installer says &quot;Emerald is installed&quot; even when its own checks failed</a><p>The check of driver, GPU and configuration runs after the models are downloaded. If it fails you get a yellow warning, and then still the green last line. A driver that is too old is found only at that point.</p></li>
+  <li><a href="known-issues/#small-gpu-share">The installer does not say whether a model fits your GPU&#x27;s share of memory</a><p>Muse and Cascade-3 have to fit into GPU memory whole (19.0 and 20.0 GiB on our laptop). With a 16 GB share both would be refused, but only at the first start, after the download.</p></li>
+  <li><a href="known-issues/#cut-tool-call">A tool call cut off by the token limit can arrive as raw text or without its arguments</a><p>When <code>max_tokens</code> ends a reply inside a tool call, the unfinished call is sent as answer text, or with empty arguments. The reply&#x27;s <code>finish_reason</code> is <code>length</code>.</p></li>
+</ul>
+<!-- known-issues-top:end -->
+      <p class="after"><a class="link" href="known-issues/">See all known issues</a> <a class="link" href="https://github.com/BenGoldfeder17/Emerald/issues">Report a problem</a></p>
+    </div>
+    <div>
+      <h2>Tests of 1.2.0</h2>
+      <p>All on the laptop of the measurements.</p>
+      <ul class="tests">
+        <li><b>Same text as 1.0.0.</b> Qwen4 gave it in 13 of 13 requests.</li>
+        <li><b>Four at once.</b> At temperature&nbsp;0, four requests give the text each gives alone, on every model but Mistral&nbsp;5. That one does not repeat its wording exactly.</li>
+        <li><b>Long documents.</b> Three conversations of 193,475&nbsp;tokens answered together with Qwen4. With the 1M preset, it read 949,417&nbsp;tokens in 204&nbsp;s; that was measured a day earlier, on the build before the last fixes.</li>
+        <li><b>The installer.</b> 197 checks and two real installs.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="credits">
+  <div class="wrap credits">
+    <h2>Credits</h2>
+    <div>
+      <p class="credits__first">Emerald is a local AI inference platform built on the architecture of <a class="link" href="https://github.com/jesdga95/basalt">Basalt</a>, the open-source engine by Jesús Gulfo and its contributors. The engine's architecture, the CUDA kernels, the server and the model packs are their work.</p>
+      <p>Emerald is an independent project by <a class="link" href="https://github.com/BenGoldfeder17">BenGoldfeder17</a>. It is not part of Basalt, and Basalt's author does not support it: please report problems with Emerald <a class="link" href="https://github.com/BenGoldfeder17/Emerald/issues">to Emerald</a>.</p>
+      <p>The models are by Qwen, Meta, Mistral AI and NVIDIA, the abliterated variant by SC117, and DeskDive by lymvista. Emerald is not affiliated with NVIDIA; NVIDIA and RTX Spark are its trademarks. Emerald's source is under the MIT license.</p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot__get">
+      <h2>Emerald&nbsp;1.2.0 for Windows 11 on Arm</h2>
+      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.2.0/emerald-v1.2.0-windows-arm64.zip"><span>Download Emerald&nbsp;1.2.0</span></a>
+    </div>
+    <nav class="foot__links" aria-label="Footer">
+      <a href="install/">Install guide</a>
+      <a href="models/">Models</a>
+      <a href="known-issues/">Known issues</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.2.0">Release notes</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald">Source on GitHub</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald/discussions">Questions</a>
+    </nav>
+    <p class="foot__legal">Built on <a href="https://github.com/jesdga95/basalt">Basalt</a> by Jesús Gulfo and its contributors. Emerald is an independent project by BenGoldfeder17, not part of Basalt and not supported by its author. Models by Qwen, Meta, Mistral AI and NVIDIA. Not affiliated with NVIDIA; NVIDIA and RTX Spark are its trademarks.</p>
+    <p class="foot__self" data-self hidden></p>
+  </div>
+</footer>
+
+</body>
+</html>
