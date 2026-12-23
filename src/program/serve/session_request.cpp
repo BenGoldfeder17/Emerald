@@ -1,7 +1,6 @@
 // src/program/serve/session_request.cpp - a session server request's decode: a window's drafts, its run, the accepts and
 // the commit, and the request flow's hooks.
 #include "session_runtime.hpp"
-#include "park_mount.hpp"
 
 namespace basalt::program::serve {
 
@@ -300,9 +299,11 @@ Flow SessionRequest::restore_image() {
     rt_.conversations->limit_reuse(0);   // a restore replaced this session's former positional state
     if (!r.ok()) {
         // (one whose K/V a disk read left in its files is in RAM only in part, and its files stay)
-        const bool keep = r.status == basalt::model::Status::Refused && !incoming_kv;
-        if (keep && !basalt::platform::with_host_memory([&] { repark_refused(*rt_.conversations, incoming, rt_.bs.size()); }))
+        bool keep = r.status == basalt::model::Status::Refused && !incoming_kv;
+        if (keep && !basalt::platform::with_host_memory([&] { keep = rt_.keep_image(std::move(*incoming)) != Runtime::Kept::No; })) {
             r.message += std::string("; ") + Runtime::kHostRefused;
+            keep = false;
+        }
         basalt::log::warn("basalt serve", "conversation cache: restoring a parked conversation failed (%s); reading the prompt "
                           "from the start%s", r.message.c_str(), keep ? ", the conversation stays parked" : "");
         drop_incoming();

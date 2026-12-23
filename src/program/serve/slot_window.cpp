@@ -541,16 +541,16 @@ void Runtime::end_slot(int b, const char* fin) {
     sl.first_token_timing.reset();
 }
 
-/// The conversation of a preempted slot that ends without coming back goes to the RAM tier, where its cells are already:
-/// the next turn continues it instead of reading it again.
+/// The conversation of a preempted slot that ends without coming back goes to the RAM tier, where its cells are already, or
+/// to the disk tier when the RAM tier does not take it: the next turn continues it instead of reading it again.
 void Runtime::keep_swapped(int b) {
     BSlot& sl = bs[(size_t) b];
     const int64_t tokens = (int64_t) sl.ids.size();
-    if (o.prompt_cache <= 0 || !conversations.has_value() || !conversations->enabled() || tokens <= 0 || tokens != sl.p ||
-        tokens < o.conversation_cache_min_tokens)
+    if (o.prompt_cache <= 0 || !conversations.has_value() || (!conversations->enabled() && !disk.enabled()) || tokens <= 0 ||
+        tokens != sl.p || tokens < o.conversation_cache_min_tokens)
         return;
     size_t bytes = 0;
-    bool kept = false;
+    Kept kept = Kept::No;
     if (!basalt::platform::with_host_memory([&] {
             basalt::core::SavedConversation image;
             image.live.state_a.assign(sl.swap_state.begin(), sl.swap_state.end());
@@ -560,12 +560,12 @@ void Runtime::keep_swapped(int b) {
             image.checkpoints = std::move(sl.checks);
             image.cvec = sl.cvec;
             bytes = image.bytes();
-            kept = conversations->put(std::move(image));
+            kept = keep_image(std::move(image));
         }))
         note_state_refused("keeping a preempted conversation", kHostRefused);
-    if (!kept) return;
-    basalt::log::info("basalt serve", "conversation cache: slot %d's preempted conversation of %lld tokens went to RAM (%.0f MiB)", b,
-                      (long long) tokens, (double) bytes / 1048576.0);
+    basalt::log::info("basalt serve", "conversation cache: slot %d's preempted conversation of %lld tokens (%.0f MiB) %s", b,
+                      (long long) tokens, (double) bytes / 1048576.0,
+                      kept == Kept::Ram ? "went to RAM" : kept == Kept::Disk ? "went to disk" : "is dropped: no tier takes it");
     report_conversations();
 }
 

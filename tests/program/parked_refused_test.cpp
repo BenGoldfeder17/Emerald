@@ -1,11 +1,16 @@
 // tests/program/parked_refused_test.cpp - a parked conversation comes back while the KV pool has no room for it (CPU only,
 // over a session whose pool refuses past a limit): the request continues from what fits, a copy that could not be mounted
-// stays parked, a damaged one goes, and a preempted request that is stopped leaves its conversation in the RAM tier.
+// stays parked, a damaged one goes, and a preempted request that is stopped leaves its conversation in the RAM tier, or
+// in the disk tier under it. No model and no GPU memory, but the copy of a running state waits for the device's stream:
+// without a card the test is skipped.
 #include "session_runtime.hpp"
 
 #include "basalt/core/conversation_cache.hpp"
+#include "basalt/platform/file.hpp"
+#include "basalt/platform/process.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -116,6 +121,13 @@ struct Harness {
 std::vector<int32_t> tokens(int n) {
     std::vector<int32_t> ids;
     for (int i = 0; i < n; ++i) ids.push_back(12 + i % 40);
+    return ids;
+}
+
+// another conversation of `n` tokens, which shares no first token with tokens()
+std::vector<int32_t> others(int n) {
+    std::vector<int32_t> ids;
+    for (int i = 0; i < n; ++i) ids.push_back(4 + i % 7);
     return ids;
 }
 
@@ -232,9 +244,91 @@ void preempted_and_stopped() {
     CHECK(h.sess->first_read == 300);
 }
 
+// Slot 0 runs a request on `ids`, is preempted and then stopped.
+void stop_preempted(Harness& h, const std::vector<int32_t>& ids) {
+    h.rt->bs.resize(1);
+    auto& sl = h.rt->bs[0];
+    sl.active = true;
+    sl.ids = ids;
+    sl.p = (int64_t) ids.size();
+    CHECK(h.rt->swap_out(0));
+    h.rt->end_slot(0, "cancel");
+}
+
+// The harness with a RAM tier of `ram` bytes and a disk tier under it, in a folder that goes with it.
+struct TierHarness : Harness {
+    std::string dir;
+    explicit TierHarness(size_t ram) {
+        static int n = 0;
+        dir = (std::filesystem::temp_directory_path() /
+               ("parked_refused_" + std::to_string((long long) basalt::platform::process_id()) + "_" + std::to_string(n++))).string();
+        rt->o.conversation_cache_disk_min_tokens = 0;
+        rt->conversations = basalt::core::ConversationCache(ram, 4);
+        rt->conversations->set_spill(true);
+        std::string e;
+        CHECK(rt->disk.open(dir, 7, 1ull << 30, e));
+    }
+    ~TierHarness() {
+        rt.reset();
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+    bool on_disk(const std::vector<int32_t>& ids) { return rt->disk.holds(ids, {}, true); }   // (true: without a control vector, the default)
+};
+
+// What the stopped request's conversation evicts from the RAM tier goes to the disk tier, and comes back from there.
+void stopped_evicts() {
+    TierHarness h(8000);
+    CHECK(h.rt->conversations->put(image_of(300, {})));
+    stop_preempted(h, others(600));
+    CHECK(h.parked() == std::vector<size_t>{600});
+    CHECK(h.on_disk(tokens(300)));
+    CHECK(h.rt->conversations->take_spilled().empty());
+    CHECK(h.run(then(tokens(300), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 300);
+}
+
+// One larger than the RAM tier goes to the disk tier, and so does one on a server without a RAM tier.
+void stopped_too_big(size_t ram) {
+    TierHarness h(ram);
+    stop_preempted(h, others(600));
+    CHECK(h.parked().empty() && h.on_disk(others(600)));
+    CHECK(h.run(then(others(600), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 600);
+}
+
+// Neither tier takes it, and one below the disk tier's shortest: it goes, and nothing is left between the tiers.
+void stopped_no_tier() {
+    TierHarness h(4000);
+    h.rt->o.conversation_cache_disk_min_tokens = 1000;
+    stop_preempted(h, others(600));
+    CHECK(h.parked().empty() && !h.on_disk(others(600)) && h.rt->conversations->take_spilled().empty());
+}
+
+// A copy the pool refused goes back beside the outgoing conversation, which had to leave room for it (park_current): both
+// are kept, one in each tier.
+void refused_beside_outgoing() {
+    TierHarness h(8000);
+    CHECK(h.run(others(500)) == Flow::next);   // the outgoing conversation, live in the session
+    const size_t live = h.rt->live.size();
+    CHECK(h.rt->conversations->put(image_of(600, {})));
+    h.sess->room = 550;
+    CHECK(h.run(then(tokens(600), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 0);
+    CHECK(h.parked() == std::vector<size_t>{600});
+    CHECK(h.rt->conversations->take_spilled().empty());
+    h.sess->room = 1 << 20;
+    CHECK(h.run(then(others(500), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read > 0 && h.sess->first_read <= (int64_t) live);
+}
+
 }  // namespace
 
 int main() {
+    if (int n = 0; cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
+        std::printf("parked_refused_test: skipped, no GPU\n");
+        return 0;
+    }
     const struct { const char* what; std::function<void()> run; } cases[] = {
         {"no room for a parked conversation", [] { whole_refused(false, false); }},
         {"no room, the state backs its cells", [] { whole_refused(true, false); }},
@@ -246,6 +340,11 @@ int main() {
         {"room up to an earlier turn, the state backs its cells", [] { earlier_turn(true); }},
         {"room for all of it", with_room},
         {"a preempted request stopped", preempted_and_stopped},
+        {"... its conversation evicts another", stopped_evicts},
+        {"... larger than the RAM tier", [] { stopped_too_big(4000); }},
+        {"... no RAM tier", [] { stopped_too_big(0); }},
+        {"... no tier for it", stopped_no_tier},
+        {"a refused copy and the outgoing conversation", refused_beside_outgoing},
     };
     for (const auto& c : cases) {
         const int before = g_fail;

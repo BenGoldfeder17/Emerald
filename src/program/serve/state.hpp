@@ -166,6 +166,13 @@ public:
     /// `verdict` gets the check that decided, as capture_admit's.
     bool capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core::Admission* verdict = nullptr);
     uint64_t untiered_park_floor() const;
+    /// The conversations the RAM tier evicted for others go to the disk tier: what every put into the RAM tier is followed
+    /// by, or they are in neither tier and outside its budget. The number the disk tier took.
+    size_t hand_spilled();
+    enum class Kept { No, Ram, Disk };
+    /// An image already in RAM into the RAM tier, or, when that does not take it, into the disk tier; what it evicts goes
+    /// to the disk tier too.
+    Kept keep_image(basalt::core::SavedConversation&& image);
     /// The free host memory that parks and sheds are judged by; a test sets another reading.
     std::function<std::optional<basalt::platform::HostMemory>()> host_memory = basalt::core::conversation_host_memory;
     size_t park_recycle_limit(std::optional<size_t> full_segments = std::nullopt);

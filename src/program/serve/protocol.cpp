@@ -183,6 +183,33 @@ bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core
     return capture_admit(need, floor, verdict);
 }
 
+size_t Runtime::hand_spilled() {
+    size_t handed = 0;
+    for (auto& sc : conversations->take_spilled())
+        if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec) &&
+            disk.put(std::move(sc), disk_queue_cap()))
+            ++handed;
+    return handed;
+}
+
+Runtime::Kept Runtime::keep_image(basalt::core::SavedConversation&& image) {
+    Kept kept = Kept::No;
+    if (image.from_slot) {
+        conversations->put_slot(std::move(image), std::max<size_t>(bs.size(), 1));   // (what it refuses is spilled)
+        kept = Kept::Ram;
+    } else if (conversations->put(std::move(image))) {
+        kept = Kept::Ram;
+    } else if (disk.enabled()) {   // (an image the RAM tier refuses is left as it was)
+        const uint64_t bytes = image.bytes();
+        const bool long_enough = (int64_t) image.live.ids.size() >= disk_min_floor();
+        if (long_enough && (disk_has(image.live.ids, image.live.imgs, image.checkpoints, image.cvec) ||
+                            (disk.fits(bytes, disk_queue_cap()) && disk.put(std::move(image), disk_queue_cap()))))
+            kept = Kept::Disk;
+    }
+    hand_spilled();
+    return kept;
+}
+
 uint64_t Runtime::untiered_park_floor() const {
     return std::max<uint64_t>((uint64_t) o.conversation_cache_min_free_mib << 20, basalt::platform::ram_reserve());
 }
