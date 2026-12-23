@@ -619,7 +619,9 @@ FFmpeg (https://ffmpeg.org), declarations in include/basalt/vision/ffmpeg_abi.hp
 ================================================================================
 
 Basalt does not link FFmpeg. The release archives do not include it; the
-container installs the Ubuntu FFmpeg runtime packages. When video input is used,
+container installs the Ubuntu FFmpeg runtime packages, and Emerald's installer
+downloads, only when asked, the LGPL build of github.com/BtbN/FFmpeg-Builds
+with its licence (bin/ffmpeg-LICENSE.txt). When video input is used,
 Basalt loads the shared libraries at run time. The declarations
 in include/basalt/vision/ffmpeg_abi.hpp (function signatures, constants and
 structure field offsets) are derived from FFmpeg's public headers, releases 6.0
