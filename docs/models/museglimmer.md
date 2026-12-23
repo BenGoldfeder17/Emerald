@@ -168,6 +168,12 @@ other than a string read as JSON. The schema of a `json_schema` response format 
 writes it. Reasoning effort `low`, `medium`, `high` and `xhigh` (8, 32, 256 and 512 in the template); `max`
 is `xhigh`, `none` and `minimal` are `low`, and a number picks the nearest.
 
+A JSON response format holds the answer's message: the model reasons before it as always, with tools offered it may call one
+instead, and an update it writes first is returned with the reasoning, so the content is the JSON value alone. On ten short
+texts with five schemas whose descriptions carry units, formats and codes (N1X, temperature 0, effort `low`), 7 of 50 values were
+as described with the schema enforced and not stated, 38 with it stated and the JSON written at once, and 50 with it stated and
+the model reasoning first (149 tokens a reply in place of 37).
+
 ## Quality
 
 Against Meta's BF16 model over [quality suite v2](../precision/quality-suite.md) (417 conversations, 322,164 assistant
