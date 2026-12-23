@@ -171,7 +171,7 @@ public:
     void set_slot_sampling(int slot, const basalt::kernels::SamplerParams& sp) { slot_sampling[(size_t) slot] = sp; }
     const basalt::model::ModelDesc& desc() const { return model_.desc(); }
     /// The solo windows' policy (basalt/spec/draft_policy.hpp; the batch windows' is bpolicy): learns this machine's round
-    /// times and the drafter's acceptance across requests.
+    /// times and the drafter's acceptance across requests. What copied drafts are worth is each request's own (LookupTrust).
     std::optional<basalt::spec::DraftPolicy> policy;
     /// Prompt lookup (--suffix-draft) for a model whose sessions take copied drafts: the solo request's history.
     bool lookup_on() const { return o.suffix_draft > 0 && sessions_[0]->copy_drafts(); }
@@ -272,7 +272,7 @@ public:
             int pre_match = 0;
             const int pre_k = rt_.sfx->propose_after(outv.data() + e0, (size_t) (a - e0 + 1), max_window() - 1, sbuf_.data(), &pre_match);
             if (rt_.sfx->replaces_launch(pre_match, pre_k, max_window(),
-                                         rt_.policy->lookup_rate(pre_match) >= 0.90, grammar_window)) {
+                                         rt_.policy->lookup_rate(pre_match, lookup_trust_) >= 0.90, grammar_window)) {
                 if (draft_log_ != nullptr) {   // --draft-log: one line per skipped drafter launch (the K counter)
                     std::fprintf(draft_log_, "K %d %d %d\n", pre_match, pre_k, max_window());
                 }
@@ -311,7 +311,7 @@ public:
                 const int ext = rt_.sfx->propose_after(drafts_.data(), (size_t) n_draft_, max_window() - 1 - n_draft_,
                                                        drafts_.data() + n_draft_, &tail_match);
                 if (ext > 0 && tail_match >= 6) {
-                    const float q = (float) rt_.policy->lookup_rate(tail_match);
+                    const float q = (float) rt_.policy->lookup_rate(tail_match, lookup_trust_);
                     for (int j = 0; j < ext; ++j) conf_[(size_t) (n_draft_ + j)] = q;
                     n_draft_ += ext;
                     hybrid_drafts_ = true;
@@ -374,6 +374,7 @@ private:
     std::vector<int32_t> history_;
     uint64_t draws_ = 0;
     bool own_drafts_ = false;
+    basalt::spec::DraftPolicy::LookupTrust lookup_trust_;   // what this request's copied drafts are worth
     bool hybrid_drafts_ = false;   // the window's drafts are the drafter's (fill_drafts), not a lookup proposal
     bool drafter_before_ = false, drafter_after_ = false;   // the drafter ran before this round's window, after it
     std::vector<int32_t> drafts_, sbuf_;

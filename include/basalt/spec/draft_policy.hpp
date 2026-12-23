@@ -9,7 +9,9 @@
 //
 //   MTP     E = the mean tokens a window of that size has committed (EMA), at the measured cost of that size
 //   lookup  E(k) = 1 + q + q^2 + ... + q^k for k <= the proposal, q = the acceptance rate of lookup drafts whose
-//           match was about as long (4 buckets of match length, decayed counts), at the measured cost of k + 1
+//           match was about as long (4 buckets of match length, decayed counts), at the measured cost of k + 1.
+//           That rate belongs to the text of one request (a returned file is copied, new code hardly ever), so each
+//           request holds its own (LookupTrust) and starts from the prior; the costs are the machine's, for all of them
 //
 // and takes the lookup window only when its best E/cost beats the MTP's by `margin`. Costs are the measured round
 // times: a scale that follows every round times a base per window size that follows that size's rounds (sizes not
@@ -45,7 +47,14 @@ constexpr double own_window_ms(bool alone, bool cold, double round_ms, double ca
 class DraftPolicy {
 public:
     static constexpr int kMaxT = 64;   // the widest window any model verifies (Qwen4's lookup-filled solo window)
-    static constexpr int kBuckets = 4;
+    static constexpr int kBuckets = 4;   // classes of match length
+
+    /// What one request's lookup windows earned, by match length: drafts accepted and windows cut short, decayed. A new one
+    /// knows nothing (the prior rates), and every request has its own: what one request copied says nothing about the next,
+    /// nor about the one beside it.
+    struct LookupTrust {
+        std::array<double, kBuckets> ok{}, bad{};
+    };
 
     /// `timed` false: round times are not read, every round costs the prior shape of its size, so the picks follow the
     /// drafts' outcomes alone (the same tokens give the same windows on every run). `off_card_share` in [0, 1] blends the
@@ -57,9 +66,11 @@ public:
         int t = 1;                      // window size (1 + drafts)
     };
     /// `t_mtp`: the MTP's window; `lookup_k`: the lookup proposal's length (0 = none); `match`: its match length.
-    Pick choose(int t_mtp, int lookup_k, int match) const;
-    /// After the round: the window it used, the drafts accepted, and the round's time (verify + commit + draft).
-    void observe(bool lookup, int t, int accepted, int match, double round_ms);
+    /// `trust`: the request's own, here and below.
+    Pick choose(int t_mtp, int lookup_k, int match, const LookupTrust& trust) const;
+    /// After the round: the window it used, the drafts accepted, and the round's time (verify + commit + draft). A lookup
+    /// window teaches the request's trust, the MTP's teach the policy.
+    void observe(bool lookup, int t, int accepted, int match, double round_ms, LookupTrust& trust);
 
     /// A drafter with stated chances: the window (1 + up to `n` drafts) with the most expected tokens per ms.
     int window(const float* chance, int n) const;
@@ -69,7 +80,7 @@ public:
     bool may_verify(const float* chance, int j, int n) const;
     /// The same drafter's window against a lookup proposal of `lookup_k` tokens behind a match of `match`: the lookup
     /// window when its expected tokens per ms beat the drafter's best by the margin.
-    Pick choose_window(const float* chance, int n, int lookup_k, int match) const;
+    Pick choose_window(const float* chance, int n, int lookup_k, int match, const LookupTrust& trust) const;
     /// After such a window: the chances of its t - 1 drafts, the drafts accepted, and the round's time.
     void observe_window(const float* chance, int t, int accepted, double round_ms);
     /// A window whose time is not its own (a batch's): only what its drafts' chances turned out to be worth.
@@ -85,7 +96,7 @@ public:
     double drafting_rate() const { return d_ms_ > 0 ? d_tok_ / d_ms_ : 0.0; }   // tokens per ms of drafted rounds
     double plain_rate() const { return p_ms_ > 0 ? 1.0 / p_ms_ : 0.0; }        // tokens per ms of plain rounds
 
-    double lookup_rate(int match) const;   // current q for a match length
+    static double lookup_rate(int match, const LookupTrust& trust);   // the request's current q for a match length
     double chance_rate(float chance) const;   // current q for a draft stated at `chance`
     double cost_ms(int t) const;           // measured or scaled round time of a window of t tokens
 
@@ -99,7 +110,8 @@ private:
     double base(int t) const;              // a size's cost relative to the scale, measured or inferred
     double base_from(int t, bool lately) const;   // t's base from the other (recent) sizes; < 0 without any
     double mtp_tokens(int t) const;
-    Pick lookup_over(int t, double rate, int lookup_k, int match) const;   // the lookup window, if it beats `rate` at t
+    void observe_mtp(int t, int accepted, double round_ms);
+    Pick lookup_over(int t, double rate, int lookup_k, double q) const;    // the lookup window, if it beats `rate` at t
     double drafter_tokens(const float* chance, int t) const;               // expected tokens of a drafter window of t
 
     int max_t_;
@@ -111,7 +123,6 @@ private:
     std::array<long, kMaxT + 1> seen_{};                   // the round each size was last measured
     long round_ = 0;
     std::array<double, kMaxT + 1> mtp_tok_{}, mtp_n_{};    // tokens committed by MTP windows of that size
-    std::array<double, kBuckets> ok_{}, bad_{};            // lookup drafts accepted / windows cut short, decayed
     std::array<double, kChanceBins> c_ok_{}, c_n_{};       // drafter drafts accepted / tested, by stated chance, decayed
     // drafting against plain rounds
     double d_tok_ = 0.0, d_ms_ = 0.0, p_ms_ = 0.0;         // EMAs: drafted rounds' tokens and ms, plain rounds' ms

@@ -97,9 +97,9 @@ double DraftPolicy::best_rate() const {
     return hi;
 }
 
-double DraftPolicy::lookup_rate(int match) const {
-    const int b = bucket(match);
-    return (ok_[b] + kPriorN * kPriorQ[b]) / (ok_[b] + bad_[b] + kPriorN);
+double DraftPolicy::lookup_rate(int match, const LookupTrust& trust) {
+    const size_t b = (size_t) bucket(match);
+    return (trust.ok[b] + kPriorN * kPriorQ[b]) / (trust.ok[b] + trust.bad[b] + kPriorN);
 }
 
 bool DraftPolicy::recent(int t) const { return base_n_[t] > 0 && round_ - seen_[t] <= kStale; }
@@ -142,21 +142,21 @@ double DraftPolicy::mtp_tokens(int t) const {
     return 1.0 + 0.7 * (t - 1);       // before any MTP window of this size: a typical acceptance
 }
 
-DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match) const {
+DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match, const LookupTrust& trust) const {
     const int t = std::clamp(t_mtp, 1, max_t_);
     if (lookup_k <= 0) {
         Pick p;
         p.t = t;
         return p;
     }
-    return lookup_over(t, mtp_tokens(t) / cost_ms(t), lookup_k, match);
+    return lookup_over(t, mtp_tokens(t) / cost_ms(t), lookup_k, lookup_rate(match, trust));
 }
 
-DraftPolicy::Pick DraftPolicy::choose_window(const float* chance, int n, int lookup_k, int match) const {
+DraftPolicy::Pick DraftPolicy::choose_window(const float* chance, int n, int lookup_k, int match, const LookupTrust& trust) const {
     Pick p;
     p.t = window(chance, n);
     if (lookup_k <= 0) return p;
-    return lookup_over(p.t, drafter_tokens(chance, p.t) / cost_ms(p.t), lookup_k, match);
+    return lookup_over(p.t, drafter_tokens(chance, p.t) / cost_ms(p.t), lookup_k, lookup_rate(match, trust));
 }
 
 double DraftPolicy::drafter_tokens(const float* chance, int t) const {
@@ -168,11 +168,10 @@ double DraftPolicy::drafter_tokens(const float* chance, int t) const {
     return e;
 }
 
-// `base`: the expected tokens per ms of the window of t the drafter would run
-DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, int match) const {
+// `base`: the expected tokens per ms of the window of t the drafter would run; `q`: the chance of each copied token
+DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, double q) const {
     Pick p;
     p.t = t;
-    const double q = lookup_rate(match);
     double e = 1.0, qi = 1.0, best = 0.0;
     int best_t = 0;
     for (int k = 1; k <= std::min(lookup_k, max_t_ - 1); ++k) {
@@ -242,7 +241,7 @@ bool DraftPolicy::may_verify(const float* chance, int j, int n) const {
 
 void DraftPolicy::observe_window(const float* chance, int t, int accepted, double round_ms) {
     observe_chances(chance, t, accepted);
-    observe(false, t, accepted, 0, round_ms);
+    observe_mtp(t, accepted, round_ms);
 }
 
 void DraftPolicy::observe_chances(const float* chance, int t, int accepted) {
@@ -275,18 +274,21 @@ void DraftPolicy::observe_cost(int t, double round_ms) {
     }
 }
 
-void DraftPolicy::observe(bool lookup, int t, int accepted, int match, double round_ms) {
+void DraftPolicy::observe_mtp(int t, int accepted, double round_ms) {
     t = std::clamp(t, 1, kMaxT);
     observe_cost(t, round_ms);
-    if (lookup) {
-        const int b = bucket(match);
-        ok_[b] = kDecay * ok_[b] + accepted;
-        bad_[b] = kDecay * bad_[b] + (accepted < t - 1 ? 1.0 : 0.0);
-    } else {
-        const double got = accepted + 1.0;
-        mtp_tok_[t] = mtp_n_[t] > 0 ? (1.0 - kTokAlpha) * mtp_tok_[t] + kTokAlpha * got : got;
-        mtp_n_[t] += 1.0;
-    }
+    const double got = accepted + 1.0;
+    mtp_tok_[t] = mtp_n_[t] > 0 ? (1.0 - kTokAlpha) * mtp_tok_[t] + kTokAlpha * got : got;
+    mtp_n_[t] += 1.0;
+}
+
+void DraftPolicy::observe(bool lookup, int t, int accepted, int match, double round_ms, LookupTrust& trust) {
+    if (!lookup) return observe_mtp(t, accepted, round_ms);
+    t = std::clamp(t, 1, kMaxT);
+    observe_cost(t, round_ms);
+    const size_t b = (size_t) bucket(match);
+    trust.ok[b] = kDecay * trust.ok[b] + accepted;
+    trust.bad[b] = kDecay * trust.bad[b] + (accepted < t - 1 ? 1.0 : 0.0);
 }
 
 bool DraftPolicy::draft_next() {

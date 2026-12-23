@@ -547,6 +547,7 @@ public:
         int n_dr = 0;
         int n_dr_own = 0;   ///< the leading drafts of `dr` that are the drafter's own (the rest: lookup rows added to them)
         std::unique_ptr<basalt::spec::SuffixDrafter> sfx;
+        basalt::spec::DraftPolicy::LookupTrust lookup_trust;   ///< what this request's lookup windows earned (each starts anew)
         int32_t sbuf[basalt::spec::DraftPolicy::kMaxT] = {};
         int pen_n = 0;                 ///< the request's penalty window (penalty_last_n; 0: no penalties)
         int64_t windows = 0;   ///< the request's windows in this slot, for BDONE
@@ -615,7 +616,8 @@ public:
         void operator()(SplitPipe* p) const;
     };
     std::unique_ptr<SplitPipe, SplitPipeDeleter> split_pipe_{};
-    /// The batch windows' draft policy, which the runtime sets up, and each slot's sampling (slot_set_sampling).
+    /// The batch windows' draft policy, which the runtime sets up (one for all slots; what lookup is worth is the slot's
+    /// own, BSlot::lookup_trust), and each slot's sampling (slot_set_sampling).
     std::optional<basalt::spec::DraftPolicy> bpolicy{};
     int64_t gp_rounds_ = 0;
     GroupPolicy gpolicy{};   ///< how a round's windows are cut into groups, from the windows' measured cost
