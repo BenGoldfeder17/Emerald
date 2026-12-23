@@ -90,6 +90,11 @@ bool prompt_read_queue(std::deque<std::string>& lines, std::vector<Slot>& slots)
     return false;
 }
 
+/// A read that lets the running slots write inside it (PrefillRequest::turn) goes on this long between two of their rounds.
+/// Measured with Mistral 5 on the RTX Spark N1X, 62,000 tokens beside two replies: the longest pause of a reply is 0.6 s and a round
+/// takes 83 ms, so the replies get about a third of the time.
+inline constexpr std::chrono::milliseconds kReadSlice{150};
+
 /// Between two prompt chunks, run at least one ready window. Start another while less than half the chunk time has elapsed.
 template <class Clock, class Ready, class Next>
 bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready ready, Next next) {

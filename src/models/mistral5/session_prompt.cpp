@@ -49,7 +49,10 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
     // a pass of S chunks of R rows, run block by block so that each layer's staged experts serve every chunk of it; a
     // chunk's rows, states and caches go as they would one chunk after the other
     const int R = prompt_->chunk_rows();
-    int S = std::max(1, std::min(prompt_->pass_cap(), (rows + R - 1) / R));
+    // (where the card had no room for all of them, the passes the rest takes are of one size: a lone last chunk would cost a whole
+    // reading of the experts too)
+    const int chunks = (rows + R - 1) / R, passes = (chunks + prompt_->pass_cap() - 1) / prompt_->pass_cap();
+    int S = std::max(1, (chunks + passes - 1) / passes);
     if (S > 1 && rows - (S - 1) * R <= kRows) --S;   // a window-sized tail uses the window kernels
     rows = std::min(rows, S * R);
     Work& w = prompt_->work();
@@ -111,7 +114,12 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
                 prompt_->hold(s + 1 < S);
                 keep_in(s);
                 body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi);
+                if (!let_others()) {
+                    stopped = true;
+                    break;
+                }
             }
+            if (stopped) break;
         }
         prompt_->hold(false);
         if (stopped) {
@@ -121,6 +129,7 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
             return true;
         }
         for (int s = 0; s < S; ++s) {
+            if (s > 0 && !let_others()) return rows = 0, true;
             prompt_->use(s);
             const int n = n_of(s);
             const int64_t p0 = at(s);
@@ -155,8 +164,28 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
     return check(err);
 }
 
-// The prompt path's room back to the tier, before windows decode.
-bool Session::prompt_end(std::string& err) { return prompt_->end(stream_, err); }
+// The prompt path's room back to the tier, before windows decode; not for the windows inside a read (let_others).
+bool Session::prompt_end(std::string& err) { return prompt_->aside || prompt_->end(stream_, err); }
+
+bool Session::steps_aside() const {
+    const core::ExpertTier* t = m_.tier();
+    return t && t->main_card_homes() > 0 && t->peers().empty();
+}
+
+// The windows of the sessions that write, between two pieces of this read. They have scratch and states of their own, so an open pass
+// keeps its buffers, its streams and the staging of the layer in hand, and goes on where it was; the experts stay in their places
+// (TierExperts::hold), because the pass's tables name them. Only copies beside the homes were lent to the pass.
+bool Session::let_others() {
+    if (!turn_ || cudaStreamSynchronize(stream_) != cudaSuccess) return true;   // (an error shows at the read's own checks)
+    if (!prompt_->began()) return (*turn_)();
+    struct Aside {
+        PromptPath& p;
+        TierExperts& ex;
+        Aside(PromptPath& path, TierExperts& experts) : p(path), ex(experts) { p.aside = true, ex.hold(true); }
+        ~Aside() { p.aside = false, ex.hold(false); }
+    } aside(*prompt_, *m_.experts());
+    return (*turn_)();
+}
 
 // The rows from which a read runs as a chunk rather than windows (prompt_plan.hpp).
 int Session::chunk_from() const {
@@ -169,6 +198,8 @@ bool Session::spilled() const { return m_.tier() && m_.tier()->spill().experts >
 // The bytes the expert copies a lend closed need to open again, before a read that runs as chunks: the server's idle
 // conversations leave VRAM for them first (pool_yield_read). Otherwise the conversations a burst of requests left
 // beside the card keep its room, and every later prompt reads in windows. 0 while a read holds the copies.
+// With experts on the SSD also what a read of several chunks lacks to run them all in one pass: an idle conversation holds 200 MiB
+// and more, and with three of them a read of 62,000 rows took four readings of the experts where two do.
 uint64_t Session::prompt_room_wanted(int64_t tokens) {
     if (tokens <= chunk_from() || prompt_->began()) return 0;
     size_t free_b = 0, total_b = 0;
@@ -176,7 +207,11 @@ uint64_t Session::prompt_room_wanted(int64_t tokens) {
         cudaGetLastError();
         return 0;
     }
-    return m_.tier()->closed_wanted(free_b);
+    const core::ExpertTier& tier = *m_.tier();
+    const uint64_t closed = tier.closed_wanted(free_b);
+    if (!spilled() || tier.main_card_homes() == 0 || tokens <= PromptPath::kHomeChunk) return closed;
+    const uint64_t want = tier.free_floor() + prompt_->sweep_room(tokens), have = free_b + tier.ext_bytes();
+    return std::max(closed, want > have ? want - have : 0);
 }
 
 // A prompt piece, text with the pictures in it: passes of chunks (PromptPath::begin sizes them to the piece and the card's room), a
@@ -187,11 +222,12 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     if (model::Result b = ensured(r.pos + r.n_tokens); !b.ok()) return b;
     std::string err;
     stale_ = true;   // until the rows are in (an error or an exception leaves it set)
-    struct StopScope {
-        const std::function<bool()>*& p;
-        ~StopScope() { p = nullptr; }
-    } stop_scope{stop_};
+    struct CallScope {
+        const std::function<bool()>*&stop, *&turn;
+        ~CallScope() { stop = turn = nullptr; }
+    } call_scope{stop_, turn_};
     stop_ = r.stop ? &r.stop : nullptr;
+    turn_ = r.turn && steps_aside() ? &r.turn : nullptr;
     if (!settle(r.pos, err)) return {model::Status::Error, "mistral5: " + err};
     hist_.resize((size_t) std::min<int64_t>(r.pos, (int64_t) hist_.size()));
     // the pictures' rows count as the model's own picture token
@@ -236,6 +272,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         // with experts on the SSD all that is left: a pass takes what its chunks hold, a sweep's rows, and windows a short rest
         int n = spilled() ? left : std::min(bulk, (chunks + passes_left - 1) / passes_left * PromptPath::kMaxChunk);
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
+        if (t0 > 0 && !let_others()) break;
         const bool as_windows = windows || n <= chunk_from();
         if (as_windows && t0 > 0) keep_edge(at);
         if (!prefill_step(ids.data() + t0, images, n, ahead - t0, at, windows, err, keep_at))

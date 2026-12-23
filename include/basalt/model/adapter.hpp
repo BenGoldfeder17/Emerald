@@ -189,6 +189,11 @@ struct PrefillRequest : PrefillCallbacks {
                                          ///< leave them part of the card
     bool between = false;                ///< other sessions' decode windows run between this read's chunks (on the same thread)
     bool others = false;                 ///< other sessions are decoding: their windows go on after this read
+    /// Set while other sessions decode and this read runs on their thread: their windows inside the read. A model whose
+    /// pass over the prompt takes seconds calls it between two pieces of the pass, once the card has caught up, where a window of
+    /// another session finds its own state and scratch and leaves the pass its buffers. It returns at once while no
+    /// turn is due. False: end the read there, as for `stop`.
+    std::function<bool()> turn;
     const int32_t* next_tokens = nullptr;///< optional: tokens of the next grid chunk right after tokens[0..n_tokens) for prefetch
     int next_n = 0;                      ///< count of tokens at next_tokens (0: none)
     const PrefillImageSpan* images = nullptr; ///< optional: sorted image blocks inside [pos, pos + n_tokens)
@@ -228,6 +233,9 @@ public:
     /// The fewest rows of such a chunk that read beside the windows; a shorter chunk is read on the serving thread between
     /// rounds (a model that reads it as decode windows on the windows' scratch).
     virtual int prefill_beside_rows() const { return 1; }
+    /// The grid of a read whose chunks go between the running slots' windows. A model whose passes let the windows run inside
+    /// them (PrefillRequest::turn) needs no short chunks for their sake.
+    virtual int prefill_between_rows() const { return prefill_window_rows(); }
     /// The fewest rows of a read beside running slots that goes in chunks between their rounds; a shorter read is one
     /// part (it stalls the running slots about as long as a chunk and its windows would). 0: every read follows the grid.
     virtual int64_t prefill_between_min_rows() const { return 0; }

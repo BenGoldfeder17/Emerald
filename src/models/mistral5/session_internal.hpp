@@ -181,14 +181,14 @@ public:
 
     // session_prompt.cpp
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
-    /// With other slots: a read's chunks on the grid, each read on the serving thread between their rounds (never beside
-    /// them: the prompt path lends the expert tier the windows read, and gives it back before the next round).
+    /// With other slots: a read's chunks on the grid, each read on the serving thread between their rounds, or with their rounds
+    /// inside it (let_others); never beside them on a thread of its own: they share the stream and the expert tier.
     int prefill_window_rows() const override { return m_.slots() > 1 ? kGridRows : 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
-    /// With experts on the SSD the cut decides how often a read sweeps them. With no other slot running it goes in parts of a sweep
-    /// (a shorter request may take its turn between two), beside other slots a read of up to a sweep is one part. The parts and their
-    /// chunks then start where the read does, not on the grid, and round otherwise; a rest that windows read (chunk_from) goes with the
-    /// part before it, whose open prompt path keeps the tail checkpoints in it.
+    /// With experts on the SSD the cut decides how often a read sweeps them: it goes in parts of a sweep (a shorter request may
+    /// take its turn between two). The parts and their chunks then start where the read does, not on the grid, and round
+    /// otherwise; a rest that windows read (chunk_from) goes with the part before it, whose open prompt path keeps the tail
+    /// checkpoints in it.
     int prefill_alone_rows() const override { return m_.slots() > 1 && spilled() ? kSweepRows : prefill_window_rows(); }
     int prefill_rest_rows() const override { return spilled() ? chunk_from() : 0; }
     /// A read in chunks passes over the experts off the card once whatever its rows, and once more for every stop: pictures go with the
@@ -196,7 +196,10 @@ public:
     bool prefill_mixed_images() const override { return true; }
     int prefill_mixed_part_rows() const override { return spilled() ? kSweepRows : kGridRows; }
     int64_t prefill_keep_rows() const override { return chunk_from() + 1; }
-    int64_t prefill_between_min_rows() const override { return spilled() ? kSweepRows + 1 : 0; }
+    /// Beside running slots the parts are the same where their windows can run inside a pass. Where they cannot, they wait for a read
+    /// of up to a sweep.
+    int prefill_between_rows() const override { return spilled() && steps_aside() ? kSweepRows : prefill_window_rows(); }
+    int64_t prefill_between_min_rows() const override { return spilled() && !steps_aside() ? kSweepRows + 1 : 0; }
     int64_t prefill_first_turn_rows() const override { return spilled() ? chunk_from() + 1 : 0; }   // before any sweep
     /// Tail checkpoints (prompt_plan.hpp): a stop would cost one more sweep of the experts off the card, so a read runs through
     /// (tail_checkpoint_grid stays 0) and keeps the state at two points on its way.
@@ -286,6 +289,11 @@ private:
     bool prefill_step(const int32_t* tokens, const std::vector<model::PrefillImageSpan>& images, int& rows, int64_t ahead,
                       int64_t pos0, bool& windows, std::string& err, const Kept& keep_at);
     bool prompt_end(std::string& err);
+    /// Between two pieces of the read in hand: the windows of the sessions that write (PrefillRequest::turn). False: end the read.
+    bool let_others();
+    /// Whether a pass lets them: the card keeps homes a pass does not borrow (a tier of copies alone lends every one, and leaves a window
+    /// nothing on the card), and it is the only card (never run with a second one, whose link the pass's copies take).
+    bool steps_aside() const;
     void shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out, bool xq = false);
     void glu(Work& w, float* h, int64_t n);
     const int32_t* draw(const model::DecodeRequest& r, int t0, int rows, cudaStream_t st, std::string& err);
@@ -341,6 +349,7 @@ private:
     int keep_rows_[kKept] = {};
     uint8_t* keep_to_[kKept] = {};
     const std::function<bool()>* stop_ = nullptr;   // the read in hand's stop test (prefill_chunk only)
+    const std::function<bool()>* turn_ = nullptr;   // ... and the other sessions' windows inside it (let_others)
     core::HeadDraws draws_;
     int32_t* d_hist_ = nullptr;
     size_t d_hist_len_ = 0;

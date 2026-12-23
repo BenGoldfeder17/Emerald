@@ -52,6 +52,7 @@ struct TierExperts::Impl {
     int32_t* d_log = nullptr;
     int32_t* h_log = nullptr;
     int log_rows = 0;
+    bool held = false;                   // no expert changes its place (hold)
     std::vector<uint64_t> before;        // [pairs] the recency of a layer's distinct choices before their lookup
     std::vector<uint8_t> row_kept;       // [rows_cap] the pending window's rows its sessions kept (0 until they settle)
     std::vector<cudaEvent_t> done_ev;    // [layer] behind the layer's merge
@@ -500,7 +501,8 @@ void TierExperts::issue_copies() {
     Impl& p = *impl_;
     if (!p.off) return;
     // the window before's choices, read while this window runs (its own log lands after its kernels, end_window)
-    if (std::string err; !p.learn(err)) p.fail(err);
+    if (p.held) p.log_rows = 0;
+    else if (std::string err; !p.learn(err)) p.fail(err);
     for (int l = 0; l < p.n_layers; ++l) p.tier->issue_after(l, p.done_ev[(size_t) l]);
 }
 
@@ -527,6 +529,8 @@ void TierExperts::settle_rows(int row0, int kept) {
     if (!p.off || p.log_rows <= 0) return;
     for (int r = row0; r < row0 + kept && r < p.log_rows; ++r) p.row_kept[(size_t) r] = 1;
 }
+
+void TierExperts::hold(bool on) { impl_->held = on; }
 
 bool TierExperts::prompt_begin(cudaStream_t stream, std::string& err) {
     Impl& p = *impl_;

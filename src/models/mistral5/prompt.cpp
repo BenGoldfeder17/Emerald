@@ -160,6 +160,12 @@ uint64_t PromptPath::reserve_bytes(const Geometry& g, int64_t context) {
     return buffer_bytes(g, context, kHomeChunk) + kMargin;
 }
 
+uint64_t PromptPath::sweep_room(int64_t rows) const {
+    const int64_t chunks = std::clamp<int64_t>((rows + kHomeChunk - 1) / kHomeChunk, 1, kSweepRows / kHomeChunk);
+    const uint64_t first = work_bytes(kHomeChunk) + kMargin + 2 * (uint64_t) stage_most_ * m_.stage_slot();
+    return std::max(first, m_.prompt_room()) + (uint64_t) (chunks - 1) * kHomeChunk * pass_row_bytes(m_.geo());
+}
+
 uint64_t PromptPath::work_bytes(int rows) const { return buffer_bytes(m_.geo(), m_.context(), rows); }
 
 cudaError_t PromptPath::alloc_all() {
@@ -327,7 +333,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, 
     }
     if (!m_.experts()->prompt_begin(st, err) || cudaStreamSynchronize(st) != cudaSuccess) return false;
     cudaError_t status = alloc_all();
-    stage_n_ = most;
+    stage_n_ = stage_most_ = most;
     if (status == cudaSuccess && most > 0) {
         const size_t bytes = 2 * (size_t) most * slot + 4096;   // zeroed past the last blob: the products read past it
         status = cudaMalloc((void**) &staging_, bytes);

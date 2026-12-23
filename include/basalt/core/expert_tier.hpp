@@ -262,6 +262,8 @@ public:
     bool partial_lend() const { return !live_.empty(); }
     /// Whether the tier currently holds extra slots beside the base arena that shrink() can temporarily release.
     bool has_ext() const { return ext_per_layer_ > 0; }
+    /// Device bytes of the slots beside the homes, which shrink() gives back.
+    uint64_t ext_bytes() const { return ext_per_layer_ > 0 ? (uint64_t) ext_.bytes() : 0; }
     /// Leaves `bytes` device bytes free above the floor by giving up the fewest slots: the ones beside the base arena,
     /// then each layer's last base slots in proportion to its share (the arena's tail holds every layer's last ones).
     /// First the most recently used experts of each layer move into the slots it keeps. False, with nothing given up,

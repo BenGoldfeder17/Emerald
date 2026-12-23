@@ -73,6 +73,9 @@ public:
     /// that many chunks. `ahead`: the rows that follow on the open path, these included; with experts on the SSD its passes
     /// are sized to them. On a memory shortage, restore the tier and set windows for the rest of this read.
     bool begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, std::string& err);
+    /// The device bytes above the tier's floor from which a read of `rows` rows, with experts on the SSD, runs in the fewest passes:
+    /// the buffers, the staging, and the streams of every chunk that can share a reading of them.
+    uint64_t sweep_room(int64_t rows) const;
     /// The rows a chunk of the open buffers takes.
     int chunk_rows() const { return rows_; }
     /// A pass: up to pass_cap() chunks of chunk_rows() rows, each with its own streams and rows (use), run block by
@@ -88,6 +91,9 @@ public:
     /// The room back to the tier (its copies refilled); before a window decodes.
     bool end(cudaStream_t st, std::string& err);
     bool began() const { return began_; }
+    /// Whether the read has stepped aside for windows of other sessions, which leave its buffers and staging open and every expert
+    /// where it is (Session::let_others).
+    bool aside = false;
     /// The device bytes the open buffers and staging hold (0 when not begun): room the prompt already took.
     uint64_t held_bytes() const;
     Work& work() { return *w_; }
@@ -167,6 +173,7 @@ private:
     const void** dn_ptrs_ = nullptr;
     uint8_t* staging_ = nullptr;
     int stage_n_ = 0;
+    int stage_most_ = 0;                // stage_n_ of the last read in chunks
     struct Staged {
         int k, e;                 // its slot in the layer's half of the staging, the expert
         const uint8_t* host;      // null: homed on a second card (gpu-mode peer), copied in through bounce_
