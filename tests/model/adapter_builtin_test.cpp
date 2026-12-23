@@ -273,10 +273,21 @@ int main(int argc, char** argv) {
     }
     check(model::find_flag("--route-prior", "qwen35") == nullptr && model::find_flag("--route-prior", "hy4flash") != nullptr,
           "a dense model does not take the routing flags");
-    check(model::find_flag("--embedding-gpu", "qwen4exp") != nullptr &&
-              model::find_flag("--embedding-gpu", "qwen35") == nullptr &&
+    check(model::find_flag("--embedding-gpu", "qwen35") != nullptr &&
+              model::find_flag("--embedding-gpu", "qwen35moe") != nullptr &&
+              model::find_flag("--embedding-gpu", "qwen4exp") != nullptr &&
               model::find_flag("--embedding-gpu", "gemma4") == nullptr,
-          "--embedding-gpu is declared for qwen4exp only");
+          "--embedding-gpu is declared for qwen35, qwen35moe and qwen4exp only");
+    if (const model::ModelAdapter* q = model::find_adapter("qwen35")) {
+        // Emerald's configs set "spec": 64 for the models whose lookup windows go that wide; this one takes its own most
+        auto o = std::make_unique<program::CommonOptions>();
+        o->spec_given = true;
+        o->spec = 64;
+        check(q->planned_spec(*o) == 16, "qwen35 plans a wider --spec as the 16 rows its windows hold");
+        check(!q->finish_flags(*o).has_value() && o->spec <= 16, "qwen35 caps a wider --spec instead of refusing the start");
+        o->spec = -1;
+        check(q->finish_flags(*o).value_or(0) == 2, "qwen35 refuses a negative --spec");
+    }
     check(model::find_flag("--route-coprune", "qwen35") == nullptr && model::find_flag("--route-coprune", "qwen4exp") != nullptr,
           "a dense model does not take --route-coprune");
     if (const model::ModelAdapter* e = model::find_adapter("ernie55")) {

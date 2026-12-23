@@ -7,6 +7,7 @@
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/expert_map.hpp"
+#include "basalt/core/gpu_wait.hpp"
 #include "basalt/core/head_draws.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/window_sync.hpp"
@@ -18,6 +19,7 @@
 #include "basalt/vision/preprocess.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -207,6 +209,8 @@ private:
     size_t d_hist_cap_ = 0;
     std::vector<int> lp_scratch_;
     std::vector<std::unique_ptr<void, DevFree>> owned_;
+    std::array<core::LazyWait, kWindow + 1> lazy_decode_{};
+    core::LazyWait lazy_draft_{};
 };
 
 }  // namespace basalt::dense
