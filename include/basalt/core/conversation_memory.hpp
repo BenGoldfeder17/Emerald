@@ -10,8 +10,9 @@
 namespace basalt::core {
 
 // Available RAM in bytes, capped by any visible Linux cgroup memory limit (matching platform::available_memory()).
-// Unknown telemetry is deliberately distinct from a measured zero.
-std::optional<uint64_t> conversation_available_memory();
+// Unknown telemetry is deliberately distinct from a measured zero. On Windows the free commit charge (RAM plus page file)
+// bounds it too; `commit`, when given, says whether it is the smaller one.
+std::optional<uint64_t> conversation_available_memory(bool* commit = nullptr);
 std::optional<uint64_t> conversation_mem_available(std::istream& meminfo);
 
 inline bool conversation_memory_admit(std::optional<uint64_t> available,
@@ -28,6 +29,7 @@ struct Admission {
     uint64_t need = 0;         // the capture's bytes
     uint64_t floor = 0;        // what stays free after it
     uint64_t guard_floor = 0;  // the RAM guard's floor
+    bool commit = false;       // `available` is the free commit charge, which is less than the free RAM
     explicit operator bool() const { return check == AdmitCheck::Admitted; }
 
     /// Optimistic bound for a shedding retry: even if it frees every byte, both floors still apply.

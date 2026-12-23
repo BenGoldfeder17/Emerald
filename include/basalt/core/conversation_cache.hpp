@@ -93,9 +93,9 @@ struct PooledAlloc {
                     T* r = static_cast<T*>(c.ptr);
                     const size_t take = (bytes + kAlign - 1) / kAlign * kAlign;
                     if (c.bytes >= take && c.bytes - take >= kMinBytes) {   // the rest stays a piece of the pool
+                        p.out[r] = take;   // (first: it allocates)
                         c.ptr = static_cast<uint8_t*>(c.ptr) + take;
                         c.bytes -= take;
-                        p.out[r] = take;
                     } else {
                         if (c.bytes != bytes) p.out[r] = c.bytes;
                         p.blocks.erase(p.blocks.begin() + (std::ptrdiff_t) at);
@@ -220,6 +220,7 @@ private:
         size_t bytes;
     };
     struct Pool {
+        Pool() { blocks.reserve(4096); }   // (giving a block back must not allocate)
         std::mutex mu;
         std::vector<Block> blocks;   // the free ones (reserved blocks and their pieces among them)
         std::map<void*, std::pair<const HostPin*, size_t>> locked;   // every page-locked block, in the pool or out

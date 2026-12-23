@@ -49,6 +49,13 @@ void drop_gent_ref(Runtime& rt, const char* tail) {
     rt.gent_ids.erase((uint64_t) seq);
 }
 
+// what the engine does for later while no request runs: one that the host refuses memory for is said and left
+template <class Work>
+void idle_work(Work&& work) {
+    if (!basalt::platform::with_host_memory(work))
+        basalt::log::warn("basalt serve", "idle work not done: %s", Runtime::kHostRefused);
+}
+
 bool is_request_line(const std::string& line) {
     return line.rfind("GEN ", 0) == 0 || line.rfind("GENI ", 0) == 0 ||
            line.rfind("SGEN ", 0) == 0 || line.rfind("SGENI ", 0) == 0 ||
@@ -215,7 +222,8 @@ Flow Runtime::dispatch() {
         // waits
         bool got = try_next_line(line), parking = true;
         int park_wait_ms = 0;   // >0: the wait is open only until a conversation ripens for parking, and for that long
-        if (!got && !asleep) expire_idle_conversations();   // after the read: a turn already waiting keeps its KV
+        // (idle work the host refuses memory for is left for the next idle spell)
+        if (!got && !asleep) idle_work([&] { expire_idle_conversations(); });   // after the read: a turn already waiting keeps its KV
         if (!got && !asleep) prefault_during_idle();
         std::string pe;
         while (!asleep && !got && (disk.enabled() || parking || park_wait_ms > 0)) {
@@ -224,14 +232,17 @@ Flow Runtime::dispatch() {
             got = r == 1;
             while (!got && !(got = try_next_line(line)) && disk.enabled()) {
                 const BusyScope busy_scope("spill to disk");
-                if (spill_to_disk(false, 1) == 0) break;
+                size_t written = 0;
+                idle_work([&] { written = spill_to_disk(false, 1); });
+                if (written == 0) break;
             }
             if (got) break;
             if (parking || park_wait_ms > 0) {
                 park_wait_ms = 0;
                 finish_park_prefault(true);
                 const BusyScope busy_scope("park idle");
-                parking = park_idle_engine(pe);
+                parking = false;
+                idle_work([&] { parking = park_idle_engine(pe); });
             }
             if (!pe.empty()) { std::printf("ERR %s\n", pe.c_str()); return Flow::error; }
             prefault_during_idle();
@@ -250,7 +261,7 @@ Flow Runtime::dispatch() {
             if (r < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
             if ((got = r == 1 || try_next_line(line))) break;
             const BusyScope busy_scope("expire idle");
-            expire_idle_conversations();
+            idle_work([&] { expire_idle_conversations(); });
         }
         if (!got && next_idle_line(-1) < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
     }

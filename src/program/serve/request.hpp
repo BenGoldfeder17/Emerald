@@ -187,6 +187,7 @@ protected:
     /// The prompt, with the ids a held conversation wrote standing for the tokens that spell the same bytes.
     void respell_prompt();
     Flow restore();
+    void read_from_disk();
     Flow parse();
     Flow prepare_prompt();
     virtual Flow prepare_image() = 0;

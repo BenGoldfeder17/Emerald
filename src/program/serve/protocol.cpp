@@ -139,8 +139,10 @@ void Runtime::report_conversations(long long restored, double restored_ms) {
 bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admission* verdict) {
     uint64_t guard_floor = 0;
     const bool guard_ok = basalt::platform::ram_guard_level(nullptr, &guard_floor) == basalt::platform::RamLevel::Ok;
-    const basalt::core::Admission a = basalt::core::conversation_admission(
-        guard_ok, guard_floor, basalt::core::conversation_available_memory(), need, floor);
+    bool commit = false;
+    const std::optional<uint64_t> avail = basalt::core::conversation_available_memory(&commit);
+    basalt::core::Admission a = basalt::core::conversation_admission(guard_ok, guard_floor, avail, need, floor);
+    a.commit = commit;
     if (verdict) *verdict = a;
     return (bool) a;
 }
@@ -254,8 +256,13 @@ bool Runtime::halted() {
     std::lock_guard<std::mutex> lock(ram_stop_mu);
     if (!ram_stop_reason.empty()) return true;
     uint64_t avail = 0, floor = 0;
+    bool commit = false;
     basalt::platform::MemoryStalls stalls;
-    if (basalt::platform::ram_guard_level(&avail, &floor, &stalls) != basalt::platform::RamLevel::Critical) return false;
+    if (basalt::platform::ram_guard_level(&avail, &floor, &stalls, &commit) != basalt::platform::RamLevel::Critical) return false;
+    if (commit) {
+        ram_stop_reason = basalt::platform::commit_exhausted_message(": request stopped");
+        return true;
+    }
     const basalt::platform::ProcessMemory pm = basalt::platform::process_memory();
     const uint64_t footprint = (uint64_t) pm.footprint_mib << 20;
     const uint64_t cache = (uint64_t) pm.file_cache_mib << 20;
@@ -426,7 +433,10 @@ int Runtime::init_protocol() {
             }
             std::vector<int32_t> tids;
             std::string terr;
-            if (!text_tokenizer.encode(payload, sp, spans, cuts, tids, terr)) { line_out = "ERR_GENT tokenizer: " + terr; return true; }
+            bool encoded = false;
+            if (!basalt::platform::with_host_memory([&] { encoded = text_tokenizer.encode(payload, sp, spans, cuts, tids, terr); }))
+                terr = kHostRefused;
+            if (!encoded) { line_out = "ERR_GENT tokenizer: " + terr; return true; }
             if (tids.empty()) { line_out = "ERR_GENT empty prompt"; return true; }
             if (tk[0] == "PROMPT") {
                 const size_t n = tids.size();

@@ -6,10 +6,12 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace basalt::platform {
 
@@ -195,7 +197,49 @@ struct HostMemory {
     uint64_t pinnable = 0;
     uint64_t free = 0, cma_free = 0, cma_total = 0;
     uint64_t cgroup_free = ~uint64_t{0};
+    // Where the OS charges allocations to a commit limit (Windows, commit_limited_memory): the free physical RAM, the
+    // commit charge free now, and the same with what the page file may still grow by.  `available` and `pinnable` are then
+    // the smaller of the RAM and that room, because a new allocation takes both.  0 and ~0 where there is no such limit.
+    uint64_t physical_available = 0;
+    uint64_t commit_available = ~uint64_t{0};
+    uint64_t commit_room = ~uint64_t{0};
+
+    /// Whether the commit charge, not the RAM, is what bounds a new allocation.
+    bool commit_short() const { return physical_available > commit_room; }
+
+    /// The same reading without the commit bound, for what judges the RAM and allocates nothing: the load watchdog and
+    /// the RAM guard.  The driver charges GPU memory to the commit charge, so a low commit charge says nothing about the
+    /// RAM.  This reading itself where there is no commit limit.
+    HostMemory physical() const {
+        HostMemory m = *this;
+        if (physical_available == 0) return m;
+        m.available = m.pinnable = physical_available;
+        m.physical_available = 0;
+        m.commit_available = m.commit_room = ~uint64_t{0};
+        return m;
+    }
 };
+
+/// The reading of an OS with a commit limit: `avail_phys` bytes of free RAM, `avail_commit` of free commit charge, and
+/// `growth` that the page file may still grow by.  A reading of nothing left is one byte: 0 means a failed query to the
+/// guard and to the planners.
+inline HostMemory commit_limited_memory(uint64_t avail_phys, uint64_t avail_commit, uint64_t growth = 0) {
+    const auto known = [](uint64_t n) { return n == 0 ? uint64_t{1} : n; };
+    HostMemory m;
+    m.physical_available = known(avail_phys);
+    m.commit_available = avail_commit;
+    m.commit_room = growth > ~uint64_t{0} - avail_commit ? ~uint64_t{0} : avail_commit + growth;
+    m.available = m.pinnable = known(avail_phys < m.commit_room ? avail_phys : m.commit_room);
+    return m;
+}
+
+/// How far the page files of Windows' `PagingFiles` setting (`entries`: "C:\pagefile.sys 4096 8192" with sizes in MiB,
+/// "C:\pagefile.sys 0 0" or "?:\pagefile.sys" for a size Windows manages) may still grow past the `current` bytes they
+/// have, on a machine with `ram` bytes of RAM and drives of `disk_total` bytes with `disk_free` free.  Windows lets a file
+/// it manages grow to three times the RAM (at least 4 GiB, at most an eighth of the drive); 1 GiB of the drive stays free.
+/// An estimate: an allocation that the page file does not grow for in the end is refused, and is handled as any other.
+uint64_t page_file_growth(const std::vector<std::string>& entries, uint64_t current, uint64_t ram, uint64_t disk_free,
+                          uint64_t disk_total);
 
 /// This reads `meminfo`, `self_cgroup` and the cgroup tree under `cgroup_root` (the parameters are for tests; an
 /// empty one is the system's own file, see platform::meminfo_path - and on a system with none, the OS's available-RAM
@@ -232,8 +276,33 @@ inline constexpr uint64_t kPromptFileReadBytes = 3584ull << 20;
 /// `pinned`) less ram_reserve().  `known` is false when the OS gives no reading (nothing is refused then).
 uint64_t ram_budget(bool* known = nullptr, bool pinned = true);
 
-/// Polls available_memory() until `stop_memory_watchdog`.  Below `floor_bytes` it prints a `basalt error:` line and
-/// hard_exit(1)s, so a load that is exhausting RAM ends before the machine starts to swap.
+/// Commit charge left below which the OS is asked whether it still commits memory: a few of the buffers a load or a
+/// request allocates.
+inline constexpr uint64_t kCommitFloor = 64ull << 20;
+/// Whether the OS commits `bytes` more now: they are committed and given back at once, untouched.  Windows makes a
+/// page file it manages larger when a commit needs it, and refuses commits while it does, so a refusal is asked again for
+/// up to half a second.  Always true where there is no commit limit.
+bool can_commit(uint64_t bytes);
+/// Whether the commit charge is used up: `free` is under kCommitFloor and the OS refuses that much more (`commits`, a
+/// parameter for tests).  The free figure alone does not say so, since the page file may still grow.
+inline bool commit_exhausted(uint64_t free, bool (*commits)(uint64_t) = can_commit) {
+    return free < kCommitFloor && !commits(kCommitFloor);
+}
+/// The error for a used-up commit charge: "commit charge used up<doing><commit_headroom_note()>; make the page file larger".
+std::string commit_exhausted_message(const std::string& doing);
+
+/// What ends a load at the reading `m`: too little RAM left (`floor`), or no commit charge.  A low commit charge ends
+/// nothing by itself: the load's GPU memory is charged to it, and what is left may be all the load still needs.
+enum class LoadStop { None, Ram, Commit };
+inline LoadStop load_stop(const HostMemory& m, uint64_t floor, bool (*commits)(uint64_t) = can_commit) {
+    if (floor == 0) return LoadStop::None;
+    const uint64_t ram = m.physical().available;
+    if (ram > 0 && ram < floor) return LoadStop::Ram;
+    return commit_exhausted(m.commit_available, commits) ? LoadStop::Commit : LoadStop::None;
+}
+
+/// Polls the free memory until `stop_memory_watchdog`.  When load_stop says so it prints a `basalt error:` line and
+/// hard_exit(1)s, so a load that is exhausting RAM ends before the machine starts to swap.  A floor of 0 stops nothing.
 void start_memory_watchdog(uint64_t floor_bytes);
 /// Tells the watchdog the load builds a resident RAM copy of the experts (`resident`) and how big it is so far, so
 /// its error names the copy's cap instead of the resident mode.
@@ -355,17 +424,45 @@ inline bool ram_admit_waits(RamLevel level, uint64_t waited_ms, uint64_t limit_m
 std::string ram_stop_message(uint64_t avail, uint64_t floor, uint64_t hard, const MemoryStalls& stalls,
                              uint64_t others, uint64_t own);
 
-/// While serving: polls available_memory() against `floor_bytes` (and, below it, memory_stalls()) and keeps the
+/// The figure the RAM guard judges and the floor it is held to.  `commit`: it is the free commit charge, not RAM.
+struct RamGuardReading {
+    uint64_t available = 0;
+    uint64_t floor = 0;
+    bool commit = false;
+};
+/// What the RAM guard with the floor `floor` judges at the reading `m`: the RAM against its floor, or, once the commit
+/// charge is used up, that charge against kCommitFloor (critical: the request's next allocation would be refused).
+inline RamGuardReading guard_reading(const HostMemory& m, uint64_t floor, bool (*commits)(uint64_t) = can_commit) {
+    if (floor > 0 && commit_exhausted(m.commit_available, commits)) return {m.commit_available, kCommitFloor, true};
+    return {m.physical().available, floor, false};
+}
+/// "RAM low (N MiB free < N MiB guard)", or the commit charge's words for a reading of it.
+std::string ram_low_text(uint64_t avail, uint64_t floor, bool commit);
+
+/// While serving: polls the free RAM against `floor_bytes` (and, below it, memory_stalls()) and keeps the
 /// level for ram_guard_level. Nothing is shrunk or exited here; the serve loop acts on the level.
 void start_ram_guard(uint64_t floor_bytes);
-/// The level of the guard's last reading. Requesting `avail` or `stalls` returns fields from that sample.
+/// Whether the commit charge left, with what the page file may still grow by, is below the guard's floor.  Parked
+/// conversations then leave RAM, which gives their charge back, but no request waits or stops for it.
+bool ram_guard_commit_low();
+/// The level of the guard's last reading. Requesting `avail`, `stalls` or `commit` returns fields from that sample.
 /// A floor-only read returns the configured floor.
-RamLevel ram_guard_level(uint64_t* avail = nullptr, uint64_t* floor = nullptr, MemoryStalls* stalls = nullptr);
-/// How many times the reading has gone below the floor since the guard started: the serve loop sheds once per drop.
+RamLevel ram_guard_level(uint64_t* avail = nullptr, uint64_t* floor = nullptr, MemoryStalls* stalls = nullptr,
+                         bool* commit = nullptr);
+/// How many times the RAM or the commit charge has gone below the floor since the guard started: the serve loop sheds
+/// once per drop.
 uint64_t ram_guard_drops();
 /// Pauses the guard (`paused`): its readings are not judged, and the level stays the last one judged; for a sleeping
 /// engine, whose GPU state the driver holds in RAM until the wake. Unpausing judges a fresh reading before it returns.
 void ram_guard_pause(bool paused);
+/// The size from which alloc_reclaimable takes a block from the OS itself on Windows, whose heap keeps freed blocks.
+constexpr size_t kReclaimableAllocThreshold = 256 * 1024;
+/// `bytes` of writable host memory that goes back to the OS at `free_reclaimable`: from VirtualAlloc on Windows at or
+/// above kReclaimableAllocThreshold, so a parked conversation that leaves gives its commit charge back at once; else
+/// `::operator new` (glibc maps large blocks itself).  Throws `std::bad_alloc` when the memory is refused.
+void* alloc_reclaimable(size_t bytes);
+void free_reclaimable(void* p, size_t bytes) noexcept;
+
 /// Hands the heap's free pages back to the OS (best effort).
 void release_free_heap();
 /// A mapped file view the guard gives back (drop_mapped_view) when a reading comes within 1 GiB of its floor, then

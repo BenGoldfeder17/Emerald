@@ -27,6 +27,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/process.hpp"
+#include "basalt/platform/refused.hpp"
 #include "basalt/platform/system.hpp"
 #include "basalt/program/conv_cache.hpp"
 #include "basalt/program/grammar/guard.hpp"
@@ -336,20 +337,24 @@ public:
     /// Adds a checkpoint to the chain; the least recently used one goes first past --prompt-cache, and past the pool
     /// (check_pool) the least recently used one of every chain.
     void keep_check(ConvCheckpoint&& c);
+    /// A copy of the checkpoint `c` at the end of `chain`; false (and nothing added) when the host has no memory for it.
+    static bool copy_check(const ConvCheckpoint& c, std::vector<ConvCheckpoint>& chain);
     /// Session `s`'s running state at `to` (the conversation `ids[0..to)`, its pictures `imgs`) into `c`: snapshotted on
     /// the device now, it moves to the host while the work goes on (ckd).
     /// `kept`: the state the read kept as it passed `to` (ModelSession::tail_state), not the session's own.
     bool capture_check(basalt::model::ModelSession& s, int64_t to, ConvCheckpoint::Source source, const int32_t* ids,
                        std::vector<ImgKey> imgs, ConvCheckpoint& c, bool kept = false);
-    /// The session's running state was refused (a model that keeps no checkpoint, or none at that position) by the last
-    /// capture_check or conversation capture: the caller goes on without that checkpoint or parked copy instead of
+    /// The last capture_check or conversation capture took nothing: the session's running state was refused (a model that
+    /// keeps no checkpoint, or none at that position), or the host had no memory for the copy. The caller goes on without that checkpoint or parked copy instead of
     /// failing the request, and the conversation is read again when it returns.
     bool state_refused = false;
+    static constexpr const char* kHostRefused = "the host refused an allocation";
     /// Says once per reason that a conversation goes on without its checkpoint or parked copy.
     void note_state_refused(const char* what, const std::string& why);
     /// Past the pool (check_pool x check_bytes, or more checkpoints than the chains hold), the least recently used
     /// checkpoint of every chain goes.
     void trim_check_pool();
+    void trim_check_pool_now();
     /// Windows run while a conversation's checkpoints are read where they lie (write_beside): no chain is trimmed.
     bool checks_read = false;
     /// The checkpoints of the largest running state every chain holds together: the pool --checkpoint-pool-mib fits

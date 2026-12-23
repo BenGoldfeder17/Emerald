@@ -82,6 +82,7 @@ public:
     void sleep_command(bool down, std::string& e, std::string& reply) override;
     Flow run_request() override;
     void enc_command(const std::string& cmd) override;
+    void enc_read(const std::string& cmd, bool video, std::vector<std::string>& replies, std::string& fail);
     MediaCache<Block> media_cache;
     // The conversations the engine holds go to the disk tier when no stored copy reaches them: the RAM tier's at exit,
     // the solo session's and every idle slot's.
@@ -109,6 +110,9 @@ public:
     bool capture(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
                  const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e,
                  basalt::core::ConversationSegmentPool* pool = nullptr, bool reuse_restored = false);
+    bool capture_now(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
+                     const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e,
+                     basalt::core::ConversationSegmentPool* pool, bool reuse_restored);
     bool slot_park_fits(size_t bytes, std::vector<ConvCheckpoint>& cks, bool merge_solo, size_t warm_credit = 0);
     bool write_from_session(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
                             const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e, bool* failed = nullptr);
@@ -162,6 +166,12 @@ public:
     basalt::model::ModelSession& session() { return *sessions_[(size_t) active_]; }
     int active_slot() const { return active_; }
     void set_active(int slot) { active_ = slot; }
+    /// The active session again at the scope's end, whichever way it ends.
+    struct RestoreActive {
+        SessionRuntime& rt;
+        const int was = rt.active_;
+        ~RestoreActive() { rt.active_ = was; }
+    };
     void set_slot_sampling(int slot, const basalt::kernels::SamplerParams& sp) { slot_sampling[(size_t) slot] = sp; }
     const basalt::model::ModelDesc& desc() const { return model_.desc(); }
     /// The solo windows' policy (basalt/spec/draft_policy.hpp; the batch windows' is bpolicy): learns this machine's round
@@ -331,6 +341,7 @@ public:
 
 private:
     Flow prepare_image() override;
+    void place_images(std::string& bad);
     Flow admit_room() override;
     Flow decode() override;
     Flow complete_begin() override;

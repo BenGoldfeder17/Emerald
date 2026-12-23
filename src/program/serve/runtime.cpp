@@ -272,7 +272,9 @@ void Runtime::start_guard() {
                           (long long) (after >> 20), ((long long) after - (long long) before) / (1ll << 20));
     }
     // what a stop's error compares against, to tell the engine's own growth from other programs'
-    ready_avail = basalt::platform::available_memory();
+    basalt::platform::HostMemory ready_hm;
+    ready_avail = basalt::platform::host_available_memory(ready_hm) ? ready_hm.physical().available
+                                                                    : basalt::platform::available_memory();
     {
         const basalt::platform::ProcessMemory pm = basalt::platform::process_memory();
         ready_footprint = (uint64_t) pm.footprint_mib << 20;
@@ -303,7 +305,7 @@ void Runtime::clear_conversation_cache() {
 }
 
 void Runtime::shed_if_low() {
-    if (basalt::platform::ram_guard_level() == basalt::platform::RamLevel::Ok) {
+    if (basalt::platform::ram_guard_level() == basalt::platform::RamLevel::Ok && !basalt::platform::ram_guard_commit_low()) {
         park_shed_drop_.reset();
         return;
     }
@@ -428,14 +430,24 @@ bool Runtime::touch_check(int64_t to, ConvCheckpoint::Source source) {
     return false;
 }
 
+bool Runtime::copy_check(const ConvCheckpoint& c, std::vector<ConvCheckpoint>& chain) {
+    if (basalt::platform::with_host_memory([&] { chain.push_back(c); })) return true;
+    basalt::log::warn("basalt serve", "a checkpoint at %zu tokens is not kept: %s", c.ids.size(), kHostRefused);
+    return false;
+}
+
 void Runtime::keep_check(ConvCheckpoint&& c) {
     c.used = ++check_clock;
     checks.push_back(std::move(c));
     while ((int) checks.size() > o.prompt_cache) {
         std::vector<uint64_t> stamps;
-        stamps.reserve(checks.size());
-        for (const ConvCheckpoint& k : checks) stamps.push_back(k.used);
-        const size_t victim = basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache);
+        size_t victim = 0;
+        // (without memory for the choice the chain stays one longer, and the next checkpoint trims it)
+        if (!basalt::platform::with_host_memory([&] {
+                stamps.reserve(checks.size());
+                for (const ConvCheckpoint& k : checks) stamps.push_back(k.used);
+                victim = basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache);
+            })) return;
         if (ckd_inflight(checks[victim].state_a.data())) {
             ckd_finish();   // a failed save drops its own checkpoint: look again
             continue;
@@ -448,19 +460,26 @@ void Runtime::keep_check(ConvCheckpoint&& c) {
 bool Runtime::capture_check(basalt::model::ModelSession& s, int64_t to, ConvCheckpoint::Source source, const int32_t* ids,
                             std::vector<ImgKey> imgs, ConvCheckpoint& c, bool kept) {
     c.source = source;
-    c.ids.assign(ids, ids + to);
-    c.imgs = std::move(imgs);
     basalt::core::RunningState rs;
     state_refused = false;
-    if (const basalt::model::Result r = kept ? s.tail_state(to, rs) : s.running_state(to, true, rs); !r.ok()) {
+    basalt::model::Result r;
+    std::vector<basalt::core::SaveSegment> seg;   // each card's part on its own device
+    // everything the checkpoint holds on the host, before the first copy into it is queued
+    if (!basalt::platform::with_host_memory([&] {
+            c.ids.assign(ids, ids + to);
+            c.imgs = std::move(imgs);
+            r = kept ? s.tail_state(to, rs) : s.running_state(to, true, rs);
+            if (!r.ok()) return;
+            c.state_a.resize(rs.bytes());
+            seg.push_back({c.state_a.data() + rs.head.size(), rs.regions});
+        }))
+        r = {basalt::model::Status::Error, kHostRefused};
+    if (!r.ok()) {
         err = r.message;
         state_refused = true;
         return false;
     }
-    c.state_a.resize(rs.bytes());
     std::memcpy(c.state_a.data(), rs.head.data(), rs.head.size());
-    // each card's part on its own device
-    const std::vector<basalt::core::SaveSegment> seg{{c.state_a.data() + rs.head.size(), rs.regions}};
     // every caller drains the pending save first (ckd_finish), so nothing but this checkpoint's own part is in flight here
     if (!ckd.save(seg, (cudaStream_t) rs.stream, c.state_a.data(), err)) return false;
     // a later card's part can fail while an earlier one is still on its way into these bytes, and the caller destroys
@@ -523,10 +542,13 @@ bool Runtime::capture_check(basalt::model::ModelSession& s, int64_t to, ConvChec
 
 void Runtime::note_state_refused(const char* what, const std::string& why) {
     static std::vector<std::string> said;
-    const std::string key = std::string(what) + ": " + why;
-    for (const std::string& k : said)
-        if (k == key) return;
-    said.push_back(key);
+    bool again = false;
+    (void) basalt::platform::with_host_memory([&] {
+        std::string key = std::string(what) + ": " + why;
+        again = std::find(said.begin(), said.end(), key) != said.end();
+        if (!again) said.push_back(std::move(key));
+    });
+    if (again) return;
     basalt::log::warn("basalt serve", "%s skipped: %s (the conversation is read again when it returns)", what, why.c_str());
 }
 
@@ -535,6 +557,10 @@ bool Runtime::slot_turn_checkpoint(int b) {
     if (o.prompt_cache <= 0) return true;
     ckd_finish();   // the save before this one lands first
     ConvCheckpoint c;
+    // (its place in the chain first: once the save is queued, the bytes it lands in must not go)
+    const bool place = basalt::platform::with_host_memory([&] { sl.checks.reserve(sl.checks.size() + 1); });
+    if (!place) note_state_refused("a turn checkpoint", kHostRefused);
+    if (!place) return true;
     if (!capture_check(slot_session(b), sl.p, ConvCheckpoint::kTurnEnd, sl.ids.data(), sl.imgs, c)) {
         if (!state_refused) return false;
         note_state_refused("a turn checkpoint", err);
@@ -579,6 +605,11 @@ uint64_t state_bytes(const ConvCheckpoint& c) {
 }  // namespace
 
 void Runtime::trim_check_pool() {
+    // (without memory for the choice the chains stay as they are: the next checkpoint trims them)
+    (void) basalt::platform::with_host_memory([&] { trim_check_pool_now(); });
+}
+
+void Runtime::trim_check_pool_now() {
     if (checks_read) return;
     for (;;) {   // the pool every chain shares: the solo session's, the one a request in another slot set aside, every slot's
         std::vector<std::vector<ConvCheckpoint>*> chains{&checks};
@@ -645,14 +676,14 @@ int Runtime::execute() {
 int Runtime::run_requests() {
     for (;;) {
         Flow flow = Flow::error;
-        try {
-            flow = dispatch();
-        } catch (const std::bad_alloc&) {
-            // A failed host allocation (Windows refuses one when the commit limit is reached while RAM still looks
-            // free) ends the engine here, with its cause in the log and on the protocol, not as an unhandled C++
-            // exception that the process reports as a crash.
+        // What the engine can go on without is let go where it was asked for (platform/refused.hpp). A refused allocation
+        // of the work itself ends the engine here, with its cause in the log and on the protocol, not as an unhandled C++
+        // exception that the process reports as a crash.
+        if (!basalt::platform::with_host_memory([&] { flow = dispatch(); })) {
+            basalt::platform::HostMemory hm;
+            (void) basalt::platform::host_available_memory(hm);
             basalt::log::error("basalt serve", "out of memory: the host refused an allocation (%llu MiB free of RAM%s); "
-                               "the engine stops", (unsigned long long) (basalt::platform::available_memory() >> 20),
+                               "the engine stops", (unsigned long long) (hm.physical().available >> 20),
                                basalt::platform::commit_headroom_note().c_str());
             std::printf("ERR out of memory: the host refused an allocation\n");
             std::fflush(stdout);

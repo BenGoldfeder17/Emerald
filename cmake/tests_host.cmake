@@ -4,6 +4,7 @@
 # working-set lock of a host region (CPU only).
 add_executable(platform_memory_test
   tests/platform/memory_test.cpp
+  tests/platform/memory_commit_test.cpp
   tests/platform/memory_thp_test.cpp)
 target_link_libraries(platform_memory_test PRIVATE core ${_gpu_runtime_target})
 basalt_embed_manifest(platform_memory_test)
@@ -400,6 +401,13 @@ target_link_libraries(prepare_image_test PRIVATE serve_shared warnings)
 basalt_embed_manifest(prepare_image_test)
 basalt_cpu_test(NAME prepare_image_test COMMAND prepare_image_test)
 set_tests_properties(prepare_image_test PROPERTIES TIMEOUT 60)
+# host allocations refused in the serving core: parks, checkpoints, restores and pictures are given up (CPU only)
+add_executable(refused_memory_test tests/program/refused_memory_test.cpp)
+target_include_directories(refused_memory_test PRIVATE src/program/serve include ${CMAKE_BINARY_DIR}/generated)
+target_link_libraries(refused_memory_test PRIVATE serve_shared warnings)
+basalt_embed_manifest(refused_memory_test)
+basalt_cpu_test(NAME refused_memory_test COMMAND refused_memory_test)
+set_tests_properties(refused_memory_test PROPERTIES TIMEOUT 60)
 set_tests_properties(protocol_lines_test PROPERTIES TIMEOUT 60)
 add_executable(auto_plan_test tests/program/auto_plan_test.cpp)
 target_link_libraries(auto_plan_test PRIVATE engine_session warnings)

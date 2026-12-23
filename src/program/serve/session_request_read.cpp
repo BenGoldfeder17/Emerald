@@ -45,8 +45,25 @@ Flow SessionRequest::prepare_image() {
     if (const Flow flow = begin_quality_gate(runtime_.o.ppl_base, runtime_.o.ppl_out, max_verify_window()); flow != Flow::proceed) return flow;
     if (!geni) return Flow::proceed;
     std::string bad;
+    // rows the host has no memory for end this request alone, before anything moved for it
+    if (!basalt::platform::with_host_memory([&] { place_images(bad); }))
+        bad = "out of memory: the host refused an allocation" + basalt::platform::commit_headroom_note();
+    if (!bad.empty()) {
+        std::printf("ERR %s\n", bad.c_str());
+        std::fflush(stdout);
+        return Flow::next;
+    }
+    return Flow::proceed;
+}
+
+/// The prompt's pictures from the file or the manifest at `emb_path`, each at its run of pads; `bad`: why not.
+void SessionRequest::place_images(std::string& bad) {
     if (n <= 0) bad = "empty prompt";
-    std::FILE* ef = bad.empty() ? basalt::platform::open_file_utf8(emb_path, "rb") : nullptr;
+    struct Close {
+        void operator()(std::FILE* f) const { std::fclose(f); }
+    };
+    const std::unique_ptr<std::FILE, Close> file(bad.empty() ? basalt::platform::open_file_utf8(emb_path, "rb") : nullptr);
+    std::FILE* const ef = file.get();
     if (bad.empty() && ef == nullptr) bad = "cannot open " + emb_path;
     bool manifest = false;
     if (ef != nullptr) {
@@ -101,14 +118,7 @@ Flow SessionRequest::prepare_image() {
         i += run;
     }
     if (bad.empty() && std::fgetc(ef) != EOF) bad = manifest ? "extra media manifest records" : "the prompt and its images do not match";
-    if (ef != nullptr) std::fclose(ef);
     if (bad.empty() && is_pad(ids[(size_t) (n - 1)])) bad = "the prompt must end with text";
-    if (!bad.empty()) {
-        std::printf("ERR %s\n", bad.c_str());
-        std::fflush(stdout);
-        return Flow::next;
-    }
-    return Flow::proceed;
 }
 
 // Positions at..to: text through the model's prompt path, or a short part before the last token as decode windows,
@@ -169,7 +179,8 @@ Flow SessionRequest::read_to(int64_t to) {
         sl.partial_imgs = runtime_.req_imgs;
         sl.cvec = runtime_.cvec_cached;
         sl.imgs = runtime_.imgs_below(runtime_.req_imgs, at);
-        sl.checks = runtime_.checks;
+        sl.checks.clear();
+        for (const ConvCheckpoint& c : runtime_.checks) (void) Runtime::copy_check(c, sl.checks);
         runtime_.live = sl.ids;
         runtime_.live_imgs = sl.imgs;
         runtime_.live_ok = true;
@@ -481,7 +492,7 @@ bool SessionRequest::yield_admission() {
     sb.partial_from0 = read_from == 0 || resumed_from0;
     sb.partial_prompt = ids32;
     sb.partial_imgs = runtime_.req_imgs;
-    sb.checks = runtime_.checks;
+    for (const ConvCheckpoint& c : runtime_.checks) (void) Runtime::copy_check(c, sb.checks);
     sb.idle_busy = runtime_.busy_now();
     sb.idle_wall = Clock::now();
     if (b == 0 && runtime_.slot0_solo()) {

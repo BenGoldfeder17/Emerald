@@ -52,7 +52,7 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
         }
         if (disk.put(std::move(image), disk_queue_cap())) ++written;
     };
-    const int active = active_;
+    const RestoreActive restore_active{*this};
     const bool slot0_cached = o.batch > 0 && !bs.empty() && bs[0].cached;
     if (live_ok && !live.empty() && !slot0_cached && !disk_has(live, live_imgs, checks, cvec_cached)) {
         set_active(0);
@@ -64,7 +64,6 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
         set_active(b);
         spill(sl.ids, sl.imgs, sl.checks, sl.cvec);
     }
-    set_active(active);
     if (at_exit) disk.flush();
     // the disk tier's figures leave the engine on report_conversations()'s line and nowhere else: a conversation
     // this wrote from the session is otherwise counted in the store and absent from every figure outside it.
@@ -105,12 +104,7 @@ double SessionRuntime::next_park_due() const {
 bool SessionRuntime::park_idle_slot(int b) {
     ckd_finish();
     const int idx = b >= 0 ? b : 0;
-    const int prev_active = active_;
-    struct RestoreActive {
-        SessionRuntime* rt;
-        int prev;
-        ~RestoreActive() { rt->set_active(prev); }
-    } guard{this, prev_active};
+    const RestoreActive restore_active{*this};
     set_active(idx);
 
     std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : solo_out != nullptr ? solo_out->live : live;

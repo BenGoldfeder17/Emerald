@@ -66,11 +66,14 @@ bool SessionRuntime::reserve_checkpoints() {
     }
     size_t pinned = 0;
     if (pool < 2) {
+        basalt::platform::HostMemory hm;
+        (void) basalt::platform::host_available_memory(hm);
         basalt::log::warn("basalt serve", "checkpoint pool off: %llu MiB of host RAM free, %.1f MiB per "
                            "checkpoint, %llu MiB kept by --ram-reserve-mib, --checkpoint-pool-mib %lld fits "
-                           "fewer than two with the load's headroom",
+                           "fewer than two with the load's headroom%s",
                            (unsigned long long) (free_ram >> 20), (double) bytes / 1048576.0,
-                           (unsigned long long) (reserve_ram >> 20), (long long) o.checkpoint_pool_mib);
+                           (unsigned long long) (reserve_ram >> 20), (long long) o.checkpoint_pool_mib,
+                           hm.commit_short() ? basalt::platform::commit_headroom_note().c_str() : "");
         check_pool = 0;
         check_bytes = 0;
     } else if (pool + 1 > held &&
@@ -146,7 +149,7 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
     std::vector<ConvCheckpoint>& cks = b >= 0 ? bs[(size_t) b].checks : checks;
     const bool cvec = b >= 0 ? bs[(size_t) b].cvec : cvec_cached;
     const std::string who = b >= 0 ? "slot " + std::to_string(b) : std::string("the solo session");
-    const int active = active_;
+    const RestoreActive restore_active{*this};
     set_active(b >= 0 ? b : 0);
     const int64_t tokens = (int64_t) ids.size();
     const size_t est = session().running_bytes() + session().cells_bytes(tokens) + ids.size() * sizeof(int32_t) +
@@ -171,24 +174,29 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
         basalt::core::SavedConversation image;
         std::string e;
         if (capture(image, ids, imgs, {}, cvec, e) && slot_park_fits(image.bytes(), cks, merge_solo)) {
-            image.checkpoints = std::move(cks);
-            if (merge_solo) {
-                merge_prefix_checkpoints(
-                    solo_checks(), image.checkpoints, ids, imgs,
-                    [this](const std::vector<ImgKey>& m, int64_t l) { return imgs_below(m, l); },
-                    [](const int32_t* a, size_t n_ids, const int32_t* d) {
-                        return basalt::core::conversation_ids_equal(a, n_ids, d);
-                    });
-            }
-            bytes = image.bytes();
-            const auto lock = conversations->put_slot(std::move(image), bs.size());
-            if (lock.skipped)
-                basalt::log::warn("basalt serve", "KV pool: %s's parked conversation page-locked %llu MiB of the %llu MiB asked; %llu MiB skipped (the lock cap or the OS refused it)",
-                                  who.c_str(), (unsigned long long) (lock.locked >> 20),
-                                  (unsigned long long) ((lock.locked + lock.skipped) >> 20),
-                                  (unsigned long long) (lock.skipped >> 20));
-            for (auto& sc : conversations->take_spilled())
-                if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec)) disk.put(std::move(sc), disk_queue_cap());
+            // (without memory for the tier's own books the conversation leaves by the ways below, its checkpoints gone)
+            to_ram = basalt::platform::with_host_memory([&] {
+                image.checkpoints = std::move(cks);
+                if (merge_solo) {
+                    merge_prefix_checkpoints(
+                        solo_checks(), image.checkpoints, ids, imgs,
+                        [this](const std::vector<ImgKey>& m, int64_t l) { return imgs_below(m, l); },
+                        [](const int32_t* a, size_t n_ids, const int32_t* d) {
+                            return basalt::core::conversation_ids_equal(a, n_ids, d);
+                        });
+                }
+                bytes = image.bytes();
+                const auto lock = conversations->put_slot(std::move(image), bs.size());
+                if (lock.skipped)
+                    basalt::log::warn("basalt serve", "KV pool: %s's parked conversation page-locked %llu MiB of the %llu MiB asked; %llu MiB skipped (the lock cap or the OS refused it)",
+                                      who.c_str(), (unsigned long long) (lock.locked >> 20),
+                                      (unsigned long long) ((lock.locked + lock.skipped) >> 20),
+                                      (unsigned long long) (lock.skipped >> 20));
+                for (auto& sc : conversations->take_spilled())
+                    if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec)) disk.put(std::move(sc), disk_queue_cap());
+            });
+            if (!to_ram)
+                basalt::log::warn("basalt serve", "KV pool: %s's idle conversation is not kept in RAM: %s", who.c_str(), kHostRefused);
             release_park_heap();
         } else {
             if (!e.empty()) basalt::log::warn("basalt serve", "KV pool: %s's idle conversation could not be captured (%s)", who.c_str(), e.c_str());
@@ -214,8 +222,7 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
             disk.fits(est, disk_queue_cap()) && disk.takes(est, disk_queue_cap()) && capture_admit(est, guard)) {
             basalt::core::SavedConversation image;
             std::string e;
-            if (capture(image, ids, imgs, {}, cvec, e)) {
-                image.checkpoints = cks;
+            if (capture(image, ids, imgs, cks, cvec, e)) {
                 bytes = image.bytes();
                 to_disk = disk.put(std::move(image), disk_queue_cap());
             } else {
@@ -226,7 +233,6 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
     if (failed) *failed = beside_failed;
     const bool on_disk = stored || written || to_disk;
     if (yield && keep && !to_ram && !on_disk && !idle_expired(b)) {
-        set_active(active);
         double& noted = b >= 0 ? bs[(size_t) b].park_noted : solo_park_noted;
         const double since = b >= 0 ? bs[(size_t) b].idle_busy : solo_idle_busy;
         if (noted != since)
@@ -237,7 +243,6 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
         return false;
     }
     session().kv_trim(0);
-    set_active(active);
     if (b >= 0) bs[(size_t) b].cached = false;
     else live_ok = false;
     ids.clear();

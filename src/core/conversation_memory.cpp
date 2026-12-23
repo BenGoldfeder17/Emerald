@@ -29,9 +29,13 @@ std::optional<uint64_t> conversation_mem_available(std::istream& meminfo) {
     return result;
 }
 
-std::optional<uint64_t> conversation_available_memory() {
+std::optional<uint64_t> conversation_available_memory(bool* commit) {
     basalt::platform::HostMemory m;
-    if (basalt::platform::host_available_memory(m)) return m.available;
+    if (commit) *commit = false;
+    if (basalt::platform::host_available_memory(m)) {
+        if (commit) *commit = m.commit_short();
+        return m.available;
+    }
     const std::string path = basalt::platform::meminfo_path();
     if (path.empty()) {
         // No memory accounting file here: take the platform probe's available-RAM reading, in bytes. It reports 0
@@ -58,14 +62,15 @@ Admission conversation_admission(bool guard_ok, uint64_t guard_floor, std::optio
 
 std::string conversation_refusal(const Admission& a) {
     const auto mib = [](uint64_t b) { return std::to_string(b >> 20); };
+    const std::string free = (a.commit ? "commit charge (RAM plus page file) free " : "host free ") + mib(a.available) + " MiB";
     switch (a.check) {
     case AdmitCheck::NoTelemetry:
         return "host RAM telemetry unavailable";
     case AdmitCheck::BelowGuard:
-        return "host free " + mib(a.available) + " MiB is below the RAM guard's " + mib(a.guard_floor) + " MiB floor";
+        return free + " is below the RAM guard's " + mib(a.guard_floor) + " MiB floor";
     case AdmitCheck::Short:
-        return "host free " + mib(a.available) + " MiB < required " + mib(a.need + a.floor) + " MiB (need " +
-               mib(a.need) + " MiB + floor " + mib(a.floor) + " MiB)";
+        return free + " < required " + mib(a.need + a.floor) + " MiB (need " + mib(a.need) + " MiB + floor " + mib(a.floor) +
+               " MiB)";
     case AdmitCheck::Admitted:
         break;
     }

@@ -98,7 +98,7 @@ void ConversationStore::drop_previous_locked(const Entry& fresh, bool keep_file)
     }
 }
 
-bool ConversationStore::put(SavedConversation&& image, uint64_t queue_cap) {
+bool ConversationStore::put(SavedConversation&& image, uint64_t queue_cap) try {
     if (!open_ || !image.stage_images.empty()) return false;
     const Checks checks = refs_of(image.checkpoints);
     if (!storable(image.live.ids, image.live.imgs, checks)) return false;
@@ -143,16 +143,20 @@ bool ConversationStore::put(SavedConversation&& image, uint64_t queue_cap) {
     auto job = std::make_shared<Job>();
     job->image = std::move(image);
     auto fresh = entry_of(image_source(job->image), bytes);
-    Entry& e = place_locked(std::move(fresh));
-    drop_previous_locked(e, false);
-    job->key = e.key;
-    job->name = e.name;
+    job->key = fresh->key;
+    job->name = fresh->name;
     job->bytes = bytes;
-    e.job = job;
-    queue_.push_back(job);
+    fresh->job = job;
+    entries_.reserve(entries_.size() + 1);
+    queue_.push_back(job);   // the last allocation: from here the index and the queue change together
+    Entry& e = place_locked(std::move(fresh));
     queue_bytes_ += bytes;
     cv_.notify_all();
+    drop_previous_locked(e, false);
     return true;
+} catch (const std::bad_alloc&) {
+    basalt::log::warn("basalt serve", "conversation cache: a conversation is not written to disk: allocation failed");
+    return false;
 }
 
 uint64_t ConversationStore::write_bytes(size_t tokens) {

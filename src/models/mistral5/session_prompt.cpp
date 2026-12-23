@@ -4,6 +4,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/platform/refused.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/prompt.hpp"
 
@@ -262,7 +263,9 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
             return {model::Status::Error, "mistral5: no room on the card for the image encoder (" + std::to_string(room >> 20) +
                                               " MiB)"};
     }
-    const bool encoded = enc.encode(data, bytes, brk.data(), end.data(), rows, n_rows, err);
+    bool encoded = false;   // (the slots come back whichever way the encode ends)
+    if (!platform::with_host_memory([&] { encoded = enc.encode(data, bytes, brk.data(), end.data(), rows, n_rows, err); }))
+        err = "the host refused an allocation for the picture";
     if (lend) {
         std::string rerr;
         if (!tier->reclaim(rerr, true)) return {model::Status::Error, "mistral5: " + rerr};

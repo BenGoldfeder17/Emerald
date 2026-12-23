@@ -392,6 +392,9 @@ Basalt refuses settings that would leave the machine without memory, and never s
   or below the reserve under memory pressure: on Linux, tasks stalling on memory per `/proc/pressure/memory`; on Windows,
   which keeps no such reading, below the reserve for 10 s straight). The stop names what grew since the engine was ready:
   other programs, or the engine's own RAM (then lower `--resident-budget-gib`). `--ram-reserve-mib 0` turns the guard off.
+- On Windows the commit charge (RAM plus page file) has a limit too, and GPU memory counts against it. See
+  [Windows limitations](platforms.md#windows-limitations) for what the engine does near it. Let Windows manage the page
+  file's size and leave room on its drive.
 - Experts on the SSD give one warning, the same for every model: `N experts on SSD (X GiB) · free X GiB RAM`. The console
   repeats it and the stats page adds an SSD tier and turns its Experts heading amber.
 - The disk tier keeps its floor a GiB above the reserve.
