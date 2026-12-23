@@ -129,6 +129,7 @@ function Install-Video {
         Say-Ok "$says is in bin\, five libraries. Licence: LGPL 3, bin\ffmpeg-LICENSE.txt. Source: ffmpeg.org, github.com/BtbN/FFmpeg-Builds"
     } catch {
         $script:VideoProblem = $_.Exception.Message.TrimEnd(".")
+        $script:ProxyRefused = $false; $script:CertRefused = $false      # the run goes on, and a later step reads them as its own
         Say-Warn "video input is not set up: $($script:VideoProblem). Everything else works without it. Run the installer with -WithVideo to try again, or put any shared FFmpeg 6 to 9 for Windows on Arm into bin\ (docs\platforms.md, FFmpeg for video)."
     }
 }

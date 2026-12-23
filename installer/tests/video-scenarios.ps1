@@ -70,6 +70,32 @@ Scenario "video-does-not-stop-an-install" {
     Check "FFmpeg libraries somebody else put into bin\ stay as they are" ($code -eq 0 -and (Get-VideoRequests) -eq $n -and $text -match "WARN\][^\n]*avformat-63\.dll" -and [IO.File]::ReadAllText((Join-Path $script:root "bin\avformat-63.dll")) -eq "the user's own")
     Remove-FFmpegFiles
 }
+# What refused the FFmpeg download is not what goes wrong in a later step.
+Scenario "video-refusal-ends-there" {
+    $stampFile = Join-Path $script:root ".emerald\venv.stamp"; $stamp = [IO.File]::ReadAllText($stampFile)
+    $fails = @{ PATH = "$(New-FakeUv 'after-video' "0.13.8 $($script:arm)");$env:PATH" }
+    try {
+        Reset-Video; Remove-Item -LiteralPath $stampFile
+        [IO.File]::WriteAllText((Join-Path $serveDir "$($script:ffZip).faults"), "407")
+        Install (@("-Models", "qwen4", "-WithVideo") + $link) @() $fails
+        Check "a proxy refuses it, then uv fails: the message is uv's" ($code -eq 1 -and $text -match "WARN\][^\n]*refused the sign-in" -and $text -match "FAIL\][^\n]*uv sync")
+        New-Certs
+        With-Proxy "none" -Inspect "$($script:certs)\site.pem" {
+            Reset-Video
+            $f = Join-Path $script:root "installer\video.ps1"
+            [IO.File]::WriteAllText($f, [IO.File]::ReadAllText($f).Replace("http://127.0.0.1:$StubPort", "https://hub.test:$StubPort"))
+            $e = New-ProxyEnv; $e.PATH = $fails.PATH; $e.SSL_CERT_FILE = ""
+            Install (@("-Models", "qwen4", "-WithVideo") + $link) @() $e
+            Check "its certificate is not trusted, then uv fails: the same" ($code -eq 1 -and $text -match "WARN\][^\n]*does not trust the certificate" -and $text -match "FAIL\][^\n]*uv sync")
+        }
+    } finally { [IO.File]::WriteAllText($stampFile, $stamp) }
+    Reset-Video
+    Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $serveDir
+    [IO.File]::WriteAllText((Join-Path $serveDir "$($script:ffZip).faults"), "407")
+    [IO.File]::WriteAllText((Join-Path $serveDir ($names["muse"] + ".refuse")), "emerald-installer")
+    Install @("-Models", "muse", "-WithVideo", "-NonInteractive") -Seconds 300
+    Check "a pack that does not come the plain way is still tried with huggingface_hub" ($code -eq 0 -and $text -match "refused the sign-in" -and $text -match "trying huggingface_hub" -and (Test-Pack "muse"))
+}
 Scenario "video-question" {
     Reset-Video
     Install @("-Source", $packs, "-Link") @("1", "n", "y", "", "y", "y", "")
