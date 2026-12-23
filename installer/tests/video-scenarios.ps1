@@ -98,16 +98,16 @@ Scenario "video-refusal-ends-there" {
 }
 Scenario "video-question" {
     Reset-Video
-    Install @("-Source", $packs, "-Link") @("1", "n", "y", "", "y", "y", "")
+    Install @("-Source", $packs, "-Link") @("1", "n", "y", "", "y", "y", "", "")
     Check "asked after image input; y fetches the libraries" ($code -eq 0 -and $text -match "Video input needs FFmpeg[^\n]*\d MB, licence LGPL" -and ((Get-FFmpegFiles) -join ",") -eq $script:allSix)
     Reset-Video
-    Install @("-Source", $packs, "-Link") @("1", "n", "y", "", "n", "16")
+    Install @("-Source", $packs, "-Link") @("1", "n", "y", "", "n", "16", "")
     Check "not asked when image input is off" ($code -eq 0 -and $text -notmatch "Video input needs FFmpeg" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 16384 -and (Get-FFmpegFiles).Count -eq 0)
 }
 Scenario "video-and-the-models" {
     Reset-Video
     Install (@("-Models", "muse", "-WithVideo") + $link)
-    Check "with Muse alone -WithVideo switches its image input on, and says what that takes" ($code -eq 0 -and (Get-Entry "muse").vision -eq "dynamic" -and $text -match "image input[^\n]*Muse-Glimmer[^\n]*1\.6 GB")
+    Check "with Muse alone -WithVideo switches its image input on, and says what that takes" ($code -eq 0 -and (Get-Entry "muse").vision -eq "dynamic" -and $text -match "image input[^\n]*Muse-Glimmer[^\n]*1\.7 GB")
     Install (@("-Models", "qwen4,muse", "-WithVideo", "-NoVision") + $link)
     Check "-WithVideo and -NoVision do not go together" ($code -eq 1 -and $text -match "-NoVision")
     Reset-Video
