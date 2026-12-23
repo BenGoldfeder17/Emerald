@@ -267,25 +267,20 @@ bool check(const std::string& model, const Expect& e, const std::string& path, c
         case Copy::Damaged: why = "the n-gram table's copy " + path + " is damaged"; return false;
         case Copy::Ok: break;
     }
-    if (std::memcmp(&o.h, &e.h, sizeof o.h) != 0) {
-        const Note* n = same_shape(o.h, e) ? notes.find(e, o.h.header_hash, o.time) : nullptr;
-        shared = n != nullptr && n->same;
-        if (!shared) {
-            why = "the n-gram table's copy " + path + " is out of step with " + model;
-            return false;
-        }
-    }
     if (o.size < o.h.copy_bytes) {
         why = "the n-gram table's copy " + path + " is shorter than its table";
         return false;
     }
-    bool read = false;
-    if (!samples_match(model, e, o.fd.fd, samples, shared, read)) {
+    bool read = true;
+    if (std::memcmp(&o.h, &e.h, sizeof o.h) == 0 && samples_match(model, e, o.fd.fd, samples, /*rows_only=*/false, read))
+        return true;
+    // Another model's copy, also when that model file has this one's size and write time and so the same header.
+    const Note* n = read && same_shape(o.h, e) ? notes.find(e, o.h.header_hash, o.time) : nullptr;
+    shared = n != nullptr && n->same && samples_match(model, e, o.fd.fd, samples, /*rows_only=*/true, read);
+    if (!shared)
         why = read ? "the n-gram table's copy " + path + " is out of step with " + model
                    : "cannot read " + path + " and " + model + " to compare them";
-        return false;
-    }
-    return true;
+    return shared;
 }
 
 // Reads [at, at + n) of a file whose bytes end at `at + valid` (valid <= n). The reads stay aligned for a file
@@ -466,9 +461,7 @@ bool share(const TableSource& src, const Expect& e, const std::string& path, boo
     const Copy own_state = open_copy(path, own);
     const bool own_id = own.fd.fd >= 0 && pf::file_id(own.fd.fd, own.id);
     if (in_step && (!own_id || own.id.links != 1)) return false;
-    if (!in_step && own_state == Copy::Ok && own.h.header_hash != e.h.header_hash &&
-        holds_rows(src, e, path, own, notes, opt, out))
-        return true;
+    if (!in_step && own_state == Copy::Ok && holds_rows(src, e, path, own, notes, opt, out)) return true;
     std::string dir, name;
     split_path(path, dir, name);
     std::vector<pf::DirFile> files;

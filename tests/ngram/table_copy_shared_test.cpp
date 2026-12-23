@@ -12,7 +12,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -161,6 +163,26 @@ void test_second_model_takes_the_first_copy(const std::string& dir) {
     }
     CHECK(one_file(p.ca, p.cb), "the two copies are no longer one file");
     CHECK(temp_files(dir) == 0, "a temporary file was left");
+}
+
+// Two model files of one size with one write time: nothing in the header of a copy tells whose it is.
+void test_equal_size_and_time(const std::string& dir) {
+    Pair p(dir);
+    write_model(p.a, kA);
+    write_model(p.b, kB);
+    std::error_code ec;
+    std::filesystem::last_write_time(p.b, std::filesystem::last_write_time(p.a, ec), ec);
+    int64_t ta = 0, tb = 1;
+    CHECK(!ec && pf::file_write_time(p.a, ta) && pf::file_write_time(p.b, tb) && ta == tb, "cannot set a write time");
+    CHECK(start(p.a, kA, "equal times, first").made, "the first model did not make its copy");
+    ng::TableCopy o = start(p.b, kB, "equal times, second");
+    CHECK(!o.made && o.compared && one_file(p.ca, p.cb), "equal times: the second model wrote a copy");
+    for (int i = 0; i < 2; ++i) {
+        o = start(p.b, kB, "equal times, second again");
+        CHECK(!o.made && !o.compared && o.shared, "equal times: the second model compared or wrote again");
+        o = start(p.a, kA, "equal times, first again");
+        CHECK(!o.made && !o.compared && !o.shared, "equal times: the first model compared or wrote again");
+    }
 }
 
 // What 1.2.0 left behind for a user of both models: a full copy beside each.
@@ -370,6 +392,7 @@ void test_two_starts_at_once(const std::string& dir) {
 int main() {
     const std::string dir = pf::temp_dir() + "/table_copy_shared_test." + std::to_string((long long) pf::process_id());
     test_second_model_takes_the_first_copy(dir);
+    test_equal_size_and_time(dir);
     test_two_copies_become_one(dir);
     test_one_bit_keeps_them_apart(dir);
     test_changed_model_is_noticed(dir);

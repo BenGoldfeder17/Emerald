@@ -512,7 +512,7 @@ target_link_libraries(table_copy_shared_test PRIVATE platform warnings Threads::
 target_include_directories(table_copy_shared_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 basalt_embed_manifest(table_copy_shared_test)
 basalt_cpu_test(NAME table_copy_shared_test COMMAND table_copy_shared_test)
-set_tests_properties(table_copy_shared_test PROPERTIES TIMEOUT 60)
+set_tests_properties(table_copy_shared_test PROPERTIES TIMEOUT 120)
 
 # A stdlib mirror of the serving core's split-pipeline teardown ordering: the real pipe is TU-local and
 # SessionRuntime needs a loaded model plus two cards, so the test re-creates the ownership graph itself.
