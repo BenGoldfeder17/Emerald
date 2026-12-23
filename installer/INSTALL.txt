@@ -104,8 +104,8 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
    -Context 1m | 262k          context of Qwen4, Qwen4 abliterated and Muse. 1m: Qwen4 stores its cache in 4 bits
                                (a little less accurate) and gets a 32 GiB disk cache; Muse reads prompts 15 to
                                30% slower, a little more accurately
-   -Vision / -NoVision         image input. On by default for the two Qwen4 (0.9 GB of RAM), off for Muse
-                               (1.6 GB) and Mistral 5 (3.1 GB) unless DeskDive uses them
+   -Vision / -NoVision         image input. On by default for the two Qwen4 (0.9 GB of RAM from the first picture on), off for
+                               Muse (1.7 GB) and Mistral 5 (3.3 GB) unless DeskDive uses them
                                (these three apply to the models in -Models; without it, to all installed ones)
    -WithVideo                  video input for Qwen4, Qwen4 abliterated and Muse: downloads five libraries of FFmpeg 9.1
                                (57 MB) into bin\. They are under the LGPL 3; the uninstaller removes them. When

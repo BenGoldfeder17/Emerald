@@ -11,7 +11,7 @@ $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 #                  yet, so only the header can be checked. With a hash, Size must match to the byte as well.
 #   NgramBytes     what the engine writes beside the pack at the first start (<pack>.ngram)
 #   DeskDive       the model can see, so DeskDive can use it; DeskDiveNote is what the menu says about its speed there
-#   Vision         image input on by default; VisionCost is what it takes while no image is read
+#   Vision         image input on by default; VisionCost is what it takes
 #   VisionBudget   resident-budget-gib with image input on, ResidentBudget without (0: the engine's own choice)
 $script:ModelCatalog = @(
     [ordered]@{
@@ -34,7 +34,7 @@ $script:ModelCatalog = @(
         NgramBytes      = [int64]11520262144
         EmbeddingGpu    = $true
         Vision          = $true
-        VisionCost      = "0.9 GB of RAM and about 2 s at the start"
+        VisionCost      = "0.9 GB of RAM from the first picture on"
         Kv              = "int8"
         MaxContext      = 262144
         Spec            = 64
@@ -67,7 +67,7 @@ $script:ModelCatalog = @(
         NgramBytes      = [int64]11520262144
         EmbeddingGpu    = $true
         Vision          = $true
-        VisionCost      = "0.9 GB of RAM and about 2 s at the start"
+        VisionCost      = "0.9 GB of RAM from the first picture on"
         Kv              = "int8"
         MaxContext      = 262144
         Spec            = 64
@@ -94,7 +94,7 @@ $script:ModelCatalog = @(
         NgramBytes      = [int64]0
         EmbeddingGpu    = $false
         Vision          = $false
-        VisionCost      = "1.6 GB of RAM"
+        VisionCost      = "1.7 GB of RAM from the first picture on"
         DeskDiveNote    = "slower: it still thinks before each step"
         Kv              = "int8"
         MaxContext      = 262144
@@ -122,7 +122,7 @@ $script:ModelCatalog = @(
         NgramBytes      = [int64]0
         EmbeddingGpu    = $false
         Vision          = $false
-        VisionCost      = "3.1 GB of RAM; its experts in RAM then get 2 GiB instead of 6"
+        VisionCost      = "3.3 GB of RAM from the first picture on; its experts in RAM get 2 GiB instead of 6"
         DeskDiveNote    = "slow: 15 to 19 s to read each screenshot, and it still thinks before each step"
         Kv              = "fp8"
         MaxContext      = 262144
