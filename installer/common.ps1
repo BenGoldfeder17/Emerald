@@ -216,6 +216,7 @@ $script:ModelCatalog = @(
         VisionBudget    = 0
         # the GPU's share of memory in MiB (installer\install-fit.ps1), from the engine's plan with image input: 30,344 at 131,072 tokens, 34,567 at 262,144
         Share           = @{ Least = 30720; Good = 35328; Whole = 24010; Talk = 8823; SmallContext = 131072; Tight = "with less, its context is set to 131,072 tokens instead of 262,144" }
+        SavedTalkMiB    = 2640       # between 2,375 at 61,633 tokens and 8,132 at 246,197
         ReasoningEffort = $null
     }
 )

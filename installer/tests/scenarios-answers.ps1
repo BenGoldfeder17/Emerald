@@ -21,15 +21,15 @@ Scenario "answers-words" {
     Check "what could mean either is not understood" (@($unclear | Where-Object { (ConvertTo-YesNo $_) -ne $null }).Count -eq 0)
 }
 Scenario "answers-other-languages" {
-    # model, DeskDive, advanced settings, context, cache size
-    Install $fresh @("1", "ja", "oui", "", "16")
+    # model, DeskDive, advanced settings, context, video, cache size, idle time (image input is on for DeskDive's model)
+    Install $fresh @("1", "ja", "oui", "", "", "16", "")
     Check "'ja' sets DeskDive up" ($code -eq 0 -and (Get-Toml))
     Check "'oui' opens the advanced settings" ((Get-Cfg).engine.'conversation-cache-disk-mib' -eq 16384)
 }
 Scenario "answers-asked-again" {
-    Install $fresh @("qwen", "1", "maybe", "y", "sure", "si", "2m", "1m", "lots", "0", "48 GiB")
-    Check "each question is asked again until the answer is understood" ($code -eq 0 -and (Get-Toml) -and (Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 49152)
-    Check "it says which answer it did not understand" ($text -match "'qwen' is not" -and $text -match "'maybe' is not" -and $text -match "'sure' is not" -and $text -match "'2m' is not" -and $text -match "'lots' is not" -and $text -match "'0' is not")
+    Install $fresh @("qwen", "1", "maybe", "y", "sure", "si", "2m", "1m", "perhaps", "nein", "lots", "0", "48 GiB", "soon", "15")
+    Check "each question is asked again until the answer is understood" ($code -eq 0 -and (Get-Toml) -and (Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 49152 -and (Get-Entry "qwen4").'idle-unload' -eq 900)
+    Check "it says which answer it did not understand" ($text -match "'qwen' is not" -and $text -match "'maybe' is not" -and $text -match "'sure' is not" -and $text -match "'2m' is not" -and $text -match "'perhaps' is not" -and $text -match "'lots' is not" -and $text -match "'0' is not" -and $text -match "'soon' is not")
 }
 # ---- somebody who wants to leave, or types something else at the model list, does not get a 34 GB download
 Scenario "answers-model-list-stops" {
@@ -60,9 +60,10 @@ Scenario "answers-three-times" {
     Check "and goes on with the next question" ((Get-Cfg).engine.'conversation-cache-disk-mib' -eq 8192 -and (Test-Link "Start Emerald"))
 }
 Scenario "answers-three-times-values" {
-    Install $fresh @("1", "n", "y", "x", "x", "x", "a", "a", "a", "b", "b", "b")
+    Install $fresh @("1", "n", "y", "x", "x", "x", "a", "a", "a", "v", "v", "v", "b", "b", "b", "c", "c", "c")
     Check "the context question ends at its default" ($code -eq 0 -and (Get-Entry "qwen4").'max-context' -eq 262144 -and $text -match "Taking the default: 262k")
     Check "so does the cache size question" ($text -match "Taking the default: 8 GiB" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 8192)
+    Check "and the one on the idle time" ($text -match "Taking the default: 30" -and (Get-Entry "qwen4").'idle-unload' -eq 1800)
 }
 Scenario "answers-input-ends" {
     Install $fresh @("7")
@@ -127,6 +128,6 @@ Scenario "disk-cache-question" {
     Check "the question says how many conversations a size holds, for the chosen model" ($text -match "8 GiB[^\n]*about 8 long conversations on Qwen4-35B-A3B" -and $text -match "32 GiB[^\n]*about 31")
     Check "and what a larger one means for the SSD" ($text -match "writes no more to the SSD")
     Check "Enter takes the size for this drive" ((Get-Disk) -eq 32)
-    Install-On (Set-Free 40) @("-Source", $packs, "-Link") @("", "n", "y", "", "", "24")
+    Install-On (Set-Free 40) @("-Source", $packs, "-Link") @("", "n", "y", "", "", "", "24")
     Check "a typed size is taken" ((Get-Disk) -eq 24)
 }
