@@ -169,7 +169,7 @@ and `to=NAME` a call of tool NAME written as `<atem:function_calls>`, `<atem:inv
 `<atem:parameter name="...">` blocks; the parser turns them into JSON arguments, a parameter the tool's schema types as
 other than a string read as JSON. The schema of a `json_schema` response format is stated in the system message, as the template
 writes it. Reasoning effort `low`, `medium`, `high` and `xhigh` (8, 32, 256 and 512 in the template); `max`
-is `xhigh`, `none` and `minimal` are `low`, and a number picks the nearest.
+is `xhigh`, `none` and `minimal` turn the thinking off ([below](#presets-for-the-rtx-spark-n1x-emerald)), and a number picks the nearest.
 
 A JSON response format holds the answer's message: the model reasons before it as always, with tools offered it may call one
 instead, and an update it writes first is returned with the reasoning, so the content is the JSON value alone. On ten short
