@@ -134,7 +134,6 @@ uint64_t free_now(bool lent) {
 // fills, looks at the free memory and gives pieces back.  Any wait for the whole device from that thread ends a capture.
 void captures_beside_its_thread(k::PleTable& table, Reader& reader) {
     TableLoan& loan = *table.loan();
-    while (loan.held_bytes() > 0) loan.want(64ull << 20, basalt::core::LentAsk::Refused);
     uint8_t* scratch = nullptr;
     cudaStream_t cs = nullptr;
     if (cudaMalloc((void**) &scratch, 1 << 20) != cudaSuccess || cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking) != cudaSuccess) {
@@ -145,12 +144,15 @@ void captures_beside_its_thread(k::PleTable& table, Reader& reader) {
     int captures = 0, failed = 0, wrong = 0, times_full = 0, times_given = 0;
     std::string why;
     void* foreign = nullptr;
-    bool was_full = false;
     size_t card = 0;
     const auto t0 = std::chrono::steady_clock::now();
     const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
-    for (int round = 0; seconds() < 12.0; ++round) {
-        if (round % 8 == 0) loan.want(1 << 20, basalt::core::LentAsk::Take);
+    double take_at = 0.3, freed_at = -10, full_at = -1;
+    while (seconds() < 14.0) {
+        if (seconds() > take_at) {
+            loan.want(1 << 20, basalt::core::LentAsk::Take);
+            take_at += 0.7;
+        }
         for (int i = 0; i < 12; ++i) {
             cudaGraph_t g = nullptr;
             cudaGraphExec_t x = nullptr;
@@ -168,18 +170,22 @@ void captures_beside_its_thread(k::PleTable& table, Reader& reader) {
                 (void) cudaGetLastError();
             }
         }
-        if (!reader.window(round % 2 == 0, card)) ++wrong;
-        // another program takes memory each time the table is there, and gives it back when pieces have gone
-        const bool full = loan.full();
-        times_full += full && !was_full ? 1 : 0;
-        was_full = full;
-        if (full && foreign == nullptr) {
+        // (what went back returns after three seconds without a reader)
+        if (seconds() - freed_at > 4.0 && !reader.window(captures % 24 == 0, card)) ++wrong;
+        // another program takes memory a second after the table is there, and gives it back when pieces have gone
+        if (loan.full() && full_at < 0) {
+            ++times_full;
+            full_at = seconds();
+        }
+        if (full_at > 0 && foreign == nullptr && seconds() - full_at > 1.0) {
             if (cudaMalloc(&foreign, 700ull << 20) != cudaSuccess) foreign = nullptr;
             else (void) cudaMemset(foreign, 0, 700ull << 20);
-        } else if (!full && foreign != nullptr && loan.held_bytes() < table.table_bytes()) {
+        } else if (foreign != nullptr && loan.held_bytes() < table.table_bytes()) {
             ++times_given;
             (void) cudaFree(foreign);
             foreign = nullptr;
+            full_at = -1;
+            freed_at = seconds();
         }
     }
     if (foreign != nullptr) (void) cudaFree(foreign);
@@ -189,20 +195,21 @@ void captures_beside_its_thread(k::PleTable& table, Reader& reader) {
     check("no capture is ended by the loan's thread", failed == 0 && captures > 200);
     check("the rows are the host's bits meanwhile", wrong == 0);
     check("it filled and gave back beside them", times_full >= 2 && times_given >= 1);
+    cudaStreamDestroy(cs);
+    (void) cudaFree(scratch);
 
     // nobody reads for `idle_s`: the thread gives everything back, and the next reader brings it back
-    loan.start();
     const auto within = [&](double s, auto&& ok) {
         const auto from = std::chrono::steady_clock::now();
         while (!ok() && std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() < s) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         return ok();
     };
-    check("the table returns", within(5, [&] { return reader.window(true, card) && loan.full(); }));
-    check("a table nobody reads goes back", within(8, [&] { return loan.held_bytes() == 0; }));
-    check("and is there again with the next reader", within(5, [&] { return reader.window(true, card) && loan.full(); }) && reader.window(true, card) && card == reader.n);
+    loan.start();
+    check("the table returns", within(10, [&] { return loan.full(); }) && reader.window(true, card) && card == reader.n);
+    check("a table nobody reads goes back", within(12, [&] { return loan.held_bytes() == 0; }));
+    check("the rows come from the SSD then too", reader.window(true, card) && card == 0);
+    check("and it is there again after the next reader", within(5, [&] { return loan.full(); }) && reader.window(true, card) && card == reader.n);
     loan.stop();
-    cudaStreamDestroy(cs);
-    (void) cudaFree(scratch);
 }
 
 void run(const std::string& path) {
@@ -221,7 +228,7 @@ void run(const std::string& path) {
     o.others_room = 256ull << 20;
     o.own_s = 0.2;
     o.take_s = 0.05;
-    o.idle_s = 3;
+    o.idle_s = 6;
     if (!k::ple_loan_open(table, o, why)) {
         if (table.copy_path().empty() || !table.reads_bypass_cache() || !basalt::core::vmm::supported()) std::printf("SKIP: %s (%s)\n", why.c_str(), note.c_str());
         else check("a loan: " + why, false);
@@ -279,7 +286,15 @@ void run(const std::string& path) {
     mover.join();
     std::printf("INFO %d windows, %d with rows from both sides, %d pieces came, %d takes\n", windows, mixed, came.load(), gone.load());
     check("pieces come and go under a reader: the host's bits", bad == 0 && windows > 20 && mixed > 0 && gone > 3 && came > 3);
-    captures_beside_its_thread(table, small);
+
+    // a loan of its own for what follows, as the engine starts one
+    const uint64_t rest = free_now(false) + table.loan()->held_bytes();
+    table.set_loan(nullptr);
+    o.keep = o.least = rest - (160ull << 20) - 2 * o.slack - (64ull << 20);
+    if (!k::ple_loan_open(table, o, why)) { check("a second loan: " + why, false); return; }
+    Reader again(table, 7);
+    if (again.ok) captures_beside_its_thread(table, again);
+    else check("buffers of the second reader", false);
 }
 }  // namespace
 
