@@ -5,6 +5,7 @@
 #include "basalt/kernels/gdn_prompt.hpp"
 #include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
 #include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
+#include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/ple.hpp"
 #include "basalt/models/qwen4exp/shape.hpp"
 #include "models/qwen4exp/prefill/kept_rows.hpp"

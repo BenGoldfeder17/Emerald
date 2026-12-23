@@ -129,7 +129,7 @@ if(BUILD_TESTING)
   basalt_cpu_test(NAME qwen4exp_reading_claims_test COMMAND qwen4exp_reading_claims_test)
   # the points of a read whose running states it keeps, and the pieces a chunk is cut into for them
   add_executable(qwen4exp_tail_points_test tests/models/qwen4exp/serve/tail_points_test.cpp)
-  target_include_directories(qwen4exp_tail_points_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_include_directories(qwen4exp_tail_points_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qwen4exp_tail_points_test PRIVATE warnings)
   basalt_cpu_test(NAME qwen4exp_tail_points_test COMMAND qwen4exp_tail_points_test)
   # an image the expert cache cannot lend for is named by what it needs (#2886; host only)
