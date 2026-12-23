@@ -304,6 +304,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     if (grammar_dead && fin == nullptr) fin = "error";
     const int emitted = (int) (sl.produced - sent0);
     w.kept = emitted;
+    sl.gain = sl.windows <= 1 ? emitted : sl.gain + CopyTurns::kGain * (emitted - sl.gain);
     if (w.kept == 0) {
         // Grammar dead-ended on row 0: commit row 0 (the previously emitted token) without emitting the forbidden pick.
         sl.ids.push_back(win_[0]);

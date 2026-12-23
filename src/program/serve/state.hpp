@@ -4,6 +4,7 @@
 #include "../cli/tokens.hpp"
 #include "batch_plan.hpp"
 #include "console_stats.hpp"
+#include "copy_turns.hpp"
 #include "decode_gaps.hpp"
 #include "first_token_timing.hpp"
 #include "idle_expiry.hpp"
@@ -583,6 +584,7 @@ public:
         int32_t sbuf[basalt::spec::DraftPolicy::kMaxT] = {};
         int pen_n = 0;                 ///< the request's penalty window (penalty_last_n; 0: no penalties)
         int64_t windows = 0;   ///< the request's windows in this slot, for BDONE
+        double gain = 0;       ///< a running mean of the tokens they gave (CopyTurns)
         int64_t drafts_accepted = 0, drafts_offered = 0;   ///< the request's draft tokens, for BDONE
         // the request's part before the slot, for the summary line its end prints (as a solo request's): the prompt clause,
         // the decode time, drafts and expert lookups of its first window
@@ -655,6 +657,7 @@ public:
     SpecPolicy spolicy{};    ///< whether a round's slots draft, from the rounds' measured tokens a ms
     int64_t dc_rounds_ = 0;
     DraftCost dcost{};       ///< a round's draft rows priced from the windows' calibrated cost model
+    CopyTurns copy_turns{};  ///< the rounds the slots that copy text sit out while others write
     std::vector<basalt::kernels::SamplerParams> slot_sampling{};
     void slot_window_begin(int b, SlotWin& w, int limit);
     bool slot_window_finish(int b, SlotWin& w);
