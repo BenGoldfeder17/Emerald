@@ -189,6 +189,8 @@ $script:ModelCatalog = @(
         Extra           = [ordered]@{ "checkpoint-pool-mib" = 2048 }   # a checkpoint of this model is 195 MiB of locked RAM
         ResidentBudget  = 0
         VisionBudget    = 0
+        # the GPU's share of memory in MiB (installer\install-fit.ps1), from the engine's plan with image input: 30,344 at 131,072 tokens, 34,567 at 262,144
+        Share           = @{ Least = 30720; Good = 35328; Whole = 24010; Talk = 8823; SmallContext = 131072; Tight = "with less, its context is set to 131,072 tokens instead of 262,144" }
         ReasoningEffort = $null
     }
 )

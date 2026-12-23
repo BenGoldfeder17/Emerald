@@ -841,6 +841,21 @@ Scenario "one-million" {
     Install @("-SkipModel", "-Context", "2m", "-NonInteractive")
     Check "another size is refused" ($code -ne 0)
 }
+# ---- a model that is added to the catalog gets every number the others have
+Scenario "catalog-complete" {
+    # in a PowerShell of its own: common.ps1 sets script variables of the names used here
+    $o = & $psExe -NoProfile -ExecutionPolicy Bypass -Command ". '$((Join-Path $InstallerDir 'common.ps1').Replace("'", "''"))'; ConvertTo-Json @(`$script:ModelCatalog) -Depth 5 -Compress"
+    $models = @(($o -join "`n") | ConvertFrom-Json | ForEach-Object { $_ })
+    $keys = @($models | ForEach-Object { $_.PSObject.Properties.Name } | Select-Object -Unique)
+    $missing = @(foreach ($k in $keys) {
+        $without = @($models | Where-Object { $_.PSObject.Properties.Name -notcontains $k })
+        if ($without.Count -eq 1) { "$($without[0].Key) has no $k" }     # all the others have it
+    })
+    if ($missing.Count -gt 0) { Write-Host "      $($missing -join '; ')" }
+    Check "no model lacks what all the others have" ($models.Count -ge 6 -and $missing.Count -eq 0)
+    $s = @($models | Where-Object { $_.Key -eq "qwen38-27b" })[0].Share
+    Check "Qwen3.8-27B says which share of the GPU's memory it starts with, and which one gives it its whole context" ($s.Least -gt 21149505930 / 1MB -and $s.Good -gt $s.Least -and $s.Tight -match "context")
+}
 # ---- what the installer writes for one model is what that model's shipped preset sets
 Scenario "presets-agree" {
     # what a model ends up with: its entry over the engine settings. Image input is the installer's own default.

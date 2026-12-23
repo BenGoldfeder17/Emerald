@@ -37,7 +37,9 @@ model(s) you pick.
        https://openmdw.ai/license/1-1/
 
    [6] Qwen3.8-27B (QUASAR NVFP4): 21.1 GB
-       27B dense, all in GPU memory, image input, 262K context.
+       27B dense, all in GPU memory, image input, 262K context. It needs the
+       largest GPU share of the six: 30 GB to start with 131K of context,
+       34.5 GB for 262K.
        DeskDive was not tested with it.
 
    Every pack is checked against its known SHA-256 before it is used. A fresh
