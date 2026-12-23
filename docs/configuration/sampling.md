@@ -93,9 +93,8 @@ them, and decode speed stays within a few percent.
   wrap-up sentence the server writes at the limit, so the answer keeps the whole reserve. A cap too small to hold the wrap-up past the
   reserve closes the thinking with the bare close instead. A smaller budget (the request's, else the entry's
   `reasoning-budget-tokens`) still wins. Reserved space does not guarantee a complete answer. The thinking ends on the limit's own
-  token, however many tokens the engine writes at a time and whatever runs beside it, so at temperature 0 the reply repeats. Two
-  exceptions: on Qwen3.8-27B and Cascade-3 a thinking that quotes `</think>` as text can go on for up to 128 tokens past the limit,
-  and on Mistral 5, which opens its thinking itself, the server ends it a few tokens late (1 to 5 were seen, 128 at the most).
+  token, however many tokens the engine writes at a time and whatever runs beside it, so at temperature 0 the reply repeats. One
+  exception: on Qwen3.8-27B and Cascade-3 a thinking that quotes `</think>` as text can go on for up to 128 tokens past the limit.
   - `auto` (the default): the reserve is `min(max(512, cap // 4), cap // 2)`. An 8,192-token cap keeps 2,048 for the answer; a
     700-token cap keeps 350. A cap under 32 tokens is left as it is, except where the request turned thinking off and the model
     thinks all the same (Mistral 5): there the thinking gets a quarter of it.

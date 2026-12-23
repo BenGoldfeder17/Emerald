@@ -117,7 +117,6 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   512 experts a layer on the card; two prompts of 8,400 tokens alone and, after another start, beside three replies being written. Not checked:
   longer prompts, and a card so short of room that a prompt is read in narrower chunks or in decode windows (the log then says "short for wider" or
   "reading in decode windows"), which can round differently.
-  With the thinking limit that `max_tokens` sets, the cut can fall some tokens late, and the answer after it can differ ([thinking](../configuration/sampling.md#thinking)).
   What the engine has read before can still matter. A request that goes on from a kept state reads only the rest, in other pieces than a read
   of the whole, and the pieces round differently:
   - Another question about a document it already read goes on from a tail checkpoint. `"prompt-cache-tail": 0` in the model's entry prevents this
