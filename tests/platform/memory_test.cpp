@@ -89,6 +89,15 @@ int ram_reserve_cases() {
         std::printf("ram guard %-62s -> %s%s\n", c.what, got ? "stop" : "run", got == c.low ? "" : "   <-- WRONG");
         fail |= got != c.low;
     }
+    // Host memory that goes back to the OS: small, at the threshold, large, and none.
+    for (size_t n : {size_t{0}, size_t{4096}, kReclaimableAllocThreshold, size_t{16} << 20}) {
+        auto* buf = static_cast<uint8_t*>(alloc_reclaimable(n));
+        if (n == 0) { fail |= buf != nullptr; continue; }
+        if (!buf) { fail = 1; continue; }
+        buf[0] = 0xA5; buf[n - 1] = 0x5A;
+        fail |= buf[0] != 0xA5 || buf[n - 1] != 0x5A;
+        free_reclaimable(buf, n);
+    }
     return fail;
 }
 // The read-ahead seam on a real mapped file view. Whether the OS actually prefetched is not observable portably and
@@ -703,7 +712,7 @@ int main() {
 #if !defined(_WIN32)
                     memlock_limit_cases() |
 #endif
-                    hugepages_hint_cases() | thp_defrag_cases() | thp_budget_cases() | collapse_cases();
+                    hugepages_hint_cases() | thp_defrag_cases() | thp_budget_cases() | collapse_cases() | commit_cases();
     bool reduced = false;
     const uint64_t bytes = lock_test_bytes(reduced);
     if (bytes == 0) {

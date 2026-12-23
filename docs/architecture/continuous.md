@@ -42,7 +42,12 @@ one. It builds on [batched decoding](batching.md): the rounds, the driver and th
   running conversation that the pool cannot back preempts the newest running slots; a shorter one waits for a slot's end.
   Preempted slots resume oldest first once the pool backs them (`restore_cells`, the state written back and
   `running_restored`), and no admission runs while one waits. A swapped slot's tokens are the ones it gives unpreempted:
-  the cells and the state come back as they were, and nothing is read again.
+  the cells and the state come back as they were, and nothing is read again. One whose request is stopped before it
+  resumes leaves its conversation in the RAM tier.
+- **A parked conversation the pool has no room for.** The admission backs the request's own prompt, and the conversation it
+  continues can be longer. Where the pool refuses the whole of it and the prompt leaves it at a checkpoint, the cells up
+  to there are restored alone. A copy the pool still refuses stays parked, and the prompt is read; one this build cannot
+  mount is dropped.
 - **Counts.** After each round the engine says `INFO running=N preempted=N preemptions=N preempted_slots=...`; the server
   shows running, queued and preempted in `/v1/status` and marks a preempted slot in `/slots`.
 
@@ -195,7 +200,7 @@ slot waits for another's turn.
 | Hook | What it does |
 | --- | --- |
 | `kv_back(positions)`, `kv_trim(positions)`, `kv_pool_line()`, `kv_bytes()` | the session's cells from the model's pool; `core::PooledKv` (`add_cells`: every per-position cache in one range, the kernels reading cells `KvInt8::cs` apart; `add_fixed`: the state) and `core::SharedKvPool` do the work |
-| `save_cells(kv, positions)`, `restore_cells(kv, positions)` | swap preemption, the conversation cache |
+| `save_cells(kv, positions)`, `restore_cells(kv, positions)` | swap preemption, the conversation cache. `restore_cells` takes the first `positions` cells of an image that may hold more, and answers `Refused` when the pool has no room for them |
 | `copies_cells()`, `can_copy_cells_from(from, positions)`, `copy_cells_from(from, positions)` | with two or more slots, a request can start from another slot's checkpoint, even while that slot decodes. A source missing the checkpoint's draft window is skipped before comparing it with the request's own prefix and the RAM/disk tiers. The chosen source's cells are copied device to device, then its running state. |
 | `idle_copy_limit()`, `copy_idle_end(from, positions)` | Optional extension of the selected checkpoint through a completed text reply. The source must be idle, its committed IDs and next pick must match, and its draft window must still be available. The whole original suffix must fit the model's short read so the extension does not switch from batched prompt arithmetic to decode arithmetic. The destination gets independent state, not shared writable pages. |
 | `running_state(pos, save, rs)`, `running_restored(pos, head)` | the recurrent state's checkpoints |

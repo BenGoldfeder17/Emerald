@@ -40,9 +40,8 @@ int main(int argc, char** argv) {
     Pack pack;
     std::string err;
     if (!open_pack(argv[1], pack, err)) return std::fprintf(stderr, "open: %s\n", err.c_str()), 1;
-    const int fd = basalt::platform::open_fd_utf8(argv[1]);
     ImageEncoder enc;
-    if (!enc.stage(pack, fd, err)) return std::fprintf(stderr, "stage: %s\n", err.c_str()), 1;
+    if (!enc.stage(pack, argv[1], err)) return std::fprintf(stderr, "stage: %s\n", err.c_str()), 1;
     for (int i = 3; i < argc; ++i) {
         const std::vector<uint8_t> bytes = slurp(argv[i]);
         basalt::vision::Image img;

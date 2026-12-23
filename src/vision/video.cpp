@@ -17,6 +17,7 @@
 #include <sstream>
 #include <thread>
 
+#include "basalt/platform/refused.hpp"
 #include "basalt/vision/ffmpeg_api.hpp"
 
 namespace basalt::vision {
@@ -345,7 +346,12 @@ public:
         const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
         const int workers = (int) std::clamp(hw / 4, 1u, 8u);
         cap_ = (size_t) workers * 2;
-        for (int t = 0; t < std::min(workers, n_); ++t) threads_.emplace_back([this] { run(); });
+        // (the threads the host does not give are done without, but not without one)
+        if (!basalt::platform::with_host_memory([&] {
+                threads_.reserve((size_t) workers);
+                for (int t = 0; t < std::min(workers, n_); ++t) threads_.emplace_back([this] { run(); });
+            }) && threads_.empty())
+            throw std::bad_alloc();
     }
 
     void push(ff::AVFrame* f, size_t slot, int cs, int range) {
@@ -390,7 +396,9 @@ private:
                 room_.notify_one();
             }
             const auto t0 = std::chrono::steady_clock::now();
-            const std::string e = convert(j, sws, sw, sh, sf, scs, sr);
+            std::string e;
+            if (!basalt::platform::with_host_memory([&] { e = convert(j, sws, sw, sh, sf, scs, sr); }))
+                e = "out of memory";   // (short enough to need none)
             ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             F.av_frame_free(&j.f);
             if (!e.empty()) {

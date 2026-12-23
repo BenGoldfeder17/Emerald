@@ -64,6 +64,10 @@ struct ThpAdviceResult {
 
 // the huge-page advice on a region, within the budget (memory_advise.cpp)
 ThpAdviceResult apply_thp_advice(void* p, uint64_t bytes);
+#else
+// what the page files may still grow by past `commit_limit` (the commit limit now) beside `ram` bytes of RAM
+// (memory_commit.cpp)
+uint64_t page_file_room(uint64_t commit_limit, uint64_t ram);
 #endif
 
 }  // namespace memory_detail
