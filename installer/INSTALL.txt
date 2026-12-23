@@ -86,6 +86,10 @@ before it downloads such a model.
    instead, with nothing changed. "quit" (or q, exit, cancel) stops it at any
    question, also with nothing changed.
 
+   If a run is cut off, by Ctrl+C or a lost connection, run the installer again.
+   It lists what you had chosen, and Enter goes on with it; downloads continue
+   where they stopped. "n" asks everything again and keeps what has arrived.
+
 7. The last screen says how it went. "Emerald is installed." in green: everything
    was checked and is right. "Emerald is not ready yet": a check of the finished
    installation failed; the lines below it name what failed, what it means and
@@ -162,8 +166,8 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
    -Verify                     hash the model packs again
    -ForceDownloadUv            build the Python environment with the installer's own uv (0.13.8), not the one on PATH
    -Autostart                  start Emerald when you sign in to Windows
-   -IgnoreChecks               go on although step 1 found a driver or GPU that Emerald cannot use, or a GPU share
-                               that is too small for a model you picked
+   -IgnoreChecks               go on although the GPU share is too small for a model you picked, or bin\basalt.exe did
+                               not start. It does not help with an old driver or another GPU: Emerald refuses them
 
    Exit code: 0 all is well, 1 the installer stopped, 2 everything is in place but a check of it failed.
 

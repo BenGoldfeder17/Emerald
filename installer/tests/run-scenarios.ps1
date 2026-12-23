@@ -927,6 +927,7 @@ Scenario "small-ones" {
 . (Join-Path $PSScriptRoot "scenarios-onedrive.ps1")
 . (Join-Path $PSScriptRoot "scenarios-signing.ps1")
 . (Join-Path $PSScriptRoot "scenarios-answers.ps1")
+. (Join-Path $PSScriptRoot "scenarios-resume.ps1")
 
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"
