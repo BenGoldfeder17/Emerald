@@ -24,6 +24,8 @@ struct CopySplit {
 /// back, and the copiers wait while the account is open. W is each round's own time and N a running mean of the rounds
 /// without copiers for that number of slots, so the rule holds for any model, and where the wide windows cost little
 /// nobody waits. A copier never waits so long that it falls behind the writers.
+/// The turns spread the wide rounds out and save none: a text needs as many of them as before, and each costs the writers
+/// W - N. A reply that ends before the copy ends sooner than without turns, one that outlasts it ends at the same time.
 class CopyTurns {
 public:
     static constexpr double kCopies = 4.0;      ///< a slot copies when it gets this many times the tokens a window another one gets

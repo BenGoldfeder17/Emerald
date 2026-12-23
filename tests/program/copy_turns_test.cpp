@@ -47,6 +47,36 @@ Run run(CopyTurns& t, int writers, int copiers, double plain, double wide, doubl
     r.copier = copy / wrote;
     return r;
 }
+
+// When `writers` replies of `need` tokens and a copy of 2,300 tokens (16 a round beside them, 64 in 90 ms alone) have ended, in ms
+struct Ends {
+    double writers = 0.0, copy = 0.0;
+};
+Ends ends(bool turns, int writers, double plain, double wide, int need) {
+    CopyTurns t;
+    for (int i = 0; i < 5; ++i) t.observe_plain(writers, plain);
+    Ends e;
+    double ms = 0.0;
+    for (int copy = 2300; need > 0 || copy > 0;) {
+        if (need > 0 && copy > 0 && turns && t.wait(writers, 1, 16.0)) {
+            ms += plain;
+            t.observe_plain(writers, plain);
+            t.observe_without(writers, 1);
+        } else if (need > 0 && copy > 0) {
+            ms += wide;
+            copy -= 16;
+            if (turns) t.observe_with(writers, 1, wide);
+        } else if (copy > 0) {
+            ms += 90.0;
+            copy -= 64;
+        } else {
+            ms += plain;
+        }
+        if (need > 0 && --need == 0) e.writers = ms;
+        if (copy <= 0 && e.copy == 0.0) e.copy = ms;
+    }
+    return e;
+}
 }  // namespace
 
 int run_copy_turns_test() {
@@ -98,6 +128,19 @@ int run_copy_turns_test() {
         CopyTurns t;
         const Run r = run(t, 3, 1, 22.6, 46.0, 16, 1, 400, true, 100);
         check(r.in_a_row <= 15 && r.writer < 0.80 && r.copier > 3.5, "one round of two seconds does not hold the copier back for long");
+    }
+
+    // The turns spread the copy's wide rounds out and save none of them: a reply shorter than the copy ends sooner, one that
+    // outlasts it ends when it would have ended without turns, and the copy ends later.
+    for (const int writers : {3, 1}) {
+        const double plain = writers == 3 ? 22.0 : 13.0, wide = writers == 3 ? 46.0 : 43.0;
+        const Ends s0 = ends(false, writers, plain, wide, 150), s1 = ends(true, writers, plain, wide, 150);
+        const Ends l0 = ends(false, writers, plain, wide, 1200), l1 = ends(true, writers, plain, wide, 1200);
+        std::printf("     %d writing: 150 tokens end after %.1f s, without turns %.1f; 1,200 after %.1f, without %.1f; the copy beside those after %.1f, without %.1f\n",
+                    writers, s1.writers / 1000, s0.writers / 1000, l1.writers / 1000, l0.writers / 1000, l1.copy / 1000, l0.copy / 1000);
+        check(s1.writers < 0.75 * s0.writers, "replies shorter than the copy end sooner with turns");
+        check(std::abs(l1.writers / l0.writers - 1.0) < 0.01, "replies that outlast the copy end at the same time with turns and without");
+        check(l1.copy > 1.8 * l0.copy, "the copy beside them takes about twice as long");
     }
 
     // which slots copy

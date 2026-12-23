@@ -70,7 +70,9 @@ next window and its windows gave at least four times the tokens of another slot'
 slots (three of four: three quarters; one writer counts as two) of the speed they have among themselves: a round with the copier
 costs them its time past that, a round without pays back, and the copier waits while they are owed. Both times are measured, so the
 rule asks no model anything, and nobody waits where the wide window costs little. A copier never waits so long that it falls behind
-the writers. `--reproducible` turns the rule off, and a model split over two cards does not use it.
+the writers. The turns spread the wide rounds out and save none of them: a reply shorter than the copy ends sooner, one that
+outlasts it ends at the same time as without the rule, and the copy ends later. `--reproducible` turns the rule off, and a model split
+over two cards does not use it.
 
 A short text part before a prompt's last token (`Request::kWindowReadMax`, a model with `prompt_fold_window` above 1) is
 read as decode windows of forced rows. A batch admission leaves it to its slot (`BSlot::pend`), so many prompts share
