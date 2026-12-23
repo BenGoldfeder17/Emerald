@@ -14,7 +14,7 @@
 //
 // The count is the server's (Service._run, `thought`): a token counts when the thinking is open after it, so the last
 // token of an opening counts and the token that completes a close does not. serve/engine/think_cap.py is the same
-// rule in Python; both read tests/data/think_cap_cases.txt. Plain values in, decisions out; no engine state.
+// rule in Python; both read tests/data/serve/think_cap_cases.txt. Plain values in, decisions out; no engine state.
 #pragma once
 
 #include <algorithm>
