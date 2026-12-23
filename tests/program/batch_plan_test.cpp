@@ -79,6 +79,54 @@ void prompt_windows() {
           "a slot that stopped during the first window takes no more");
     check(!prompt_decode_windows(start, ready, [] { return false; }), "a failed batch window ends the read");
 
+    // a read's chunks alone: between two of them, as prompt_decode_windows
+    using basalt::program::serve::ReadTurns;
+    ReadTurns<TestClock> chunks{60ms, 2};
+    windows = 0;
+    TestClock::time += 12ms;
+    check(chunks.chunk_end(ready, next) && windows == 3, "a twelve-ms chunk gives three two-ms windows between chunks");
+    TestClock::time += 1ms;
+    check(chunks.chunk_end(ready, next) && windows == 4, "a short chunk still gives a ready slot one window between chunks");
+    TestClock::time += 12ms;
+    check(chunks.chunk_end(ready, next) && windows == 7, "a long window of a chunk's end is not held against the next one");
+    check(!chunks.chunk_end(ready, [] { return false; }), "a failed window between chunks ends the read");
+
+    // inside a chunk: a turn after every 60 ms of reading, for half (a read in chunks) or a quarter (one read whole) of that time
+    using basalt::model::OthersTurn;
+    ReadTurns<TestClock> turns{60ms, 2};
+    const auto step = [&] { ++windows; TestClock::time += 20ms; return true; };
+    windows = 0;
+    TestClock::time += 40ms;
+    check(turns.take(false, ready, step) == OthersTurn::None && windows == 0, "no turn before the read had its time");
+    TestClock::time += 30ms;
+    check(turns.take(false, ready, step) == OthersTurn::Ran && windows == 2, "70 ms of reading give two 20-ms windows");
+    check(turns.take(false, ready, step) == OthersTurn::None && windows == 2, "the read's time counts from the last turn's end");
+    TestClock::time += 60ms;
+    check(turns.take(false, ready, step) == OthersTurn::Ran && windows == 4, "25 ms are left of its half after 5 ms too many");
+    TestClock::time += 60ms;
+    check(turns.take(false, ready, step) == OthersTurn::Ran && windows == 5, "15 ms are left after 15 too many: one window");
+    TestClock::time += 80ms;
+    check(turns.take(true, ready, step) == OthersTurn::Ran && windows == 6, "a read that waits for the SSD gives a turn at once");
+    check(turns.over == 5ms && TestClock::now() - turns.since == 80ms, "and that turn takes none of its time");
+    check(turns.take(false, [] { return false; }, step) == OthersTurn::None && windows == 6, "no window while none is ready");
+    check(turns.take(false, ready, [] { return false; }) == OthersTurn::Failed, "a failed window ends the read");
+
+    // the read's share over many turns: 35-ms layers and 20-ms windows
+    const auto share_of = [&](int share) {
+        ReadTurns<TestClock> t{60ms, share};
+        auto read = 0ms, written = 0ms;
+        const auto a = TestClock::now();
+        while (read < 10s) {
+            TestClock::time += 35ms;
+            read += 35ms;
+            (void) t.take(false, ready, step);
+        }
+        written = TestClock::now() - a - read;
+        return (double) written.count() / (double) read.count();
+    };
+    const double half = share_of(2), quarter = share_of(4);
+    check(half > 0.48 && half < 0.51 && quarter > 0.23 && quarter < 0.26, "the turns take their share of the read's time and no more");
+
     using basalt::program::serve::plan_prompt_grid;
     using basalt::program::serve::PromptGridSlice;
     constexpr int kInf = 1 << 30;

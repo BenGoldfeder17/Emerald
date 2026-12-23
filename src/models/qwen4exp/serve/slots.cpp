@@ -152,7 +152,7 @@ void Engine::slot_kv_trim(int b, int64_t positions) {
     // A prompt's loan is out (a read between its batched part and its window part, which parks idle conversations for
     // it): the KV cannot move until the loan is back. The trim waits for it (trims_due_apply), so a parked conversation's
     // cells go back to the expert cache then instead of staying backed for a conversation the slot no longer holds.
-    bool lent = false;
+    bool lent = chunk_open_;
     for (const PfPart& p : pf_parts) lent = lent || !p.lent.empty();
     if (b >= 0 && lent) {
         if (trim_due_.size() <= (size_t) b) trim_due_.resize((size_t) b + 1, -1);
@@ -177,6 +177,7 @@ void Engine::slot_kv_trim(int b, int64_t positions) {
 // the cache maps its tail again where the cells left room, on every side (best effort: a side that fails is logged, the others still map)
 // the trims a loan held back, once it is back (between rounds and before a slot backs cells)
 void Engine::trims_due_apply() {
+    if (chunk_open_) return;
     for (const PfPart& p : pf_parts)
         if (!p.lent.empty()) return;
     for (size_t b = 0; b < trim_due_.size(); ++b) {
@@ -188,6 +189,7 @@ void Engine::trims_due_apply() {
 }
 
 void Engine::room_take() {
+    if (chunk_open_) return;   // (regrow_due_ stays set)
     if (loan_return_.state.active()) return;   // keep the return's slot addresses fixed until it lands
     if (!stages.empty() && !pending.empty()) return;   // a swap in flight owns its slot: regrow after it lands (regrow_due_ stays set)
     if (!regrow_due_) {
@@ -736,6 +738,11 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     df_read_sess = b;
     sp.should_stop = [&] { return r.stop && r.stop(); };
     sp.set_ple_warm(ids, r.pos, r.pos + r.n_tokens, last);
+    if (r.others_turn) sp.others_turn = [this, b, own_table, &r](bool idle) { return chunk_turn(b, own_table, r, idle); };
+    struct TurnsEnd {
+        basalt::prefill::Prefill& sp;
+        ~TurnsEnd() { sp.others_turn = nullptr; }
+    } turns_end{sp};
     struct Others {
         std::atomic<bool>& f;
         ~Others() { f = false; }

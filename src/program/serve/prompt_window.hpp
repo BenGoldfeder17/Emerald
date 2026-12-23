@@ -1,6 +1,8 @@
 // src/program/serve/prompt_window.hpp - scheduling batch windows between synchronized prompt chunks.
 #pragma once
 
+#include "basalt/model/others_turn.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -90,7 +92,8 @@ bool prompt_read_queue(std::deque<std::string>& lines, std::vector<Slot>& slots)
     return false;
 }
 
-/// Between two prompt chunks, run at least one ready window. Start another while less than half the chunk time has elapsed.
+/// Beside work of another kind on the serving thread, run at least one ready window. Start another while less than half that work's time
+/// has elapsed.
 template <class Clock, class Ready, class Next>
 bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready ready, Next next) {
     const auto start = Clock::now();
@@ -101,6 +104,58 @@ bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready rea
     } while (Clock::now() - start < budget);
     return true;
 }
+
+/// The running slots' turns beside a read on the serving thread. Between two chunks (`chunk_end`) they get at least one window and more for
+/// half the time the read had since their last turn. A model that stops between a chunk's layers (PrefillRequest::others_turn) gives
+/// them turns there as well (`take`): after each `every` of reading, for 1/`share` of it. The time a turn's last window took past its
+/// share comes off the next ones, so that many short turns cost the read what one long turn did.
+template <class Clock>
+struct ReadTurns {
+    using Duration = typename Clock::duration;
+    using Turn = basalt::model::OthersTurn;
+    Duration every{};
+    int share = 2;
+    std::chrono::time_point<Clock> since = Clock::now();   ///< the end of the last turn: the read has had the card from here
+    Duration over{};       ///< what the turns took past their share
+    bool inside = false;   ///< a turn ran inside this chunk
+
+    template <class Ready, class Next>
+    Turn take(bool idle, Ready ready, Next next) {
+        const auto start = Clock::now();
+        const Duration budget = (start - since) / share - over;
+        if (!idle && (start - since < every || budget <= Duration::zero())) return Turn::None;
+        if (!ready()) return Turn::None;
+        inside = true;
+        if (idle) {   // the read waits for the SSD: a window costs it nothing
+            if (!next()) return Turn::Failed;
+            since += Clock::now() - start;
+            return Turn::Ran;
+        }
+        return windows(start, budget, ready, next) ? Turn::Ran : Turn::Failed;
+    }
+    /// False when a window failed.
+    template <class Ready, class Next>
+    bool chunk_end(Ready ready, Next next) {
+        if (!inside) over = Duration::zero();
+        const auto start = Clock::now();
+        const bool ok = windows(start, (start - since) / 2 - over, ready, next);
+        if (!inside) over = Duration::zero();
+        inside = false;
+        return ok;
+    }
+
+private:
+    template <class Ready, class Next>
+    bool windows(std::chrono::time_point<Clock> start, Duration budget, Ready ready, Next next) {
+        do {
+            if (!ready()) break;
+            if (!next()) return false;
+        } while (Clock::now() - start < budget);
+        since = Clock::now();
+        over = std::max(Duration::zero(), since - start - budget);
+        return true;
+    }
+};
 
 /// Chunk grid boundary and optional next-chunk lookahead span for a gridded text read in [at, text_end).
 struct PromptGridSlice {

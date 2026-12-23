@@ -101,6 +101,7 @@ struct Prefill::Run::Chunk {
     bool start_stream();
     bool publish_route(int64_t layer);
     bool layer(size_t step);
+    bool others_turn(int64_t layer);
     bool loop_in();
     bool loop_keep(float* dst);   // R's FP32 rows into `dst` (the anchor or M)
     bool lora(int target, const float* x, int64_t ldx, float* y, int64_t ldy);   // false (err set) when it fails
@@ -211,6 +212,7 @@ struct Prefill::Run::Chunk {
                                 m.guess_cap >= T * K
                             ? (m.ring - STAGE) / 2 : 0;
     int64_t guess_for = -1;   // the layer whose routing this layer's half guessed
+    bool home = false;     // every expert of the chunk's layers has a slot (others_turn)
     bool normed = false;   // the previous half's write already normed R for this half (grs, xn16)
 };
 

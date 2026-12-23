@@ -67,6 +67,7 @@ public:
     void print_info() override;
     bool prompt_window_ready();
     bool read_window_ready();
+    bool chunk_window_ready();
     bool next_batch_window() override;
     bool swap_out(int b);
     bool swap_in(int b);

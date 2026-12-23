@@ -733,6 +733,8 @@ private:
     basalt::model::Result slot_kv_back(int b, int64_t positions);
     void slot_kv_trim(int b, int64_t positions);
     void trims_due_apply();
+    bool chunk_can_wait() const;   ///< read_turns.cpp: other slots' windows can run inside the chunk being read
+    basalt::model::OthersTurn chunk_turn(int b, bool own_table, const basalt::model::PrefillRequest& r, bool idle);
     void room_take();
     uint64_t slot_room_wanted(int b, int64_t positions);
     uint64_t read_room_wanted(int64_t tokens);   ///< prompt_read.cpp: what a read of `tokens` lacks for buffers of its own
@@ -788,6 +790,7 @@ private:
     /// per slot: the positions a trim refused while a prompt's loan was out keeps (-1: none); applied once the loan is
     /// back, dropped when the slot backs cells again
     std::vector<int64_t> trim_due_;
+    bool chunk_open_ = false;   ///< windows run inside a prompt chunk: the expert cache keeps its slots and trims wait, as with a loan out
     bool give_back_due_ = false;   ///< chain B's give-back waits for round_begin (a window of it was not kept)
     Clock::time_point last_window_end_{};
     double bt_gap{}, bt_up{};

@@ -209,6 +209,23 @@ Flow SessionRequest::read_to(int64_t to) {
         }
         return true;
     };
+    // The running slots write on inside a chunk too, where the model can stop between its layers. A read that goes in chunks between their
+    // windows shares its time with them two to one. One that is read whole, and one with pictures, had them wait to its end: four to one.
+    static const auto turn_every = std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double, std::milli>(basalt::core::exp_flag("read_turn_ms", 60.0)));
+    ReadTurns<Clock> turns{turn_every};
+    bool failed = false;   // a window beside the read failed: its ERR is out
+    const auto others_turn = [&](bool idle) {
+        const basalt::model::OthersTurn t = turns.take(idle, [&] { return rt_.chunk_window_ready(); },
+                                                       [&] { return rt_.next_batch_window(); });
+        failed = failed || t == basalt::model::OthersTurn::Failed;
+        return t;
+    };
+    const auto open_turns = [&](basalt::model::PrefillRequest& pr, int share) {
+        if (!rt_.batch_running() || turn_every <= Clock::duration::zero()) return;
+        turns.share = share;
+        pr.others_turn = others_turn;
+    };
     while (at < to) {
         const bool has_block_in_span = next_block_ < blocks_.size() && blocks_[next_block_].at < to &&
                                        blocks_[next_block_].at + blocks_[next_block_].n_rows <= to;
@@ -267,12 +284,14 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.images = spans.data();
             pr.n_images = (int) spans.size();
             pr.others = rt_.batch_running();
+            open_turns(pr, 4);
             {
                 const basalt::core::trace::Scope cs(basalt::core::trace::Site::prefill_chunk);
                 mark_first_phase(FirstTokenTiming::Other);
                 r = rt_.session().prefill_chunk(pr);
                 mark_first_phase(FirstTokenTiming::Read);
             }
+            if (failed) return Flow::error;
             if (!runtime_.halted()) at = end;
         } else if (image) {
             const Block& b = blocks_[next_block_++];
@@ -320,13 +339,12 @@ Flow SessionRequest::read_to(int64_t to) {
                 };
                 pr.yield = &give_way;
             }
-            const auto start = end < text_end ? Clock::now() : Clock::time_point{};
             // beside running slots the chunk reads while their windows go on (read_beside); alone, or a chunk shorter than
             // the model reads beside, it reads at once and the windows run after it
             const bool beside = gs.beside;
             pr.between = gs.between;
             pr.others = rt_.batch_running();
-            bool failed = false;
+            if (!beside) open_turns(pr, gs.between ? 2 : 4);
             {
                 const basalt::core::trace::Scope cs(basalt::core::trace::Site::prefill_chunk);
                 mark_first_phase(FirstTokenTiming::Other);
@@ -350,8 +368,8 @@ Flow SessionRequest::read_to(int64_t to) {
                     (batch_running || rt_.session().prefill_alone_rows() > 0) && yield_admission()) return Flow::quit;
                 if (r.ok() && at < text_end && !beside) {
                     mark_first_phase(FirstTokenTiming::Other);
-                    if (!prompt_decode_windows(start, [&] { return rt_.read_window_ready(); },
-                                               [&] { return rt_.next_batch_window(); })) return Flow::error;
+                    if (!turns.chunk_end([&] { return rt_.read_window_ready(); },
+                                         [&] { return rt_.next_batch_window(); })) return Flow::error;
                     if (!rt_.drain_split_pipeline()) return Flow::error;
                     mark_first_phase(FirstTokenTiming::Slots);
                     if (runtime_.halted()) { cancelled = true; return Flow::quit; }

@@ -18,6 +18,7 @@
 #include "basalt/model/prefill_yield.hpp"
 #include "basalt/model/rope_flags.hpp"
 #include "basalt/model/route_flags.hpp"
+#include "basalt/model/others_turn.hpp"
 #include "basalt/program/gpu_select.hpp"
 #include "basalt/program/grammar/reply_form.hpp"
 #include "basalt/program/grammar/tool_form.hpp"
@@ -198,6 +199,10 @@ struct PrefillRequest : PrefillCallbacks {
     int tail_keep = 0;
     int64_t tail_turn = -1;
     int64_t tail_from = 0;
+    /// Optional, for a model that can stop between two layers of a chunk: gives the other sessions' decode windows a turn on the
+    /// calling thread when one is due (`idle`: at once, the read has nothing to compute now). The model's own work is done when it
+    /// calls, and nothing it lent is out. After Failed the read ends with an error.
+    std::function<OthersTurn(bool idle)> others_turn;
 };
 
 /// Model-owned per-conversation state (recurrent state, KV, windows).

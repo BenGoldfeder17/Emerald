@@ -16,6 +16,7 @@
 #include "basalt/models/qwen4exp/decode/session.hpp"
 #include "basalt/models/qwen4exp/prefill/kept_state.hpp"
 #include "basalt/core/weights.hpp"
+#include "basalt/model/others_turn.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -214,6 +215,9 @@ public:
 
     /// Checked before every chunk: true stops the prompt early (`run` returns false with err "cancelled").
     std::function<bool()> should_stop;
+    /// Checked between two layers of a chunk, with this path's streams synchronized (one card, no expert streamed): other sessions'
+    /// windows may run on the calling thread. `idle`: the read waits for the SSD. Null: never called.
+    std::function<basalt::model::OthersTurn(bool idle)> others_turn;
     /// Layer split, a first stage with `set_keep_last`: checked at each chunk's end (the position reached) before the
     /// chunk is handed on; true keeps that chunk as the last one and ends the run there.
     std::function<bool(int64_t done)> keep_here;

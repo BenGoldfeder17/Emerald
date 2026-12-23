@@ -664,7 +664,7 @@ bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_
             driver_oom = true;
             room = std::min<int64_t>(room, 0);
         }
-        if (!shrink || !xc.segmented() || shrink_pass >= 16) return fail_room();
+        if (!shrink || !xc.segmented() || chunk_open_ || shrink_pass >= 16) return fail_room();
         // new cells map beside the work in flight; only a cache that gives its tail waits for it (the exchanges write the tail)
         if (!drained) {
             if (!kv_drain(e)) return false;
@@ -837,6 +837,11 @@ bool Engine::graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, c
         kv_short = true;
         e = std::string(what) + ": +" + std::to_string(add >> 20) + " MiB would take experts out of VRAM" + card + " beside " +
             std::to_string(others) + " other slots (" + std::to_string(room >> 20) + " MiB free above the reserve)";
+        return false;
+    }
+    if (chunk_open_) {
+        kv_short = true;
+        e = std::string(what) + ": no room beside the prompt chunk being read";
         return false;
     }
     if (!kv_drain(e)) return false;
