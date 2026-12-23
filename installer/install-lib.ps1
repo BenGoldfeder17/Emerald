@@ -163,6 +163,28 @@ function Test-DeltaBase($Model) {
     return $false
 }
 
+# The uv on PATH when it serves as well as the pinned one, else $null: the pinned version or a newer one, built for Arm.
+# An older uv for Arm (0.8.0) or an x64 one builds an x64 Python environment. Only the version line of `uv --version` is
+# asked for, which also works through a shim; uv names the processor it was built for there. A newer one sets $script:UvHint,
+# for a failure.
+function Find-PathUv([string]$Pinned) {
+    $cmd = Get-Command uv -ErrorAction SilentlyContinue
+    if ($cmd -eq $null) { return $null }
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    $said = ""
+    try { $said = "$(& $cmd.Source --version 2>$null)" } catch { } finally { $ErrorActionPreference = $old }
+    if ($said -notmatch '^uv (\d+\.\d+\.\d+)') { Say-Warn "the uv on PATH ($($cmd.Source)) did not say its version; it is not used"; return $null }
+    $v = [version]$Matches[1]
+    if ($v -lt [version]$Pinned) { Say-Warn "the uv on PATH ($($cmd.Source)) is not used: $v is older than the tested $Pinned"; return $null }
+    if ($said -notmatch 'aarch64-pc-windows') { Say-Warn "the uv on PATH ($($cmd.Source)) is not used: $v is not a build for Arm"; return $null }
+    Say-Ok "using uv from PATH: $($cmd.Source)"
+    if ($v -gt [version]$Pinned) {
+        Say "note" "uv $v is newer than the tested $Pinned. If building the Python environment fails, run the installer again with -ForceDownloadUv."
+        $script:UvHint = " The uv on PATH is newer than the tested one: add -ForceDownloadUv to use the installer's own."
+    }
+    return $cmd.Source
+}
+
 # ---------------------------------------------------------------- basalt_config.json
 # The three-way rule of the header, for one group of settings: $Now is the file's, $Was what the installer generated last
 # ($null: no record), $New what it generates now, $Forced the settings this run was told to set, $Held those you have under

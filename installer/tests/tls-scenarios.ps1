@@ -15,7 +15,8 @@ function New-Certs {
 function New-UvStandIn([string]$Trusts = "", [string]$Says = "") {
     $d = Join-Path $Work "uv-stand-in"; New-Item -ItemType Directory -Force $d | Out-Null
     if (Test-Path -LiteralPath $script:uvLog) { Remove-Item -LiteralPath $script:uvLog -Force }
-    $l = @("@echo off", ">>`"$($script:uvLog)`" echo system=%UV_SYSTEM_CERTS% older=%UV_NATIVE_TLS% file=%SSL_CERT_FILE%")
+    # --version: the installer asks before it runs uv; answered here, so that the stand-in is taken and the log has only the runs.
+    $l = @("@echo off", "if `"%~1`"==`"--version`" (`"$((Get-Command uv).Source)`" --version & exit /b 0)", ">>`"$($script:uvLog)`" echo system=%UV_SYSTEM_CERTS% older=%UV_NATIVE_TLS% file=%SSL_CERT_FILE%")
     if ($Trusts) { $l += "if `"%UV_SYSTEM_CERTS%%SSL_CERT_FILE%`"==`"$Trusts`" set `"SSL_CERT_FILE=$($script:certs)\root.pem`"" }
     if ($Says) { $l += "echo $Says 1>&2", "exit /b 2" } else { $l += "`"$((Get-Command uv).Source)`" %*" }
     [IO.File]::WriteAllText("$d\uv.cmd", ($l -join "`r`n") + "`r`n")

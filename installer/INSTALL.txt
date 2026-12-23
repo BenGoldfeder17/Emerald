@@ -105,7 +105,11 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
    -SkipModel                  repair everything but the packs; adds no model
    -ResetConfig                write basalt_config.json anew, without your changes (kept as a .bak file)
    -Verify                     hash the model packs again
+   -ForceDownloadUv            build the Python environment with the installer's own uv (0.13.8), not the one on PATH
    -Autostart                  start Emerald when you sign in to Windows
+
+The installer brings uv, which builds the Python environment. A uv you have already is used when it is a build for
+Arm, version 0.13.8 or newer. Else the installer downloads its own and leaves yours as it is.
 
 If something goes wrong:
  - "no NVIDIA driver": install the current driver for your laptop, restart, run again.

@@ -46,7 +46,7 @@ param(
     [switch]$Autostart,
     [switch]$NonInteractive,
     [string]$StartMenuName = "Emerald",
-    [switch]$ForceDownloadUv,        # use the downloaded uv even when one is on PATH
+    [switch]$ForceDownloadUv,        # use the downloaded uv even when the one on PATH would do
     [switch]$CheckModelOnHub,        # only ask Hugging Face for each pack's size and compare it with expected sizes
     [string]$CublasVersion = "13.4.2"
 )
@@ -576,14 +576,14 @@ else {
 # ---------------------------------------------------------------- 3. python
 Write-Host ""
 Write-Host "Step 3: Python environment" -ForegroundColor Cyan
-$uv = $null
+$uv = $null; $UvHint = ""
 $localUv = Join-Path $uvDir "uv.exe"
-$pathUv = Get-Command uv -ErrorAction SilentlyContinue
-if ($pathUv -ne $null -and -not $ForceDownloadUv) { $uv = $pathUv.Source; Say-Ok "using uv from PATH: $uv" }
+if (-not $ForceDownloadUv) { $uv = Find-PathUv $uvVersion }
+if ($uv) { }
 elseif ((Test-Path -LiteralPath $localUv) -and ((& $localUv --version) -match [regex]::Escape($uvVersion))) {
     $uv = $localUv; Say-Ok "already done: uv $uvVersion in $uvDir"
 } else {
-    Say-Do "uv is not on PATH; downloading the official uv $uvVersion for Windows ARM64"
+    Say-Do "downloading the official uv $uvVersion for Windows ARM64"
     if ($DryRun) { Say-Dry "download $uvUrl, check SHA-256 $uvSha, extract uv.exe into $uvDir"; $uv = $localUv }
     else {
         $uvZip = Join-Path $dlDir "uv.zip"
@@ -619,7 +619,7 @@ else {
     Push-Location -LiteralPath $root
     try {
         Invoke-Uv $uv @("sync", "--locked", "--group", "installer")
-        if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice "https://files.pythonhosted.org/" } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again." }) }
+        if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice "https://files.pythonhosted.org/" } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again.$UvHint" }) }
     } finally { Pop-Location }
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
     [IO.File]::WriteAllText($stampFile, $stamp)
