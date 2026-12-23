@@ -71,12 +71,12 @@ void table(const char* path) {
             }
         ++cases;
     }
-    CHECK(cases >= 17);
+    CHECK(cases >= 24);
 }
 
 void forms() {
     ThinkCap cap;
-    for (const char* bad : {"", "3", "3:1:7", "0:1:7:", "-1:1:7:", "3:2:7:", "3:1:7,:", "3:1:7/:", "3:1:x:", "3:1:7:x", "3:1:7::", "a:1:7:",
+    for (const char* bad : {"", "3", "3:1:7", "0:1:7:", "-1:1:7:", "3:2:7:", "3:1:7,:", "3:1:7/:", "3:1:x:", "3:1:7:x", "3:1:7::", "3:1:7::x", "3:1:7::1:", "3:0:7:1,2:1,", "a:1:7:",
                             "3:1:1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1:"}) {
         const bool ok = ThinkCap::parse(bad, cap);
         if (ok) { std::printf("FAIL parsed '%s'\n", bad); ++g_fail; }

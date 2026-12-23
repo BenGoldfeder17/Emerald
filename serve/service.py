@@ -391,7 +391,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                     # only at a clean point: no held tag or split character; a pass the budget caps
                                     # drains to its own DONE/BDONE and wraps after it (below)
                                     if thought >= budget and not over and not parser.buf and not detok.pending() \
-                                            and not (capped and n - n_pass0 >= cap) and not (tcap is not None and tcap.reached):
+                                            and not (capped and n - n_pass0 >= cap) and not (tcap is not None and tcap.reached and not tcap.missed):
                                         _, live_room, _ = pass_effective(
                                             self.engine, pass_last0, cap, max_new, n, len(seg),
                                             rest_of_ctx=is_rest_of_ctx(), live=True,

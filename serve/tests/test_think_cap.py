@@ -26,10 +26,15 @@ THOUGHT = "Weighing each option in turn, once more. "
 
 FAKE = r'''import queue, sys, threading, time
 root, slots, window, thought, log = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), open(sys.argv[5], "a")
+part, muse = int(sys.argv[6]), sys.argv[7] == "muse"   # part: a run alone ends after so many tokens, as on STOP
 sys.path.insert(0, root)
 from serve.engine.think_cap import ThinkCap
+from serve.models.museglimmer import EOM, EOT, MESSAGE, OWN_TOKENS, ROLE, START
 from serve.util.text import ByteTokenizer
-tok, lines, stop = ByteTokenizer(), queue.Queue(), threading.Event()
+class Muse(ByteTokenizer):
+    SPECIALS = list(OWN_TOKENS)
+tok, lines, stop = Muse() if muse else ByteTokenizer(), queue.Queue(), threading.Event()
+END = tok.encode(EOT, parse_special=True)[0] if muse else 257
 prompts, seq = {}, 0
 def say(*words):
     print(*words, flush=True)
@@ -61,12 +66,20 @@ say("READY 4096 stop")
 THOUGHT = ("Weighing each option in turn, once more. " * (thought // 41 + 1))[:thought]
 def rest(ids):
     """What the model writes after the prompt: its thinking from where it is, then an answer that tells its length."""
+    if muse:
+        said = tok.decode(ids).split("PROMPT-END", 1)[1]
+        whole = f" to=self{MESSAGE}{THOUGHT}{EOM}{START}{ROLE} to=user{MESSAGE}its own answer{EOT}"
+        if not whole.startswith(said):
+            whole = said.split(START + ROLE)[0] + START + ROLE + f" to=user{MESSAGE}the answer after the limit{EOT}"
+        return tok.encode(whole[len(said):], parse_special=True)
     said = tok.decode(ids).rsplit("<think>\n", 1)[-1]
     think, closed, answer = said.partition("</think>")
     if not closed:
-        return tok.encode(THOUGHT[len(think):] + "</think>\n\n" + f"Thought {len(THOUGHT)}." * 8) + [257]
+        if think.startswith(THOUGHT):       # a run that ended inside the close goes on in it
+            return tok.encode(("</think>\n\n" + f"Thought {len(THOUGHT)}." * 8)[len(think) - len(THOUGHT):]) + [END]
+        return tok.encode(THOUGHT[len(think):] + "</think>\n\n" + f"Thought {len(THOUGHT)}." * 8) + [END]
     whole = "\n\n" + f"Thought {len(think)}." * 8
-    return tok.encode(whole[len(answer):]) + [257]
+    return tok.encode(whole[len(answer):]) + [END]
 class Run:
     def __init__(self, f, max_new):
         ref, _, more = f[-1].partition("+")
@@ -82,10 +95,10 @@ class Run:
             out.append(t)
             self.cap.note(t)
             self.n += 1
-            if t == 257 or self.n >= self.max_new or self.cap.reached:
+            if t == END or self.n >= self.max_new or self.cap.reached:
                 break
         self.left = self.left[len(out):]
-        fin = "stop" if out[-1] == 257 else "length" if self.n >= self.max_new or self.cap.reached else "cancel" if self.stopped else None
+        fin = "stop" if out[-1] == END else "length" if self.n >= self.max_new or self.cap.reached else "cancel" if self.stopped else None
         return out, fin
 active = {}
 while True:
@@ -107,7 +120,10 @@ while True:
         while fin is None:
             time.sleep(0.0005)
             r.stopped = stop.is_set()
-            out, fin = r.window(window)
+            rows = 1 if muse and r.n < 20 else window      # nothing to draft from at the opening
+            out, fin = r.window(min(rows, part - r.n) if part else rows)
+            if part and r.n >= part and fin is None:
+                fin = "cancel"
             for t in out:
                 say("T", t)
         say("DONE", r.n, len(r.prompt), "1.0 1.0", fin)
@@ -128,6 +144,17 @@ while True:
 '''
 
 
+class MuseTok(ByteTokenizer):
+    SPECIALS = list(OWN_TOKENS)
+
+
+class MusePrompt:
+    source = ""
+
+    def render(self, messages, **kwargs):
+        return messages[-1]["content"] + " PROMPT-END"
+
+
 class Rule(unittest.TestCase):
     def test_the_shared_table(self):
         cases = [line for line in CASES.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
@@ -143,6 +170,29 @@ class Rule(unittest.TestCase):
                         break
                 self.assertEqual(reached, int(at))
 
+    def test_a_run_moved_at_any_token_ends_where_it_would_have(self):
+        # the engine's second run knows only the key: an opening or a close begun in the first run is in it
+        lines = [line for line in CASES.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
+        lines += ["250:0:200008:328,19669,200023 | 328 19669 200023 " + "5 " * 300 + "| 252",      # Muse Glimmer's own
+                  "9:1:7/20,20,21: | 1 20 20 20 21 " + "5 " * 20 + "| 0"]
+        for line in lines:
+            spec, tokens, at = (part.strip() for part in line.split("|"))
+            tokens, at = [int(t) for t in tokens.split()], int(at)
+            for moved in range(1, at or len(tokens)):
+                with self.subTest(line=line[:60], moved=moved):
+                    server = ThinkCap.parse(spec)
+                    for t in tokens[:moved]:
+                        server.note(t)
+                    key, ends = server.key(), 0
+                    if key:
+                        engine = ThinkCap.parse(key.split("=")[1])
+                        for n, t in enumerate(tokens[moved:], moved + 1):
+                            engine.note(t)
+                            if engine.reached:
+                                ends = n
+                                break
+                    self.assertEqual(ends, at)
+
     def test_a_run_that_goes_on_names_what_is_left(self):
         cap = ThinkCap([[7], [20, 21]], [30], inside=True, left=5)
         self.assertEqual(cap.key(), " think_cap=5:1:7/20,21:30")
@@ -151,6 +201,15 @@ class Rule(unittest.TestCase):
         self.assertEqual(cap.key(), " think_cap=3:1:7/20,21:30")
         cap.note(7)
         self.assertEqual(cap.key(), " think_cap=3:0:7/20,21:30")
+        cap.note(9)
+        self.assertEqual(cap.key(), " think_cap=3:0:7/20,21:30", "only what may begin a tag is sent")
+        cap = ThinkCap([[7], [20, 21]], [30, 31, 32], inside=False, left=5)
+        for t in (30, 31):
+            cap.note(t)
+        self.assertEqual(cap.key(), " think_cap=5:0:7/20,21:30,31,32:30,31")
+        for t in (32, 1, 20):
+            cap.note(t)
+        self.assertEqual(cap.key(), " think_cap=2:1:7/20,21:30,31,32:20")
         closed = ThinkCap([[7]], left=5)
         closed.note(7)
         self.assertEqual(closed.key(), "", "the thinking is over and cannot open again: no limit any more")
@@ -160,7 +219,7 @@ class Rule(unittest.TestCase):
 class EngineKeepsTheLimit(unittest.TestCase):
     TEXT = ("one", "two", "three", "four")
 
-    def service(self, slots, window, thought=3000):
+    def service(self, slots, window, thought=3000, part=0, muse=False):
         d = tempfile.TemporaryDirectory(prefix="think-cap-")
         self.addCleanup(d.cleanup)
         script, self.log = Path(d.name) / "engine.py", Path(d.name) / "runs.txt"
@@ -168,10 +227,13 @@ class EngineKeepsTheLimit(unittest.TestCase):
         real = lifeline.popen
 
         def popen(cmd, **kw):       # the engine's command line starts the script instead
-            return real([sys.executable, str(script), str(ROOT), str(slots), str(window), str(thought), str(self.log)], **kw)
+            return real([sys.executable, str(script), str(ROOT), str(slots), str(window), str(thought), str(self.log), str(part),
+                         "muse" if muse else "-"], **kw)
         with mock.patch.object(lifeline, "popen", popen):
             engine = ProcessEngine("basalt", [])
         self.addCleanup(engine.close)
+        if muse:
+            return Service(engine, MuseTok(), MusePrompt(), dialect=MuseGlimmer(), fit_max_tokens=True)
         tok = ByteTokenizer()
         svc = Service(engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"), fit_max_tokens=True)
         return svc
@@ -245,6 +307,56 @@ class EngineKeepsTheLimit(unittest.TestCase):
             self.assertEqual(out, alone)
         self.assertGreater(len(self.runs()), 2 * 5 * len(self.TEXT), "some runs were in parts")
 
+    def test_a_run_moved_inside_the_close(self):
+        # the run alone ends at each token of a close spelled in ordinary ones, and the rest comes from a slot
+        for part in range(558, 572):
+            with self.subTest(part=part):
+                svc = self.service(4, 64, thought=560, part=part)
+                thought, answer, done = self.ask(svc)
+                self.assertEqual((len(thought.rstrip("\n")), answer, done["finish"]), (560, "Thought 560." * 8, "stop"))
+                self.assertGreater(len(self.runs()), 1)
+                svc.engine.close()
+
+    def test_a_run_moved_inside_muses_opening(self):
+        opening = len(MuseTok().encode(MuseGlimmer.thinking_open, parse_special=True))
+        whole = self.service(4, 16, muse=True)
+        want = self.ask(whole)
+        budget = whole.answer_budget({}, 1200, None)
+        self.assertEqual(want[0].split("\n\nI have thought")[0], (THOUGHT * 80)[:budget - 1], "the opening's last token counts")
+        self.assertEqual((want[1], want[2]["finish"]), ("the answer after the limit", "stop"))
+        whole.engine.close()
+        for part in range(1, opening + 2):
+            with self.subTest(part=part):
+                svc = self.service(4, 16, part=part, muse=True)
+                svc.engine._may_go_solo = lambda *a: False     # as beside others: it stays in its slot
+                self.assertEqual(self.ask(svc)[:2], want[:2])
+                svc.engine.close()
+
+    def test_muse_beside_other_requests(self):
+        svc = self.service(4, 16, muse=True)
+        want = self.ask(svc)[:2]
+        for _ in range(4):
+            out = {}
+            threads = [threading.Thread(target=lambda q=q: out.update({q: self.ask(svc, q)[:2]})) for q in self.TEXT]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
+            self.assertEqual(out, {q: want for q in self.TEXT})
+
+    def test_an_engine_that_misses_the_limit_is_stopped_from_the_server(self):
+        # the engine does not see the opening (its key is spoiled): the old late stop closes the thinking
+        real = ThinkCap.key
+        with mock.patch.object(ThinkCap, "key", lambda cap: real(cap).rsplit(":", 1)[0] + ":999"
+                               if real(cap) else ""):
+            svc = self.service(4, 16, muse=True)
+            thought, answer, done = self.ask(svc)
+        budget = svc.answer_budget({}, 1200, None)
+        kept = len(thought.split("\n\nI have thought")[0])
+        self.assertGreaterEqual(kept, budget)
+        self.assertLessEqual(kept, budget + 128)
+        self.assertEqual((answer, done["finish"]), ("the answer after the limit", "stop"))
+
     def test_a_prompt_over_the_context_is_refused_and_the_engine_goes_on(self):
         for slots in (0, 4):
             with self.subTest(slots=slots):
@@ -257,9 +369,6 @@ class EngineKeepsTheLimit(unittest.TestCase):
 
 class TheModelOpensItsThinking(unittest.TestCase):
     """Muse Glimmer: the prompt ends before the reply's first message, whose header says it is thinking."""
-
-    class Tok(ByteTokenizer):
-        SPECIALS = list(OWN_TOKENS)
 
     class Plain:
         source = ""
@@ -289,7 +398,7 @@ class TheModelOpensItsThinking(unittest.TestCase):
                     return
 
     def reply(self, thought, budget, caps=True):
-        tok = self.Tok()
+        tok = MuseTok()
 
         def script(text):
             said = text[len("prompt"):]

@@ -120,7 +120,7 @@ Flow Request::parse() {
             }
             else if (key == "think_cap") {
                 if (!ThinkCap::parse(tok.substr(eq + 1), think_cap)) {
-                    std::printf("ERR think_cap: expected <n>:<0|1>:<ids>[/<ids>]:[<ids>]\n");
+                    std::printf("ERR think_cap: expected <n>:<0|1>:<ids>[/<ids>]:[<ids>][:<ids>]\n");
                     return Flow::next;
                 }
             }

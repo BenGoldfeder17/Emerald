@@ -24,7 +24,7 @@ Protocol (one line each):
     afresh at each `cut` byte offset, an encoder's segment boundary) and answers like a GEN, with
     `PT <n> <max_new>` before the first PP line. `clip=1` cuts max_new to the room the context leaves after the prompt.
     A held prompt or an id continuation also carries `clip=1` when its cap can follow a longer spelling in the cache.
-    `think_cap=<n>:<0|1>:<ids>[/<ids>]:[<ids>]` (INFO think_cap=1; on every GEN form): the run also ends, as at max_new,
+    `think_cap=<n>:<0|1>:<ids>[/<ids>]:[<ids>][:<ids>]` (INFO think_cap=1; on every GEN form): the run also ends, as at max_new,
     once its thinking holds n tokens; it goes on to max_new when the thinking closes before that (engine/think_cap.py).
     A text whose limit follows from the settled cap is held first (PROMPT) and named by its handle.
     The slot and batch forms are SGENT and BGENT; the server uses only GENT.

@@ -6,11 +6,12 @@
 // (reply_rows.hpp) and the session holds nothing past it. No window gets narrower, and a reply whose thinking closes in
 // time goes on to max_new as if there were no limit.
 //
-//   think_cap=<n>:<in>:<end>[/<end>...]:[<open>]
+//   think_cap=<n>:<in>:<end>[/<end>...]:[<open>][:<begun>]
 //     n      the thinking tokens this run may write, at least 1
 //     in     1: the run starts inside the thinking, 0: before or after it
 //     end    the token ids that close it, comma-separated; `/` between spellings (the control token, the ordinary tokens)
 //     open   the token ids with which the model opens a thinking block itself (none: the prompt opened it)
+//     begun  the last tokens before this run, when a reply goes on in another run inside an opening or a close: its start
 //
 // The count is the server's (Service._run, `thought`): a token counts when the thinking is open after it, so the last
 // token of an opening counts and the token that completes a close does not. serve/engine/think_cap.py is the same
@@ -38,7 +39,7 @@ public:
             if (c == ':') part.emplace_back();
             else part.back() += c;
         }
-        if (part.size() != 4 || (part[1] != "0" && part[1] != "1")) return false;
+        if (part.size() < 4 || part.size() > 5 || (part[1] != "0" && part[1] != "1")) return false;
         std::vector<int32_t> n;
         ThinkCap cap;
         if (!ids(part[0], n) || n.size() != 1 || n[0] < 1) return false;
@@ -49,6 +50,7 @@ public:
             at = to + 1;
         }
         if (!part[3].empty() && !ids(part[3], cap.open_)) return false;
+        if (part.size() == 5 && !ids(part[4], cap.tail_)) return false;
         cap.left_ = n[0];
         cap.inside_ = part[1] == "1";
         cap.on_ = true;
