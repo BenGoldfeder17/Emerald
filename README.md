@@ -68,6 +68,7 @@ Temperature 0. Thinking was turned off in the request, on Muse set to `low`; Mis
 | **Cascade-3 30B A3B** | @@C3_READY@@ s | @@C3_GPU_MIB@@ MiB | @@C3_ESSAY@@ tok/s | @@C3_CODE@@ tok/s | @@C3_PY@@ / @@C3_CPP@@ tok/s | @@C3_COLD@@ s | @@C3_FOUR@@ tok/s |
 | **Qwen3.8-27B** | @@Q38_READY@@ s | @@Q38_GPU_MIB@@ MiB | @@Q38_ESSAY@@ tok/s | @@Q38_CODE@@ tok/s | @@Q38_PY@@ / @@Q38_CPP@@ tok/s | @@Q38_COLD@@ s | @@Q38_FOUR@@ tok/s |
 
+- **Ready:** from the start to the first request, from the second start on. The first start after the installation took 20 s with Qwen4.
 - **GPU memory** is what the model needs after the start. The two Qwen4 also keep their lookup table in GPU memory that is free,
   so `nvidia-smi` shows up to 10.7 GiB more.
 - **File rewrite:** a file of about 200 lines returned with three one-line edits. All but Cascade-3 returned exactly that file.
@@ -87,7 +88,7 @@ Against 1.2.0, on the same laptop:
 | Qwen4, second question about a document of about 8,400 tokens, in a new chat | @@QWEN4_SECOND_OLD@@ s | @@QWEN4_SECOND@@ s |
 | Qwen4, first word about a new document of 8,843 tokens | @@QWEN4_COLD_OLD@@ s | @@QWEN4_COLD@@ s |
 | Qwen4, from the start to ready | 22.5 s | @@QWEN4_READY@@ s |
-| Qwen4, free RAM of Windows after the start | 8.5 GiB | @@QWEN4_FREE_RAM@@ GiB |
+| Qwen4, free RAM of Windows after the start | 9.4 GiB | @@QWEN4_FREE_RAM@@ GiB |
 | Muse, first word about a new document of 190,372 tokens (one run each, during development) | 146.6 s | 111.7 s |
 
 Long conversations on Qwen4 (one run):
