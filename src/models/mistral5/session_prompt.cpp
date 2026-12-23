@@ -75,7 +75,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
                 embed_streams(m_.embedding(), w.io, n_of(s), E, w.streams, stream_);
             }
         }
-        prompt_->start(stream_);
+        prompt_->start(S, stream_);
         bool stopped = false;
         for (int bi = 0; bi < (int) m_.blocks().size(); ++bi) {
             // The host runs well ahead of the card, so a stop is looked for every few blocks after the card has caught up
