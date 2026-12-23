@@ -60,9 +60,22 @@ On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a 
 
 Four different requests at once (an essay, code, a tool call, JSON) made 119-120 tok/s together.
 
-While one request copies a file and others write, the copying one sits some rounds out, so that the others keep most of their speed
-([Scheduling](../architecture/batching.md#scheduling-slots-x-draft-rows)). The text is the same. Decode tokens a second on the N1X, each
-request:
+While one request copies a file and others write, the copying one sits some rounds out
+([Scheduling](../architecture/batching.md#scheduling-slots-x-draft-rows)). That spreads the copy's work out and does not make it less:
+the others run faster beside it, but it lasts longer. A reply that is done before the copy ends sooner than in 1.2.0, one that is still
+being written after it ends at the same time, and beside long replies the copied file takes about twice as long. The text is the same.
+Seconds on the N1X for the replies / for a copied file of 2,309 tokens, asked for a second after them:
+
+| Beside the copy | 1.2.0 | With turns |
+|---|---|---|
+| Three replies of 150 tokens | 6.2-6.7 / 5.9-6.3 | 4.4-4.6 / 5.6-5.7 |
+| Three replies of 300 tokens | 10.7-11.6 / 7.5-7.8 | 8.5-8.7 / 9.2-9.4 |
+| Three replies of 900 tokens | 23.8-24.2 / 7.3-7.5 | 23.5-24.5 / 16.0 |
+| One reply of 150 tokens | 4.0-4.4 / 5.1-5.4 | 2.4 / 4.3-4.6 |
+| One reply of 300 tokens | 8.5-9.2 / 6.6-7.1 | 5.4 / 6.6-6.8 |
+| One reply of 900 tokens | 16.7-16.8 / 6.5-6.6 | 16.6-16.8 / 13.1-14.2 |
+
+Decode tokens a second of each request while all of them run, beside replies of 900 tokens:
 
 | At once | Copying | Each writer | Each writer without the copier |
 |---|---|---|---|
