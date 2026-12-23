@@ -316,7 +316,7 @@
         </figure>
         <h3>How it behaves</h3>
         <p>The model is larger than the laptop's memory. About half of its experts are in GPU memory; the GPU reads the others from RAM and the SSD while it runs. That leaves Windows little free memory, so close large programs first.</p>
-        <p>The same request, read from its start, gets the same words at temperature&nbsp;0. When a part of the prompt was read before, the answer <a class="link" href="../known-issues/#mistral5-repeat">can be worded differently</a>.</p>
+        <p>At temperature&nbsp;0 the same request can still <a class="link" href="../known-issues/#mistral5-repeat">be worded differently</a>: when its thinking reaches the limit made from <code>max_tokens</code>, or when a part of the prompt was read before.</p>
         <p>It always thinks first: <code>low</code>, <code>high</code> (if you say nothing) or <code>max</code>, and <code>none</code> becomes <code>low</code>.</p>
         <h3>What the installer sets</h3>
         <dl class="sets">

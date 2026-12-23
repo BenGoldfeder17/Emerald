@@ -55,10 +55,10 @@ How this version works. Some of it will get better, some comes with the model or
 - **What happens:** while a prompt is read, the other replies write at a tenth to a third of their speed, with pauses of up to about a second. In a test with 62,000 tokens and two replies, the prompt's own answer began after 44 seconds instead of 29 alone. A new short request waits until a part of up to 32,768 tokens is read, about 20 seconds.
 - **Until then:** send long prompts when nothing else is running, or use Qwen4 for several requests at once.
 
-### <a id="mistral5-repeat"></a>Mistral 5 can word an answer differently when it has read part of the prompt before
+### <a id="mistral5-repeat"></a>Mistral 5 can word the same request differently, even at temperature 0
 - **Affects:** Mistral 5 at temperature 0
-- **What happens:** the engine keeps what it has read and goes on from there. The rest is then calculated in other pieces than in one read of the whole, and rounds differently. So the answer can differ when the start of the prompt (a document or a long system prompt) was read before for another request, or when a chat goes on after a restart.
-- **Until then:** for questions about a document, set `"prompt-cache-tail": 0` in the model's entry; each new question then reads the document again. `"prompt-cache": 0` covers chats and system prompts too, but every turn then waits for the whole chat: 14 seconds instead of 3 in our test with 1,800 tokens.
+- **What happens:** there are two causes. When the thinking reaches the limit made from `max_tokens`, the server ends it some tokens late, not always at the same place, and the answer after it can differ: 8 of 12 test requests sent at once did. And the engine goes on from what it has read before; the rest is then calculated in other pieces than in one read of the whole, and rounds differently. So the answer can differ when the start of the prompt (a document or a long system prompt) was read before for another request, or when a chat goes on after a restart.
+- **Until then:** send a larger `max_tokens`, or `"reasoning_budget_tokens": -1` for no limit on thinking. For questions about a document, set `"prompt-cache-tail": 0` in the model's entry; each new question then reads the document again. `"prompt-cache": 0` covers chats and system prompts too, but every turn then waits for the whole chat: 14 seconds instead of 3 in our test with 1,800 tokens.
 
 ### <a id="mistral5-cpu"></a>Mistral 5 leaves little memory free
 - **Affects:** Mistral 5 on 64 GB laptops
