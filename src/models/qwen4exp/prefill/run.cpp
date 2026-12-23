@@ -92,6 +92,7 @@ bool Prefill::Run::finish() {
         err = std::string("prefill: ") + cudaGetErrorString(cudaGetLastError());
         return false;
     }
+    for (basalt::ngram::TableLoan::Reading& hold : ple_hold) hold.end();
     // an expert copy that failed on the copy stream surfaces here, not in the next request
     if (const cudaError_t cst = cudaStreamSynchronize(m.copy); cst != cudaSuccess) {
         err = std::string("prefill: expert copy stream: ") + cudaGetErrorString(cst);

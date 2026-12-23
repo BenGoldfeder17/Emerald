@@ -168,16 +168,16 @@ bool Prefill::Run::Chunk::ple_land(bool side) {
     }
     const bool packed = ple_feed == PleFeed::Packed;
     // the rows the card was to read itself: still there, and held until the launch below, or read now after all
-    std::shared_lock<std::shared_mutex> hold;
+    basalt::ngram::TableLoan::Reading& hold = run.ple_hold[ple_buf];
     if (run.ple_loan != nullptr) {
         hold = run.ple_loan->reading();
         while (run.ple_loan->first_row() > m.ple_first[ple_buf]) {   // the table gave memory back since the gather
             m.ple_first[ple_buf] = run.ple_loan->first_row();
-            hold.unlock();   // (whoever takes the memory does not wait for the SSD)
+            hold.end();   // (whoever takes the memory does not wait for the SSD)
             std::atomic<size_t> left{0};
             if (!run.ple_gather_left(0, T, m.ple_first[ple_buf], ple_buf, left, err)) return false;
             m.ple_left[ple_buf] = left.load();
-            hold.lock();
+            hold = run.ple_loan->reading();
         }
     }
     // (a pinned buffer only: a pageable copy stages through the host.  Packed rows are a seventh of the bytes, and they
@@ -204,8 +204,8 @@ bool Prefill::Run::Chunk::ple_land(bool side) {
         if (!check(cudaMemcpyAsync(m.region + bytes, sel, ple_select_bytes(T, basalt::kernels::PLE_N_HEADS), cudaMemcpyHostToDevice, up),
                    "copy of the row numbers")) return false;
     }
-    if (!check(cudaEventRecord(m.ple_copied[ple_buf], up), "record completion")) return false;
-    if (packed) {
+    if (!packed && !check(cudaEventRecord(m.ple_copied[ple_buf], up), "record completion")) return false;
+    if (packed) {   // (the event stands behind the decoding, which reads the table's part on the card)
         try {
             if (run.ple_loan != nullptr)
                 basalt::kernels::ple_dev_select_rows(run.ple_lent, reinterpret_cast<const uint32_t*>(m.region + bytes), m.region, true,
@@ -215,11 +215,13 @@ bool Prefill::Run::Chunk::ple_land(bool side) {
             err = std::string("prefill: ") + e.what();
             return false;
         }
+        if (!check(cudaEventRecord(m.ple_copied[ple_buf], up), "record completion")) return false;
     }
-    if (hold.owns_lock()) hold.unlock();
+    hold.launched();
     if (c0 + T < n) {
         // the other buffer's upload (a chunk ago) is done before the SSD thread refills it
         if (!check(cudaEventSynchronize(m.ple_copied[ple_buf ^ 1]), "wait for previous buffer")) return false;
+        run.ple_hold[ple_buf ^ 1].end();
         ple_next = std::async(std::launch::async, [&run = run, c1 = c0 + T, b = ple_buf ^ 1] {
             return run.ple_gather(c1, b, run.ple_next_err);
         });

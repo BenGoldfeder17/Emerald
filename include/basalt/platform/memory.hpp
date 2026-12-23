@@ -191,6 +191,10 @@ inline constexpr uint64_t kCommitReserve = 512ull << 20;
 /// Commit charge below which the conversations parked in RAM leave it: under kCommitReserve, so that a park the reserve
 /// admitted is not taken back by the next small allocation.
 inline constexpr uint64_t kCommitLow = 256ull << 20;
+/// Commit charge left to Windows and the other programs by what only fills memory nobody uses (ngram::TableLoan): Windows
+/// refuses a program that asks for more than is left.  An allowance, not a measurement, and the same one with which
+/// installer/install-memory.ps1 checks the page file ($script:OtherCommitMiB; tools/test_commit_allowance.py compares them).
+inline constexpr uint64_t kOtherProgramsCommit = 8ull << 30;
 
 /// the RAM this process can get.  `available`: MemAvailable, lowered to the room under the tightest cgroup limit;
 /// `cgroup_limit`: that tightest limit itself (v2 memory.max of the group and its ancestors, or v1

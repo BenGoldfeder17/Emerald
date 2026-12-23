@@ -19,9 +19,18 @@ namespace basalt::kernels {
 namespace {
 
 constexpr uint64_t kPage = platform::DirectFile::alignment();
-constexpr uint64_t kReadBytes = 16ull << 20;   // one read of the copy, and one upload
+constexpr uint64_t kReadBytes = 8ull << 20;    // one read of the copy, and one upload
 
-// The device's and the file's side of a loan.  The loan's thread fills; whoever wants memory drops.
+// The device's and the file's side of a loan.  The loan's thread fills, and drops what it gave back itself; the owner drops
+// what it wants.
+//
+// What the thread asks of the driver, while the engine captures graphs, launches and waits (ngram::TableLoan says what it must
+// not do; measured on the N1X, tests/models/qwen4exp/kernels/ple_loan_test.cpp holds it to it):
+//   cudaMemGetInfo and NVML's figure, cuMemCreate, cuMemMap, cuMemSetAccess, cuMemUnmap, cuMemRelease, and a copy and the wait for
+//   it on a stream of its own: each took under 6 ms beside 150 ms of work on another stream, and no capture failed beside them.
+// Not on it: cudaDeviceSynchronize, which invalidates every open capture and waits for all work; cudaFreeHost, which waits for
+// all work too and holds the engine's calls up meanwhile, and cudaHostAlloc, cudaStreamCreate and cudaStreamDestroy, which hold
+// them up for milliseconds: the owner makes and ends the buffers and the streams.
 struct Card {
     uint8_t* base = nullptr;
     uint64_t reserved = 0;
@@ -31,16 +40,20 @@ struct Card {
     std::string path;
     uint64_t rows_offset = 0;
     std::vector<unsigned long long> handles;   // one a piece
+    uint8_t* buffer = nullptr;           // page-locked: what is read, and a page for `look`
+    void* spot = nullptr;                // a page on the device for `look`
+    cudaStream_t stream = nullptr;       // the thread's
+    cudaStream_t look_stream = nullptr;
     // the filling thread's own
     platform::DirectFile file;
-    uint8_t* buffer = nullptr;
-    cudaStream_t stream = nullptr;
     bool told = false;
     ngram::TableLoan* loan = nullptr;
 
     ~Card() {
-        rest();
-        if (stream != nullptr) cudaStreamDestroy(stream);
+        if (buffer != nullptr) cudaFreeHost(buffer);
+        if (spot != nullptr) cudaFree(spot);
+        for (cudaStream_t s : {stream, look_stream})
+            if (s != nullptr) cudaStreamDestroy(s);
         if (base != nullptr) core::vmm::release_range(base, reserved);
     }
     uint64_t whole(uint64_t bytes) const { return (bytes + gran - 1) / gran * gran; }
@@ -56,12 +69,6 @@ struct Card {
         if (h != 0) core::vmm::unmap(base + off, whole(bytes), h);
         h = 0;
     }
-    // no more read buffers than while something is read: 16 MiB of page-locked RAM
-    void rest() {
-        if (buffer != nullptr) cudaFreeHost(buffer);
-        buffer = nullptr;
-        file.close();
-    }
     bool fail(const std::string& what) {
         if (!told) log::warn("basalt ple", "the n-gram table was not read into free GPU memory (%s): its rows come from the SSD", what.c_str());
         told = true;
@@ -70,16 +77,6 @@ struct Card {
     bool fill(uint64_t off, uint64_t bytes) {
         std::string err;
         if (!file.is_open() && !file.open(path, err, 1)) return fail(err);
-        if (buffer == nullptr && cudaHostAlloc((void**) &buffer, kReadBytes + 2 * kPage, cudaHostAllocDefault) != cudaSuccess) {
-            buffer = nullptr;
-            (void) cudaGetLastError();
-            return fail("no page-locked RAM for the reads");
-        }
-        if (stream == nullptr && cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) != cudaSuccess) {
-            stream = nullptr;
-            (void) cudaGetLastError();
-            return fail("no stream");
-        }
         for (uint64_t at = 0; at < bytes;) {
             const uint64_t n = std::min(kReadBytes, bytes - at);
             const uint64_t from = rows_offset + off + at, page = from / kPage * kPage;
@@ -95,6 +92,13 @@ struct Card {
             at += n;
         }
         return true;
+    }
+    // NVML counts what was taken with the next work that reaches the device, on whatever stream (measured: a wait without work, on
+    // a stream or for 50 ms, changes nothing).
+    void look() {
+        if (cudaMemcpyAsync(spot, buffer + kReadBytes + 2 * kPage, (size_t) kPage, cudaMemcpyHostToDevice, look_stream) != cudaSuccess ||
+            cudaStreamSynchronize(look_stream) != cudaSuccess)
+            (void) cudaGetLastError();
     }
     uint64_t free_bytes() const {
         size_t f = 0, t = 0;
@@ -120,11 +124,18 @@ struct Loan : ngram::TableLoan {
         p.fill = [c](uint64_t off, uint64_t n) { return c->fill(off, n); };
         p.drop = [c](uint64_t off, uint64_t n) { c->drop(off, n); };
         p.free_bytes = [c] { return c->free_bytes(); };
+        p.look = [c] { c->look(); };
         p.host_free = [] { return platform::free_commit(); };
-        p.host_room = [low = o.host_low](uint64_t n) { return platform::commit_ahead(n, 2 * low); };
-        p.settle = [] { (void) cudaDeviceSynchronize(); };
+        p.host_room = [keep = o.host_keep](uint64_t n, uint64_t soon) {
+            return platform::free_commit() >= n + keep || (soon > n && platform::commit_ahead(soon, keep)) || platform::commit_ahead(n, keep);
+        };
+        p.settle = [] {
+            const cudaError_t e = cudaDeviceSynchronize();
+            if (e != cudaSuccess) log::error("basalt ple", "waiting for the device failed (%s): the n-gram table keeps its GPU memory", cudaGetErrorString(e));
+            return e == cudaSuccess;
+        };
         p.lent = [](int64_t d) { d >= 0 ? core::LentMemory::get().add((uint64_t) d) : core::LentMemory::get().sub((uint64_t) -d); };
-        p.rest = [c] { c->rest(); };
+        p.rest = [c] { c->file.close(); };
         return p;
     }
     std::shared_ptr<Card> card;
@@ -148,6 +159,14 @@ bool ple_loan_open(PleTable& table, ngram::LoanOptions o, std::string& why) {
     c->rows_offset = table.copy_offset();
     c->reserved = c->whole(table.table_bytes());
     c->handles.assign((size_t) ((table.table_bytes() + c->piece - 1) / c->piece), 0);
+    if (cudaHostAlloc((void**) &c->buffer, kReadBytes + 3 * kPage, cudaHostAllocDefault) != cudaSuccess ||
+        cudaMalloc(&c->spot, (size_t) kPage) != cudaSuccess ||
+        cudaStreamCreateWithFlags(&c->stream, cudaStreamNonBlocking) != cudaSuccess ||
+        cudaStreamCreateWithFlags(&c->look_stream, cudaStreamNonBlocking) != cudaSuccess) {
+        (void) cudaGetLastError();
+        why = "no page-locked RAM or no stream to read the table with";
+        return false;
+    }
     c->base = core::vmm::reserve(c->reserved);
     if (c->base == nullptr) { why = "no address range for the table"; return false; }
     table.set_loan(std::make_unique<Loan>(table.rows(), table.row_bytes(), o, std::move(c)));

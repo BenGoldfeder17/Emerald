@@ -22,11 +22,13 @@ enum class LentAsk {
     Take,      ///< it is taken next
     Ready,     ///< that much is taken soon, in parts that ask again each: one give-back instead of one a part
     Refused,   ///< the driver just said it has none, whatever it reports as free
+    Host,      ///< not device memory: what the host can commit, where device memory is charged there too (Windows)
 };
 
 class LentMemory {
 public:
-    /// Gives back what is needed for `bytes` more to be taken.  Returns once the memory is the device's again.
+    /// Gives back what is needed for `bytes` more to be taken.  Returns once the memory is the device's again, on the thread
+    /// that captures graphs and launches work; from another one it comes soon after (ngram::TableLoan::want).
     using Give = void (*)(void* self, uint64_t bytes, LentAsk how);
 
     static LentMemory& get() {
@@ -79,5 +81,22 @@ private:
 inline void device_memory_wanted(uint64_t bytes) { LentMemory::get().wanted(bytes, LentAsk::Take); }
 /// They are about to be taken in parts, each of which says so itself.
 inline void device_memory_expected(uint64_t bytes) { LentMemory::get().wanted(bytes, LentAsk::Ready); }
+/// `need` bytes of what the host can commit are wanted and `have` are there: whether lent device memory makes up the rest, which
+/// is then given back, or soon will be when this is not the engine's thread.  False, and nothing given, where it is too little.
+inline bool lent_memory_covers(uint64_t need, uint64_t have) {
+    if (need <= have || LentMemory::get().bytes() < need - have) return false;
+    LentMemory::get().wanted(need, LentAsk::Host);
+    return true;
+}
+/// `take`, which returns whether it got `bytes` of device memory: said first, and tried once more when it was refused while a
+/// holder has some.
+template <class Take>
+bool take_device_memory(uint64_t bytes, Take&& take) {
+    device_memory_wanted(bytes);
+    if (take()) return true;
+    if (LentMemory::get().bytes() == 0) return false;
+    LentMemory::get().wanted(bytes, LentAsk::Refused);
+    return take();
+}
 
 }  // namespace basalt::core

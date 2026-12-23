@@ -174,9 +174,10 @@ releases it. Set the limit to zero to skip caching.
   makes 2 GiB free beside the reserve, or as much as they took if that is more, and takes nothing back for five minutes; it looks twice a second, so what a program takes at once
   beyond the free memory lands in Windows' RAM first. `POST /v1/vram` ([running](../running.md#lending-vram-post-v1vram)) takes the table's part before any expert's.
   The engine's log reports free memory as if the table were not there, and the text is the same wherever a row comes from.
-  `nvidia-smi` shows up to 10.7 GiB more in use. Windows counts GPU memory against RAM plus page file, so a page file Windows manages can
-  grow by as much; the table stops where less than 4 GiB of that would stay free for other programs, and goes back below 2 GiB.
-  `--ple-io direct` turns all this off.
+  `nvidia-smi` shows up to 10.7 GiB more in use. Windows counts GPU memory against RAM plus page file: the table leaves 8 GiB of that
+  free for other programs, for which a page file Windows manages can grow, and where it cannot, pieces go back when less than 7 GiB are left.
+  What the engine itself needs of it comes from the table as well. After five minutes without a request the whole table goes back, and it
+  returns with the next request. `--ple-io direct` turns all this off.
 - **RAM for reading prompts:** the rows of the n-gram table pass through two page-locked buffers as the table stores them,
   72 bytes a row, and are decoded on the card. The buffers hold the longest chunk of a read: 36 MiB in all where chunks
   are 16,384 tokens, as on one card that holds every expert (2 MiB more where free GPU memory holds the table meanwhile), and

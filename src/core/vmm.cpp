@@ -66,11 +66,12 @@ CUmemAllocationProp device_prop(int dev) {
 /// cuMemCreate on `dev`, with the memory a holder keeps only until it is wanted (LentMemory) given back first.
 CUresult create_wanted(CUmemGenericAllocationHandle* h, uint64_t bytes, int dev) {
     const CUmemAllocationProp prop = device_prop(dev);
-    device_memory_wanted(bytes);
-    const CUresult r = fns().create(h, (size_t) bytes, &prop, 0);
-    if (r != CUDA_ERROR_OUT_OF_MEMORY || LentMemory::get().bytes() == 0) return r;
-    LentMemory::get().wanted(bytes, LentAsk::Refused);
-    return fns().create(h, (size_t) bytes, &prop, 0);
+    CUresult r = CUDA_SUCCESS;
+    (void) take_device_memory(bytes, [&] {   // (another error than a refusal is no reason to try again)
+        r = fns().create(h, (size_t) bytes, &prop, 0);
+        return r != CUDA_ERROR_OUT_OF_MEMORY;
+    });
+    return r;
 }
 }  // namespace
 

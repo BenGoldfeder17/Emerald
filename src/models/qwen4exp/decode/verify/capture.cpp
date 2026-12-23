@@ -68,7 +68,7 @@ bool Verifier::ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err) 
     PleTable& table = *ss_->ple.table;
     if (ple_loan_ == nullptr) return table.gather_batch(rows, (size_t) R, h_ple_, err);
     const size_t n = (size_t) R * PLE_N_HEADS;
-    if (ple_hold_.owns_lock()) ple_hold_.unlock();
+    ple_hold_.end();   // (the window before has finished: this one's row numbers go where its kernel read its own)
     ple_hold_ = ple_loan_->reading();
     const uint32_t first = ple_loan_->first_row();
     h_ple_sel_[0] = first;
@@ -76,7 +76,7 @@ bool Verifier::ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err) 
     std::fill(h_ple_sel_ + 1 + n, h_ple_sel_ + 1 + (size_t) Rb * PLE_N_HEADS, basalt::ngram::TableLoan::kNone);   // zeros
     if (basalt::ngram::TableLoan::below(rows, n, first, ple_left_.data()) == 0) return true;
     if (table.gather_batch(ple_left_.data(), (size_t) R, h_ple_, err)) return true;
-    ple_hold_.unlock();
+    ple_hold_.launched();
     return false;
 }
 

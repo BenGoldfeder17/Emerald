@@ -725,9 +725,9 @@ private:
     basalt::kernels::PleDev ple_loan_dev_{};
     uint32_t* h_ple_sel_ = nullptr; uint32_t* m_ple_sel_ = nullptr;
     std::vector<uint32_t> ple_left_;
-    std::shared_lock<std::shared_mutex> ple_hold_;   ///< from the look-up until the window needs nothing more of the host
+    basalt::ngram::TableLoan::Reading ple_hold_;     ///< from the look-up until the window has finished
     /// The window's rows (`rows` of R tokens; the graph reads Rb) for its PLE block, on the host as far as the card lacks
-    /// them.  On success the caller launches or releases the window and then drops `ple_hold_`.
+    /// them.  On success the caller launches or releases the window, then says so to `ple_hold_`, and ends it with the window.
     bool ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err);
     /// The same before the window is launched, where the card has the whole table: true when nothing is left to gather, and
     /// the window can be launched with its flags up.

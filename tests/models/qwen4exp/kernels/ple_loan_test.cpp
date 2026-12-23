@@ -1,7 +1,7 @@
 // ple_loan_test - the n-gram table in GPU memory nobody else wants (kernels/ple_loan.hpp), on a real device: the rows the card
 // reads there and those the host brings give the host's bits, whatever part is there, stored rows and FP32 ones; the memory
-// is counted as free and comes back when the driver's functions take some; and nothing changes while pieces come and go under
-// a reader.  A synthetic table of 160 MiB, no model; exit 77 without a CUDA device or with too little free memory.
+// is counted as free and comes back when the driver's functions take some; nothing changes while pieces come and go under
+// a reader; and the loan's own thread, which fills and gives back meanwhile, ends no graph capture.  A synthetic table of 160 MiB, no model; exit 77 without a CUDA device or with too little free memory.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/models/qwen4exp/kernels/ple_loan.hpp"
@@ -106,8 +106,8 @@ struct Reader {
         std::string err;
         for (uint32_t& r : rows) r = (uint32_t) (rng() % kRows);
         if (!table.gather_rows(rows.data(), tokens, want.data(), err)) return false;
+        auto hold = table.loan()->reading();   // until the kernel has read the rows
         {
-            const auto hold = table.loan()->reading();
             sel[0] = table.loan()->first_row();
             std::copy(rows.begin(), rows.end(), sel + 1);
             const size_t below = TableLoan::below(rows.data(), n, sel[0], left.data());
@@ -115,6 +115,7 @@ struct Reader {
             if (below > 0 && !(packed ? table.gather_packed(left.data(), tokens, host, err)
                                       : table.gather_rows(left.data(), tokens, reinterpret_cast<float*>(host), err))) return false;
             k::ple_dev_select_rows(d, static_cast<const uint32_t*>(sel_dev), host_dev, packed, n, out, stream);
+            hold.launched();
         }
         return cudaStreamSynchronize(stream) == cudaSuccess &&
                cudaMemcpy(got.data(), out, got.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess &&
@@ -129,6 +130,81 @@ uint64_t free_now(bool lent) {
     return f;
 }
 
+// A slot's first windows as the engine makes them: memory taken and announced, then graphs captured, while the loan's thread
+// fills, looks at the free memory and gives pieces back.  Any wait for the whole device from that thread ends a capture.
+void captures_beside_its_thread(k::PleTable& table, Reader& reader) {
+    TableLoan& loan = *table.loan();
+    while (loan.held_bytes() > 0) loan.want(64ull << 20, basalt::core::LentAsk::Refused);
+    uint8_t* scratch = nullptr;
+    cudaStream_t cs = nullptr;
+    if (cudaMalloc((void**) &scratch, 1 << 20) != cudaSuccess || cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking) != cudaSuccess) {
+        check("buffers for the captures", false);
+        return;
+    }
+    loan.start();
+    int captures = 0, failed = 0, wrong = 0, times_full = 0, times_given = 0;
+    std::string why;
+    void* foreign = nullptr;
+    bool was_full = false;
+    size_t card = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+    for (int round = 0; seconds() < 12.0; ++round) {
+        if (round % 8 == 0) loan.want(1 << 20, basalt::core::LentAsk::Take);
+        for (int i = 0; i < 12; ++i) {
+            cudaGraph_t g = nullptr;
+            cudaGraphExec_t x = nullptr;
+            cudaError_t e = cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal);
+            for (int n = 0; e == cudaSuccess && n < 200; ++n) e = cudaMemsetAsync(scratch + n * 4096, n, 4096, cs);
+            const cudaError_t end = cudaStreamEndCapture(cs, &g);
+            if (e == cudaSuccess) e = end;
+            if (e == cudaSuccess) e = cudaGraphInstantiate(&x, g, 0);
+            if (g) cudaGraphDestroy(g);
+            if (x) cudaGraphExecDestroy(x);
+            ++captures;
+            if (e != cudaSuccess) {
+                ++failed;
+                why = cudaGetErrorString(e);
+                (void) cudaGetLastError();
+            }
+        }
+        if (!reader.window(round % 2 == 0, card)) ++wrong;
+        // another program takes memory each time the table is there, and gives it back when pieces have gone
+        const bool full = loan.full();
+        times_full += full && !was_full ? 1 : 0;
+        was_full = full;
+        if (full && foreign == nullptr) {
+            if (cudaMalloc(&foreign, 700ull << 20) != cudaSuccess) foreign = nullptr;
+            else (void) cudaMemset(foreign, 0, 700ull << 20);
+        } else if (!full && foreign != nullptr && loan.held_bytes() < table.table_bytes()) {
+            ++times_given;
+            (void) cudaFree(foreign);
+            foreign = nullptr;
+        }
+    }
+    if (foreign != nullptr) (void) cudaFree(foreign);
+    loan.stop();
+    std::printf("INFO %d captures, %d failed (%s); the table was there %d times and gave way %d times\n", captures, failed, why.c_str(), times_full,
+                times_given);
+    check("no capture is ended by the loan's thread", failed == 0 && captures > 200);
+    check("the rows are the host's bits meanwhile", wrong == 0);
+    check("it filled and gave back beside them", times_full >= 2 && times_given >= 1);
+
+    // nobody reads for `idle_s`: the thread gives everything back, and the next reader brings it back
+    loan.start();
+    const auto within = [&](double s, auto&& ok) {
+        const auto from = std::chrono::steady_clock::now();
+        while (!ok() && std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() < s) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return ok();
+    };
+    check("the table returns", within(5, [&] { return reader.window(true, card) && loan.full(); }));
+    check("a table nobody reads goes back", within(8, [&] { return loan.held_bytes() == 0; }));
+    check("and is there again with the next reader", within(5, [&] { return reader.window(true, card) && loan.full(); }) && reader.window(true, card) && card == reader.n);
+    loan.stop();
+    cudaStreamDestroy(cs);
+    (void) cudaFree(scratch);
+}
+
 void run(const std::string& path) {
     k::PleTable table;
     std::string err, note;
@@ -139,6 +215,13 @@ void run(const std::string& path) {
     o.calm_s = 0;
     o.keep = free_now(false) - (160ull << 20) - 2 * o.slack - (64ull << 20);   // room for the table and little more
     o.least = o.keep;
+    o.host_keep = 1ull << 30;   // (what else runs on this machine is not the test's matter)
+    o.host_low = 512ull << 20;
+    o.others_calm_s = 0.3;
+    o.others_room = 256ull << 20;
+    o.own_s = 0.2;
+    o.take_s = 0.05;
+    o.idle_s = 3;
     if (!k::ple_loan_open(table, o, why)) {
         if (table.copy_path().empty() || !table.reads_bypass_cache() || !basalt::core::vmm::supported()) std::printf("SKIP: %s (%s)\n", why.c_str(), note.c_str());
         else check("a loan: " + why, false);
@@ -175,7 +258,7 @@ void run(const std::string& path) {
     // pieces come and go under a reader
     std::atomic<bool> stop{false};
     std::atomic<int> gone{0}, came{0};
-    std::thread mover([&] {
+    std::thread mover([&] {   // (this loan was not started, so it takes every thread for its owner)
         (void) cudaSetDevice(0);
         std::mt19937 rng(5);
         while (!stop) {
@@ -196,6 +279,7 @@ void run(const std::string& path) {
     mover.join();
     std::printf("INFO %d windows, %d with rows from both sides, %d pieces came, %d takes\n", windows, mixed, came.load(), gone.load());
     check("pieces come and go under a reader: the host's bits", bad == 0 && windows > 20 && mixed > 0 && gone > 3 && came > 3);
+    captures_beside_its_thread(table, small);
 }
 }  // namespace
 
