@@ -55,20 +55,29 @@ struct Card {
         if (spot != nullptr) cudaFree(spot);
         for (cudaStream_t s : {stream, look_stream})
             if (s != nullptr) cudaStreamDestroy(s);
+        for (size_t i = 0; i < handles.size(); ++i)   // what the driver kept before
+            if (handles[i] != 0) (void) drop(i * piece, std::min(piece, reserved - i * piece));
         if (base != nullptr) core::vmm::release_range(base, reserved);
     }
     uint64_t whole(uint64_t bytes) const { return (bytes + gran - 1) / gran * gran; }
 
     bool back(uint64_t off, uint64_t bytes) {
+        if (handles[off / piece] != 0) return true;   // the driver kept it when it was to go
         const core::LentMemory::Own own;
         unsigned long long h = core::vmm::map(base + off, whole(bytes));
         handles[off / piece] = h;
         return h != 0;
     }
-    void drop(uint64_t off, uint64_t bytes) {
+    bool drop(uint64_t off, uint64_t bytes) {
         unsigned long long& h = handles[off / piece];
-        if (h != 0) core::vmm::unmap(base + off, whole(bytes), h);
+        if (h == 0) return true;
+        if (!core::vmm::unmap(base + off, whole(bytes), h)) {   // (it says why)
+            log::warn("basalt ple", "%.0f MiB of GPU memory the n-gram table gave back stay in use: the driver did not take them. They are "
+                      "used again when the table returns", (double) whole(bytes) / 1048576.0);
+            return false;   // still mapped: `back` finds it
+        }
         h = 0;
+        return true;
     }
     bool fail(const std::string& what) {
         if (!told) log::warn("basalt ple", "the n-gram table was not read into free GPU memory (%s): its rows come from the SSD", what.c_str());
@@ -127,7 +136,7 @@ struct Loan : ngram::TableLoan {
         p.enter = [c] { (void) cudaSetDevice(c->device); };
         p.back = [c](uint64_t off, uint64_t n) { return c->back(off, n); };
         p.fill = [c](uint64_t off, uint64_t n) { return c->fill(off, n); };
-        p.drop = [c](uint64_t off, uint64_t n) { c->drop(off, n); };
+        p.drop = [c](uint64_t off, uint64_t n) { return c->drop(off, n); };
         p.free_bytes = [c] { return c->free_bytes(); };
         p.look = [c] { c->look(); };
         p.host_free = [] { return platform::free_commit(); };

@@ -4,6 +4,7 @@
 #include "basalt/log.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <utility>
 
 namespace basalt::ngram {
@@ -22,7 +23,9 @@ std::chrono::steady_clock::duration seconds(double s) {
 
 TableLoan::TableLoan(uint64_t n_rows, uint32_t row_bytes, LoanOptions options, LoanOps ops)
     : n_rows_(n_rows), row_bytes_(row_bytes), bytes_(n_rows * row_bytes), o_(options), ops_(std::move(ops)),
-      first_row_((uint32_t) n_rows), keep_(options.keep), least_(options.least), started_at_(Clock::now()), from_(bytes_) {}
+      first_row_((uint32_t) n_rows), keep_(options.keep), least_(options.least), started_at_(Clock::now()), from_(bytes_) {
+    going_.reserve(16);
+}
 
 TableLoan::~TableLoan() {
     stop();
@@ -89,31 +92,32 @@ uint64_t TableLoan::raise(uint64_t bytes) {
     return to - old;
 }
 
-void TableLoan::drop_going() {
+uint64_t TableLoan::drop_going() {
+    if (going_.empty()) return 0;
+    uint64_t freed = 0;
     for (const Going& g : going_) {
         for (uint64_t at = g.from; at < g.to;) {
             const uint64_t end = std::min(bytes_, (at / o_.piece + 1) * o_.piece);
-            ops_.drop(at, end - at);
+            // off the count before it is free: the engine may read the free memory at this moment
+            held_.fetch_sub(end - at);
+            ops_.lent(-(int64_t) (end - at));
+            if (ops_.drop(at, end - at)) freed += end - at;
             at = end;
         }
-        held_.fetch_sub(g.to - g.from);
-        ops_.lent(-(int64_t) (g.to - g.from));
     }
-    if (going_.empty()) return;
     going_.clear();
     gave_ = true;
     room_at_ = {};
     gave_at_ = Clock::now();
+    return freed;
 }
 
 uint64_t TableLoan::give_back(uint64_t bytes) {
-    const uint64_t before = held_.load();
     uint64_t going = 0;
     for (const Going& g : going_) going += g.to - g.from;   // the thread's: nobody's either
     if (bytes > going) (void) raise(bytes - going);
     if (going_.empty() || !ops_.settle()) return 0;   // the device failed: its memory stays where work may still read it
-    drop_going();
-    return before - held_.load();
+    return drop_going();
 }
 
 uint64_t TableLoan::retire(uint64_t bytes) {
@@ -131,7 +135,7 @@ uint64_t TableLoan::retire(uint64_t bytes) {
         std::this_thread::sleep_for(i < 20 ? std::chrono::microseconds(100) : std::chrono::microseconds(1000));
     }
     const std::lock_guard<std::mutex> lk(take_mu_);
-    drop_going();   // unless the owner has
+    (void) drop_going();   // unless the owner has
     moved_ = true;
     return gone;
 }
@@ -228,9 +232,7 @@ bool TableLoan::fill_next() {
         at = (from_ - 1) / o_.piece * o_.piece;
         // twice the slack above the margin: what a take gave back is not filled again until something else freed memory
         if (ops_.free_bytes() < keep_ + 2 * o_.slack + (end - at)) return false;
-        ops_.lent((int64_t) (end - at));
         if (!ops_.back(at, end - at)) {
-            ops_.lent(-(int64_t) (end - at));
             gave_at_ = t;   // the driver has less than it says: not again at once
             return false;
         }
@@ -239,17 +241,24 @@ bool TableLoan::fill_next() {
         spoiled_ = false;
         room_at_ = {};
     }
-    const bool ok = ops_.fill(at, end - at);
+    bool ok = false;
+    std::exception_ptr thrown;
+    try {
+        ok = ops_.fill(at, end - at);
+    } catch (...) {
+        thrown = std::current_exception();
+    }
     const std::lock_guard<std::mutex> lk(take_mu_);
     filling_ = false;
     if (ok && !spoiled_) {
+        ops_.lent((int64_t) (end - at));
         set_from(at);   // the bytes are there: a reader may see them from now on
         return true;
     }
-    ops_.drop(at, end - at);   // no reader ever saw the piece
     held_.fetch_sub(end - at);
-    ops_.lent(-(int64_t) (end - at));
+    (void) ops_.drop(at, end - at);   // no reader ever saw the piece
     if (!ok) gave_at_ = Clock::now();
+    if (thrown) std::rethrow_exception(thrown);
     return false;
 }
 
@@ -292,7 +301,11 @@ void TableLoan::idle_rule() {
     asleep_read_ = read;
     uint64_t gave = 0;
     // a few pieces at a time: whoever comes now keeps what is left
-    while (!stop_ && held_bytes() > 0 && read_at_ns_.load(std::memory_order_relaxed) == read) gave += retire(8 * o_.piece);
+    while (!stop_ && held_bytes() > 0 && read_at_ns_.load(std::memory_order_relaxed) == read) {
+        const uint64_t went = retire(8 * o_.piece);
+        if (went == 0) break;   // what is left waits for the owner, whose wait for the device failed
+        gave += went;
+    }
     gave_ = false;   // it returns as after the start, beside the request that wakes it
     if (gave > 0)
         basalt::log::info("basalt ple", "the n-gram table gave its %.2f GiB of GPU memory back: no request for %.0f s; it returns with the next one",
@@ -329,46 +342,55 @@ void TableLoan::let_prompts_read() {
 
 void TableLoan::run() {
     ops_.enter();
-    Clock::time_point began{}, last{};   // a filling: its first piece, and the end of its last one so far
-    uint64_t had = 0;
-    for (;;) {
-        let_prompts_read();
-        ease();
-        const Clock::time_point t0 = Clock::now();
-        const uint64_t before = held_bytes();
-        // Beside requests the first filling goes on, slowly; what conversations took back returns when it is quiet.
-        const auto since_read = [this] {
-            return Clock::duration(Clock::now().time_since_epoch().count() - read_at_ns_.load(std::memory_order_relaxed));
-        };
-        const bool more = !(gave_ && since_read() < kQuiet) && fill_next();
-        const Clock::time_point t1 = Clock::now();
-        if (more) {
-            if (began == Clock::time_point{}) {
-                began = t0;
-                had = before;
-            }
-            last = t1;
+    while (!stop_) {
+        try {
+            turn();
+        } catch (const std::exception& e) {   // most likely no RAM: the table is the first thing to do without
+            if (Clock::now() >= others_until_)
+                basalt::log::warn("basalt ple", "filling free GPU memory with the n-gram table stops for %.0f s (%s): the rows that are not "
+                                  "there come from the SSD", o_.others_calm_s, e.what());
+            others_until_ = Clock::now() + seconds(o_.others_calm_s);
+            std::unique_lock<std::mutex> lk(run_mu_);
+            run_cv_.wait_for(lk, kLook, [this] { return stop_.load(); });
         }
-        // (a take of the engine stops it for a moment only: one line for all of it)
-        if (began != Clock::time_point{} && (full() || (!more && t1 - last > kQuiet))) {
-            basalt::log::info("basalt ple", "%.2f GiB of the n-gram table read into free GPU memory in %.1f s: %.2f of its %.2f GiB "
-                              "are there now, until something else wants the memory", gib(held_bytes() - std::min(had, held_bytes())),
-                              std::chrono::duration<double>(last - began).count(), gib(held_bytes()), gib(bytes_));
-            began = {};
+    }
+}
+
+void TableLoan::turn() {
+    let_prompts_read();
+    ease();
+    const Clock::time_point t0 = Clock::now();
+    const uint64_t before = held_bytes();
+    // Beside requests the first filling goes on, slowly; what conversations took back returns when it is quiet.
+    const auto since_read = [this] {
+        return Clock::duration(Clock::now().time_since_epoch().count() - read_at_ns_.load(std::memory_order_relaxed));
+    };
+    const bool more = !(gave_ && since_read() < kQuiet) && fill_next();
+    const Clock::time_point t1 = Clock::now();
+    if (more) {
+        if (fill_from_ == Clock::time_point{}) {
+            fill_from_ = t0;
+            fill_had_ = before;
         }
+        fill_to_ = t1;
+    }
+    // (a take of the engine stops it for a moment only: one line for all of it)
+    if (fill_from_ != Clock::time_point{} && (full() || (!more && t1 - fill_to_ > kQuiet))) {
+        const uint64_t held = held_bytes();
+        basalt::log::info("basalt ple", "%.2f GiB of the n-gram table read into free GPU memory in %.1f s: %.2f of its %.2f GiB "
+                          "are there now, until something else wants the memory", gib(held - std::min(fill_had_, held)),
+                          std::chrono::duration<double>(fill_to_ - fill_from_).count(), gib(held), gib(bytes_));
+        fill_from_ = {};
+    }
+    if (!more || full()) {
+        ops_.rest();
+        const bool taken = !full() && takes_.load() != looked_takes_;   // the engine takes memory: soon again
         std::unique_lock<std::mutex> lk(run_mu_);
-        if (!more || full()) {
-            lk.unlock();
-            ops_.rest();
-            lk.lock();
-            const bool taken = !full() && takes_.load() != looked_takes_;   // the engine takes memory: soon again
-            run_cv_.wait_for(lk, taken ? seconds(o_.take_s) : Clock::duration(kLook), [this] { return stop_ || asked_.load() > 0; });
-        } else {
-            // a fifth of the time then: the SSD and the memory bus are the requests' first
-            if (since_read() < kActive)
-                run_cv_.wait_for(lk, std::min<Clock::duration>(4 * (t1 - t0), std::chrono::milliseconds(250)), [this] { return stop_ || asked_.load() > 0; });
-        }
-        if (stop_) return;
+        run_cv_.wait_for(lk, taken ? seconds(o_.take_s) : Clock::duration(kLook), [this] { return stop_ || asked_.load() > 0; });
+    } else if (since_read() < kActive) {
+        // a fifth of the time then: the SSD and the memory bus are the requests' first
+        std::unique_lock<std::mutex> lk(run_mu_);
+        run_cv_.wait_for(lk, std::min<Clock::duration>(4 * (t1 - t0), std::chrono::milliseconds(250)), [this] { return stop_ || asked_.load() > 0; });
     }
 }
 
