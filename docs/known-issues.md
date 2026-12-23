@@ -12,25 +12,10 @@ Faults with a clear next step.
 - **What happens:** Windows counts GPU memory against RAM plus page file. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load. A refusal while Emerald saves a conversation or reads a picture no longer stops it, but one in the reply's own work still ends the engine, which is then started again. We tested this with simulated refusals only.
 - **Until then:** let Windows manage the size of the page file and keep space free on that drive (it was 52 GB on our laptop). The installer warns when the page file is too small.
 
-### <a id="cascade3-booleans"></a>Cascade-3 sends yes and no to a tool as text
-- **Affects:** Cascade-3 with tools that have a true-or-false parameter
-- **What happens:** the model writes `True` and `False`, and the server passes them on as the texts `"True"` and `"False"` instead of `true` and `false`. A program that checks the arguments can refuse the call.
-- **Until then:** let your tool accept these two texts, or use another model.
-
-### <a id="old-picture"></a>An unreadable video or document earlier in a chat makes every later message fail
-- **Affects:** chats that hold a video or a PDF as a link or a file path; also chats with pictures that go on with a text-only model
-- **What happens:** an old picture that can no longer be read is now left out with a note. For videos and documents the server still refuses every new message (read in the code). A model without image input refuses every message of a chat that holds a picture.
-- **Until then:** remove the video, document or picture from the conversation, or start a new chat.
-
 ### <a id="qwen38-27b-conversations"></a>Qwen3.8-27B reads a very long conversation again when it had to leave GPU memory
 - **Affects:** Qwen3.8-27B with conversations of more than about 115,000 tokens
 - **What happens:** a conversation of that size is too large for the queue that writes to the disk, so it is dropped when another one needs its place. The next question reads all of it again: 241 seconds for 246,000 tokens.
 - **Until then:** keep one long conversation at a time with this model, or use Qwen4 for them.
-
-### <a id="mtp-drafter"></a>Qwen4 with `"drafter": "mtp"` is slow on new text at the installed settings
-- **Affects:** Qwen4, only if you set `drafter` to `mtp` by hand
-- **What happens:** with `"spec": 64`, which the installer writes, this drafter's proposals are not used. New text ran at 71 to 72 tokens a second, against 187 to 189 with `"spec": 32`. Version 1.2.0 does the same.
-- **Until then:** set `"spec": 32` beside `"drafter": "mtp"`, or leave `drafter` out.
 
 ## Limits for now
 How this version works. Some of it will get better, some comes with the model or the laptop.
@@ -120,10 +105,10 @@ How this version works. Some of it will get better, some comes with the model or
 - **What happens:** the Start Emerald window names the program and says what to do. Emerald does not move to another port by itself.
 - **Until then:** close that program, or change `"port"` under `"server"` in `basalt_config.json`. The installer keeps the change.
 
-### <a id="video"></a>Video input is a separate download, and upright phone clips arrive on their side
+### <a id="video"></a>Video input is a separate download
 - **Affects:** both Qwen4 models, Muse and Qwen3.8-27B
-- **What happens:** the installer fetches FFmpeg (57 MB) only when you ask for it with `-WithVideo` or in the advanced settings. The rotation that a phone writes into a clip is not read. We tested MP4 clips of up to 60 seconds.
-- **Until then:** turn a clip before you send it, or send single frames as pictures.
+- **What happens:** the installer fetches FFmpeg (57 MB) only when you ask for it with `-WithVideo` or in the advanced settings. We tested MP4 clips of up to 60 seconds.
+- **Until then:** run the installer again with `-WithVideo`, or send single frames as pictures.
 
 ### <a id="benchmark"></a>No community benchmark row for Mistral 5 on a 64 GB laptop
 - **Affects:** `basalt-bench --community` with Mistral 5

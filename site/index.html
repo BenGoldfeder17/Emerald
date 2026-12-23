@@ -568,8 +568,6 @@ for part in answer:
       <!-- known-issues-top:start -->
 <ul class="ki-top">
   <li><a href="known-issues/#memory-limit">Emerald can still stop when Windows runs out of RAM plus page file</a><p>Windows counts GPU memory against RAM plus page file. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load. A refusal while Emerald saves a conversation or reads a picture no longer stops it, but one in the reply&#x27;s own work still ends the engine, which is then started again. We tested this with simulated refusals only.</p></li>
-  <li><a href="known-issues/#cascade3-booleans">Cascade-3 sends yes and no to a tool as text</a><p>The model writes <code>True</code> and <code>False</code>, and the server passes them on as the texts <code>&quot;True&quot;</code> and <code>&quot;False&quot;</code> instead of <code>true</code> and <code>false</code>. A program that checks the arguments can refuse the call.</p></li>
-  <li><a href="known-issues/#old-picture">An unreadable video or document earlier in a chat makes every later message fail</a><p>An old picture that can no longer be read is now left out with a note. For videos and documents the server still refuses every new message (read in the code). A model without image input refuses every message of a chat that holds a picture.</p></li>
   <li><a href="known-issues/#qwen38-27b-conversations">Qwen3.8-27B reads a very long conversation again when it had to leave GPU memory</a><p>A conversation of that size is too large for the queue that writes to the disk, so it is dropped when another one needs its place. The next question reads all of it again: 241 seconds for 246,000 tokens.</p></li>
 </ul>
 <!-- known-issues-top:end -->
