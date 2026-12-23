@@ -262,7 +262,7 @@ void Runtime::start_guard() {
         // The tier's figures leave the engine on report_conversations()'s line and nowhere else, so a conversation this
         // wrote to the disk tier is invisible to the server until some later, unrelated event reports.
         if (to_disk > 0) report_conversations();
-        if (const size_t pooled = basalt::core::CheckpointBytes::allocator_type::release_pooled(); pooled > 0)
+        if (const size_t pooled = basalt::core::CheckpointBytes::allocator_type::release_pooled() + (size_t) release_unused(); pooled > 0)
             basalt::log::info("basalt serve", "RAM guard at start: freed %zu MiB of checkpoint blocks kept for reuse",
                               pooled >> 20);
         const uint64_t before = basalt::platform::available_memory();
@@ -311,12 +311,43 @@ void Runtime::clear_conversation_cache() {
     report_conversations();
 }
 
+uint64_t Runtime::release_unused() {
+    uint64_t n = basalt::core::CheckpointBytes::allocator_type::release_free(1);
+    basalt::model::ModelSession& s = slot_session(0);
+    if (const uint64_t held = s.image_weights_held(); held > 0) {
+        s.image_weights_release();
+        n += held;
+    }
+    return n;
+}
+
+bool Runtime::expire_image_weights() {
+    basalt::model::ModelSession& s = slot_session(0);
+    const uint64_t held = s.image_weights_held();
+    if (held == 0) return false;
+    if (last_picture && std::chrono::duration<double>(Clock::now() - *last_picture).count() < kImageWeightsIdle) return true;
+    s.image_weights_release();
+    basalt::log::info("basalt serve", "image encoder: no picture for %.0f minutes, %llu MiB of RAM given back",
+                      kImageWeightsIdle / 60, (unsigned long long) (held >> 20));
+    return false;
+}
+
 void Runtime::shed_if_low() {
     if (basalt::platform::ram_guard_level() == basalt::platform::RamLevel::Ok && !basalt::platform::ram_guard_commit_low()) {
         park_shed_drop_.reset();
         return;
     }
     const uint64_t drop = basalt::platform::ram_guard_drops();
+    // what nothing uses goes first: it costs no conversation, and with it the RAM may be back above the floor
+    if (drop != unused_drop) {
+        unused_drop = drop;
+        if (const uint64_t freed = release_unused(); freed > 0) {
+            const uint64_t avail = basalt::platform::available_memory();
+            basalt::log::info("basalt serve", "RAM guard: %llu MiB of unused checkpoint blocks and image weights given back, "
+                              "%llu MiB free now", (unsigned long long) (freed >> 20), (unsigned long long) (avail >> 20));
+            if (!basalt::platform::ram_guard_commit_low() && avail >= untiered_park_floor()) return;
+        }
+    }
     if (shed_park_pool()) park_shed_drop_ = drop;
     if (park_shed_drop_ == drop) {
         basalt::core::Admission room;
@@ -477,6 +508,7 @@ bool Runtime::capture_check(basalt::model::ModelSession& s, int64_t to, ConvChec
             c.imgs = std::move(imgs);
             r = kept ? s.tail_state(to, rs) : s.running_state(to, true, rs);
             if (!r.ok()) return;
+            check_room(rs.bytes());
             c.state_a.resize(rs.bytes());
             seg.push_back({c.state_a.data() + rs.head.size(), rs.regions});
         }))
@@ -616,32 +648,63 @@ void Runtime::trim_check_pool() {
     (void) basalt::platform::with_host_memory([&] { trim_check_pool_now(); });
 }
 
+std::vector<std::vector<ConvCheckpoint>*> Runtime::check_chains() {
+    std::vector<std::vector<ConvCheckpoint>*> chains{&checks};
+    if (solo_out != nullptr) chains.push_back(&solo_out->checks);
+    for (BSlot& s : bs) chains.push_back(&s.checks);
+    return chains;
+}
+
+bool Runtime::drop_oldest_check(bool keep_roots) {
+    const std::vector<std::vector<ConvCheckpoint>*> chains = check_chains();
+    std::vector<std::vector<uint64_t>> stamps(chains.size());
+    for (size_t i = 0; i < chains.size(); ++i)
+        for (const ConvCheckpoint& k : *chains[i]) stamps[i].push_back(k.used);
+    const auto [chain, at] = basalt::program::conv_cache::pool_victim(stamps);
+    if (chain == chains.size() || (keep_roots && at == 0)) return false;
+    std::vector<ConvCheckpoint>& ch = *chains[chain];
+    if (ckd_inflight(ch[at].state_a.data())) {
+        ckd_finish();   // a failed save drops its own checkpoint: the caller looks again
+        return true;
+    }
+    ch.erase(ch.begin() + (std::ptrdiff_t) at);
+    return true;
+}
+
 void Runtime::trim_check_pool_now() {
     if (checks_read) return;
-    for (;;) {   // the pool every chain shares: the solo session's, the one a request in another slot set aside, every slot's
-        std::vector<std::vector<ConvCheckpoint>*> chains{&checks};
-        if (solo_out != nullptr) chains.push_back(&solo_out->checks);
-        for (BSlot& s : bs) chains.push_back(&s.checks);
-        std::vector<std::vector<uint64_t>> stamps(chains.size());
+    const size_t most = basalt::program::conv_cache::pool_most(o.prompt_cache, o.batch);
+    for (;;) {
         size_t held = 0;
         uint64_t held_bytes = 0;
-        for (size_t i = 0; i < chains.size(); ++i) {
-            for (const ConvCheckpoint& k : *chains[i]) {
-                stamps[i].push_back(k.used);
-                held_bytes += state_bytes(k);
-            }
-            held += chains[i]->size();
+        for (const std::vector<ConvCheckpoint>* ch : check_chains()) {
+            for (const ConvCheckpoint& k : *ch) held_bytes += state_bytes(k);
+            held += ch->size();
         }
-        const size_t most = basalt::program::conv_cache::pool_most(o.prompt_cache, o.batch);
         if (held <= most && (check_bytes == 0 || held_bytes <= check_pool * check_bytes)) return;
-        const auto [chain, at] = basalt::program::conv_cache::pool_victim(stamps);
-        std::vector<ConvCheckpoint>& ch = *chains[chain];
-        if (ckd_inflight(ch[at].state_a.data())) {
-            ckd_finish();   // a failed save drops its own checkpoint: look again
-            continue;
-        }
-        ch.erase(ch.begin() + (std::ptrdiff_t) at);
+        if (!drop_oldest_check(false)) return;
     }
+}
+
+void Runtime::check_room(size_t bytes) {
+    if (checks_read) return;
+    size_t dropped = 0;
+    while (!basalt::core::CheckpointBytes::allocator_type::ready(bytes) && drop_oldest_check(true)) ++dropped;
+    if (dropped > 0)
+        basalt::log::info("basalt serve", "checkpoint pool: RAM is short for another block of %zu MiB, so %zu older checkpoint%s "
+                          "made room", (size_t) (check_bytes >> 20), dropped, dropped == 1 ? "" : "s");
+}
+
+void Runtime::grow_checks_ahead() {
+    constexpr size_t kSpare = 2;   // a save's block and the next one's
+    if (basalt::platform::ram_guard_level() != basalt::platform::RamLevel::Ok) return;
+    const auto t0 = Clock::now();
+    size_t made = 0;
+    while (made < kSpare && basalt::core::CheckpointBytes::allocator_type::grow_ahead(kSpare)) ++made;
+    if (made > 0)
+        basalt::log::info("basalt serve", "checkpoint pool: %zu more place%s made in %.0f ms, %zu MiB page-locked now", made,
+                          made == 1 ? "" : "s", std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
+                          basalt::core::CheckpointBytes::allocator_type::reserved_bytes() >> 20);
 }
 
 void Runtime::trace_error_dump() {

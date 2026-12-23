@@ -276,6 +276,13 @@ inline constexpr uint64_t kPromptFileReadBytes = 3584ull << 20;
 /// `pinned`) less ram_reserve().  `known` is false when the OS gives no reading (nothing is refused then).
 uint64_t ram_budget(bool* known = nullptr, bool pinned = true);
 
+/// RAM that `owner` takes later than the start (checkpoint blocks not made yet, an image encoder no picture has needed
+/// yet): conversations parked in RAM leave it free, so that it is there when it is needed. Replaces the owner's last
+/// figure; 0 ends its promise. Thread-safe; it takes no memory after the first call of an owner.
+void promise_ram(const void* owner, uint64_t bytes);
+/// The bytes of every promise.
+uint64_t promised_ram();
+
 /// Commit charge left below which the OS is asked whether it still commits memory: a few of the buffers a load or a
 /// request allocates.
 inline constexpr uint64_t kCommitFloor = 64ull << 20;

@@ -193,9 +193,14 @@ int resident_plan(Context& context) {
                                          " fits fewer than two checkpoints of this model (" +
                                          std::to_string((bytes + (1u << 20) - 1) >> 20) +
                                          " MiB each): raise it, or turn checkpoints off with --prompt-cache 0");
-            // each session's part, and the one a save fills before the least recently used leaves
+            // each session's part, and the one a save fills before the least recently used leaves. With every expert on
+            // the card no RAM copy is sized after this: their RAM is only held for the start's decisions, and the serve
+            // start makes the pool's blocks as checkpoints need them
+            const bool no_copy = stages.empty() && o.peer_devices.empty() && expert_total_bytes > 0 &&
+                                 cache_fill_bytes >= expert_total_bytes;
             for (size_t i = 0; ok && i < parts.size(); ++i)
-                ok = basalt::core::CheckpointBytes::allocator_type::reserve(parts[i], cb.keep, &basalt::core::kCheckpointPin);
+                ok = no_copy ? basalt::core::host_plan((size_t) parts[i] * cb.keep)
+                             : basalt::core::CheckpointBytes::allocator_type::reserve(parts[i], cb.keep, &basalt::core::kCheckpointPin);
         }
         if (!ok) return fatal_start_error("out of host memory for the prompt path's and the checkpoints' buffers");
     }

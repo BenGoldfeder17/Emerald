@@ -201,6 +201,13 @@ public:
     /// when it is on and holds no copy of them yet, the others are dropped), the checkpoint blocks kept for reuse are
     /// freed and the heap's free pages return to the OS. The checkpoints stay: a request may already resume from one.
     void shed_if_low();
+    /// With the image encoder's weights in RAM and no picture for kImageWeightsIdle: they go back to the OS. True while
+    /// they are still held, so that the idle loop looks again.
+    bool expire_image_weights();
+    /// How long the image encoder's weights stay in RAM after the last picture.
+    static constexpr double kImageWeightsIdle = 600;
+    std::optional<Clock::time_point> last_picture;
+    uint64_t unused_drop = 0;   ///< the guard's drop that release_unused last answered (shed_if_low)
     /// `CACHE CLEAR`, between requests and windows: the parked conversations leave RAM and the disk tier's conversations
     /// are deleted, none written on the way. What a request holds (its slot, its checkpoints, a conversation it took from
     /// the cache) is not touched, and a conversation dropped here is read again by the turn that would have resumed it.
@@ -355,6 +362,20 @@ public:
     /// checkpoint of every chain goes.
     void trim_check_pool();
     void trim_check_pool_now();
+    /// Every chain of checkpoints the pool is shared by: the solo session's, the one a request in another slot set aside,
+    /// every slot's.
+    std::vector<std::vector<ConvCheckpoint>*> check_chains();
+    /// The least recently used checkpoint of every chain goes; with `keep_roots` no chain's first one does (false then,
+    /// when there is no other).
+    bool drop_oldest_check(bool keep_roots);
+    /// Before a checkpoint of `bytes` is taken: where the pool would have to grow for it and the RAM is not there, the
+    /// least recently used checkpoints make the room.
+    void check_room(size_t bytes);
+    /// Between requests: a block or two made ahead, so that the next checkpoints do not wait for them.
+    void grow_checks_ahead();
+    /// The checkpoint blocks that no checkpoint uses, all but one, and the image encoder's weights go back to the OS;
+    /// their bytes. Both come back when they are needed.
+    uint64_t release_unused();
     /// Windows run while a conversation's checkpoints are read where they lie (write_beside): no chain is trimmed.
     bool checks_read = false;
     /// The checkpoints of the largest running state every chain holds together: the pool --checkpoint-pool-mib fits

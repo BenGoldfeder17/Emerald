@@ -225,6 +225,7 @@ Flow Runtime::dispatch() {
         // (idle work the host refuses memory for is left for the next idle spell)
         if (!got && !asleep) idle_work([&] { expire_idle_conversations(); });   // after the read: a turn already waiting keeps its KV
         if (!got && !asleep) prefault_during_idle();
+        if (!got && !asleep) idle_work([&] { grow_checks_ahead(); });
         std::string pe;
         while (!asleep && !got && (disk.enabled() || parking || park_wait_ms > 0)) {
             const int r = next_idle_line(park_wait_ms > 0 ? park_wait_ms : 1000);
@@ -256,7 +257,8 @@ Flow Runtime::dispatch() {
             }
         }
         // with --conversation-idle-seconds the wait wakes now and then, so an abandoned conversation expires on a quiet engine
-        while (!asleep && !got && o.conversation_idle_seconds > 0) {
+        // (and while the image encoder's weights are in RAM, which go back once no picture has come for a while)
+        while (!asleep && !got && (expire_image_weights() || o.conversation_idle_seconds > 0)) {
             const int r = next_idle_line(kExpireCheckMs);
             if (r < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
             if ((got = r == 1 || try_next_line(line))) break;

@@ -147,6 +147,31 @@ void free_reclaimable(void* p, size_t bytes) noexcept {
     ::operator delete(p);
 }
 
+namespace {
+std::mutex g_promise_mu;
+std::vector<std::pair<const void*, uint64_t>> g_promises;
+}  // namespace
+
+void promise_ram(const void* owner, uint64_t bytes) {
+    const std::lock_guard<std::mutex> lk(g_promise_mu);
+    for (auto& p : g_promises)
+        if (p.first == owner) {
+            p.second = bytes;
+            return;
+        }
+    try {
+        if (bytes > 0) g_promises.emplace_back(owner, bytes);
+    } catch (const std::bad_alloc&) {   // not promised: the owner asks for its RAM as anything else does
+    }
+}
+
+uint64_t promised_ram() {
+    const std::lock_guard<std::mutex> lk(g_promise_mu);
+    uint64_t n = 0;
+    for (const auto& p : g_promises) n += p.second;
+    return n;
+}
+
 std::string commit_exhausted_message(const std::string& doing) {
     return "commit charge used up" + doing + commit_headroom_note() + "; make the page file larger";
 }

@@ -586,6 +586,10 @@ public:
     virtual void images_begin(const std::vector<ImageKvHold>& holds) { (void) holds; }
     /// A request's pictures are encoded: the encoder gives its memory back.
     virtual void images_done() {}
+    /// The host RAM the image encoder's weights hold now, and giving it back between requests: the next picture reads them
+    /// again. 0 for a model that keeps them from its start.
+    virtual uint64_t image_weights_held() const { return 0; }
+    virtual void image_weights_release() {}
     /// Feeds `n_rows` embedding rows (from encode_image) at positions pos.. instead of token embeddings; `grid` as
     /// encode_image gave it.
     virtual Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, ImageGrid grid,

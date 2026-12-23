@@ -32,9 +32,9 @@ basalt::model::Result SessionRuntime::restore_running_from(const basalt::core::C
     return session().running_restored(pos, from.data());
 }
 
-/// The pool every chain's checkpoints share (page-locked host blocks, their pages written: what --checkpoint-pool-mib
-/// fits and the RAM left for the load) and the device buffer a save is snapshotted into, held before the models' RAM
-/// and VRAM tiers are sized so they plan beside them.  False when the device or the asked pool fails the load.
+/// The pool every chain's checkpoints share (page-locked host blocks: what --checkpoint-pool-mib fits and the RAM left for
+/// the load) and the device buffer a save is snapshotted into.  A few blocks are made now; the pool makes the others as
+/// checkpoints need them, and their RAM stays promised until then.  False when the device or the asked pool fails the load.
 bool SessionRuntime::reserve_checkpoints() {
     if (o.prompt_cache <= 0) return true;
     const size_t bytes = session().running_bytes();
@@ -64,6 +64,8 @@ bool SessionRuntime::reserve_checkpoints() {
         const uint64_t fit = held + allowed / bytes;   // one block stays for the save in flight
         pool = fit > 1 ? (size_t) std::min<uint64_t>(asked, fit - 1) : 0;
     }
+    // (without a reading of the free RAM nothing could refuse a block later: they are all made now)
+    const size_t now = known ? std::min(pool + 1, basalt::core::kCheckpointStart) : pool + 1;
     size_t pinned = 0;
     if (pool < 2) {
         basalt::platform::HostMemory hm;
@@ -76,14 +78,22 @@ bool SessionRuntime::reserve_checkpoints() {
                            hm.commit_short() ? basalt::platform::commit_headroom_note().c_str() : "");
         check_pool = 0;
         check_bytes = 0;
-    } else if (pool + 1 > held &&
-               !basalt::core::CheckpointBytes::allocator_type::reserve(bytes, pool + 1 - held, &basalt::core::kCheckpointPin)) {
+    } else if (now > held &&
+               !basalt::core::CheckpointBytes::allocator_type::reserve(bytes, now - held, &basalt::core::kCheckpointPin)) {
         basalt::log::warn("basalt serve", "checkpoint blocks not reserved: out of host memory");
     } else {
         check_pool = pool;
-        pinned = bytes * (pool + 1);
-        basalt::log::info("basalt serve", "checkpoint pool: %zu checkpoints of %.1f MiB and one for a save, %.0f MiB page-locked",
-                          check_pool, (double) bytes / 1048576.0, (double) pinned / 1048576.0);
+        basalt::core::CheckpointBytes::allocator_type::set_growth(
+            {bytes, pool + 1, &basalt::core::kCheckpointPin, [](uint64_t block) {
+                 bool read = false;
+                 const uint64_t room = basalt::platform::ram_budget(&read);
+                 return !read || room >= block + (128ull << 20);   // (the RAM guard's floor is not touched)
+             }});
+        pinned = bytes * std::max(now, held);
+        basalt::log::info("basalt serve", "checkpoint pool: up to %zu checkpoints of %.1f MiB and one for a save; %.0f MiB "
+                          "page-locked now, up to %.0f MiB as checkpoints need it",
+                          check_pool, (double) bytes / 1048576.0, (double) pinned / 1048576.0,
+                          (double) (bytes * (pool + 1)) / 1048576.0);
     }
     if (std::string e; !ckd.reserve(bytes, e)) basalt::log::warn("basalt serve", "deferred checkpoint copy off: %s", e.c_str());
     basalt::core::RunningState rs;   // a split model's second card keeps a spare of its own part

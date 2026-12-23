@@ -141,6 +141,7 @@ bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admissi
     const bool guard_ok = basalt::platform::ram_guard_level(nullptr, &guard_floor) == basalt::platform::RamLevel::Ok;
     bool commit = false;
     const std::optional<uint64_t> avail = basalt::core::conversation_available_memory(&commit);
+    floor += basalt::platform::promised_ram();   // what checkpoints and the image encoder may still take stays free
     basalt::core::Admission a = basalt::core::conversation_admission(guard_ok, guard_floor, avail, need, floor);
     a.commit = commit;
     if (verdict) *verdict = a;

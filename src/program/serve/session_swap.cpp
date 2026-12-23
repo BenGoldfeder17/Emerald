@@ -238,6 +238,7 @@ void SessionRuntime::enc_command(const std::string& cmd) {
     if (!basalt::platform::with_host_memory([&] { enc_read(cmd, video, replies, fail); }))
         fail = "out of memory: the host refused an allocation" + basalt::platform::commit_headroom_note();
     session().images_done();
+    last_picture = Clock::now();
     // the server raises the refusal to the client; the engine log keeps it beside the cache and KV lines that explain it
     if (!fail.empty()) basalt::log::info("basalt serve", "the %s could not be read: %s", video ? "video" : "image", fail.c_str());
     if (!fail.empty()) std::printf("ENC ERR %s\n", fail.c_str());
