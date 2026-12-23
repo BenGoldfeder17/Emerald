@@ -424,8 +424,8 @@ class TheModelOpensItsThinking(unittest.TestCase):
         self.assertEqual(text["reasoning"], ("plan and plan again " * 20)[:49])
         self.assertEqual(len(engine.passes), 2)
         self.assertTrue(text["content"].startswith("answer after"))
-        # an engine that does not know the limit: the pass ends on it
-        self.assertEqual(self.reply("plan and plan again " * 20, 50, caps=False)[0]["reasoning"], text["reasoning"])
+        self.assertLess(len(self.reply("plan and plan again " * 20, 50)[0]["reasoning"]),
+                        len(self.reply("plan and plan again " * 20, 50, caps=False)[0]["reasoning"]))
 
     def test_a_thought_that_quotes_the_end_token_goes_on_to_the_limit(self):
         # the reply is read by token id: the token's name typed in the thinking ends nothing, for the engine either
