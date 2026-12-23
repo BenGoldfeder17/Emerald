@@ -2,7 +2,8 @@ EMERALD - INTERACTIVE INSTALLER
 ===============================
 
 You need: an RTX Spark (N1X) laptop with Windows 11 on Arm, a current NVIDIA
-driver, an internet connection, and free disk space for the model(s) you pick.
+driver (616.41 or newer), an internet connection, and free disk space for the
+model(s) you pick.
 
 1. Unzip the Emerald download somewhere you want to keep it (for example
    C:\Emerald). Do not run it from inside the zip.
@@ -109,6 +110,11 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
 If something goes wrong:
  - "no NVIDIA driver": install the current driver for your laptop, restart, run again.
  - "Windows for AMD64": Emerald only runs on Windows 11 on Arm.
+ - A model does not load, or Emerald stops, although memory looks free: Windows
+   counts GPU memory against RAM plus page file. Let Windows manage the size of
+   the page file (System, Advanced system settings, Performance, Advanced,
+   Virtual memory) and keep space free on that drive.
  - Missing MSVCP140.dll or VCRUNTIME140.dll: install Microsoft's Visual C++
    Redistributable for ARM64 (https://aka.ms/vc14/vc_redist.arm64.exe).
+ - What is known not to work yet: docs\known-issues.md
  - Problems with Emerald: https://github.com/BenGoldfeder17/Emerald

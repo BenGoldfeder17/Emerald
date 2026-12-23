@@ -33,6 +33,8 @@ engines (`-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh`) on **Basalt 
   copies text it has already seen up to 64 tokens at a time, Mistral 5 answers another question about the same document without
   reading it again, and `"spec": 64` is on in the Qwen4 and Muse presets, now at 1M context too.
 
+What does not work yet, or not well, is in [Known issues](docs/known-issues.md), with what you can do until it is fixed.
+
 ## Recent benchmarks
 
 Recent runs on RTX Spark N1X hardware (the 8 newest runs; all runs and measurement commands are in [`BENCHMARKS.md`](BENCHMARKS.md)). Post your own runs and hardware notes in [Discussions](https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks) ([submit a benchmark](https://github.com/BenGoldfeder17/Emerald/discussions/new?category=benchmarks)).
@@ -105,19 +107,20 @@ The 949,417-token row was measured on 2026-12-21 with the same preset on the bui
 | Works | Five tested models on four engines (`-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh`): **Qwen4-35B-A3B** and **Qwen4-35B-A3B abliterated (`SC117`)** (34.4 GB each), **Muse Glimmer 1.5 30B** (19.3 GB), **Mistral 5 Nano Preview** (59.2 GB) and **Nemotron-Labs Cascade-3 30B A3B** (19.7 GB, converted from 63.2 GB of BF16), one or several behind `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache, image input on the first four, and optional **DeskDive `v0.4.1`** desktop control with those four. |
 | Changed in 1.2.0 | **One installer** for the five models that keeps what is installed and what you changed, checks every pack against a pinned SHA-256 (also one you bring, and the converted Cascade-3), uses SC117's 4.2 GB delta where it applies, and sets up DeskDive in the mode that asks before every action. **Four engines** on Basalt `0.10.0` (`d59294d97`) and several models behind one server (`home-model`). **`--ple-file auto`** for Qwen4's table on the SSD. **Cascade-3:** prompt lookup (a file returned with small edits at 523 to 676 tok/s instead of 77), `--gpu-wait lazy`, thinking kept on when a request offers tools. **Mistral 5:** a second short question about the same document starts in 1 to 5 s instead of 7 to 18, and a prompt of 20,000 tokens in 18 s. **1M context:** Qwen4 rewrites 354-359 to 687-727 tok/s; Muse keeps `int8` K/V and reads prompts more accurately and more slowly. **`basalt config check`** reads the head of each model file and finds two models that would share a cache folder. **Fixes:** the `json_schema` regression after 0.8.0, Muse's truncated streamed tool calls, a model name in another case, a home model that did not come back after another model failed to load. [Details](#multi-model-installer-deskdive-and-new-engines-120). |
 | Tested on ARM64 | 1.2.0, on a 64 GB HP OmniBook X 14 (22 December 2026): each of the five models installed by the installer and loaded with the configuration it writes, with an essay, code, a long document, a tool call and four requests at once, whose text at temperature 0 was the same as alone on all but Mistral 5 Nano; Qwen4 with prompts of up to 193,475 tokens and three such conversations at once, and the same text as 1.0.0 in 13 of 13 requests; Qwen4, Muse and Cascade-3 behind one server, started and stopped with the installer's scripts; one Cascade-3 install from NVIDIA's download to the checked pack (21 minutes) and one of Qwen4 with the abliterated model (12 minutes); the installer's 197 checks in 62 scenarios; and the C++ tests, of which one check fails here: the Muse drafter's confidences are up to 0.023 from the reference (limit 0.018), with the same drafted tokens. |
-| Changed in 1.1.0 | **One-step installer** (`installer\Install Emerald.cmd`). **64-row lookup windows** (opt-in `"spec": 64`, now default on Qwen4 and Muse presets in 1.2.0, [measurements](#64-row-windows-table-placement-and-fixes-110)): a file returned with a few edits decodes at 823–874 tok/s for a request running alone on the shipped four-request config, against 620–647 at `"spec": 32` and 346–355 at the default, with the same text; a request alone now takes the full window on any server. **`--ple-io auto` places the n-gram table by what the conversations can take**: on a 64 GB laptop with the shipped config it stays on the SSD, which frees 10.8 GiB of GPU memory and keeps three 193k-token conversations answering together in 5.6 s instead of 14.6 s with experts in RAM. **Fixes:** two engine exits in 1.0.0 with `"spec"` above 8 on a server for several requests; a follow-up that repeated its conversation's previous answer under `--drift-guard`; long idle conversations pushing experts into RAM that is not there. |
+| Changed in 1.1.0 (not published on its own) | **One-step installer** (`installer\Install Emerald.cmd`). **64-row lookup windows** (opt-in `"spec": 64`, now default on Qwen4 and Muse presets in 1.2.0, [measurements](#64-row-windows-table-placement-and-fixes-110)): a file returned with a few edits decodes at 823–874 tok/s for a request running alone on the shipped four-request config, against 620–647 at `"spec": 32` and 346–355 at the default, with the same text; a request alone now takes the full window on any server. **`--ple-io auto` places the n-gram table by what the conversations can take**: on a 64 GB laptop with the shipped config it stays on the SSD, which frees 10.8 GiB of GPU memory and keeps three 193k-token conversations answering together in 5.6 s instead of 14.6 s with experts in RAM. **Fixes:** two engine exits in 1.0.0 with `"spec"` above 8 on a server for several requests; a follow-up that repeated its conversation's previous answer under `--drift-guard`; long idle conversations pushing experts into RAM that is not there. |
 | Changed in 1.0.0 | Rebased on Basalt `v0.8.0` (`bb70ebec`, 2026-12-15) plus post-`v0.8.0` Windows and Blackwell updates: `basalt doctor`, `basalt config check`, `--kv-pool`, `--gpu-plan`, static CUDA runtime with lazy cuBLAS loading, `pyproject.toml`/`uv.lock`, compact integrated-GPU NVFP4 bulk MoE tiles (`#2324`), exact int8 LM head screening (`#2417`), fused `hc_fp8_mix` Q8_1 up kernel (`#2225`), exact `:turn` slot continuation, Windows iGPU `StayAwake` (`#2320`), Windows working-set conversation-switch fix (`#2906`), zero-spill Blackwell prefill kernels, sparse MoE L2 fix (`+2.5%` Qwen4 16K prefill), unified-memory elastic-KV RAM skip (`-4.9 s` cold start, `-5.52 GiB` locked RAM on `4×262K int8`), `--embedding-gpu` for Qwen4-35B-A3B ([PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5)), and opt-in `--route-coprune` and `--drift-guard`. |
 | Rebuilt 2026-12-17 | The 1.0.0 download was replaced with a build that adds wide lookup windows for rewrites (`"spec": 32`, [measurements](#wide-lookup-windows-for-rewrites-100-build-of-2026-12-17)). |
 | Changed in 0.5.68 | `basalt-bench --community` writes its row on the N1X under Windows and `basalt-device` ships in `bin\`. |
 | Changed in 0.5.67 | Rebased on Basalt `v0.7.2` (`fcc315e7`, via [PR #4](https://github.com/BenGoldfeder17/Emerald/pull/4) by [@StefanoMarchesi](https://github.com/StefanoMarchesi)), plus Emerald's 48-SM N1X kernel stack. |
-| Not tested | DeskDive controlling the desktop with any model (its own self-check and its connection to Emerald were tested, not a screenshot, click or keystroke), Cascade-3 beyond 180,000 tokens of context, two or more conversations near 1M at once, `basalt_config.128gb.json` on a 128 GB machine (its settings were loaded on a 64 GB one), video input (it needs FFmpeg libraries that are not in the download), more than one GPU, Basalt's other architectures, and the upstream BF16 perplexity gate. |
+| Not tested | DeskDive controlling the desktop with any model (its own self-check and its connection to Emerald were tested, not a screenshot, click or keystroke), Cascade-3 beyond 87,000 tokens of context with the settings the installer writes (180,000 on a development build with others), Mistral 5 beyond 68,000, two or more conversations near 1M at once, `basalt_config.128gb.json` on a 128 GB machine (its settings were loaded on a 64 GB one), video input (it needs FFmpeg libraries that are not in the download), more than one GPU, Basalt's other architectures, and the upstream BF16 perplexity gate. |
 
 The release figures above were measured on one laptop; community runs on other N1X configurations live in [Discussions](https://github.com/BenGoldfeder17/Emerald/discussions) and [`BENCHMARKS.md`](BENCHMARKS.md). Please report problems with Emerald in this repository, not to Basalt.
 
 ## Quick start (prebuilt 1.2.0)
 
 No compiler or Rust toolchain is needed. You need an RTX Spark laptop with the N1X chip running Windows 11 on Arm, a current
-NVIDIA driver, an internet connection, and free disk space for whichever models you select below. The installer sets up Python.
+NVIDIA driver (616.41 or newer; 1.2.0 was tested with 621.24), an internet connection, and free disk space for whichever models you select below.
+The installer sets up Python.
 
 ### Tested models and DeskDive compatibility
 
@@ -243,6 +246,9 @@ If Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install
 [Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe). The download's presets are documented under
 [Configuration](#configuration).
 
+If a model does not load, or Emerald stops, although memory looks free: Windows counts GPU memory against RAM plus page file. Let Windows manage the size
+of the page file and keep space free on that drive.
+
 ### Alternative: Abliterated Qwen4-35B-A3B (`SC117`)
 
 Emerald also ships a ready-to-run config (`basalt_config.abliterated.json`) for the top verified abliterated Basalt pack,
@@ -303,7 +309,7 @@ revision `d0584559`).
     | `"route-coprune": "safe"` (`dflash2`, `int8`) | 129.6 | **347.8** | 113.0 | 7,774 | **Opt-in lossy**: +11.7% `struct` (exact 7,230-tok stop) & +4.4% `prose` |
     | `"route-coprune": "safe"` + `"drafter": "mtp"` | **135.8** | 310.7 | 115.8 | 7,428 | **Opt-in lossy**: +3.9% `conv` & +7.0% `prose` while matching DFlash 2 `struct` |
 
-**Coming from 1.1.0, 1.0.0, 0.5.68, 0.5.67, 0.4.1, 0.4.0 or 0.3.0:**
+**Coming from 1.0.0, 0.5.68, 0.5.67, 0.4.1, 0.4.0 or 0.3.0:**
 - If you already have any `.basalt` pack (e.g. the **34.38 GB** `Qwen4-35B-A3B-NVFP4.basalt` with SHA-256 `82d6bdee...` or
   `09bc931b...`, or `SC117` / Muse / Mistral 5 / Cascade-3 packs), **keep those files** — pass `-Source <your-models-folder> -Link`
   to `installer\install.ps1` after unzipping `emerald-v1.2.0-windows-arm64.zip` to reuse them without re-downloading. Each is
@@ -702,8 +708,7 @@ What they changed:
 - **Kernels.** The expert router and the experts' input quantization run as one kernel, as do the `k8v5` attention append
   and read (`--kv k8v5` is experimental and was not measured here). The last commit, grouped expert kernels for the
   2,048 by 512 shape, showed no gain beyond the spread between runs.
-- **New flags, not measured here.** `--prefill-mmq` forces the 4-bit-weight, 8-bit-activation path for prompt reads; the
-  converter takes `--experts-mxfp8`, `--no-mtp` and `--dense-q8-0` on its own for Qwen4 checkpoints.
+- **New converter flags, not measured here.** For Qwen4 checkpoints the converter takes `--experts-mxfp8`, and `--dense-q8-0` on its own.
 
 ## Other N1X projects built on Basalt
 
