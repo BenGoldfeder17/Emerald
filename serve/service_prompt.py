@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve.frontend import (EFFORT_TIERS, effort_kwargs, images_of, joined_text_parts, mark_format, mark_think_literals,
+from serve.frontend import (EFFORT_TIERS, LATE, effort_kwargs, images_of, joined_text_parts, mark_format, mark_think_literals,
                             media_of, unmark_think_literals, with_schema)
 from serve.models import OFF_LEAD
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
@@ -520,7 +520,7 @@ class ServicePrompt:
         does a source the server's policy refuses in any turn (one that only stopped reading, ImageRefused.gone, is
         no such source). The note is the same every turn, so a reused prompt prefix stays valid."""
         replied = max((i for i, m in enumerate(messages[:-1]) if m.get("role") == "assistant"), default=-1)
-        asked = max((i for i, m in enumerate(messages) if m.get("role") == "user"), default=-1)
+        asked = max((i for i, m in enumerate(messages) if m.get("role") == "user" and not m.get(LATE)), default=-1)
         refusal_of: dict[str, ValueError | None] = {}
         out, left_out = list(messages), False
         for i, m in enumerate(messages[:max(asked, replied + 1)]):

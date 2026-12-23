@@ -15,7 +15,7 @@ Videos follow the same rules, with 1 GiB per video and per request.
 **Earlier pictures:** chat programs send the whole conversation with each request. A picture that an earlier turn holds and that can
 no longer be read (a deleted file, an expired link, bytes the encoder refuses) is replaced in the prompt by
 `[image omitted: it could not be read]`, and the server logs a warning. A picture in the turn being asked (the last user message, or
-tool results the model has not answered) gets the error. A source the policy above refuses gets the error in any turn; a file that is
+the tool results that end the conversation; a system message after them changes nothing) gets the error. A source the policy above refuses gets the error in any turn; a file that is
 gone from an `--image-dir` directory, and an allowed URL that now redirects, count as no longer readable, not as refused. The prompt
 changes where the picture was, so the engine reads the conversation again from there (or from an earlier point its cache can return
 to), once; later turns reuse it again. This covers pictures, not videos or documents.
