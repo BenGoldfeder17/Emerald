@@ -1,5 +1,5 @@
-"""A request that waits for a free slot says so to its client: all slots can stay busy for a whole long prompt read, and a
-client with an idle limit on its stream would otherwise leave. Fake clock and fake waits: no sleeps."""
+"""A request that waits for a free slot says so to its client: long replies can keep every slot busy for minutes, and a client
+with an idle limit on its stream would otherwise leave. Fake clock and fake waits: no sleeps."""
 import os
 import queue
 import sys

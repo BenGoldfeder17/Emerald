@@ -319,7 +319,7 @@ class EngineBatch:
                                     if time.monotonic() - beat >= 10.0:
                                         quiet = True
                                         break
-                            if quiet:       # the slots can stay busy for a whole long read: tell the client, without the lock
+                            if quiet:       # every slot can stay busy for minutes: tell the client, without the lock
                                 beat = time.monotonic()
                                 yield None
                                 continue
