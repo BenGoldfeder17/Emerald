@@ -163,7 +163,9 @@ void run(const std::string& path) {
     const uint64_t take = 512ull << 20;
     uint8_t* va = basalt::core::vmm::reserve(take);
     const unsigned long long h = va != nullptr ? basalt::core::vmm::map(va, take) : 0;
-    check("a large take succeeds and the table goes", h != 0 && table.loan()->held_bytes() == 0 && !table.loan()->fill_next());
+    check("a large take succeeds and the table goes", h != 0 && table.loan()->held_bytes() == 0);
+    if (h) (void) cudaMemset(va, 0, take);   // as every taker does; memory no work has touched still reads as free here
+    check("nothing comes back beside it", !table.loan()->fill_next());
     check("the rows come from the SSD then", large.window(true, card) && card == 0);
     if (h) basalt::core::vmm::unmap(va, take, h);
     if (va) basalt::core::vmm::release_range(va, take);
