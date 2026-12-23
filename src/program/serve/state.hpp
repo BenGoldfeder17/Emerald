@@ -211,14 +211,17 @@ public:
     /// Once per drop below the RAM guard's floor, between steps: the parked conversations leave RAM (to the disk tier
     /// when it is on and holds no copy of them yet, the others are dropped), the checkpoint blocks kept for reuse are
     /// freed and the heap's free pages return to the OS. The checkpoints stay: a request may already resume from one.
+    /// None of that when the RAM is back above its floor by itself or with what shed_unused gave back.
     void shed_if_low();
+    /// While the guard reads low, at every call: what nothing uses goes back to the OS (release_unused; the blocks of a
+    /// conversation on its way to the disk get free only when its writer is done). False when it does not read low.
+    bool shed_unused();
     /// With the image encoder's weights in RAM and no picture for kImageWeightsIdle: they go back to the OS. True while
     /// they are still held, so that the idle loop looks again.
     bool expire_image_weights();
     /// How long the image encoder's weights stay in RAM after the last picture.
     static constexpr double kImageWeightsIdle = 600;
     std::optional<Clock::time_point> last_picture;
-    uint64_t unused_drop = 0;   ///< the guard's drop that release_unused last answered (shed_if_low)
     /// `CACHE CLEAR`, between requests and windows: the parked conversations leave RAM and the disk tier's conversations
     /// are deleted, none written on the way. What a request holds (its slot, its checkpoints, a conversation it took from
     /// the cache) is not touched, and a conversation dropped here is read again by the turn that would have resumed it.
