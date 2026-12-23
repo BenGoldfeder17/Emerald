@@ -270,11 +270,12 @@ class EngineBatch:
                         self._carry_run(carry, first, last0, False)
                         extra = list(out)                   # continues in a batch slot
                 ticket = None
+                beat = time.monotonic()
                 try:
                     while True:
                         if slot is None:
                             # prefer the slot holding this prompt's start, else the longest unused
-                            refresh = False
+                            refresh = quiet = False
                             with self.slot_cv:
                                 while True:
                                     if any(not self.slot_busy[b] and self.slot_held[b] > 0
@@ -312,9 +313,16 @@ class EngineBatch:
                                         self.ctl.release()
                                         holding = False
                                         self.slot_cv.notify_all()
-                                    self.slot_cv.wait(timeout=10.0)
+                                    self.slot_cv.wait(timeout=max(0.0, beat + 10.0 - time.monotonic()))
                                     if cancel.is_set():
                                         return
+                                    if time.monotonic() - beat >= 10.0:
+                                        quiet = True
+                                        break
+                            if quiet:       # the slots can stay busy for a whole long read: tell the client, without the lock
+                                beat = time.monotonic()
+                                yield None
+                                continue
                             if refresh:
                                 if not holding:
                                     ok = yield from self._take_control(cancel, size())
