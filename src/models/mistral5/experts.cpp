@@ -162,7 +162,9 @@ struct TierExperts::Impl {
                     j = kStaged;
                     continue;
                 }
-                ++pool_pairs;
+                if (pool_pairs++ == 0)
+                    basalt::log::info("basalt mistral5", "a window needed more than %d of layer %d's experts from the file: the CPU computes the rest",
+                                      stage->slots(), layer);
             }
             if (j < 0 || jobs[(size_t) j].nt == cpu::MAXT) {
                 j = nj++;

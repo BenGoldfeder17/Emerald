@@ -181,7 +181,7 @@ int run(bool bench) {
         }
 
         // Three layers in one queue. In the first two, 60 experts are on the card and 100 are not: the host copies what the
-        // places hold (32) and answers the other 68 with rows of its own. The third has every expert on the card and does
+        // places hold (64) and answers the other 36 with rows of its own. The third has every expert on the card and does
         // not ring: the second's places must not count for it.
         if (vmm) {
             const int kOn = 60, slots = m5::ExpertStage::kSlots;
@@ -240,7 +240,7 @@ int run(bool bench) {
                         const bk::PdlScope plain(false);
                         bk::moe_plan(ids, kMaxRows, kK, kNE, staged, ptr, start, ng, dst, tok, st);
                     }
-                    bk::native_expert_grouped(L, ptr, start, ng, dst, tok, slots, kPairs, exq, scr, o, st);
+                    bk::native_expert_grouped(L, ptr, start, ng, dst, tok, slots, kPairs, exq, scr, o, st, 2);
                 }
             }
             ck(cudaStreamSynchronize(st), "sync");

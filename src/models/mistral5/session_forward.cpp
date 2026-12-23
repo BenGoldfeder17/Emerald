@@ -330,13 +330,14 @@ void Session::decode_own(Work& w, const MoeWeights& mw, int rows) {
 }
 
 // The rows' pairs whose expert has an address in `tab` (at most `groups` distinct ones), from their quantized inputs w.exq.
-// `fresh`: the kernel before this wrote `tab`, which moe_plan reads ahead of its pdl_wait, so that launch waits.
-void Session::grouped_experts(Work& w, int rows, const unsigned long long* tab, int groups, bool fresh) {
+// `few`: a visit's table (TierExperts::staged_tab). The kernel before this wrote it and moe_plan reads it ahead of its
+// pdl_wait, so that launch waits; and it holds an expert or two most of the time, so two groups run side by side.
+void Session::grouped_experts(Work& w, int rows, const unsigned long long* tab, int groups, bool few) {
     const int LT = g_.n_latent, k = g_.n_used;
     const auto plan = [&] {
         bk::moe_plan(w.ids, rows, k, g_.n_expert, tab, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
     };
-    if (fresh) {
+    if (few) {
         const bk::PdlScope plain(false);
         plan();
     } else {
@@ -346,7 +347,7 @@ void Session::grouped_experts(Work& w, int rows, const unsigned long long* tab, 
     bk::native_expert_gateless(L, g_.clamp);
     const int pairs = rows * k;
     bk::native_expert_grouped(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, groups), pairs, w.exq,
-                              w.ex_scr, w.ex_rows, stream_);
+                              w.ex_scr, w.ex_rows, stream_, few ? 2 : 0);
 }
 
 // A window's squared ReLU in place, its q8_1 codes in w.xq for the product after it.

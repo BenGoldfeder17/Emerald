@@ -17,7 +17,7 @@ namespace basalt::models::mistral5 {
 
 class ExpertStage {
 public:
-    static constexpr int kSlots = 32;     ///< distinct experts a visit can copy; the CPU pool computes any beyond them
+    static constexpr int kSlots = 64;     ///< distinct experts a visit can copy; the CPU pool computes any beyond them
     static constexpr int kHelpers = 5;    ///< copying threads beside the doorbell's
 
     ~ExpertStage();
