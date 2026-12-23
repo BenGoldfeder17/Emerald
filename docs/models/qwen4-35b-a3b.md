@@ -133,14 +133,6 @@ The published NVFP4 pack and the abliterated variant hold the same table, and mo
 - **Slots:** one request runs at a time unless `--max-running N` asks for up to 64, each slot's cells and recurrent state
   from the KV pool ([running](../running.md#concurrent-requests)). Requests beyond the slots queue
   and are admitted as the pool has room. `--kv-pool N` or `full` holds that much of the pool's KV from the end of the start.
-- **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): a read of 2,048 or more new tokens keeps the running state
-  256 tokens before its turn's end, and from 8,192 new tokens also 2,048 before it, for a longer question. Another chat with the same
-  document then reads only what follows the deepest one it shares. For that the first chat's question after the document may have up
-  to about 2,000 tokens, or about 240 when the message is shorter than 8,192; behind a longer question the document is read again.
-  The read does not stop at these points and gives the same bits as without them; without free memory on the card it keeps none. `--prompt-cache-every N` (off by default) also keeps the states at the last four
-  multiples of N tokens in a long message, for a prompt that changes further up. Each is 63 MiB, in the checkpoint pool
-  and in a copy of the conversation in RAM or on disk. A full pool gives up the farther ones first, then turns older than a chat's
-  last two, then the nearer ones. On one card only.
 - **Several cards:** the engine is Flash-Next's, so `gpu-mode peer` (experts and prompt layers over up to 4 cards) and `split`
   (up to 8) take the same flags as there. A peer also takes the experts the elastic KV pushes off the
   main card: its room past the experts the main card lacks holds copies of the main card's coldest experts, so a long context's KV does not
@@ -164,7 +156,7 @@ The index costs eight bytes per slot. Row storage grows in blocks of up to 4096 
 Each group of eight slots evicts its least recently used row. Eviction reuses storage and closing the reader
 releases it. Set the limit to zero to skip caching.
 
-## The n-gram table and reads
+## Reads: the n-gram table and tail checkpoints
 
 - **Free GPU memory holds the table meanwhile** (RTX Spark laptop, `--ple-io auto` with the table on the SSD): once the server
   is ready, the table is read into the GPU memory nothing else uses, in some seconds and beside the first requests, so new text
@@ -181,6 +173,14 @@ releases it. Set the limit to zero to skip caching.
   72 bytes a row, and are decoded on the card. The buffers hold the longest chunk of a read: 36 MiB in all where chunks
   are 16,384 tokens, as on one card that holds every expert (2 MiB more where free GPU memory holds the table meanwhile), and
   0.25 MiB with `--ple-io vram`.
+- **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): a read of 2,048 or more new tokens keeps the running state
+  256 tokens before its turn's end, and from 8,192 new tokens also 2,048 before it, for a longer question. Another chat with the same
+  document then reads only what follows the deepest one it shares. For that the first chat's question after the document may have up
+  to about 2,000 tokens, or about 240 when the message is shorter than 8,192; behind a longer question the document is read again.
+  The read does not stop at these points and gives the same bits as without them; without free memory on the card it keeps none. `--prompt-cache-every N` (off by default) also keeps the states at the last four
+  multiples of N tokens in a long message, for a prompt that changes further up. Each is 63 MiB, in the checkpoint pool
+  and in a copy of the conversation in RAM or on disk. A full pool gives up the farther ones first, then turns older than a chat's
+  last two, then the nearer ones. On one card only.
 
 ## Drafting
 
