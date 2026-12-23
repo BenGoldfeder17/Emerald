@@ -43,7 +43,8 @@ one. It builds on [batched decoding](batching.md): the rounds, the driver and th
   Preempted slots resume oldest first once the pool backs them (`restore_cells`, the state written back and
   `running_restored`), and no admission runs while one waits. A swapped slot's tokens are the ones it gives unpreempted:
   the cells and the state come back as they were, and nothing is read again. One whose request is stopped before it
-  resumes leaves its conversation in the RAM tier.
+  resumes leaves its conversation in the RAM tier. Inside a chunk of another request's read nobody is preempted and no
+  request ends for want of room: the slot waits for the chunk's end, where the read can give some back.
 - **A parked conversation the pool has no room for.** The admission backs the request's own prompt, and the conversation it
   continues can be longer. Where the pool refuses the whole of it and the prompt leaves it at a checkpoint, the cells up
   to there are restored alone. A copy the pool still refuses stays parked, and the prompt is read; one this build cannot
