@@ -74,7 +74,7 @@ width from the pack; the GDN and attention kernels are shared with Flash-Next.
 
 ## Drafting
 
-On by default with the published DFlash 2 pack's drafter; `--spec N` caps the window (default 16, at most 16), `--spec 0` turns it off. The block
+On by default with the published DFlash 2 pack's drafter; `--spec N` caps the window (default 16; more counts as 16), `--spec 0` turns it off. The block
 drafter runs its block of 8 rows, and a wider block (up to the window) after windows whose drafts were all taken, and offers
 every draft of the block; the draft policy reads each draft's confidence to pick the window. Without it the MTP layer drafts one
 token per step. `--suffix-draft N` (default 3, `0` = off)
