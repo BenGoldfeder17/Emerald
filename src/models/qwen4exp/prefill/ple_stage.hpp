@@ -11,7 +11,7 @@ namespace basalt::prefill::detail {
 /// What a chunk writes into its host buffer.
 enum class PleFeed {
     Tokens,    ///< the token ids: the card hashes them and reads the rows from a table it can reach (ple_dev)
-    Packed,    ///< the rows as the table stores them (IQ4_NL: 18 bytes for 32 values): the card decodes them
+    Packed,    ///< the rows as the table stores them (IQ4_NL: 18 bytes for 32 values): the card decodes them after the upload
     Decoded,   ///< the rows as FP32: a format the card does not decode, or a buffer that could not be page-locked
 };
 

@@ -150,12 +150,12 @@ struct Prefill::Impl {
     // the rows' host buffers (ple_stage.hpp), page-locked and double-buffered: the next chunk's rows are read while this
     // one runs.  Both hold `ple_host_bytes`; a longer chunk, or a wider feed, grows them (ple_room)
     uint8_t* ple_host[2] = {};
-    const uint8_t* ple_host_dev[2] = {};     // the same bytes as the card reads them (null: pageable)
+    bool ple_pinned[2] = {};
     std::vector<uint8_t> ple_pageable[2];    // the fallback when no more RAM can be page-locked
     size_t ple_host_bytes = 0;
     void ple_room(size_t bytes);             // both buffers hold `bytes`; the streams that read them idle, no gather running
     cudaEvent_t ple_go = nullptr;            // the compute stream's point the side upload of the rows starts after
-    cudaEvent_t ple_copied[2] = {};          // marks the last read of that buffer on the card done
+    cudaEvent_t ple_copied[2] = {};          // marks that buffer's upload done
     std::vector<uint32_t> ple_rows[2];
     float* ple_norm = nullptr;
     uint8_t* region = nullptr;               // the attention/MoE scratch region (idle while the PLE block runs)

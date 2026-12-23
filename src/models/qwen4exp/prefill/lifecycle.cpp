@@ -48,9 +48,9 @@ void Prefill::release() {
         if (impl_->hand[b]) { cudaFreeHost(impl_->hand[b]); impl_->hand[b] = nullptr; }
         if (impl_->ple_copied[b]) { cudaEventDestroy(impl_->ple_copied[b]); impl_->ple_copied[b] = nullptr; }
         if (impl_->ple_go) { cudaEventDestroy(impl_->ple_go); impl_->ple_go = nullptr; }
-        if (impl_->ple_host_dev[b]) cudaFreeHost(impl_->ple_host[b]);
+        if (impl_->ple_pinned[b]) cudaFreeHost(impl_->ple_host[b]);
         impl_->ple_host[b] = nullptr;
-        impl_->ple_host_dev[b] = nullptr;
+        impl_->ple_pinned[b] = false;
     }
     impl_->ple_host_bytes = 0;
     if (impl_->copy) { cudaStreamDestroy(impl_->copy); impl_->copy = nullptr; }

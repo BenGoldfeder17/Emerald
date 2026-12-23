@@ -34,18 +34,14 @@ void Prefill::Impl::ple_room(size_t bytes) {
     ple_host_bytes = 0;
     for (int b = 0; b < 2; ++b) {
         if (ple_copied[b] != nullptr) (void) cudaEventSynchronize(ple_copied[b]);
-        if (ple_host_dev[b] != nullptr) cudaFreeHost(ple_host[b]);
+        if (ple_pinned[b]) cudaFreeHost(ple_host[b]);
         ple_host[b] = nullptr;
-        ple_host_dev[b] = nullptr;
-        void* d = nullptr;
-        if (core::host_alloc((void**) &ple_host[b], bytes, cudaHostAllocMapped) == cudaSuccess &&
-            cudaHostGetDevicePointer(&d, ple_host[b], 0) == cudaSuccess) {
-            ple_host_dev[b] = static_cast<const uint8_t*>(d);
+        ple_pinned[b] = core::host_alloc((void**) &ple_host[b], bytes, cudaHostAllocDefault) == cudaSuccess;
+        if (ple_pinned[b]) {
             std::vector<uint8_t>().swap(ple_pageable[b]);
             continue;
         }
         (void) cudaGetLastError();
-        if (ple_host[b] != nullptr) cudaFreeHost(ple_host[b]);
         ple_pageable[b].resize(bytes);          // pageable: the upload is staged before it returns
         ple_host[b] = ple_pageable[b].data();
     }
@@ -60,12 +56,9 @@ void Prefill::Run::ple_buffers() {
     ple_feed = ple_dev != nullptr ? PleFeed::Tokens
                : ss.ple.table != nullptr && basalt::kernels::ple_dev_packed(*ss.ple.table, ple_packed) ? PleFeed::Packed
                                                                                                          : PleFeed::Decoded;
+    // the packed rows land in the scratch region, which holds the FP32 embedding rows of a chunk and so more than these
+    if (ple_feed == PleFeed::Packed && ple_stage_bytes(ple_feed, m.T, token, N) > m.region_bytes) ple_feed = PleFeed::Decoded;
     m.ple_room(ple_stage_bytes(ple_feed, rows, token, N));
-    if (ple_feed == PleFeed::Packed && (m.ple_host_dev[0] == nullptr || m.ple_host_dev[1] == nullptr)) {
-        // no more RAM can be page-locked: the card cannot read the rows where they land, so the host decodes them
-        ple_feed = PleFeed::Decoded;
-        m.ple_room(ple_stage_bytes(ple_feed, rows, token, N));
-    }
     for (std::vector<uint32_t>& ids : m.ple_rows)
         if (ple_dev == nullptr && ids.size() < (size_t) rows * basalt::kernels::PLE_N_HEADS)
             ids.resize((size_t) rows * basalt::kernels::PLE_N_HEADS);
@@ -143,11 +136,13 @@ bool Prefill::Run::Chunk::ple_land(bool side) {
         return false;
     }
     const bool packed = ple_feed == PleFeed::Packed;
-    // (a pinned buffer only: a pageable copy stages through the host.  Packed rows have no upload: the card decodes them
-    // from the host buffer on the compute stream)
-    side = side && !packed && m.ple_go != nullptr && m.ple_host_dev[ple_buf] != nullptr;
+    // (a pinned buffer only: a pageable copy stages through the host.  Packed rows are a seventh of the bytes, and they
+    // are decoded after their upload: both go on the compute stream)
+    side = side && !packed && m.ple_go != nullptr && m.ple_pinned[ple_buf];
     cudaStream_t const up = side ? m.copy : m.cs;
-    const size_t bytes = (size_t) T * N * sizeof(float);
+    const size_t n_rows = (size_t) T * basalt::kernels::PLE_N_HEADS;
+    const size_t bytes = packed ? n_rows * run.ple_packed.row_bytes : (size_t) T * N * sizeof(float);
+    void* const to = packed ? (void*) m.region : (void*) m.ple_emb;   // (the region is idle here, as for the token ids above)
     const auto check = [&](cudaError_t status, const char* step) {
         if (status == cudaSuccess) return true;
         err = std::string("prefill: the PLE rows' upload failed: ") + cudaGetErrorString(status) +
@@ -156,20 +151,18 @@ bool Prefill::Run::Chunk::ple_land(bool side) {
     };
     if (side && (!check(cudaEventRecord(m.ple_go, m.cs), "record start") ||
                  !check(cudaStreamWaitEvent(m.copy, m.ple_go), "wait for start"))) return false;
+    if (!check(cudaMemcpyAsync(to, m.ple_host[ple_buf], bytes, cudaMemcpyHostToDevice, up), "copy") ||
+        !check(cudaEventRecord(m.ple_copied[ple_buf], up), "record completion")) return false;
     if (packed) {
         try {
-            basalt::kernels::ple_dev_decode_packed(run.ple_packed, m.ple_host_dev[ple_buf],
-                                                   (size_t) T * basalt::kernels::PLE_N_HEADS, m.ple_emb, m.cs);
+            basalt::kernels::ple_dev_decode_packed(run.ple_packed, m.region, n_rows, m.ple_emb, m.cs);
         } catch (const std::exception& e) {
             err = std::string("prefill: ") + e.what();
             return false;
         }
-    } else if (!check(cudaMemcpyAsync(m.ple_emb, m.ple_host[ple_buf], bytes, cudaMemcpyHostToDevice, up), "copy")) {
-        return false;
     }
-    if (!check(cudaEventRecord(m.ple_copied[ple_buf], up), "record completion")) return false;
     if (c0 + T < n) {
-        // the card's last read of the other buffer (a chunk ago) is done before the SSD thread refills it
+        // the other buffer's upload (a chunk ago) is done before the SSD thread refills it
         if (!check(cudaEventSynchronize(m.ple_copied[ple_buf ^ 1]), "wait for previous buffer")) return false;
         ple_next = std::async(std::launch::async, [&run = run, c1 = c0 + T, b = ple_buf ^ 1] {
             return run.ple_gather(c1, b, run.ple_next_err);

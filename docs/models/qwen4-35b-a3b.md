@@ -119,7 +119,7 @@ The published NVFP4 pack and the abliterated variant hold the same table, and mo
 - **One card:** on a 32 GB card every expert is resident, and the n-gram table's rows are read from the SSD as they
   are needed (`--ple-io ram` locks the table in RAM instead, which reads its rows faster and takes the RAM).
 - **RAM for reading prompts:** the rows of the n-gram table pass through two page-locked buffers as the table stores them,
-  72 bytes a row, and the card decodes them. The buffers hold the longest chunk of a read: 36 MiB in all where chunks
+  72 bytes a row, and are decoded on the card. The buffers hold the longest chunk of a read: 36 MiB in all where chunks
   are 16,384 tokens, as on one card that holds every expert, and 0.25 MiB when the table is in GPU memory.
 - **16 GB cards:** the experts that do not fit stay in RAM in the shared expert tier, with the adaptive swaps placing the
   ones a conversation uses. On an RTX 5060 Ti alone (`"gpu": "1"`) drafting, images, video, tools and parallel slots all

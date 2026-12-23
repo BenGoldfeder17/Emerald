@@ -1,8 +1,9 @@
-// ple_packed_test - a prompt chunk's n-gram rows as the table stores them, decoded on the card from page-locked host memory
+// ple_packed_test - a prompt chunk's n-gram rows as the table stores them, decoded on the card
 // (PleTable::gather_packed, ple_dev_decode_packed), against the host's decode (PleTable::gather_rows), bit for bit: IQ4_NL
 // and Q8_0 rows of both widths, from the SSD and from RAM, below and above the launch grid's width.  Then the prompt path's
 // own buffers: `init` page-locks what the longest chunk of a read needs, a longer chunk grows them once, and a shorter one
-// leaves them.  Synthetic tables, no model; exit 77 without a CUDA device or with too little free memory.
+// leaves them.  `ple_packed_test time` prints what a chunk's rows cost each way instead.  Synthetic tables, no model; exit
+// 77 without a CUDA device or with too little free memory.
 #include "basalt/core/expert_source.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
@@ -14,6 +15,8 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -108,6 +111,52 @@ void compare(const std::string& path, uint32_t type, int hd, k::PleIo mode) {
     }
 }
 
+// `ple_packed_test time`: what a chunk's rows cost the compute stream, each way, in ms (the best and the median of 20).
+void timing(const std::string& path) {
+    k::PleTable table;
+    k::PleDev d;
+    std::string err;
+    if (!table.open(path, err, k::PleIoOptions{}) || !k::ple_dev_packed(table, d)) { check("open: " + err, false); return; }
+    constexpr size_t kTokens = 16384, n = kTokens * k::PLE_N_HEADS;
+    const size_t packed = n * table.row_bytes(), full = n * (size_t) table.head_dim() * sizeof(float);
+    std::vector<uint32_t> rows(n);
+    for (size_t i = 0; i < n; ++i) rows[i] = (uint32_t) (i * 7919u % kRows);
+    uint8_t *host = nullptr, *dev = nullptr, *wide = nullptr;
+    void* alias = nullptr;
+    float* out = nullptr;
+    cudaStream_t s = nullptr;
+    if (cudaHostAlloc(reinterpret_cast<void**>(&host), packed, cudaHostAllocMapped) != cudaSuccess ||
+        cudaHostAlloc(reinterpret_cast<void**>(&wide), full, cudaHostAllocDefault) != cudaSuccess ||
+        cudaHostGetDevicePointer(&alias, host, 0) != cudaSuccess ||
+        cudaMalloc(reinterpret_cast<void**>(&dev), packed) != cudaSuccess ||
+        cudaMalloc(reinterpret_cast<void**>(&out), full) != cudaSuccess ||
+        cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking) != cudaSuccess) { check("timing: memory", false); return; }
+    const auto run = [&](const char* what, auto&& launch) {
+        std::vector<double> ms;
+        for (int i = 0; i < 20; ++i) {
+            const auto t0 = std::chrono::steady_clock::now();
+            launch();
+            cudaStreamSynchronize(s);
+            ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        std::sort(ms.begin(), ms.end());
+        std::printf("TIME %-52s best %8.2f  median %8.2f ms\n", what, ms.front(), ms[ms.size() / 2]);
+    };
+    run("host: gather_rows (one thread, rows cached)", [&] { (void) table.gather_rows(rows.data(), kTokens, reinterpret_cast<float*>(wide), err); });
+    run("host: gather_packed (one thread, rows cached)", [&] { (void) table.gather_packed(rows.data(), kTokens, host, err); });
+    run("card: the decoded rows uploaded", [&] { cudaMemcpyAsync(out, wide, full, cudaMemcpyHostToDevice, s); });
+    run("card: packed rows decoded from host memory", [&] { k::ple_dev_decode_packed(d, static_cast<const uint8_t*>(alias), n, out, s); });
+    run("card: packed rows uploaded, then decoded", [&] {
+        cudaMemcpyAsync(dev, host, packed, cudaMemcpyHostToDevice, s);
+        k::ple_dev_decode_packed(d, dev, n, out, s);
+    });
+    cudaStreamDestroy(s);
+    cudaFree(out);
+    cudaFree(dev);
+    cudaFreeHost(wide);
+    cudaFreeHost(host);
+}
+
 class NoSource final : public basalt::core::ExpertSource {
 public:
     const uint8_t* blob(int64_t, int64_t) override { return nullptr; }
@@ -181,7 +230,7 @@ void buffers(const std::string& path) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     int ndev = 0;
     size_t free_b = 0, total_b = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0 || cudaSetDevice(0) != cudaSuccess ||
@@ -194,6 +243,11 @@ int main() {
         for (const int hd : {128, 160}) {
             const std::string path = (dir / ("ple_packed_test-" + std::to_string(type) + "-" + std::to_string(hd) + ".gguf")).string();
             if (!write_gguf(path, type, hd)) { check("write " + path, false); continue; }
+            if (argc > 1 && std::strcmp(argv[1], "time") == 0) {
+                if (type == kIq4Nl && hd == 128) timing(path);
+                std::filesystem::remove(path);
+                continue;
+            }
             compare(path, type, hd, k::PleIo::Direct);
             compare(path, type, hd, k::PleIo::Mmap);
             if (type == kIq4Nl && hd == 160) buffers(path);
