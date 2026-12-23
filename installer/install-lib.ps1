@@ -1,6 +1,7 @@
 # install-lib.ps1 - functions of install.ps1 (dot-sourced by it, after common.ps1; ASCII only, Windows PowerShell 5.1).
 # They read install.ps1's variables: $root, $modelsDir, $ps, $served (the models of the new config), $generated (the config
 # the installer wrote last), $deskDiveItem, $q4 and $q4Path (the standard Qwen4 and its place in models\), $Source.
+. (Join-Path $PSScriptRoot "proxy.ps1")      # how the downloads get through a proxy
 
 # ---------------------------------------------------------------- models and their entries
 function Get-ModelByFile([string]$PathText) {

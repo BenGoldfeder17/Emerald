@@ -2,7 +2,7 @@
 
     python -I stub_server.py <port> <folder> <request-log>
 
-A path's last part names a file in <folder>; Range is honoured. A file named "<name>.refuse" beside it holds a
+A path's last part names a file in <folder> (a .json only when it is a "redistrib_*.json"); Range is honoured. A file named "<name>.refuse" beside it holds a
 user-agent prefix that gets a 503 for that file. One named "<name>.faults" holds a line for each of its next answers:
 `cut:<bytes>` ends it early, `whole` ignores the Range, a number is the HTTP status it gets instead; then all is well.
 /health and /v1/models answer from <folder>/models.json when it exists.
@@ -60,7 +60,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.dumps({"object": "list", "data": [{"id": n, "object": "model"} for n in names]})
             return self.plain(200, body.encode(), "application/json")
         path = os.path.join(FOLDER, name)
-        if not name or name.endswith((".refuse", ".faults", ".json")) or not os.path.isfile(path):
+        if not name or name.endswith((".refuse", ".faults")) or (name.endswith(".json") and not name.startswith("redistrib_")) or not os.path.isfile(path):
             return self.plain(404, b"no such file")
         if os.path.isfile(path + ".refuse"):
             if self.headers.get("User-Agent", "").startswith(open(path + ".refuse").read().strip()):

@@ -11,6 +11,7 @@ Exit codes: 0 done; 2 wrong arguments; 3 the download failed (the reason is prin
 """
 import os
 import pathlib
+import re
 import sys
 
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
@@ -33,7 +34,12 @@ def main(argv) -> int:
         print("stopped; the file starts from the beginning next time", file=sys.stderr)
         return 130
     except Exception as e:      # huggingface_hub, its HTTP client and the disk each raise their own
-        print(f"error: {filename} from {repo} at {revision[:12]} was not downloaded: {type(e).__name__}: {e}", file=sys.stderr)
+        if re.search(r"(?<![\w-])407(?![\w-])", str(e)):
+            e = ("the proxy refused the sign-in (HTTP 407). Set the variable HTTPS_PROXY to its address with your name and "
+                 "password (http://name:password@proxy:port) and run this again.")
+        else:
+            e = f"{type(e).__name__}: {e}"
+        print(f"error: {filename} from {repo} at {revision[:12]} was not downloaded: {e}", file=sys.stderr)
         return 3
     print("downloaded:", path)
     return 0

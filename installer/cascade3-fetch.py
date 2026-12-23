@@ -57,6 +57,8 @@ SPARE_BYTES = 1 << 30
 CHUNK = 4 << 20
 TRIES = 8                        # attempts in a row that bring no new byte before the download gives up
 RETRY_SECONDS = 2.0              # the first pause; it doubles up to a minute
+PROXY_REFUSED = ("the proxy refused the sign-in (HTTP 407). Set the variable HTTPS_PROXY to its address with your name and password "
+                 "(http://name:password@proxy:port) and run this again.")
 
 
 class Stop(Exception):
@@ -92,6 +94,7 @@ def revision_files(repo: str, revision: str, folder: pathlib.Path) -> list[dict]
                 files.append({"path": path, "size": int(f["size"]), **({"sha256": sha} if sha else {"git": f["oid"]})})
         files.sort(key=lambda f: (f["path"].endswith(".safetensors"), f["path"]))      # the small files first
     except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
+        refused = re.search(r"(?<![\w-])407(?![\w-])", str(e))      # "HTTP Error 407: ...", "Tunnel connection failed: 407 ..."
         try:
             old = json.loads(saved.read_text(encoding="utf-8"))
             if old["key"] == key:
@@ -99,6 +102,8 @@ def revision_files(repo: str, revision: str, folder: pathlib.Path) -> list[dict]
                 return old["files"]
         except (OSError, ValueError, KeyError):
             pass
+        if refused:
+            raise Stop(3, PROXY_REFUSED) from None
         raise Stop(3, f"the file list of {repo} at {revision[:12]} could not be read from {ENDPOINT} ({e}). "
                       "Check the connection and run this again.") from None
     names = [f["path"] for f in files]
@@ -201,12 +206,14 @@ def one_run(folder: pathlib.Path):
         path.unlink()
 
 
-def proxy_options(url: str) -> list[str]:
-    """curl's options for the proxy this computer uses. curl itself reads only the *_proxy variables; the one set in
-    Windows (or by a VPN client) is where urllib finds it."""
+def proxy_environment(url: str) -> dict[str, str]:
+    """curl's environment, with the proxy this computer uses. curl itself reads only the *_proxy variables; the one set in
+    Windows (or by a VPN client) is where urllib finds it. Not an option of the command: its address may hold a password,
+    and every program can read a command line. install.ps1 sets a proxy of its own here, which signs in to the real one."""
     parts, proxies = urllib.parse.urlsplit(url), urllib.request.getproxies()
     proxy = proxies.get(parts.scheme) or proxies.get("all")
-    return ["--proxy", proxy] if proxy and not urllib.request.proxy_bypass(parts.hostname or "") else []
+    env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+    return env | {"ALL_PROXY": proxy} if proxy and not urllib.request.proxy_bypass(parts.hostname or "") else env
 
 
 def curl_path() -> str:
@@ -233,7 +240,7 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
         part.unlink()
     if size_of(part):
         say(f"  {name}: going on at {gb(size_of(part))} of {gb(size)}")
-    failures, best, whole, proxy = 0, size_of(part), False, proxy_options(url)
+    failures, best, whole, proxy = 0, size_of(part), False, proxy_environment(url)
     h = hasher_factory() if hasher_factory is not None and best == 0 else None
     hashed = 0
     while (pos := size_of(part)) < size:
@@ -244,10 +251,10 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
         # file's hash is checked). The bytes come through a pipe: when this process is ended, curl ends too, and no other
         # program writes the file.
         cmd = [curl, "-q", "--fail", "--location", "--silent", "--show-error", "--connect-timeout", "30", "--speed-limit", "1000",
-               "--speed-time", "60", "--ssl-revoke-best-effort", *proxy, "--continue-at", str(pos), "--output", "-",
-               "--write-out", "%{stderr}<%{http_code}>", url]
+               "--speed-time", "60", "--ssl-revoke-best-effort", "--continue-at", str(pos), "--output", "-",
+               "--write-out", "%{stderr}<%{http_code}><%{http_connect}>", url]
         full = None
-        with open(part, "ab", buffering=0) as out, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as p:
+        with open(part, "ab", buffering=0) as out, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=proxy) as p:
             try:
                 while b := memoryview(p.stdout.read(CHUNK)):
                     progress.add(len(b))
@@ -264,9 +271,11 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
                 p.kill()
                 raise
             why = p.stderr.read().decode("utf-8", "replace")
-        status = re.search(r"<(\d+)>", why)
+        status = re.search(r"<(\d+)><(\d+)>", why)      # the server's answer, and the proxy's to the request for a tunnel
         why = re.sub(r"<\d+>", "", why).strip()
         end = size_of(part)
+        if status and "407" in status.groups():
+            raise Stop(3, f"{name}: {PROXY_REFUSED}")
         if status and status[1] in ("401", "403", "404", "410"):
             raise Stop(3, f"{name}: the server refused it (HTTP {status[1]}).")
         if full or shutil.disk_usage(part.parent).free < 2 * CHUNK:

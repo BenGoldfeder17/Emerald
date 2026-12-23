@@ -114,6 +114,11 @@ If something goes wrong:
    counts GPU memory against RAM plus page file. Let Windows manage the size of
    the page file (System, Advanced system settings, Performance, Advanced,
    Virtual memory) and keep space free on that drive.
+ - A company network with a proxy: the installer uses the one set in Windows, or
+   the one in the variable HTTPS_PROXY when it is set (NO_PROXY as well), and
+   signs in to it as you are signed in to Windows. When it says the proxy refused
+   the sign-in, put your name and password into HTTPS_PROXY as it shows and run
+   it again. Only a proxy that is reached by http:// works.
  - Missing MSVCP140.dll or VCRUNTIME140.dll: install Microsoft's Visual C++
    Redistributable for ARM64 (https://aka.ms/vc14/vc_redist.arm64.exe).
  - What is known not to work yet: docs\known-issues.md

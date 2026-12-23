@@ -104,7 +104,7 @@ if ($CheckModelOnHub) {
         $url = "https://huggingface.co/$($m.Repo)/resolve/$($m.Revision)/$($m.FileName)"
         Say-Do "checking $($m.FileName) at $($m.Repo) @ $($m.Revision.Substring(0,8))"
         $req = [Net.HttpWebRequest]::Create($url)
-        $req.Method = "HEAD"; $req.UserAgent = "emerald-installer"; $req.AllowAutoRedirect = $true
+        $req.Method = "HEAD"; $req.UserAgent = "emerald-installer"; $req.AllowAutoRedirect = $true; if ((Get-ProxyRoute) -ne $null) { $req.Proxy = $script:ProxyRoute }
         $resp = $req.GetResponse()
         $len = $resp.ContentLength
         $resp.Close()
@@ -537,7 +537,7 @@ else {
     Say-Do ("missing: " + ($missing -join ", "))
     if ($DryRun) { Say-Dry "read ${redistBase}redistrib_$CublasVersion.json, download the libcublas windows-arm64 archive (~150 MB), verify SHA-256, copy $($dlls -join ' and ') into bin\" }
     else {
-        $m = Invoke-RestMethod -UseBasicParsing "${redistBase}redistrib_$CublasVersion.json"
+        $m = Get-WebJson "${redistBase}redistrib_$CublasVersion.json" (Join-Path $dlDir "redistrib.json")
         $e = $m.libcublas.'windows-arm64'
         if ($e -eq $null) { throw "the NVIDIA manifest has no libcublas windows-arm64 entry" }
         $expectedSha = $e.sha256
@@ -553,7 +553,7 @@ else {
         }
         if (-not $okZip) {
             Say-Do ("downloading {0:N0} MB (resumes if cut off)" -f ([int64]$e.size / 1MB))
-            Get-Download ($redistBase + $e.relative_path) $zip ([int64]$e.size)
+            Save-Download ($redistBase + $e.relative_path) $zip ([int64]$e.size)
             $h = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
             if ($h -ine $expectedSha) { Remove-Item -LiteralPath $zip -Force; throw "SHA-256 of the cuBLAS archive does not match expected value ($h). The file was deleted; run the installer again." }
             Say-Ok "SHA-256 matches NVIDIA's manifest and pinned hash"
@@ -587,7 +587,7 @@ elseif ((Test-Path -LiteralPath $localUv) -and ((& $localUv --version) -match [r
     if ($DryRun) { Say-Dry "download $uvUrl, check SHA-256 $uvSha, extract uv.exe into $uvDir"; $uv = $localUv }
     else {
         $uvZip = Join-Path $dlDir "uv.zip"
-        Get-Download $uvUrl $uvZip 15590791
+        Save-Download $uvUrl $uvZip 15590791
         $h = (Get-FileHash -LiteralPath $uvZip -Algorithm SHA256).Hash
         if ($h -ine $uvSha) { Remove-Item -LiteralPath $uvZip -Force; throw "SHA-256 of the uv download does not match the pinned value ($h)." }
         Say-Ok "uv SHA-256 matches the pinned value"
@@ -618,8 +618,8 @@ else {
     Say-Do "building .venv from uv.lock (including pinned huggingface_hub)"
     Push-Location -LiteralPath $root
     try {
-        & $uv sync --locked --group installer
-        if ($LASTEXITCODE -ne 0) { throw "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again." }
+        Invoke-ThroughProxy { & $uv sync --locked --group installer }
+        if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again." }) }
     } finally { Pop-Location }
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
     [IO.File]::WriteAllText($stampFile, $stamp)
@@ -695,8 +695,8 @@ foreach ($item in $modelPlan) {
             Say-Do "downloading $($m.Repo) (63 GB, goes on where it stopped) and converting it to NVFP4 (about 8 minutes)..."
             $fetch = @("-I", (Join-Path $PSScriptRoot "cascade3-fetch.py"), $m.Repo, $m.Revision, $root, $part)
             if ($m.Hashes.Count -gt 0) { $fetch += @("--sha256", $m.Hashes[0]) }      # checked before the 63 GB are deleted
-            & $venvPy $fetch
-            if ($LASTEXITCODE -ne 0) { Stop-Install "The Cascade-3 download or conversion did not finish; the reason is above. Run the installer again to go on." }
+            Invoke-ThroughProxy { & $venvPy $fetch }
+            if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice } else { "The Cascade-3 download or conversion did not finish; the reason is above. Run the installer again to go on." }) }
             if ($m.Hashes.Count -gt 0) { $preSha = $m.Hashes[0] }
         }
         if (-not (Confirm-Pack $part $dest $m "aside" $preSha)) { exit 1 }
@@ -718,14 +718,14 @@ foreach ($item in $modelPlan) {
         $deltaBin = Join-Path $dlDir "basalt-p3-delta.bin"
         $deltaPy = Join-Path $dlDir "apply_basalt_delta.py"
         foreach ($f in $deltaPy, ($deltaPy + ".part")) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
-        Get-Download ($url + $m.DeltaScript) $deltaPy 0
+        Save-Download ($url + $m.DeltaScript) $deltaPy 0
         $h = (Get-FileHash -LiteralPath $deltaPy -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($h -ine $m.DeltaScriptHash) {
             Remove-Item -LiteralPath $deltaPy -Force
             Stop-Install "apply_basalt_delta.py from $($m.Repo) has SHA-256 $h, not the pinned one. It was not run and is deleted."
         }
         $deltaHashOut = @{}
-        if (-not (Test-Path -LiteralPath $deltaBin) -or (Get-Item -LiteralPath $deltaBin).Length -ne $m.DeltaSize) { Get-Download ($url + $m.DeltaFile) $deltaBin $m.DeltaSize -HashOut $deltaHashOut }
+        if (-not (Test-Path -LiteralPath $deltaBin) -or (Get-Item -LiteralPath $deltaBin).Length -ne $m.DeltaSize) { Save-Download ($url + $m.DeltaFile) $deltaBin $m.DeltaSize -HashOut $deltaHashOut }
         $h = if ($deltaHashOut["sha256"]) { [string]$deltaHashOut["sha256"] } else { (Get-FileHash -LiteralPath $deltaBin -Algorithm SHA256).Hash.ToLowerInvariant() }
         if ($h -ine $m.DeltaHash) {
             Remove-Item -LiteralPath $deltaBin -Force
@@ -745,12 +745,13 @@ foreach ($item in $modelPlan) {
     $dlHash = @{}
     try { Get-Download ($url + $m.FileName) $dest $m.Size -KeepPart -HashOut $dlHash }
     catch {
+        if ($script:ProxyRefused) { Stop-Install $_.Exception.Message }
         # huggingface_hub starts the file from the beginning, so it only steps in when nothing arrived the plain way.
         if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt 0) { Stop-Install "The download was cut off ($($_.Exception.Message)). What arrived is kept; run the installer again to go on." }
         Say-Warn "direct download failed ($($_.Exception.Message)); trying huggingface_hub"
         $hfDir = Join-Path $modelsDir ".hf-download"
         New-Item -ItemType Directory -Force $hfDir | Out-Null
-        & $venvPy -I (Join-Path $PSScriptRoot "hf-fetch.py") $m.Repo $m.FileName $m.Revision $hfDir
+        Invoke-ThroughProxy { & $venvPy -I (Join-Path $PSScriptRoot "hf-fetch.py") $m.Repo $m.FileName $m.Revision $hfDir }
         $hfExit = $LASTEXITCODE
         if ($hfExit -eq 0) { Move-Item -LiteralPath (Join-Path $hfDir $m.FileName) -Destination $part -Force }
         Assert-Inside $hfDir $modelsDir

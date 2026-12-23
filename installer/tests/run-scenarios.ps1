@@ -920,6 +920,8 @@ Scenario "odd-path-and-uninstall" {
     } finally { $script:root = $keep }
 }
 
+. (Join-Path $PSScriptRoot "proxy-scenarios.ps1")
+
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"
 $script:stub = $null

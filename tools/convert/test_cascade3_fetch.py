@@ -206,7 +206,49 @@ class Cascade3FetchTest(unittest.TestCase):
         self.assertEqual(self.pack.read_text(), self.expected_pack())
         with mock.patch("urllib.request.getproxies", return_value=proxy), \
                 mock.patch("urllib.request.proxy_bypass", return_value=True):
-            self.assertEqual(F.proxy_options("http://intranet/x"), [])
+            self.assertNotIn("ALL_PROXY", F.proxy_environment("http://intranet/x"))
+
+    def test_a_proxy_that_wants_a_sign_in_is_named_at_once(self):
+        asked = []
+
+        class Refuses(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                asked.append(self.command)
+                self.send_response(407, "Who are you")
+                self.send_header("Proxy-Authenticate", 'Basic realm="x"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_CONNECT = do_GET
+
+        proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refuses)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        self.folder.mkdir(parents=True)
+        address = f"http://someone:s3cret@127.0.0.1:{proxy.server_port}"
+        for scheme in "http", "https":
+            files = [{"path": n, "size": 5, "git": "0"} for n in self.hub.listed]
+            for saved in False, True:         # with the saved list it is curl that meets the proxy
+                if saved:
+                    (self.folder / F.LISTING).write_text(json.dumps({"key": f"{REPO}@{REV}", "files": files}), encoding="utf-8")
+                with self.subTest(scheme=scheme, saved=saved), mock.patch.object(F, "ENDPOINT", f"{scheme}://hub.invalid"), \
+                        mock.patch("urllib.request._opener", None), \
+                        mock.patch("urllib.request.getproxies", return_value={scheme: address}), \
+                        mock.patch("urllib.request.proxy_bypass", return_value=False), \
+                        mock.patch.object(F.subprocess, "Popen", wraps=F.subprocess.Popen) as started:
+                    asked.clear()
+                    code, out, err = self.run_it()
+                    self.assertEqual(code, 3)
+                    self.assertIn("refused the sign-in (HTTP 407)", err)
+                    self.assertIn("HTTPS_PROXY", err)
+                    self.assertEqual(len(asked), 1 + saved)
+                    self.assertEqual(started.call_count, int(saved))
+                    self.assertNotIn("s3cret", out + err + str([c.args for c in started.call_args_list]))
+            (self.folder / F.LISTING).unlink()
 
     @unittest.skipUnless(F.msvcrt, "the lock is Windows'")
     def test_a_second_run_in_the_same_folder_is_refused(self):
