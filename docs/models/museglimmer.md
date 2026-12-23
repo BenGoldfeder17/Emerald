@@ -160,7 +160,10 @@ with fp16 cells), or two 16 GB cards for the pack.
 
 ## Chat
 
-The dialect (`serve/models/museglimmer.py`) renders the checkpoint's template, its `Current date` line included. A reply
+The dialect (`serve/models/museglimmer.py`) renders the checkpoint's template, its `Current date` line included, except
+that `<|`, `<image>` and `<video>` inside a text stay as written (the template puts a space in them). The template's other
+change to your words stays: in the first system message, "reasoning effort" is written as "reasoning strength". A reply's
+framing tokens are read by id, so a reply that writes `<|eom|>` or `<|eot|>` as text keeps it. A reply
 is addressed: `<|start|>assistant to=self<|message|>` holds reasoning, `to=user` the answer, `to=commentary` an update,
 and `to=NAME` a call of tool NAME written as `<atem:function_calls>`, `<atem:invoke name="...">` and
 `<atem:parameter name="...">` blocks; the parser turns them into JSON arguments, a parameter the tool's schema types as

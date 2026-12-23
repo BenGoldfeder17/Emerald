@@ -329,15 +329,17 @@ def _can_single_pass(items: tuple[tuple[str, str], ...]) -> bool:
     if any(ch in tag_chars for m in marks for ch in m):
         return False
     # Check whether any tag is a proper substring of another tag.
-    tag_set = set(tags)
+    tag_set = {t: k for k, t in enumerate(tags)}
     lens = sorted({len(t) for t in tags})
-    for t in tags:
+    for k, t in enumerate(tags):
         lt = len(t)
         for l in lens:
             if l >= lt:
                 break
             for p in range(lt - l + 1):
-                if t[p:p + l] in tag_set:
+                # a tag that begins a longer one ("<|") is fine after it: the pattern takes the longer one at a place,
+                # as replacing the longer one first does
+                if t[p:p + l] in tag_set and (p or tag_set[t[p:p + l]] < k):
                     return False
     # Check whether a non-empty proper suffix of one tag equals a proper prefix of a different tag.
     prefixes: dict[str, int] = {}
@@ -535,6 +537,31 @@ def mark_think_literals(messages: list[dict], tools: list[dict] | None, tags: di
                             _mark_with(content[j + len("</think>"):], own, m_pat, m_pref, m_sp))
         out.append(m)
     return out, _mark_deep_with(tools, tags, pat, prefix, single_pass), True
+
+
+def mark_format(response_format, tags: dict[str, str]):
+    """(response_format, changed) with the literal tags in its schema's strings swapped for `tags`' marks, for a template
+    that writes the schema into the prompt."""
+    if not _has_tag(response_format, tags):
+        return response_format, False
+    return _mark_deep(response_format, tags), True
+
+
+def joined_text_parts(messages: list[dict]) -> list[dict]:
+    """Each message's neighbouring text parts as one, for a template that writes them with nothing between: a marker
+    split over two parts is then seen as the one text the tokenizer reads."""
+    out = []
+    for m in messages:
+        if isinstance(m.get("content"), list):
+            parts = []
+            for item in m["content"]:
+                if parts and item.get("type") == "text" == parts[-1].get("type"):
+                    parts[-1] = {**parts[-1], "text": parts[-1]["text"] + item["text"]}
+                else:
+                    parts.append(item)
+            m = {**m, "content": parts}
+        out.append(m)
+    return out
 
 
 _THINK_MARK_RE = _LITERAL_UNMARK[1]

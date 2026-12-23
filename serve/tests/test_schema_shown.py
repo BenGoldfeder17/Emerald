@@ -13,7 +13,7 @@ from pathlib import Path
 from serve.engine.mock import MockEngine
 from serve.handler import serve
 from serve.models.mistral5 import Mistral5
-from serve.models.museglimmer import MuseGlimmer
+from serve.models.museglimmer import FRAMING, MuseGlimmer
 from serve.models.nemotronh import NemotronH
 from serve.models.qwen4 import Qwen4
 from serve.router import Router
@@ -37,7 +37,8 @@ def named(schema=SCHEMA):
 
 
 class Tok(ByteTokenizer):
-    SPECIALS = [*ByteTokenizer.SPECIALS, "<think>", "</think>", "<tool_call>", "</tool_call>"]      # Qwen4's replies are read by these
+    SPECIALS = [*ByteTokenizer.SPECIALS, "<think>", "</think>", "<tool_call>", "</tool_call>",
+                *FRAMING]     # Qwen4's and Muse Glimmer's replies are read by these
 
 
 class Keeps(MockEngine):

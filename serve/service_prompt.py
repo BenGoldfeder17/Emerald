@@ -5,7 +5,8 @@ import time
 from pathlib import Path
 
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals, with_schema
+from serve.frontend import (EFFORT_TIERS, effort_kwargs, images_of, joined_text_parts, mark_format, mark_think_literals,
+                            media_of, unmark_think_literals, with_schema)
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES
@@ -122,11 +123,16 @@ class ServicePrompt:
         messages, lead = continued_reply(messages, self.thinking_on(kwargs))
         if self.dialect.states_schema:
             messages = with_schema(messages, kwargs.get("response_format"))
+        if self.dialect.joins_text_parts:
+            messages = joined_text_parts(messages)
         segmented = getattr(self.template, "render_spans", None)
         if segmented is not None:
             prompt, plain, cuts = segmented(messages, tools=tools, **self.template_args(kwargs))
         else:
             marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
+            if kwargs.get("response_format"):
+                marked_format, hit = mark_format(kwargs["response_format"], self.literals)
+                kwargs, changed = {**kwargs, "response_format": marked_format}, changed or hit
             prompt = self.render_prompt(marked, marked_tools, kwargs)
             prompt, plain = unmark_think_literals(prompt, self.literals) if changed else (prompt, [])
             cuts = []
