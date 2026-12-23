@@ -192,6 +192,11 @@ td { white-space: nowrap; }
   thead th:nth-child(2), td:nth-child(2) { padding-left: var(--s4); }
 }
 
+/* A photograph of the program: dark in both themes, as the program is, so it gets a frame. */
+.shot .cut { padding: 6px; background: var(--raise); --step: 6px; }
+.shot img { display: block; width: 100%; height: auto; }
+.shot figcaption { margin-top: var(--s3); color: var(--soft); font-size: var(--small); }
+
 /* Screens: everything that shows a terminal, code or the model's text. */
 .screen { min-width: 0; color: var(--screen-ink); background: var(--screen); clip-path: var(--cut); --step: 6px; --link: #68ec96; }
 .screen figcaption { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); min-height: 48px; padding: 0 var(--s5); background: var(--screen-top); color: var(--screen-soft); font-size: var(--small); }
