@@ -59,31 +59,28 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 
 ## Prompt and decode
 
-- **Prompt:** a long read runs in chunks of up to 16,384 rows, a short one in decode windows. A chunk copies every expert the card
-  lacks onto it, once and whatever its length, so it pays from 33 rows with every expert on the card, from 321 with some in RAM and
-  from 1,001 with some on the SSD (the file tier; a picture's rows from 513). On the RTX Spark N1X, with 130 to 210 of a layer's 512 experts on the SSD, a read in one
-  chunk takes 13 to 14 s to its first token at any length up to a pass, and one in windows 1.3 s and 13 ms a token on
-  text it has not seen: the same at about 940 tokens. A picture's rows go to experts that text does not keep near: about 29 ms a row
-  in windows at first sight. Up to three chunks share a pass (fewer when the card has no room for the extra chunks'
+- **Prompt:** a long read runs in chunks of up to 16,384 rows, a short one in decode windows. A chunk copies the experts the card
+  lacks onto it once, so it pays from 33 rows with every expert on the card, from 321 with some in RAM and from 97 with some on the SSD (the
+  file tier), where a chunk of up to 4,096 rows reads only the experts its rows choose: 1,150 to 3,850 of some 5,500 for 170 to
+  2,400 tokens on the RTX Spark N1X. A read in windows brings them in one after the other as its tokens need them, at about 13 ms a
+  token on text it has not seen. Up to three chunks share a pass (fewer when the card has no room for the extra chunks'
   residual streams, about 0.56 GiB each, or when a full chunk cannot fit and smaller chunks share it). Each layer stages its experts
   once for the pass while each chunk keeps its own residual streams and positions. A short rest behind the last full chunk stays on
   the decode windows.
   With experts on the SSD a pass is up to eight chunks of 4,096 rows: one reading of the experts for 32,768 rows. With no other request
   running, a longer read goes in parts of that size from where it starts, between which a shorter request may take its turn. Beside running
   requests a read of up to 32,768 rows is one part, for which they wait, and a longer one goes in parts of 16,384. A rest of up to
-  1,000 rows is read with the part before it.
+  96 rows is read with the part before it.
   The MXFP8 projections are W8A8 products on the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32 values); the experts are grouped by expert on the
   int8 tensor cores against their MXFP4 bytes in place; the DeltaProduct state is kept as the rows go.
 - **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): the running state is also kept shortly before the end of a prompt,
-  so another chat with the same document and another question reads only what follows. A read in decode windows of 512 rows or more
-  stops for it at the last two multiples of 256. A read in chunks does not stop, because a stop costs one more pass over the
-  experts off the card: it keeps the state 256 rows before the prompt's end and, from 8,192 fresh rows, 2,048 rows before it for longer
-  questions. Inside the chunk that holds such a point only the DeltaProduct scan runs in parts, and the read gives the same bits as
+  so another chat with the same document and another question reads only what follows. A read of 512 rows or more does not stop
+  for it, because a stop costs one more pass over the experts off the card: it keeps the state 256 rows before the prompt's end and,
+  from 8,192 fresh rows, 2,048 rows before it for longer questions. Inside the chunk that holds such a point only the DeltaProduct scan runs in parts, and the read gives the same bits as
   without it (checked on whole prompts of 899 to 22,222 tokens). Each point is 30 MiB, in the checkpoint pool and in every copy of
   the conversation in RAM or on disk; where the card has no room for it the read goes on without.
-  An answer that goes on from a checkpoint reads the rest in decode windows where a whole read used chunks. The two round differently,
-  so its wording can differ. When more than 1,000 rows follow the checkpoint (a question longer than about 750 tokens, or a
-  change further up), they cost a pass over the experts.
+  An answer that goes on from a checkpoint reads the rest in other chunks, or in decode windows, than a whole read did. They round
+  differently, so its wording can differ.
 - **Between requests:** with two or more slots a request also goes on from a checkpoint in another slot, even while that slot writes:
   the cells before a checkpoint never change, and the card copies them (2 to 5 ms for 500 to 9,000 rows, longer when a running window is waited for). With the experts held in place a
   copied start gives the same bits as going on in the slot that read it.
@@ -121,7 +118,10 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   through mapped memory while the card computes its own. When there is room for copies, experts a conversation keeps
   routing to can replace cached copies of experts it stopped using.
 - **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card
-  two layers ahead of the products. Experts on a second card travel directly when peer access and a test copy succeed,
+  two layers ahead of the products. Those only the pack holds are read around the file cache into 204 MiB of page-locked RAM first,
+  neighbours in the file as one read, because Windows runs such reads of a mapped file one at a time (`core::BankReads`): 3.4 to
+  3.6 GB/s here. A pass of several chunks reads all of them ahead, 17 GiB in 5 to 6 s; a pass of one chunk waits for each layer's router and reads
+  the experts it chose, the likeliest already on their way. The log says what a pass read. Experts on a second card travel directly when peer access and a test copy succeed,
   otherwise through a page-locked host buffer. The expert hidden rows reuse the mixer's projection buffer, and DeltaProduct and
   sparse attention share scratch because only one runs in each block. The buffers and staging can borrow VRAM from
   cached copies until decode starts. Expert homes stay in place. If even a 512-row chunk cannot fit, the engine
