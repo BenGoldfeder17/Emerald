@@ -6,6 +6,7 @@
 #include "basalt/platform/memory.hpp"
 #include "context.hpp"
 #include "pin_plan.hpp"
+#include "basalt/models/qwen4exp/decode/dflash2_checks.hpp"
 #include "ple_place.hpp"
 #include "peer_keep.hpp"
 
@@ -254,6 +255,20 @@ int resident_plan(Context& context) {
             ple_vram_pending = context.ple_table->table_bytes();
             basalt::log::info("basalt generate", "%s%s", ple_vram_auto ? "auto " : "", note.c_str());
         }
+    }
+    // The block drafter's whole selector codebooks are in locked RAM beside the listed rows on the card.  That saves a
+    // discrete card's memory; on an integrated GPU with memory of its own RAM is the short side, so they go to the card
+    // where every expert, the table and a prompt chunk leave room for them.
+    if (all_experts_vram && o.serve && context.dflash2 != nullptr && context.dflash2->host_codebook_bytes() > 0 &&
+        basalt::core::current_device_integrated() && !basalt::core::current_device_unified_memory()) {
+        size_t fb = 0, tb = 0;
+        if (basalt::core::gpu_mem_info(&fb, &tb) != cudaSuccess) { (void) cudaGetLastError(); fb = 0; }
+        uint64_t left = (uint64_t) fb;
+        if (ple_vram_pending > 0) left = std::min<uint64_t>(left, fb_before_ple - std::min(fb_before_ple, ple_vram_pending));
+        const uint64_t keep = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + (1536ull << 20) +
+                              basalt::prefill::Prefill::bytes_needed(g, ss, 16384);
+        if (basalt::core::dflash2_codebooks_fit(left, context.dflash2->host_codebook_bytes(), keep))
+            context.dflash2->codebooks_to_card();
     }
     // --ple-file: a table that stays on the SSD is read from a copy in a file of its own where the model file's reads
     // go through the OS file cache (auto), or always from the copy a path names.
