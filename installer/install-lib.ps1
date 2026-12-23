@@ -1,6 +1,26 @@
 # install-lib.ps1 - functions of install.ps1 (dot-sourced by it, after common.ps1; ASCII only, Windows PowerShell 5.1).
 # They read install.ps1's variables: $root, $modelsDir, $ps, $served (the models of the new config), $generated (the config
 # the installer wrote last), $deskDiveItem, $q4 and $q4Path (the standard Qwen4 and its place in models\), $Source.
+. (Join-Path $PSScriptRoot "proxy.ps1")      # how the downloads get through a proxy
+. (Join-Path $PSScriptRoot "video.ps1")      # FFmpeg's libraries for video input
+
+# -CheckModelOnHub: whether what the installer downloads is still there with the expected size. Returns the exit code.
+function Test-Hub {
+    $want = @($script:ModelCatalog | Where-Object { $_.Kind -eq "pack" } | ForEach-Object { @{ Name = $_.Key; Url = "https://huggingface.co/$($_.Repo)/resolve/$($_.Revision)/$($_.FileName)"; Size = $_.Size } })
+    $want += @{ Name = "FFmpeg (-WithVideo)"; Url = $script:FFmpeg.Url; Size = $script:FFmpeg.Size }
+    $bad = 0
+    foreach ($w in $want) {
+        Say-Do "checking $($w.Url)"
+        try {
+            $req = [Net.HttpWebRequest]::Create($w.Url)
+            $req.Method = "HEAD"; $req.UserAgent = "emerald-installer"; $req.AllowAutoRedirect = $true; if ((Get-ProxyRoute) -ne $null) { $req.Proxy = $script:ProxyRoute }
+            $resp = $req.GetResponse(); $len = $resp.ContentLength; $resp.Close()
+        } catch { Say-Fail "$($w.Name): $($_.Exception.Message)"; $bad++; continue }
+        if ($len -eq $w.Size) { Say-Ok ("{0}: {1} bytes matches" -f $w.Name, $len) }
+        else { Say-Fail ("{0}: expected {1}, the server reported {2}" -f $w.Name, $w.Size, $len); $bad++ }
+    }
+    return [int]($bad -gt 0)
+}
 
 # ---------------------------------------------------------------- models and their entries
 function Get-ModelByFile([string]$PathText) {
@@ -162,6 +182,39 @@ function Test-DeltaBase($Model) {
     return $false
 }
 
+# The uv on PATH when it serves as well as the pinned one, else $null: the pinned version or a newer one, built for Arm.
+# An older uv for Arm (0.8.0) or an x64 one builds an x64 Python environment. Only the version line of `uv --version` is
+# asked for, which also works through a shim; uv names the processor it was built for there. A newer one sets $script:UvHint,
+# for a failure.
+function Find-PathUv([string]$Pinned) {
+    $cmd = Get-Command uv -ErrorAction SilentlyContinue
+    if ($cmd -eq $null) { return $null }
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    $said = ""
+    try { $said = "$(& $cmd.Source --version 2>$null)" } catch { } finally { $ErrorActionPreference = $old }
+    if ($said -notmatch '^uv (\d+\.\d+\.\d+)') { Say-Warn "the uv on PATH ($($cmd.Source)) did not say its version; it is not used"; return $null }
+    $v = [version]$Matches[1]
+    if ($v -lt [version]$Pinned) { Say-Warn "the uv on PATH ($($cmd.Source)) is not used: $v is older than the tested $Pinned"; return $null }
+    if ($said -notmatch 'aarch64-pc-windows') { Say-Warn "the uv on PATH ($($cmd.Source)) is not used: $v is not a build for Arm"; return $null }
+    Say-Ok "using uv from PATH: $($cmd.Source)"
+    if ($v -gt [version]$Pinned) {
+        Say "note" "uv $v is newer than the tested $Pinned. If building the Python environment fails, run the installer again with -ForceDownloadUv."
+        $script:UvHint = " The uv on PATH is newer than the tested one: add -ForceDownloadUv to use the installer's own."
+    }
+    return $cmd.Source
+}
+# The Python that uv is asked for: the version Emerald is tested with, for Arm. Without the request uv takes the first one that fits
+# pyproject.toml, on a computer whose only Python is for x64 that one, and it leaves an environment for x64 as it is. uv downloads
+# this Python (about 20 MB) when the computer has none.
+$script:UvPython = "cpython-3.13-windows-aarch64"
+# What an environment is: "win-arm64 3.13", "win-amd64 3.13" (x64, emulated); "" when there is none or it does not run.
+function Get-VenvKind([string]$Python) {
+    if (-not (Test-Path -LiteralPath $Python)) { return "" }
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { return "$(& $Python -I -c 'import sysconfig; print(sysconfig.get_platform(), sysconfig.get_python_version())' 2>$null)".Trim() } catch { return "" } finally { $ErrorActionPreference = $old }
+}
+function Test-Running([string]$Exe) { try { [IO.File]::Open($Exe, "Open", "ReadWrite", "None").Close(); return $false } catch { return $true } }
+
 # ---------------------------------------------------------------- basalt_config.json
 # The three-way rule of the header, for one group of settings: $Now is the file's, $Was what the installer generated last
 # ($null: no record), $New what it generates now, $Forced the settings this run was told to set, $Held those you have under
@@ -249,6 +302,16 @@ function Write-DeskDiveModes([string]$Indent) {
     Write-Host "${Indent}Mode standard: it asks only before risky keys (Enter, Delete, Alt+F4), typed shell commands, and buttons it"
     Write-Host "${Indent}finds by a label such as Send or Delete. A click aimed by position on the screen is NOT confirmed."
     Write-Host "${Indent}To change it: install.ps1 -DeskDiveMode standard (or step_confirm), or execution_mode in deskdive.toml."
+}
+# What the question about DeskDive says first.
+function Write-DeskDiveOffer {
+    Write-Host "Optional: DeskDive v0.4.1, a desktop controller (native Rust; command line, window and MCP server)" -ForegroundColor Cyan
+    Write-Host "  The model looks at your screen, moves the mouse and types."
+    Write-Host "  Moving the mouse or pressing a key pauses it; Esc twice stops it."
+    Write-DeskDiveModes "  "
+    Write-Host "  It needs a model that can see: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano."
+    Write-Host "  Muse and Mistral 5 still think briefly before every step, and Mistral 5 needs 15 to 19 s to read each"
+    Write-Host "  screenshot. Cascade-3 is text-only and does not work."
 }
 # The text of a new deskdive.toml.
 function New-DeskDiveToml([string]$Endpoint, [string]$Model, [string]$Mode, [bool]$Slow) {

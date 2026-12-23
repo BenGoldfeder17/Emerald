@@ -1,5 +1,5 @@
 # uninstall.ps1 - removes what install.ps1 added: Start Menu shortcuts, .venv, downloaded uv and installer state
-# (.emerald), deskdive.toml, and the two cuBLAS DLLs in bin\. Asks before deleting model packs or leftover downloads.
+# (.emerald), deskdive.toml, and in bin\ the two cuBLAS DLLs and FFmpeg's libraries where the installer fetched them. Asks before deleting model packs or leftover downloads.
 # Never deletes anything outside this folder and the Start Menu / Startup shortcuts it made.
 param(
     [switch]$KeepModel,
@@ -12,6 +12,7 @@ param(
 $ErrorActionPreference = "Stop"
 trap { Write-Host "[FAIL] $($_.Exception.Message)" -ForegroundColor Red; if ($Pause) { [void](Read-Host "Press Enter to close") }; exit 1 }
 . (Join-Path $PSScriptRoot "common.ps1")
+. (Join-Path $PSScriptRoot "video.ps1")
 $root = $script:EmeraldRoot
 
 if ((Get-OurServer) -ne $null) { Say-Fail "Emerald is running. Click 'Stop Emerald' first, then uninstall."; if ($Pause) { Read-Host "Press Enter to close" }; exit 1 }
@@ -20,7 +21,7 @@ $state = Get-StateInfo
 if (-not $StartMenuName) { if ($state -ne $null -and $state.startMenuName) { $StartMenuName = $state.startMenuName } else { $StartMenuName = "Emerald" } }
 if ($StartMenuName -match '[\\/:]' -or $StartMenuName -match '^\.+$') { Say-Fail "bad Start Menu folder name"; exit 1 }
 
-Write-Host "This removes Emerald's shortcuts ('$StartMenuName' in the Start Menu), its Python environment, the downloaded uv, deskdive.toml, and the cuBLAS DLLs."
+Write-Host "This removes Emerald's shortcuts ('$StartMenuName' in the Start Menu), its Python environment, the downloaded uv, deskdive.toml, and the cuBLAS and FFmpeg libraries it downloaded."
 
 $modelsDir = Join-Path $root "models"
 $modelFiles = @()
@@ -91,6 +92,7 @@ $startupDir = [Environment]::GetFolderPath("Startup")
 Remove-Safe (Join-Path $startupDir ("Start " + $StartMenuName + ".lnk")) $startupDir
 
 foreach ($d in "cublas64_13.dll", "cublasLt64_13.dll") { Remove-Safe (Join-Path $root "bin\$d") (Join-Path $root "bin") }
+foreach ($f in (Get-OwnFFmpeg).Files) { Remove-Safe $f (Join-Path $root "bin") }      # not one that somebody else put there
 Remove-Safe (Join-Path $root "deskdive.toml") $root
 Remove-Safe (Join-Path $root ".venv") $root -Recurse
 if ($doRemoveModel) {

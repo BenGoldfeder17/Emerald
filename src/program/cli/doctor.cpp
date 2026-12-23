@@ -84,6 +84,16 @@ Finding check_ram(unsigned long long total_mib, unsigned long long available_mib
     return {false, have};
 }
 
+Finding check_video(const std::string& version, const std::string& path, const std::string& why) {
+    if (!version.empty())
+        return {false, "video input: " + version + (path.empty() ? "" : " from " + path), false, "video"};
+    const std::string reason = why.empty() ? "FFmpeg's libraries did not load" : why;
+    return {false,
+            "video input is off (" + reason + "): installer\\install.ps1 -WithVideo adds FFmpeg, or install "
+            "FFmpeg 6, 7, 8 or 9 yourself (docs/platforms.md#ffmpeg-for-video); images and text work without it",
+            true, "video"};
+}
+
 std::string machine_json(const MachineReport& r) {
     std::string out = "{\"driver\":";
     if (!r.queried) out += "null";

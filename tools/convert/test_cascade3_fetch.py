@@ -11,6 +11,8 @@ import json
 import os
 import re
 import shutil
+import ssl
+import subprocess
 import tempfile
 import threading
 import time
@@ -41,7 +43,8 @@ out.write_text("".join(f"{n} {hashlib.sha256((ck / n).read_bytes()).hexdigest()}
 
 class Hub(http.server.BaseHTTPRequestHandler):
     """`files`: name -> bytes. `cut`: name -> how many bytes to send before the connection is closed, once for each entry
-    of the list. `ranges`: whether parts of a file are served."""
+    of the list. `refuse`: name (or "list") -> the answers to its next requests, a code to refuse with or None to serve.
+    `ranges`: whether parts of a file are served."""
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *a):
@@ -54,6 +57,8 @@ class Hub(http.server.BaseHTTPRequestHandler):
         if self.path.startswith(f"/api/models/{REPO}/tree/{REV}"):
             if s.down:
                 return self.send_error(503)
+            if code := (s.refuse.get("list") or [None]).pop(0):
+                return self.send_error(code)
             tree = [{"type": "directory", "path": "scripts", "size": 0, "oid": "0"},
                     {"type": "file", "path": "scripts/x.json", "size": 3, "oid": "0"},
                     {"type": "file", "path": "safety.md", "size": 3, "oid": "0"}]
@@ -66,6 +71,8 @@ class Hub(http.server.BaseHTTPRequestHandler):
         name = self.path.rsplit("/", 1)[1]
         if self.path != f"/{REPO}/resolve/{REV}/{name}" or name not in s.files:
             return self.send_error(404)
+        if code := (s.refuse.get(name) or [None]).pop(0):
+            return self.send_error(code)
         b, start = s.files[name], 0
         m = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range") or "")
         if m and s.ranges:
@@ -103,7 +110,7 @@ class Cascade3FetchTest(unittest.TestCase):
         files["model.safetensors.index.json"] = b"{}"
         self.hub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
         self.hub.files, self.hub.listed = dict(files), dict(files)
-        self.hub.cut, self.hub.asked, self.hub.ranges, self.hub.down = {}, [], True, False
+        self.hub.cut, self.hub.refuse, self.hub.asked, self.hub.ranges, self.hub.down = {}, {}, [], True, False
         threading.Thread(target=self.hub.serve_forever, daemon=True).start()
         self.addCleanup(self.hub.server_close)
         self.addCleanup(self.hub.shutdown)
@@ -206,9 +213,104 @@ class Cascade3FetchTest(unittest.TestCase):
         self.assertEqual(self.pack.read_text(), self.expected_pack())
         with mock.patch("urllib.request.getproxies", return_value=proxy), \
                 mock.patch("urllib.request.proxy_bypass", return_value=True):
-            self.assertEqual(F.proxy_options("http://intranet/x"), [])
+            self.assertNotIn("ALL_PROXY", F.proxy_environment("http://intranet/x"))
+
+    def test_a_proxy_that_wants_a_sign_in_is_named_at_once(self):
+        asked = []
+
+        class Refuses(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                asked.append(self.command)
+                self.send_response(407, "Who are you")
+                self.send_header("Proxy-Authenticate", 'Basic realm="x"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_CONNECT = do_GET
+
+        proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refuses)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        self.folder.mkdir(parents=True)
+        address = f"http://someone:s3cret@127.0.0.1:{proxy.server_port}"
+        for scheme in "http", "https":
+            files = [{"path": n, "size": 5, "git": "0"} for n in self.hub.listed]
+            for saved in False, True:         # with the saved list it is curl that meets the proxy
+                if saved:
+                    (self.folder / F.LISTING).write_text(json.dumps({"key": f"{REPO}@{REV}", "files": files}), encoding="utf-8")
+                with self.subTest(scheme=scheme, saved=saved), mock.patch.object(F, "ENDPOINT", f"{scheme}://hub.invalid"), \
+                        mock.patch("urllib.request._opener", None), \
+                        mock.patch("urllib.request.getproxies", return_value={scheme: address}), \
+                        mock.patch("urllib.request.proxy_bypass", return_value=False), \
+                        mock.patch.object(F.subprocess, "Popen", wraps=F.subprocess.Popen) as started:
+                    asked.clear()
+                    code, out, err = self.run_it()
+                    self.assertEqual(code, 3)
+                    self.assertIn("refused the sign-in (HTTP 407)", err)
+                    self.assertIn("HTTPS_PROXY", err)
+                    self.assertEqual(len(asked), 1 + saved)
+                    self.assertEqual(started.call_count, int(saved))
+                    self.assertNotIn("s3cret", out + err + str([c.args for c in started.call_args_list]))
+            (self.folder / F.LISTING).unlink()
 
     @unittest.skipUnless(F.msvcrt, "the lock is Windows'")
+    @unittest.skipUnless(os.name == "nt", "the certificates are made by Windows PowerShell")
+    def test_a_proxy_that_refuses_every_tunnel(self):
+        """HTTP 403 to the request for a tunnel is a refusal like the server's: two in a row end it."""
+        asked = []
+
+        class Forbids(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_CONNECT(self):
+                asked.append(self.path)
+                self.send_response(403)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        proxy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Forbids)
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        self.folder.mkdir(parents=True)
+        files = [{"path": n, "size": 5, "git": "0"} for n in self.hub.listed]
+        (self.folder / F.LISTING).write_text(json.dumps({"key": f"{REPO}@{REV}", "files": files}), encoding="utf-8")
+        address = f"http://127.0.0.1:{proxy.server_port}"
+        with mock.patch.object(F, "ENDPOINT", "https://hub.invalid"), mock.patch("urllib.request._opener", None), \
+                mock.patch("urllib.request.getproxies", return_value={"https": address}), \
+                mock.patch("urllib.request.proxy_bypass", return_value=False):
+            code, _, err = self.run_it()
+        self.assertEqual(code, 3, err)
+        self.assertIn("HTTP 403", err)
+        self.assertEqual(len(asked), 4)                  # the list twice, then the first file twice
+
+    @unittest.skipUnless(os.name == "nt", "the certificates are made by Windows PowerShell")
+    def test_a_network_that_signs_https_again(self):
+        """The hub answers with a certificate whose root is not in Windows. Nothing is put there: Python gets the root from
+        SSL_CERT_FILE, and curl, which knows only Windows' list, never does."""
+        certs = Path(self.root.parent) / "certs"
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(ROOT / "installer" / "tests" / "make_certs.ps1"), "-Dir", str(certs)], check=True, timeout=120)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(certs / "site.pem")
+        self.hub.socket = tls.wrap_socket(self.hub.socket, server_side=True, do_handshake_on_connect=False)
+        self.hub.handle_error = lambda *a: None                  # a client that did not want the certificate
+        for trusted, lists, curls in (("", 0, 0), ("other.pem", 0, 0), ("root.pem", 1, 1)):
+            with self.subTest(trusted=trusted), mock.patch.object(F, "ENDPOINT", f"https://localhost:{self.hub.server_port}"), \
+                    mock.patch.dict(os.environ, {"SSL_CERT_FILE": str(certs / trusted) if trusted else ""}), \
+                    mock.patch("urllib.request.getproxies", return_value={}), \
+                    mock.patch.object(F.subprocess, "Popen", wraps=F.subprocess.Popen) as started:
+                self.hub.asked.clear()
+                code, _, err = self.run_it()
+                self.assertEqual(code, 3)
+                self.assertIn("does not trust the certificate", err)
+                self.assertEqual((len(self.hub.asked), started.call_count), (lists, curls))
+
     def test_a_second_run_in_the_same_folder_is_refused(self):
         self.folder.mkdir(parents=True)
         with F.one_run(self.folder):
@@ -280,6 +382,34 @@ class Cascade3FetchTest(unittest.TestCase):
         code, _, err = self.run_it()
         self.assertEqual(code, 4)
         self.assertIn("README.md", err)
+
+    def test_one_refusal_is_asked_again(self):
+        """HTTP 403 once: a proxy, or a signed address that ran out. What is here is kept and the next request goes on."""
+        self.hub.cut = {SHARDS[1]: [300_000, 100_000]}
+        self.hub.refuse = {"list": [403], SHARDS[1]: [None, 403, None, 403]}        # never twice in a row
+        code, out, err = self.run_it()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.asked_for(SHARDS[1]),
+                         [None, "bytes=300000-", "bytes=300000-", "bytes=400000-", "bytes=400000-"])
+        self.assertIn("HTTP 403", out)
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+
+    def test_refused_twice_in_a_row_stops_and_keeps_what_arrived(self):
+        self.hub.cut = {SHARDS[1]: [300_000]}
+        self.hub.refuse = {SHARDS[1]: [None, 403, 403]}
+        code, _, err = self.run_it()
+        self.assertEqual(code, 3, err)
+        self.assertIn("HTTP 403", err)
+        self.assertIn("run this again", err)
+        self.assertEqual(len(self.asked_for(SHARDS[1])), 3)
+        self.assertEqual((self.folder / (SHARDS[1] + ".part")).stat().st_size, 300_000)
+
+    def test_a_file_list_refused_twice_stops(self):
+        self.hub.refuse = {"list": [403, 403, 403]}
+        code, _, err = self.run_it()
+        self.assertEqual(code, 3, err)
+        self.assertIn("403", err)
+        self.assertEqual(len(self.hub.asked), 2)
 
     def test_no_file_list(self):
         self.hub.down = True

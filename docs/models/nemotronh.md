@@ -11,6 +11,9 @@ Convert the official BF16 safetensors release (`nvidia/Nemotron-Labs-Cascade-3-3
 python3 tools/convert/convert.py --checkpoint DIR --out Nemotron-Labs-Cascade-3-30B-A3B.basalt
 ```
 
+The folder's name does not go into the pack. From the revision the installer downloads, with these tools and no
+`--name`, the pack is the one the installer makes itself, so `-Source` takes it.
+
 - **Routed experts (`experts`):** 23 MoE layers × 128 experts, gateless uncapped `relu2` (`[up_proj | down_proj | 16B tail]`),
   quantized once from BF16 to NVFP4 (type 40) with `moe_intermediate_size` zero-padded from 1,856 to 1,920 (exact multiple of 128).
 - **Dense / Mamba / Attention projections (`gguf`):** FP8 E4M3 per-matrix (`mamba_in` split from `in_proj[:10240]`, `mamba_out`,

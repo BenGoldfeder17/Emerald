@@ -32,6 +32,12 @@ def continued_reply(messages, thinking: bool) -> tuple[list, str]:
     return list(messages[:-1]), str(content)
 
 
+def video_off_text(state: str | None) -> str:
+    """The encoder's "off <reason>" for people: with no FFmpeg on the machine, also where to get it."""
+    why = (state or "off its encoder has not said whether it reads video")[4:].strip()
+    return why + (". The installer adds them: installer\\install.ps1 -WithVideo" if why.startswith("no FFmpeg libraries found") else "")
+
+
 class ServicePrompt:
     """Service's prompt work: render and encode a request, place its media, fit it, note it and report progress."""
 
@@ -244,9 +250,9 @@ class ServicePrompt:
 
     def _video_state_check(self) -> None:
         """Refuse the video when the encoder process reads none (no FFmpeg found); the reason is its own."""
-        state = getattr(self.vision, "video_state", lambda: None)() or "off its encoder has not said whether it reads video"
-        if not state.startswith("on"):
-            _refuse_images("this server cannot read video: " + state[4:].strip())
+        state = getattr(self.vision, "video_state", lambda: None)()
+        if not (state or "").startswith("on"):
+            _refuse_images("this server cannot read video: " + video_off_text(state))
 
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.

@@ -9,6 +9,7 @@
 #   install.ps1 -HomeModel muse                         the model that is loaded at the start and answers unnamed requests
 #   install.ps1 -Context 1m                             1M context for Qwen4, Qwen4 abliterated or Muse (262k goes back)
 #   install.ps1 -Vision / -NoVision                     image input on or off
+#   install.ps1 -WithVideo                              video input: fetches FFmpeg's libraries (video.ps1)
 #   install.ps1 -DiskCacheGiB 32 -IdleMinutes 30        conversation cache on disk, per model; the home model leaves after this pause (0: never)
 #   install.ps1 -ResetConfig                            write the config anew, without the changes made by hand
 #   install.ps1 -Verify                                 hash the model packs again (minutes)
@@ -33,6 +34,7 @@ param(
     [ValidateSet("", "262k", "1m")][string]$Context = "",
     [switch]$Vision,
     [switch]$NoVision,
+    [switch]$WithVideo,
     [ValidateRange(0, 4096)][int]$DiskCacheGiB = 0,
     [ValidateRange(0, 10080)][int]$IdleMinutes = 30,
     [switch]$DeskDive,
@@ -47,7 +49,7 @@ param(
     [switch]$Autostart,
     [switch]$NonInteractive,
     [string]$StartMenuName = "Emerald",
-    [switch]$ForceDownloadUv,        # use the downloaded uv even when one is on PATH
+    [switch]$ForceDownloadUv,        # use the downloaded uv even when the one on PATH would do
     [switch]$CheckModelOnHub,        # only ask Hugging Face for each pack's size and compare it with expected sizes
     [string]$CublasVersion = "13.4.2"
 )
@@ -93,27 +95,13 @@ if (-not (Test-Path -LiteralPath $exe)) {
 if ($DeskDive -and $NoDeskDive) { Stop-Install "Do not pass both -DeskDive and -NoDeskDive." }
 if ($NoDeskDive -and ($DeskDiveModel -or $DeskDiveMode)) { Stop-Install "-DeskDiveModel and -DeskDiveMode turn DeskDive on; do not pass them with -NoDeskDive." }
 if ($Vision -and $NoVision) { Stop-Install "Do not pass both -Vision and -NoVision." }
+if ($WithVideo -and $NoVision) { Stop-Install "-WithVideo needs image input; do not pass it with -NoVision." }
 if ($DeskDiveModel -or $DeskDiveMode) { $DeskDive = $true }
 if ($Source -and -not (Test-Path -LiteralPath $Source)) { Stop-Install "-Source '$Source' does not exist. Nothing was changed." }
 if ($Link -and -not $Source) { Say-Warn "-Link does nothing without -Source." }
 
 # ---------------------------------------------------------------- hub check only
-if ($CheckModelOnHub) {
-    $allOk = $true
-    foreach ($m in $script:ModelCatalog) {
-        if ($m.Kind -ne "pack") { continue }
-        $url = "https://huggingface.co/$($m.Repo)/resolve/$($m.Revision)/$($m.FileName)"
-        Say-Do "checking $($m.FileName) at $($m.Repo) @ $($m.Revision.Substring(0,8))"
-        $req = [Net.HttpWebRequest]::Create($url)
-        $req.Method = "HEAD"; $req.UserAgent = "emerald-installer"; $req.AllowAutoRedirect = $true
-        $resp = $req.GetResponse()
-        $len = $resp.ContentLength
-        $resp.Close()
-        if ($len -eq $m.Size) { Say-Ok ("{0}: {1} bytes matches" -f $m.Key, $len) }
-        else { Say-Fail ("{0}: expected {1}, Hub reported {2}" -f $m.Key, $m.Size, $len); $allOk = $false }
-    }
-    if ($allOk) { exit 0 } else { exit 1 }
-}
+if ($CheckModelOnHub) { exit (Test-Hub) }
 
 # ---------------------------------------------------------------- what is installed now
 $state = Get-StateInfo
@@ -246,13 +234,7 @@ elseif ($NoDeskDive) { $enableDeskDive = $false }
 elseif ((-not $NonInteractive) -and (-not $PSBoundParameters.ContainsKey("SkipModel")) -and $RemoveModel.Count -eq 0 -and $haveDeskDive -and $served.Count -gt 0) {
     $deskDiveAsked = $true
     Write-Host ""
-    Write-Host "Optional: DeskDive v0.4.1, a desktop controller (native Rust; command line, window and MCP server)" -ForegroundColor Cyan
-    Write-Host "  The model looks at your screen, moves the mouse and types."
-    Write-Host "  Moving the mouse or pressing a key pauses it; Esc twice stops it."
-    Write-DeskDiveModes "  "
-    Write-Host "  It needs a model that can see: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano."
-    Write-Host "  Muse and Mistral 5 still think briefly before every step, and Mistral 5 needs 15 to 19 s to read each"
-    Write-Host "  screenshot. Cascade-3 is text-only and does not work."
+    Write-DeskDiveOffer
     if ($deskDiveWas) { $enableDeskDive = ((Read-Host "Keep DeskDive set up? [Y/n]") -notmatch '^\s*[nN]') }
     else { $enableDeskDive = ((Read-Host "Set up DeskDive with Emerald? [y/N]") -match '^\s*[yY]') }
 }
@@ -336,7 +318,7 @@ $idle = Get-IdleChoice $PSBoundParameters.ContainsKey("IdleMinutes")
 $askedVision = @{}
 if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $NoVision -or $DiskCacheGiB)) {
     Write-Host ""
-    Write-Host "Advanced settings: context size, image input, conversation cache on disk, unloading an idle model." -ForegroundColor Cyan
+    Write-Host "Advanced settings: context size, image input, video input, conversation cache on disk, unloading an idle model." -ForegroundColor Cyan
     if ((Read-Host "Change them? [y/N]") -match '^\s*[yY]') {
         $long = @($targets | Where-Object { $script:LongContext.ContainsKey($_.Model.Key) })
         if ($long.Count -gt 0) {
@@ -352,6 +334,7 @@ if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $
             $a = Read-Host "Image input for $(Get-ServedName $s) (takes $($s.Model.VisionCost))? $yn"
             if ($a -match '^\s*[yYnN]') { $askedVision[$s.Model.Key] = ($a -match '^\s*[yY]') }
         }
+        Read-VideoAnswer
         $a = ([string](Read-Host "Conversation cache on disk in GiB, per model [default: $(if ($diskGiB) { $diskGiB } else { "$($script:DefaultDiskGiB), 32 with Qwen4 at 1m" })]")).Trim()
         if ($a) {
             if ($a -notmatch '^\d{1,4}$' -or [int]$a -lt 1) { Stop-Install "Unrecognized size '$a': a whole number of GiB. Nothing was changed." }
@@ -374,6 +357,7 @@ foreach ($s in $targets) {
         else { $s.Vision = $v; $s.Forced += Get-VisionKeys $s }
     }
 }
+Set-VideoTargets
 if ($deskDiveItem -ne $null -and $NoVision -and $targets.Contains($deskDiveItem)) { Say-Warn "DeskDive needs image input on $(Get-ServedName $deskDiveItem), so it stays on there." }
 if ($DiskCacheGiB -gt 0) { $diskGiB = $DiskCacheGiB }
 $diskCache = $diskGiB
@@ -540,7 +524,7 @@ else {
     Say-Do ("missing: " + ($missing -join ", "))
     if ($DryRun) { Say-Dry "read ${redistBase}redistrib_$CublasVersion.json, download the libcublas windows-arm64 archive (~150 MB), verify SHA-256, copy $($dlls -join ' and ') into bin\" }
     else {
-        $m = Invoke-RestMethod -UseBasicParsing "${redistBase}redistrib_$CublasVersion.json"
+        $m = Get-WebJson "${redistBase}redistrib_$CublasVersion.json" (Join-Path $dlDir "redistrib.json")
         $e = $m.libcublas.'windows-arm64'
         if ($e -eq $null) { throw "the NVIDIA manifest has no libcublas windows-arm64 entry" }
         $expectedSha = $e.sha256
@@ -556,7 +540,7 @@ else {
         }
         if (-not $okZip) {
             Say-Do ("downloading {0:N0} MB (resumes if cut off)" -f ([int64]$e.size / 1MB))
-            Get-Download ($redistBase + $e.relative_path) $zip ([int64]$e.size)
+            Save-Download ($redistBase + $e.relative_path) $zip ([int64]$e.size)
             $h = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
             if ($h -ine $expectedSha) { Remove-Item -LiteralPath $zip -Force; throw "SHA-256 of the cuBLAS archive does not match expected value ($h). The file was deleted; run the installer again." }
             Say-Ok "SHA-256 matches NVIDIA's manifest and pinned hash"
@@ -575,22 +559,23 @@ else {
         Remove-Item -LiteralPath $zip -Force
     }
 }
+Install-Video      # video.ps1
 
 # ---------------------------------------------------------------- 3. python
 Write-Host ""
 Write-Host "Step 3: Python environment" -ForegroundColor Cyan
-$uv = $null
+$uv = $null; $UvHint = ""
 $localUv = Join-Path $uvDir "uv.exe"
-$pathUv = Get-Command uv -ErrorAction SilentlyContinue
-if ($pathUv -ne $null -and -not $ForceDownloadUv) { $uv = $pathUv.Source; Say-Ok "using uv from PATH: $uv" }
+if (-not $ForceDownloadUv) { $uv = Find-PathUv $uvVersion }
+if ($uv) { }
 elseif ((Test-Path -LiteralPath $localUv) -and ((& $localUv --version) -match [regex]::Escape($uvVersion))) {
     $uv = $localUv; Say-Ok "already done: uv $uvVersion in $uvDir"
 } else {
-    Say-Do "uv is not on PATH; downloading the official uv $uvVersion for Windows ARM64"
+    Say-Do "downloading the official uv $uvVersion for Windows ARM64"
     if ($DryRun) { Say-Dry "download $uvUrl, check SHA-256 $uvSha, extract uv.exe into $uvDir"; $uv = $localUv }
     else {
         $uvZip = Join-Path $dlDir "uv.zip"
-        Get-Download $uvUrl $uvZip 15590791
+        Save-Download $uvUrl $uvZip 15590791
         $h = (Get-FileHash -LiteralPath $uvZip -Algorithm SHA256).Hash
         if ($h -ine $uvSha) { Remove-Item -LiteralPath $uvZip -Force; throw "SHA-256 of the uv download does not match the pinned value ($h)." }
         Say-Ok "uv SHA-256 matches the pinned value"
@@ -615,14 +600,23 @@ if ((Test-Path -LiteralPath $venvPy) -and (Test-Path -LiteralPath $stampFile) -a
     try { & $venvPy -I -c "import numpy, jinja2, psutil, huggingface_hub" 2>$null } catch { }
     if ($LASTEXITCODE -eq 0) { $venvOk = $true }
 }
+# Another kind of environment makes uv delete .venv first. While Emerald runs from it that would stop half way.
+$venvKind = Get-VenvKind $venvPy
+$venvBusy = $venvKind -and $venvKind -ne "win-arm64 3.13" -and (Test-Running $venvPy)
+if ($venvOk -and $venvKind -notlike "win-arm64*") {
+    if ($venvBusy) { Say-Warn "the Python environment is one for x64, which Windows has to emulate. It is in use: stop Emerald and run the installer again to replace it." }
+    else { Say-Do "the Python environment is one for x64, which Windows has to emulate; it is built again for Arm"; $venvOk = $false }
+}
+$uvArgs = @("sync", "--python", $script:UvPython, "--locked", "--group", "installer")
 if ($venvOk) { Say-Ok "already done: .venv matches uv.lock (with locked huggingface_hub)" }
-elseif ($DryRun) { Say-Dry "run '$uv sync --locked --group installer' in $root" }
+elseif ($DryRun) { Say-Dry "run '$uv $uvArgs' in $root" }
 else {
+    if ($venvBusy) { Stop-Install "The Python environment (.venv, $venvKind) has to be replaced, and it is in use. Stop Emerald and run the installer again." }
     Say-Do "building .venv from uv.lock (including pinned huggingface_hub)"
     Push-Location -LiteralPath $root
     try {
-        & $uv sync --locked --group installer
-        if ($LASTEXITCODE -ne 0) { throw "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again." }
+        Invoke-Uv $uv $uvArgs
+        if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice "https://files.pythonhosted.org/" } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again.$UvHint" }) }
     } finally { Pop-Location }
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
     [IO.File]::WriteAllText($stampFile, $stamp)
@@ -698,8 +692,8 @@ foreach ($item in $modelPlan) {
             Say-Do "downloading $($m.Repo) (63 GB, goes on where it stopped) and converting it to NVFP4 (about 8 minutes)..."
             $fetch = @("-I", (Join-Path $PSScriptRoot "cascade3-fetch.py"), $m.Repo, $m.Revision, $root, $part)
             if ($m.Hashes.Count -gt 0) { $fetch += @("--sha256", $m.Hashes[0]) }      # checked before the 63 GB are deleted
-            & $venvPy $fetch
-            if ($LASTEXITCODE -ne 0) { Stop-Install "The Cascade-3 download or conversion did not finish; the reason is above. Run the installer again to go on." }
+            Invoke-ThroughProxy { & $venvPy $fetch }
+            if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice } else { "The Cascade-3 download or conversion did not finish; the reason is above. Run the installer again to go on." }) }
             if ($m.Hashes.Count -gt 0) { $preSha = $m.Hashes[0] }
         }
         if (-not (Confirm-Pack $part $dest $m "aside" $preSha)) { exit 1 }
@@ -721,14 +715,14 @@ foreach ($item in $modelPlan) {
         $deltaBin = Join-Path $dlDir "basalt-p3-delta.bin"
         $deltaPy = Join-Path $dlDir "apply_basalt_delta.py"
         foreach ($f in $deltaPy, ($deltaPy + ".part")) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
-        Get-Download ($url + $m.DeltaScript) $deltaPy 0
+        Save-Download ($url + $m.DeltaScript) $deltaPy 0
         $h = (Get-FileHash -LiteralPath $deltaPy -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($h -ine $m.DeltaScriptHash) {
             Remove-Item -LiteralPath $deltaPy -Force
             Stop-Install "apply_basalt_delta.py from $($m.Repo) has SHA-256 $h, not the pinned one. It was not run and is deleted."
         }
         $deltaHashOut = @{}
-        if (-not (Test-Path -LiteralPath $deltaBin) -or (Get-Item -LiteralPath $deltaBin).Length -ne $m.DeltaSize) { Get-Download ($url + $m.DeltaFile) $deltaBin $m.DeltaSize -HashOut $deltaHashOut }
+        if (-not (Test-Path -LiteralPath $deltaBin) -or (Get-Item -LiteralPath $deltaBin).Length -ne $m.DeltaSize) { Save-Download ($url + $m.DeltaFile) $deltaBin $m.DeltaSize -HashOut $deltaHashOut }
         $h = if ($deltaHashOut["sha256"]) { [string]$deltaHashOut["sha256"] } else { (Get-FileHash -LiteralPath $deltaBin -Algorithm SHA256).Hash.ToLowerInvariant() }
         if ($h -ine $m.DeltaHash) {
             Remove-Item -LiteralPath $deltaBin -Force
@@ -748,12 +742,13 @@ foreach ($item in $modelPlan) {
     $dlHash = @{}
     try { Get-Download ($url + $m.FileName) $dest $m.Size -KeepPart -HashOut $dlHash }
     catch {
+        if ($script:ProxyRefused -or $script:CertRefused) { Stop-Install $_.Exception.Message }
         # huggingface_hub starts the file from the beginning, so it only steps in when nothing arrived the plain way.
         if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt 0) { Stop-Install "The download was cut off ($($_.Exception.Message)). What arrived is kept; run the installer again to go on." }
         Say-Warn "direct download failed ($($_.Exception.Message)); trying huggingface_hub"
         $hfDir = Join-Path $modelsDir ".hf-download"
         New-Item -ItemType Directory -Force $hfDir | Out-Null
-        & $venvPy -I (Join-Path $PSScriptRoot "hf-fetch.py") $m.Repo $m.FileName $m.Revision $hfDir
+        Invoke-ThroughProxy { & $venvPy -I (Join-Path $PSScriptRoot "hf-fetch.py") $m.Repo $m.FileName $m.Revision $hfDir }
         $hfExit = $LASTEXITCODE
         if ($hfExit -eq 0) { Move-Item -LiteralPath (Join-Path $hfDir $m.FileName) -Destination $part -Force }
         Assert-Inside $hfDir $modelsDir
@@ -997,4 +992,5 @@ if ($enableDeskDive) {
     Write-Host "  Moving the mouse or pressing any key pauses it; Esc twice stops it."
     Write-DeskDiveModes "  "
 }
+Show-VideoResult
 exit 0
