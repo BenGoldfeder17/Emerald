@@ -294,16 +294,65 @@ def _text_kinds(schema) -> tuple[bool, bool]:
     return text, null
 
 
+_PYTHON_WORDS = {"True": "true", "False": "false", "None": "null"}
+_PYTHON_WORD = re.compile(r'"(?:\\.|[^"\\])*"|\b(True|False|None)\b', re.DOTALL)   # a JSON string is stepped over
+_JSON_KINDS = {bool: "boolean", type(None): "null", str: "string", dict: "object", list: "array", int: "number",
+               float: "number"}
+
+
+def _json_kinds(schema, depth: int = 0) -> set[str] | None:
+    """The JSON types a parameter schema takes ("number" for integers too); None when it does not say."""
+    if not isinstance(schema, dict) or depth > 8:
+        return None
+    if "const" in schema:
+        return {_JSON_KINDS[type(schema["const"])]}
+    enum = schema.get("enum")
+    if isinstance(enum, list) and enum:
+        return {_JSON_KINDS[type(v)] for v in enum}
+    t = schema.get("type")
+    if t is not None:
+        types = t if isinstance(t, list) else [t]
+        return {"number" if x == "integer" else x for x in types} if all(isinstance(x, str) for x in types) else None
+    for key in ("anyOf", "oneOf", "allOf"):
+        branches = schema.get(key)
+        if isinstance(branches, list) and branches:
+            kinds = [_json_kinds(b, depth + 1) for b in branches]
+            return None if any(k is None for k in kinds) else (
+                set.intersection(*kinds) if key == "allOf" else set().union(*kinds))
+    return None
+
+
+def _python_words(value: str, schema) -> object:
+    """A value that is no JSON, with Python's spelling of true, false and null read as JSON's (a model writes `True` for a
+    boolean where no grammar holds it): only where the schema says its types, takes no string and takes the type that comes
+    out. Anything else stays the text it is."""
+    kinds = _json_kinds(schema)
+    if not kinds or "string" in kinds and value.strip() not in _PYTHON_WORDS:
+        return value
+    if "string" in kinds:                               # an enum can hold both a boolean and texts, and says which
+        enum = schema.get("enum")
+        if not isinstance(enum, list) or value.strip() in enum:
+            return value
+        word = json.loads(_PYTHON_WORDS[value.strip()])
+        return word if any(v is word for v in enum) else value
+    try:
+        decoded = json.loads(_PYTHON_WORD.sub(lambda m: _PYTHON_WORDS.get(m.group(1), m.group(0)), value))
+    except ValueError:
+        return value
+    return decoded if _JSON_KINDS[type(decoded)] in kinds else value
+
+
 def _decode_param(value: str, schema) -> object:
     """A parameter's raw text as its declared value: kept as text when the schema allows a string (`null` is None only
-    where null is a type), else JSON-decoded when it parses (text when it does not)."""
+    where null is a type), else JSON-decoded when it parses, Python's True, False and None read as JSON's where the
+    schema takes no string (text when it does not parse)."""
     text, null = _text_kinds(schema)
     if text:
         return None if null and value.strip() == "null" else value
     try:
         decoded = json.loads(value)
     except ValueError:
-        return value
+        return _python_words(value, schema)
     if _string_object_union(schema) and not isinstance(decoded, (dict, str)):
         # Only a JSON object or quoted string has a typed interpretation in this mixed form.
         return value
@@ -379,6 +428,11 @@ def _resolve_mixed_parameter(root, schema):
     mixed, types = _object_text_types(root, schema)
     if types == {"string", "object"} and not _text_kinds(mixed)[0]:
         return mixed
+    if isinstance(schema, dict) and "$ref" in schema:   # a named type that takes no string: its types decide too
+        named = _deref(root, schema)
+        kinds = _json_kinds(named)
+        if kinds and "string" not in kinds:
+            return named
     return schema
 
 
