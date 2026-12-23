@@ -11,12 +11,14 @@ import sys
 import tempfile
 import threading
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import psutil
 
-from serve import ROOT, doctor
+from serve import ROOT, doctor, ports
 from serve.tests.test_doctor import free_port, run
 
 ME = f"{psutil.Process().name()} (pid {os.getpid()})"
@@ -137,6 +139,19 @@ class Doctor(Base):
         line = self.lines("--config", self.configure(host="192.0.2.1", port=free_port()))[0]
         self.assertIn("cannot listen on 192.0.2.1 port", line)
         self.assertNotIn("in use", line)
+
+
+class Holder(unittest.TestCase):
+    def test_the_listener_is_known_by_having_no_peer_not_by_its_state(self):
+        def socket_of(status, peer, pid):
+            return SimpleNamespace(status=status, raddr=peer, pid=pid, laddr=SimpleNamespace(ip="127.0.0.1", port=5))
+        # Windows build 28000 gives one listener LISTEN, NONE or CLOSE from one look to the next
+        for state in ("LISTEN", "NONE", "CLOSE", "ESTABLISHED"):
+            with self.subTest(state=state):
+                table = [socket_of("LISTEN", ("127.0.0.1", 6), os.getpid() + 1), socket_of("TIME_WAIT", (), 0),
+                         socket_of(state, (), os.getpid())]
+                with mock.patch.object(psutil, "net_connections", return_value=table):
+                    self.assertEqual(ports.holder("127.0.0.1", 5), ME)
 
 
 class Server(Base):

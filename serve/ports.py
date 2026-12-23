@@ -58,8 +58,9 @@ def holder(host: str, port: int) -> str | None:
         addresses = {a[4][0] for a in socket.getaddrinfo(host or "0.0.0.0", port, type=socket.SOCK_STREAM)}
         found = []
         for c in psutil.net_connections("tcp"):
-            # NONE: some Windows builds (28000 is one) give a listening socket no state at all
-            if c.status not in (psutil.CONN_LISTEN, psutil.CONN_NONE) or not c.pid or c.laddr.port != port:
+            # A socket with no peer, not one in the LISTEN state: Windows build 28000 reports a listener's state as LISTEN,
+            # NONE or CLOSE from one look to the next
+            if c.raddr or not c.pid or c.laddr.port != port:
                 continue
             exact = c.laddr.ip in addresses
             if exact or c.laddr.ip in ANY_ADDRESS or not addresses.isdisjoint(ANY_ADDRESS):
