@@ -52,6 +52,12 @@ struct LoanOptions {
     uint64_t slack = 128ull << 20;    ///< given back beyond what a take lacks, so the next small one finds it
     uint64_t host_low = 2ull << 30;   ///< with less than this left on the host, pieces go back until twice that is
     double calm_s = 3.0;              ///< after memory was taken back, nothing is filled for so long
+    // Other programs take memory without a word, and a system that pages GPU memory puts what does not fit into the host's
+    // RAM instead of refusing it: free memory then never gets low.  So a fall the engine did not make counts, not a low.
+    uint64_t others_fall = 256ull << 20;   ///< a fall of the free memory by this much without a take is other programs'
+    uint64_t others_room = 2ull << 30;     ///< then at least this much, or as much as they took, is made free beside `keep`
+    double others_calm_s = 300.0;          ///< and nothing is filled for so long
+    double own_s = 2.0;                    ///< a fall this soon after a take is the engine's own
 };
 
 class TableLoan {
@@ -82,6 +88,12 @@ public:
     /// its own waiting for the host.
     void want(uint64_t bytes, core::LentAsk how);
 
+    /// The engine was asked to leave `keep` bytes of the device free for other programs (POST /v1/vram): gives back what
+    /// that lacks, fills nothing into it, and leaves as much after a take.  At or below the start's margin: the start's.
+    /// Any thread that may call `want`.
+    void set_margin(uint64_t keep);
+    uint64_t margin() const { return keep_.load(); }
+
     /// While one lives, a prompt's rows are read from the SSD: the thread fills nothing meanwhile.
     struct Fetching {
         TableLoan& loan;
@@ -96,13 +108,14 @@ public:
 
     /// Fills the next piece when the device and the host have room for it.  The thread's step; a test calls it itself.
     bool fill_next();
-    /// Gives back what the host is short of, and what the device is: other programs take memory without a word.  The
-    /// thread's other step.
+    /// Gives back what the host is short of, and what the device is, and makes room where other programs take memory.
+    /// The thread's other step.
     void ease();
 
 private:
     using Clock = std::chrono::steady_clock;
     void run();
+    void watch_others();
     void give_back(uint64_t bytes);              // `take_mu_` held
     void set_from(uint64_t from);                // the first held byte, and the row it makes the first
 
@@ -119,6 +132,14 @@ private:
     std::atomic<int> fetching_{0};
     std::atomic<uint64_t> takes_{0};             // calls of `want`
     uint64_t settled_takes_ = 0;                 // the filler's: the takes its reading of the free memory knows of
+
+    std::atomic<uint64_t> keep_, least_;         // the margins now: o_'s, or what set_margin asked for
+
+    // the thread's own: whether other programs take memory
+    uint64_t seen_free_ = 0;                     // free and held together at the last look; 0: not known
+    uint64_t seen_takes_ = 0;
+    bool filled_ = false;                        // filled since the last look
+    Clock::time_point took_at_{}, others_until_{};
 
     std::mutex take_mu_;                         // guards what follows: one taker, or the filler between two pieces
     uint64_t from_;                              // held: [from_, bytes_), whole pieces

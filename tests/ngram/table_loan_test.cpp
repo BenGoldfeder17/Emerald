@@ -75,6 +75,9 @@ LoanOptions options() {
     o.slack = MiB;
     o.host_low = 2 * MiB;
     o.calm_s = 0;
+    o.others_fall = MiB;
+    o.others_room = 4 * MiB;
+    o.own_s = 0;
     return o;
 }
 
@@ -209,6 +212,88 @@ void a_take_from_the_margin() {
     check("another program's memory comes out of the table too", !f.dropped.empty() && f.free >= 2 * (int64_t) MiB);
 }
 
+void other_programs_take() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.least = 2 * MiB;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}   // 6 MiB left
+    for (int i = 0; i < 3; ++i) loan.ease();
+    loan.want(MiB, LentAsk::Take);
+    f.free -= (int64_t) MiB;
+    for (int i = 0; i < 3; ++i) loan.ease();
+    check("the engine's own take moves nothing", loan.full() && f.dropped.empty());
+    f.free -= MiB / 2;
+    loan.ease();
+    check("nor does a small change", loan.full());
+    f.free -= (int64_t) MiB;   // 3.5 left, far above the 2 a take may leave
+    loan.ease();
+    check("another program's take makes room for more, long before memory is short",
+          f.free >= 8 * (int64_t) MiB && f.free < 10 * (int64_t) MiB && !loan.full() && loan.held_bytes() > 0);
+    const uint64_t held = loan.held_bytes();
+    f.free -= 4 * (int64_t) MiB + MiB / 2;
+    loan.ease();
+    check("a larger one for as much again", f.free >= 8 * (int64_t) MiB + (int64_t) MiB / 2 && loan.held_bytes() < held);
+    f.free = 64 * (int64_t) MiB;
+    check("and nothing returns for some minutes", !loan.fill_next());
+}
+
+void other_programs_took_long_ago() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.others_calm_s = 0.05;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}
+    for (int i = 0; i < 3; ++i) loan.ease();
+    f.free -= 2 * (int64_t) MiB;
+    loan.ease();
+    check("room was made", !loan.full());
+    f.free = 64 * (int64_t) MiB;
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    while (loan.fill_next()) {}
+    check("the table returns after that", loan.full());
+}
+
+void a_reserve_asked_for() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.least = 2 * MiB;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}   // 6 MiB left
+    loan.set_margin(9 * MiB);
+    check("the table makes the reserve free, and no more than that", f.free >= 9 * (int64_t) MiB && f.free < 11 * (int64_t) MiB && loan.held_bytes() > 0);
+    const uint64_t held = loan.held_bytes();
+    while (loan.fill_next()) {}
+    check("nothing is filled into it", loan.held_bytes() == held);
+    loan.want(3 * MiB, LentAsk::Take);
+    f.free -= 3 * (int64_t) MiB;
+    check("a take leaves it free", f.free >= 9 * (int64_t) MiB);
+    loan.set_margin(40 * MiB);
+    f.free += 5 * (int64_t) MiB;   // what experts gave
+    check("more than there is: all of it goes, and none returns", loan.held_bytes() == 0 && !loan.fill_next() && f.lent == 0);
+    loan.set_margin(0);
+    f.free = 17 * (int64_t) MiB;
+    while (loan.fill_next()) {}
+    check("the start's margin again", loan.full());
+    loan.want(4 * MiB, LentAsk::Take);
+    f.free -= 4 * (int64_t) MiB;
+    check("and its floor for takes", loan.full());
+}
+
+void a_reserve_asked_for_during_a_fill() {
+    Fake f;
+    f.free = 9 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    f.while_filling = [&] {
+        f.while_filling = nullptr;
+        loan.set_margin(20 * MiB);
+    };
+    check("the piece being filled goes too", !loan.fill_next() && loan.held_bytes() == 0 && f.backed.empty() && f.lent == 0);
+}
+
 void takes_not_shown_yet() {
     Fake f;
     f.free = 9 * (int64_t) MiB;
@@ -291,6 +376,10 @@ int main() {
     a_take_during_a_fill();
     the_host_is_short();
     a_take_from_the_margin();
+    other_programs_take();
+    other_programs_took_long_ago();
+    a_reserve_asked_for();
+    a_reserve_asked_for_during_a_fill();
     takes_not_shown_yet();
     readers_come_first();
     the_rows_left();

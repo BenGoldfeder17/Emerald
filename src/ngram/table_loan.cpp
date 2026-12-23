@@ -18,7 +18,7 @@ double gib(uint64_t b) { return (double) b / 1073741824.0; }
 
 TableLoan::TableLoan(uint64_t n_rows, uint32_t row_bytes, LoanOptions options, LoanOps ops)
     : n_rows_(n_rows), row_bytes_(row_bytes), bytes_(n_rows * row_bytes), o_(options), ops_(std::move(ops)),
-      first_row_((uint32_t) n_rows), from_(bytes_) {}
+      first_row_((uint32_t) n_rows), keep_(options.keep), least_(options.least), from_(bytes_) {}
 
 TableLoan::~TableLoan() {
     stop();
@@ -88,7 +88,7 @@ void TableLoan::want(uint64_t bytes, core::LentAsk how) {
     ++takes_;
     if (from_ == bytes_) return;
     const bool refused = how == core::LentAsk::Refused;
-    const int64_t need = (int64_t) (bytes + o_.least), taken = how == core::LentAsk::Ready ? 0 : (int64_t) bytes;
+    const int64_t need = (int64_t) (bytes + least_), taken = how == core::LentAsk::Ready ? 0 : (int64_t) bytes;
     const Clock::time_point t0 = Clock::now();
     if (!refused) {
         if (t0 - room_at_ < kReadingAge && room_ >= need) {
@@ -118,14 +118,33 @@ void TableLoan::want(uint64_t bytes, core::LentAsk how) {
                       std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), gib(bytes_ - from_), gib(bytes_));
 }
 
+void TableLoan::set_margin(uint64_t keep) {
+    const std::lock_guard<std::mutex> lk(take_mu_);
+    ++takes_;   // the engine's doing too: the looks at the free memory start again from here
+    const bool more = keep > o_.keep;
+    keep_ = more ? keep : o_.keep;
+    least_ = more ? keep : o_.least;
+    room_at_ = {};
+    if (!more) return;
+    if (filling_) spoiled_ = true;   // that piece has its memory already
+    if (from_ == bytes_) return;
+    ops_.settle();
+    const uint64_t before = bytes_ - from_, left = ops_.free_bytes();
+    if (left < keep) give_back(keep - left);
+    if (const uint64_t gave = before - (bytes_ - from_); gave > 0)
+        basalt::log::info("basalt ple", "the n-gram table gave %.2f GiB of GPU memory back for the reserve that was asked for: %.2f of "
+                          "its %.2f GiB stay there, the rest is read from the SSD", gib(gave), gib(bytes_ - from_), gib(bytes_));
+}
+
 bool TableLoan::fill_next() {
+    if (Clock::now() < others_until_) return false;
     // what was taken since shows in the free memory once the device has caught up (not under the lock: takers go on)
     if (const uint64_t n = takes_.load(); n != settled_takes_) {
         ops_.settle();
         settled_takes_ = n;
     }
     // the host's part before the lock, as Windows may grow its page file for it; asked for only where the device has room
-    if (full() || ops_.free_bytes() < o_.keep + 2 * o_.slack || !ops_.host_room(o_.piece)) return false;
+    if (full() || ops_.free_bytes() < keep_ + 2 * o_.slack || !ops_.host_room(o_.piece)) return false;
     uint64_t at = 0, end = 0;
     {
         const std::lock_guard<std::mutex> lk(take_mu_);
@@ -135,7 +154,7 @@ bool TableLoan::fill_next() {
         end = from_;
         at = (from_ - 1) / o_.piece * o_.piece;
         // twice the slack above the margin: what a take gave back is not filled again until something else freed memory
-        if (ops_.free_bytes() < o_.keep + 2 * o_.slack + (end - at)) return false;
+        if (ops_.free_bytes() < keep_ + 2 * o_.slack + (end - at)) return false;
         ops_.lent((int64_t) (end - at));
         if (!ops_.back(at, end - at)) {
             ops_.lent(-(int64_t) (end - at));
@@ -143,7 +162,7 @@ bool TableLoan::fill_next() {
             return false;
         }
         held_.fetch_add(end - at);
-        filling_ = true;
+        filling_ = filled_ = true;
         spoiled_ = false;
         room_at_ = {};
     }
@@ -161,8 +180,51 @@ bool TableLoan::fill_next() {
     return false;
 }
 
+void TableLoan::watch_others() {
+    const Clock::time_point t = Clock::now();
+    const uint64_t takes = takes_.load();
+    if (takes != seen_takes_) {
+        seen_takes_ = takes;
+        took_at_ = t;
+        seen_free_ = 0;
+    }
+    if (filled_ || std::chrono::duration<double>(t - took_at_).count() < o_.own_s) {
+        filled_ = false;
+        seen_free_ = 0;
+        return;
+    }
+    // what the table holds comes and goes with the loan itself
+    const auto look = [this] { return ops_.free_bytes() + held_bytes(); };
+    if (seen_free_ == 0) {   // from here on: once the device has caught up with what the engine took
+        ops_.settle();
+        seen_free_ = look();
+        return;
+    }
+    uint64_t now = look();
+    if (now + o_.others_fall <= seen_free_) {
+        ops_.settle();
+        now = look();
+    }
+    if (now + o_.others_fall > seen_free_) {
+        seen_free_ = std::max(seen_free_, now);
+        return;
+    }
+    const std::lock_guard<std::mutex> lk(take_mu_);
+    if (takes_.load() != takes) return;   // the engine took some meanwhile
+    const uint64_t took = seen_free_ - now;
+    seen_free_ = now;
+    others_until_ = t + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(o_.others_calm_s));
+    room_at_ = {};
+    const uint64_t want = o_.keep + std::max(o_.others_room, took), left = ops_.free_bytes(), before = bytes_ - from_;
+    if (left < want) give_back(want - left);
+    if (const uint64_t gave = before - (bytes_ - from_); gave > 0)
+        basalt::log::info("basalt ple", "the n-gram table gave %.2f GiB of GPU memory back: other programs took %.2f GiB and may want more; "
+                          "%.2f of its %.2f GiB stay there, the rest is read from the SSD", gib(gave), gib(took), gib(bytes_ - from_), gib(bytes_));
+}
+
 void TableLoan::ease() {
-    if (ops_.free_bytes() < o_.least / 2) {
+    watch_others();
+    if (ops_.free_bytes() < o_.least) {
         const std::lock_guard<std::mutex> lk(take_mu_);
         const uint64_t before = bytes_ - from_;
         give_back(o_.least + o_.slack);
