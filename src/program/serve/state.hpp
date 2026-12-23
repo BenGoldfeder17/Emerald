@@ -633,6 +633,7 @@ public:
     bool slot_window_end(int b, SlotWin& w);
     /// Active slot `b`'s request ends with finish `fin` (BDONE); the slot keeps its conversation for the next turn.
     void end_slot(int b, const char* fin);
+    void keep_swapped(int b);
     /// Idle slot `b` keeps no conversation: its bookkeeping goes and its cells go back to the KV pool.
     void drop_slot(int b);
     /// At a request's end (no request works in a slot): an idle slot that keeps no conversation backs no KV. Every slot that

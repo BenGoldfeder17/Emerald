@@ -128,7 +128,7 @@ bool SessionRuntime::next_batch_window() {
     for (const int b : order) {   // preempted slots resume oldest first; a younger one waits behind an older one
         BSlot& sl = bs[(size_t) b];
         if (!sl.swapped) continue;
-        if (sl.stop) {   // a stopped request ends without coming back (end_slot drops its swapped state and cache)
+        if (sl.stop) {   // a stopped request ends without coming back (end_slot: its conversation goes to the RAM tier)
             end_slot(b, "cancel");
             continue;
         }
