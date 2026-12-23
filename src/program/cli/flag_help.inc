@@ -51,7 +51,7 @@
 "                       (like 3,1); not with one card\n"
 "  --gpu-wait MODE      how a host thread waits for the GPU: auto (CUDA default), spin, yield,\n"
 "                       block, or lazy (sleep most of each predicted wait, then let CUDA finish)\n"
-"  --embedding-gpu      Qwen4-35B-A3B (515 MiB) and Qwen3.8-27B (2.4 GiB): the token embedding on the main\n"
+"  --embedding-gpu      Qwen4-35B-A3B (515 MiB) and the dense 27B (2.4 GiB): the token embedding on the main\n"
 "                       card instead of page-locked RAM (for an integrated GPU with memory of its own)\n"
 "  --gpu-plan           print the GPU choice as one JSON line and exit (no model needed)\n"
 "  --plan-reclaim-mib CARD:MIB,..  --gpu-plan: count this much more of each card as free, by --gpu number (like\n"
