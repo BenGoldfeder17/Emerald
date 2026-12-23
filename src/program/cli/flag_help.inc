@@ -220,8 +220,6 @@
 "                       rounded down to one of them, at least 8192) sets the ceiling\n"
 "  --no-pool            skip the CPU expert pool (the GPU-only floor)\n"
 "  --dump-mixed PATH    write the post-attention residual (n_embd, f32)\n"
-"  --dump-final-r FILE  append the residual after the last layer (hc x n_embd, f32; the MTP head's input)\n"
-"                       after every position\n"
 "  --stage-timing       per-stage KERNEL-COUNT shares.  NOT a time profile: an uncaptured\n"
 "                       event interval includes host gaps, so run with --gpu-only-full first\n"
 "  --graph-only         MEASURE: replay the 48 `pre` graphs only.  OMITS the 48 `post` graphs\n"

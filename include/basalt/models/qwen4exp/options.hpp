@@ -86,9 +86,6 @@ struct Options : CommonOptions {
     /// so the logits of positions >= P - which depend on the batched state - can be scored against the oracle at many
     /// positions.  0 = the whole prompt but the last position.
     int64_t prefill_until = model::flag_default::prefill_until;
-    /// After every processed position, append the residual after the last layer (hc x n_embd floats, the MTP draft
-    /// head's input) to this file.  Token path only.
-    std::string dump_final_r;
     int spec_corrupt = model::flag_default::spec_corrupt;   // --spec-corrupt N > 0 replaces every Nth draft with a wrong token
     /// Names the model's draft layer when it has one (the file); empty means no drafter.
     std::string mtp;

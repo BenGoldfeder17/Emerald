@@ -260,7 +260,7 @@ def settings_view(config: str | None, cli: list[str]) -> dict:
 
 
 # keys that releases up to 1.2.0 documented and nothing read: a file that has one still starts, with a warning
-REMOVED_SETTINGS = ("relaxed-drafting",)
+REMOVED_SETTINGS = ("relaxed-drafting", "dump-final-r")
 
 
 def removed_settings(path: str) -> list[str]:

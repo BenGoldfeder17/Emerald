@@ -314,9 +314,6 @@ no-pool.doc = {binary = "CLI", text = "Skip the CPU expert pool: the GPU-only fl
 dump-mixed.flag = {value = "PATH", type = "string", models = ["qwen4exp"]}
 dump-mixed.help = "write the post-attention residual (n_embd, f32)"
 dump-mixed.doc_in = "dump-residual"
-dump-final-r.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
-dump-final-r.help = "append the residual after the last layer (hc x n_embd, f32; the MTP head's input)\nafter every position"
-dump-final-r.doc_in = "dump-residual"
 stage-timing.flag = {models = ["qwen4exp"]}
 stage-timing.help = "per-stage KERNEL-COUNT shares.  NOT a time profile: an uncaptured\nevent interval includes host gaps, so run with --gpu-only-full first"
 stage-timing.doc = {binary = "CLI", text = "Per-stage shares by kernel count. Needs `--no-capture`."}

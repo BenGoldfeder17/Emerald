@@ -97,7 +97,7 @@ pass; the server's queue is not counted.
 <!-- flag rows: engine -->
 | Flag | Binary | What it does |
 |---|---|---|
-| `--dump-residual`, `--dump-mixed`, `--dump-final-r` | CLI | Write residual or head inputs as f32, for bisecting. |
+| `--dump-residual`, `--dump-mixed` | CLI | Write residual or head inputs as f32, for bisecting. |
 | `--dump-routing` | CLI | Routed expert ids and weights per layer and position. |
 | `--spec-oracle FILE` | CLI | With `--spec N` on a pack without a drafter: draft from an expected continuation. The verify exactness test. |
 | `--prefill-until P` | CLI | Batch the first P prompt positions; run the rest teacher-forced. |

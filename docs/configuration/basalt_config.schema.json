@@ -197,7 +197,6 @@
     "prefill": {"type": ["string", "number"], "description": "Flash-Next only. Prompt chunk size."},
     "no-pool": {"type": "boolean", "description": "Skip the CPU expert pool: the GPU-only floor."},
     "dump-mixed": {"type": ["string", "number"], "description": "Write residual or head inputs as f32, for bisecting."},
-    "dump-final-r": {"type": ["string", "number"], "description": "Write residual or head inputs as f32, for bisecting."},
     "stage-timing": {"type": "boolean", "description": "Per-stage shares by kernel count. Needs `--no-capture`."},
     "graph-only": {"type": "boolean", "description": "Time the per-layer `pre` graphs only."},
     "gpu-only-full": {"type": "boolean", "description": "Replay every graph and the head, no pool: the per-token GPU floor. Not with `gpu-mode split`."},

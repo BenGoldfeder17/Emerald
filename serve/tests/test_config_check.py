@@ -124,12 +124,12 @@ class ConfigCheck(unittest.TestCase):
 
     def test_a_removed_setting_is_a_note_and_not_an_error(self):
         # releases up to 1.2.0 documented relaxed-drafting: a file that has it must keep starting
-        doc = {"version": 2, "engine": {"relaxed-drafting": True, "kv": "int8"},
+        doc = {"version": 2, "engine": {"relaxed-drafting": True, "dump-final-r": "r.f32", "kv": "int8"},
                "models": [{"model": "m", "relaxed_drafting": 0.5}]}
         with mock.patch.object(config_check, "engine_flags_of", return_value={"--kv"}):
             errors, notes, models, _ = config_check._problems_and_models(self.write(doc), "engine")
         self.assertEqual(errors, [])
-        self.assertEqual([n["path"] for n in notes], ["engine.relaxed-drafting", "models[0].relaxed_drafting"])
+        self.assertEqual([n["path"] for n in notes], ["engine.relaxed-drafting", "engine.dump-final-r", "models[0].relaxed_drafting"])
         self.assertEqual(models[0].shared_words + models[0].own_words, ["--kv", "int8"])
 
     def test_two_models_of_one_alias_are_refused(self):
