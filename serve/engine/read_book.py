@@ -47,8 +47,9 @@ def shared_start(a, b) -> int:
 class Chat:
     """A conversation as its last prompt: `marks` are the ends of its prompts, (length of the key, tokens), where the
     engine keeps a checkpoint; `read` is false while the last of them is still being read. Once it has left its slot,
-    `held` is what it held there and `seen` the tiers' evictions at that moment."""
-    __slots__ = ("key", "tokens", "marks", "read", "held", "seen", "tok", "reply")
+    `held` is what it held there, `tier` the cache that took it, `seen` that cache's evictions at that moment and
+    `ahead` the conversations it evicts before this one (`early`: beside those it held when the engine started)."""
+    __slots__ = ("key", "tokens", "marks", "read", "held", "tier", "seen", "ahead", "early", "tok", "reply")
 
     # The engine's turn checkpoint is before the header that opens the reply, which the next turn may write in other
     # words (without its thinking): a prompt that parts from the last one inside this much of its end continues it.
@@ -59,7 +60,7 @@ class Chat:
     def __init__(self, key, tokens: int, marks=(), tok=None, reply=()):
         self.key, self.tokens = key, tokens
         self.marks = [m for m in marks if m[0] < len(key)][-(self.MARKS - 1):] + [(len(key), tokens)]
-        self.read, self.held, self.seen = False, 0, {}
+        self.read, self.held, self.tier, self.seen, self.ahead, self.early = False, 0, None, 0, 0, False
         self.tok, self.reply = tok, reply       # the prompt's tokenizer (None: the key is ids), and the reply so far
 
     def covers(self, key, held: int = 0) -> int:
@@ -92,6 +93,7 @@ class ReadBook:
         self.disk = (flag_int(args, "--conversation-cache-disk-mib") or 0) << 20
         low = flag_int(args, "--conversation-cache-disk-min-tokens")
         self.disk_min = DISK_MIN_TOKENS if low is None or low < 0 else low
+        self.found: int | None = None           # what the disk cache held when the engine started; None: not known yet
 
     def tier(self, tokens: int) -> str | None:
         """The cache that takes a conversation of `tokens` tokens when its slot is given up; None: it is lost."""
@@ -104,29 +106,50 @@ class ReadBook:
         """What giving up a slot with `tokens` tokens costs when its conversation comes back, in tokens to read."""
         return tokens * (SAVED_SHARE if self.tier(tokens) else 1.0)
 
-    def _still_saved(self, i: int, cache: dict) -> bool:
-        """Whether `left[i]` is still in its tier: the oldest go first, so it is gone once more conversations were
-        evicted since it left than had left for that tier before it."""
-        tier = self.tier(self.left[i].held)
-        if tier is None:
-            return False
-        before = sum(1 for c in self.left[:i] if self.tier(c.held) == tier)
-        return cache.get(tier, 0) - self.left[i].seen.get(tier, 0) <= before
+    def _look(self, cache: dict) -> None:
+        """Work out from the first CONV line what the disk cache held at the start: it outlives the engine, whose
+        counts begin at 0 and whose first line comes only with the first conversation that leaves a slot."""
+        if self.found is None and "disk_files" in cache:
+            self.found = max(0, cache["disk_files"] + cache.get(DISK, 0) - cache.get("disk_written", 0))
+
+    def _leave(self, chat: Chat, held: int, cache: dict) -> None:
+        """`chat` leaves its slot with `held` tokens. Its cache evicts the conversation used longest ago, so all that it
+        holds now go first; the way to the disk leads through RAM, so those parked there for the disk do too."""
+        chat.held, chat.tier = held, self.tier(held)
+        chat.seen, chat.ahead, chat.early = cache.get(chat.tier, 0), cache.get("parked", 0), False
+        if chat.tier == DISK:
+            chat.ahead = min(chat.ahead, sum(1 for c in self.left if c.tier == DISK)) + cache.get("disk_files", 0)
+            chat.early = "disk_files" not in cache
+        self.left.append(chat)
+
+    def _come_back(self, chat: Chat, cache: dict) -> None:
+        """`chat` is in a slot again: it is not evicted ahead of those that left after it any more."""
+        at, saved = self.left.index(chat), self._still_saved(chat, cache)
+        self.left.pop(at)
+        for c in self.left[at:]:
+            if saved and c.tier == chat.tier:
+                c.ahead -= 1
+
+    def _still_saved(self, chat: Chat, cache: dict) -> bool:
+        """Whether `chat`, out of its slot, is still in its cache: more evictions since than went ahead of it mean no."""
+        ahead = max(0, chat.ahead + ((self.found or 0) if chat.early else 0))
+        return chat.tier is not None and cache.get(chat.tier, 0) - chat.seen <= ahead
 
     def to_read(self, prompt, n: int, held, busy, cache: dict | None = None) -> int:
         """The tokens a prompt of `n` tokens still has to be read, with a saved conversation's way back counted as
         `SAVED_SHARE` of its tokens. `held`, `busy`: the slots' tokens and whether they run; `cache`: the CONV line."""
-        key, best = prompt_key(prompt), 0.0
+        key, best, cache = prompt_key(prompt), 0.0, cache or {}
         with self.lock:
+            self._look(cache)
             for slot, chat in self.slots.items():
                 idle = slot < len(held) and not busy[slot]
                 got = min(chat.covers(key, held[slot] if idle else 0), n - 1)
                 if idle and got > held[slot]:   # the engine moved it out of the slot, or its request was cancelled
                     got = got * (1 - SAVED_SHARE) if held[slot] == 0 and self.tier(chat.tokens) else held[slot]
                 best = max(best, got)
-            for i, chat in enumerate(self.left):
+            for chat in self.left:
                 got = min(chat.covers(key, chat.held), n - 1) * (1 - SAVED_SHARE)
-                if got > best and self._still_saved(i, cache or {}):
+                if got > best and self._still_saved(chat, cache):
                     best = got
         return max(1, int(n - best))
 
@@ -134,8 +157,9 @@ class ReadBook:
               reply=()) -> None:
         """`slot` reads this prompt from now on; `held`: the tokens it held until now, `meet`: those the engine matched,
         `reply`: the list its reply's tokens are added to."""
-        key = prompt_key(prompt)
+        key, cache = prompt_key(prompt), cache or {}
         with self.lock:
+            self._look(cache)
             old, parent = self.slots.pop(slot, None), None
             if old is not None and old.read and type(old.key) is not type(key) and meet >= old.tokens:
                 # a further pass of the same request, as ids (the end of its thinking): the next turn is text again
@@ -146,12 +170,11 @@ class ReadBook:
                 parent = old
             else:
                 if old is not None and old.read:
-                    old.held, old.seen = max(old.tokens, held), {t: (cache or {}).get(t, 0) for t in (RAM, DISK)}
-                    self.left.append(old)
+                    self._leave(old, max(old.tokens, held), cache)
                 back = max(self.left, key=lambda c: c.covers(key), default=None)
                 if back is not None and back is not old and back.covers(key) >= back.tokens:
                     parent = back               # it comes back from the cache
-                    self.left.remove(back)
+                    self._come_back(back, cache)
             same = shared_start(parent.key, key) if parent is not None else 0
             marks = [m for m in (parent.marks if parent.read else parent.marks[:-1]) if m[0] - Chat.HEADER <= same] \
                 if parent is not None else ()

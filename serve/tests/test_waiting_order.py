@@ -186,16 +186,71 @@ class WhatTheServerKnows(unittest.TestCase):
                 left = book.to_read(after, n, [90], [False], {})
                 self.assertEqual(left < n / 8, saved, left)
                 self.assertGreaterEqual(left, 30000 / 16 if saved else n)    # its way back is not free
-        # evicted there since: as many went as had left before it, then it
-        book, evicted = self.Book(DISK), {"disk_evicted": 3}
+        book = self.Book(DISK)
         held = self.read(book, 0, long)
-        self.read(book, 0, short, held=held, cache=evicted)
-        self.assertLess(book.to_read(after, n, [90], [False], evicted), n / 8)
-        self.assertEqual(book.to_read(after, n, [90], [False], {"disk_evicted": 4}), n)
+        self.read(book, 0, short, held=held)
         # it comes back to a slot: known there again
         held = self.read(book, 0, after, held=90)
         self.assertEqual([c.tokens for c in book.left], [len(short.text)])
         self.assertEqual(book.to_read(after, n, [held], [False]), 1)
+
+    def saved(self, book, prompt, cache):
+        """Whether the book says that the cache still holds the conversation of `prompt`, at the CONV line `cache`."""
+        n = len(prompt.text)
+        return book.to_read(prompt, n, [0] * 4, [False] * 4, cache) < n / 8
+
+    # the caches, the size of the chat that leaves its slot, the engine's CONV line before that (None: none yet), and
+    # the CONV lines after it -> whether the chat is still saved. The caches evict the one used longest ago.
+    GONE = [
+        ("a full disk cache: one of the 8 it held went", DISK, 30000, {"disk_files": 8, "disk_evicted": 3},
+         [({"disk_files": 8, "disk_evicted": 4}, True), ({"disk_files": 8, "disk_evicted": 11}, True),
+          ({"disk_files": 8, "disk_evicted": 12}, False)]),
+        ("the same after a restart, before any CONV line: it went straight to disk", DISK, 30000, None,
+         [({"disk_files": 8, "disk_evicted": 1, "disk_written": 1}, True),
+          ({"disk_files": 8, "disk_evicted": 8, "disk_written": 8}, True),
+          ({"disk_files": 8, "disk_evicted": 9, "disk_written": 9}, False)]),
+        ("after a restart, first to RAM", DISK, 30000, None,
+         [({"parked": 1, "disk_files": 8, "disk_evicted": 0, "disk_written": 0}, True),
+          ({"parked": 1, "disk_files": 8, "disk_evicted": 8, "disk_written": 8}, True),
+          ({"parked": 1, "disk_files": 8, "disk_evicted": 9, "disk_written": 9}, False)]),
+        ("an empty disk cache", DISK, 30000, {"disk_files": 0, "disk_evicted": 0},
+         [({"disk_files": 1, "disk_evicted": 0}, True), ({"disk_files": 1, "disk_evicted": 1}, False)]),
+        ("RAM only: what is parked there counts, whatever its size", RAM, 3000, {"parked": 3, "evictions": 5},
+         [({"parked": 3, "evictions": 8}, True), ({"parked": 3, "evictions": 9}, False)]),
+        ("a short one beside long ones on their way to disk", DISK, 3000, {"parked": 2, "evictions": 0, "disk_evicted": 0},
+         [({"parked": 3, "evictions": 2, "disk_evicted": 7}, True), ({"parked": 3, "evictions": 3}, False)]),
+    ]
+
+    def test_when_a_conversation_is_gone_from_the_cache(self):
+        for name, args, size, before, later in self.GONE:
+            book, chat = self.Book(args), self.text(("x" * size, None))
+            held = self.read(book, 0, chat)
+            self.read(book, 0, self.text(("y" * 50, None)), held=held, cache=before)
+            for cache, want in later:
+                with self.subTest(name, cache=cache):
+                    self.assertEqual(self.saved(book, chat, cache), want)
+
+    def test_the_conversations_before_it_in_ram_reach_the_disk_before_it(self):
+        """What leaves a slot goes to RAM and from there to disk, in turn: those ahead of it are evicted first."""
+        book, line = self.Book(DISK), {"parked": 0, "evictions": 0, "disk_files": 0, "disk_evicted": 0}
+        chats = [self.text((c * 30000, None)) for c in "abcd"]
+        held = self.read(book, 0, chats[0])
+        for i in (1, 2, 3):
+            self.read(book, 0, chats[i], held=held, cache={**line, "parked": i - 1})
+        for evicted, want in ((0, [True] * 3), (1, [False, True, True]), (2, [False, False, True]), (3, [False] * 3)):
+            now = {**line, "disk_files": 3 - evicted, "disk_evicted": evicted, "disk_written": 3}
+            with self.subTest(evicted=evicted):
+                self.assertEqual([self.saved(book, c, now) for c in chats[:3]], want)
+
+    def test_one_that_came_back_is_not_ahead_any_more(self):
+        book = self.Book(RAM)
+        a, b, c = (self.text((x * 30000, None)) for x in "abc")
+        n = self.read(book, 0, a)
+        self.read(book, 0, b, held=n, cache={"parked": 0, "evictions": 0})
+        self.read(book, 0, c, held=n, cache={"parked": 1, "evictions": 0})       # RAM: a, b
+        self.read(book, 1, a, cache={"parked": 2, "evictions": 0})               # a is in a slot again: b is next to go
+        self.assertTrue(self.saved(book, b, {"parked": 1, "evictions": 0}))
+        self.assertFalse(self.saved(book, b, {"parked": 1, "evictions": 1}))
 
     def test_the_pass_after_the_thinking_limit_keeps_the_conversation(self):
         """The wrap-up pass sends ids, the next turn is text again."""
