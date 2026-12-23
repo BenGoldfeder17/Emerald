@@ -22,9 +22,23 @@ int main() {
         check(f.problem && has(f.text, "no NVIDIA driver") && has(f.text, "nvidia.com/drivers"), "no driver: a problem with the fix");
     }
     {
-        const Finding f = check_driver(12080, "570.86.10", 13);
+        const Finding f = check_driver(12080, "570.86.10", 13, "580");
         check(f.problem && has(f.text, "570.86.10") && has(f.text, "CUDA 12.8") && has(f.text, "580 or newer"),
               "a CUDA 12.8 driver: too old, named with its version and the fix");
+    }
+    {
+        const Finding f = check_driver(0, "610.12", 13, "616.41");
+        check(f.problem && has(f.text, "the NVIDIA driver 610.12 gives this program no CUDA") && has(f.text, "release 616.41 or newer"),
+              "a driver without CUDA for this GPU: named, with the release that has it");
+    }
+    {
+#if defined(_WIN32) && defined(_M_ARM64)
+        const char* release = "release 616.41 or newer";      // docs/platforms.md: the first with CUDA for the RTX Spark
+#else
+        const char* release = "release 580 or newer";
+#endif
+        check(has(check_driver(0, "", 13).text, release) && has(check_driver(12080, "", 13).text, release),
+              "the release named is this platform's");
     }
     {
         const Finding f = check_driver(13030, "610.57.04", 13);
