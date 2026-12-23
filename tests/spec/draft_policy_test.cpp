@@ -27,7 +27,9 @@
 // Several requests (LookupTrust):
 //  19. a request starts with the same trust in lookup whatever the one before it copied, and learns its own: failing copies
 //      after a rewrite cost what they cost alone, and a rewrite after failing copies takes wide windows at once;
-//  20. requests at once do not teach each other, and what they measure of the machine is for all of them.
+//  20. a rewrite whose narrow windows pay does not stay in them: the wide window, whose cost is only guessed from the narrow
+//      ones, is tried;
+//  21. requests at once do not teach each other, and what they measure of the machine is for all of them.
 #include "basalt/spec/draft_policy.hpp"
 
 #include <cmath>
@@ -384,7 +386,27 @@ int run_draft_policy_test() {
         std::printf("  (match %d: 20 windows of a rewrite ran %d rows alone, %d after failing copies)\n", match, file_alone, file_after);
         check(file_after >= file_alone - 8, "a rewrite after failing copies is as wide as alone");
     }
-    {   // 20. a rewrite and new code in turns, as two slots write them
+    // 20. measured on Qwen4: 15 rows 33.9 ms, 16 rows 38.1, 64 rows 66.4. The line through the first two guesses 240 ms for 64
+    {
+        const auto ms = [](int t) { return t <= 8 ? 15.0 + 1.1 * t : t < 16 ? 28.1 + (t - 9) : 38.1 + 0.59 * (t - 16); };
+        DraftPolicy p(DraftPolicy::kMaxT, 0.03, true, 0.0);
+        for (int i = 0; i < 80; ++i) p.observe_cost(1 + i % 16, ms(1 + i % 16));
+        const float ch[7] = {0.95f, 0.9f, 0.9f, 0.9f, 0.8f, 0.8f, 0.8f};
+        DraftPolicy::LookupTrust file, poor;
+        int windows = 0, tokens = 0;
+        for (; tokens < 2300; ++windows) {
+            const DraftPolicy::Pick k = p.choose_window(ch, 7, 63, 40, file);
+            if (k.lookup) p.observe(true, k.t, k.t - 1, 40, ms(k.t), file);
+            else p.observe_window(ch, k.t, 4, ms(k.t));
+            tokens += k.lookup ? k.t : 5;
+        }
+        std::printf("  (2,300 copied tokens in %d windows)\n", windows);
+        check(windows < 50, "a rewrite does not stay in the narrow windows that pay");
+        for (int i = 0; i < 80; ++i) p.observe_cost(1 + i % 16, ms(1 + i % 16));   // the wide size's cost is old again
+        for (int i = 0; i < 6; ++i) p.observe(true, 16, 3, 40, 0.0, poor);
+        check(p.choose_window(ch, 7, 63, 40, poor).t <= 16, "a copy that breaks often tries no wide window");
+    }
+    {   // 21. a rewrite and new code in turns, as two slots write them
         DraftPolicy p = measured(), q = measured();
         DraftPolicy::LookupTrust file, code, alone;
         int rows = 0, wide = 0;

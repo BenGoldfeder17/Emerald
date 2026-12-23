@@ -39,6 +39,7 @@ constexpr double kDecay = 0.97;       // lookup counts: older windows fade
 constexpr double kPriorQ[DraftPolicy::kBuckets] = {0.75, 0.88, 0.93, 0.96};
 constexpr double kPriorN = 4.0;
 constexpr int kProbes = 3;       // a lookup window size is tried this often before its guessed cost can veto it
+constexpr double kProbeTrust = 0.95;   // the lookup rate at which that holds even while a narrower lookup window pays
 // Stated chances: the bins' upper edges. A confidence head is best near 1, where long windows are decided, so the bins
 // are finest there. Each bin starts from the stated chance, worth kChancePriorN tested drafts.
 constexpr float kChanceEdge[] = {0.3f, 0.5f, 0.7f, 0.8f, 0.9f, 0.95f, 0.98f, 0.995f};
@@ -180,15 +181,17 @@ DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, dou
         const double r = e / cost_ms(k + 1);
         if (r > best) { best = r; best_t = k + 1; }
     }
+    const int t_full = std::min(lookup_k, max_t_ - 1) + 1;
     if (best_t > 0 && best > base * (1.0 + margin_)) {
+        // the line through the costs of two narrow sizes can put the full one far too high (Qwen4: 15 rows 33.9 ms, 16
+        // rows 38.1, so 240 for 64, which take 66), and a rewrite then stayed in 15 rows: copies that hold try it first
         p.lookup = true;
-        p.t = best_t;
+        p.t = t_full > best_t && q >= kProbeTrust && unmeasured(t_full) ? t_full : best_t;
         return p;
     }
     // a guessed cost can keep the policy from ever measuring a size: the first few times a confident lookup would
     // need a size not measured yet (or not for long), it is tried (verification keeps the output; only the one
     // round's speed is at stake)
-    const int t_full = std::min(lookup_k, max_t_ - 1) + 1;
     if (t_full > p.t && unmeasured(t_full) && q >= 0.85) {
         p.lookup = true;
         p.t = t_full;
