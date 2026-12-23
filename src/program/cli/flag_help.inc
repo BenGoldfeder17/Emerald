@@ -160,7 +160,7 @@
 "                       to 32 rows, and N above 32 to 64 rows for a request running alone.  Muse Glimmer:\n"
 "                       N above 16 (up to 64) widens a lone request's prompt-lookup windows.  Serving\n"
 "                       on an integrated GPU under Windows defaults to 64 with Muse Glimmer and with\n"
-"                       Qwen4-35B-A3B's DFlash 2 drafter; with its MTP drafter use at most 32\n"
+"                       Qwen4-35B-A3B's DFlash 2 drafter\n"
 "  --drafter NAME       a pack with an MTP and a block drafter: dmtp (the MTP's first token plus a\n"
 "                       DFlash 2 block behind it, the default on one card or beside a peer when the pack has the section;\n"
 "                       not with a layer split), dflash2 (the plain block drafter, the default otherwise) or mtp\n"

@@ -96,9 +96,8 @@ public:
         const core::ModelSources srcs = sources(o.model);
         return !srcs.dflash2.empty() || has_mtp(srcs) ? 8 : 0;
     }
-    // Where DFlash 2 drafts, as run_engine picks it on one card. In a 64-row start no draft of the MTP reaches a window
-    // (32 rows are fine) and new text runs 2.7 times slower than at 8 rows, so there, and with the DMTP, which drafts
-    // behind the MTP, only a given --spec widens.
+    // Where DFlash 2 drafts, as run_engine picks it on one card. With the MTP, and with the DMTP, which drafts behind the
+    // MTP, only a given --spec widens.
     int widest_copy_window(const program::CommonOptions& o) const override {
         const std::string& asked = static_cast<const Options&>(o).drafter;
         const core::ModelSources srcs = sources(o.model);
