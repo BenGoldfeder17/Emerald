@@ -80,15 +80,17 @@ the K/V already there. A text turn that omits the previous reply's thinking stil
 keeps the latest turn checkpoint. Sharing only the system prompt does not suffice.
 The session is the first of these headers that is set, then the request body's `session_id`: `x-llm-flow-id`,
 `x-claude-code-session-id`, `x-session-id`, `x-session-affinity`, `x-grok-conv-id`, `x-grok-session-id`. A request with none picks a
-slot by the longest shared prefix, then the least recently used. A session may hold several slots: a client may send one session id for a
+slot by the longest shared prefix, then the one whose conversation costs least to lose: the tokens to read when it comes back (few
+when the conversation cache keeps it), weighed against the time since its last use. A session may hold several slots: a client may send one session id for a
 session and its parallel subagents (Claude Code's `x-claude-code-session-id`, OpenCode's `X-Session-Id` and `x-session-affinity`, which
 name the parent session), and each conversation keeps the slot its K/V is in. A request that continues none of the session's own slots
-takes an unowned one first; with every slot owned, the session's own least recently used one comes before another session's.
+takes an unowned one first; with every slot owned, one of the session's own comes before another session's.
 
 ### Prompts beside decoding slots
 
 A prompt of up to 16,384 tokens is read at once, and the slots wait a few seconds. A longer one is read beside them, on its own thread,
-while the slots keep decoding. A short request that arrives meanwhile goes first at the end of the current chunk.
+while the slots keep decoding. A request with little to read, such as a short message in a long chat, goes first at the end of the
+current chunk when it arrives meanwhile.
 When the card has free memory for the read's buffers, the read keeps them outside the expert cache, which leaves the
 decoding slots' experts where they are, so it does not change their replies. On a card without that room the read
 borrows the cache's last slots, and a reply decoding beside it can then differ by near-ties.

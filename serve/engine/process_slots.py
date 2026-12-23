@@ -8,6 +8,7 @@ import time
 from serve.engine.errors import EngineDied, EngineError
 from serve.prompt import PromptText
 from serve.engine.process_lines import request_err
+from serve.engine.slots import LineOrder, LineWaiter
 
 
 # A prompt that shares at least this many tokens with an idle slot's conversation (up to a checkpoint, as a common
@@ -18,11 +19,24 @@ SHARED_HEAD_MIN = 1024
 class EngineSlots:
     """ProcessEngine's slot bookkeeping around a batched run."""
 
+    @staticmethod
+    def _check_bdone(slot: int, f: list[str], received: int, cancelled: bool, stop_sent: bool) -> None:
+        if cancelled:
+            return
+        if len(f) < 4 or not f[2].isdigit():
+            raise EngineError(f"slot {slot} sent an invalid BDONE")
+        if f[3] in ("error", "room"):
+            return
+        if int(f[2]) != received:
+            raise EngineError(f"slot {slot} ended with {f[3]} after {f[2]} tokens, received {received}")
+        if f[3] == "cancel" and not stop_sent:
+            raise EngineError(f"slot {slot} cancelled without BSTOP after {received} tokens")
+
     def _release_slot_when_done(self, slot: int, prompt_size: int | None = None, wait_s: float = 0.0, cancel=None,
-                                born: int | None = None):
+                                born: int | None = None, received: int | None = None):
         """BSTOP a slot whose consumer left and free it at BDONE. Waits up to `wait_s` (or, while `cancel` is unset, until the
         slot finishes or `cancel` fires) and returns its fields (None when it has not come: the rest is freed in the
-        background)."""
+        background). When supplied, received includes the entire BT window where the consumer stopped."""
         with self.slot_cv:
             if getattr(self, "starting", False) or (born is not None and self.gen != born) or slot >= len(self.slot_q):
                 return None
@@ -37,7 +51,7 @@ class EngineSlots:
         heard = time.monotonic()
 
         def drain(end, stop_ev=None):   # "done" (fields) | "gone" (engine ended) | "wait" (not yet)
-            nonlocal heard
+            nonlocal heard, received
             while time.monotonic() < end:
                 if self.slot_q is not slots or getattr(self, "starting", False):
                     return "gone", None
@@ -46,11 +60,12 @@ class EngineSlots:
                 step = 0.2 if stop_ev is not None else 5.0
                 wait = min(step, end - time.monotonic())
                 if silence:
-                    wait = min(wait, heard + silence - time.monotonic())
+                    deadline = max(heard, getattr(self, "batch_progress", 0.0)) + silence
+                    wait = min(wait, deadline - time.monotonic())
                 try:
                     line = q.get(timeout=max(0.0, wait))
                 except queue.Empty:
-                    if silence and time.monotonic() >= heard + silence:
+                    if silence and time.monotonic() >= max(heard, getattr(self, "batch_progress", 0.0)) + silence:
                         self._batch_timeout(proc, f"the engine stopped answering BSTOP for slot {slot}")
                         return "gone", None
                     if stop_ev is not None and not self.alive():
@@ -59,6 +74,8 @@ class EngineSlots:
                 if line is None:
                     return "gone", None
                 heard = time.monotonic()
+                if received is not None and line.startswith("BT "):
+                    received += len(line.split()) - 2
                 if line.startswith("BDONE "):
                     f = line.split()
                     return "done", f
@@ -68,16 +85,19 @@ class EngineSlots:
             with self.slot_cv:
                 if self.slot_q is not slots or getattr(self, "starting", False):
                     return None
-                if fields is not None:
-                    self._note_bdone(slot, fields)
                 cancelled = bool(cancel is not None and cancel.is_set())
-                # BDONE counts the whole slot run even when the consumer closed partway through a BT line.
-                generated = int(fields[2]) if fields and len(fields) > 2 and fields[2].isdigit() else 0
-                self._hold(slot, prompt_size + generated - 1 if prompt_size is not None and generated else 0,
-                           cancelled=cancelled)
-                self.slot_busy[slot] = False
-                self.slot_cv.notify_all()
-                return fields
+                try:
+                    if fields is not None:
+                        self._note_bdone(slot, fields)
+                        if received is not None:
+                            self._check_bdone(slot, fields, received, cancelled, stop_sent=True)
+                    generated = int(fields[2]) if fields and len(fields) > 2 and fields[2].isdigit() else 0
+                    self._hold(slot, prompt_size + generated - 1 if prompt_size is not None and generated else 0,
+                               cancelled=cancelled)
+                    return fields
+                finally:
+                    self.slot_busy[slot] = False
+                    self.slot_cv.notify_all()
 
         if cancel is not None and not cancel.is_set():
             state, fields = drain(float("inf"), stop_ev=cancel)
@@ -180,16 +200,12 @@ class EngineSlots:
 
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
-    def _take_control(self, cancel, plen: int, after_epoch: int | None = None):
-        """Wait for the control lines, yielding None heartbeats; False when cancelled. `after_epoch`: this read gave
-        way. Requests under half its length pass it; longer ones wait for it, so long reads do not take turns."""
-        entry = [plen, int(after_epoch is not None)]
+    def _take_control(self, cancel, to_read: int, after_epoch: int | None = None):
+        """Wait for the control lines, yielding None heartbeats; False when cancelled. `to_read`: the tokens this
+        request still has to read. `after_epoch`: this read gave way. Requests with under half as much to read pass it;
+        the others wait for it, so long reads do not take turns (LineOrder)."""
+        entry = LineWaiter(max(1, int(to_read)), after_epoch is not None)
 
-        def shorter() -> bool:      # a much shorter request waits (slot_cv held)
-            return any(e is not entry and e[0] * 2 <= plen for e in self.wait_lens)
-
-        def gave_way() -> bool:     # a read this request may not pass waits (slot_cv held)
-            return not entry[1] and any(e[1] and e[0] < plen * 2 for e in self.wait_lens)
         with self.slot_cv:
             self.waiting += 1
             self.wait_lens.append(entry)
@@ -201,11 +217,12 @@ class EngineSlots:
                     # engine gone and not restarting: end now rather than wait for lines nobody will answer
                     raise EngineDied("the engine stopped while this request waited; it was not sent")
                 with self.slot_cv:
-                    turn = after_epoch is None or self.ctl_epoch > after_epoch or not shorter()
+                    turn = after_epoch is None or self.ctl_epoch > after_epoch or \
+                        not LineOrder.behind(entry, self.wait_lens)
                 if turn and self.ctl.acquire(timeout=0.5):
                     # a much shorter waiting request goes first: a decoder asking again is not held behind long reads
                     with self.slot_cv:
-                        behind = shorter() or gave_way()
+                        behind = LineOrder.behind(entry, self.wait_lens)
                     if self.alive() and not behind:
                         acquired = True
                         break
@@ -222,6 +239,8 @@ class EngineSlots:
         finally:
             with self.slot_cv:
                 self.waiting = max(0, self.waiting - 1)
+                if acquired:
+                    LineOrder.went(entry, self.wait_lens)
                 if entry in self.wait_lens:
                     self.wait_lens.remove(entry)
                 if acquired:
@@ -251,12 +270,12 @@ class EngineSlots:
                     and getattr(self, "admitting", 0) == 0 and len(self.admission) == 0
                     and not getattr(self.admission, "room", None))
 
-    def _shorter_waiting(self, plen: int, free: int = 1) -> bool:
-        """A waiting prompt under half this length is worth giving way to, when `free` slots are free (the one it
-        will run in, and the one the read waits in if it holds none yet)."""
+    def _shorter_waiting(self, left: int, free: int = 1) -> bool:
+        """A waiting request with under half as much to read as this read has `left` is worth giving way to, when `free`
+        slots are free (the one it will run in, and the one the read waits in if it holds none yet)."""
         with self.slot_cv:
             return (sum(1 for b in self.slot_busy if not b) >= free and
-                    any(e[0] * 2 <= plen for e in self.wait_lens))
+                    LineOrder.worth_yielding(left, self.wait_lens))
 
     def _hold(self, slot: int, count: int, *, cancelled: bool = False) -> None:
         """`slot` now holds `count` tokens (the epoch moves: what a prompt's held prefix said of it is stale)."""
@@ -354,8 +373,9 @@ class EngineSlots:
         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
         prompt continues first (the longest held prefix - a conversation stays where its K/V sits), then an unowned
-        slot (the longest held prefix, else an empty one, then the least recently used), then the session's other
-        own slot, and only then another session's: that owner lost its conversation.  None when none is free.
+        slot (the longest held prefix, else an empty one, then the one whose conversation costs least to lose, see
+        `slot_loss`), then the session's other own slot, and only then another session's: that owner lost its
+        conversation.  None when none is free.
         With `pin_session` (per-request `x-session-conversations: 1`), the session stays on its own slot: waits if
         that slot is busy and reuses it on a new conversation rather than taking an unowned slot.
         A session may also continue its own latest turn checkpoint when the client omits the reply's thinking.
@@ -365,7 +385,7 @@ class EngineSlots:
         back that copy without the experts giving room (`tight`, from the engine's PMATCH reply), it takes the slot it
         shares and the old branch's tail goes.
         `prefer` (see `slot_hint`): the slot this request's last pass ended in. Where no free slot holds a start of the
-        prompt, it is taken instead of the least recently used one (that would wipe another conversation), when it covers
+        prompt, it is taken instead of the one that costs least to lose (that would wipe another conversation), when it covers
         some of the prompt and is this session's or unowned.
         Read-only: `claim_slot` records the choice."""
         if pin_session and session is not None:
@@ -376,6 +396,7 @@ class EngineSlots:
             return None
 
         cancelled = getattr(self, "slot_cancelled", None)
+        now = time.time()
 
         def is_cancelled(b):
             return bool(cancelled and b < len(cancelled) and cancelled[b])
@@ -400,13 +421,13 @@ class EngineSlots:
                 return head
             if prefer in pool and 0 < meet[prefer] and self.slot_owner.get(prefer) in (None, session):
                 return prefer
-            return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_used[b]))
+            return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_loss(b, now), self.slot_used[b]))
 
         mine = [b for b in free if session is not None and self.slot_owner.get(b) == session]
         unowned = [b for b in free if b not in self.slot_owner]   # slot_owner is keyed by slot
         if mine:
             top = best(mine)
-            # the hint only stands in for the least recently used slot: an unowned slot holding a start of the prompt
+            # the hint only stands in for the slot that costs least to lose: an unowned one holding a start of the prompt
             # ranks above it, as it ranks above that slot
             hinted = top == prefer and meet[top] > 0 and not any(held_prefix(b) or shared_head(b) for b in unowned)
             if pin_session or held_prefix(top) > 0 or (is_cancelled(top) and shared_head(top) > 0) or self.slot_held[top] == 0 \
@@ -417,6 +438,16 @@ class EngineSlots:
         if unowned:
             return best(unowned)
         return best(mine or free)
+
+    LOSS_BASE = 1024        # tokens: what losing any conversation costs beside its reading (an admission of its own)
+    LOSS_AGE_S = 10.0       # conversations used within the same few seconds count as equally likely to come back
+
+    def slot_loss(self, slot: int, now: float) -> float:
+        """What giving up an idle slot's conversation is expected to cost: the tokens to read when it comes back (few when
+        the conversation cache takes it), over the time since its last use, as the longer it has not come back the less
+        likely it does. A long conversation outlasts short ones for a while, never for good."""
+        age = max(0.0, now - self.slot_used[slot]) + self.LOSS_AGE_S
+        return (self.LOSS_BASE + self.read_book.loss(self.slot_held[slot])) / age if self.slot_held[slot] > 0 else 0.0
 
     def stamp_slot(self, stamps, slot: int) -> None:
         """A request's pass ended in `slot` (which `_hold` just updated): the next pass finds its conversation there.

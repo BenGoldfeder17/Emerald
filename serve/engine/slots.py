@@ -1,4 +1,4 @@
-"""First-come admission to the batch slots among eligible requests."""
+"""Who goes next: the requests waiting for the control lines, and first-come admission to the batch slots."""
 from __future__ import annotations
 
 import itertools
@@ -10,6 +10,57 @@ class Waiter:
     def __init__(self, ticket: int, pinned_session: str | None):
         self.ticket = ticket
         self.pinned_session = pinned_session
+
+
+class LineWaiter:
+    """A request waiting for the control lines: the tokens it still has to read, whether it is a read that gave way, and
+    the tokens later requests were let read ahead of it. Compared by identity."""
+    __slots__ = ("to_read", "gave_way", "passed")
+
+    def __init__(self, to_read: int, gave_way: bool = False):
+        self.to_read, self.gave_way, self.passed = to_read, gave_way, 0
+
+
+class LineOrder:
+    """Who goes first among the requests that wait for the control lines, by what each still has to read. A request with
+    at most half as much to read passes another one, and a read that gave way lets no other pass. Each request that came
+    later and goes first counts against the one it passes (at least `PASS_MIN` tokens); once they add up to what that one
+    has to read, nobody passes it any more: it waits at most about twice as long as its own read. `waiters` is in order
+    of arrival. All calls are made under the caller's lock."""
+    PASS_MIN = 256          # an admission takes the engine about as long as this many tokens, however little it reads
+
+    @staticmethod
+    def much_shorter(a: int, b: int) -> bool:
+        return a * 2 <= b
+
+    @staticmethod
+    def due(waiters: list[LineWaiter]) -> LineWaiter | None:
+        """The first request that has been passed enough."""
+        return next((w for w in waiters if w.passed >= w.to_read), None)
+
+    @classmethod
+    def behind(cls, w: LineWaiter, waiters: list[LineWaiter]) -> bool:
+        """Whether another waiting request goes before `w`."""
+        due = cls.due(waiters)
+        if due is not None:
+            return due is not w
+        return any(e is not w and (cls.much_shorter(e.to_read, w.to_read) or
+                                   (e.gave_way and not w.gave_way and not cls.much_shorter(w.to_read, e.to_read)))
+                   for e in waiters)
+
+    @classmethod
+    def worth_yielding(cls, left: int, waiters: list[LineWaiter]) -> bool:
+        """Whether a read with `left` tokens to go should give way: the request that goes next is much shorter."""
+        due = cls.due(waiters)
+        return any(cls.much_shorter(e.to_read, left) for e in (waiters if due is None else [due]))
+
+    @classmethod
+    def went(cls, w: LineWaiter, waiters: list[LineWaiter]) -> None:
+        """`w` got the lines: those that came before it were passed."""
+        for e in waiters:
+            if e is w:
+                break
+            e.passed += max(w.to_read, cls.PASS_MIN)
 
 
 class RoomWaiter:
