@@ -30,7 +30,7 @@ function Select-Port {
         elseif ($NonInteractive) { Say-Warn "port $want is used by $user. Emerald gets port $free instead.$older"; $want = $free }
         else {
             Say-Warn "port $want is used by $user.$older"
-            if ((Read-Host "Use port $free for Emerald? [Y/n]") -notmatch '^\s*[nN]') { $want = $free; Say-Ok "Emerald gets port $want" }
+            if (Read-YesNo "Use port $free for Emerald? [Y/n]" $true) { $want = $free; Say-Ok "Emerald gets port $want" }
             else { Say-Warn "port $want is kept; $so." }
         }
     }

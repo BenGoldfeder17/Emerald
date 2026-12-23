@@ -51,6 +51,7 @@ $script:ModelCatalog = @(
         VisionBudget    = 6
         Share           = @{ Least = 12288; Good = 28672; Whole = 35130; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly, with 16 GB at a little over half the speed" }
         Commit          = 27436
+        SavedTalkMiB    = 1051       # RAM or disk a saved conversation of 70,000 tokens takes (engine logs)
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -86,6 +87,7 @@ $script:ModelCatalog = @(
         VisionBudget    = 6
         Share           = @{ Least = 12288; Good = 28672; Whole = 35130; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly, with 16 GB at a little over half the speed" }
         Commit          = 27436
+        SavedTalkMiB    = 1051
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -116,6 +118,7 @@ $script:ModelCatalog = @(
         VisionBudget    = 0
         Share           = @{ Least = 24064; Good = 25088; Whole = 21170; Talk = 1958; SmallContext = 131072; Tight = "with less, its context is set to 131,072 tokens instead of 262,144" }
         Commit          = 22689
+        SavedTalkMiB    = 650
         ReasoningEffort = "low"
     },
     [ordered]@{
@@ -146,6 +149,7 @@ $script:ModelCatalog = @(
         VisionBudget    = 2
         Share           = @{ Least = 16384; Good = 32768; Whole = 0; Talk = 0; Tight = "with less, more of its experts come from the SSD, and it is slow: 14 tokens a second with 24 GB, 5 with 16 GB" }
         Commit          = 34564
+        SavedTalkMiB    = 550
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -177,6 +181,7 @@ $script:ModelCatalog = @(
         VisionBudget    = 0
         Share           = @{ Least = 12288; Good = 24576; Whole = 19930; Talk = 1747; Tight = "with less, a part of the model runs from RAM, and it answers a little more slowly" }
         Commit          = 21954
+        SavedTalkMiB    = 430
         ReasoningEffort = $null
     }
 )
@@ -216,6 +221,44 @@ function Say-Do([string]$Msg)   { Say "do  " $Msg }
 function Say-Warn([string]$Msg) { Write-Host ("[WARN] {0}" -f $Msg) -ForegroundColor Yellow }
 function Say-Fail([string]$Msg) { Write-Host ("[FAIL] {0}" -f $Msg) -ForegroundColor Red }
 function Say-Dry([string]$Msg)  { Say "dry " ("would: " + $Msg) }
+
+# Yes and no as typed, in common languages; $null when an answer is not understood. Left out on purpose: "ne" and "nai"
+# (no in one language, yes in another, in Latin letters) and single letters that are no initial of yes or no here.
+function ConvertTo-YesNo([string]$Answer) {
+    $t = $Answer.Trim().ToLowerInvariant() -replace '[.!\u3002\uff01]+$', ''
+    if ($t -in "ne", "nai") { return $null }
+    if ($t -match '^(y.*|j|ja|oui|si|s\u00ed|s\u00ec|sim|tak|ano|evet|\u0434\u0430|\u03bd\u03b1\u03b9|\u306f\u3044|\u662f|\u662f\u7684|\u597d|\ub124|\uc608)$') { return $true }
+    if ($t -match '^(n.*|hayir|hay\u0131r|\u043d\u0435\u0442|\u03cc\u03c7\u03b9|\u03bf\u03c7\u03b9|\u3044\u3044\u3048|\u5426|\u4e0d|\u4e0d\u662f|\uc544\ub2c8\uc624|\uc544\ub2c8\uc694)$') { return $false }
+    return $null
+}
+$script:YesNoHint = "Answer y (yes) or n (no), or press Enter for the default."
+
+# One question, asked again while the answer is not understood, three times at most. $Parse turns an answer into a value,
+# $null when it cannot. Returns $null for "take the default": Enter, three wrong answers, or no more input (a script).
+# With $Refusal, input that ends after a wrong answer stops the run, so a script's wrong value is not passed over.
+function Read-Answer([string]$Prompt, [scriptblock]$Parse, [string]$Hint, [string]$Default, [string]$Refusal = "") {
+    $wrong = ""
+    foreach ($try in 1..3) {
+        $a = Read-Host $Prompt
+        if ($null -eq $a) {
+            if ($wrong -and $Refusal) { Say-Fail ($Refusal -f $wrong); exit 1 }
+            return $null
+        }
+        $a = $a.Trim()
+        if (-not $a) { return $null }
+        $value = & $Parse $a
+        if ($null -ne $value) { return $value }
+        $wrong = $a
+        Write-Host "  '$a' is not an answer the installer understands. $Hint"
+    }
+    Say-Warn "Taking the default: $Default"
+    return $null
+}
+function Read-YesNo([string]$Prompt, [bool]$Default) {
+    $a = Read-Answer $Prompt { param($t) ConvertTo-YesNo $t } $script:YesNoHint $(if ($Default) { "yes" } else { "no" })
+    if ($null -eq $a) { return $Default }
+    return $a
+}
 
 function Get-ModelEntry([string]$Token) {
     $t = $Token.Trim().ToLowerInvariant()
@@ -301,10 +344,11 @@ function Get-DoctorReport([string[]]$ArgList) {
 #   PageFile  the page files (Get-PageFileFacts); $null when Windows did not tell
 #   Synced    the folders OneDrive synchronizes (Get-SyncedFolders)
 #   SmartAppControl  its state (Get-SmartAppControl)
+#   CacheFreeBytes  free on the drive of the conversation cache, the user profile's
 #   Engine    what bin\basalt.exe says about driver and GPU (Get-DoctorReport); $null when it cannot run on this Windows
 function Get-ComputerFacts {
     $ErrorActionPreference = "Continue"
-    $f = @{ Arch = ""; Smi = $false; Driver = ""; Gpus = @(); RamBytes = [int64]0; PageFile = $null; Engine = $null; Synced = @(); SmartAppControl = $null }
+    $f = @{ Arch = ""; Smi = $false; Driver = ""; Gpus = @(); RamBytes = [int64]0; PageFile = $null; Engine = $null; Synced = @(); SmartAppControl = $null; CacheFreeBytes = $null }
     $f.Synced = @(Get-SyncedFolders); $f.SmartAppControl = Get-SmartAppControl
     try { $f.Arch = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
     if (-not $f.Arch) { $f.Arch = [string]$env:PROCESSOR_ARCHITECTURE }
@@ -320,6 +364,7 @@ function Get-ComputerFacts {
     }
     try { $f.RamBytes = [int64](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory } catch { }
     $f.PageFile = Get-PageFileFacts
+    try { $f.CacheFreeBytes = (New-Object IO.DriveInfo $env:USERPROFILE.Substring(0, 1)).AvailableFreeSpace } catch { }      # where .cache\basalt is
     if ($f.Arch -match "ARM64") {
         # An interpreter that does not exist: Python comes in step 3, and without it the answer is the machine's part alone.
         $f.Engine = Get-DoctorReport @("--python", (Join-Path $script:StateDir "no-python-yet.exe"))

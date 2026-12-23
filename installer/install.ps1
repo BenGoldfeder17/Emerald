@@ -66,6 +66,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { Write-Host
 . (Join-Path $PSScriptRoot "install-port.ps1")
 . (Join-Path $PSScriptRoot "install-onedrive.ps1")
 . (Join-Path $PSScriptRoot "install-signing.ps1")
+. (Join-Path $PSScriptRoot "install-cache.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -219,20 +220,22 @@ if ($modelsAsked) {
         if ((Get-Fit $m) -in "no", "tight") { Write-Host "      GPU memory: $(Get-FitText $m)" -ForegroundColor Yellow }
     }
     Write-Host ""
+    $orDefault = if ($served.Count -gt 0) { "none" } else { "1" }
     if ($served.Count -gt 0) {
         Write-Host "Enter numbers separated by commas (e.g. 1 or 1,3) or 'all' to add models. Installed models stay installed."
-        $pick = Read-Host "Models to add [default: none]"
+        $prompt = "Models to add [default: none]"
     } else {
         Write-Host "Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models."
-        $pick = Read-Host "Models to install [default: 1 (Qwen4-35B-A3B)]"
-        if ([string]::IsNullOrWhiteSpace($pick)) { $pick = "1" }
+        $prompt = "Models to install [default: 1 (Qwen4-35B-A3B)]"
     }
-    if ($pick -match '^\s*(none|skip)\s*$') { $SkipModel = $true }
-    else {
-        foreach ($t in ($pick -split '[,\s]+' | Where-Object { $_ })) {
-            if (-not (Add-Pick $t)) { Stop-Install "Unrecognized choice '$t'. Run the installer again and enter 1-5, 'all', or 'none'." }
-        }
-    }
+    $pick = Read-Answer $prompt {
+        param($t)
+        if ($t -match '^(none|skip|no|n|nein|non|nee|nej|nie)$') { return "none" }
+        if (@($t -split '[,\s]+' | Where-Object { $_ -and $_ -ine "all" -and (Get-ModelEntry $_) -eq $null }).Count -eq 0) { $t }
+    } "Enter numbers from 1 to 5, 'all', or 'none'." $(if ($orDefault -eq "1") { "1 (Qwen4-35B-A3B)" } else { $orDefault }) "Unrecognized choice '{0}'. Run the installer again and enter 1-5, 'all', or 'none'. Nothing was changed."
+    if ($pick -eq $null) { $pick = $orDefault }
+    if ($pick -eq "none") { $SkipModel = $true }
+    else { foreach ($t in ($pick -split '[,\s]+' | Where-Object { $_ })) { [void](Add-Pick $t) } }
 } elseif (-not $SkipModel) {
     foreach ($t in $modelTokens) {
         if (-not (Add-Pick $t)) { Stop-Install "Unknown model '$t'. Valid names: $(($script:ModelCatalog | ForEach-Object { $_.Key }) -join ', '), all" }
@@ -273,8 +276,8 @@ elseif ((-not $NonInteractive) -and (-not $PSBoundParameters.ContainsKey("SkipMo
     Write-Host "  It needs a model that can see: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano."
     Write-Host "  Muse and Mistral 5 still think briefly before every step, and Mistral 5 needs 15 to 19 s to read each"
     Write-Host "  screenshot. Cascade-3 is text-only and does not work."
-    if ($deskDiveWas) { $enableDeskDive = ((Read-Host "Keep DeskDive set up? [Y/n]") -notmatch '^\s*[nN]') }
-    else { $enableDeskDive = ((Read-Host "Set up DeskDive with Emerald? [y/N]") -match '^\s*[yY]') }
+    if ($deskDiveWas) { $enableDeskDive = Read-YesNo "Keep DeskDive set up? [Y/n]" $true }
+    else { $enableDeskDive = Read-YesNo "Set up DeskDive with Emerald? [y/N]" $false }
 }
 if ($enableDeskDive -and -not $haveDeskDive) {
     Say-Warn "bin\deskdive.exe is not in this folder, so DeskDive is not set up."
@@ -282,7 +285,7 @@ if ($enableDeskDive -and -not $haveDeskDive) {
 }
 if ($enableDeskDive -and @(Get-Sighted).Count -eq 0) {
     Say-Warn "DeskDive needs a model that can see, and none is installed or picked (Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano)."
-    if ($deskDiveAsked -and (Read-Host "Add #1 (Qwen4-35B-A3B) for DeskDive? [Y/n]") -notmatch '^\s*[nN]') {
+    if ($deskDiveAsked -and (Read-YesNo "Add #1 (Qwen4-35B-A3B) for DeskDive? [Y/n]" $true)) {
         [void](Add-Pick "qwen4"); Add-Picks
     }
     if (@(Get-Sighted).Count -eq 0) {
@@ -330,12 +333,8 @@ if ($modelsAsked -and -not $HomeModel -and $served.Count -gt 1) {
     Write-Host ""
     Write-Host "Home model: loaded at the start, and the one that answers when a request names no model." -ForegroundColor Cyan
     Write-Host ("  Installed or picked: " + (($served | ForEach-Object { if ($_.Model -ne $null) { "$($_.Model.Number) $(Get-ServedName $_)" } else { Get-ServedName $_ } }) -join ", "))
-    $a = [string](Read-Host "Home model [default: $(Get-ServedName $homeItem)]")
-    if ($a.Trim()) {
-        $s = Find-Served $a
-        if ($s -eq $null) { Stop-Install "Unrecognized home model '$a'. Nothing was changed." }
-        $homeItem = $s; $homeChosen = $true
-    }
+    $s = Read-Answer "Home model [default: $(Get-ServedName $homeItem)]" { param($t) Find-Served $t } "Enter the number or name of one of them." (Get-ServedName $homeItem) "Unrecognized home model '{0}'. Nothing was changed."
+    if ($s -ne $null) { $homeItem = $s; $homeChosen = $true }
 }
 if ($enableDeskDive -and $served.Count -gt 1 -and $homeItem -ne $deskDiveItem) {
     Say-Warn "DeskDive uses $(Get-ServedName $deskDiveItem), which is not the home model: after a pause of 60 s it is unloaded, and the next step waits 7 to 17 s for it."
@@ -357,27 +356,7 @@ $askedVision = @{}
 if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $NoVision -or $DiskCacheGiB)) {
     Write-Host ""
     Write-Host "Advanced settings: context size, image input, conversation cache on disk." -ForegroundColor Cyan
-    if ((Read-Host "Change them? [y/N]") -match '^\s*[yY]') {
-        $long = @($targets | Where-Object { $script:LongContext.ContainsKey($_.Model.Key) })
-        if ($long.Count -gt 0) {
-            Write-Host "  1m: conversations of up to 1M tokens. Qwen4 then keeps each token's cache in 4 bits instead of 8, a little less"
-            Write-Host "  accurate, with a 32 GiB conversation cache on disk. Muse reads prompts 15 to 30% slower and a little more accurately."
-            $a = ([string](Read-Host ("Context for {0}: 262k or 1m [default: {1}]" -f (($long | ForEach-Object { Get-ServedName $_ }) -join ", "), $long[0].Context))).Trim()
-            if ($a -and $a -notin "262k", "1m") { Stop-Install "Unrecognized context '$a': 262k or 1m. Nothing was changed." }
-            if ($a) { $Context = $a.ToLowerInvariant() }
-        }
-        foreach ($s in $targets) {
-            if (-not $s.Model.VisionCost -or $s -eq $deskDiveItem) { continue }
-            $yn = if ($s.Vision) { "[Y/n]" } else { "[y/N]" }
-            $a = Read-Host "Image input for $(Get-ServedName $s) (takes $($s.Model.VisionCost))? $yn"
-            if ($a -match '^\s*[yYnN]') { $askedVision[$s.Model.Key] = ($a -match '^\s*[yY]') }
-        }
-        $a = ([string](Read-Host "Conversation cache on disk in GiB, per model [default: $(if ($diskGiB) { $diskGiB } else { "$($script:DefaultDiskGiB), 32 with Qwen4 at 1m" })]")).Trim()
-        if ($a) {
-            if ($a -notmatch '^\d{1,4}$' -or [int]$a -lt 1) { Stop-Install "Unrecognized size '$a': a whole number of GiB. Nothing was changed." }
-            $DiskCacheGiB = [int]$a
-        }
-    }
+    if (Read-YesNo "Change them? [y/N]" $false) { Read-AdvancedSettings }
 }
 foreach ($s in $targets) {
     if ($Context) {
@@ -395,11 +374,8 @@ foreach ($s in $targets) {
 }
 if ($deskDiveItem -ne $null -and $NoVision -and $targets.Contains($deskDiveItem)) { Say-Warn "DeskDive needs image input on $(Get-ServedName $deskDiveItem), so it stays on there." }
 if ($DiskCacheGiB -gt 0) { $diskGiB = $DiskCacheGiB }
-$diskCache = $diskGiB
-if ($diskCache -eq 0) {
-    $diskCache = $script:DefaultDiskGiB
-    foreach ($s in $served) { if ($s.Model -ne $null -and $s.Context -eq "1m") { $diskCache = [Math]::Max($diskCache, $script:LongContext[$s.Model.Key].DiskCacheGiB) } }
-}
+$autoDisk = Get-AutoDiskGiB
+$diskCache = Get-DiskGiB
 
 Write-Host ""
 if ($served.Count -eq 0) {
@@ -510,17 +486,7 @@ if ($drive -ne $null) {
 }
 if (-not $fatal) { Test-OneDrive $facts }      # install-onedrive.ps1
 if (-not $fatal) { Test-PageFile $facts $(if ($drive -ne $null) { "$($drive.Name):" }) ($needBytes + $tableBytes) }      # install-memory.ps1
-$cacheModels = @($served | Where-Object { $_.Model -ne $null }).Count
-if ($cacheModels -gt 0 -and $diskCache -gt $script:DefaultDiskGiB) {
-    $cacheDrive = Get-PSDrive -Name $env:USERPROFILE.Substring(0, 1) -ErrorAction SilentlyContinue
-    if ($cacheDrive -ne $null) {
-        $left = $cacheDrive.Free / 1GB
-        if ($drive -ne $null -and $cacheDrive.Name -ieq $drive.Name) { $left -= $wantBytes / 1GB }
-        $line = "the conversation cache may grow to {0} GiB per model in {1} ({2} for {3} model(s))" -f $diskCache, (Join-Path $env:USERPROFILE ".cache\basalt"), "$($diskCache * $cacheModels) GiB", $cacheModels
-        if ($left -lt $diskCache * $cacheModels) { Say-Warn ("$line, and only {0:N0} GB is left for it on {1}:. A smaller one: -DiskCacheGiB 8" -f [Math]::Max(0, $left), $cacheDrive.Name) }
-        else { Say-Ok $line }
-    }
-}
+if (-not $fatal) { Show-DiskCache $drive $wantBytes }      # install-cache.ps1
 if ($served.Count -eq 0) { if ($Port) { Say-Warn "-Port does nothing without a model." } }
 elseif (-not $fatal) { Select-Port }      # install-port.ps1
 if ($fatal) {
@@ -815,8 +781,7 @@ if ($served.Count -eq 0) {
     if ($current -ne $null -and -not $ResetConfig) { $nowEngine = $current["engine"]; $nowServer = $current["server"] }
     if ($generated -ne $null) { $wasEngine = $generated["engine"]; $wasServer = $generated["server"] }
     # a size of your own stays when the context changes, unless the new context needs more (0 turns the cache off)
-    $forcedEngine = @(); $diskNow = if ($nowEngine -ne $null) { [int64]$nowEngine["conversation-cache-disk-mib"] } else { 0 }
-    if ($DiskCacheGiB -gt 0 -or ($Context -and $diskNow -gt 0 -and $diskNow -lt $diskCache * 1024)) { $forcedEngine += "conversation-cache-disk-mib" }
+    $forcedEngine = @(); if (Test-DiskForced) { $forcedEngine += $script:DiskKey }
     $finalCfg = [ordered]@{
         version = 2
         models  = $entries
@@ -905,6 +870,8 @@ if (-not $DryRun) {
         deskdiveModelChosen = [bool]$deskDiveChosen
         homeChosen          = $(if ($homeChosen -and $homeItem -ne $null) { Get-ServedName $homeItem } else { "" })
         diskCacheGiB        = $diskGiB
+        diskCacheAutoGiB    = $autoDisk           # chosen by the free space, for so many models
+        diskCacheAutoModels = @(Get-CacheModels).Count
         models              = $keys
         choices             = $choices
         installedAt         = (Get-Date).ToString("s")

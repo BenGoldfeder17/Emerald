@@ -72,6 +72,10 @@ before it downloads such a model.
 6. "Advanced settings": Enter leaves them as they are. "y" asks for the context
    size (262K or 1M), image input, and the size of the conversation cache on disk.
 
+   Yes or no is answered with y or n; "ja", "oui", "si", "nein" or "non" work
+   too. An answer the installer does not understand is asked again, at most three
+   times, and then it says which default it takes.
+
 7. The last screen says how it went. "Emerald is installed." in green: everything
    was checked and is right. "Emerald is not ready yet": a check of the finished
    installation failed; the lines below it name what failed, what it means and
@@ -82,6 +86,15 @@ before it downloads such a model.
    The last screen lists the exact model names to use in API requests.
    If you enabled DeskDive, click "Start DeskDive" after Emerald is ready (or wire
    it into an MCP client with: bin\deskdive.exe --config deskdive.toml mcp --print-config).
+
+The conversation cache on disk keeps conversations that no longer fit in RAM,
+each model its own. Its size per model is 32 or 16 GiB where all of them together
+take at most an eighth of the drive's free space, else 8. A size you chose is
+kept, and a size the installer chose does not shrink when the drive fills up
+(unless more models are added). A conversation of 70,000 tokens takes about
+1 GiB on Qwen4-35B-A3B, 0.65 on Muse Glimmer, 0.55 on Mistral 5 and 0.4 on
+Cascade-3. A larger cache writes no more to the SSD: a long conversation that
+leaves RAM is written whatever the size; the size only says how many are kept.
 
 To stop: close the Emerald window, or click "Stop Emerald" in the Start Menu.
 To add a model: run the installer again. Installed models stay, and so does what
@@ -107,7 +120,8 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
                                (1.6 GB) and Mistral 5 (3.1 GB) unless DeskDive uses them
                                (these three apply to the models in -Models; without it, to all installed ones)
    -Port 8090                  the server's port
-   -DiskCacheGiB 32            conversation cache on disk, per model (default 8), in %USERPROFILE%\.cache\basalt
+   -DiskCacheGiB 32            conversation cache on disk, per model, in %USERPROFILE%\.cache\basalt
+                               (default: 8, 16 or 32 by the free space of that drive, see below)
    -DeskDive / -NoDeskDive     DeskDive on or off, without the question
    -DeskDiveModel muse         the model DeskDive uses
    -DeskDiveMode standard      or step_confirm

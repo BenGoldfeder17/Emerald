@@ -121,6 +121,8 @@ if (`$env:EMERALD_TEST_SIZES -ne "real") {
 }
 if (`$env:EMERALD_TEST_PORT) { `$script:DefaultPort = [int]`$env:EMERALD_TEST_PORT }      # scenarios-port.ps1
 if (`$env:EMERALD_TEST_SAC) { function Get-SmartAppControl { return [int]`$env:EMERALD_TEST_SAC } }      # scenarios-signing.ps1
+`$script:hostFacts = `${function:Get-ComputerFacts}      # whatever this drive has free: a full one, where 8 GiB stay the size
+function Get-ComputerFacts { `$f = & `$script:hostFacts; `$f.CacheFreeBytes = [int64](50GB); return `$f }
 if (`$env:EMERALD_TEST_FACTS) {     # Install-On (scenarios-computer.ps1): what the installer finds out about this computer, changed
     `$script:realFacts = `${function:Get-ComputerFacts}
     `$script:changeFacts = [scriptblock]::Create([IO.File]::ReadAllText(`$env:EMERALD_TEST_FACTS))
@@ -290,7 +292,7 @@ Scenario "picker-none" {
     Check "the shipped config is left as it was" ([IO.File]::ReadAllText((& $cfgFile)) -eq [IO.File]::ReadAllText((Join-Path $src "basalt_config.json")))
 }
 Scenario "picker-bad-number" {
-    Install @() @("9", "n")
+    Install @() @("9")
     Check "a bad number stops the run" ($code -eq 1 -and $text -match "Unrecognized choice '9'")
     Check "nothing was written" (-not (Test-Link "Start Emerald") -and (Get-Baks).Count -eq 0)
 }
@@ -506,7 +508,7 @@ Scenario "models-is-a-link" {
         & cmd.exe /c "mklink /J `"$link2`" `"$store`"" | Out-Null
         Install @("-Models", "muse", "-NonInteractive") @() @{} 600
         Check "a models\ folder that is a link works" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"])
-        Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-RemoveModel", "-StartMenuName", "`"$StartMenuName`"")
+        Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-RemoveModel", "-StartMenuName", $StartMenuName)
         Check "uninstall -RemoveModel leaves the packs behind it" ($code -eq 0 -and (Test-Path -LiteralPath $pack) -and (Test-Path -LiteralPath $link2) -and $text -match "a link to another folder" -and -not (Test-Path (Join-Path $script:root ".venv")))
     } finally { if (Test-Path -LiteralPath $link2) { [IO.Directory]::Delete($link2) }; $script:root = $keep }      # the junction alone
 }
@@ -934,6 +936,7 @@ Scenario "odd-path-and-uninstall" {
 . (Join-Path $PSScriptRoot "scenarios-port.ps1")
 . (Join-Path $PSScriptRoot "scenarios-onedrive.ps1")
 . (Join-Path $PSScriptRoot "scenarios-signing.ps1")
+. (Join-Path $PSScriptRoot "scenarios-answers.ps1")
 
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"

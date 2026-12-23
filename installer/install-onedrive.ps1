@@ -32,5 +32,5 @@ function Test-OneDrive($Facts) {
     $large = @($modelPlan | Where-Object { $_.Action -in "download", "convert", "copy", "link" }).Count
     if ($large -eq 0 -or $NonInteractive -or $DryRun -or $IgnoreChecks) { return }
     Write-Host "Put the models here all the same?"      # on a line of its own: a redirected window shows no prompt
-    if ([string](Read-Host "[y/N]") -notmatch '^\s*[yY]') { $script:fatal = $true }
+    if (-not (Read-YesNo "[y/N]" $false)) { $script:fatal = $true }
 }

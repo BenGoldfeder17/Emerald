@@ -68,8 +68,8 @@ function Confirm-Fit {
             $others = @($script:ModelCatalog | Where-Object { (Get-Fit $_) -ne "no" } | ForEach-Object { $_.Alias })
             Write-Host "       After the download ($($m.SizeText)) it would stop at its first start. $($script:shareHint)"
             if ($others.Count -gt 0) { Write-Host "       These start with your share: $($others -join ', ')." }
-            $yes = [string](Read-Host "Install $($m.Alias) all the same? [y/N]") -match '^\s*[yY]'
-        } else { $yes = [string](Read-Host "Install $($m.Alias)? [Y/n]") -notmatch '^\s*[nN]' }
+            $yes = Read-YesNo "Install $($m.Alias) all the same? [y/N]" $false
+        } else { $yes = Read-YesNo "Install $($m.Alias)? [Y/n]" $true }
         $script:fitAsked[$m.Key] = $true
         if (-not $yes) { $picks.Remove($m); Say-Ok "$($m.Alias) is left out" }
     }
