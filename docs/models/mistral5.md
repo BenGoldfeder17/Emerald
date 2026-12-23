@@ -102,13 +102,23 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
 - **Repeatable text:** on an integrated GPU (the RTX Spark N1X) the card computes every expert, wherever it is kept, so an
-  expert that changes its place changes no text. At temperature 0 the same request gives the same text alone, again and beside four others, also
-  after another start with fewer experts on the card (checked with 257 and with 100 of 512 a layer, `reasoning_budget_tokens: -1`).
-  What the engine has read before can still matter. Another question about a document it already read goes on from a tail checkpoint,
-  and that rest is read in decode windows, which round differently from one read of the whole. If a question about a document must get the same
-  text whatever was asked before it, set `"prompt-cache-tail": 0` in the model's entry: each new question then reads its document again, so it takes as
-  long as the first one (table above). Asking the same question again stays fast. A chat that goes on from its kept state can part in the same way from
-  one read anew.
+  expert that changes its place changes no text. At temperature 0 the same request, read from its start, gives the same text. Checked with
+  `reasoning_budget_tokens: -1`: prompts of up to 1,616 tokens alone, again and beside four others, also after another start with 100 instead of 257 of
+  512 experts a layer on the card; two prompts of 8,400 tokens alone and, after another start, beside three replies being written. Not checked:
+  longer prompts, and a card so short of room that a prompt is read in narrower chunks or in decode windows (the log then says "short for wider" or
+  "reading in decode windows"), which can round differently.
+  What the engine has read before can still matter. A request that goes on from a kept state reads only the rest, in other pieces than a read
+  of the whole, and the pieces round differently:
+  - Another question about a document it already read goes on from a tail checkpoint. `"prompt-cache-tail": 0` in the model's entry prevents this
+    case: each new question then reads its document again, so it takes as long as the first one (table above).
+  - A chat goes on from its kept state. The same history of more than 1,000 tokens read anew, after a restart or after the state was dropped, can get another
+    answer (1 of 1 did, after 437 characters).
+  - A system prompt that was read before for another request changed nothing (1 of 1, 2,555 tokens), because a read stops at the end of a
+    system prompt of `--prompt-cache-root` tokens or more whether it is known or not.
+
+  `"prompt-cache": 0` in the model's entry reads every prompt from its start, so none of this happens. Every turn of a chat then waits for the whole
+  history: 14 s instead of 3 s for the second turn of one with 1,800 tokens on the N1X laptop.
+
   On a card with memory of its own the CPU computes the experts in RAM and rounds differently, so there a reply repeats only while
   no expert changes its place (`--diag-tier-frozen --diag-tier-ram 0`, and `--diag-tier-vram 250` to compare two starts).
 
