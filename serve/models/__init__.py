@@ -44,6 +44,7 @@ class Dialect:
     none_effort = False                     # the template has a `none` level that still opens a short thinking block
     off_still_thinks = False                # no switch turns its thinking off: off renders its lowest level, which thinks
     tools_need_thinking = False             # with thinking off it answers in place of calling: a request with tools keeps it on
+    capped_finish = False                   # the parser's finish() takes `capped`: the token cap ended the output
     # what the model's template does with a conversation, as llama.cpp's /props `chat_template_caps` names it
     caps = {"supports_tool_calls": False, "supports_parallel_tool_calls": False, "supports_reasoning_effort": False,
             "supports_system_role": False, "supports_preserve_reasoning": False}

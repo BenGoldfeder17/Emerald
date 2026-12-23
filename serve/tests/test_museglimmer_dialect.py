@@ -153,11 +153,27 @@ class Parse(unittest.TestCase):
         self.assertIn('"city":"San Fran', streamed)
         with self.assertRaises(json.JSONDecodeError):
             json.loads(streamed)
-        # Non-streamed: falls back to emitting raw body as content rather than dropping it.
+        # Non-streamed, and the model itself ended here: the raw body as content rather than nothing.
         p2 = GlimmerParser(True, WEATHER, stream_tools=False)
         ev2 = p2.feed(reply) + p2.finish()
         self.assertFalse([e for e in ev2 if e.kind == "tool_call"])
         self.assertEqual(merged(ev2), [("content", '<atem:function_calls>\n<atem:invoke name="get_weather">\n<atem:parameter name="city">San Fran')])
+
+
+class CutByTheTokenCap(unittest.TestCase):
+    def test_a_call_cut_in_the_middle_is_not_text(self):
+        whole = ('<atem:function_calls>\n<atem:invoke name="get_weather">\n<atem:parameter name="city">Paris'
+                 "</atem:parameter>\n</atem:invoke>\n</atem:function_calls>")
+        head = " to=commentary" + MESSAGE + "Looking." + EOM + START + "assistant to=get_weather" + MESSAGE
+        for end in (0, 10, whole.index("Paris") + 2, whole.index("</atem:invoke>")):
+            for chunk in (1, 7, len(head + whole)):
+                for stream_tools in (True, False):
+                    text = head + whole[:end]
+                    p = GlimmerParser(True, WEATHER, stream_tools=stream_tools)
+                    events = [e for i in range(0, len(text), chunk) for e in p.feed(text[i:i + chunk])]
+                    events += p.finish(capped=True)
+                    self.assertEqual("".join(e.text for e in events if e.kind == "content"), "Looking.", (end, chunk))
+                    self.assertFalse([e for e in events if e.kind == "tool_call"], (end, chunk))
 
 
 class ForcedCall(unittest.TestCase):

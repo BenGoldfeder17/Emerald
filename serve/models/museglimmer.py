@@ -87,6 +87,7 @@ class GlimmerParser:
         self.stream_tools = stream_tools
         self.tools = {t.get("name"): t for t in tools or [] if isinstance(t, dict) and t.get("name")}
         self.recipient = ""
+        self.capped = False             # the token cap ended the output: what is unfinished is cut, not text
         self._reset_call()
 
     def _reset_call(self) -> None:
@@ -110,10 +111,10 @@ class GlimmerParser:
     def _abort_truncated_call(self, out: list, tail: str = "") -> None:
         # Leave an announced streamed call unfinished (no synthetic closing quote/brace) so clients and the server's
         # own collector recognize the truncated JSON; in non-stream mode, fall back to emitting the raw message as
-        # content when no complete invoke was parsed.
+        # content when no complete invoke was parsed and the model, not the token cap, left the call unfinished.
         if self.call is None:
             return
-        if not self.stream_tools and not self.msg_completed:
+        if not self.stream_tools and not self.msg_completed and not self.capped:
             raw = "".join(self._raw_msg) + tail
             if raw:
                 out.append(Event("content", raw))
@@ -311,15 +312,17 @@ class GlimmerParser:
             if not more:
                 return out
 
-    def finish(self) -> list[Event]:
-        """End of generation: the message in flight ends here. A tool message whose invoke is whole is still a call."""
+    def finish(self, capped: bool = False) -> list[Event]:
+        """End of generation: the message in flight ends here. A tool message whose invoke is whole is still a call.
+        `capped`: the token cap ended the output, so a call it cut, and a header it cut, are dropped, not text."""
+        self.capped = capped
         out: list[Event] = []
         if self.state == "call":
             while self._call(out):
                 pass
             if self.call is not None:
                 self._abort_truncated_call(out, self.buf)
-            elif not self.msg_called:
+            elif not self.msg_called and not capped:
                 raw = "".join(self._raw_prefix) + self.buf
                 if raw:
                     out.append(Event("content", raw))
@@ -331,7 +334,10 @@ class GlimmerParser:
             text = self.buf
             if text.startswith(START):
                 text = text[len(START):]
-            if text.strip() and not text.strip().startswith(("to=", ROLE)):
+            head = text.strip()
+            # a header the cap cut may hold only the first letters of "to=" or of the role
+            cut_head = capped and ("to=".startswith(head) or ROLE.startswith(head))
+            if head and not cut_head and not head.startswith(("to=", ROLE)):
                 out.append(Event("content", text))
         self.buf = ""
         return out
@@ -396,6 +402,7 @@ class MuseGlimmer(Dialect):
     # reasoning that reached its budget ends its message; the next message opens and the model names its recipient
     reasoning_close = EOM + START + ROLE
     closes_message_for_call = True      # a call is a message of its own: the open one (commentary) ends first
+    capped_finish = True
     # thinking off renders the lowest strength (template_kwargs) and the model still writes its reasoning message first, so
     # a thinking-off reply is a thinking one to the server: its thinking is capped to leave the answer its room. (Not
     # none_effort: the listed tiers keep `none`, which a request may still name.)
