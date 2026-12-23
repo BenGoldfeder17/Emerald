@@ -61,7 +61,8 @@ def _files(base: Path) -> list[tuple[str, str, int]]:
             entries = sorted(it, key=lambda e: e.name)
         for e in entries:
             name = e.name
-            if e.is_dir(follow_symlinks=False):
+            # a Windows directory junction is not a symbolic link to Python, so it is asked about by name: neither is followed
+            if e.is_dir(follow_symlinks=False) and not os.path.isjunction(e.path):
                 if top and name in SKIP:
                     continue
                 walk(e.path, f"{prefix}{name}/", False)

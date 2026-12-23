@@ -67,6 +67,14 @@ Eight prompts as above, against A16:
 | int8 | 0.0098 | 94.5% |
 | fp8 | 0.0168 | 93.3% |
 
+## The drafter
+
+The drafter's products take bf16 activations as well, and the order their sums are added in follows from the card's number
+of SMs, so its confidences differ a little from card to card. After "The capital of France is", its 15 drafted tokens are
+those of a double-precision forward of the same pack on every plan tried (14 SM counts from 10 to 188, all run on the N1X).
+Their confidences lie within 0.007 (planned for 170 SMs) to 0.023 (the N1X's own 48) of the test's float32 reference, on
+the mean within 0.003 to 0.006. The model checks every draft, so none of this changes the text.
+
 ## Quality suite
 
 [Quality suite v2](quality-suite.md) against Meta's BF16 model (meta-models/Muse-Glimmer-1.5-30B; the BF16 model wrote the
