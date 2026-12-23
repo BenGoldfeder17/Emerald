@@ -27,6 +27,18 @@ namespace {
 // of 1.5 bytes a pixel, counted at 16 bits a sample, as a 10-bit stream's) and its own state.
 int64_t nvdec_need(int64_t px) { return px * 3 / 2 * 40 * 2 + (64ll << 20); }
 
+// `in` turned by `t` into `out`, which holds as many pixels.
+void turn_frame(const Image& in, Turn t, uint8_t* out) {
+    const int W = t.swap ? in.h : in.w, H = t.swap ? in.w : in.h;
+    // along a row of `out` the source moves by one pixel of its row, or by a whole row
+    const ptrdiff_t along = (ptrdiff_t) 3 * (t.swap ? in.w : 1) * (t.flip_x ? -1 : 1);
+    for (int y = 0; y < H; ++y) {
+        const int across = t.flip_y ? H - 1 - y : y, first = t.flip_x ? W - 1 : 0;
+        const uint8_t* s = in.rgb.data() + (t.swap ? (size_t) first * in.w + across : (size_t) across * in.w + first) * 3;
+        for (int x = 0; x < W; ++x, s += along, out += 3) std::memcpy(out, s, 3);
+    }
+}
+
 }  // namespace
 
 std::vector<int64_t> sample_indices(int64_t total, double src_fps, const VideoOptions& o) {
@@ -119,6 +131,12 @@ void patchify_video(const std::vector<uint8_t>& frames, int n, Size canvas, cons
                                 }
                     }
     }
+}
+
+Turn display_turn(const int32_t m[9]) {
+    const auto size = [](int32_t v) { return std::abs((int64_t) v); };
+    if (size(m[1]) + size(m[3]) > size(m[0]) + size(m[4])) return {true, m[3] < 0, m[1] < 0};
+    return {false, m[0] < 0, m[4] < 0};
 }
 
 Image video_frame_to_canvas(const Image& frame, Size canvas) { return resize_bicubic_to(frame, canvas.w, canvas.h); }
@@ -302,6 +320,23 @@ struct Reader {
         // Packet times may straddle zero. Their positive difference can exceed INT64_MAX.
         if (last_pts <= first_pts) return 0.0;
         return (double) ((uint64_t) last_pts - (uint64_t) first_pts) * ff::q2d(tb);
+    }
+
+    /// How the frame in `frm` is turned to be shown: by the matrix the decoder hands on with it (the stream's own, or one
+    /// written into the pictures), else, in the releases whose frames may lack it, by the stream's.
+    Turn turn() const {
+        const unsigned char* data = nullptr;
+        size_t size = 0;
+        if (const ff::AVFrameSideData* sd = F.av_frame_get_side_data(frm, ff::kFrameDataDisplayMatrix)) {
+            data = ff::field<unsigned char*>(sd, ff::kSideData);
+            size = ff::field<size_t>(sd, ff::kSideDataSize);
+        } else if (F.av_stream_get_side_data != nullptr) {
+            data = F.av_stream_get_side_data(st, ff::kPacketDataDisplayMatrix, &size);
+        }
+        int32_t matrix[9];
+        if (data == nullptr || size < sizeof matrix) return {};
+        std::memcpy(matrix, data, sizeof matrix);
+        return display_turn(matrix);
     }
 
     /// The next decoded frame in `frm` (1), the end of the stream (0) or an error (-1, `err`).
@@ -498,8 +533,11 @@ private:
             for (int r = 1; r < h; ++r)   // row 0 is in place; a row's source and destination can overlap
                 std::memmove(img.rgb.data() + (size_t) r * w * 3, img.rgb.data() + (size_t) r * stride, (size_t) w * 3);
         img.rgb.resize((size_t) w * h * 3);
-        const Image c = video_frame_to_canvas(img, V.canvas);
-        std::memcpy(&V.frames[j.slot * c.rgb.size()], c.rgb.data(), c.rgb.size());
+        const bool turned = V.turn.swap || V.turn.flip_x || V.turn.flip_y;
+        const Image c = video_frame_to_canvas(img, V.turn.swap ? Size{V.canvas.h, V.canvas.w} : V.canvas);
+        uint8_t* const slot = &V.frames[j.slot * c.rgb.size()];
+        if (turned) turn_frame(c, V.turn, slot);
+        else std::memcpy(slot, c.rgb.data(), c.rgb.size());
         return "";
     }
 
@@ -622,10 +660,12 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
         if (k == 0 && pw > 0 && (fw != pw || fh != ph)) { err = F->version + ": layout check failed"; break; }
         if (frame_over_limit(fw, fh)) break;
         F->av_frame_apply_cropping(rd.frm, 0);
-        const int w = ff::field<int>(rd.frm, ff::kFrameWidth), h = ff::field<int>(rd.frm, ff::kFrameHeight);
+        int w = ff::field<int>(rd.frm, ff::kFrameWidth), h = ff::field<int>(rd.frm, ff::kFrameHeight);
         if (w <= 0 || h <= 0 || ff::field<int>(rd.frm, ff::kFrameFormat) < 0) { err = "FFmpeg returned an empty frame"; break; }
         if (frame_over_limit(w, h)) break;
         if (k == 0) {
+            out.turn = rd.turn();
+            if (out.turn.swap) std::swap(w, h);
             out.src_w = w;
             out.src_h = h;
             out.decoder = ff::field<int>(rd.frm, ff::kFrameFormat) == a.pix_fmt_cuda ? "nvdec"

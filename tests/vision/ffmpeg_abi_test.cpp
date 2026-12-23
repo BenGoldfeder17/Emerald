@@ -71,6 +71,10 @@ int main() {
     eq(AVERROR(EAGAIN), ff::kErrorEagain, "AVERROR(EAGAIN)");
     eq(AVERROR(EINVAL), ff::kErrorInval, "AVERROR(EINVAL)");
     eq(AV_LOG_QUIET, ff::kLogQuiet, "AV_LOG_QUIET");
+    eq(AV_FRAME_DATA_DISPLAYMATRIX, ff::kFrameDataDisplayMatrix, "AV_FRAME_DATA_DISPLAYMATRIX");
+    eq(AV_PKT_DATA_DISPLAYMATRIX, ff::kPacketDataDisplayMatrix, "AV_PKT_DATA_DISPLAYMATRIX");
+    eq(offsetof(AVFrameSideData, data), ff::kSideData, "AVFrameSideData.data");
+    eq(offsetof(AVFrameSideData, size), ff::kSideDataSize, "AVFrameSideData.size");
     eq(AV_NUM_DATA_POINTERS, ff::kNumDataPointers, "AV_NUM_DATA_POINTERS");
     std::printf("ffmpeg_abi: libavformat %d headers %s the table\n", LIBAVFORMAT_VERSION_MAJOR, bad ? "DIFFER FROM" : "match");
     return bad ? 1 : 0;
