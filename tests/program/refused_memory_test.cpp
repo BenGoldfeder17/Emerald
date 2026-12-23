@@ -134,6 +134,7 @@ struct Harness {
 
     Flow run(const std::string& line) {
         sess->first_read = -1;
+        rt->admit_slot = rt->solo_slot = -1;   // (as dispatch sets them for a request of its own)
         rt->line = line;
         SessionRequest req(*rt);
         return req.execute();
@@ -150,7 +151,6 @@ std::string gen_line(const std::vector<int32_t>& ids) {
 basalt::core::SavedConversation image_of(const std::vector<int32_t>& ids) {
     basalt::core::SavedConversation image;
     image.live.ids = ids;
-    image.cvec = false;
     basalt::core::ConversationKv k;
     k.page_size = 1;
     k.cells = (int64_t) ids.size();
