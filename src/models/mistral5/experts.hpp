@@ -22,6 +22,12 @@ class Mistral5Model;
 /// (moe_merge) takes once the ticket is done. A layer without such a pair neither rings nor waits; with every expert on the
 /// card (off_card() false) the windows hold no hand-off at all.
 ///
+/// On an integrated GPU (one memory behind the card and the machine) the card computes those too: a table's address may be a
+/// place of the RAM tier, which the card's kernels read as their own memory, and an expert only the file holds is copied
+/// by the doorbell's visit to a page-locked place (ExpertStage) the card then computes it from. The CPU pool is left with
+/// what a visit needs beyond those places. The refill fence covers the card's reads of a place as it covers the pool's:
+/// they end before the layer's merge.
+///
 /// The tables follow the placement a window late: a window's choices go through the tier's lookups and promotions once
 /// the next window is launched (issue_copies, on the host while that window runs), the promotions' copies go out behind
 /// each layer's experts in that window (after the layer's recorded event) and land before the one after it, so no copy
@@ -63,6 +69,12 @@ public:
     /// it waits on the host, `warm_bytes` at `warm` (the next weights the window reads) come into L2.
     void merge(int l, int rows, const int32_t* ids, float* out, cudaStream_t stream, const void* warm = nullptr,
                size_t warm_bytes = 0);
+    /// After merge: the experts of layer l its visit copied for the card (ExpertStage), as a table for moe_plan; null when
+    /// no visit copies any. At most `stage_groups()` of them.
+    const unsigned long long* staged_tab(int l, int rows, const int32_t* ids, cudaStream_t stream);
+    int stage_groups() const;
+    /// RAM the visits' places take (ExpertStage), 0 on a card with memory of its own.
+    static uint64_t stage_bytes(uint64_t slot_bytes);
     /// Once the window is launched: the window before's choices through the tier's lookups and promotions, then each
     /// layer's queued copies go out behind its event.
     void issue_copies();

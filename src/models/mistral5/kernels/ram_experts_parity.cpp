@@ -1,13 +1,16 @@
 // src/models/mistral5/kernels/ram_experts_parity.cpp - the grouped expert kernel over blobs in the host's memory: on an integrated
 // GPU the experts that are in the machine's RAM are read there by the card's kernels (TierExperts::place). Checks that the
 // rows have the bits of the same blobs in the card's memory, and that a kernel queued before the host overwrote a blob
-// reads the new bytes once the host has said so (a place refilled between two layers of one launched window).
+// reads the new bytes once the host has said so (a place refilled between two layers of one launched window). Then a
+// window of three layers as a session launches it, its file experts through ExpertStage's places.
 // --bench also prints the kernel's time over each kind of memory, at the window shapes of a decode.
 #include "basalt/core/vmm.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/kernels/pdl.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
+#include "models/mistral5/expert_stage.hpp"
 
 #include <cuda_runtime.h>
 
@@ -175,6 +178,81 @@ int run(bool bench) {
             const bool same = std::memcmp(got.data(), want_b.data(), want_b.size() * 4) == 0;
             std::printf("overwritten between two layers, round %d: %s\n", round, same ? "the new bytes" : "STALE BYTES");
             bad += !same;
+        }
+
+        // Three layers in one queue. In the first two, 60 experts are on the card and 100 are not: the host copies what the
+        // places hold (32) and answers the other 68 with rows of its own. The third has every expert on the card and does
+        // not ring: the second's places must not count for it.
+        if (vmm) {
+            const int kOn = 60, slots = m5::ExpertStage::kSlots;
+            auto stage = m5::ExpertStage::make(kNE, blob, slots, 3);
+            if (!stage) throw std::runtime_error("no expert stage");
+            std::vector<uint8_t> file_a(total), file_b = next;
+            fill(file_a.data(), total, 3);
+            std::vector<float> want_s[3], got_s[3];
+            const std::vector<uint8_t>* files[3] = {&file_a, &file_b, &file_a};
+            for (int l = 0; l < 3; ++l) {   // the card's own bits of each layer
+                ck(cudaMemcpy(card, files[l]->data(), total, cudaMemcpyHostToDevice), "copy");
+                table(card);
+                launch(kMaxRows);
+                want_s[l] = rows_of(kMaxRows);
+            }
+            uint8_t* cards[3] = {card, device<uint8_t>(total), nullptr};
+            cards[2] = cards[0];
+            ck(cudaMemcpy(cards[0], file_a.data(), total, cudaMemcpyHostToDevice), "copy");
+            ck(cudaMemcpy(cards[1], file_b.data(), total, cudaMemcpyHostToDevice), "copy");
+            unsigned long long *tabs = device<unsigned long long>((size_t) 3 * kNE), *staged = device<unsigned long long>(kNE);
+            float* outs = device<float>((size_t) 3 * kPairs * kLT);
+            for (int l = 0; l < 3; ++l) {
+                std::vector<unsigned long long> t(kNE, 0);
+                for (int e = 0; e < (l == 2 ? kPairs : kOn); ++e) t[(size_t) e] = (unsigned long long) (uintptr_t) (cards[l] + (size_t) e * blob);
+                ck(cudaMemcpy(tabs + (size_t) l * kNE, t.data(), t.size() * 8, cudaMemcpyHostToDevice), "table");
+            }
+            ck(cudaMemset(outs, 0, (size_t) 3 * kPairs * kLT * 4), "memset");
+            std::thread host([&] {
+                std::atomic_ref<uint32_t> ring(bell->ring), fin(bell->done), ticket(bell->ticket);
+                for (int visit = 0; visit < 2; ++visit) {
+                    uint32_t w = 0;
+                    while (!(w = ring.load(std::memory_order_acquire))) std::this_thread::yield();
+                    ring.store(0);
+                    const int l = (int) (w >> 8 & 0xff);
+                    stage->begin();
+                    for (int p = 0; p < kPairs; ++p) {
+                        const int e = ids_m[p];
+                        if (e < kOn || stage->add(e, files[l]->data() + (size_t) e * blob, blob)) continue;
+                        std::memcpy(rows_m + (size_t) p * kLT, want_s[l].data() + (size_t) p * kLT, kLT * 4);
+                    }
+                    stage->commit();
+                    fin.store(ticket.load(), std::memory_order_release);
+                }
+            });
+            {
+                const bk::PdlScope pdl(true, true);
+                for (int l = 0; l < 3; ++l) {
+                    const unsigned long long* t = tabs + (size_t) l * kNE;
+                    float* o = outs + (size_t) l * kPairs * kLT;
+                    m5::moe_ring(ids, kMaxRows, kK, t, lat, kLT, l, x_dev, ids_dev, bell_dev, seq, st);
+                    bk::moe_plan(ids, kMaxRows, kK, kNE, t, ptr, start, ng, dst, tok, st);
+                    bk::native_expert_grouped(L, ptr, start, ng, dst, tok, kPairs, kPairs, exq, scr, o, st);
+                    m5::moe_merge(ids, kMaxRows, kK, t, rows_dev, o, kLT, bell_dev, seq, st, nullptr, 0, {}, stage->table());
+                    m5::moe_staged(ids, kMaxRows, kK, kNE, t, stage->table(), staged, st);
+                    {
+                        const bk::PdlScope plain(false);
+                        bk::moe_plan(ids, kMaxRows, kK, kNE, staged, ptr, start, ng, dst, tok, st);
+                    }
+                    bk::native_expert_grouped(L, ptr, start, ng, dst, tok, slots, kPairs, exq, scr, o, st);
+                }
+            }
+            ck(cudaStreamSynchronize(st), "sync");
+            host.join();
+            for (int l = 0; l < 3; ++l) {
+                got_s[l].resize(want_s[l].size());
+                ck(cudaMemcpy(got_s[l].data(), outs + (size_t) l * kPairs * kLT, got_s[l].size() * 4, cudaMemcpyDeviceToHost), "read");
+                const bool same = std::memcmp(got_s[l].data(), want_s[l].data(), want_s[l].size() * 4) == 0;
+                std::printf("layer %d of a window with places for the file's experts: %s\n", l, same ? "the card's bits" : "DIFFERS");
+                bad += !same;
+            }
+            if (stage->copied() != 2 * slots) std::printf("%lld experts copied, not %d\n", (long long) stage->copied(), 2 * slots), ++bad;
         }
         fill(pinned, total, 1);
         if (vmm) std::memcpy(vmm, pinned, total);

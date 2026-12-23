@@ -495,6 +495,9 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     }
     s.expert_cache = req.expert_cache;
     s.resident_budget = req.resident_budget;
+    // the places a window's file experts pass through (TierExperts) are RAM of the same budget
+    if (const uint64_t places = req.gpus.cards.size() <= 1 ? TierExperts::stage_bytes(slot) : 0; s.resident_budget > 2 * places)
+        s.resident_budget -= places;
     s.pool_workers = req.pool_workers;
     s.pool_affinity = req.pool_affinity;
     s.pool_affinity_given = req.pool_affinity_given;

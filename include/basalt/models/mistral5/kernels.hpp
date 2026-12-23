@@ -134,7 +134,11 @@ void moe_ring(const int32_t* ids, int rows, int k, const unsigned long long* tab
 /// `warm`, while some pair waits on the host, more blocks pull `warm_bytes` from `warm` into L2 (the next weights to read).
 void moe_merge(const int32_t* ids, int rows, int k, const unsigned long long* tab, const float* host_rows, float* out,
                int width, MoeBell* bell, const uint32_t* seq, void* stream, const void* warm = nullptr,
-               size_t warm_bytes = 0, const PeerLink& link = PeerLink{});
+               size_t warm_bytes = 0, const PeerLink& link = PeerLink{}, const unsigned long long* staged = nullptr);
+/// After moe_merge: the experts of this window's layer that the host put in reach of the card, as a table for moe_plan:
+/// `out` [n_expert] (device) takes staged[e] where tab[e] is 0, and 0 for the others and when no pair is off the card.
+void moe_staged(const int32_t* ids, int rows, int k, int n_expert, const unsigned long long* tab,
+                const unsigned long long* staged, unsigned long long* out, void* stream);
 
 // ---- the gated DeltaProduct ---------------------------------------------------------------------------------------------
 

@@ -363,6 +363,9 @@ public:
     const uint8_t* host_blob(int layer, int e) const;
     /// The pinned RAM bytes of (layer, e) when it is page-locked in host RAM (even if also resident on main VRAM), else null.
     const uint8_t* pinned_blob(int layer, int e) const;
+    /// The RAM place of (layer, e) at the address the main card's kernels read it by, null when it has none: only a place
+    /// whose RAM the driver itself allocated (host VMM) has one.
+    const uint8_t* ram_on_card(int layer, int e) const;
     /// Read-only mapped pack file view when experts spill to file (null otherwise).
     const uint8_t* file_view() const { return file_.data(); }
     uint64_t file_view_bytes() const { return file_.size(); }

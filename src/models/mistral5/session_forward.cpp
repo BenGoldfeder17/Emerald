@@ -284,6 +284,9 @@ void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, flo
                             warm ? (size_t) warm->rows * (size_t) (warm->K / 128) * 132 : 0);
     else if (!prompt_rows(rows) && m_.experts()->off_card() && m_.experts()->peer())
         m_.experts()->merge_peer(mw.layer, rows, w.ids, w.ex_rows, stream_);
+    if (!prompt_rows(rows) && ring)   // the file's experts the merge's visit put in the card's reach
+        if (const unsigned long long* tab = m_.experts()->staged_tab(mw.layer, rows, w.ids, stream_))
+            grouped_experts(w, rows, tab, m_.experts()->stage_groups(), true);
     latent_combine(w.ex_rows, w.rw, rows, k, LT, mw.lat_norm, g_.rms_eps, w.latn, stream_);
     bf16(mw.lat_up.w, E, LT, w.latn, rows, out, E);
 }
@@ -322,14 +325,27 @@ void Session::decode_send(Work& w, const MoeWeights& mw, int rows, bool ring) {
 }
 
 void Session::decode_own(Work& w, const MoeWeights& mw, int rows) {
+    bk::native_quantize_q8_1(w.lat, w.exq, g_.n_latent, rows, stream_);   // the card's own: after the doorbell, which the CPU waits on
+    grouped_experts(w, rows, m_.experts()->tab(mw.layer), g_.n_expert, false);
+}
+
+// The rows' pairs whose expert has an address in `tab` (at most `groups` distinct ones), from their quantized inputs w.exq.
+// `fresh`: the kernel before this wrote `tab`, which moe_plan reads ahead of its pdl_wait, so that launch waits.
+void Session::grouped_experts(Work& w, int rows, const unsigned long long* tab, int groups, bool fresh) {
     const int LT = g_.n_latent, k = g_.n_used;
-    TierExperts& ex = *m_.experts();
-    bk::native_quantize_q8_1(w.lat, w.exq, LT, rows, stream_);   // the card's own: after the doorbell, which the CPU waits on
-    bk::moe_plan(w.ids, rows, k, g_.n_expert, ex.tab(mw.layer), w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
+    const auto plan = [&] {
+        bk::moe_plan(w.ids, rows, k, g_.n_expert, tab, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
+    };
+    if (fresh) {
+        const bk::PdlScope plain(false);
+        plan();
+    } else {
+        plan();
+    }
     bk::NativeExpertLayout L = bk::native_expert_layout(39, 39, LT, g_.n_ff_exp);
     bk::native_expert_gateless(L, g_.clamp);
     const int pairs = rows * k;
-    bk::native_expert_grouped(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, g_.n_expert), pairs, w.exq,
+    bk::native_expert_grouped(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, groups), pairs, w.exq,
                               w.ex_scr, w.ex_rows, stream_);
 }
 
