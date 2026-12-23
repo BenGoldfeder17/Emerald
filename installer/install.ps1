@@ -56,12 +56,8 @@ param(
     [string]$CublasVersion = "13.4.2"
 )
 $ErrorActionPreference = "Stop"
-# Under application control PowerShell runs unsigned scripts with most of .NET taken away, and this one would break off
-# with PowerShell's own errors. It stands before everything else, and uses nothing that is refused there.
-if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") {
-    Write-Host "[FAIL] PowerShell runs this script restricted ($($ExecutionContext.SessionState.LanguageMode)), as it does when a rule of this computer allows only signed scripts. Emerald's scripts are not signed, so the installer cannot work here. On a computer of your organisation, ask the IT department; do not try to get around the rule. Nothing was changed." -ForegroundColor Red
-    exit 1
-}
+# Application control takes most of .NET from unsigned scripts: say so, using nothing it refuses, instead of PowerShell's errors.
+if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { Write-Host "[FAIL] PowerShell runs this script restricted ($($ExecutionContext.SessionState.LanguageMode)), as it does when a rule of this computer allows only signed scripts. Emerald's scripts are not signed, so the installer cannot work here. On a computer of your organisation, ask the IT department; do not try to get around the rule. Nothing was changed." -ForegroundColor Red; exit 1 }
 . (Join-Path $PSScriptRoot "common.ps1")
 . (Join-Path $PSScriptRoot "install-lib.ps1")
 . (Join-Path $PSScriptRoot "install-checks.ps1")
