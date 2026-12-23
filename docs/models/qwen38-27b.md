@@ -13,8 +13,8 @@ DFlash 2 block drafter ([z-lab/Qwen3.8-27B-DFlash2](https://huggingface.co/z-lab
 - Output head: QUASAR's BF16 head as FP8 rows (E4M3 codes, an FP32 scale per row), rounded once by the converter.
 - The MTP layer and the block drafter: BF16 projections as Q8_0; at load the block drafter's projections are rounded to
   NVFP4 (drafts only: the target model checks every draft). Vision: the BF16 tower, as stored.
-- The BF16 token embedding stays in page-locked RAM (2.4 GiB); everything else sits on the main card (16.0 GiB with
-  the block drafter, 14.0 GiB without a drafter).
+- The BF16 token embedding stays in page-locked RAM (2.4 GiB), or on the main card with `--embedding-gpu`; everything else
+  sits on the main card (16.0 GiB with the block drafter, 14.0 GiB without a drafter).
 
 Download it from [Hugging Face](https://huggingface.co/jesdga/Qwen3.8-27B-Basalt) (`hf download jesdga/Qwen3.8-27B-Basalt Qwen3.8-27B-QUASAR-NVFP4.basalt --local-dir models`),
 or build the same file yourself: [model file](../model-file/qwen38-27b.md). NVIDIA's NVFP4 checkpoint converts with the
@@ -205,3 +205,33 @@ for Flash-Next ([video](../running.md#video)); frames decode on the CPU.
 | Prompt read, 8k / 16k / 32k / 64k, one card, then with an RTX 5060 Ti (180 W) as the prompt split's stage | 12,072 / 10,716 / 8,654 / 6,137, then 13,606 / 12,699 / 10,518 / 7,570 tok/s (+13% / +19% / +22% / +23%) |
 | The same with `--kv int8` | 12,822 / 12,070 / 10,644 / 8,637, then 14,610 / 14,828 / 13,214 / 10,991 tok/s (+14% / +23% / +24% / +27%) |
 | Prompt read, 4k / 16k / 32k / 64k, `--kv int8`, split across the RTX 5090 and an RTX 5060 Ti at layer 56, then 48 ([split](#split-later-layers-when-they-do-not-fit-one-card)) | 12,272 / 13,245 / 11,883 / 9,682, then 9,824 / 13,238 / 12,557 / 10,558 tok/s (a 4k prompt is one chunk: nothing overlaps) |
+
+## On the RTX Spark N1X (Emerald)
+
+`basalt_config.qwen38-27b.json` is Emerald's preset: 262,144 context, `--kv int8`, four requests at once, `--gpu-wait lazy`,
+`--embedding-gpu`, and `--checkpoint-pool-mib 2048`. One checkpoint of this model is 195 MiB of page-locked RAM, so the default
+pool holds 4,087 MiB of it from the start; Windows has 26 GiB on this laptop.
+
+Measured on one 64 GB laptop, at 131,072 context with the embedding on the GPU and the default checkpoint pool, two starts of
+this version and two of Emerald 0.5.68 (0.5.68 in brackets), temperature 0 without thinking:
+
+| | tok/s |
+| --- | --- |
+| Essay, 500 tokens | 36 to 38 (36 to 38) |
+| Code, 700 tokens | 76 to 78 (79 to 80) |
+| Four code requests at once, together | 170 to 179 (166 to 172) |
+| A ~200-line file returned with three edits, Python / C++ | 188 to 190 / 187 to 189 (185 to 186 / 190) |
+| First read of a 70,398-token document | 2,100 to 2,106 (2,089 to 2,102) |
+
+- The replies are 0.5.68's in all 13 requests compared (essay, code, tool calls, JSON schemas, sampling with a seed). A request with
+  tools has a few prompt tokens more: the server now hands the model's template each tool in the form it expects.
+- `--gpu-wait lazy` keeps the engine at 0.35 to 0.44 of a CPU core while it writes, against 0.98 to 0.99 without it.
+- `--embedding-gpu` moves the 2.4 GiB of the token embedding from Windows' RAM to the GPU's share.
+- **The preset as shipped, one run:** ready in 9.6 s with 23,234 MiB of GPU memory in use. A first read takes 3.0 s at 8,832 tokens,
+  28 s at 61,609 and 241 s at 246,197; a follow-up in that last conversation starts after 0.7 s. Four conversations of 61,609 tokens and
+  a code request answered at once; two of the conversations were read again for it. The most GPU memory in use in the run was 34,924 MiB, and
+  Windows never had less than 6.7 GiB of RAM free.
+- A conversation that has to leave GPU memory for another one is dropped, and read again at its next question, when it is larger than the
+  4 GiB a write to disk may hold in RAM (`--conversation-cache-disk-queue-mib`): about 115,000 tokens here. The same happens to
+  a smaller one while the writer is still busy with others.
+- `--spec 64`, which Emerald's other presets set, runs as 16 here: this model's windows hold 16 tokens.
