@@ -12,6 +12,8 @@ from serve.api.grammar import grammar_spec, unenforced
 from serve.config import more_samplers_on
 from serve.service_core import Outcome, RamShort
 
+WAKE_SETTLE_S = 15.0    # after a sleep of the computer: no idle unload while the display and the driver come back
+
 
 class ServiceLoad:
     """Service's model lifecycle: load, unload, the VRAM reserve, park, sleep, wake and the idle timers."""
@@ -564,8 +566,12 @@ class ServiceLoad:
         unload = unloader or self.unload
 
         def loop():
+            wait = max(1.0, min(30.0, self.idle_unload_s / 4))
             while not self.stopping.is_set():
-                time.sleep(max(1.0, min(30.0, self.idle_unload_s / 4)))
+                t = time.time()
+                time.sleep(wait)
+                if time.time() - t > wait + 60:         # every program stood still: the display is just coming back
+                    time.sleep(WAKE_SETTLE_S)
                 if self.stopping.is_set():
                     return
                 try:

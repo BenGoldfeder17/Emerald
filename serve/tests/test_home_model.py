@@ -151,6 +151,33 @@ class ComingHome(Home):
         self.assertEqual(self.loaded(), [])
         self.assertEqual(self.order(), [("start", "A"), ("end", "A")])
 
+    def test_the_home_model_stays_away_when_its_own_idle_time_is_over_too(self):
+        self.svcs["A"].idle_unload_s = 40                 # B's 50 s pause is longer: nobody is there to come home for
+        self.assertEqual(self.ask(model="B")[0], 200)
+        self.settle()
+        self.assertEqual(self.idle_unload("B"), "unloaded")
+        time.sleep(0.2)
+        self.assertEqual(self.loaded(), [])
+        self.assertEqual(self.order(), [("start", "B"), ("end", "B")])
+        self.assertEqual(self.ask()[0], 200)              # the next request loads it as any other
+        self.assertEqual(self.loaded(), ["A"])
+
+    def test_the_home_model_that_came_back_leaves_after_its_idle_time_and_then_nothing_is_loaded(self):
+        self.svcs["A"].idle_unload_s = 60                 # longer than B's 50 s: back first, for the next question
+        self.svcs["A"].last_request_at = time.time() - 5000
+        self.assertEqual(self.ask(model="B")[0], 200)
+        self.settle()
+        self.assertEqual(self.idle_unload("B"), "unloaded")
+        self.wait_until(lambda: self.loaded() == ["A"])
+        self.settle()
+        a = self.svcs["A"]
+        self.assertEqual(self.router.unload(a, idle_for=60), "busy")   # its time counts from this load
+        a.last_request_at -= 61
+        self.assertEqual(self.router.unload(a, idle_for=60), "unloaded")
+        time.sleep(0.2)
+        self.assertEqual(self.loaded(), [])
+        self.assertEqual(self.order(), [("start", "B"), ("end", "B"), ("start", "A"), ("end", "A")])
+
     def test_an_unload_asked_for_does_not_load_the_home_model(self):
         self.assertEqual(self.ask(model="B")[0], 200)
         self.settle()

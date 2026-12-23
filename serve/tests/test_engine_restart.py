@@ -21,6 +21,7 @@ from serve.frontend import ChatTemplate  # noqa: E402
 from serve.engine.errors import EngineDied  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
+from serve import service_load  # noqa: E402
 from serve.handler import serve  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
@@ -106,6 +107,28 @@ class SharingTheGpu(unittest.TestCase):
             time.sleep(0.1)
         self.assertFalse(self.engine.alive())
         self.assertEqual(self.chat()[0], 200)
+
+    def test_idle_unload_waits_a_moment_after_the_computer_slept(self):
+        """Every program stands still while the lid is closed. A model whose time ran out meanwhile is not unloaded in
+        the seconds in which the display comes back, and a request that arrives in them keeps it."""
+        self.svc.idle_unload_s = 1000
+        self.svc.last_request_at = time.time()
+        clock, slept, asked = [0.0], [], []
+
+        class Done(Exception):
+            pass
+
+        def sleep(s):
+            if len(slept) == 4:
+                raise Done
+            slept.append(s)
+            clock[0] += s + (50_000 if len(slept) == 2 else 0)      # the lid is closed during the second wait
+        with mock.patch("serve.service_load.time", mock.Mock(time=lambda: clock[0], sleep=sleep)), \
+                mock.patch("serve.service_load.threading.Thread", lambda target, daemon: mock.Mock(start=target)), \
+                self.assertRaises(Done):
+            self.svc.start_idle_unload(unloader=lambda idle_for=None: asked.append(len(slept)))
+        self.assertEqual(slept, [30.0, 30.0, service_load.WAKE_SETTLE_S, 30.0])
+        self.assertEqual(asked, [1, 3, 4])
 
     def test_min_free_vram_refuses_to_load(self):
         self.svc.min_free_vram_mib = 8000
