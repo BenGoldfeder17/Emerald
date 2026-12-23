@@ -290,7 +290,7 @@ function New-Entry($Item, [bool]$IsHome) {
 function Get-IdleChoice([bool]$Given) {
     $said = if (-not $Given -and -not $ResetConfig -and $state -ne $null) { [string]$state.idleMinutes } else { "" }
     if ($said -ne "") { return @{ Minutes = [int]$said; Saved = [int]$said; Given = $false } }
-    if ($Given -or $ResetConfig -or $current -eq $null -or ($pristine -and $generated -eq $null)) { return @{ Minutes = $IdleMinutes; Saved = $IdleMinutes; Given = $Given } }
+    if ($Given -or $ResetConfig -or $current -eq $null -or $firstRun) { return @{ Minutes = $IdleMinutes; Saved = $IdleMinutes; Given = $Given } }
     return @{ Minutes = 0; Saved = ""; Given = $false }
 }
 function Read-IdleChoice($Idle) {
