@@ -37,16 +37,17 @@ std::string number_or_null(unsigned long long v) { return v ? std::to_string(v) 
 
 }  // namespace
 
-Finding check_driver(int driver_cuda, const std::string& driver_name, int need_major) {
+Finding check_driver(int driver_cuda, const std::string& driver_name, int need_major, const std::string& need_release) {
     const std::string named = driver_name.empty() ? std::string() : " " + driver_name;
+    const std::string fix = "release " + need_release + " or newer from " + kDriverUrl;
     if (driver_cuda <= 0)
-        return {true, "no NVIDIA driver was found: install the NVIDIA driver, release 580 or newer, from " +
-                          std::string(kDriverUrl)};
+        return {true, driver_name.empty() ? "no NVIDIA driver was found: install the NVIDIA driver, " + fix
+                                          : "the NVIDIA driver" + named + " gives this program no CUDA: install " + fix};
     const int major = driver_cuda / 1000, minor = (driver_cuda % 1000) / 10;
     const std::string have = "the NVIDIA driver" + named + " (CUDA " + std::to_string(major) + "." + std::to_string(minor) + ")";
     if (major < need_major)
         return {true, have + " is older than Basalt needs (CUDA " + std::to_string(need_major) +
-                          "): install release 580 or newer from " + kDriverUrl};
+                          "): install " + fix};
     return {false, have};
 }
 
