@@ -11,6 +11,8 @@ import json
 import os
 import re
 import shutil
+import ssl
+import subprocess
 import tempfile
 import threading
 import time
@@ -251,6 +253,28 @@ class Cascade3FetchTest(unittest.TestCase):
             (self.folder / F.LISTING).unlink()
 
     @unittest.skipUnless(F.msvcrt, "the lock is Windows'")
+    @unittest.skipUnless(os.name == "nt", "the certificates are made by Windows PowerShell")
+    def test_a_network_that_signs_https_again(self):
+        """The hub answers with a certificate whose root is not in Windows. Nothing is put there: Python gets the root from
+        SSL_CERT_FILE, and curl, which knows only Windows' list, never does."""
+        certs = Path(self.root.parent) / "certs"
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(ROOT / "installer" / "tests" / "make_certs.ps1"), "-Dir", str(certs)], check=True, timeout=120)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(certs / "site.pem")
+        self.hub.socket = tls.wrap_socket(self.hub.socket, server_side=True, do_handshake_on_connect=False)
+        self.hub.handle_error = lambda *a: None                  # a client that did not want the certificate
+        for trusted, lists, curls in (("", 0, 0), ("other.pem", 0, 0), ("root.pem", 1, 1)):
+            with self.subTest(trusted=trusted), mock.patch.object(F, "ENDPOINT", f"https://localhost:{self.hub.server_port}"), \
+                    mock.patch.dict(os.environ, {"SSL_CERT_FILE": str(certs / trusted) if trusted else ""}), \
+                    mock.patch("urllib.request.getproxies", return_value={}), \
+                    mock.patch.object(F.subprocess, "Popen", wraps=F.subprocess.Popen) as started:
+                self.hub.asked.clear()
+                code, _, err = self.run_it()
+                self.assertEqual(code, 3)
+                self.assertIn("does not trust the certificate", err)
+                self.assertEqual((len(self.hub.asked), started.call_count), (lists, curls))
+
     def test_a_second_run_in_the_same_folder_is_refused(self):
         self.folder.mkdir(parents=True)
         with F.one_run(self.folder):

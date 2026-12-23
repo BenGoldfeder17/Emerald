@@ -301,6 +301,7 @@ function Test-BasaltMagic([string]$FilePath) {
 # Resumable download: writes <Dest>.part, continues with an HTTP Range request after a cut-off, retries, then renames.
 # -KeepPart leaves the .part name, for a file that only gets its own name once its hash is right.
 # A proxy (proxy.ps1) that refuses the sign-in ends it at once: asking again does not help, and may lock the user's account.
+# So does a certificate that Windows does not trust.
 # -HashOut (optional hashtable): when starting from byte 0, computes SHA-256 in flight and stores it under "sha256".
 function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [switch]$KeepPart, [hashtable]$HashOut = $null) {
     $part = $Dest + ".part"
@@ -365,6 +366,7 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
                 $r = $_.Exception.Response; $last = $_.Exception.Message
                 $code = if ($r -ne $null) { [int]$r.StatusCode } else { 0 }
                 if ($code -eq 407) { $script:ProxyRefused = $true; throw (Get-ProxyAdvice $Url) }
+                if ($_.Exception.Status -eq [Net.WebExceptionStatus]::TrustFailure) { $script:CertRefused = $true; throw (Get-CertificateAdvice $Url) }
                 if ($code -eq 403) { $refused++ }      # a proxy or a signed address that ran out may answer one of these: asked once more
                 if ($code -in 401, 404, 410 -or $refused -ge 2) { throw "download refused (HTTP $code): $Url" }
                 if ($code -eq 416) {

@@ -7,15 +7,18 @@ $script:proxyLog = Join-Path $Work "logs\proxy.log"
 $script:proxyBat = Join-Path $Work "through-proxy.ps1"
 
 # Runs $Body with the proxy up, the renamed addresses in the installer and the cuBLAS stand-ins in the stub.
-function With-Proxy([string]$SignIn, [scriptblock]$Body, [string]$Name = "", [string]$Password = "", [switch]$NoCublas) {
+# -Inspect <file.pem>: the proxy opens HTTPS with this certificate, and the renamed addresses are https.
+function With-Proxy([string]$SignIn, [scriptblock]$Body, [string]$Name = "", [string]$Password = "", [switch]$NoCublas, [string]$Inspect = "") {
     if (Test-Path -LiteralPath $script:proxyLog) { Remove-Item -LiteralPath $script:proxyLog -Force }
     $a = "-I `"$(Join-Path $PSScriptRoot 'proxy_server.py')`" $($script:proxyPort) `"$($script:proxyLog)`" $SignIn"
     if ($Name) { $a += " `"$Name`" `"$Password`"" }
+    if ($Inspect) { $a += " --inspect `"$Inspect`"" }
+    $http = $(if ($Inspect) { "https" } else { "http" })
     $p = Start-Process -FilePath (Join-Path $script:root ".venv\Scripts\python.exe") -ArgumentList $a -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $logs "proxy.err")
     $file = Join-Path $script:root "installer\install.ps1"; $was = [IO.File]::ReadAllText($file)
     $aside = Join-Path $Work "cublas-aside"
     try {
-        [IO.File]::WriteAllText($file, $was.Replace("http://127.0.0.1:$StubPort", "http://hub.test:$StubPort").Replace("https://developer.download.nvidia.com/compute/cuda/redist/", "http://nvidia.test:$StubPort/"))
+        [IO.File]::WriteAllText($file, $was.Replace("http://127.0.0.1:$StubPort", "${http}://hub.test:$StubPort").Replace("https://developer.download.nvidia.com/compute/cuda/redist/", "${http}://nvidia.test:$StubPort/"))
         if ($NoCublas) {
             New-Item -ItemType Directory -Force $aside | Out-Null
             Get-ChildItem -LiteralPath (Join-Path $script:root "bin") -Filter "cublas*.dll" | Move-Item -Destination $aside -Force

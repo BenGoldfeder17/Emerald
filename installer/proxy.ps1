@@ -8,10 +8,15 @@
 # with the name and password in the address, or as the Windows user (Negotiate, NTLM). Without a proxy nothing of this runs.
 #
 # A password stays in this process: it is not printed, not written to a file and not on a command line.
+#
+# Some networks and security programs open HTTPS and sign it again with a certificate of their own, which is installed in
+# Windows. .NET, curl.exe and huggingface_hub go by the certificates of Windows; uv has a list of its own and is asked to
+# use Windows' first (Invoke-Uv). A certificate that is not trusted ends the run at once, in words (Get-CertificateAdvice).
 
 $script:ProxyRoute = $null       # an Emerald.ProxyRoute when a proxy is in use
 $script:ProxyLooked = $false
 $script:ProxyRefused = $false    # a proxy did not let us in (HTTP 407)
+$script:CertRefused = $false     # a site answered with a certificate that is not trusted here
 $script:ProxyCode = @'
 using System;
 using System.Collections.Generic;
@@ -417,6 +422,50 @@ function Invoke-ThroughProxy([scriptblock]$Run) {
         if ($relay.Refused) { $script:ProxyRefused = $true }
         $relay.Dispose()
     }
+}
+
+# What to do about a site whose certificate is not trusted.
+function Get-CertificateAdvice([string]$Url) {
+    return @"
+This computer does not trust the certificate that $(([Uri]$Url).Host) answered with.
+       Some company networks and security programs open encrypted connections and sign them again with a certificate of their
+       own. It has to be installed in Windows as a trusted root certificate, and here it is not. Ask whoever runs the network
+       (or see the settings of the security program), or install over another network. A wrong date has the same effect: this
+       computer's says $((Get-Date).ToString("yyyy-MM-dd")). What is downloaded already is kept.
+"@
+}
+
+# Runs uv with the certificates of Windows. When they do not fit, once more with uv's own list, for a Windows that does
+# not know the certificate of the package server (it fetches rare root certificates from Microsoft, which some networks
+# block). SSL_CERT_FILE and SSL_CERT_DIR replace every list in uv: they are used first, and left out the second time.
+# uv.lock holds the packages' hashes, so no list can let a wrong package in. Sets $LASTEXITCODE and CertRefused.
+function Invoke-Uv([string]$Uv, [string[]]$Arguments) {
+    $ErrorActionPreference = "Continue"      # uv writes all it says to stderr
+    $names = "UV_SYSTEM_CERTS", "UV_NATIVE_TLS", "SSL_CERT_FILE", "SSL_CERT_DIR"; $old = @{}      # UV_NATIVE_TLS: the first one's name in older versions
+    foreach ($k in $names) { $old[$k] = [Environment]::GetEnvironmentVariable($k) }
+    $said = @{ Certificate = $false }
+    $run = {
+        & $Uv @Arguments 2>&1 | ForEach-Object {
+            $line = "$_"; if ($line -eq "System.Management.Automation.RemoteException") { $line = "" }      # an empty line
+            if ($line -match "invalid peer certificate") { $said.Certificate = $true }
+            Write-Host $line
+        }
+    }
+    try {
+        $env:UV_SYSTEM_CERTS = "true"; $env:UV_NATIVE_TLS = "true"
+        Invoke-ThroughProxy $run
+        if ($LASTEXITCODE -eq 0 -or $script:ProxyRefused -or -not $said.Certificate) { return }
+        if ($env:SSL_CERT_FILE -or $env:SSL_CERT_DIR) {
+            Say-Warn "uv does not trust the server's certificate with the list that SSL_CERT_FILE or SSL_CERT_DIR names; trying the certificates of Windows"
+            $env:SSL_CERT_FILE = $null; $env:SSL_CERT_DIR = $null
+        } else {
+            Say-Warn "Windows does not trust the server's certificate; trying uv's own list of certificates"
+            $env:UV_SYSTEM_CERTS = "false"; $env:UV_NATIVE_TLS = "false"
+        }
+        $said.Certificate = $false
+        Invoke-ThroughProxy $run
+        $script:CertRefused = ($LASTEXITCODE -ne 0 -and $said.Certificate)
+    } finally { foreach ($k in $names) { [Environment]::SetEnvironmentVariable($k, $old[$k]) } }
 }
 
 # For install.ps1: Get-Download and a JSON file, where a failure ends the run in plain words.

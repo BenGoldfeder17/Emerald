@@ -618,8 +618,8 @@ else {
     Say-Do "building .venv from uv.lock (including pinned huggingface_hub)"
     Push-Location -LiteralPath $root
     try {
-        Invoke-ThroughProxy { & $uv sync --locked --group installer }
-        if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again." }) }
+        Invoke-Uv $uv @("sync", "--locked", "--group", "installer")
+        if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice "https://files.pythonhosted.org/" } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again." }) }
     } finally { Pop-Location }
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
     [IO.File]::WriteAllText($stampFile, $stamp)
@@ -745,7 +745,7 @@ foreach ($item in $modelPlan) {
     $dlHash = @{}
     try { Get-Download ($url + $m.FileName) $dest $m.Size -KeepPart -HashOut $dlHash }
     catch {
-        if ($script:ProxyRefused) { Stop-Install $_.Exception.Message }
+        if ($script:ProxyRefused -or $script:CertRefused) { Stop-Install $_.Exception.Message }
         # huggingface_hub starts the file from the beginning, so it only steps in when nothing arrived the plain way.
         if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt 0) { Stop-Install "The download was cut off ($($_.Exception.Message)). What arrived is kept; run the installer again to go on." }
         Say-Warn "direct download failed ($($_.Exception.Message)); trying huggingface_hub"

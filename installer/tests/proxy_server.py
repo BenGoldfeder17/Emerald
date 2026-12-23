@@ -6,17 +6,27 @@ sign-in: none; basic (the name and password given here); ntlm or negotiate (whoe
 Windows itself); deny (nobody gets in, whatever is sent); deny-basic (the same, and it offers only Basic).
 A host name that ends in .test is this computer, so a request for one arrives nowhere unless it came through here.
 The log has a line for each request: `<method> <address> <status> <sign-in>`. What a client sends to sign in is not kept.
+
+With `--inspect <file.pem>` at the end (only with sign-in "none") it opens HTTPS as the proxies of some companies do: it answers for every
+site with the certificate and key of that file, reads the requests and asks the real site (a .test name: this computer, by http).
+The log then has `TLS <host> trusted|refused -` for each connection and `<method> https://<host>/<path> <status> -` for each request.
 """
 import base64
 import ctypes
 import http.client
 import select
 import socket
+import ssl
 import sys
 import urllib.parse
 from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+INSPECT = None
+if "--inspect" in sys.argv:
+    INSPECT = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    INSPECT.load_cert_chain(sys.argv.pop())
+    sys.argv.pop()
 PORT, LOG, SIGN_IN = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 NAME, PASSWORD = (sys.argv[4:] + ["", ""])[:2]
 OFFERS = {"none": [], "basic": ["Basic"], "ntlm": ["NTLM"], "negotiate": ["Negotiate"], "deny": ["Negotiate", "NTLM", "Basic"],
@@ -58,17 +68,35 @@ class WindowsSignIn:
         return (r == 0, room.raw[:out.buffers[0].size] if r in (0, 0x90312) else b"")
 
 
+class Whole:
+    """The answers' way into a TLS connection; every write sends all of it."""
+
+    def __init__(self, connection: ssl.SSLSocket):
+        self.write, self.closed = connection.sendall, False
+
+    def flush(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
 class Proxy(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    inside = None             # (host, port) of the site whose HTTPS connection was opened
     signed_in = ""            # of this connection, as NTLM and Negotiate mean it
     windows = None
 
     def log_message(self, *a):
         pass
 
-    def note(self, status: int) -> None:
+    def write_log(self, line: str) -> None:
         with open(LOG, "a", encoding="utf-8") as f:
-            f.write(f"{self.command} {self.path} {status} {self.signed_in or '-'}\n")
+            f.write(line + "\n")
+
+    def note(self, status: int) -> None:
+        site = f"https://{self.inside[0]}" if self.inside else ""
+        self.write_log(f"{self.command} {site}{self.path} {status} {self.signed_in or '-'}")
 
     def refuse(self, token: str = "") -> None:
         self.note(407)
@@ -107,6 +135,8 @@ class Proxy(BaseHTTPRequestHandler):
         if not self.let_in():
             return
         host, _, port = self.path.rpartition(":")
+        if INSPECT:
+            return self.open_tls(host, int(port))
         try:
             up = self.connect(host.strip("[]"), int(port))
         except OSError:
@@ -125,13 +155,37 @@ class Proxy(BaseHTTPRequestHandler):
                         return
                     pair[s].sendall(data)
 
+    def open_tls(self, host: str, port: int) -> None:
+        self.note(200)
+        self.send_response(200, "Connection established")
+        self.end_headers()
+        try:
+            self.connection = INSPECT.wrap_socket(self.connection, server_side=True)
+            self.connection.settimeout(120)
+            self.rfile, self.wfile = self.connection.makefile("rb"), Whole(self.connection)
+            first = self.rfile.peek(1)       # with TLS 1.3 a client that does not trust the certificate says so only now
+        except OSError:
+            first = b""
+        self.write_log(f"TLS {host} {'trusted' if first else 'refused'} -")
+        self.inside, self.close_connection = (host, port), not first
+
+    def finish(self):
+        super().finish()
+        if self.inside:
+            self.connection.close()
+
     def plain(self):
         if not self.let_in():
             return
         to = urllib.parse.urlsplit(self.path)
-        c = http.client.HTTPConnection(to.hostname or "", to.port or 80, timeout=60)
+        host, port = self.inside or (to.hostname or "", to.port or 80)
         try:
-            c.sock = self.connect(to.hostname or "", to.port or 80)
+            if self.inside and not host.endswith(".test"):
+                c = http.client.HTTPSConnection(host, port, timeout=60)
+                c.connect()
+            else:
+                c = http.client.HTTPConnection(host, port, timeout=60)
+                c.sock = self.connect(host, port)
         except OSError:
             self.note(502)
             return self.send_error(502)

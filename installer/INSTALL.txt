@@ -119,6 +119,11 @@ If something goes wrong:
    signs in to it as you are signed in to Windows. When it says the proxy refused
    the sign-in, put your name and password into HTTPS_PROXY as it shows and run
    it again. Only a proxy that is reached by http:// works.
+ - A company network or a security program that opens HTTPS connections and signs
+   them with a certificate of its own: this works when that certificate is
+   installed in Windows, which such networks usually do on their computers. When
+   it is not, the installer says that this computer does not trust the
+   certificate. Then ask whoever runs the network.
  - Missing MSVCP140.dll or VCRUNTIME140.dll: install Microsoft's Visual C++
    Redistributable for ARM64 (https://aka.ms/vc14/vc_redist.arm64.exe).
  - What is known not to work yet: docs\known-issues.md

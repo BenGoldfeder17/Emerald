@@ -20,6 +20,8 @@ Use **Extract All** on Windows or your archive manager on Linux. Open a terminal
 where you see `bin`, `serve`, `pyproject.toml` and `uv.lock` together (v0.8.0 onward).
 
 Run `uv sync` there. This creates a private Python environment in `.venv`. Leave it in place.
+On a network that replaces website certificates with its own, `uv` stops with `invalid peer certificate`. Run
+`uv sync --system-certs` there: `uv` then uses the certificates installed in the system.
 Check the installation before downloading a model.
 
 | System | Command |

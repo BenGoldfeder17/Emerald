@@ -32,6 +32,7 @@ import os
 import pathlib
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import time
@@ -59,6 +60,9 @@ TRIES = 8                        # attempts in a row that bring no new byte befo
 RETRY_SECONDS = 2.0              # the first pause; it doubles up to a minute
 PROXY_REFUSED = ("the proxy refused the sign-in (HTTP 407). Set the variable HTTPS_PROXY to its address with your name and password "
                  "(http://name:password@proxy:port) and run this again.")
+NOT_TRUSTED = ("this computer does not trust the certificate that the server answered with. A company network or a security program "
+               "that opens encrypted connections has to have its own certificate installed in Windows. Ask whoever runs it, or "
+               "use another network, and run this again. A wrong date on this computer has the same effect.")
 
 
 class Stop(Exception):
@@ -77,6 +81,21 @@ def gb(n: float) -> str:
     return f"{n / 1e9:.1f} GB"
 
 
+def trust() -> ssl.SSLContext | None:
+    """Windows' own judgement of a certificate, which curl.exe goes by as well (truststore comes with huggingface_hub). Python
+    itself also reads Windows' list, but since 3.13 it refuses root certificates without key identifiers, which some
+    companies have. SSL_CERT_FILE adds to the list, as it does in Python."""
+    try:
+        import truststore
+    except ImportError:
+        return None
+    context = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    if more := os.environ.get("SSL_CERT_FILE"):
+        with contextlib.suppress(OSError):
+            context.load_verify_locations(more)
+    return context
+
+
 def revision_files(repo: str, revision: str, folder: pathlib.Path) -> list[dict]:
     """The wanted files of the revision: [{path, size, sha256 or git}]. Kept in the folder, so that a complete download
     converts without a connection."""
@@ -84,7 +103,7 @@ def revision_files(repo: str, revision: str, folder: pathlib.Path) -> list[dict]
     key = f"{repo}@{revision}"
     url = f"{ENDPOINT}/api/models/{repo}/tree/{revision}?recursive=true"
     try:
-        with urllib.request.urlopen(url, timeout=60) as r:
+        with urllib.request.urlopen(url, timeout=60, context=trust()) as r:
             tree = json.load(r)
         files = []
         for f in tree:
@@ -104,6 +123,8 @@ def revision_files(repo: str, revision: str, folder: pathlib.Path) -> list[dict]
             pass
         if refused:
             raise Stop(3, PROXY_REFUSED) from None
+        if isinstance(getattr(e, "reason", e), ssl.SSLCertVerificationError):
+            raise Stop(3, NOT_TRUSTED) from None
         raise Stop(3, f"the file list of {repo} at {revision[:12]} could not be read from {ENDPOINT} ({e}). "
                       "Check the connection and run this again.") from None
     names = [f["path"] for f in files]
@@ -276,6 +297,8 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
         end = size_of(part)
         if status and "407" in status.groups():
             raise Stop(3, f"{name}: {PROXY_REFUSED}")
+        if p.returncode == 60:
+            raise Stop(3, f"{name}: {NOT_TRUSTED}")
         if status and status[1] in ("401", "403", "404", "410"):
             raise Stop(3, f"{name}: the server refused it (HTTP {status[1]}).")
         if full or shutil.disk_usage(part.parent).free < 2 * CHUNK:

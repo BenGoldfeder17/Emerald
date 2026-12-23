@@ -12,9 +12,19 @@ Exit codes: 0 done; 2 wrong arguments; 3 the download failed (the reason is prin
 import os
 import pathlib
 import re
+import ssl
 import sys
 
 os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+
+
+def certificate_refused(e: BaseException | None) -> bool:
+    """Whether a certificate that is not trusted is behind the error. The text cannot tell: it is in Windows' language."""
+    for _ in range(10):
+        if e is None or isinstance(e, ssl.SSLCertVerificationError):
+            break
+        e = e.__cause__ or e.__context__
+    return e is not None and isinstance(e, ssl.SSLCertVerificationError)
 
 
 def main(argv) -> int:
@@ -37,6 +47,9 @@ def main(argv) -> int:
         if re.search(r"(?<![\w-])407(?![\w-])", str(e)):
             e = ("the proxy refused the sign-in (HTTP 407). Set the variable HTTPS_PROXY to its address with your name and "
                  "password (http://name:password@proxy:port) and run this again.")
+        elif certificate_refused(e):
+            e = ("this computer does not trust the certificate that the server answered with. A company network or a security "
+                 "program that opens encrypted connections has to have its own certificate installed in Windows.")
         else:
             e = f"{type(e).__name__}: {e}"
         print(f"error: {filename} from {repo} at {revision[:12]} was not downloaded: {e}", file=sys.stderr)
