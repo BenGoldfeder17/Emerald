@@ -127,7 +127,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-new-text"></a>Mistral 5 starts slowly on new text
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** the first word comes after 7 to 12 seconds for 600 to 750 tokens, 15 for 8,400, 39 for 51,000, because about half of the model is read from RAM and the SSD. A long system prompt or tool list can add a second pass of about 15 seconds the first time.
+- **What happens:** the first word comes after 7 to 12 seconds for 600 to 750 tokens, 15 for 8,400, 39 for 51,000, because about half of the model is read from RAM and the SSD. With a busy browser beside it, the short ones took 12 to 22 seconds. A long system prompt or tool list can add a second pass of about 15 seconds the first time.
 - **Until then:** put the document first and keep later questions short. For prompts that change often, use another model.
 
 ### <a id="mistral5-repeat"></a>Mistral 5 can word the same request differently, even at temperature 0
