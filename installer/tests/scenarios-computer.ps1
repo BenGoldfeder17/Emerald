@@ -140,7 +140,7 @@ $script:stubEngineCode = @'
 // a stand-in for basalt.exe and deskdive.exe in run-scenarios.ps1. It answers `doctor` in both forms (lines
 // and --json) and `config check`. EMERALD_TEST_ENGINE names what is wrong, separated by ";": the id of a doctor check
 // (driver, gpu, cublas, python, port), config-check, deskdive, dll-missing, no-report or crash-with-config; plan-no,
-// plan-busy (other programs hold the GPU's memory) and plan-none for what --gpu-plan answers.
+// plan-busy (other programs hold the GPU's memory), serve-fails (`serve` ends with 1) and plan-none for what --gpu-plan answers.
 using System;
 using System.Collections.Generic;
 
@@ -171,6 +171,7 @@ public static class P {
                 "\",\"cards\":[{\"free\":" + (busy ? "3810525184" : "36700160000") + ",\"total\":39191576576}]}}");
             return 0;
         }
+        if (a.Length > 0 && a[0] == "serve" && wrong.Contains("serve-fails")) { Console.Error.WriteLine("stub serve: failed"); return 1; }
         if (a.Length == 0 || a[0] != "doctor") { Console.WriteLine("stub engine: " + all); return 0; }
         if (wrong.Contains("no-report")) { Console.WriteLine("stub engine: " + all); return 0; }
         if (wrong.Contains("crash-with-config") && all.Contains("--config")) { Console.Error.WriteLine("stub engine: crash"); return 1; }

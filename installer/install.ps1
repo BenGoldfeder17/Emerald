@@ -10,6 +10,7 @@
 #   install.ps1 -Context 1m                             1M context for Qwen4, Qwen4 abliterated or Muse (262k goes back)
 #   install.ps1 -Vision / -NoVision                     image input on or off
 #   install.ps1 -DiskCacheGiB 32                        conversation cache on disk, per model
+#   install.ps1 -Port 8090                              the port of the server (a new config: 8080, or the next free one)
 #   install.ps1 -ResetConfig                            write the config anew, without the changes made by hand
 #   install.ps1 -Verify                                 hash the model packs again (minutes)
 #   install.ps1 -Autostart                              also start Emerald when you sign in to Windows
@@ -39,6 +40,7 @@ param(
     [switch]$DeskDive,
     [switch]$NoDeskDive,
     [string]$DeskDiveModel = "",
+    [ValidateRange(1, 65535)][int]$Port,
     [ValidateSet("", "standard", "step_confirm")][string]$DeskDiveMode = "",
     [string]$Source = "",
     [switch]$Link,
@@ -59,6 +61,7 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "install-checks.ps1")
 . (Join-Path $PSScriptRoot "install-fit.ps1")
 . (Join-Path $PSScriptRoot "install-memory.ps1")
+. (Join-Path $PSScriptRoot "install-port.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -513,6 +516,8 @@ if ($cacheModels -gt 0 -and $diskCache -gt $script:DefaultDiskGiB) {
         else { Say-Ok $line }
     }
 }
+if ($served.Count -eq 0) { if ($Port) { Say-Warn "-Port does nothing without a model." } }
+elseif (-not $fatal) { Select-Port }      # install-port.ps1
 if ($fatal) {
     Write-Host ""
     Say-Fail "Fix the problems above and run the installer again. Nothing was changed."
@@ -795,7 +800,10 @@ if ($served.Count -eq 0) {
     if ($served.Count -gt 1 -or @($served | Where-Object { $_.Model -ne $null -and $_.Model.Key -eq "mistral5" }).Count -gt 0) {
         $newEngine["conversation-cache-disk-min-tokens"] = 2048
     }
-    $newServer = [ordered]@{ host = "127.0.0.1"; port = 8080 }
+    # What is recorded as the installer's: the port this run chose, else the one it chose before (yours is kept by the merge).
+    $recorded = if ($generated -ne $null -and $generated["server"] -ne $null -and $generated["server"]["port"]) { $generated["server"]["port"] } else { $script:DefaultPort }
+    if ($script:forcePort -or $current -eq $null -or $firstRun -or $ResetConfig) { $recorded = $script:serverPort }
+    $newServer = [ordered]@{ host = "127.0.0.1"; port = $recorded }
     if ($served.Count -gt 1) { $newServer["home-model"] = $homeName }
 
     $nowEngine = $null; $nowServer = $null; $wasEngine = $null; $wasServer = $null
@@ -808,7 +816,7 @@ if ($served.Count -eq 0) {
         version = 2
         models  = $entries
         engine  = (Merge-Settings $nowEngine $wasEngine $newEngine $forcedEngine)
-        server  = (Merge-Settings $nowServer $wasServer $newServer @("home-model"))
+        server  = (Merge-Settings $nowServer $wasServer $newServer @(@("home-model") + @(if ($script:forcePort) { "port" })))
     }
     Show-ShareSettings
     $newText = (ConvertTo-PlainJson $finalCfg) + "`r`n"

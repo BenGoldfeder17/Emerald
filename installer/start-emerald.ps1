@@ -52,4 +52,7 @@ try { $p.WaitForExit() } finally {
 $asked = Test-Path -LiteralPath $stopFile
 if ($asked) { Remove-Item -LiteralPath $stopFile -Force }
 if ($asked) { Write-Host "Emerald stopped." } else { Write-Host "Emerald stopped (exit code $($p.ExitCode))." }
-if ($p.ExitCode -ne 0 -and -not $asked) { Read-Host "Press Enter to close" }
+if ($p.ExitCode -ne 0 -and -not $asked) {
+    Show-PortHelp $cfgPath      # common.ps1: says nothing unless another program has the port
+    Read-Host "Press Enter to close"
+}

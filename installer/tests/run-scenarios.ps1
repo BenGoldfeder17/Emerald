@@ -119,6 +119,7 @@ if (`$env:EMERALD_TEST_SIZES -ne "real") {
         }
     }
 }
+if (`$env:EMERALD_TEST_PORT) { `$script:DefaultPort = [int]`$env:EMERALD_TEST_PORT }      # scenarios-port.ps1
 if (`$env:EMERALD_TEST_FACTS) {     # Install-On (scenarios-computer.ps1): what the installer finds out about this computer, changed
     `$script:realFacts = `${function:Get-ComputerFacts}
     `$script:changeFacts = [scriptblock]::Create([IO.File]::ReadAllText(`$env:EMERALD_TEST_FACTS))
@@ -165,7 +166,7 @@ function Start-Script([string]$Script, [string[]]$ArgList, [string[]]$Answers, [
     foreach ($a in $ArgList) { $line += " " + $(if ($a -match '[\s()]') { "`"$a`"" } else { $a }) }
     [IO.File]::WriteAllText("$base.cmd", $line)
     $old = @{}
-    $all = @{ HF_ENDPOINT = "http://127.0.0.1:$StubPort"; EMERALD_TEST_SIZES = ""; EMERALD_TEST_CASCADE_HASH = ""; EMERALD_TEST_FACTS = ""; EMERALD_TEST_ENGINE = "" }
+    $all = @{ HF_ENDPOINT = "http://127.0.0.1:$StubPort"; EMERALD_TEST_SIZES = ""; EMERALD_TEST_CASCADE_HASH = ""; EMERALD_TEST_FACTS = ""; EMERALD_TEST_ENGINE = ""; EMERALD_TEST_PORT = "" }
     foreach ($k in $Env.Keys) { $all[$k] = $Env[$k] }
     foreach ($k in $all.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $all[$k]) }
     try {
@@ -929,6 +930,7 @@ Scenario "odd-path-and-uninstall" {
 . (Join-Path $PSScriptRoot "scenarios-computer.ps1")
 . (Join-Path $PSScriptRoot "scenarios-fit.ps1")
 . (Join-Path $PSScriptRoot "scenarios-memory.ps1")
+. (Join-Path $PSScriptRoot "scenarios-port.ps1")
 
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"

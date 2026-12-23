@@ -85,13 +85,24 @@ function Add-DoctorProblem([string]$Id, [string]$Message) {
     $again = "then run the installer again."
     $means = "Emerald does not start until this is put right."
     $do = "Put right what the line above names, $again"
-    $Message = $Message -replace '(: (run `uv sync`|download a CUDA|stop what holds it)|, or name an interpreter).*$', ''      # advice for somebody else
+    $Message = $Message -replace '(: (run `uv sync`|download a CUDA|stop what holds it|set "port" under|give another with)|, or name an interpreter).*$', ''      # advice for somebody else
     switch ($Id) {
         "driver" { $means = "Emerald cannot use the GPU."; $Message = "bin\basalt.exe gets no CUDA 13 from the NVIDIA driver"; $do = "Install the current NVIDIA driver ($($script:MinDriver) or newer, from $($script:DriverUrl)), restart Windows, $again" }
         "gpu"    { $means = "Emerald runs only on the GPU of an RTX Spark (N1X) laptop, and it did not find that one." ; $do = "Install the current NVIDIA driver ($($script:MinDriver) or newer, from $($script:DriverUrl)), restart Windows, $again" }
         "cublas" { $means = "NVIDIA's cuBLAS library is missing or damaged. Emerald cannot compute without it."; $do = "Delete cublas64_13.dll and cublasLt64_13.dll in the bin folder, if they are there, and run the installer again; it downloads them anew." }
         "python" { $means = "Emerald's Python environment is missing or incomplete. The server cannot start without it."; $do = "Delete the folder .venv in the Emerald folder and run the installer again; it builds it anew." }
-        "port"   { $means = "Another program on this computer uses the address Emerald is set to. Emerald cannot start while it does."; $do = "Close that program, or change `"port`" under `"server`" in basalt_config.json to another number, for example 8081. The installer keeps the change." }
+        "port"   {
+            $srv = $null; try { $srv = (Read-Config (Join-Path $root "basalt_config.json"))["server"] } catch { }
+            $at = $script:DefaultPort; $hostName = "127.0.0.1"
+            if ($srv -ne $null -and $srv["port"]) { $at = [int]$srv["port"] }
+            if ($srv -ne $null -and $srv["host"]) { $hostName = [string]$srv["host"] }
+            $user = Get-PortUser $hostName $at
+            if ($user -ne $null -and $Message -notmatch "in use by") { $Message += ": it is used by $user" }
+            $free = Find-FreePort $hostName $at
+            if (-not $free) { $free = $at + 1 }
+            $means = "Another program on this computer uses the address Emerald is set to. Emerald cannot start while it does."
+            $do = "Close that program, or give Emerald another port: $(Get-InstallCommand "-SkipModel -Port $free") (or change `"port`" under `"server`" in basalt_config.json; the installer keeps the change)."
+        }
     }
     Add-Problem $Message $means $do -Blocks
 }

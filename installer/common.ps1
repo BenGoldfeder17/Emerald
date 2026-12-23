@@ -3,6 +3,7 @@
 $script:EmeraldRoot = Split-Path -Parent $PSScriptRoot          # the unzipped release folder
 $script:StateDir    = Join-Path $script:EmeraldRoot ".emerald"  # uv, downloads, pid file, install.json, models.verified.json
 $script:PidFile     = Join-Path $script:StateDir "server.pid"
+$script:DefaultPort = 8080        # of a new basalt_config.json, unless another program has it (install-port.ps1)
 $script:StateFile   = Join-Path $script:StateDir "install.json"
 $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 
@@ -570,7 +571,7 @@ function Resolve-ModelPath([string]$ModelValue) {
 # The address clients on this computer reach the server at, from a server dict or config file (default port 8080). A server on
 # "::" answers IPv6 alone on Windows.
 function Format-ServerAddress($Srv) {
-    $hostName = "127.0.0.1"; $port = 8080
+    $hostName = "127.0.0.1"; $port = $script:DefaultPort
     if ($Srv -ne $null) {
         if ($Srv["port"]) { $port = [int]$Srv["port"] }
         $h = [string]$Srv["host"]
@@ -580,7 +581,99 @@ function Format-ServerAddress($Srv) {
     return "http://${hostName}:$port"
 }
 function Get-ServerAddress([string]$ConfigPath) {
-    try { return (Format-ServerAddress (Read-Config $ConfigPath)["server"]) } catch { return "http://127.0.0.1:8080" }
+    try { return (Format-ServerAddress (Read-Config $ConfigPath)["server"]) } catch { return "http://127.0.0.1:$($script:DefaultPort)" }
+}
+
+# ---- the port. Whether the server can listen is tried the way it does it (serve/handler.py: its own address, for itself alone).
+function Get-ListenAddress([string]$HostName) {
+    if (-not $HostName) { $HostName = "127.0.0.1" }
+    if ($HostName -eq "0.0.0.0") { return [Net.IPAddress]::Any }
+    if ($HostName -eq "::") { return [Net.IPAddress]::IPv6Any }
+    $a = $null
+    if ([Net.IPAddress]::TryParse($HostName, [ref]$a)) { return $a }
+    try { return @([Net.Dns]::GetHostAddresses($HostName) | Sort-Object { $_.AddressFamily -ne "InterNetwork" })[0] } catch { return $null }
+}
+# $true when something else has the port, or Windows keeps it to itself. A wrong address is not the port's fault: $false.
+function Test-PortTaken([string]$HostName, [int]$Number) {
+    $a = Get-ListenAddress $HostName
+    if ($a -eq $null) { return $false }
+    $l = $null
+    try {
+        $l = New-Object Net.Sockets.TcpListener($a, $Number)
+        $l.ExclusiveAddressUse = $true
+        $l.Start()
+        return $false
+    } catch {
+        $e = $_.Exception.GetBaseException()
+        return ($e -is [Net.Sockets.SocketException] -and [string]$e.SocketErrorCode -in "AddressAlreadyInUse", "AccessDenied")
+    } finally { if ($l -ne $null) { $l.Stop() } }
+}
+# Whether process $Id is this folder's server: the recorded one, or it or a parent of it runs this folder's basalt.exe or
+# Python (the port is held by a child of basalt.exe).
+function Test-OurProcess([int]$Id) {
+    $our = Get-OurServer
+    $mine = (Join-Path $script:EmeraldRoot "bin\basalt.exe"), (Join-Path $script:EmeraldRoot ".venv\Scripts\python.exe")
+    for ($i = 0; $i -lt 5 -and $Id -gt 0; $i++) {
+        if ($our -ne $null -and $Id -eq $our.Id) { return $true }
+        $p = $null; try { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$Id" -ErrorAction Stop } catch { }
+        if ($p -eq $null) { return $false }
+        if ($mine -contains $p.ExecutablePath) { return $true }
+        $Id = [int]$p.ParentProcessId
+    }
+    return $false
+}
+# Who keeps Emerald from this port, in words; $null when nothing does, or it is this folder's own server. -Any: also a program
+# that only shares the port. On Windows one that listens on every address leaves 127.0.0.1 free for Emerald, which then takes
+# that program's place there.
+function Get-PortUser([string]$HostName, [int]$Number, [switch]$Any) {
+    $taken = Test-PortTaken $HostName $Number
+    if (-not $taken -and -not $Any) { return $null }
+    # A socket with no peer, not one in the state Listen: Windows build 28000 reports a listener's state as one thing or another.
+    $ids = @()
+    try { $ids = @(Get-NetTCPConnection -LocalPort $Number -ErrorAction Stop | Where-Object { $_.RemotePort -eq 0 -and $_.OwningProcess -gt 0 } | ForEach-Object { [int]$_.OwningProcess } | Select-Object -Unique) } catch { }
+    foreach ($id in $ids) { if (Test-OurProcess $id) { return $null } }
+    if ($ids.Count -eq 0) {
+        if (-not $taken) { return $null }
+        return "another program that Windows does not name (or Windows keeps the port to itself)"
+    }
+    $name = [string](Get-Process -Id $ids[0] -ErrorAction SilentlyContinue).ProcessName
+    $who = if ($name) { "$name (pid $($ids[0]))" } else { "the program with pid $($ids[0])" }
+    try {
+        $at = Format-ServerAddress @{ host = $HostName; port = $Number }
+        if ((Invoke-RestMethod -UseBasicParsing -TimeoutSec 2 "$at/health").service -eq "basalt") { return "another Emerald server, $who" }
+    } catch { }
+    return $who
+}
+# The first of the twenty ports above $Number that can be listened on, leaving out $Not; 0 when none can.
+function Find-FreePort([string]$HostName, [int]$Number, [int]$Not = 0, [switch]$Any) {
+    for ($n = $Number + 1; $n -le [Math]::Min($Number + 20, 65535); $n++) {
+        if ($n -ne $Not -and (Get-PortUser $HostName $n -Any:$Any) -eq $null -and -not (Test-PortTaken $HostName $n)) { return $n }
+    }
+    return 0
+}
+# For start-emerald.ps1 after a start that failed: says so when another program has a port of the configuration, and what to do.
+function Show-PortHelp([string]$ConfigPath) {
+    $srv = $null; try { $srv = (Read-Config $ConfigPath)["server"] } catch { return }
+    $hostName = "127.0.0.1"; $port = $script:DefaultPort
+    if ($srv -ne $null -and $srv["host"]) { $hostName = [string]$srv["host"] }
+    if ($srv -ne $null -and $srv["port"]) { $port = [int]$srv["port"] }
+    $web = 0; if ($srv -ne $null -and $srv["web-port"]) { $web = [int]$srv["web-port"] }
+    $all = @(@{ Key = "port"; Number = $port; Host = $hostName; Other = $web })
+    if ($web) { $all += @{ Key = "web-port"; Number = $web; Host = $(if ($srv["web-host"]) { [string]$srv["web-host"] } else { "127.0.0.1" }); Other = $port } }
+    foreach ($c in $all) {
+        $user = Get-PortUser $c.Host $c.Number
+        if ($user -eq $null) { continue }
+        $free = Find-FreePort $c.Host $c.Number $c.Other
+        $to = if ($free) { $free } else { "another number" }
+        Write-Host ""
+        Write-Host "Emerald did not start: port $($c.Number) is used by $user." -ForegroundColor Yellow
+        Write-Host "Do one of these, then click 'Start Emerald' again:"
+        Write-Host "  - Close that program."
+        Write-Host "  - Or open $ConfigPath in Notepad, and under `"server`" set `"$($c.Key)`": $to. Save the file."
+        if ($c.Key -eq "port" -and $free -and (Split-Path -Leaf $ConfigPath) -eq "basalt_config.json") {
+            Write-Host "  - Or, in a terminal in the Emerald folder: powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -Port $free"
+        }
+    }
 }
 
 # ---- deskdive.toml: one key of one [section], in place; everything else in the file stays as it is.
