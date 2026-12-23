@@ -395,6 +395,7 @@ class MuseGlimmer(Dialect):
     stop_texts = (EOT, END_TEXT)
     # reasoning that reached its budget ends its message; the next message opens and the model names its recipient
     reasoning_close = EOM + START + ROLE
+    thinking_open, thinking_end = " to=self" + MESSAGE, EOM
     closes_message_for_call = True      # a call is a message of its own: the open one (commentary) ends first
     # thinking off renders the lowest strength (template_kwargs) and the model still writes its reasoning message first, so
     # a thinking-off reply is a thinking one to the server: its thinking is capped to leave the answer its room. (Not

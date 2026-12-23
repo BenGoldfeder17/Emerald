@@ -532,6 +532,7 @@ int Runtime::announce() {
         std::printf("INFO eos_ids=%s\n", ends.c_str());
     }
     if (text_tokenizer_note.empty()) std::printf("INFO text_prompt=1\n");
+    std::printf("INFO think_cap=1\n");   // think_cap= on a GEN line is honoured (think_cap.hpp)
     {   // the build's commit, and the processors that share each L3 cache (the console's load per CCD)
         std::string l3;
         for (const std::vector<int>& g : basalt::platform::cpu_l3_groups()) {

@@ -32,6 +32,7 @@ REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my 
 GREEDY_DROPS = ("presence_penalty", "frequency_penalty", "repetition_penalty", "penalty_last_n")  # defaults a greedy request skips
 ANSWER_ROOM_MIN_CAP = 32
 ANSWER_RESERVE_MIN = 512
+# An engine without think_cap= (and a close the parser reads otherwise than the engine) is stopped from here, late:
 # tokens a budget wrap that stops the engine softly may keep past the budget: half the room left, at most the rest of a
 # lone request's 64-token window and the one already running; with less than the minimum the wrap stops on the budget
 WRAP_SOFT_MIN, WRAP_SOFT_MAX = 32, 128

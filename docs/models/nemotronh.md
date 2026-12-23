@@ -41,8 +41,8 @@ from there.
 The pack has no drafter (`--spec` stays 0). Text the conversation already holds is copied in windows, each checked against the
 model's own picks: with every expert on the card (the N1X's layout) up to 64 tokens for a request running alone, where the
 repeat it copies is long, and 16 tokens a request while several run, up to 64 in one round. The Mamba-2 state is rolled back to the last accepted token, bit
-for bit what one-token decode leaves, so the output is the same as without it, with one exception: where the server cuts long
-reasoning at its own limit, the cut can fall up to 128 tokens later. With experts in RAM a window has 16 tokens, for a request alone only;
+for bit what one-token decode leaves, so the output is the same as without it, also where the server ends long reasoning at its
+limit: the engine ends it on the limit's own token, wherever in a window that lies. With experts in RAM a window has 16 tokens, for a request alone only;
 card and CPU round differently, so the output is the same for a fixed placement, and one-token decode does not repeat itself either
 while experts move. `--suffix-draft 0` turns it off.
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterator
 
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
+from serve.engine.think_cap import THINK_CAP_KEY
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call
 from serve.prompt import CLIP_KEY, CTX_SLACK, REPLY_KEY, PromptText
@@ -225,7 +226,13 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         cap = max_new - n
                         may_think = parser.state == "reasoning" or (
                             thinking and parser.state == "between" and not thinking_n and not answered)
-                        capped = bool(budget) and may_think and budget - thought < cap
+                        # An engine that takes the limit itself (think_cap=) ends the pass on the limit's token whatever the
+                        # window, also in a pass whose limit follows from the engine's count, and only while the thinking is
+                        # open: the pass keeps the whole cap.
+                        tcap = self._pass_think_cap(parser, may_think) if thinking and (budget or not budget_ready) else None
+                        if tcap is not None and budget_ready:
+                            tcap.left = max(1, budget - thought)
+                        capped = tcap is None and bool(budget) and may_think and budget - thought < cap
                         if capped:
                             cap = max(1, budget - thought)
                         if pin_session:
@@ -234,6 +241,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             more = {**more, "stamps": stamps}
                         pass_sampling, phase_thinking = phase_sampling(sampling, thinking, may_think)
                         phase_stopped = False
+                        if tcap is not None:
+                            pass_sampling = {**(pass_sampling or {}), THINK_CAP_KEY: tcap}
                         if isinstance(ids, PromptText) and ids.clip and not isinstance(prompt, PromptText):
                             pass_sampling = {**(pass_sampling or {}), CLIP_KEY: True}
                         pass_last0 = getattr(self.engine, "last", None)
@@ -278,7 +287,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                     budget_ready = True
                                     # the pass the engine settled ends on the budget only if the budget is past its cap;
                                     # a block dialect is still "between" before its thinking block opens (same rule as may_think)
-                                    capped = bool(budget) and may_think and budget - thought >= cap
+                                    capped = tcap is None and bool(budget) and may_think and budget - thought >= cap
+                                    if tcap is not None and budget:     # the engine waits for it at this first item
+                                        tcap.left = max(1, budget - thought)
                                 if t is None:               # heartbeat
                                     if isinstance(ids, PromptText) and ids.n is not None and st.get("prompt_tokens") != ids.n:
                                         with self.status_lock:  # the engine has counted the prompt
@@ -380,7 +391,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                     # only at a clean point: no held tag or split character; a pass the budget caps
                                     # drains to its own DONE/BDONE and wraps after it (below)
                                     if thought >= budget and not over and not parser.buf and not detok.pending() \
-                                            and not (capped and n - n_pass0 >= cap):
+                                            and not (capped and n - n_pass0 >= cap) \
+                                            and not (tcap is not None and tcap.reached and not tcap.missed):
                                         _, live_room, _ = pass_effective(
                                             self.engine, pass_last0, cap, max_new, n, len(seg),
                                             rest_of_ctx=is_rest_of_ctx(), live=True,
@@ -460,7 +472,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             if prompt_ms0 is not None:
                                 with self.status_lock:
                                     st["prompt_ms"] = prompt_ms0
-                        if drained and capped and not wrap and n - n_pass0 >= pass_cap and room_left >= 1 and not cancel.is_set():
+                        at_limit = tcap.reached if tcap is not None else capped and n - n_pass0 >= pass_cap
+                        if drained and at_limit and not wrap and room_left >= 1 and not cancel.is_set():
                             if parser.state == "reasoning" and thought >= budget and not parser.buf and not detok.pending():
                                 wrap = True             # the budget's last token: close the thinking
                             else:                       # a split tag or character, or the thinking ended on it

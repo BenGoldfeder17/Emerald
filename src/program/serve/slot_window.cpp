@@ -186,8 +186,10 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     else while (a < T - 1 && win_[(size_t) a + 1] == out_[(size_t) a]) ++a;
     const int64_t ctx = slot_context(b);
     int emit_a = a;   // last row whose pick is emitted (-1 if grammar hits a dead end on row 0)
+    // the tokens the reply may hold with this window's picks taken: max_new, or where its thinking ends (think_cap.hpp)
+    const auto reply_max = [&] { return sl.think_cap.reply_cap(out_.data(), 0, a, sl.produced, sl.max_new); };
     if (sl.script_guard.on && script_vocab) {
-        const int max_emit = (int) std::min<int64_t>(std::max<int64_t>(0, sl.max_new - sl.produced),
+        const int max_emit = (int) std::min<int64_t>(std::max<int64_t>(0, reply_max() - sl.produced),
                                                      std::max<int64_t>(1, ctx - sl.p - 1));
         std::string why;
         if (!sl.script_guard.check_window(
@@ -223,11 +225,12 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         while (scan_from <= a) {
             // Only scan picks this window would actually emit (stop at EOS, cancel, max_new, or context limit).
             int scan_rows = scan_from;
+            const int64_t cap = reply_max();
             for (int i = scan_from; i <= a; ++i) {
                 ++scan_rows;
                 const int32_t y = out_[(size_t) i];
                 const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
-                if (eos || sl.stop || sl.produced + scan_rows >= sl.max_new || sl.p + scan_rows + 2 > ctx) break;
+                if (eos || sl.stop || sl.produced + scan_rows >= cap || sl.p + scan_rows + 2 > ctx) break;
             }
             // the first pick the grammar refuses is drawn again under its mask, and the window ends there; with no token
             // allowed at all the slot ends after the valid picks before it, as an error
@@ -264,7 +267,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
             // same prefix, KV state, penalty history, and RNG counter; keep accepting and scanning them in this pass.
             const bool y_eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
             if (!cont_ok || miss + 1 >= T || win_[(size_t) miss + 1] != y || y_eos || sl.stop ||
-                sl.produced + (miss + 1) >= sl.max_new || sl.p + (miss + 1) + 2 > ctx)
+                sl.produced + (miss + 1) >= reply_max() || sl.p + (miss + 1) + 2 > ctx)
                 break;
             a = miss + 1;
             while (a < T - 1 && win_[(size_t) a + 1] == out_[(size_t) a]) ++a;
@@ -290,12 +293,13 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
                                         logprob_fields(lp_rows.data() + (size_t) i * basalt::kernels::kLogprobStride, y, sl.lp_top) + "\n");
         sl.ids.push_back(i == 0 ? win_[0] : (w.tree_acc >= 0 ? out_[(size_t) i - 1] : win_[(size_t) i]));
         ++sl.produced;
+        sl.think_cap.note(y);
         ++sl.p;
         sl.x = y;
         if (sl.sfx) sl.sfx->append(y);
         line += " " + std::to_string(y);
         const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
-        fin = eos ? "stop" : sl.stop ? "cancel" : sl.produced >= sl.max_new || sl.p + 2 > ctx ? "length" : nullptr;
+        fin = eos ? "stop" : sl.stop ? "cancel" : sl.produced >= sl.max_new || sl.think_cap.reached() || sl.p + 2 > ctx ? "length" : nullptr;
     }
     if (grammar_dead && fin == nullptr) fin = "error";
     const int emitted = (int) (sl.produced - sent0);

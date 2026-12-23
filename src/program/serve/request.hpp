@@ -23,6 +23,7 @@ protected:
     int32_t req_think_close{-1};          // think_close=N: the `</think>` token id (<0 disables the phase)
     int32_t req_think_close_seq[4]{-1, -1, -1, -1};   // think_close_seq=a,b,c: the tag spelled as ordinary tokens
     int32_t req_think_close_seq_n{0};
+    ThinkCap think_cap{};                 // think_cap=...: the thinking tokens this run may still write
     float req_top_p{};
     int req_top_k{};
     unsigned long long req_seed{};
