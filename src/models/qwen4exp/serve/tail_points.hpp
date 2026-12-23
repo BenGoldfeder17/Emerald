@@ -14,7 +14,7 @@ namespace basalt::models::qwen4exp::serve {
 /// and a short question reads little more than the question, and the far one for a longer question.
 constexpr int64_t kTailNear = 256, kTailFar = 2048;
 /// The fewest fresh rows before the turn a read keeps each of them for: a shorter one is read again in well under half a second.
-constexpr int64_t kTailNearFrom = 1024, kTailFarFrom = 4 * kTailFar;
+constexpr int64_t kTailNearFrom = 2048, kTailFarFrom = 4 * kTailFar;
 
 /// The points kept by a read of the fresh rows [from, turn) before the turn checkpoint at `turn`, ascending: `tail` (at most two)
 /// before the turn, and with `every` above 0 also the last conv_cache::kInside multiples of it, none within half of `every` of

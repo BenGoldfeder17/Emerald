@@ -194,11 +194,12 @@ Flow SessionRequest::read_to(int64_t to) {
     const bool one_part = to - at < rt_.session().prefill_between_min_rows();
     // the states a read keeps on its way (ModelSession::tail_kept) go to the conversation's checkpoints after each part: another
     // slot's window ends them
+    const int64_t tail_rows = turn_at - std::max<int64_t>({read_from, root_at, 0});   // ConversationCheckpoint::read_rows
     const auto save_kept = [&] {
         if (to != turn_at || runtime_.o.prompt_cache <= 0 || runtime_.inside_places() == 0) return true;
         for (const int64_t k : rt_.session().tail_kept()) {
             if (k <= std::max(read_from, root_at) || k >= to) continue;
-            if (!rt_.checkpoint_at(k, ConvCheckpoint::kPeriodic, ids, true)) {
+            if (!rt_.checkpoint_at(k, ConvCheckpoint::kPeriodic, ids, true, tail_rows)) {
                 std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
                 return false;
             }
@@ -395,7 +396,7 @@ Flow SessionRequest::read_to(int64_t to) {
                                           : to == turn_at || to == media_at || to == media_prefix_at || !tail_part(to)
                                               ? ConvCheckpoint::kTurnEnd
                                               : ConvCheckpoint::kPeriodic;
-    if (part_checkpoint(to) && !rt_.checkpoint_at(to, source, ids)) {
+    if (part_checkpoint(to) && !rt_.checkpoint_at(to, source, ids, false, source == ConvCheckpoint::kPeriodic ? tail_rows : 0)) {
         std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
         return Flow::error;
     }

@@ -119,41 +119,46 @@ bool periodic_checkpoint(const Checkpoint& c) {
     else return false;
 }
 
-/// The `tails` longest tail checkpoints among checks[i] for i in `on`, longest first: a slot keeps them beside its root
-/// and latest turn ends, so a new chat with the same document finds them after the chat that read it has gone on for
-/// turns.
+/// The `tails` tail checkpoints among checks[i] for i in `on` that a slot keeps beside its root and latest turn ends: the
+/// longest, for the latest message sent again with another end, then those of the longest reads, so a new chat with the same
+/// document finds them after the chat that read it has gone on for turns with shorter messages; of equals the longer.
 template <class Checkpoint>
 std::vector<size_t> kept_tails(const std::vector<Checkpoint>& checks, const std::vector<size_t>& on, size_t tails) {
     std::vector<size_t> out;
     for (const size_t i : on)
         if (periodic_checkpoint(checks[i])) out.push_back(i);
     std::stable_sort(out.begin(), out.end(), [&](size_t a, size_t b) { return checks[a].ids.size() > checks[b].ids.size(); });
+    if constexpr (requires(const Checkpoint& c) { c.read_rows; })
+        if (out.size() > 2)
+            std::stable_sort(out.begin() + 1, out.end(), [&](size_t a, size_t b) { return checks[a].read_rows > checks[b].read_rows; });
     if (out.size() > tails) out.resize(tails);
     return out;
 }
 
-/// The tail checkpoint a chain drops once it holds more than `most` of them: its shallowest; checks.size() for none.
+/// A tail checkpoint a chain drops once it holds more than the `most` it keeps (kept_tails); checks.size() for none.
 template <class Checkpoint>
 size_t chain_tail_victim(const std::vector<Checkpoint>& checks, size_t most) {
-    size_t held = 0, victim = checks.size();
-    for (size_t i = 0; i < checks.size(); ++i)
-        if (periodic_checkpoint(checks[i])) {
-            ++held;
-            if (victim == checks.size() || checks[i].ids.size() < checks[victim].ids.size()) victim = i;
-        }
-    return held > most ? victim : checks.size();
+    std::vector<size_t> every(checks.size());
+    for (size_t i = 0; i < every.size(); ++i) every[i] = i;
+    const std::vector<size_t> kept = kept_tails(checks, every, checks.size());
+    return kept.size() > most ? kept.back() : checks.size();
 }
 
-/// The tail checkpoint the shared pool drops before any root or turn end: the least recently used of every chain's, as
-/// {chain, index}; {chains.size(), 0} for none. So they take only what the other checkpoints leave of the pool.
+/// The tail checkpoint the shared pool drops before any root or turn end: of every chain's the one of the shortest read, the
+/// least recently used of equals, as {chain, index}; {chains.size(), 0} for none. So they take only what the other
+/// checkpoints leave of the pool.
 template <class Checkpoint>
 std::pair<size_t, size_t> pool_tail_victim(const std::vector<std::vector<Checkpoint>*>& chains) {
     std::pair<size_t, size_t> victim{chains.size(), 0};
     for (size_t c = 0; c < chains.size(); ++c)
         for (size_t i = 0; i < chains[c]->size(); ++i) {
             const Checkpoint& k = (*chains[c])[i];
-            if (periodic_checkpoint(k) && (victim.first == chains.size() || k.used < (*chains[victim.first])[victim.second].used))
-                victim = {c, i};
+            if (!periodic_checkpoint(k)) continue;
+            if (victim.first < chains.size()) {
+                const Checkpoint& v = (*chains[victim.first])[victim.second];
+                if (k.read_rows != v.read_rows ? k.read_rows > v.read_rows : k.used >= v.used) continue;
+            }
+            victim = {c, i};
         }
     return victim;
 }

@@ -25,10 +25,10 @@ void points() {
     check(tail_points(0, 8840, 1, 0) == At({8584}), "one asked: the near one");
     check(tail_points(0, 8840, 0, 0).empty() && tail_points(0, -1, 2, 0).empty(), "none asked, or no turn checkpoint: none");
     check(tail_points(0, 3000, 2, 0) == At({2744}), "3,000 tokens: the near one only");
-    check(tail_points(0, 1000, 2, 0).empty(), "a short message is read again");
-    check(tail_points(70000, 70900, 2, 0).empty() && tail_points(70000, 72000, 2, 0) == At({71744}),
+    check(tail_points(0, 2000, 2, 0).empty(), "a short message is read again");
+    check(tail_points(70000, 71900, 2, 0).empty() && tail_points(70000, 72100, 2, 0) == At({71844}),
           "a later message counts its own rows, not the conversation's");
-    check(tail_points(-1, 2000, 2, 0) == At({1744}), "a read from the start");
+    check(tail_points(-1, 2234, 2, 0) == At({1978}), "a read from the start");
     check(tail_points(0, 70000, 2, 16384) == At({16384, 32768, 49152, 67952, 69744}),
           "--prompt-cache-every: multiples of it, none within half of it of the turn");
     check(tail_points(0, 193000, 0, 16384) == At({131072, 147456, 163840, 180224}), "the last four of them");

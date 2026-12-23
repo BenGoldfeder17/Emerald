@@ -115,7 +115,7 @@ bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple
 - **Slots:** one request runs at a time unless `--max-running N` asks for up to 64, each slot's cells and recurrent state
   from the KV pool ([running](../running.md#concurrent-requests)). Requests beyond the slots queue
   and are admitted as the pool has room. `--kv-pool N` or `full` holds that much of the pool's KV from the end of the start.
-- **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): a read of 1,024 or more new tokens keeps the running state
+- **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): a read of 2,048 or more new tokens keeps the running state
   256 tokens before its turn's end, and from 8,192 new tokens also 2,048 before it, for a longer question. Another chat with the same
   document then reads only what follows the deepest one it shares. The read does not stop there and gives the same bits as without
   them; without free memory on the card it keeps none. `--prompt-cache-every N` (off by default) also keeps the states at the last four
