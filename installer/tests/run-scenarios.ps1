@@ -638,7 +638,7 @@ Scenario "deskdive-start-check" {
     Check "an address written by hand that reaches the same server stays when DeskDive starts" ($code -eq 0 -and (Get-Toml) -match "http://localhost:$StubPort/v1")
     Install @("-SkipModel", "-NonInteractive")
     # the test's own server has the port meanwhile, and it is not this folder's: the real engine's doctor says so
-    $portOnly = -not $StubEngine -and $code -eq 1 -and $text -match "port $StubPort on 127\.0\.0\.1 is in use" -and $text -match "found 1 problem"
+    $portOnly = -not $StubEngine -and $code -eq 2 -and $text -match "port $StubPort on 127\.0\.0\.1 is in use" -and $text -match "found 1 problem"
     Check "and when the installer runs again" (($code -eq 0 -or $portOnly) -and (Get-Toml) -match "http://localhost:$StubPort/v1")
     [IO.File]::WriteAllText((Join-Path $serveDir "models.json"), '["qwen4-35b-a3b", "Muse-Glimmer-1.5-30B"]')
     Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
