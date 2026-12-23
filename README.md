@@ -2,18 +2,18 @@
 
 # Emerald: local AI for the RTX Spark N1X, built on Basalt
 
-**[Website](https://bengoldfeder17.github.io/Emerald/)** · [Download 1.2.0](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.2.0) · [Install guide](https://bengoldfeder17.github.io/Emerald/install/) · [Choose a model](https://bengoldfeder17.github.io/Emerald/models/) · [Known issues](docs/known-issues.md)
+**[Website](https://bengoldfeder17.github.io/Emerald/)** · [Download 1.3.0](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0) · [Install guide](https://bengoldfeder17.github.io/Emerald/install/) · [Choose a model](https://bengoldfeder17.github.io/Emerald/models/) · [Known issues](docs/known-issues.md)
 
 Emerald is a local AI inference platform for RTX Spark laptops with the N1X chip, running Windows on Arm. It is built on the
 architecture of [Basalt](https://github.com/jesdga95/basalt), Jesús Gulfo's inference engine for NVIDIA Blackwell GPUs, and
-ships **five tested models across four engines** (`qwen4exp`, `museglimmer`, `mistral5`, `nemotronh`) on the laptop's GPU
+ships **six tested models across five engines** (`qwen4exp`, `museglimmer`, `mistral5`, `nemotronh`, `qwen35`) on the laptop's GPU
 through OpenAI- and Anthropic-compatible APIs — with a **single interactive installer** and optional bundled **DeskDive**
 desktop controller (`bin\deskdive.exe`, Rust, `v0.4.1`).
 
 Basalt now supports Windows on Arm and compute capability 12.1 itself. This source is Basalt `0.10.0` (`main` as of
-2026-12-19, [`d59294d97`](https://github.com/jesdga95/basalt/commit/d59294d97)) with, on top of it: Emerald's N1X engine
+2026-12-19, [`d59294d97`](https://github.com/jesdga95/basalt/commit/d59294d97)) with, on top of it: later fixes of Basalt's, Emerald's N1X engine
 options (`--gpu-wait`, `--embedding-gpu`, `--ple-file`, `--prompt-a16`, `--route-prior`, `--route-tail-skip`), engine work
-for Qwen4-35B-A3B, Muse Glimmer 1.5, Mistral 5 Nano and Nemotron-Labs Cascade-3 measured on the laptop
+for Qwen4-35B-A3B, Muse Glimmer 1.5, Mistral 5 Nano, Nemotron-Labs Cascade-3 and Qwen3.8-27B measured on the laptop
 ([what Emerald adds](#what-emerald-adds-to-basalt)), presets measured on the laptop, a multi-model installer, and an optional
 bundled DeskDive binary. The engine, its kernels, the server and the upstream model packs are Basalt's work; see
 [Credits](#credits). Emerald is an independent project by [BenGoldfeder17](https://github.com/BenGoldfeder17): it is not part
@@ -21,19 +21,17 @@ of Basalt, and Basalt's author does not support it. The program and its commands
 
 Basalt's own documentation is kept in [`docs/`](docs/) and applies here except where this page says otherwise.
 
-**Emerald 1.2.0** (December 2026) is the current [prebuilt download](#quick-start-prebuilt-120), built with all four tested
-engines (`-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh`) on **Basalt `0.10.0`** (`d59294d97`). What is new
-([details](#multi-model-installer-deskdive-and-new-engines-120)):
+**Emerald 1.3.0** (@@RELEASE_DATE@@) is the current [prebuilt download](#quick-start-prebuilt-130), built with all five tested
+engines (`-DBASALT_MODELS=qwen35;qwen4exp;museglimmer;mistral5;nemotronh`) on **Basalt `0.10.0`** (`d59294d97`). What is new
+([details](#known-issues-worked-off-and-qwen38-27b-130)):
 
-- **One installer** (`installer\Install Emerald.cmd`) for the five tested models: **Qwen4-35B-A3B**, **Qwen4-35B-A3B abliterated
-  (`SC117`)**, **Muse Glimmer 1.5 30B**, **Mistral 5 Nano Preview** and **Nemotron-Labs Cascade-3 30B A3B** (downloaded from
-  NVIDIA as BF16 and converted on your computer). Run it again to add a model: what is installed, and what you changed in the
-  configuration, stays. It can also set up **DeskDive `v0.4.1`**, a desktop controller bundled as `bin\deskdive.exe`.
-- **Three more engines on the N1X:** Muse Glimmer 1.5, Mistral 5 Nano and Cascade-3, one or several behind one server that loads
-  the model a request names.
-- **Speed and memory:** a Qwen4 n-gram table left on the SSD is read past the Windows file cache (`--ple-file auto`), Cascade-3
-  copies text it has already seen up to 64 tokens at a time, Mistral 5 answers another question about the same document without
-  reading it again, and `"spec": 64` is on in the Qwen4 and Muse presets, now at 1M context too.
+- **26 of the 55 known issues of 1.2.0 are gone**, and most of the others got smaller.
+- **Mistral 5 Nano answers sooner:** the first word about new text of 600 to 1,000 tokens comes after about @@M5_FIRST_620@@ seconds instead of 8 to 14, and it
+  writes with about @@M5_CORES@@ CPU cores instead of 12.
+- **Qwen4 finds a document again** when a new chat asks about it, and it leaves Windows more memory after a start.
+- **Qwen3.8-27B is back** as the sixth model of the installer.
+- **The installer checks before it downloads:** driver, GPU, whether a model fits your GPU's share of memory, page file, port and
+  folder. "Emerald is installed." in green now means that every check passed.
 
 What does not work yet, or not well, is in [Known issues](docs/known-issues.md), with what you can do until it is fixed.
 
@@ -54,116 +52,135 @@ Recent runs on RTX Spark N1X hardware (the 8 newest runs; all runs and measureme
 | 2026-12-06 | [@BenGoldfeder17](https://github.com/BenGoldfeder17) | HP OmniBook X 14, 37.4 GiB GPU | Qwen4-35B-A3B (0.4.1) | 87–92 essay, 190–204 code, 368 (4×), 6,321 prefill | [#3](https://github.com/BenGoldfeder17/Emerald/discussions/3) |
 <!-- BENCHMARKS:END -->
 
-## Qwen4-35B-A3B on the N1X
+## Speed on the N1X
 
-Measured on 2026-12-21 with 1.2.0's engine and installer, on an HP OmniBook X 14 (RTX Spark N1X, 64 GB of unified memory, GPU share
-37,376 MiB / Windows 26.2 GB), on AC power, with the configuration the installer writes (262,144 context, `"kv": "int8"`, four
-conversations at once, `"spec": 64`, `"gpu-wait": "lazy"`, `"embedding-gpu": true`, image input on), thinking off, one request at a
-time except where a row says otherwise, one run each unless a range is given:
+@@MEASURE_DATE@@, on an HP OmniBook X 14 (RTX Spark N1X, 64 GB of unified memory, GPU share 37,376 MiB / Windows 26.2 GB), on AC
+power, each model with the configuration the installer writes for it. The mean of two runs, with runs of 1.2.0 between them.
+Temperature 0. Thinking was turned off in the request, on Muse set to `low`; Mistral 5 has no off switch and still thinks briefly.
 
-| | Qwen4-35B-A3B, `Qwen4-35B-A3B-NVFP4.basalt` |
+| | Ready | GPU memory | Essay | New code | File rewrite (Python / C++) | New document of about 8,500 tokens, first word | Four code requests at once |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **Qwen4-35B-A3B** | @@QWEN4_READY@@ s | @@QWEN4_GPU_MIB@@ MiB | @@QWEN4_ESSAY@@ tok/s | @@QWEN4_CODE@@ tok/s | @@QWEN4_PY@@ / @@QWEN4_CPP@@ tok/s | @@QWEN4_COLD@@ s | @@QWEN4_FOUR@@ tok/s |
+| **Qwen4-35B-A3B abliterated** | @@ABL_READY@@ s | @@ABL_GPU_MIB@@ MiB | @@ABL_ESSAY@@ tok/s | @@ABL_CODE@@ tok/s | @@ABL_PY@@ / @@ABL_CPP@@ tok/s | @@ABL_COLD@@ s | @@ABL_FOUR@@ tok/s |
+| **Muse Glimmer 1.5 30B** | @@MUSE_READY@@ s | @@MUSE_GPU_MIB@@ MiB | @@MUSE_ESSAY@@ tok/s | @@MUSE_CODE@@ tok/s | @@MUSE_PY@@ / @@MUSE_CPP@@ tok/s | @@MUSE_COLD@@ s | @@MUSE_FOUR@@ tok/s |
+| **Mistral 5 Nano Preview** | @@M5_READY@@ s | @@M5_GPU_MIB@@ MiB | @@M5_ESSAY@@ tok/s | @@M5_CODE@@ tok/s | @@M5_PY@@ / @@M5_CPP@@ tok/s | @@M5_COLD@@ s | @@M5_FOUR@@ tok/s |
+| **Cascade-3 30B A3B** | @@C3_READY@@ s | @@C3_GPU_MIB@@ MiB | @@C3_ESSAY@@ tok/s | @@C3_CODE@@ tok/s | @@C3_PY@@ / @@C3_CPP@@ tok/s | @@C3_COLD@@ s | @@C3_FOUR@@ tok/s |
+| **Qwen3.8-27B** | @@Q38_READY@@ s | @@Q38_GPU_MIB@@ MiB | @@Q38_ESSAY@@ tok/s | @@Q38_CODE@@ tok/s | @@Q38_PY@@ / @@Q38_CPP@@ tok/s | @@Q38_COLD@@ s | @@Q38_FOUR@@ tok/s |
+
+- **GPU memory** is what the model needs after the start. The two Qwen4 also keep their lookup table in GPU memory that is free,
+  so `nvidia-smi` shows up to 10.7 GiB more.
+- **File rewrite:** a file of about 200 lines returned with three one-line edits. All but Cascade-3 returned exactly that file.
+  **Cascade-3 did not:** in the Python file it also changed a line nobody asked about, and in the C++ file it left out two of the three
+  edits and changed a comment. It does the same without prompt lookup, and NVIDIA's original model goes wrong at the same places.
+  That was with thinking off. With thinking on it made all requested edits in four test tasks, but in two of them it still changed a
+  comment or a help text: check what it edits.
+
+Against 1.2.0, on the same laptop:
+
+| | 1.2.0 | 1.3.0 |
+|---|---:|---:|
+| Mistral 5, first word about new text of about 650 tokens | @@M5_FIRST_620_OLD@@ s | @@M5_FIRST_620@@ s |
+| Mistral 5, first word about a new document of about 8,500 tokens | @@M5_FIRST_8400_OLD@@ s | @@M5_FIRST_8400@@ s |
+| Mistral 5, first word about a new picture of 1,024 x 640 | 15.8 to 16.3 s | @@M5_PICTURE_SMALL@@ s |
+| Mistral 5, CPU cores while it writes | 12 | @@M5_CORES@@ |
+| Qwen4, second question about a document of about 8,400 tokens, in a new chat | @@QWEN4_SECOND_OLD@@ s | @@QWEN4_SECOND@@ s |
+| Qwen4, first word about a new document of 8,843 tokens | @@QWEN4_COLD_OLD@@ s | @@QWEN4_COLD@@ s |
+| Qwen4, free RAM of Windows after the start | 8.5 GiB | @@QWEN4_FREE_RAM@@ GiB |
+| Muse, first word about a new document of 190,372 tokens (one run each, during development) | 146.6 s | 111.7 s |
+
+Long conversations on Qwen4 (one run):
+
+| | |
 |---|---|
-| Size on disk | 34.38 GB, and 11.52 GB for the table copy written at the first start |
-| Start to ready | 20.3 s |
-| Essay, temperature 0.4 | 109 tok/s |
-| Code, temperature 0 | 233 tok/s |
-| A ~200-line file returned with three one-line edits (Python / C++) | 792 / 816 tok/s |
-| Cold read of an 8,843-token prompt | 1.7 s (5,120 tok/s) |
-| Cold read of a 70,400-token prompt, then a follow-up | 9.6 s (7,304 tok/s), then 0.13 s |
-| Cold read of a 193,500-token prompt | 29.5 s (6,558 tok/s) |
-| Three 193,000-token conversations answering at once, plus a code request | 5.9 s (238 tok/s together, GPU memory 30,582 MiB at the most) |
-| A 949,417-token prompt with `basalt_config.long-context.json` (1M context, `nvfp4` K/V) | 203.6 s, then 8.7 s and 3.0 s when sent again |
-| GPU memory after load | 23,140 MiB |
-| Host CPU while generating | 0.5 to 0.56 of a core |
-| GPU power while generating | 38 to 42 W |
-| Four requests at once, all tokens together | 213 to 230 tok/s (4 different), 558 tok/s (4 code) |
-| Text at temperature 0, requests at once against each alone | the same (12 of 12) |
-| Text against the 1.0.0 download (greedy, seeded sampling, JSON schema, tool call) | the same (13 of 13) |
+| A new prompt of 70,415 tokens, then a follow-up | @@QWEN4_LONG_70K@@ s, then @@QWEN4_LONG_70K_NEXT@@ s |
+| A new prompt of 193,475 tokens | @@QWEN4_LONG_193K@@ s |
+| Three conversations of 193,000 tokens answering at once, and a code request | @@QWEN4_THREE_193K@@ s |
+| 949,417 tokens with `basalt_config.long-context.json` (1M context, `nvfp4` K/V), measured with 1.2.0 | 203.6 s |
 
-The 949,417-token row was measured on 2026-12-21 with the same preset on the build before the last fixes.
-
-- **Emerald 0.5.67 vs 0.4.1 (ABBA on the same laptop, same 37,376 MiB GPU share, `basalt-bench -t conv,struct,prose -p 16384 --seed 42`, `--kv int8 --gpu-wait lazy --max-running 4 --vram-reserve-mib 1024`):**
-  - Default `0.5.67` (auto `--ple-io vram` when >=12.5 GiB VRAM remains): **`conv` 146.1 tok/s (+24.8%)**, **`struct` 303.6–305.9 tok/s (+11.3%–12.1%)**, **`prose` 110.5–110.8 tok/s (+32.3%–32.7%)**, **weighted decode 227.3–228.5 tok/s (+19.0%–19.6%)**, **`pp16384` 7,110–7,346 tok/s (+22.8%–26.9%)** over 0.4.1 (`117.1 / 272.8 / 83.5 / 191.0 / 5,788 tok/s`). Each range runs from the two-run average to the better run; the lower runs were 301.2 `struct`, 110.1 `prose` and 6,874 `pp16384`.
-  - With `--ple-io direct` (zero extra VRAM for the n-gram table): **`123.7 conv (+5.7%)`**, **`290.7 struct (+6.6%)`**, **`90.9 prose (+8.9%)`**, **`204.5` weighted (+7.1%)**, **`6,066` pp16384 (+4.8%)**.
-  - In community use: +17% writing speed over 0.4.1 across three OpenCode sessions on a 128 GB ProArt P16
-    ([#7](https://github.com/BenGoldfeder17/Emerald/discussions/7)). Unseeded runs of the community preset across
-    N1X laptops ([#6](https://github.com/BenGoldfeder17/Emerald/discussions/6),
-    [#8](https://github.com/BenGoldfeder17/Emerald/discussions/8),
-    [#9](https://github.com/BenGoldfeder17/Emerald/discussions/9)) span roughly 136 to 164 `conv`, 304 to 319 `struct`
-    and 111 to 127 `prose`, so a single unseeded `conv` or `prose` figure moves by about 10%.
-- **Against Emerald 0.4.0 and 0.3.0 (same laptop, same 37,376 MiB GPU share):** 0.4.1 rebased onto finalized Basalt `v0.7.1`,
-  supporting the official **34.38 GB** HF pack (`FP8` hyper-connections + exact `head_i8` with PDL top-k + rebuilt `IQ4_NL`
-  PLE, 1.83 GB smaller than 0.4.0's pre-0.7.0 local `hc8` pack and 11.8 GB smaller than 0.3.0's 46.2 GB pack). Compared to
-  0.4.0, multi-slot workloads are faster: `batch_identity.py` reaches **182.5 tok/s** at 2 slots (+8%) and **226.2 tok/s**
-  at 4 slots (+6%), 4 mixed requests reach **191–194 tok/s** (+3.5%), and 3×193k + code finishes in **6.0 s / 217 tok/s**
-  (+8%, 0 experts evicted). Solo essay/code is ~5–8% below 0.4.0 (87–92 / 190–204 vs 98–103 / 209–213 tok/s) because 0.4.1
-  runs Basalt 0.7.1's exact full-vocab int8 head (`head_i8`, exact even with unrestricted sampling) rather than 0.4.0's 2-bit
-  screened `Q8_0` head.
-- Answer quality was not measured independently here. For Qwen4-35B-A3B's calibrated NVFP4 + `dense_i8` + `head_i8` + `IQ4_NL`
-  rounding against BF16 see Basalt's [precision page](docs/precision/qwen4-35b-a3b.md).
+Runs of earlier versions on other laptops are in [`BENCHMARKS.md`](BENCHMARKS.md). In the community preset, unseeded runs on N1X
+laptops span roughly 136 to 164 `conv`, 304 to 319 `struct` and 111 to 127 `prose` tok/s, so a single unseeded `conv` or `prose`
+figure moves by about 10%. Answer quality was not measured independently here. For Qwen4's rounding against BF16 see Basalt's
+[precision page](docs/precision/qwen4-35b-a3b.md).
 
 ## Status
 
 | | |
 |---|---|
-| Works | Five tested models on four engines (`-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh`): **Qwen4-35B-A3B** and **Qwen4-35B-A3B abliterated (`SC117`)** (34.4 GB each), **Muse Glimmer 1.5 30B** (19.3 GB), **Mistral 5 Nano Preview** (59.2 GB) and **Nemotron-Labs Cascade-3 30B A3B** (19.7 GB, converted from 63.2 GB of BF16), one or several behind `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache, image input on the first four, and optional **DeskDive `v0.4.1`** desktop control with those four. |
-| Changed in 1.2.0 | **One installer** for the five models that keeps what is installed and what you changed, checks every pack against a pinned SHA-256 (also one you bring, and the converted Cascade-3), uses SC117's 4.2 GB delta where it applies, and sets up DeskDive in the mode that asks before every action. **Four engines** on Basalt `0.10.0` (`d59294d97`) and several models behind one server (`home-model`). **`--ple-file auto`** for Qwen4's table on the SSD. **Cascade-3:** prompt lookup (a file returned with small edits at 523 to 676 tok/s instead of 77), `--gpu-wait lazy`, thinking kept on when a request offers tools. **Mistral 5:** a second short question about the same document starts in 1 to 5 s instead of 7 to 18, and a prompt of 20,000 tokens in 18 s. **1M context:** Qwen4 rewrites 354-359 to 687-727 tok/s; Muse keeps `int8` K/V and reads prompts more accurately and more slowly. **`basalt config check`** reads the head of each model file and finds two models that would share a cache folder. **Fixes:** the `json_schema` regression after 0.8.0, Muse's truncated streamed tool calls, a model name in another case, a home model that did not come back after another model failed to load. [Details](#multi-model-installer-deskdive-and-new-engines-120). |
-| Tested on ARM64 | 1.2.0, on a 64 GB HP OmniBook X 14 (22 December 2026): each of the five models installed by the installer and loaded with the configuration it writes, with an essay, code, a long document, a tool call and four requests at once, whose text at temperature 0 was the same as alone on all but Mistral 5 Nano; Qwen4 with prompts of up to 193,475 tokens and three such conversations at once, and the same text as 1.0.0 in 13 of 13 requests; Qwen4, Muse and Cascade-3 behind one server, started and stopped with the installer's scripts; one Cascade-3 install from NVIDIA's download to the checked pack (21 minutes) and one of Qwen4 with the abliterated model (12 minutes); the installer's 197 checks in 62 scenarios; and the C++ tests, of which one check fails here: the Muse drafter's confidences are up to 0.023 from the reference (limit 0.018), with the same drafted tokens. |
-| Changed in 1.1.0 (not published on its own) | **One-step installer** (`installer\Install Emerald.cmd`). **64-row lookup windows** (opt-in `"spec": 64`, now default on Qwen4 and Muse presets in 1.2.0, [measurements](#64-row-windows-table-placement-and-fixes-110)): a file returned with a few edits decodes at 823–874 tok/s for a request running alone on the shipped four-request config, against 620–647 at `"spec": 32` and 346–355 at the default, with the same text; a request alone now takes the full window on any server. **`--ple-io auto` places the n-gram table by what the conversations can take**: on a 64 GB laptop with the shipped config it stays on the SSD, which frees 10.8 GiB of GPU memory and keeps three 193k-token conversations answering together in 5.6 s instead of 14.6 s with experts in RAM. **Fixes:** two engine exits in 1.0.0 with `"spec"` above 8 on a server for several requests; a follow-up that repeated its conversation's previous answer under `--drift-guard`; long idle conversations pushing experts into RAM that is not there. |
+| Works | Six tested models on five engines (`-DBASALT_MODELS=qwen35;qwen4exp;museglimmer;mistral5;nemotronh`): **Qwen4-35B-A3B** and **Qwen4-35B-A3B abliterated (`SC117`)** (34.4 GB each), **Muse Glimmer 1.5 30B** (19.3 GB), **Mistral 5 Nano Preview** (59.2 GB), **Nemotron-Labs Cascade-3 30B A3B** (19.7 GB, converted from 63.2 GB of BF16) and **Qwen3.8-27B** (21.1 GB), one or several behind `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache, image input on all but Cascade-3, video input on the two Qwen4 and Muse, and optional **DeskDive `v0.4.1`** desktop control with the two Qwen4, Muse and Mistral 5. |
+| Changed in 1.3.0 | **Known issues:** 26 of the 55 entries of 1.2.0 are gone. **Mistral 5:** new text, pictures and long system prompts are read much faster, the GPU computes every expert, and other replies go on while a prompt is read. **Qwen4:** a new chat goes on from a point near the end of a document it has read, the lookup table uses GPU memory that is free, replies no longer stand still for more than a second while a prompt is read, and the two variants share one table copy. **Muse:** "thinking off" is off, server and command line give the same text, long documents are read faster. **All models:** a limit on thinking falls on the same token each time, the schema of a JSON format is shown to the model, a system message in the middle of a chat keeps its role. **Memory:** RAM for restart points and pictures is taken when it is needed. **Qwen3.8-27B** is back. **Installer:** checks before the download, proxies, certificates, video, port, idle time. [Details](#known-issues-worked-off-and-qwen38-27b-130). |
+| Tested on ARM64 | 1.3.0, on a 64 GB HP OmniBook X 14 (@@MEASURE_DATE@@): @@TESTED_MODELS@@ Text at temperature 0 against 1.2.0, on Qwen4, its abliterated variant and Cascade-3: the same in @@TEXT_SAME@@ requests; the others are held to a JSON schema, which the models now read. With the CPU kept busy, requests at once gave the text each gives alone on @@TEXT_BUSY@@. Server tests: @@PYTEST_SERVE@@ passed, 0 failed; tests of the tools: @@PYTEST_TOOLS@@ passed, 0 failed; C++ tests: @@CTEST@@; installer: @@INSTALLER_CHECKS@@ checks. Video input on Qwen4 and Muse with FFmpeg 9.1, 8 of 8 questions about clips of 12 and 60 seconds right on each (measured during development). |
+| Changed in 1.2.0 | **One installer** for all models, **four engines** on Basalt `0.10.0` and several models behind one server, `--ple-file auto` for Qwen4's table on the SSD, prompt lookup on Cascade-3, 1M context for Qwen4 and Muse with fast copying, `basalt config check` reads the model files. [Details](#multi-model-installer-deskdive-and-new-engines-120). |
+| Changed in 1.1.0 (not published on its own) | **One-step installer.** **64-row lookup windows** (`"spec": 64`, on in the Qwen4 and Muse presets since 1.2.0): a file returned with a few edits decodes at 823–874 tok/s against 346–355 at the default, with the same text. **`--ple-io auto`** places the n-gram table by what the conversations can take. **Fixes:** two engine exits in 1.0.0 with `"spec"` above 8 on a server for several requests, a repeated answer under `--drift-guard`, and long idle conversations pushing experts into RAM that is not there. [Measurements](#64-row-windows-table-placement-and-fixes-110). |
 | Changed in 1.0.0 | Rebased on Basalt `v0.8.0` (`bb70ebec`, 2026-12-15) plus post-`v0.8.0` Windows and Blackwell updates: `basalt doctor`, `basalt config check`, `--kv-pool`, `--gpu-plan`, static CUDA runtime with lazy cuBLAS loading, `pyproject.toml`/`uv.lock`, compact integrated-GPU NVFP4 bulk MoE tiles (`#2324`), exact int8 LM head screening (`#2417`), fused `hc_fp8_mix` Q8_1 up kernel (`#2225`), exact `:turn` slot continuation, Windows iGPU `StayAwake` (`#2320`), Windows working-set conversation-switch fix (`#2906`), zero-spill Blackwell prefill kernels, sparse MoE L2 fix (`+2.5%` Qwen4 16K prefill), unified-memory elastic-KV RAM skip (`-4.9 s` cold start, `-5.52 GiB` locked RAM on `4×262K int8`), `--embedding-gpu` for Qwen4-35B-A3B ([PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5)), and opt-in `--route-coprune` and `--drift-guard`. |
 | Rebuilt 2026-12-17 | The 1.0.0 download was replaced with a build that adds wide lookup windows for rewrites (`"spec": 32`, [measurements](#wide-lookup-windows-for-rewrites-100-build-of-2026-12-17)). |
 | Changed in 0.5.68 | `basalt-bench --community` writes its row on the N1X under Windows and `basalt-device` ships in `bin\`. |
 | Changed in 0.5.67 | Rebased on Basalt `v0.7.2` (`fcc315e7`, via [PR #4](https://github.com/BenGoldfeder17/Emerald/pull/4) by [@StefanoMarchesi](https://github.com/StefanoMarchesi)), plus Emerald's 48-SM N1X kernel stack. |
-| Not tested | DeskDive controlling the desktop with any model (its own self-check and its connection to Emerald were tested, not a screenshot, click or keystroke), Cascade-3 beyond 87,000 tokens of context with the settings the installer writes (180,000 on a development build with others), Mistral 5 beyond 68,000, two or more conversations near 1M at once, `basalt_config.128gb.json` on a 128 GB machine (its settings were loaded on a 64 GB one), video input (it needs FFmpeg libraries that are not in the download), more than one GPU, Basalt's other architectures, and the upstream BF16 perplexity gate. |
+| Not tested | DeskDive controlling the desktop with any model (its own self-check and its connection to Emerald were tested, not a screenshot, click or keystroke), DeskDive and video with Qwen3.8-27B, Cascade-3 beyond @@LONG_CASCADE3@@ tokens of context, Mistral 5 beyond @@LONG_MISTRAL5@@, two or more conversations near 1M at once, laptops with 32, 96 or 128 GB (`basalt_config.128gb.json` was loaded on a 64 GB one), more than one GPU, a real company network, Basalt's other architectures, and the upstream BF16 perplexity gate. |
 
 The release figures above were measured on one laptop; community runs on other N1X configurations live in [Discussions](https://github.com/BenGoldfeder17/Emerald/discussions) and [`BENCHMARKS.md`](BENCHMARKS.md). Please report problems with Emerald in this repository, not to Basalt.
 
-## Quick start (prebuilt 1.2.0)
+## Quick start (prebuilt 1.3.0)
 
 No compiler or Rust toolchain is needed. You need an RTX Spark laptop with the N1X chip running Windows 11 on Arm, a current
-NVIDIA driver (616.41 or newer; 1.2.0 was tested with 621.24), an internet connection, and free disk space for whichever models you select below.
-The installer sets up Python.
+NVIDIA driver (616.41 or newer, Emerald does not start with an older one; tested with 621.24), an internet connection, and free disk
+space for whichever models you select below. The installer sets up Python.
+
+Windows counts the GPU's memory against RAM plus page file, so leave the size of the page file to Windows and keep free space on its
+drive. On our laptop a loaded model took 21 to 34 GB of the two together with 1.2.0: Cascade-3 21, Muse 22, Qwen4 27, Mistral 5 34.
 
 ### Tested models and DeskDive compatibility
 
-Choose any combination of the five tested models during installation. Only vision-capable models can see the desktop in
+Choose any combination of the six tested models during installation. Only vision-capable models can see the desktop in
 **DeskDive** (the optional native Rust desktop controller bundled in `bin\deskdive.exe`):
 
-| # | Model (CLI id) | Engine | Disk size | DeskDive? | Source & notes |
-|---|---|---|---:|:---:|---|
-| 1 | **Qwen4-35B-A3B** (`qwen4`, default) | `qwen4exp` | 45.9 GB | **Yes** | [`jesdga/Qwen4-35B-A3B-Basalt`](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (`e986e975`). A 34.4 GB download, plus 11.5 GB the engine writes beside it at the first start (a copy of the model's n-gram table, for faster reading of new text). The all-rounder: image input, 262K context or 1M. |
-| 2 | **Qwen4-35B-A3B abliterated** (`qwen4-abliterated`) | `qwen4exp` | 45.9 GB | **Yes** | [`SC117/Qwen4-35B-A3B-abliterated-Basalt`](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-Basalt) (`d0584559`). Reduced refusals, otherwise as #1. Only 4.2 GB to download when #1 is installed at revision `e986e975`, the one 1.0.0 and 1.1.0 downloaded too; with the older pack of 0.4.1 to 0.5.68 (SHA-256 `82d6bdee...`) it is the whole 34.4 GB. |
-| 3 | **Muse Glimmer 1.5 30B** (`muse`) | `museglimmer` | 19.3 GB | **Yes**, slower | [`jesdga/Muse-Glimmer-1.5-Basalt`](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt) (`cc9927ff`). Dense 30B, all in GPU memory; image input (off unless asked for), 262K context or 1M. It still thinks briefly before every DeskDive step. |
-| 4 | **Mistral 5 Nano Preview** (`mistral5`) | `mistral5` | 59.2 GB | **Yes**, slow | [`jesdga/Mistral-5-Nano-Basalt`](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) (`3a568342`). 95B in all; about half of its experts are read from RAM and the SSD on a 64 GB laptop. Image input (off unless asked for): 15 to 19 s to read each picture or screenshot. |
-| 5 | **Nemotron-Labs Cascade-3 30B A3B** (`cascade3`) | `nemotronh` | 19.7 GB (85 GB while it is made) | **No (text-only)** | [`nvidia/Nemotron-Labs-Cascade-3-30B-A3B`](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) (`69f8b672`, [OpenMDW-1.1](https://openmdw.ai/license/1-1/)). Mamba-2 + MoE, all in GPU memory. The installer downloads 63.2 GB of BF16, converts it here (about 8 minutes) and deletes the download. 262K context; the model card says 1M, which was not tested here. |
+| # | Model (CLI id) | Engine | Disk size | GPU share it starts from | DeskDive? | Source & notes |
+|---|---|---|---:|---:|:---:|---|
+| 1 | **Qwen4-35B-A3B** (`qwen4`, default) | `qwen4exp` | 45.9 GB | 12 GB, best from 28 | **Yes** | [`jesdga/Qwen4-35B-A3B-Basalt`](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (`e986e975`). A 34.4 GB download, plus 11.5 GB the engine writes beside it at the first start (a copy of the model's n-gram table, for faster reading of new text). The all-rounder: image input, 262K context or 1M. |
+| 2 | **Qwen4-35B-A3B abliterated** (`qwen4-abliterated`) | `qwen4exp` | 45.9 GB, or 34.4 GB more beside #1 | 12 GB, best from 28 | **Yes** | [`SC117/Qwen4-35B-A3B-abliterated-Basalt`](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-Basalt) (`d0584559`). Reduced refusals, otherwise as #1; the two share the copy of the table. Only 4.2 GB to download when #1 is installed at revision `e986e975`, the one 1.0.0 and 1.1.0 downloaded too; with the older pack of 0.4.1 to 0.5.68 (SHA-256 `82d6bdee...`) it is the whole 34.4 GB. |
+| 3 | **Muse Glimmer 1.5 30B** (`muse`) | `museglimmer` | 19.3 GB | 23.5 GB, best from 24.5 | **Yes**, slower | [`jesdga/Muse-Glimmer-1.5-Basalt`](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt) (`cc9927ff`). Dense 30B, all in GPU memory; image input (off unless asked for), 262K context or 1M. |
+| 4 | **Mistral 5 Nano Preview** (`mistral5`) | `mistral5` | 59.2 GB | 16 GB, best from 32 | **Yes**, slower | [`jesdga/Mistral-5-Nano-Basalt`](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) (`3a568342`). 95B in all; about half of its experts are read from RAM and the SSD on a 64 GB laptop. Image input (off unless asked for): @@M5_PICTURE_RANGE@@ s to read each picture or screenshot. |
+| 5 | **Nemotron-Labs Cascade-3 30B A3B** (`cascade3`) | `nemotronh` | 19.7 GB (85 GB while it is made) | 12 GB, best from 24 | **No (text-only)** | [`nvidia/Nemotron-Labs-Cascade-3-30B-A3B`](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) (`69f8b672`, [OpenMDW-1.1](https://openmdw.ai/license/1-1/)). Mamba-2 + MoE, all in GPU memory. The installer downloads 63.2 GB of BF16, converts it here (about 8 minutes) and deletes the download. 262K context; the model card says 1M, which was not tested here. |
+| 6 | **Qwen3.8-27B** (`qwen38-27b`) | `qwen35` | 21.1 GB | 30 GB with 131K of context, 34.5 GB with 262K | Not tested | [`jesdga/Qwen3.8-27B-Basalt`](https://huggingface.co/jesdga/Qwen3.8-27B-Basalt) (`531b0d26`), from QUASAR's NVFP4 checkpoint. Dense 27B, all in GPU memory; image input, 262K context. |
+
+The menu names a model that does not fit your GPU's share of memory, and the installer asks before it downloads one. Below the
+"best" figure a part of the model runs from RAM or the SSD, or the context is smaller
+([figures](docs/arm64.md#the-share-on-an-n1x-laptop); smaller shares were imitated on our 64 GB laptop).
 
 ### One step (interactive installer)
 
-1. Download `emerald-v1.2.0-windows-arm64.zip` from [Releases](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.2.0)
-   and unzip it somewhere you want to keep it. The executables are not code-signed, so Windows may ask you to confirm
-   ("More info", then "Run anyway").
+1. Download `emerald-v1.3.0-windows-arm64.zip` from [Releases](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0)
+   and unzip it somewhere you want to keep it, in a folder that OneDrive does not back up. The executables are not code-signed, so
+   Windows may ask you to confirm ("More info", then "Run anyway"). With Smart App Control on, or under a company rule that allows
+   only signed programs, there is no such button: see "Unsigned programs" in `installer\INSTALL.txt`.
 2. Open the unzipped folder, then `installer`, and double-click **`Install Emerald.cmd`**. No administrator rights are needed.
 3. At the prompt:
    - **Pick your models** (press Enter for `1` = Qwen4-35B-A3B, or type `1,3` for Qwen4 and Muse, or `all`).
    - **Choose whether to set up DeskDive** (`[y/N]`). It needs a model that can see; the installer says so when none is picked.
    - With more than one model, **choose the home model**: it is loaded at the start and answers requests that name no model, or a
-     name the server does not know. A request that names another installed model loads that one (7 to 17 seconds).
-   - **Advanced settings** (`[y/N]`): context size (262K or 1M), image input, and the size of the conversation cache on disk.
-4. When it says "Emerald is installed", open the Start Menu, find the **Emerald** folder and click **Start Emerald** (and
-   optionally **Start DeskDive** if you enabled it). The API is at `http://127.0.0.1:8080/v1` and the web UI at
-   `http://127.0.0.1:8080/`.
+     name the server does not know. A request that names another installed model loads that one (@@SWAP@@ seconds).
+   - **Advanced settings** (`[y/N]`): context size (262K or 1M), image input, video input (a download of 57 MB), the size of the
+     conversation cache on disk, and the minutes without a request before the model is unloaded (30). While a model is loaded, the
+     screen stays on.
+   - An answer the installer does not understand is asked again. Yes and no can also be typed as ja, oui, si, nein or non, and `quit`
+     stops with nothing changed.
+4. "Emerald is installed." in green means that every check passed: open the Start Menu, find the **Emerald** folder and click
+   **Start Emerald** (and optionally **Start DeskDive** if you enabled it). "Emerald is not ready yet" names what failed and what to do.
+   The API is at `http://127.0.0.1:8080/v1` and the web UI at `http://127.0.0.1:8080/`. If another program uses port 8080, the
+   installer takes the next free port and shows the address.
 
-The installer checks the computer (Windows on Arm, NVIDIA driver, RAM, GPU memory share, disk space for what you picked), adds
-NVIDIA's cuBLAS DLLs to `bin\` (downloaded from NVIDIA and checked against a pinned SHA-256), builds the Python environment with
-`uv sync --locked --group installer` (downloading a pinned, checksummed `uv` if you have none), downloads each model at a pinned
-Hugging Face revision (a cut-off download goes on where it stopped) and compares it with its pinned SHA-256, writes
-`basalt_config.json` (and `deskdive.toml`), runs `basalt.exe doctor`, `basalt.exe config check` and `deskdive.exe self-check`, and adds
-Start Menu shortcuts (**Start Emerald**, **Stop Emerald**, **Uninstall Emerald**, and **Start DeskDive** if you enabled it). Its last
-screen lists the exact model names for API requests.
+The installer checks the computer first: Windows on Arm, the NVIDIA driver (616.41 or newer), whether `basalt.exe` can use the GPU, RAM,
+whether the models you picked fit the GPU's share of memory, page file, disk space, port, and whether the folder is in OneDrive. It stops
+before the download when Emerald cannot run. Then it adds NVIDIA's cuBLAS DLLs to `bin\` (downloaded from NVIDIA and checked against a
+pinned SHA-256), builds the Python environment with `uv sync --locked --group installer` (with your `uv` if it is 0.13.8 or newer and
+built for Arm, else with a pinned, checksummed one of its own), downloads each model at a pinned Hugging Face revision and compares it
+with its pinned SHA-256, writes `basalt_config.json` (and `deskdive.toml`), runs `basalt.exe doctor`, `basalt.exe config check` and
+`deskdive.exe self-check`, and adds Start Menu shortcuts (**Start Emerald**, **Stop Emerald**, **Uninstall Emerald**, and **Start
+DeskDive** if you enabled it). Its last screen lists the exact model names for API requests, and says when an idle model is unloaded.
+It uses the proxy set in Windows or in `HTTPS_PROXY`, and the certificates installed in Windows.
 
-**Run it again at any time** to add a model, change a setting or finish a cut-off download. Installed models stay installed, and
+**Run it again at any time** to add a model, change a setting or finish a cut-off run: it lists what you had chosen, and downloads go on where they stopped. Installed models stay installed, and
 a setting you changed by hand in `basalt_config.json` or `deskdive.toml` stays as you set it; the file it replaces is kept as
-`<name>.bak-<time>`. **To update**, unzip the new version into a new folder and bring your packs along (`-Source <old folder>\models -Link`, below),
+`<name>.bak-<time>`. **To update**, stop Emerald, unzip the new version into a new folder and bring your packs along (`-Source <old folder>\models -Link`, below),
 or unzip it over the old folder and run the installer, which puts your models back into the configuration. Unzipping over it replaces
 `basalt_config.json`: copy that file first if you changed it by hand.
 
@@ -175,12 +192,15 @@ powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Models qwen4,mus
 
 | Option | Effect |
 |---|---|
-| `-Models <list>` | comma-separated ids (`qwen4`, `qwen4-abliterated`, `muse`, `mistral5`, `cascade3`, or `all`) |
+| `-Models <list>` | comma-separated ids (`qwen4`, `qwen4-abliterated`, `muse`, `mistral5`, `cascade3`, `qwen38-27b`, or `all`) |
 | `-RemoveModel <list>` | stop serving a model; its pack stays in `models\` |
 | `-HomeModel <id>` | the model that is loaded at the start |
 | `-Context 1m` / `262k` | the context of Qwen4, Qwen4 abliterated and Muse |
-| `-Vision` / `-NoVision` | image input; on by default for the two Qwen4 (0.9 GB of RAM), off for Muse (1.6 GB) and Mistral 5 (3.1 GB) |
-| `-DiskCacheGiB <n>` | conversation cache on disk, per model (8; 32 with Qwen4 at 1M) |
+| `-Vision` / `-NoVision` | image input; on by default for the two Qwen4 and Qwen3.8-27B, off for Muse and Mistral 5. From the first picture on it takes RAM (0.9 GB with Qwen4, 1.7 with Muse, 3.3 with Mistral 5), until 10 minutes pass without one; with Qwen3.8-27B 0.9 GB from the start |
+| `-WithVideo` | video input for the two Qwen4, Muse and Qwen3.8-27B: downloads five libraries of FFmpeg 9.1 (57 MB, LGPL) into `bin\` |
+| `-DiskCacheGiB <n>` | conversation cache on disk, per model. Default: 32 or 16 where all models together take at most an eighth of the free space, else 8; at least 32 with Qwen4 at 1M |
+| `-IdleMinutes <n>` | minutes without a request before the home model, or the only one, is unloaded, so that the screen can turn off (30 in a new configuration; 0: never) |
+| `-Port <n>` | the server's port |
 | `-DeskDive` / `-NoDeskDive` | DeskDive on or off, without the question; `-DeskDiveModel <id>` and `-DeskDiveMode standard` / `step_confirm` choose its model and mode |
 | `-NonInteractive` | no questions (Qwen4 when nothing is installed or named, no DeskDive unless asked for) |
 | `-DryRun` | print what each step would do; change nothing |
@@ -189,9 +209,13 @@ powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Models qwen4,mus
 | `-ResetConfig` | write `basalt_config.json` anew, without your changes (kept as a `.bak-` file) |
 | `-Verify` | hash the installed packs again |
 | `-Autostart` | start Emerald when you sign in to Windows |
+| `-ForceDownloadUv` | use the installer's own `uv`, not the one on `PATH` |
+| `-IgnoreChecks` | go on although a model does not fit your GPU's share or `basalt.exe` did not start in step 1. It does not help with an old driver or another GPU |
+
+The exit code is 0 when all is well, 1 when the installer stopped, and 2 when everything is in place but a check failed.
 
 `installer\INSTALL.txt` has the same steps in plain words. **Uninstall Emerald** in the Start Menu removes the shortcuts,
-`deskdive.toml`, `.venv`, the downloaded `uv` and the cuBLAS DLLs, asks before deleting model packs and their `.ngram` copies, and
+`deskdive.toml`, `.venv`, the downloaded `uv`, the cuBLAS DLLs and FFmpeg's libraries, asks before deleting model packs and their `.ngram` copies, and
 names what it leaves outside the folder: the conversation cache in `%USERPROFILE%\.cache\basalt` and DeskDive's own state in
 `%USERPROFILE%\.config\deskdive`.
 
@@ -201,9 +225,9 @@ names what it leaves outside the folder: the conversation cache in `%USERPROFILE
 your screen, moves the mouse and types. It is bundled as `bin\deskdive.exe`, built for ARM64 from its `v0.4.1` source; no Rust
 toolchain is needed.
 
-- **Which models work with it:** the four that can see: **Qwen4-35B-A3B** and its abliterated variant (the fastest: they answer
-  without thinking first), **Muse Glimmer 1.5** (slower, it thinks briefly before every step) and **Mistral 5 Nano** (slow, 15 to
-  19 s to read each screenshot). **Cascade-3** is text-only and does not work.
+- **Which models work with it:** **Qwen4-35B-A3B** and its abliterated variant (the fastest), **Muse Glimmer 1.5** (slower) and
+  **Mistral 5 Nano** (slower, @@M5_PICTURE_RANGE@@ s to read each screenshot, and it thinks briefly before every step). **Cascade-3** is text-only and does
+  not work. **Qwen3.8-27B** was not tested with it.
 - **What the installer sets up:** `deskdive.toml`, pointed at Emerald on this computer; image input for the model DeskDive uses,
   which becomes the home model unless you chose another (a model that is not is unloaded after a minute's pause); the **Start DeskDive** shortcut; and
   the command that prints the MCP configuration (`bin\deskdive.exe --config deskdive.toml mcp --print-config`).
@@ -214,7 +238,7 @@ toolchain is needed.
 
 ### Alternative: set it up by hand
 
-1. Download and unzip `emerald-v1.2.0-windows-arm64.zip`.
+1. Download and unzip `emerald-v1.3.0-windows-arm64.zip`.
 2. Add NVIDIA's cuBLAS library, which the engine loads at start. Download `libcublas` (`13.8.0.4`, CUDA 13.4.2) from
    <https://developer.download.nvidia.com/compute/cuda/redist/libcublas/windows-arm64/> and copy `cublas64_13.dll` and
    `cublasLt64_13.dll` from its `bin\arm64` folder into `bin\`, beside `basalt.exe`.
@@ -227,11 +251,14 @@ toolchain is needed.
    .venv\Scripts\hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --revision e986e975935d96b01f491dd9f9bf4ca9dce112d5 --local-dir models
    ```
 
+   On a network that replaces website certificates with its own, use `uv sync --system-certs --locked --group installer`.
+
    Other tested packs:
    - **Muse Glimmer 1.5 30B (19.3 GB):** `.venv\Scripts\hf download jesdga/Muse-Glimmer-1.5-Basalt Muse-Glimmer-1.5-30B-NVFP4.basalt --revision cc9927ff66a17699b784c3840ca2537e61a841d3 --local-dir models` (preset: `basalt_config.muse.json`)
    - **Mistral 5 Nano Preview (59.2 GB):** `.venv\Scripts\hf download jesdga/Mistral-5-Nano-Basalt Mistral-5-Nano-Preview-MXFP4.basalt --revision 3a5683425369909fd2b9cb48fb8793567c6e156b --local-dir models` (preset: `basalt_config.mistral5.json`)
    - **Nemotron-Labs Cascade-3 30B A3B (text-only, 19.7 GB converted from 63.2 GB of BF16; 85 GB of disk meanwhile):**
      `.venv\Scripts\python.exe -I installer\cascade3-fetch.py nvidia/Nemotron-Labs-Cascade-3-30B-A3B 69f8b672dd1512d2c3025183798d2276ef400c52 . models\Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt` (preset: `basalt_config.cascade3.json`)
+   - **Qwen3.8-27B (21.1 GB):** `.venv\Scripts\hf download jesdga/Qwen3.8-27B-Basalt Qwen3.8-27B-QUASAR-NVFP4.basalt --revision 531b0d26ccfb8d144b46d81a4f6ed295e75098b9 --local-dir models` (preset: `basalt_config.qwen38-27b.json`)
 
    Expected Qwen4-35B-A3B file: `34,384,266,513` bytes, SHA-256 `09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0`
    (earlier revision `8d5b2768`, SHA-256 `82d6bdee...`, also works unchanged).
@@ -248,8 +275,8 @@ If Windows reports that `MSVCP140.dll` or `VCRUNTIME140.dll` is missing, install
 [Visual C++ Redistributable for ARM64](https://aka.ms/vc14/vc_redist.arm64.exe). The download's presets are documented under
 [Configuration](#configuration).
 
-If a model does not load, or Emerald stops, although memory looks free: Windows counts GPU memory against RAM plus page file. Let Windows manage the size
-of the page file and keep space free on that drive.
+If a model does not load, or Emerald stops, although memory looks free: let Windows manage the size of the page file and keep space
+free on that drive. The engine's log says at every start how much of RAM plus page file (the commit charge) is free.
 
 ### Alternative: Abliterated Qwen4-35B-A3B (`SC117`)
 
@@ -298,8 +325,9 @@ revision `d0584559`).
   - **Reasoning effort:** Qwen4's native `qwen4` chat protocol defaults to `reasoning_effort = high`, which matches SC117's
     lowest-refusal operating point (`0.0%` refusal across 40 bilingual prompts with zero loops, vs `10.0%` with thinking off).
   - **Measured N1X config options on `SC117`** (RTX Spark N1X, 36.5 GiB GPU share, `basalt-bench --seed 42`, `15.0 s` `4×262K`
-    cold start, `100%` bit-exact `--spec 0` parity for both `dflash2` and `mtp`). These are 1.0.0's figures, with the n-gram table
-    in GPU memory; since 1.1.0 this configuration leaves it on the SSD ([why](#64-row-windows-table-placement-and-fixes-110)):
+    cold start, `100%` bit-exact `--spec 0` parity for both `dflash2` and `mtp`). These are 1.0.0's figures, from before `"spec": 64`.
+    With `"drafter": "mtp"` set `"spec": 32` beside it: with 64, which the configurations set today, that drafter's proposals are
+    not used, and new text ran at 71 tok/s instead of 189 (measured on the standard pack):
 
     | Config (on `basalt_config.abliterated.json`) | `conv` | `struct` | `prose` | `pp16k` / `pp64k` | Notes |
     |---|---:|---:|---:|---:|---|
@@ -311,10 +339,10 @@ revision `d0584559`).
     | `"route-coprune": "safe"` (`dflash2`, `int8`) | 129.6 | **347.8** | 113.0 | 7,774 | **Opt-in lossy**: +11.7% `struct` (exact 7,230-tok stop) & +4.4% `prose` |
     | `"route-coprune": "safe"` + `"drafter": "mtp"` | **135.8** | 310.7 | 115.8 | 7,428 | **Opt-in lossy**: +3.9% `conv` & +7.0% `prose` while matching DFlash 2 `struct` |
 
-**Coming from 1.0.0, 0.5.68, 0.5.67, 0.4.1, 0.4.0 or 0.3.0:**
+**Coming from 1.2.0, 1.0.0, 0.5.68, 0.5.67, 0.4.1, 0.4.0 or 0.3.0:**
 - If you already have any `.basalt` pack (e.g. the **34.38 GB** `Qwen4-35B-A3B-NVFP4.basalt` with SHA-256 `82d6bdee...` or
-  `09bc931b...`, or `SC117` / Muse / Mistral 5 / Cascade-3 packs), **keep those files** — pass `-Source <your-models-folder> -Link`
-  to `installer\install.ps1` after unzipping `emerald-v1.2.0-windows-arm64.zip` to reuse them without re-downloading. Each is
+  `09bc931b...`, or `SC117` / Muse / Mistral 5 / Cascade-3 / Qwen3.8-27B packs), **keep those files** — pass `-Source <your-models-folder> -Link`
+  to `installer\install.ps1` after unzipping `emerald-v1.3.0-windows-arm64.zip` to reuse them without re-downloading. Each is
   compared with its pinned SHA-256 once. The 4.2 GB delta for the abliterated pack applies only to `09bc931b...`.
 - **Model names:** with more than one model, a request has to name the one it wants, spelled as on the installer's last screen (in any
   case). A name no model has is answered by the home model, and the server's window says so once.
@@ -342,17 +370,17 @@ set "PATH=%CUDA_PATH%\bin;%CUDA_PATH%\bin\arm64;%PATH%"
 
 git clone https://github.com/BenGoldfeder17/Emerald emerald
 cd emerald
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh" -DCMAKE_CUDA_ARCHITECTURES=121 ^
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DBASALT_MODELS=qwen35;qwen4exp;museglimmer;mistral5;nemotronh" -DCMAKE_CUDA_ARCHITECTURES=121 ^
   "-DCMAKE_CUDA_COMPILER=%CUDA_PATH%/bin/nvcc.exe" "-DCUDAToolkit_ROOT=%CUDA_PATH%" ^
   "-DCUDAToolkit_LIBRARY_DIR=%CUDA_PATH%/lib/arm64"
 cmake --build build -j 6
 ```
 
-The four-engine build takes about 15 to 25 minutes and the executables land in `bin\` (pass a subset such as
+The five-engine build takes about 15 to 25 minutes and the executables land in `bin\` (pass a subset such as
 `-DBASALT_MODELS=qwen4exp` for a faster single-model build). Two settings make it an Emerald N1X build:
 
 - `-DCMAKE_CUDA_ARCHITECTURES=121` builds for compute capability 12.1 (the default, 120, is Basalt's desktop RTX 50 target).
-- `-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh` builds all four model engines shipped in Emerald 1.2.0.
+- `-DBASALT_MODELS=qwen35;qwen4exp;museglimmer;mistral5;nemotronh` builds all five model engines shipped in Emerald 1.3.0.
 
 Then, in the same command prompt (it has the CUDA libraries on its path), set up the server's Python environment (`pyproject.toml` / `uv.lock`), download one or more packs and start:
 
@@ -379,7 +407,8 @@ The repository's default `basalt_config.json` is the Qwen4-35B-A3B configuration
       "kv": "int8",
       "fit-max-tokens": true,
       "max-running": 4,
-      "embedding-gpu": true
+      "embedding-gpu": true,
+      "idle-unload": 1800
     }
   ],
   "engine": {
@@ -398,44 +427,52 @@ The repository's default `basalt_config.json` is the Qwen4-35B-A3B configuration
 - **Context and conversations:** `max-context` is the context of one conversation and `max-running` the number of
   conversations served at once. The memory for them grows as they are used: about 700 MiB of GPU memory per 70,000 tokens
   held on Qwen4.
+- **An idle model:** `idle-unload` is the number of seconds without a request after which the model is unloaded. While it is loaded, the
+  screen stays on. Leave the key out to keep it loaded.
 - **Windows RAM:** this source keeps no copy of the model's experts in RAM when all of them fit in GPU memory, which they
-  do on the N1X for Qwen4, Muse Glimmer 1.5, and Cascade-3. `resident-budget-gib` caps the RAM expert copy where one is
+  do on the N1X for Qwen4, Muse Glimmer 1.5, Cascade-3 and Qwen3.8-27B (dense, so it has to fit whole). `resident-budget-gib` caps the RAM expert copy where one is
   needed (such as Mistral 5 Nano, which streams cold experts from RAM and SSD) and does nothing when all experts fit in VRAM.
   Do not raise `ram-reserve-mib` towards the free RAM: the engine also uses it as a floor while serving and holds requests
   back when free RAM is below it.
 - **Rewrites and edits:** `"spec": 64` is enabled by default on Qwen4 and Muse presets for wide lookup windows
   ([1.1.0](#64-row-windows-table-placement-and-fixes-110)); new text is not affected.
 - **The n-gram table (Qwen4):** with `"ple-io"` unset the engine places it automatically (GPU memory, or the SSD where the
-  conversations this config allows would need the room). When left on the SSD on Windows, `--ple-file auto` (default in 1.2.0)
-  creates `<model>.ngram` once so row reads bypass the OS file cache (**+21–34%** cold first-sight prompt reads). Set
-  `"ple-file": "off"` to skip the sidecar copy, or `"ple-io": "vram"` / `"direct"` to pin placement.
+  conversations this config allows would need the room). When left on the SSD on Windows, `--ple-file auto` (default)
+  creates `<model>.ngram` once so row reads bypass the OS file cache (**+21–34%** cold first-sight prompt reads); models of one folder
+  that hold the same table, such as Qwen4 and its abliterated variant, share that copy. While GPU memory is free, the engine also keeps
+  the table there. Other GPU programs find about 2 to 3 GiB free at first; when they take memory, the table makes more room within a
+  second. Set `"ple-file": "off"` to skip the sidecar copy, or `"ple-io": "vram"` / `"direct"` to pin placement; `"direct"` also
+  leaves the free GPU memory alone.
 - **Shipped presets:** `basalt_config.json` (Qwen4 262K), `basalt_config.abliterated.json` (SC117 Qwen4 262K),
   `basalt_config.long-context.json` (Qwen4 1M, `nvfp4` K/V), `basalt_config.muse.json` (Muse Glimmer 1.5 262K),
   `basalt_config.muse.long-context.json` (Muse 1M, `int8` K/V and A16 prompts: closer to the model, prompts read 15 to 30% slower),
   `basalt_config.mistral5.json` (Mistral 5 Nano 262K, `fp8` K/V), `basalt_config.cascade3.json` (Cascade-3 262K, `fp16` K/V),
+  `basalt_config.qwen38-27b.json` (Qwen3.8-27B 262K, `int8` K/V; it needs a GPU share of 34.5 GB),
   `basalt_config.128gb.json` (Qwen4 for a machine with 128 GB, not run on one), and
-  `basalt_config.qwen4-muse.json` (Qwen4 and Muse behind one server, `"home-model": "Qwen4-35B-A3B"`). For one model the installer
-  writes the same settings as that model's preset, plus image input for the two Qwen4.
+  `basalt_config.qwen4-muse.json` (Qwen4 and Muse behind one server, `"home-model": "Qwen4-35B-A3B"`). On a 64 GB laptop the
+  installer writes the same settings as that model's preset for one model, plus image input for the two Qwen4 and Qwen3.8-27B, and a disk
+  cache by the free space. With a larger or smaller GPU share it adapts them ([the share](docs/arm64.md#the-share-on-an-n1x-laptop)).
 - **A key the engine does not know stops the start.** `bin\basalt.exe --list-flags` prints the options a build accepts,
   `bin\basalt.exe config check basalt_config.json` checks a config file and the model files it names without loading one (a
   missing or cut-off pack, a damaged header, a setting or K/V format the model does not take, two models that would share a cache
   folder; the weights are not checked), and `bin\basalt.exe doctor --config basalt_config.json`
   checks the driver, GPU, Python environment, cuBLAS libraries and the config's port.
 - **Everything else:** Basalt's [configuration](docs/configuration/index.md), [Qwen4-35B-A3B](docs/models/qwen4-35b-a3b.md),
-  [Muse Glimmer 1.5](docs/models/museglimmer.md), [Mistral 5 Nano](docs/models/mistral5.md), and
-  [Nemotron-Labs Cascade-3](docs/models/nemotronh.md) pages.
+  [Muse Glimmer 1.5](docs/models/museglimmer.md), [Mistral 5 Nano](docs/models/mistral5.md),
+  [Nemotron-Labs Cascade-3](docs/models/nemotronh.md) and [Qwen3.8-27B](docs/models/qwen38-27b.md) pages.
 
 ## What Emerald adds to Basalt
 
 ### Options for the N1X
 
-Each is a command-line flag and, without the dashes, a key in the config. Both are off unless set; Emerald's presets set `gpu-wait` to
-`lazy`, and `embedding-gpu` for Qwen4.
+Each is a command-line flag and, without the dashes, a key in the config. Emerald's presets set `gpu-wait` to `lazy`, and
+`embedding-gpu` for Qwen4 and Qwen3.8-27B. Without a configuration, a start on an integrated GPU under Windows chooses by itself:
+`gpu-wait` `lazy`, 4 GiB of RAM left to Windows, and copy windows of 64 tokens for Qwen4 with its DFlash 2 drafter and for Muse.
 
 | Option | What it does | Measured on the N1X |
 |---|---|---|
-| `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. Other modes: `auto` (default), `spin`, `yield`, `block`. | Qwen4-35B-A3B: the engine's processes use 0.55 of a core while generating instead of 1.06, with the same text at temperature 0; code is 2% slower (194 against 198 tok/s, before the later kernel stack). |
-| `--embedding-gpu` | Qwen4-35B-A3B (one GPU, added in [PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5)): keeps the 515 MiB Q8_0 token embedding in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | On a 32 GiB GPU share (4 slots, 262,144 context, `--kv nvfp4`, `--ple-io direct`): GPU memory after start 23,066 to 23,578 MiB, decode 193 tok/s (1 request) and 250–253 (2 requests) vs 193–194 and 255 without it (within run-to-run spread), identical text at temperature 0. On borderline GPU shares (~34–37 GiB) using auto `--ple-io vram`, check that the extra 515 MiB does not push the n-gram table back to SSD. |
+| `--gpu-wait lazy` | The CPU thread that waits for the GPU sleeps through most of each wait and spins only at the end. The default with an integrated GPU on Windows. Other modes: `auto` (the default elsewhere), `spin`, `yield`, `block`. | Qwen4-35B-A3B: the engine's processes use 0.55 of a core while generating instead of 1.06, with the same text at temperature 0; code is 2% slower (194 against 198 tok/s, before the later kernel stack). Qwen3.8-27B: 0.35 to 0.44 of a core instead of 0.98 to 0.99. |
+| `--embedding-gpu` | Qwen4-35B-A3B (one GPU, added in [PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5)) and Qwen3.8-27B: keeps the token embedding (515 MiB, with Qwen3.8-27B 2.4 GiB) in GPU memory instead of page-locked system RAM, which leaves that much more RAM to Windows. | On a 32 GiB GPU share (4 slots, 262,144 context, `--kv nvfp4`, `--ple-io direct`): GPU memory after start 23,066 to 23,578 MiB, decode 193 tok/s (1 request) and 250–253 (2 requests) vs 193–194 and 255 without it (within run-to-run spread), identical text at temperature 0. On borderline GPU shares (~34–37 GiB) using auto `--ple-io vram`, check that the extra 515 MiB does not push the n-gram table back to SSD. |
 
 ### Experimental options
 
@@ -444,54 +481,93 @@ Off by default (zero overhead and identical output unless passed on the command 
 | Option | What it does | Notes |
 |---|---|---|
 | `--loop-adapter PATH` (`--loop-passes N`) | Qwen4-35B-A3B (experimental, from [PR #1](https://github.com/BenGoldfeder17/Emerald/pull/1) / Basalt `#1845`): loads a looped-adapter `.safetensors` + `.json` checkpoint (such as [`sliderforthewin/Looped-Qwen4-35B-A3B`](https://huggingface.co/sliderforthewin/Looped-Qwen4-35B-A3B)) and repeats core layers 12–27 `N` times per token (`2` = 56 visits, `3` = 72 visits) using the resident weights. | Can be passed directly to `basalt.exe serve --config basalt_config.json --loop-adapter PATH --loop-passes 2` or under `"engine"` / `"models"` in `basalt_config.json`. See [`docs/precision/looped-adapter.md`](docs/precision/looped-adapter.md). |
-| `--route-coprune [safe\|K:W[:P]]` | Qwen4-35B-A3B (**opt-in lossy**, default off; from Basalt `#2246`): core-anchored window-coherent MoE expert pruning in multi-token verify windows. Keeps each token's top `K` core experts plus experts already activated by other tokens in the window for free, dropping low-mass single-token orphans and L1-renormalizing. | Measured on N1X (`safe` = `4:0.16:2`): **`conv` 150.2 (+12.4%)**, **`struct` 334.4 (+12.0%, exact 7,230-token stop)**, `prose` 108.6 (-5.0%). Best on wide verify windows (`T=5..8`) and structured/code generation. |
+| `--route-coprune [safe\|K:W[:P]]` | Qwen4-35B-A3B (**opt-in lossy**, default off; from Basalt `#2246`): core-anchored window-coherent MoE expert pruning in multi-token verify windows. Keeps each token's top `K` core experts plus experts already activated by other tokens in the window for free, dropping low-mass single-token orphans and L1-renormalizing. It prunes steps of up to 32 tokens; the wider copying steps run exact. | Measured on N1X (`safe` = `4:0.16:2`): **`conv` 150.2 (+12.4%)**, **`struct` 334.4 (+12.0%, exact 7,230-token stop)**, `prose` 108.6 (-5.0%). Best on wide verify windows (`T=5..8`) and structured/code generation. |
 | `--drift-guard [d30\|d55\|D_max]` | **Opt-in lossy**, default off (from Basalt `#2262`): bounded-deficit greedy speculative verifier with a bidirectional Red-Zone shield protecting digits, operators, indentation, negations, and `<tool_call>` spans. | Sampled requests, JSON/tool calls, grammar, and `logit_bias` stay strictly exact. Composes with `--route-coprune` on greedy workloads. |
+
+### Known issues worked off, and Qwen3.8-27B (1.3.0)
+
+Figures marked "during development" come from the builds of the single changes, not from the release.
+
+**Mistral 5 Nano**
+- Experts that are not in GPU memory are read from the SSD directly into page-locked memory, neighbours as one read, and a
+  prompt of up to 4,096 tokens reads only the experts it needs. System prompt, pictures and question share one pass. The times
+  are in the [table above](#speed-on-the-n1x). A question about a document that was read before starts after @@M5_SECOND@@ s
+  when it is short (under 64 tokens), else after about 3.
+- The GPU computes the experts that lie in Windows' memory, so writing takes about @@M5_CORES@@ CPU cores instead of 12, and an
+  expert that changes its place no longer changes the text. A chat that is continued, or a second question about a document, can
+  still be worded differently than a read from the start ([details](docs/models/mistral5.md)).
+- Other replies go on writing while a prompt is read: beside a 62,020-token prompt the longest pause of two replies was 0.8 s
+  instead of 10.1, and that prompt's answer began after 44 s instead of 53 (one run each, during development).
+
+**Qwen4-35B-A3B**
+- A new chat about the same document goes on from a state saved near the end of the first message. This works for messages of
+  2,048 tokens or more, when the first question after the document was shorter than about 2,000 tokens (about 240 in a message
+  under 8,192).
+- The lookup table is read into GPU memory that is free, and gives it back when a conversation, a prompt or another program
+  needs it.
+- A long read lets other replies write between two layers: the longest silence was 0.4 s instead of 1.1 to 1.7. In exchange a
+  prompt of about 12,000 tokens starts its answer 0.35 s later while others write (during development).
+- What one request copied no longer sets the speed of the next: a file rewrite right after a request whose copies kept breaking
+  ran at 873 to 922 tok/s instead of 763 to 829 (during development).
+- 1.2 GiB less of Windows' RAM is locked for reading and drafting.
+
+**Muse Glimmer 1.5**
+- `none` turns thinking off: 36 of 36 short questions right, with 88 tokens instead of 2,403. For problems with several steps
+  ask for `low` ([why](docs/known-issues.md#muse-off)).
+- The server gives the text of the command line: 11 of 11 chat prompts, against 2 of 11 in 1.2.0. So its replies differ from
+  1.2.0's.
+- Long documents are read faster (66,345 tokens in 26.9 s instead of 31.6), and `<|`, `<image>` and `<video>` in your text
+  arrive as written.
+
+**Cascade-3**
+- While one request returns a file, short replies beside it finish sooner, and the file takes about twice as long
+  ([figures](docs/models/nemotronh.md)). The rule holds for the other models too.
+- Accuracy is now measured on texts of up to 16,384 tokens: the same top token as NVIDIA's BF16 model at 100.0% of positions in
+  edited files, 88.9% in an essay, 98 to 99.9% in code, a table and JSON, 90.7% in program files and 82.7% in prose
+  ([table](docs/models/nemotronh.md#quality)). The essay, code, table and JSON were written by the converted model itself, which
+  flatters it.
+- With tools and `max_tokens` below 128 a short ready-made thought replaces its own, so that the call still fits.
+
+**Qwen3.8-27B** (`qwen35`) runs again, with its own preset: the replies of 0.5.68 in all 13 requests compared, prompts of up to
+246,197 tokens, four requests at once, pictures and tools ([page](docs/models/qwen38-27b.md)).
+
+**Server, all models**
+- A limit on thinking falls on its own token. On Cascade-3, 0 of 45 repeats of a request differed, against 11 of 45 in 1.2.0.
+- A `json_schema` format is shown to Muse, Qwen4, Cascade-3 and Qwen3.8-27B, so units and formats described in it count. Of 50
+  test values, right before and now: Qwen4 10 and 50, Cascade-3 6 and 48, Muse 7 and @@MUSE_SCHEMA@@, Qwen3.8-27B 9 and 50.
+- A system message in the middle of a chat keeps its role. `"properties": {}` in a schema allows any keys. A tool call cut by
+  `max_tokens` is no longer sent as text or as a whole call. A picture that can no longer be read is left out with a note.
+- A long chat with a short new message is answered before a new long prompt. A reply paused for a read of more than five minutes no
+  longer ends the engine. A saved conversation is no longer thrown away because GPU memory is full.
+- With two models in use, a few short requests for the loaded one go first, so that not every request costs a change.
+- RAM for restart points and for reading pictures is taken when it is first needed: after a start Windows had about 2.2 GiB more
+  with Qwen4, 1.0 with Cascade-3, 0.9 with Muse and 0.65 with Mistral 5 (during development, before the change on Qwen4 above).
+- When Windows refuses memory for a saved conversation or a picture, Emerald goes on without it.
+
+**Installer:** the checks and options in the [quick start](#quick-start-prebuilt-130), sign-in to a proxy, Windows'
+certificates, a choice of settings by GPU share and RAM, and a run that was cut off goes on with your choices.
+
+**Removed:** `relaxed-drafting` and `dump-final-r`, which nothing in the engine read. A configuration that still has them
+starts, with a warning.
 
 ### Multi-model installer, DeskDive, and new engines (1.2.0)
 
-- **Rebased onto Basalt `0.10.0`** (`d59294d97`, 2026-12-19) and built with all four tested engines
-  (`qwen4exp;museglimmer;mistral5;nemotronh`). Several models can share one server, one loaded at a time: a request loads the model
+- **Rebased onto Basalt `0.10.0`** (`d59294d97`, 2026-12-19) with four engines. Several models can share one server, one loaded at a time: a request loads the model
   it names, and the `home-model` comes back when another one has been idle for a minute or did not load.
-
-What 1.2.0 does on the laptop above with the configuration the installer writes for each model (22 December 2026, one run, with
-thinking turned off in the request, where Muse and Mistral 5 still think briefly; essay at temperature 0.4, the rest at 0):
-
-| | Ready | GPU memory | Essay | Code | File rewrite (Python / C++) | Cold read, 8,419 to 8,891 tokens | Four code requests at once |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **Qwen4-35B-A3B** | 25.3 s | 23,249 MiB | 92 tok/s | 208 tok/s | 794 / 838 tok/s | 1.7 s (5,208 tok/s) | 495 tok/s |
-| **Qwen4-35B-A3B abliterated** | 20.3 s | 23,249 MiB | 109 tok/s | 244 tok/s | 775 / 826 tok/s | 1.8 s (4,886 tok/s) | 492 tok/s |
-| **Muse Glimmer 1.5 30B** | 12.9 s | 19,487 MiB | 38 tok/s | 89 tok/s | 409 / 443 tok/s | 3.0 s (2,798 tok/s) | 148 tok/s |
-| **Mistral 5 Nano Preview** | 17.3 s | 32,489 MiB | 41 tok/s | 36 tok/s | 106 / 118 tok/s | 14.9 s (566 tok/s) | 107 tok/s |
-| **Cascade-3 30B A3B** | 9.2 s | 20,477 MiB | 75 tok/s | 87 tok/s | 523 / 640 tok/s | 1.9 s (4,803 tok/s) | 225 tok/s |
-
-The file rewrite asks for a file of about 200 lines back with three one-line edits. Four of the models returned exactly that file.
-**Cascade-3 did not:** in the Python file it also changed a line nobody asked about, and in the C++ file it left out two of the three
-edits and changed a comment. It does the same without prompt lookup: check what it edits. Mistral 5's speed moves with the places of
-its experts (the essay ran at 41 to 56 tok/s in several runs).
-
 - **Muse Glimmer 1.5 30B (`museglimmer`):** the drafter's windows share the reads of the conversation they start from (a 16-row
   window at 200,000 tokens takes 97 ms instead of 123 to 130), narrower windows at depth, tail checkpoints, so another question
   about the same document reads only the question and at most about 2,000 tokens before it, tool calls streamed argument by argument (and a truncated call no longer
   completed with made-up quotes), and `--prompt-a16`, which reads prompts as Meta's recipe does
   ([measurements](docs/models/museglimmer.md#arithmetic)).
 - **Mistral 5 Nano Preview (`mistral5`):** the expert cache sized for the N1X's GPU share, a bounded RAM tier, experts kept on the
-  card by how often they are used, prompt reads through pinned memory (a 67,000-token prompt at 851 tok/s instead of 298),
-  drafting that no longer waits for the expert cache, 16-row copy windows, `--gpu-wait lazy`, and image input. A long prompt
-  costs one pass over the experts on the SSD for every 32,768 tokens (20,000 tokens start in 18 s, 50,000 in 39 s), one of up to
-  1,000 tokens none. The state is kept shortly before a prompt's end (`prompt-cache-tail`), so **a second short question about the same document**
-  starts in 1 to 3 s (600 to 750 tokens), 4 to 5 s (8,400) or 4 s (20,000) instead of 7 to 12, 15 and 18,
-  also while the first answer is still being written. When more than 1,000 tokens are left to read (a question longer than about 750, or a change further
-  up in the document) it takes one pass, 13 to 14 s. A screenshot takes 15 to 19 s to read, the first step of a session about 35 s. **Its text does
-  not repeat at temperature 0 on a 64 GB laptop:** about half of its experts are on the card and the rest are computed by the CPU or
-  read from the SSD, which ones fit on the card is settled at each start, the engine moves them as a conversation
-  goes, and card and CPU round differently ([details](docs/models/mistral5.md)).
+  card by how often they are used, drafting that no longer waits for the expert cache, 16-row copy windows, `--gpu-wait lazy`, image input, and the
+  state kept shortly before a prompt's end (`prompt-cache-tail`), so that a second question about a document does not read it again.
 - **Nemotron-Labs Cascade-3 30B A3B (`nemotronh`):** a new engine for this hybrid of Mamba-2, MoE and attention without positions,
-  and the BF16-to-NVFP4 converter (`tools/convert/checkpoint_nemotronh.py`). All experts are in GPU memory. Text the
+  and the BF16-to-NVFP4 converter (`tools/convert/checkpoint_nemotronh.py`). Text the
   conversation already holds is copied in windows of up to 64 tokens for a request running alone and 16 a request while several run,
   with the same output: a file returned with three edits at 523 to 676 tok/s instead of 77 (four at once: 541 to 604 together
-  instead of 154), new code at 87-98 instead of 78. While one request copies, one that writes beside it runs at 21-22 tok/s instead of 44. `gpu-wait lazy` takes
-  0.36 to 0.38 of a CPU core instead of 1.08. Accuracy against NVIDIA's BF16 model: mean KLD 0.088, the same top token at 86.8% of 1,758
-  positions of short texts ([table](docs/models/nemotronh.md#quality)). With thinking off the model answers for its tools instead of
+  instead of 154), new code at 87-98 instead of 78. `gpu-wait lazy` takes
+  0.36 to 0.38 of a CPU core instead of 1.08. With thinking off the model answers for its tools instead of
   calling them, so the server keeps thinking on for a request that offers tools.
 - **`--ple-file auto` (Qwen4's n-gram table on the SSD):** the first start copies the 11.5 GB table once to `<model>.ngram`, and
   reads of it bypass the Windows file cache. Measured when it was added (2026-12-19, first-sight prompts of 13,000 to 15,000 tokens,
@@ -557,11 +633,14 @@ the card or in the RAM above `ram-reserve-mib`. Otherwise it stays on the SSD an
 | `basalt-bench` `conv` / `struct` / `prose` / `pp16384`, first repetition (the text's rows not read yet) | 138.8 / 306.0 / 102.6 / 7,811 | 127.1 / 295.6 / 92.3 / 6,165 (-8% / -3% / -10% / -21%) |
 | The same, warm repetitions | 137.8 / 303.4 / 104.7 / 7,922 | 137.1 / 302.9 / 103.8 / 8,111 (within 1%; the read +2%) |
 
-So the cost is on text the engine has not seen in this run: its first pass decodes up to 10% slower and a new prompt
-reads up to 21% slower, until the rows it uses are in the row cache; after that, and on rewrites, the two are level.
+In 1.1.0 and 1.2.0 the cost was on text the engine had not seen in this run: its first pass decodes up to 10% slower and a new prompt
+read up to 21% slower, until the rows it uses are in the row cache; after that, and on rewrites, the two were level.
+Since 1.3.0 the table is also read into GPU memory that nobody uses and given back when it is wanted: during development the first word of a new
+7,929-token document came after 1.10 to 1.12 s instead of 1.28 to 1.36, with the same text, and three conversations of 193,000 tokens answered
+together with a code request in 5.9 s (1.2.0: 5.8 s).
 A machine with the RAM or the GPU share to hold both is not touched, and neither is a start whose conversations fit
 beside the table (four of 65,536 tokens: the table goes to GPU memory as before). `"ple-io": "vram"` keeps the table in
-GPU memory whatever the conversations may take, and `"ple-io": "direct"` keeps it on the SSD.
+GPU memory whatever the conversations may take, and `"ple-io": "direct"` keeps it on the SSD and out of the free GPU memory.
 
 **Fixes.**
 
@@ -574,8 +653,7 @@ GPU memory whatever the conversations may take, and `"ple-io": "direct"` keeps i
   against the model's own pick, and the exact continuation then copied the rest: 5 of 60 follow-ups repeated the first
   answer word for word on the build before the fix (the guard's code as in 1.0.0), 0 of 60 after it and 0 of 24 with the
   guard off. The guard now weighs only
-  the drafter's own predictions. `--relaxed-drafting` is read by nothing in this engine (upstream too); it changes no
-  output.
+  the drafter's own predictions.
 - **Long idle conversations.** A conversation sent again from an earlier point now stays in its own slot instead of being
   built a second time, and an idle conversation gives way to a tier (or is dropped where no tier keeps it) before experts
   are pushed into RAM that is not there. The start warns when the conversations at full context will not fit beside the
@@ -586,7 +664,8 @@ GPU memory whatever the conversations may take, and `"ple-io": "direct"` keeps i
 `"kv": "nvfp4"`, the table on the SSD and a 32 GiB disk tier: a 949,417-token conversation read in 204 s, sent again
 answers in under a second, and short requests beside it keep their speed and text. The price of `nvfp4` against `int8` K/V
 is in [the precision page](docs/precision/qwen4-35b-a3b.md). `basalt_config.128gb.json` (in the download since 1.2.0) is for a
-128 GB machine and has not been run: no such machine was at hand.
+128 GB machine. It was loaded and given short requests on a 64 GB laptop, not run on a 128 GB one. From a GPU share of 60 GB on, `-Context 1m`
+in the installer writes the same context, K/V format and number of conversations for Qwen4.
 
 ### Wide lookup windows for rewrites (1.0.0 build of 2026-12-17)
 
@@ -724,8 +803,8 @@ its own:
   ([pull request 450](https://github.com/jesdga95/basalt/pull/450)): Windows and Linux on Arm64 with NEON CPU kernels,
   measured on a 128 GB N1X.
 
-For other Basalt models or Linux, use Basalt itself or one of them. Emerald 1.2.0 ships Qwen4-35B-A3B (standard and
-abliterated), Muse Glimmer 1.5 30B, Mistral 5 Nano Preview, and Nemotron-Labs Cascade-3 30B A3B on Windows; what it adds is
+For other Basalt models or Linux, use Basalt itself or one of them. Emerald 1.3.0 ships Qwen4-35B-A3B (standard and
+abliterated), Muse Glimmer 1.5 30B, Mistral 5 Nano Preview, Nemotron-Labs Cascade-3 30B A3B and Qwen3.8-27B on Windows; what it adds is
 the N1X options and engine work above, measured 64 GB presets, the unified multi-model + DeskDive installer, and the prebuilt
 downloads. It shares no code with either project.
 
@@ -744,8 +823,9 @@ downloads. It shares no code with either project.
   [SC117](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-Basalt)'s verified abliterated pack);
   [Meta](https://huggingface.co/meta-models)'s Muse Glimmer 1.5 30B (`jesdga/Muse-Glimmer-1.5-Basalt`);
   [Mistral AI](https://huggingface.co/mistralai)'s Mistral 5 Nano Preview (`jesdga/Mistral-5-Nano-Basalt`); and
-  [NVIDIA](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B)'s Nemotron-Labs Cascade-3 30B A3B, each under the
-  licence on its model card.
+  [NVIDIA](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B)'s Nemotron-Labs Cascade-3 30B A3B; and Qwen's Qwen3.8-27B
+  (`jesdga/Qwen3.8-27B-Basalt`, from [QUASAR](https://huggingface.co/QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4)'s NVFP4 checkpoint, with
+  [z-lab](https://huggingface.co/z-lab/Qwen3.8-27B-DFlash2)'s DFlash 2 drafter), each under the licence on its model card.
 - **DeskDive** (`v0.4.1`, the optional desktop controller in `bin\deskdive.exe`) is by
   [lymvista](https://github.com/lymvista/DeskDive), under MIT or Apache-2.0. Its licence and the notices of everything linked into
   it are in [THIRD_PARTY_LICENSES.deskdive.txt](THIRD_PARTY_LICENSES.deskdive.txt).
