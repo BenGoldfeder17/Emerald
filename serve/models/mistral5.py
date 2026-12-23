@@ -349,6 +349,7 @@ class Mistral5(Dialect):
     name = "mistral5"
     uses_template_source = False
     stop_texts = (EOS,)
+    thinking_open = THINK             # no prompt writes it: the engine counts a limit on thinking from here (think_cap=)
     reasoning_close = THINK_END
     reasoning_ban = THINK
     call_newlines = 0

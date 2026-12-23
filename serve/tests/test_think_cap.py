@@ -3,6 +3,9 @@ alone or beside other requests, and a reply whose thinking fits is one run, as w
 
 A fake engine behind the real ProcessEngine and Service decodes whole windows, as the engine does. The answer it writes names
 the characters it thought, so a cut one token later is another answer."""
+import importlib
+import inspect
+import pkgutil
 import sys
 import tempfile
 import threading
@@ -10,10 +13,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from serve import models
 from serve.engine import lifeline
 from serve.engine.process import ProcessEngine
 from serve.engine.think_cap import ThinkCap
 from serve.frontend import ChatTemplate
+from serve.models.mistral5 import EOS, THINK, THINK_END, Mistral5
 from serve.models.museglimmer import EOM, EOT, MESSAGE, OWN_TOKENS, ROLE, START, MuseGlimmer
 from serve.prompt import PromptText
 from serve.service import Service
@@ -437,6 +442,58 @@ class TheModelOpensItsThinking(unittest.TestCase):
         text, engine = self.reply("short", 50)
         self.assertEqual(text, {"reasoning": "short", "content": "the answer " * 20})
         self.assertEqual(len(engine.passes), 1)
+
+
+class Mistral5OpensItsThinking(unittest.TestCase):
+    """Mistral 5: the reply begins with [THINK], which no prompt writes. Its limit counts from there, whatever the window."""
+
+    class Tok(ByteTokenizer):
+        SPECIALS = [EOS, THINK, THINK_END, "[TOOL_CALLS]", "[ARGS]"]
+
+    def reply(self, whole, budget, window=16, caps=True):
+        tok = self.Tok()
+
+        def script(text):
+            said = text[len("prompt"):]
+            if THINK_END in said and not whole.startswith(said):        # the server closed it at the limit
+                return f"answer after {len(said.split(THINK_END)[0]) - len(THINK)}{EOS}"
+            return whole[len(said):]
+        engine = TheModelOpensItsThinking.Windows(tok, script)
+        engine.caps_thinking, engine.window = caps, window
+        svc = Service(engine, tok, TheModelOpensItsThinking.Plain(), dialect=Mistral5())
+        events = list(svc.run(tok.encode("prompt"), True, None, 2000, {"reasoning_budget_tokens": budget}, threading.Event()))
+        text = {kind: "".join(e.text for k, e in events if k == "event" and e.kind == kind) for kind in ("reasoning", "content")}
+        return text, engine
+
+    def test_the_cut_is_the_limit_at_every_window(self):
+        thought = "plan and plan again " * 20
+        for window in (1, 7, 16, 64):
+            with self.subTest(window=window):
+                text, engine = self.reply(THINK + thought + THINK_END + "never" + EOS, 50, window)
+                self.assertEqual(text["reasoning"], thought[:49])       # [THINK] counts, as it does for the server
+                self.assertEqual(len(engine.passes[0][1]), 50, "the engine holds nothing past the limit")
+                self.assertEqual(text["content"], "answer after 49")
+        # an engine that does not know the limit is stopped from the server, some tokens late
+        self.assertGreater(len(self.reply(THINK + thought + THINK_END + "never" + EOS, 50, caps=False)[0]["reasoning"]), 49)
+
+    def test_thinking_that_fits_and_an_answer_without_any_are_not_stopped(self):
+        for whole, reasoning in ((THINK + "short" + THINK_END, "short"), ("", "")):
+            with self.subTest(reasoning=reasoning):
+                text, engine = self.reply(whole + "the answer " * 20 + EOS, 50)
+                self.assertEqual(text, {"reasoning": reasoning, "content": "the answer " * 20})
+                self.assertEqual(len(engine.passes), 1)
+
+
+class EveryModelsLimitReachesTheEngine(unittest.TestCase):
+    def test_a_model_that_opens_its_thinking_itself_says_how(self):
+        """Its parser does not start inside the thinking. Without `thinking_open` no pass would carry the limit, and the
+        server would stop the engine late (Service._pass_think_cap)."""
+        for module in pkgutil.iter_modules(models.__path__):
+            for name, dialect in inspect.getmembers(importlib.import_module(f"serve.models.{module.name}"), inspect.isclass):
+                if not issubclass(dialect, models.Dialect) or dialect is models.Dialect:
+                    continue
+                with self.subTest(dialect=name):
+                    self.assertTrue(dialect().parser(True, None).state == "reasoning" or dialect.thinking_open or dialect.thinks_in_blocks)
 
 
 if __name__ == "__main__":
