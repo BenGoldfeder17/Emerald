@@ -2,8 +2,9 @@
 //
 // On an integrated GPU the card's kernels read the machine's RAM as they read their own memory. A layer's visit of the
 // doorbell then copies the experts it needs from the mapped pack into these page-locked places, and the card computes them
-// from there: the CPU copies and computes nothing. The places are one layer's at a time: the next layer rings
-// after the kernels that read them.
+// from there: the CPU copies and computes nothing. The places are one visit's at a time: the next layer rings after the
+// kernels that read them, and so does a layer that needs more experts than there are places, for the rest of them
+// (moe_more). So no expert's rows ever have the CPU's rounding, whatever a window asks for.
 #pragma once
 
 #include "basalt/core/copy_crew.hpp"
@@ -17,23 +18,25 @@ namespace basalt::models::mistral5 {
 
 class ExpertStage {
 public:
-    static constexpr int kSlots = 64;     ///< distinct experts a visit can copy; the CPU pool computes any beyond them
+    static constexpr int kSlots = 64;     ///< experts a visit copies; a layer that needs more takes several visits
     static constexpr int kHelpers = 5;    ///< copying threads beside the doorbell's
 
     ~ExpertStage();
     /// Places for `slots` blobs of `slot_bytes` each; null when the RAM cannot be page-locked for the card.
     static std::unique_ptr<ExpertStage> make(int n_expert, uint64_t slot_bytes, int slots, int helpers);
 
-    /// A visit: begin() empties the table, add() gives expert e a place (false: every place is taken), commit() copies and
-    /// fills the table. The caller answers the bell after commit().
+    /// A layer: begin() forgets the experts of the one before, add() asks for expert e (once each; false: a blob no place takes).
+    /// Then a fill() a visit: it empties the table, copies the next `slots()` experts asked for and writes where they lie
+    /// into the table. True: more of them wait for another. The caller answers the bell after fill().
     void begin();
     bool add(int e, const uint8_t* blob, uint64_t bytes);
-    void commit();
+    bool fill();
 
     /// Mapped [n_expert], as the card reads it: where an expert of the visit lies, 0 for the others.
     const unsigned long long* table() const { return tab_dev_; }
     int slots() const { return slots_; }
     int64_t copied() const { return copied_; }
+    int64_t refills() const { return refills_; }   ///< visits beyond a layer's first
 
 private:
     ExpertStage() = default;
@@ -43,11 +46,18 @@ private:
     int slots_ = 0;
     unsigned long long* tab_ = nullptr;
     unsigned long long* tab_dev_ = nullptr;
+    struct Want {
+        int e;
+        const uint8_t* blob;
+        uint64_t bytes;
+    };
+    std::vector<Want> want_;                     // the layer's experts, those before next_ copied
+    size_t next_ = 0;
     std::vector<int> held_;                      // the visit's experts, by place
     std::vector<core::CopyCrew::Copy> copies_;
     std::vector<const void*> at_;                // the prefetch's ranges
     std::vector<uint64_t> bytes_;
-    int64_t copied_ = 0;
+    int64_t copied_ = 0, refills_ = 0;
 };
 
 }  // namespace basalt::models::mistral5

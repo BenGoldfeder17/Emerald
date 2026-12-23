@@ -285,8 +285,13 @@ void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, flo
     else if (!prompt_rows(rows) && m_.experts()->off_card() && m_.experts()->peer())
         m_.experts()->merge_peer(mw.layer, rows, w.ids, w.ex_rows, stream_);
     if (!prompt_rows(rows) && ring)   // the file's experts the merge's visit put in the card's reach
-        if (const unsigned long long* tab = m_.experts()->staged_tab(mw.layer, rows, w.ids, stream_))
-            grouped_experts(w, rows, tab, m_.experts()->stage_groups(), true);
+        if (TierExperts& ex = *m_.experts(); const unsigned long long* tab = ex.staged_tab(mw.layer, rows, w.ids, stream_)) {
+            const int more = ex.more_visits(rows);
+            grouped_experts(w, rows, tab, ex.stage_groups(), true);
+            for (int i = 0; i < more; ++i)
+                grouped_experts(w, rows, ex.more_tab(mw.layer, rows, w.ids, stream_), ex.stage_groups(), true);
+            if (more > 0) ex.end_layer(mw.layer, stream_);
+        }
     latent_combine(w.ex_rows, w.rw, rows, k, LT, mw.lat_norm, g_.rms_eps, w.latn, stream_);
     bf16(mw.lat_up.w, E, LT, w.latn, rows, out, E);
 }

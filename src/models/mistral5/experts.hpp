@@ -65,14 +65,20 @@ public:
     bool peer() const;
     void ring_peer(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream);
     void merge_peer(int l, int rows, const int32_t* ids, float* out, cudaStream_t stream);
-    /// After the card's own pairs: the host's rows of layer l into `out` (row r * k + slot); then the layer's event. While
+    /// After the card's own pairs: the host's rows of layer l into `out` (row r * k + slot); then the layer's event (end_layer's
+    /// where the layer may visit the host again). While
     /// it waits on the host, `warm_bytes` at `warm` (the next weights the window reads) come into L2.
     void merge(int l, int rows, const int32_t* ids, float* out, cudaStream_t stream, const void* warm = nullptr,
                size_t warm_bytes = 0);
     /// After merge: the experts of layer l its visit copied for the card (ExpertStage), as a table for moe_plan; null when
-    /// no visit copies any. At most `stage_groups()` of them.
+    /// no visit copies any. At most `stage_groups()` of them. A window of so many pairs that a layer could need more of them has
+    /// `more_visits(rows)` further visits: each time the kernels over the last table are launched, more_tab asks for the next
+    /// ones and is their table (empty when the layer needed no more), and after the last one's kernels end_layer.
     const unsigned long long* staged_tab(int l, int rows, const int32_t* ids, cudaStream_t stream);
     int stage_groups() const;
+    int more_visits(int rows) const;
+    const unsigned long long* more_tab(int l, int rows, const int32_t* ids, cudaStream_t stream);
+    void end_layer(int l, cudaStream_t stream);
     /// RAM the visits' places take (ExpertStage), 0 on a card with memory of its own.
     static uint64_t stage_bytes(uint64_t slot_bytes);
     /// Once the window is launched: the window before's choices through the tier's lookups and promotions, then each

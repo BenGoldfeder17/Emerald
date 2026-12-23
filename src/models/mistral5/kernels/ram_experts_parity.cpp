@@ -181,8 +181,9 @@ int run(bool bench) {
         }
 
         // Three layers in one queue. In the first two, 60 experts are on the card and 100 are not: the host copies what the
-        // places hold (64) and answers the other 36 with rows of its own. The third has every expert on the card and does
-        // not ring: the second's places must not count for it.
+        // places hold (64), and the other 36 when the card asks again (moe_more). It computes nothing. The third has every expert
+        // on the card and does not ring: the second's places must not count for it. A window has as many visits as its 160 pairs
+        // could need: the last one finds nothing left to ask for.
         if (vmm) {
             const int kOn = 60, slots = m5::ExpertStage::kSlots;
             auto stage = m5::ExpertStage::make(kNE, blob, slots, 3);
@@ -209,20 +210,23 @@ int run(bool bench) {
                 ck(cudaMemcpy(tabs + (size_t) l * kNE, t.data(), t.size() * 8, cudaMemcpyHostToDevice), "table");
             }
             ck(cudaMemset(outs, 0, (size_t) 3 * kPairs * kLT * 4), "memset");
+            int wrong = 0;   // visits out of turn
             std::thread host([&] {
                 std::atomic_ref<uint32_t> ring(bell->ring), fin(bell->done), ticket(bell->ticket);
-                for (int visit = 0; visit < 2; ++visit) {
+                for (int visit = 0; visit < 4; ++visit) {
                     uint32_t w = 0;
                     while (!(w = ring.load(std::memory_order_acquire))) std::this_thread::yield();
                     ring.store(0);
                     const int l = (int) (w >> 8 & 0xff);
-                    stage->begin();
-                    for (int p = 0; p < kPairs; ++p) {
-                        const int e = ids_m[p];
-                        if (e < kOn || stage->add(e, files[l]->data() + (size_t) e * blob, blob)) continue;
-                        std::memcpy(rows_m + (size_t) p * kLT, want_s[l].data() + (size_t) p * kLT, kLT * 4);
+                    if (((w & 4u) != 0) != (visit % 2 == 1) || l != visit / 2) ++wrong;
+                    if (!(w & 4u)) {
+                        stage->begin();
+                        for (int p = 0; p < kPairs; ++p) {
+                            const int e = ids_m[p];
+                            if (e >= kOn) (void) stage->add(e, files[l]->data() + (size_t) e * blob, blob);
+                        }
                     }
-                    stage->commit();
+                    bell->more = stage->fill() ? 1 : 0;
                     fin.store(ticket.load(), std::memory_order_release);
                 }
             });
@@ -235,12 +239,15 @@ int run(bool bench) {
                     bk::moe_plan(ids, kMaxRows, kK, kNE, t, ptr, start, ng, dst, tok, st);
                     bk::native_expert_grouped(L, ptr, start, ng, dst, tok, kPairs, kPairs, exq, scr, o, st);
                     m5::moe_merge(ids, kMaxRows, kK, t, rows_dev, o, kLT, bell_dev, seq, st, nullptr, 0, {}, stage->table());
-                    m5::moe_staged(ids, kMaxRows, kK, kNE, t, stage->table(), staged, st);
-                    {
-                        const bk::PdlScope plain(false);
-                        bk::moe_plan(ids, kMaxRows, kK, kNE, staged, ptr, start, ng, dst, tok, st);
+                    for (int i = 0; i < (kPairs + slots - 1) / slots; ++i) {
+                        if (i == 0) m5::moe_staged(ids, kMaxRows, kK, kNE, t, stage->table(), staged, st);
+                        else m5::moe_more(ids, kMaxRows, kK, kNE, l, t, stage->table(), bell_dev, seq, staged, st);
+                        {
+                            const bk::PdlScope plain(false);
+                            bk::moe_plan(ids, kMaxRows, kK, kNE, staged, ptr, start, ng, dst, tok, st);
+                        }
+                        bk::native_expert_grouped(L, ptr, start, ng, dst, tok, slots, kPairs, exq, scr, o, st, 2);
                     }
-                    bk::native_expert_grouped(L, ptr, start, ng, dst, tok, slots, kPairs, exq, scr, o, st, 2);
                 }
             }
             ck(cudaStreamSynchronize(st), "sync");
@@ -252,7 +259,10 @@ int run(bool bench) {
                 std::printf("layer %d of a window with places for the file's experts: %s\n", l, same ? "the card's bits" : "DIFFERS");
                 bad += !same;
             }
-            if (stage->copied() != 2 * slots) std::printf("%lld experts copied, not %d\n", (long long) stage->copied(), 2 * slots), ++bad;
+            if (wrong) std::printf("%d visits out of turn\n", wrong), ++bad;
+            if (stage->copied() != 2 * (kPairs - kOn) || stage->refills() != 2)
+                std::printf("%lld experts copied, not %d, in %lld further visits, not 2\n", (long long) stage->copied(), 2 * (kPairs - kOn),
+                            (long long) stage->refills()), ++bad;
         }
         fill(pinned, total, 1);
         if (vmm) std::memcpy(vmm, pinned, total);

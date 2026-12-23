@@ -51,7 +51,7 @@ struct TierExperts::Impl {
     bool ram_direct = false;             // the card's kernels read the RAM tier's places (an integrated GPU)
     std::unique_ptr<ExpertStage> stage;  // where a visit puts the file's experts for the card (null: the pool computes them)
     unsigned long long* d_staged = nullptr;   // [n_expert] the visit's table for moe_plan
-    int64_t pool_pairs = 0;              // distinct experts the pool computed because every place was taken
+    bool said_more = false;
     std::unique_ptr<PeerDirect> pd;      // the second cards' pairs card to card (null: through the host)
     bool direct_on = false;              // the window being built runs card to card
     // the windows' choices: device [layer][pairs] and pinned host; the rows of the window whose log is pending
@@ -113,8 +113,8 @@ struct TierExperts::Impl {
         if (acts) platform::free_aligned(acts);
         if (d_staged) cudaFree(d_staged);
         if (stage)
-            basalt::log::info("basalt mistral5", "experts the file held: %lld copied for the card, %lld left to the CPU",
-                              (long long) stage->copied(), (long long) pool_pairs);
+            basalt::log::info("basalt mistral5", "experts the file held: %lld copied for the card, %lld times more than %d for one layer",
+                              (long long) stage->copied(), (long long) stage->refills(), stage->slots());
     }
 
     void fail(const std::string& why) {
@@ -126,8 +126,19 @@ struct TierExperts::Impl {
         std::atomic_ref<uint32_t>(bell->abort).store(1, std::memory_order_release);
     }
 
+    // The visit's answer: the next experts in their places, and whether others still wait for one (moe_more asks for them).
+    void fill_stage() {
+        const bool more = stage->fill();
+        if (more && !said_more) {
+            said_more = true;
+            basalt::log::info("basalt mistral5", "a window needed more than %d experts of one layer from the file: the card takes them in "
+                              "several visits", stage->slots());
+        }
+        std::atomic_ref<uint32_t>(bell->more).store(more ? 1 : 0, std::memory_order_relaxed);   // (the caller's `done` releases it)
+    }
+
     // On the doorbell's thread: with places for them (`stage`), the experts of the layer's pairs off the card go there and
-    // the card computes them. The pool computes the others, each expert's rows in jobs of up to cpu::MAXT, into the mapped
+    // the card computes them. Without, the pool computes them, each expert's rows in jobs of up to cpu::MAXT, into the mapped
     // rows of their pairs.
     void run(int layer, int rows, bool peer_only) {
         const int n = rows * k;
@@ -157,14 +168,13 @@ struct TierExperts::Impl {
             if (peer_only || e < 0 || e >= n_expert || on_card[base + e] || on_peer[base + e]) continue;
             int& j = job_of[(size_t) e];
             if (j == kStaged) continue;
-            if (stage && j < 0) {
-                if (stage->add(e, blob[base + e], blob_bytes)) {
-                    j = kStaged;
-                    continue;
+            if (stage) {
+                if (!stage->add(e, blob[base + e], blob_bytes)) {
+                    fail("expert " + std::to_string(e) + " of layer " + std::to_string(layer) + " fits no place");
+                    return;
                 }
-                if (pool_pairs++ == 0)
-                    basalt::log::info("basalt mistral5", "a window needed more than %d of layer %d's experts from the file: the CPU computes the rest",
-                                      stage->slots(), layer);
+                j = kStaged;
+                continue;
             }
             if (j < 0 || jobs[(size_t) j].nt == cpu::MAXT) {
                 j = nj++;
@@ -176,7 +186,7 @@ struct TierExperts::Impl {
             job.out[job.nt++] = out_m + (size_t) p * width;
             quant[(size_t) r] = 1;
         }
-        if (stage) stage->commit();
+        if (stage) fill_stage();
         const cpu::NativeFmt& f = tier->fmt(layer);
         for (int r = 0; r < rows; ++r)
             if (quant[(size_t) r]) cpu::native_quant_act(f, x_m + (size_t) r * width, acts + (size_t) r * cpu::kNativeActBytes);
@@ -203,7 +213,8 @@ struct TierExperts::Impl {
             if (const uint32_t w = ring.load(std::memory_order_acquire)) {
                 const uint32_t visit = ticket.load(std::memory_order_relaxed);
                 ring.store(0, std::memory_order_relaxed);
-                run((int) (w >> 8 & 0xffu), (int) (w >> 16), (w & 2u) != 0);
+                if (w & 4u) fill_stage();
+                else run((int) (w >> 8 & 0xffu), (int) (w >> 16), (w & 2u) != 0);
                 fin.store(visit, std::memory_order_release);
                 busy = std::chrono::steady_clock::now();
                 continue;
@@ -236,6 +247,16 @@ struct TierExperts::Impl {
     }
 
     size_t tab_n() const { return (size_t) n_layers * n_expert; }
+
+    // Layer l's event, behind the last kernel of `stream` that reads its places.
+    void mark(int l, cudaStream_t stream) {
+        cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
+        cudaStreamIsCapturing(stream, &cs);   // a captured window records the event as its own node
+        if (const cudaError_t ce = cudaEventRecordWithFlags(done_ev[(size_t) l], stream,
+                                                            cs == cudaStreamCaptureStatusActive ? cudaEventRecordExternal : cudaEventRecordDefault);
+            ce != cudaSuccess)
+            fail(std::string("merge event: ") + cudaGetErrorString(ce));
+    }
 
     // The tier's placement into the tables; false when an expert has no place at all.
     bool place(cudaStream_t stream, std::string& err) {
@@ -483,6 +504,22 @@ const unsigned long long* TierExperts::staged_tab(int l, int rows, const int32_t
     return p.d_staged;
 }
 
+// The window's launches are fixed before its choices are known, so there are as many visits as its pairs could need.
+int TierExperts::more_visits(int rows) const {
+    const Impl& p = *impl_;
+    if (!p.stage) return 0;
+    const int most = std::min(rows * p.k, p.n_expert), slots = p.stage->slots();
+    return (most + slots - 1) / slots - 1;
+}
+
+const unsigned long long* TierExperts::more_tab(int l, int rows, const int32_t* ids, cudaStream_t stream) {
+    Impl& p = *impl_;
+    moe_more(ids, rows, p.k, p.n_expert, l, tab(l), p.stage->table(), p.bell_dev, p.seq, p.d_staged, stream);
+    return p.d_staged;
+}
+
+void TierExperts::end_layer(int l, cudaStream_t stream) { impl_->mark(l, stream); }
+
 const unsigned long long* TierExperts::tab(int l) const { return impl_->d_tab + (size_t) l * impl_->n_expert; }
 
 bool TierExperts::begin_window(cudaStream_t stream, std::string& err) {
@@ -543,12 +580,7 @@ void TierExperts::merge(int l, int rows, const int32_t* ids, float* out, cudaStr
     Impl& p = *impl_;
     moe_merge(ids, rows, p.k, tab(l), p.out_dev, out, p.width, p.bell_dev, p.seq, stream, warm, warm_bytes,
               p.direct_on && l < p.pd->layers() ? p.pd->link(l) : PeerLink{}, p.stage ? p.stage->table() : nullptr);
-    cudaStreamCaptureStatus cs = cudaStreamCaptureStatusNone;
-    cudaStreamIsCapturing(stream, &cs);   // a captured window records the event as its own node
-    if (const cudaError_t ce = cudaEventRecordWithFlags(p.done_ev[(size_t) l], stream,
-                                                        cs == cudaStreamCaptureStatusActive ? cudaEventRecordExternal : cudaEventRecordDefault);
-        ce != cudaSuccess)
-        p.fail(std::string("merge event: ") + cudaGetErrorString(ce));
+    if (more_visits(rows) == 0) p.mark(l, stream);
 }
 
 void TierExperts::issue_copies() {

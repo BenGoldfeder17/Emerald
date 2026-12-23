@@ -69,12 +69,14 @@ void mtp_concat(const float* e, const float* h, const float* we, const float* wh
 
 /// The hand-off's words (mapped host memory): `ring` is 1 | layer << 8 | rows << 16 once a layer's rows and choices are
 /// out, `ticket` its sequence number; the host sets `done` to the ticket once the rows of the pairs off the card are in;
-/// `abort` (non-zero) releases every wait.
+/// `abort` (non-zero) releases every wait. With `done` the host says in `more` whether the layer needs experts it had no
+/// place for (ExpertStage); moe_more then rings 5 | layer << 8 | rows << 16 for them.
 struct MoeBell {
     alignas(64) uint32_t ring;
     uint32_t ticket;
     alignas(64) uint32_t done;
     uint32_t abort;
+    uint32_t more;
 };
 constexpr int kMoePairs = kRows * 16;   ///< a session window's (row, slot) pairs at most (a batch window's: rows x 16)
 constexpr int kPeerRows = 64;                ///< rows of a window the card-to-card exchange takes (wider windows use the host)
@@ -139,6 +141,11 @@ void moe_merge(const int32_t* ids, int rows, int k, const unsigned long long* ta
 /// `out` [n_expert] (device) takes staged[e] where tab[e] is 0, and 0 for the others and when no pair is off the card.
 void moe_staged(const int32_t* ids, int rows, int k, int n_expert, const unsigned long long* tab,
                 const unsigned long long* staged, unsigned long long* out, void* stream);
+/// Behind the kernels that read moe_staged's experts: when the bell says `more`, rings for the layer's next ones, waits for them and
+/// writes their table to `out` as moe_staged does (all 0 without more). The host overwrites the places, so nothing may still read
+/// them: launched as a plain kernel, which waits for every one before it.
+void moe_more(const int32_t* ids, int rows, int k, int n_expert, int layer, const unsigned long long* tab,
+              const unsigned long long* staged, MoeBell* bell, uint32_t* seq, unsigned long long* out, void* stream);
 
 // ---- the gated DeltaProduct ---------------------------------------------------------------------------------------------
 
