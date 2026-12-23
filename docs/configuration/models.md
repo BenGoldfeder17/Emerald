@@ -90,8 +90,8 @@ Clients wait through a swap; they do not get a 503 for it. A streamed response s
   go ahead of a waiting request, and only in its first 15 s, counted from the load of the model in its way. The rest queue behind it.
 - A reply that went ahead is finished first, however long it gets. Nobody knows that length beforehand, so after short replies one long
   reply can still make the other model wait for its whole length. After that, none goes ahead until 8 short replies have followed.
-- When requests for the loaded model follow each other closely, the change waits up to 1 s after a reply for the next one. So two
-  programs with two models do not cost a load for every request. A load asked for with `POST /v1/load` is not held up like this.
+- When requests for the loaded model follow each other closely, the change waits up to 1 s after a reply for the next one, within
+  the same limits. So two programs with short replies and two models do not cost a load for every request. A load asked for with `POST /v1/load` is not held up like this.
 - The head of the queue picks the next model; its swap starts when the running requests finish. A model that has loaded takes every
   request queued for it at that moment, in one batch.
 - With [several models loaded at once](#several-models-loaded-at-once), a request waits only behind a request that needs its
