@@ -29,11 +29,13 @@ The `museglimmer` architecture (code in `src/models/museglimmer`): 52 layers, 6,
 - **Decode:** the projections and the head read their weights once per window of up to 16 rows against bf16 activations;
   the attention splits each row's keys in chunks by its own position on the fp16 tensor cores (the query as two fp16 terms)
   and merges them, so a row's result does not depend on the rows beside it.
-- **Prompt:** chunks of up to 2,048 positions, each ending at a multiple of 2,048 (a piece of 16 rows or fewer runs as a
-  decode window), so a prompt's rows get the same arithmetic however it is split. Every product runs W4A4 on the FP4
-  tensor cores: the MLP's activations rounded to NVFP4 with the release's static input scales (the SwiGLU and its
-  rounding in one kernel), the attention projections' (the normed residual, the gated attention) with per-token scales.
-  The attention runs flash style on the fp16 tensor cores. The chunk does not run the head.
+- **Prompt:** chunks of up to 2,048 positions, each ending at a multiple of 2,048 (a chunk of which the prompt fills
+  16 rows or fewer runs as a decode window), so a prompt's rows get the same arithmetic in one call or in parts, wherever
+  the server stops for a checkpoint. Every product runs W4A4 on the FP4 tensor cores: the MLP's activations
+  rounded to NVFP4 with the release's static input scales (the SwiGLU and its rounding in one kernel), the attention
+  projections' (the normed residual, the gated attention) with per-token scales. The attention runs flash style on the
+  fp16 tensor cores; from 4,096 positions on, a chunk of 128 rows or more first writes a quantized layer's cells out as fp16,
+  once for all its rows (the same bits as converting them tile by tile). The chunk does not run the head.
 - **Prompt precision, measured:** rows whose context was read as a prompt (every 32nd assistant row of the quality
   suite's conversations, 10,151 rows, `--kv int8`), against Meta's BF16 model and against the NVFP4 release
   as vLLM serves it (mean KLD over the top 256 / its p99 / same top-1):
@@ -61,7 +63,8 @@ The `museglimmer` architecture (code in `src/models/museglimmer`): 52 layers, 6,
   | the smoke slice's answers (163-793-token prompts) | 20,894 | 0.0511 | 0.0507 | -0.0004 +- 0.0003 | 93.32 / 93.29% |
 
   Prompt reads take 1.25-1.4 times as long (basalt-bench, four cold runs each): 2K 2,640 -> 1,910 tok/s, 16K 2,780 ->
-  2,090, 64K 2,040 -> 1,640. Greedy answers change from an early near-tie on (9 of 9 prompts differed within the first
+  2,090, 64K 2,040 -> 1,640. The cost is the same for every chunk, about 0.28 s, so it weighs less the longer the document: see
+  [long reads](#long-reads-emerald). Greedy answers change from an early near-tie on (9 of 9 prompts differed within the first
   64 tokens), as with any change to the prompt's arithmetic.
 
 ## Memory
@@ -84,6 +87,11 @@ quantize the rings too. Every reader decodes the cells to fp16 tiles for the sam
 (the same tensor-core kernel), the slots' batch windows, a split's cards, a parked conversation's cells (stored as
 quantized) and a tree window's kept path.
 
+The prompt path writes a layer's cells out as fp16 into the two buffers of its products' outputs. They hold 106,496 positions at no cost, and all
+of the context where the card has room for that with a GiB over: 152 MiB more at 262,144 positions, 920 MiB more at 1,048,576.
+A floor set with `--kv-pool` comes first. Without the room the start keeps its context, its slots and its floor, and chunks past
+106,496 positions read as slowly as in Emerald 1.2.0.
+
 ## Slots
 
 One request runs at a time unless `--max-running N` asks for up to 64 ([running](../running.md#concurrent-requests)). A
@@ -93,7 +101,8 @@ small buffers; the batch windows' scratch is sized for N slots' rows. `--kv-pool
 for every pooled model, and a start whose `--max-context` or floor does not fit is refused with the numbers.
 
 The running slots decode together in batch windows of up to 64 rows, which read the weights once. A request's tokens and
-log probabilities are the same alone and batched, drafted or not (greedy). Below 16 running slots each slot drafts into
+log probabilities are the same alone and batched, drafted or not, greedy or drawn with a `seed`: a row gives the same bits
+and the same draw in a window of any width (`museglimmer_window_bits`). Below 16 running slots each slot drafts into
 its share of the window's rows, and the slots' drafter blocks run together in passes of four; from 16 slots a round takes
 one row a slot without drafts, which is faster there, and those rounds skip the drafter's view of the rows: once fewer
 slots run, a slot's drafter reads its context from its first drafted round on.
@@ -253,10 +262,36 @@ reasoning and coding. Thinking "off" is `low` on Muse (the template has no off s
 answer.
 
 **A near-1M read** (`basalt_config.muse.long-context.json`, one request of 899,809 tokens of English documents with two notes
-planted at 20% and 80% depth, asked for at the end; one run, 2026-12-21): the read took 2,094 s (430 tok/s over the whole read,
+planted at 20% and 80% depth, asked for at the end; one run with Emerald 1.2.0's engine, 2026-12-21): the read took 2,094 s (430 tok/s over the whole read,
 which slows as the context grows); both notes answered right; the answer decoded at 28 tok/s. A follow-up in the same
 conversation reused 899,807 tokens and began after 1.7 s, decoding at 27 tok/s; an unrelated short request ran at 83 tok/s. GPU
 memory 19.0 GiB after load and 25.2 GiB at the most; Windows had 11.7 GiB of RAM free at the least.
+
+### Long reads (Emerald)
+
+The same documents, a new prompt each, on an RTX Spark N1X (one run each, 2026-12-23):
+
+| Prompt | Emerald 1.2.0 | now | now, with `--prompt-a16 all` (the 1M file) |
+| --- | ---: | ---: | ---: |
+| 66,345 tokens | 31.6 s | 26.9 s | |
+| 190,372 tokens | 146.6 s | 111.7 s | 137.5 s |
+
+Where a chunk of 2,048 tokens spends its time (ms on the GPU, int8 cells, without `prompt-a16`). Only the global layers'
+attention grows, with the number of positions before the chunk, so the time of a whole read grows with the square of its length:
+
+| Step | at 8K | at 35K | at 70K | at 131K |
+| --- | ---: | ---: | ---: | ---: |
+| 13 global layers' attention, 1.2.0 | 73 | 327 | 651 | 1,224 |
+| the same, now | 53 | 232 | 469 | 866 |
+| 39 window layers' attention, 1.2.0 | 71 | 72 | 71 | 72 |
+| the same, now | 56 | 55 | 56 | 54 |
+| MLP products | 364 | 367 | 357 | 356 |
+| attention products | 95 | 98 | 98 | 99 |
+| norms, cache writes, the drafter's rows | 146 | 144 | 138 | 138 |
+
+"Now" in this table is without the last of the changes, which takes another 7% off the global layers' attention at 70K. In a
+benchmark of the attention alone the chip draws about 80 W, its power limit, and the attention reaches about 80 TFLOP/s; a loop of
+nothing but the same tensor-core products reaches 115-120.
 
 ## Not supported
 

@@ -1,9 +1,10 @@
 // tests/models/museglimmer/forward_test.cpp - the text model end to end on a pack: the greedy tokens of a short prompt
-// as Meta's weights in float pick them, and the same logits bits when the window is run again. Needs a Muse Glimmer pack
-// (argument or BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77 without either. Cases follow PierpaoloPernici's community
-// port.
+// as Meta's weights in float pick them, and the same logits bits when the window is run again or the prompt is read in
+// two calls cut inside a chunk. Needs a Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77
+// without either. Cases follow PierpaoloPernici's community port.
 #include "models/museglimmer/adapter.hpp"
 
+#include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/model_file.hpp"
 
 #include <cuda_runtime.h>
@@ -78,6 +79,47 @@ int main(int argc, char** argv) {
     window(prompt, 5, 0, n3, &again);
     check(n3 == next && std::memcmp(first.data(), again.data(), first.size() * sizeof(float)) == 0,
           "the window again from position 0: the same logits bits");
+    // a prompt read in one call, or cut inside a chunk with a call for the rest (the server's turn checkpoint): the
+    // same logits bits for the window after it
+    std::vector<int32_t> text(40);
+    for (size_t i = 0; i < text.size(); ++i) text[i] = prompt[i % 5];
+    const auto read = [&](int64_t pos, int n) {
+        model::PrefillRequest r;
+        r.tokens = text.data() + pos, r.n_tokens = n, r.pos = pos;
+        if (const model::Result e = s.prefill_chunk(r); !e.ok()) {
+            std::fprintf(stderr, "prefill: %s\n", e.message.c_str());
+            std::exit(1);
+        }
+    };
+    const auto save_state = [&](int64_t pos) {
+        core::RunningState rs;
+        if (const model::Result e = s.running_state(pos, true, rs); !e.ok()) {
+            std::fprintf(stderr, "running_state: %s\n", e.message.c_str());
+            std::exit(1);
+        }
+        std::vector<uint8_t> bytes(rs.bytes());
+        std::memcpy(bytes.data(), rs.head.data(), rs.head.size());
+        std::string e;
+        if (!core::running_copy_out(rs, bytes.data(), e)) {
+            std::fprintf(stderr, "copy out: %s\n", e.c_str());
+            std::exit(1);
+        }
+        return bytes;
+    };
+    std::vector<float> whole, cut;
+    read(0, 39);
+    const std::vector<uint8_t> at_whole = save_state(38);
+    window(text.data() + 39, 1, 39, n3, &whole);
+    read(0, 38);
+    const std::vector<uint8_t> at_cut = save_state(38);
+    check(at_whole == at_cut,
+          "a checkpoint saved one row behind a one-call read has the bytes of the one at the cut");
+    read(38, 1);
+    check(save_state(38) == at_cut,
+          "a checkpoint saved one row behind the read end has the bytes of the one at the cut");
+    window(text.data() + 39, 1, 39, n3, &cut);
+    check(std::memcmp(whole.data(), cut.data(), whole.size() * sizeof(float)) == 0,
+          "a prompt cut one row before its end: the same logits bits as in one call");
     std::printf("%s\n", g_failures ? "FAILED" : "all ok");
     return g_failures ? 1 : 0;
 }
