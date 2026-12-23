@@ -200,6 +200,8 @@ public:
     // a prompt's tail checkpoints on the chunk grid (prefill_chunk and prefill_embeddings cut every read there, on one card
     // or a split): the rings at a multiple of kChunk are saved right as the read reaches it
     int tail_checkpoint_grid(int64_t) const override { return kChunk; }
+    // the rings hold a checkpoint's cells while the session runs no more than kChunk rows past it (running_state)
+    int64_t checkpoint_lag_rows() const override { return kChunk; }
     std::vector<CardKv> kv_by_card() const override;
     std::vector<CardKv> kv_unmapped_by_card() const override;
 
