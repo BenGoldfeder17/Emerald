@@ -35,7 +35,7 @@ elseif (Test-Path -LiteralPath $modelsDir) {
         $ng = $p + ".ngram"
         if (Test-Path -LiteralPath $ng) { $leftoverItems += $ng }
     }
-    foreach ($pat in "*.part", "*.part.tmp", "*.copying", "*.converting", "*.partial", "*.bad-*", "*.other-*", "*.ngram.*.tmp") {
+    foreach ($pat in "*.part", "*.part.tmp", "*.copying", "*.converting", "*.partial", "*.bad-*", "*.other-*", "*.ngram.*.tmp", "*.ngram.same") {
         foreach ($f in (Get-ChildItem -LiteralPath $modelsDir -Filter $pat -File -ErrorAction SilentlyContinue)) {
             $leftoverItems += $f.FullName
         }

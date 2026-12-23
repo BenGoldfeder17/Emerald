@@ -442,7 +442,7 @@ else { Say-Ok ("RAM: {0:N0} GB" -f ($ramBytes / 1GB)) }
 # What is still to do for each pack, and the disk space it takes: what is there already, partial downloads, hard links,
 # the abliterated delta, the checkpoint Cascade-3 is converted from, and the table copy the engine writes at the first start.
 $needBytes = [int64](1GB)   # runtime + cuBLAS + .venv + safety margin
-$tableBytes = [int64]0; $tableFor = @()
+$tableBytes = [int64]0; $tableFor = @(); $tables = @()
 $modelPlan = @()
 $q4 = $script:ModelCatalog[0]
 $q4Path = Join-Path $modelsDir $q4.FileName
@@ -493,8 +493,13 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
         }
     }
     $needBytes += $addBytes
-    if ($m.NgramBytes -gt 0 -and $action -ne "elsewhere" -and -not (Test-Path -LiteralPath ($dest + ".ngram")) -and
-        -not ($action -eq "link" -and (Test-Path -LiteralPath ($srcFile + ".ngram")))) { $tableBytes += $m.NgramBytes; $tableFor += $m.Alias }
+    # one copy for the models that hold the same table: nothing more where any of them has it in models\ already
+    $tableHere = @($script:ModelCatalog | Where-Object { $m.NgramTable -and $_.NgramTable -eq $m.NgramTable -and (Test-Path -LiteralPath ((Join-Path $modelsDir $_.FileName) + ".ngram")) }).Count -gt 0
+    if ($m.NgramBytes -gt 0 -and $action -ne "elsewhere" -and -not $tableHere -and
+        -not ($action -eq "link" -and (Test-Path -LiteralPath ($srcFile + ".ngram")))) {
+        if ($tables -notcontains $m.NgramTable) { $tableBytes += $m.NgramBytes; $tables += $m.NgramTable }
+        $tableFor += $m.Alias
+    }
     $modelPlan += @{ Model = $m; Dest = $dest; Src = $srcFile; Action = $action }
 }
 

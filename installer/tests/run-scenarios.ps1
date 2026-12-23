@@ -790,12 +790,19 @@ Scenario "disk-space" {
     Install @("-Models", "qwen4", "-Source", $big, "-Link", "-DryRun", "-NonInteractive") @() $real
     $need = if ($text -match "need about (\d+) GB") { [int]$Matches[1] } else { 0 }
     Check "the 11.5 GB table copy and the 4 GiB floor are counted ($need GB)" ($need -ge 15 -and $need -le 17)
+    if (-not (Test-Path -LiteralPath (Join-Path $big $names["qwen4-abliterated"]))) { New-SparsePack (Join-Path $big $names["qwen4-abliterated"]) $realSize["qwen4-abliterated"] }
+    Install @("-Models", "qwen4,qwen4-abliterated", "-Source", $big, "-Link", "-DryRun", "-NonInteractive") @() $real
+    $need = if ($text -match "need about (\d+) GB") { [int]$Matches[1] } else { 0 }
+    Check "both Qwen4 share one table copy, so it is counted once ($need GB)" ($need -ge 15 -and $need -le 17 -and $text -match "11\.5 GB is written[^\n]*Qwen4-35B-A3B and Qwen4-35B-A3B-abliterated")
     [IO.File]::WriteAllText((Join-Path $big ($names["qwen4"] + ".ngram")), "table")
     Install @("-Models", "qwen4", "-Source", $big, "-Link", "-DryRun", "-NonInteractive") @() $real
     $need = if ($text -match "need about (\d+) GB") { [int]$Matches[1] } else { 0 }
     Check "not when the source's copy is linked too ($need GB)" ($need -ge 1 -and $need -le 2)
     Install (@("-Models", "qwen4") + $link)
     Check "-Link links <pack>.ngram as well" (Test-Pack "qwen4" ".ngram")
+    Install @("-Models", "qwen4-abliterated", "-Source", $big, "-Link", "-DryRun", "-NonInteractive") @() $real
+    $need = if ($text -match "need about (\d+) GB") { [int]$Matches[1] } else { 0 }
+    Check "no table for the second Qwen4 when the first one's copy is there ($need GB)" ($need -ge 1 -and $need -le 2)
     Check "INSTALL.txt says the real footprint" ([IO.File]::ReadAllText((Join-Path $root "installer\INSTALL.txt")) -match "11\.5 GB")
 }
 
@@ -915,8 +922,10 @@ Scenario "odd-path-and-uninstall" {
         Check "uninstall removes shortcuts, environment, DLLs and the toml" ($code -eq 0 -and -not (Test-Path -LiteralPath $menuDir) -and -not (Test-Path (Join-Path $script:root ".venv")) -and -not (Test-Path (Join-Path $script:root ".emerald")) -and -not (Test-Path (Join-Path $script:root "bin\cublas64_13.dll")) -and (Get-Toml) -eq "")
         Check "and keeps the packs" ((Test-Pack "qwen4") -and (Test-Pack "muse"))
         Check "it says what stays outside the folder" ($text -match "\.cache\\basalt" -and $text -match "\.config\\deskdive")
+        $same = Join-Path $script:root ("models\" + $names["qwen4"] + ".ngram.same")      # what the engine notes beside a shared table copy
+        [IO.File]::WriteAllText($same, "same")
         Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-RemoveModel")
-        Check "-RemoveModel deletes the links, not the source packs" (-not (Test-Pack "qwen4") -and -not (Test-Pack "qwen4" ".ngram") -and (Test-Path (Join-Path $packs $names["qwen4"])))
+        Check "-RemoveModel deletes the links, not the source packs" (-not (Test-Pack "qwen4") -and -not (Test-Pack "qwen4" ".ngram") -and -not (Test-Path -LiteralPath $same) -and (Test-Path (Join-Path $packs $names["qwen4"])))
     } finally { $script:root = $keep }
 }
 
