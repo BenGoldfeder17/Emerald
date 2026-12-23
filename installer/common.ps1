@@ -299,6 +299,11 @@ function Read-YesNo([string]$Prompt, [bool]$Default) {
     return $a
 }
 
+# The command that runs the installer with these options, for every text that tells the user to. Whole, because Windows' default
+# policy refuses a script called by its name, and with the full path, so that it runs from any folder, in PowerShell and in a
+# command prompt.
+function Get-InstallCommand([string]$Options) { return "powershell -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'install.ps1')`" $Options" }
+
 function Get-ModelEntry([string]$Token) {
     $t = $Token.Trim().ToLowerInvariant()
     foreach ($m in $script:ModelCatalog) {
@@ -797,7 +802,7 @@ function Show-PortHelp([string]$ConfigPath) {
         Write-Host "  - Close that program."
         Write-Host "  - Or open $ConfigPath in Notepad, and under `"server`" set `"$($c.Key)`": $to. Save the file."
         if ($c.Key -eq "port" -and $free -and (Split-Path -Leaf $ConfigPath) -eq "basalt_config.json") {
-            Write-Host "  - Or, in a terminal in the Emerald folder: powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -Port $free"
+            Write-Host "  - Or run this in Terminal: $(Get-InstallCommand "-SkipModel -Port $free")"
         }
     }
 }

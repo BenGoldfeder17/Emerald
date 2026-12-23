@@ -199,8 +199,8 @@ function Find-PathUv([string]$Pinned) {
     if ($said -notmatch 'aarch64-pc-windows') { Say-Warn "the uv on PATH ($($cmd.Source)) is not used: $v is not a build for Arm"; return $null }
     Say-Ok "using uv from PATH: $($cmd.Source)"
     if ($v -gt [version]$Pinned) {
-        Say "note" "uv $v is newer than the tested $Pinned. If building the Python environment fails, run the installer again with -ForceDownloadUv."
-        $script:UvHint = " The uv on PATH is newer than the tested one: add -ForceDownloadUv to use the installer's own."
+        Say "note" "uv $v is newer than the tested $Pinned. If building the Python environment fails, use the installer's own: $(Get-InstallCommand "-ForceDownloadUv")"
+        $script:UvHint = " The uv on PATH is newer than the tested one. To use the installer's own: $(Get-InstallCommand "-ForceDownloadUv")"
     }
     return $cmd.Source
 }
@@ -311,8 +311,7 @@ function Write-IdleNote($Cfg) {     # for the last screen, from what the config 
         Write-Host "The model stays loaded until you stop Emerald, and the screen stays on as long. To have it unloaded after 30 minutes"
         Write-Host "without a request, run this in Terminal, then stop and start Emerald:"
     }
-    # whole, because Windows' default policy refuses a script called by its name
-    Write-Host "  powershell -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'install.ps1')`" -SkipModel -IdleMinutes $(if ([double]$s -gt 0) { 0 } else { 30 })"
+    Write-Host "  $(Get-InstallCommand "-SkipModel -IdleMinutes $(if ([double]$s -gt 0) { 0 } else { 30 })")"
 }
 
 # ---------------------------------------------------------------- DeskDive
@@ -321,7 +320,8 @@ function Write-DeskDiveModes([string]$Indent) {
     Write-Host "${Indent}Mode step_confirm (set for a new DeskDive): it shows every action and waits for you to confirm it."
     Write-Host "${Indent}Mode standard: it asks only before risky keys (Enter, Delete, Alt+F4), typed shell commands, and buttons it"
     Write-Host "${Indent}finds by a label such as Send or Delete. A click aimed by position on the screen is NOT confirmed."
-    Write-Host "${Indent}To change it: install.ps1 -DeskDiveMode standard (or step_confirm), or execution_mode in deskdive.toml."
+    Write-Host "${Indent}To change it, set execution_mode in deskdive.toml, or run this in Terminal (standard or step_confirm):"
+    Write-Host "${Indent}$(Get-InstallCommand "-SkipModel -DeskDiveMode standard")"
 }
 # What the question about DeskDive says first.
 function Write-DeskDiveOffer {

@@ -10,7 +10,7 @@ function Show-RamAdvice {
     $sees = @($served | Where-Object { $_.Model -ne $null -and $_.Vision -and $_.Model.VisionCost -and $_ -ne $deskDiveItem })
     if ($sees.Count -gt 0) {
         $each = ($sees | ForEach-Object { "$($_.Model.Alias) gets $(($_.Model.VisionCost -split ' ')[0]) GB back" }) -join ", "
-        Write-Host "       - image input off, with the installer option -NoVision: $each"
+        Write-Host "       - image input off, with $(Get-InstallCommand "-SkipModel -NoVision"): $each"
     }
     $mib = Get-CacheMiB
     if ($current -ne $null -and $current["engine"].Contains("conversation-cache-mib")) { $mib = [int64]$current["engine"]["conversation-cache-mib"] }

@@ -123,7 +123,7 @@ function Show-DiskCache($Drive, [int64]$WantBytes) {
         $left = $facts.CacheFreeBytes / 1GB
         if ($Drive -ne $null -and $cacheDrive -ne $null -and $cacheDrive.Name -ieq $Drive.Name) { $left -= $WantBytes / 1GB }
         if ($left -lt $gib * $count) {
-            Say-Warn ("$line, and only {0:N0} GB is left for it. A smaller one: -DiskCacheGiB 8" -f [Math]::Max(0, $left))
+            Say-Warn "$line, and only $("{0:N0}" -f [Math]::Max(0, $left)) GB is left for it. A smaller one: $(Get-InstallCommand "-SkipModel -DiskCacheGiB 8")"
             return
         }
     }

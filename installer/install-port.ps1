@@ -26,7 +26,7 @@ function Select-Port {
         elseif ($own) {
             $way = if ($free) { ", or give Emerald another port: $(Get-InstallCommand "-SkipModel -Port $free")" } else { "" }
             Say-Warn "port $want is used by $user. Your basalt_config.json keeps this port, and Emerald does not start while that program runs. Stop it$way"
-        } elseif (-not $free) { Say-Warn "port $want is used by $user, and no port just above it is free. Choose one with -Port N." }
+        } elseif (-not $free) { Say-Warn "port $want is used by $user, and no port just above it is free. Choose one; with 8090, for example: $(Get-InstallCommand "-SkipModel -Port 8090")" }
         elseif ($NonInteractive) { Say-Warn "port $want is used by $user. Emerald gets port $free instead.$older"; $want = $free }
         else {
             Say-Warn "port $want is used by $user.$older"

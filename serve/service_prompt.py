@@ -41,7 +41,7 @@ def continued_reply(messages, thinking: bool) -> tuple[list, str]:
 def video_off_text(state: str | None) -> str:
     """The encoder's "off <reason>" for people: with no FFmpeg on the machine, also where to get it."""
     why = (state or "off its encoder has not said whether it reads video")[4:].strip()
-    return why + (". The installer adds them: installer\\install.ps1 -WithVideo" if why.startswith("no FFmpeg libraries found") else "")
+    return why + (". To add them, run this in the Emerald folder: powershell -ExecutionPolicy Bypass -File installer\\install.ps1 -WithVideo" if why.startswith("no FFmpeg libraries found") else "")
 
 
 class ServicePrompt:

@@ -54,5 +54,5 @@ Scenario "ram-little" {
     $s = Get-Step 1
     Check "only what applies: no image input that is off, no experts" ($s -match "conversation-cache-mib" -and $s -notmatch "-NoVision|resident-budget-gib")
     Install-On $little @("-Models", "mistral5", "-Vision", "-NoDeskDive", "-NonInteractive", "-DryRun")
-    Check "Mistral 5 with images: 3.1 GB, and 2 GB of experts" ((Get-Step 1) -match "-NoVision[^\n]*Mistral[^\n]*3\.1 GB" -and (Get-Step 1) -match "resident-budget-gib[^\n]*up to 2 GB")
+    Check "Mistral 5 with images: 3.3 GB, and 2 GB of experts" ((Get-Step 1) -match "-NoVision[^\n]*Mistral[^\n]*3\.3 GB" -and (Get-Step 1) -match "resident-budget-gib[^\n]*up to 2 GB")
 }

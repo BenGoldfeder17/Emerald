@@ -174,7 +174,6 @@ function Test-Installation {
         }
     }
 }
-function Get-InstallCommand([string]$Options) { return "in a terminal in the Emerald folder, powershell -ExecutionPolicy Bypass -File installer\install.ps1 $Options" }
 
 # The last lines of a run whose checks found something.
 function Show-Problems {

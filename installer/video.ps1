@@ -83,7 +83,7 @@ function Install-Video {
         if (@(Get-VideoItems $served | Where-Object { Test-Sees $_ }).Count -gt 0) {
             $other = Find-OtherFFmpeg
             if ($other) { Say-Ok "video input: with the FFmpeg you have ($other)" }
-            else { Say-Ok ("video input: off (install.ps1 -WithVideo adds FFmpeg's libraries, {0:N0} MB)" -f ($ff.Size / 1MB)) }
+            else { Say-Ok ("video input: off. To add FFmpeg's libraries ({0:N0} MB): {1}" -f ($ff.Size / 1MB), (Get-InstallCommand "-SkipModel -WithVideo")) }
         }
         return
     }
@@ -93,7 +93,7 @@ function Install-Video {
     $names = @($own.Files | ForEach-Object { Split-Path -Leaf $_ })
     $foreign = @($ff.Files | Where-Object { $names -notcontains $_ -and (Test-Path -LiteralPath (Join-Path $bin $_)) })
     if ($foreign.Count -gt 0) {
-        Say-Warn "bin\ holds $($foreign -join ', '), which the installer did not put there like this. They stay, and nothing is downloaded. For the tested $says delete them and run the installer with -WithVideo."
+        Say-Warn "bin\ holds $($foreign -join ', '), which the installer did not put there like this. They stay, and nothing is downloaded. For the tested $says delete them and run: $(Get-InstallCommand "-SkipModel -WithVideo")"
         return
     }
     if ($DryRun) { Say-Dry ("download {0} ({1:N0} MB, licence LGPL 3), check its SHA-256, copy {2} into bin\" -f $ff.Url, ($ff.Size / 1MB), ($ff.Files -join ", ")); return }
@@ -130,11 +130,11 @@ function Install-Video {
     } catch {
         $script:VideoProblem = $_.Exception.Message.TrimEnd(".")
         $script:ProxyRefused = $false; $script:CertRefused = $false      # the run goes on, and a later step reads them as its own
-        Say-Warn "video input is not set up: $($script:VideoProblem). Everything else works without it. Run the installer with -WithVideo to try again, or put any shared FFmpeg 6 to 9 for Windows on Arm into bin\ (docs\platforms.md, FFmpeg for video)."
+        Say-Warn "video input is not set up: $($script:VideoProblem). Everything else works without it. To try again: $(Get-InstallCommand "-SkipModel -WithVideo"). Or put any shared FFmpeg 6 to 9 for Windows on Arm into bin\ (docs\platforms.md, FFmpeg for video)."
     }
 }
 # For the last screen.
 function Show-VideoResult {
-    if ($script:VideoProblem) { Say-Warn "Video input is not set up (the reason is above); run the installer with -WithVideo to try again." }
+    if ($script:VideoProblem) { Say-Warn "Video input is not set up (the reason is above). To try again: $(Get-InstallCommand "-SkipModel -WithVideo")" }
     elseif ($WithVideo) { Write-Host "Video input: send a clip as a `"video_url`" part in a request (docs\running.md, Video). Restart Emerald if it is running." }
 }

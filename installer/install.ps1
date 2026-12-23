@@ -125,7 +125,7 @@ $current = $null; $generated = $null
 if (Test-Path -LiteralPath $cfgPath) {
     try { $current = Read-Config $cfgPath }
     catch {
-        if (-not $ResetConfig) { Stop-Install "basalt_config.json cannot be read: $($_.Exception.Message) Correct it, or add -ResetConfig to write a new one (yours is kept as a .bak file). Nothing was changed." }
+        if (-not $ResetConfig) { Stop-Install "basalt_config.json cannot be read: $($_.Exception.Message) Correct it, or have a new one written (yours is kept as a .bak file): $(Get-InstallCommand "-SkipModel -ResetConfig"). Nothing was changed." }
         Say-Warn "basalt_config.json cannot be read; it is written anew (yours is kept as a .bak file)."
     }
 }
@@ -272,7 +272,7 @@ if ($enableDeskDive -and @(Get-Sighted).Count -eq 0) {
         [void](Add-Pick "qwen4"); Add-Picks
     }
     if (@(Get-Sighted).Count -eq 0) {
-        Say-Warn "DeskDive stays off. Add one of these models, then run the installer with -DeskDive."
+        Say-Warn "DeskDive stays off. Add one of these models, then run: $(Get-InstallCommand "-SkipModel -DeskDive")"
         $enableDeskDive = $false
     }
 }
@@ -386,12 +386,12 @@ if (-not $firstRun) {      # the download's own config names a Qwen4 that nobody
 }
 foreach ($m in $script:ModelCatalog) {
     if ((Get-Served $m) -eq $null -and $served.Count -gt 0 -and (Test-PackSize (Join-Path $modelsDir $m.FileName) $m)) {
-        Say-Ok "$($m.Alias) is in models\ but not served; -Models $($m.Key) adds it without a download"
+        Say-Ok "$($m.Alias) is in models\ but not served; to add it without a download: $(Get-InstallCommand "-Models $($m.Key)")"
     }
 }
 foreach ($m in $picks) { if ($m.LicenseLine) { Say-Ok $m.LicenseLine } }
 if ($enableDeskDive) { Say-Ok "DeskDive desktop controller: on, with $(Get-ServedName $deskDiveItem)" }
-else { Say-Ok "DeskDive desktop controller: off (install.ps1 -DeskDive turns it on)" }
+else { Say-Ok "DeskDive desktop controller: off. To turn it on: $(Get-InstallCommand "-SkipModel -DeskDive")" }
 Write-Host ""
 
 # ---------------------------------------------------------------- 1. checks
@@ -611,7 +611,7 @@ foreach ($item in $modelPlan) {
 
     if ($act -eq "elsewhere") { Say-Ok "served from $((Get-Served $m).Path) (your setting); not checked"; continue }
     if ($act -eq "keep") { Say-Ok "in models\, not looked at (-SkipModel)"; continue }
-    if ($act -eq "wrong-size") { Say-Warn "the file in models\ does not have the pack's size, so it is damaged or another version. To replace it: -Models $($m.Key)"; continue }
+    if ($act -eq "wrong-size") { Say-Warn "the file in models\ does not have the pack's size, so it is damaged or another version. To replace it: $(Get-InstallCommand "-Models $($m.Key)")"; continue }
     if ($act -eq "verified" -and -not $Verify) { Say-Ok "already installed and verified in models\"; continue }
     if ($act -eq "header" -and -not $Verify) { Say-Ok "already in models\ (only its header was checked: there is no pinned hash for it yet)"; continue }
     if ($act -in "verified", "header", "unchecked") {
@@ -826,7 +826,7 @@ if ($enableDeskDive) {
             Say-Ok "wrote deskdive.toml (model $deskDiveName, mode $mode)"
         }
     } elseif ((Get-TomlValue $tomlText "providers.emerald" "endpoint") -eq $null) {
-        Say-Warn "deskdive.toml has no [providers.emerald] endpoint, so it is left as it is. For a new one, delete it and run the installer with -DeskDive."
+        Say-Warn "deskdive.toml has no [providers.emerald] endpoint, so it is left as it is. For a new one, delete it and run: $(Get-InstallCommand "-SkipModel -DeskDive")"
         $deskDiveName = ""
     } else {
         $t = $tomlText
@@ -922,7 +922,7 @@ if (-not $enableDeskDive) {
 $startupLnk = Join-Path ([Environment]::GetFolderPath("Startup")) ("Start " + $StartMenuName + ".lnk")
 $d = $defs[0]
 if (Test-Lnk $startupLnk $d) { Say-Ok "already done: starts with Windows" }
-elseif (-not $Autostart) { Say-Ok "not starting with Windows (add -Autostart to change that)" }
+elseif (-not $Autostart) { Say-Ok "not starting with Windows. To change that: $(Get-InstallCommand "-SkipModel -Autostart")" }
 elseif ($DryRun) { Say-Dry "create $startupLnk so Emerald starts when you sign in" }
 else { Set-Lnk $startupLnk $d; Say-Ok "it is in the Startup folder: Emerald starts when you sign in to Windows" }
 

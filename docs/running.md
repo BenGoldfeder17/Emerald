@@ -501,7 +501,7 @@ Muse Glimmer reads video as Meta's vLLM port does: 2 frames a second (at most 60
 at most 256 tokens; `video-max-tokens` does not apply to it. Audio and rotation metadata are not read: a
 phone's portrait clip arrives sideways.
 
-Decoding uses FFmpeg 6, 7, 8 or 9 from the machine; `installer\install.ps1 -WithVideo` adds it ([platforms](platforms.md#ffmpeg-for-video)). At start the server prints
+Decoding uses FFmpeg 6, 7, 8 or 9 from the machine; `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -WithVideo` adds it ([platforms](platforms.md#ffmpeg-for-video)). At start the server prints
 `video  on, FFmpeg 8 (...)`, or `video  off` with the reason, and then a video is refused with that reason. A video may be 1 GiB, in a container that holds the whole video (MP4/MOV,
 Matroska/WebM, AVI, MPEG-PS/TS, Ogg, FLV, WMV, MXF, raw H.264/HEVC/AV1 and similar); playlists, manifests and scripts are refused.
 

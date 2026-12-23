@@ -85,7 +85,7 @@ function Test-ModelsFit {
         if ($fit -eq "tight") { Say-Warn "$(Get-FitText $s.Model)."; continue }
         if ($fit -ne "no") { continue }
         $text = "$(Get-FitText $s.Model $s.Context). $($script:shareHint)"
-        if ($s.Context -eq "1m" -and (Get-Fit $s.Model) -ne "no") { $text += " With -Context 262k it starts." }
+        if ($s.Context -eq "1m" -and (Get-Fit $s.Model) -ne "no") { $text += " With 262k of context it starts: $(Get-InstallCommand "-Models $($s.Model.Key) -Context 262k")" }
         if ($picks.Contains($s.Model) -and ($s.Context -eq "1m" -or -not $script:fitAsked[$s.Model.Key])) { Stop-OrWarn $text } else { Say-Warn $text }
     }
 }

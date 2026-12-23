@@ -33,3 +33,16 @@ Scenario "odd-path-and-uninstall" {
         Check "-RemoveModel deletes the links, not the source packs" (-not (Test-Pack "qwen4") -and -not (Test-Pack "qwen4" ".ngram") -and (Test-Path (Join-Path $packs $names["qwen4"])))
     } finally { $script:root = $keep }
 }
+
+# ---- a command that a text tells the user to run is whole: Windows' default policy refuses a script called by its name
+Scenario "commands-as-typed" {
+    $short = @(foreach ($f in Get-ChildItem -LiteralPath $InstallerDir -Filter *.ps1 -File) {
+        foreach ($l in [IO.File]::ReadAllLines($f.FullName)) { if ($l -match '^[^#]*["(\s\\]install\.ps1 -[A-Z]' -or $l -match 'run the installer( again)? with -[A-Z]') { "$($f.Name): $($l.Trim())" } }
+    })
+    if ($short.Count -gt 0) { Write-Host "      $($short -join "`n      ")" }
+    Check "no text names the installer with an option alone" ($short.Count -eq 0)
+    Install (@("-Models", "qwen4", "-NoDeskDive") + $link)
+    $typed = [regex]::Match($text, '(?m)DeskDive desktop controller: off[^\n]*?(powershell .*-DeskDive)\s*$').Groups[1].Value
+    Invoke-Typed "$typed -NonInteractive" $env:SystemRoot
+    Check "the one for DeskDive runs as printed, from another folder" ($code -eq 0 -and (Get-Toml) -match "providers\.emerald")
+}
