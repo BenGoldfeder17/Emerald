@@ -379,7 +379,7 @@ private:
     cudaGraphExec_t step_exec_[2][kMtpChainMax + 1] = {};   ///< [tier_][chain step]
     /// The round and `steps - 1` chain steps in one graph, step j an IF node on draft j-1's
     /// probability passing the cumulative rule; false (with the per-step path from then on) where it cannot be built
-    bool capture_cond(int T, int steps);
+    bool capture_cond(int T, int steps, bool again = false);   // `again`: the second try, after a failed one
     cudaGraphExec_t cond_exec_[2][basalt::kernels::kVerifySegMaxT + 1] = {};   ///< [tier_]
     int cond_steps_[2][basalt::kernels::kVerifySegMaxT + 1] = {};
     bool cond_off_ = false;

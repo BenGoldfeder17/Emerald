@@ -319,6 +319,7 @@ private:
         int sess = -1;
         cudaGraphExec_t exec = nullptr;
         bool tried = false;
+        int failed = 0;   // captures of it that failed: the third is the last
     };
     std::vector<SoloGraph> solo_graphs_;
     // per-slot-set CUDA graph capture for draft_batch (--exp df_batch_graph=1, default on)
@@ -328,6 +329,7 @@ private:
         std::vector<int> key;   // [out0, sess[0..count-1]]
         cudaGraphExec_t exec = nullptr;
         bool tried = false;
+        int failed = 0;   // captures of it that failed: the third is the last
     };
     std::vector<BatchGraph> batch_graphs_;
     LazyWait lazy_draft_{};

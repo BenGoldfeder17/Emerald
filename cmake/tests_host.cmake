@@ -573,6 +573,12 @@ basalt_embed_manifest(table_loan_test)
 basalt_cpu_test(NAME table_loan_test COMMAND table_loan_test)
 set_tests_properties(table_loan_test PROPERTIES TIMEOUT 60)
 
+add_executable(capture_tries_test tests/core/capture_tries_test.cpp)
+target_link_libraries(capture_tries_test PRIVATE platform warnings)
+target_include_directories(capture_tries_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+basalt_embed_manifest(capture_tries_test)
+basalt_cpu_test(NAME capture_tries_test COMMAND capture_tries_test)
+
 # A stdlib mirror of the serving core's split-pipeline teardown ordering: the real pipe is TU-local and
 # SessionRuntime needs a loaded model plus two cards, so the test re-creates the ownership graph itself.
 # No engine link, no GPU.

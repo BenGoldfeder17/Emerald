@@ -26,7 +26,7 @@ bool MtpDrafter::prewarm(std::string& err) {
     return ok;
 }
 
-bool MtpDrafter::capture_cond(int T, int steps) {
+bool MtpDrafter::capture_cond(int T, int steps, bool again) {
     cudaGraphExec_t& exec = cond_exec_[tier_][T];
     if (exec && cond_steps_[tier_][T] == steps) return true;
     if (exec) {
@@ -95,11 +95,11 @@ bool MtpDrafter::capture_cond(int T, int steps) {
     }
     if (!ok) {
         const cudaError_t e = cudaGetLastError();
-        basalt::log::warn("basalt mtp", "the conditional draft graph failed (%s%s%s); one graph per "
-                             "step from now on",
-                     cudaGetErrorString(e), err.empty() ? "" : ", ", err.c_str());
+        basalt::log::warn("basalt mtp", "the conditional draft graph failed (%s%s%s); %s",
+                     cudaGetErrorString(e), err.empty() ? "" : ", ", err.c_str(), again ? "one graph per step from now on" : "trying once more");
         if (exec) cudaGraphExecDestroy(exec);
         exec = nullptr;
+        if (!again) return capture_cond(T, steps, true);
         cond_off_ = true;
         return false;
     }
