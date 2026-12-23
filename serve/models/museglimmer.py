@@ -421,6 +421,7 @@ class MuseGlimmer(Dialect):
     # a thinking-off reply is a thinking one to the server: its thinking is capped to leave the answer its room. (Not
     # none_effort: the listed tiers keep `none`, which a request may still name.)
     off_still_thinks = True
+    late_system = True                  # the template writes a system turn wherever the conversation holds one
     answer_lead = ""
     call_newlines = 0
     image_pad = IMAGE_PAD

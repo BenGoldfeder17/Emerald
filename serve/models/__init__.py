@@ -46,6 +46,7 @@ class Dialect:
     tools_need_thinking = False             # with thinking off it answers in place of calling: a request with tools keeps it on
     capped_finish = False                   # the parser's finish() takes `capped`: the token cap ended the output
     states_schema = False                   # its template has no place for a JSON format's schema: the system message ends with it
+    late_system = False                     # a system message after the first keeps its role (else it is sent as the user's)
     # what the model's template does with a conversation, as llama.cpp's /props `chat_template_caps` names it
     caps = {"supports_tool_calls": False, "supports_parallel_tool_calls": False, "supports_reasoning_effort": False,
             "supports_system_role": False, "supports_preserve_reasoning": False}
