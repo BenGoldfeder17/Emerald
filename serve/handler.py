@@ -869,6 +869,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if getattr(self, "svc", None) is not None:
                 self.svc.monitor.finish()
             if self.turn is not None:
+                self.turn.replied = self.live is not None and self.live.replied
                 router.leave(self.turn)
                 self.turn = None
             if self.watch_done is not None:

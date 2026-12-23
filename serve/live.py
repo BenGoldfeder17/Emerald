@@ -19,6 +19,7 @@ class LiveRequest:
         self.session = session
         self.client_id = client_id
         self.state = "queued"
+        self.replied = False                     # its reply was written to the end, or to a limit
         self.thinking = None                     # whether the reply thinks; None until the prompt is rendered
         self.answer_now = threading.Event()
 

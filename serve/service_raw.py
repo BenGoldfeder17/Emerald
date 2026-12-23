@@ -227,6 +227,7 @@ class ServiceRaw:
                 finally:
                     if live is not None:            # generation is over: answer now hears "finished" from here on
                         live.state = "finished"
+                        live.replied = n > 0 and finish in ("stop", "length")
                     with self.status_lock:
                         if st.get("busy"):
                             last = dict(getattr(self.engine, "last", {}) or {}) \
