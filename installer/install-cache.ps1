@@ -12,7 +12,12 @@ function Get-CacheModels { return @($served | Where-Object { $_.Model -ne $null 
 function Get-PendingBytes {
     $sum = [int64]0
     if ([IO.Path]::GetPathRoot($root) -ine [IO.Path]::GetPathRoot($env:USERPROFILE)) { return $sum }
-    foreach ($s in (Get-CacheModels)) { if (-not (Test-Path -LiteralPath $s.Path)) { $sum += $s.Model.Size + $s.Model.NgramBytes } }
+    $tables = @()      # the models that hold the same table share one copy
+    foreach ($s in (Get-CacheModels)) {
+        if (Test-Path -LiteralPath $s.Path) { continue }
+        $sum += $s.Model.Size
+        if ($tables -notcontains $s.Model.NgramTable) { $sum += $s.Model.NgramBytes; if ($s.Model.NgramTable) { $tables += $s.Model.NgramTable } }
+    }
     return $sum
 }
 
