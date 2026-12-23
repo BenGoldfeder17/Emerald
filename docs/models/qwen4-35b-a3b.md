@@ -118,6 +118,9 @@ The published NVFP4 pack and the abliterated variant hold the same table, and mo
 
 - **One card:** on a 32 GB card every expert is resident, and the n-gram table's rows are read from the SSD as they
   are needed (`--ple-io ram` locks the table in RAM instead, which reads its rows faster and takes the RAM).
+- **RAM for reading prompts:** the rows of the n-gram table pass through two page-locked buffers as the table stores them,
+  72 bytes a row, and the card decodes them. The buffers hold the longest chunk of a read: 36 MiB in all where chunks
+  are 16,384 tokens, as on one card that holds every expert, and 0.25 MiB when the table is in GPU memory.
 - **16 GB cards:** the experts that do not fit stay in RAM in the shared expert tier, with the adaptive swaps placing the
   ones a conversation uses. On an RTX 5060 Ti alone (`"gpu": "1"`) drafting, images, video, tools and parallel slots all
   run. The shipped profile (`data/profiles/qwen4exp-40x256.prof`) was learned on that card.
@@ -200,8 +203,9 @@ It reads five target layers, each as the next layer's block input (the hyper-con
 causal block of 7 tokens in one pass, its selector picking the path through the target head's top 16 candidates. With
 the pack's draft vocabulary its head scores the list's base tokens and 1,024 context rows (the tokens the list lacks
 that the conversations used: each draft's anchor, a prompt's latest 768) instead of every row, and its selector holds the
-listed tokens' rows on the card: the whole codebooks stay in pinned host memory, read for the other tokens (the same
-values, so the same drafts). It is
+listed tokens' rows on the card: the whole codebooks stay in 242.5 MiB of pinned host memory, read for the other tokens (the same
+values, so the same drafts). On a laptop GPU with memory of its own they move to the card at the start of the server, when
+every expert is there and it has room. It is
 much faster than the MTP on structured output (nearly every draft kept, over 7 tokens a window) and a little slower on prose.
 
 ## Looped adapter (experimental)
