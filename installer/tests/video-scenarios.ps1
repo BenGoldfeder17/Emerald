@@ -73,10 +73,10 @@ Scenario "video-does-not-stop-an-install" {
 Scenario "video-question" {
     Reset-Video
     Install @("-Source", $packs, "-Link") @("1", "n", "y", "", "y", "y", "")
-    Check "asked after image input; y fetches the libraries" ($code -eq 0 -and $text -match "Video input for Qwen4-35B-A3B[^\n]*\d MB, licence LGPL" -and ((Get-FFmpegFiles) -join ",") -eq $script:allSix)
+    Check "asked after image input; y fetches the libraries" ($code -eq 0 -and $text -match "Video input needs FFmpeg[^\n]*\d MB, licence LGPL" -and ((Get-FFmpegFiles) -join ",") -eq $script:allSix)
     Reset-Video
     Install @("-Source", $packs, "-Link") @("1", "n", "y", "", "n", "16")
-    Check "not asked when image input is off" ($code -eq 0 -and $text -notmatch "Video input for" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 16384 -and (Get-FFmpegFiles).Count -eq 0)
+    Check "not asked when image input is off" ($code -eq 0 -and $text -notmatch "Video input needs FFmpeg" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 16384 -and (Get-FFmpegFiles).Count -eq 0)
 }
 Scenario "video-and-the-models" {
     Reset-Video
