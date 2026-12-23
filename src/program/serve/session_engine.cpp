@@ -162,6 +162,19 @@ bool SessionRuntime::read_window_ready() {
     return prompt_read_queue(in_lines, bs);
 }
 
+/// A window inside a chunk of a prompt read: only while every running slot's next window has its cells, or the card has them free.
+/// Room that experts, idle conversations or another slot would have to give waits for the chunk's end.
+bool SessionRuntime::chunk_window_ready() {
+    if (!read_window_ready() || pool_waiting() > 0) return false;
+    for (size_t b = 0; b < bs.size(); ++b) {
+        const BSlot& sl = bs[b];
+        if (!sl.active) continue;
+        basalt::model::ModelSession& s = *sessions_[b];
+        if (sl.swapped || s.kv_room_wanted(std::min<int64_t>(sl.p + s.max_window(), o.max_context)) > 0) return false;
+    }
+    return true;
+}
+
 // VRAM <mib>: the session leaves that much free from now on; VRAM alone: the start's reserve.  One reply line.
 bool SessionRuntime::vram_command(const std::string& cmd, std::string& e, bool, std::string* reply) {
     char* end = nullptr;

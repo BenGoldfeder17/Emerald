@@ -198,7 +198,7 @@ public:
     int64_t prefill_keep_rows() const override { return chunk_from() + 1; }
     /// Beside running slots the parts are the same where their windows can run inside a pass. Where they cannot, they wait for a read
     /// of up to a sweep.
-    int prefill_between_rows() const override { return spilled() && steps_aside() ? sweep_rows() : prefill_window_rows(); }
+    int prefill_between_rows() const override { return spilled() && steps_aside() ? sweep_rows() : 0; }
     int64_t prefill_between_min_rows() const override { return spilled() && !steps_aside() ? kSweepRows + 1 : 0; }
     int64_t prefill_first_turn_rows() const override { return spilled() ? chunk_from() + 1 : 0; }   // before any sweep
     /// Tail checkpoints (prompt_plan.hpp): a stop would cost one more sweep of the experts off the card, so a read runs through
@@ -289,8 +289,9 @@ private:
     bool prefill_step(const int32_t* tokens, const std::vector<model::PrefillImageSpan>& images, int& rows, int64_t ahead,
                       int64_t pos0, bool& windows, std::string& err, const Kept& keep_at);
     bool prompt_end(std::string& err);
-    /// Between two pieces of the read in hand: the windows of the sessions that write (PrefillRequest::turn). False: end the read.
-    bool let_others();
+    /// Between two pieces of the read in hand: the windows of the sessions that write (PrefillRequest::others_turn; `idle`: the read
+    /// waits for the SSD). False: a window failed, end the read.
+    bool let_others(bool idle = false);
     /// Whether a pass lets them: the card keeps homes a pass does not borrow (a tier of copies alone lends every one, and leaves a window
     /// nothing on the card), and it is the only card (never run with a second one, whose link the pass's copies take).
     bool steps_aside() const;
@@ -351,8 +352,8 @@ private:
     int keep_rows_[kKept] = {};
     uint8_t* keep_to_[kKept] = {};
     const std::function<bool()>* stop_ = nullptr;   // the read in hand's stop test (prefill_chunk only)
-    const std::function<bool()>* turn_ = nullptr;   // ... and the other sessions' windows inside it (let_others)
-    bool cut_ = false;                              // a turn has told it to end
+    const std::function<model::OthersTurn(bool)>* turn_ = nullptr;   // ... and the other sessions' windows inside it (let_others)
+    bool cut_ = false;                              // one of those windows failed
     core::HeadDraws draws_;
     int32_t* d_hist_ = nullptr;
     size_t d_hist_len_ = 0;

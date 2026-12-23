@@ -1,5 +1,5 @@
 // tests/program/prompt_turn_test.cpp - a prompt read beside a running slot by a session whose pass takes long and lets the slot's
-// windows run inside it (PrefillRequest::turn): when they run, how the read is cut, and how it ends when one fails.
+// windows run inside it (PrefillRequest::others_turn): when they run, how the read is cut, and how it ends when one fails.
 // CPU only: a session that takes its time and records what runs.
 #include "session_runtime.hpp"
 
@@ -34,7 +34,7 @@ struct Log {
     std::vector<int> inside;          // [call] the writer's windows inside it
     std::vector<int> behind;          // [call] ... and after it, up to the next one
     bool reading = false;
-    bool ended_early = false;         // a turn told the read to end
+    bool ended_early = false;         // a turn failed, and the read ended
     int fail_at = -1;                 // the writer's window that fails
     int windows = 0;
 };
@@ -43,13 +43,13 @@ struct FakeSession final : basalt::model::ModelSession {
     Log& log;
     bool writer;
     int steps = 0;                    // the pieces of 30 ms of a call
-    int between = 0;                  // the parts beside running slots (0: the grid's)
+    int between = 0;                  // the parts beside running slots (0: the grid's, with a turn between two)
     bool asks = true;                 // it lets the windows in
     FakeSession(Log& l, bool w) : log(l), writer(w) {}
 
     int prefill_window_rows() const override { return 16; }
     int prefill_beside_rows() const override { return 1 << 30; }
-    int prefill_between_rows() const override { return between > 0 ? between : prefill_window_rows(); }
+    int prefill_between_rows() const override { return between; }
     int prefill_rest_rows() const override { return 2; }
     int64_t prefill_first_turn_rows() const override { return 1000; }
     size_t running_bytes() const override { return 16; }
@@ -60,9 +60,9 @@ struct FakeSession final : basalt::model::ModelSession {
         log.reading = true;
         for (int i = 0; i < steps; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
-            if (!asks || !r.turn) continue;
+            if (!asks || !r.others_turn) continue;
             ++log.turns.back();
-            if (!r.turn()) {
+            if (r.others_turn(false) == basalt::model::OthersTurn::Failed) {
                 log.ended_early = true;
                 break;
             }
@@ -77,6 +77,7 @@ struct FakeSession final : basalt::model::ModelSession {
         if (r.next_token) *r.next_token = writer ? 9 : kEos;
         if (r.row_tokens) std::fill_n(r.row_tokens, r.n_tokens, writer ? 9 : kEos);
         if (!writer) return {};
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
         if (log.windows++ == log.fail_at) return {basalt::model::Status::Error, "a window that fails"};
         if (!log.parts.empty()) ++(log.reading ? log.inside : log.behind).back();
         return {};
@@ -151,13 +152,13 @@ int sum(const std::vector<int>& v) {
 
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    {   // the running reply writes inside the read: a turn at most every kReadSlice, 5 pieces of 30 ms, and none is due behind it
+    {   // the running reply writes inside the read: a turn after every 60 ms, and the read is not cut for it
         Harness h(true);
         h.reader->steps = 24, h.reader->between = 64;
         CHECK(h.read(41) == Flow::next);
         CHECK(h.log.parts == Spans({{0, 40}}));
         CHECK(h.log.turns.size() == 1 && h.log.turns[0] == 24);
-        CHECK(sum(h.log.inside) >= 3);
+        CHECK(sum(h.log.inside) >= 6);
         CHECK(!h.log.ended_early);
     }
     {   // parts of 64 rows beside a running slot, a rest of up to 2 with the part before it; after a part with turns in it the next one follows

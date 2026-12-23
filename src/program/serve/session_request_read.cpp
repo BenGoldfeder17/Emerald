@@ -212,35 +212,6 @@ Flow SessionRequest::read_to(int64_t to) {
         }
         return true;
     };
-    // the running slots' windows between two parts of the read
-    const auto slots_turn = [&](Clock::time_point start) {
-        mark_first_phase(FirstTokenTiming::Other);
-        if (!prompt_decode_windows(start, [&] { return rt_.read_window_ready(); }, [&] { return rt_.next_batch_window(); }))
-            return Flow::error;
-        if (!rt_.drain_split_pipeline()) return Flow::error;
-        mark_first_phase(FirstTokenTiming::Slots);
-        if (runtime_.halted()) { cancelled = true; return Flow::quit; }
-        return Flow::proceed;
-    };
-    // their windows inside a part, for a model whose pass takes seconds (PrefillRequest::turn): a round after every kReadSlice of
-    // reading. Such a part needs no turn behind it.
-    Clock::time_point slice{};
-    bool turned = false, turn_failed = false;
-    const auto turn_inside = [&] {
-        basalt::core::progress_beat();
-        if (Clock::now() - slice < kReadSlice) return true;
-        turned = true;
-        mark_first_phase(FirstTokenTiming::Read);
-        turn_failed = (rt_.read_window_ready() && !rt_.next_batch_window()) || !rt_.drain_split_pipeline();
-        mark_first_phase(FirstTokenTiming::Slots);
-        slice = Clock::now();
-        return !turn_failed && !runtime_.halted();
-    };
-    const auto let_turns = [&](basalt::model::PrefillRequest& pr) {
-        turned = false;
-        slice = Clock::now();
-        if (rt_.batch_running()) pr.turn = turn_inside;
-    };
     // the states the part [at, end) is to keep
     const auto keep_in = [&](basalt::model::PrefillRequest& pr, int64_t end) {
         const auto lo = std::upper_bound(keep_at.begin(), keep_at.end(), at);
@@ -252,6 +223,37 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.tail_turn = turn_at;
             pr.tail_from = std::max({read_from, root_at, pictures_end});   // never inside a picture
         }
+    };
+    // The running slots write on inside a chunk too, where the model can stop between its layers. A read that goes in chunks between their
+    // windows shares its time with them two to one. One that is read whole, and one with pictures, had them wait to its end: four to one.
+    static const auto turn_every = std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double, std::milli>(basalt::core::exp_flag("read_turn_ms", 60.0)));
+    ReadTurns<Clock> turns{turn_every};
+    bool failed = false;   // a window beside the read failed: its ERR is out
+    const auto others_turn = [&](bool idle) {
+        const basalt::model::OthersTurn t = turns.take(idle, [&] { return rt_.chunk_window_ready(); },
+                                                       [&] { return rt_.next_batch_window(); });
+        failed = failed || t == basalt::model::OthersTurn::Failed;
+        return t;
+    };
+    const auto open_turns = [&](basalt::model::PrefillRequest& pr, int share) {
+        if (!rt_.batch_running() || turn_every <= Clock::duration::zero()) return;
+        turns.share = share;
+        pr.others_turn = others_turn;
+    };
+    // the running slots' windows between two parts of the read
+    const auto slots_turn = [&] {
+        if (turns.inside && rt_.session().prefill_between_rows() > 0) {   // they had their turns, and the prompt path stays open for the next part
+            turns.inside = false;
+            return Flow::proceed;
+        }
+        mark_first_phase(FirstTokenTiming::Other);
+        if (!turns.chunk_end([&] { return rt_.read_window_ready(); },
+                             [&] { return rt_.next_batch_window(); })) return Flow::error;
+        if (!rt_.drain_split_pipeline()) return Flow::error;
+        mark_first_phase(FirstTokenTiming::Slots);
+        if (runtime_.halted()) { cancelled = true; return Flow::quit; }
+        return Flow::proceed;
     };
     while (at < to) {
         const bool has_block_in_span = next_block_ < blocks_.size() && blocks_[next_block_].at < to &&
@@ -317,19 +319,18 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.n_images = (int) spans.size();
             pr.others = rt_.batch_running();
             keep_in(pr, end);
-            let_turns(pr);
-            const auto start = Clock::now();
+            open_turns(pr, 4);
             {
                 const basalt::core::trace::Scope cs(basalt::core::trace::Site::prefill_chunk);
                 mark_first_phase(FirstTokenTiming::Other);
                 r = rt_.session().prefill_chunk(pr);
                 mark_first_phase(FirstTokenTiming::Read);
             }
-            if (turn_failed) return Flow::error;
+            if (failed) return Flow::error;
             if (r.ok() && !runtime_.halted() && !save_kept()) return Flow::error;
             if (!runtime_.halted()) at = end;
-            if (mixed_part > 0 && r.ok() && at < to && !turned && !runtime_.halted())
-                if (const Flow flow = slots_turn(start); flow != Flow::proceed) return flow;
+            if (mixed_part > 0 && r.ok() && at < to && !runtime_.halted())
+                if (const Flow flow = slots_turn(); flow != Flow::proceed) return flow;
         } else if (image) {
             const Block& b = blocks_[next_block_++];
             mark_first_phase(FirstTokenTiming::Other);
@@ -346,10 +347,11 @@ Flow SessionRequest::read_to(int64_t to) {
             const bool gridded = admission_gridded(rt_.batch_on(), runtime_.admit_slot, rt_.bs.size(), slot_idle,
                                                     runtime_.o.prompt_cache);
             const bool batch_running = rt_.batch_running();
+            const int between_rows = rt_.session().prefill_between_rows();
             const int alone_rows = gridded && !batch_running ? rt_.session().prefill_alone_rows() : 0;
             const PromptGridSlice gs = plan_prompt_grid(
                 at, text_end, gridded, batch_running,
-                batch_running ? rt_.session().prefill_between_rows() : rt_.session().prefill_window_rows(), alone_rows,
+                batch_running && between_rows > 0 ? between_rows : rt_.session().prefill_window_rows(), alone_rows,
                 rt_.session().prefill_beside_rows(), one_part, rt_.session().prefill_alone_min_rows(),
                 rt_.session().prefill_rest_rows());
             const int grid = gs.grid;
@@ -373,21 +375,19 @@ Flow SessionRequest::read_to(int64_t to) {
                 };
                 pr.yield = &give_way;
             }
-            const auto start = end < text_end ? Clock::now() : Clock::time_point{};
             // beside running slots the chunk reads while their windows go on (read_beside); alone, or a chunk shorter than
             // the model reads beside, it reads at once and the windows run after it
             const bool beside = gs.beside;
             pr.between = gs.between;
             pr.others = rt_.batch_running();
-            if (!beside) let_turns(pr);
-            bool failed = false;
+            if (!beside) open_turns(pr, gs.between ? 2 : 4);
             {
                 const basalt::core::trace::Scope cs(basalt::core::trace::Site::prefill_chunk);
                 mark_first_phase(FirstTokenTiming::Other);
                 r = beside ? read_beside(pr, failed) : rt_.session().prefill_chunk(pr);
                 mark_first_phase(FirstTokenTiming::Read);
             }
-            if (failed || turn_failed) return Flow::error;
+            if (failed) return Flow::error;
             if (r.ok() && !runtime_.halted() && !save_kept()) return Flow::error;
             if (r.ok() && give_way.tokens > 0 && !runtime_.halted()) {
                 at = base + give_way.tokens;
@@ -402,8 +402,8 @@ Flow SessionRequest::read_to(int64_t to) {
                 // prompt had to borrow expert slots). In that case finish the read without giving way.
                 if (r.ok() && grid > 0 && at < text_end &&
                     (batch_running || rt_.session().prefill_alone_rows() > 0) && yield_admission()) return Flow::quit;
-                if (r.ok() && at < text_end && !beside && !turned) {
-                    if (const Flow flow = slots_turn(start); flow != Flow::proceed) return flow;
+                if (r.ok() && at < text_end && !beside) {
+                    if (const Flow flow = slots_turn(); flow != Flow::proceed) return flow;
                     continue;   // the synchronized chunk already reported its progress
                 }
             }
