@@ -73,7 +73,8 @@ the words of Muse Glimmer's template. On ten short texts with five schemas whose
 (N1X, temperature 0), all 50 values were as described, and 10 of 50 with the schema enforced but not stated (thinking off: 49 and 8).
 A system message after the first is a system turn in its place, as the encoder writes it. Of 48 replies (12 conversations whose
 instructions change, before or after the last question, with thinking and without; N1X, temperature 0), 37 followed the change as a
-system turn and 31 as a user turn. Those that did not mostly kept to a first system message that said otherwise.
+system turn, 32 as a user turn, and 26 as a system turn that begins with "System message from the operator:". Those that did not
+mostly kept to a first system message that said otherwise.
 Generation stops on both `<|im_end|>` and `<|endoftext|>`. Sampling defaults are
 the checkpoint's `generation_config.json` (temperature
 1.0, top-p 0.95, top-k 20); request fields win.
