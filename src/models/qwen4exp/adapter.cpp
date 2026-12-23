@@ -100,6 +100,7 @@ public:
         core::model_sources(file, srcs);
         return !srcs.dflash2.empty() || (!srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty()) ? 8 : 0;
     }
+    int widest_copy_window() const override { return basalt::kernels::kVerifySegMaxT; }
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
         return qwen4exp::finish_flags(static_cast<Options&>(o));
     }

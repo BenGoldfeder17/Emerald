@@ -65,6 +65,10 @@ CASES = [
     ("qwen4exp", ["--loop-passes", "0"], 2, "--loop-passes: expected a pass count of 1 or more"),
     ("gemma4", ["--loop-adapter", "adapter.safetensors"], 2, "unknown argument: --loop-adapter"),
     ("-", ["--gpu-wait", "lazy"], None, 'gpu_wait="lazy"'),
+    ("-", ["--gpu-wait", "auto"], None, "gpu_wait_given=true"),                       # given, though it is the default's value
+    ("-", ["--ram-reserve-mib", "2048"], None, "ram_reserve_given=true"),
+    ("-", [], None, "gpu_wait_given=false"),
+    ("-", [], None, "ram_reserve_given=false"),
     ("-", ["--gpu-wait", "bad"], 2, "--gpu-wait: auto, spin, yield, block or lazy"),
     ("museglimmer", ["--prompt-cache-tail", "0"], None, "prompt_cache_tail=0"),         # a flag of some models
     ("mistral5", ["--prompt-cache-tail", "2"], None, "prompt_cache_tail=2"),

@@ -100,6 +100,7 @@ int main(int argc, char** argv) {
         o.spec = 8;
         o.spec_given = true;
         check(!a->finish_flags(o).has_value() && o.spec == 0, "--spec >= 2 warns and turns off without drafter");
+        check(a->widest_copy_window() == 0, "its copy windows are not sized by --spec");
     }
 
     const char* env = std::getenv("BASALT_NEMOTRONH_PACK");

@@ -66,9 +66,9 @@ void dump_common(const CommonOptions& o) {
     put("vram_reserve_given", o.vram_reserve_given); put("grammar", o.grammar); put("script_filter", o.script_filter);
     put("more_samplers", o.more_samplers); put("kv_floor", o.kv_floor); put("embedding_gpu", o.embedding_gpu); put("prompt_a16", o.prompt_a16); put("batch", o.batch);
     put("max_running", o.max_running); put("resident_budget_given", o.resident_budget_given); put("pool_affinity_given", o.pool_affinity_given);
-    put("pool_workers_given", o.pool_workers_given); put("stop_eos", o.stop_eos); put("ram_reserve_mib", o.ram_reserve_mib);
+    put("pool_workers_given", o.pool_workers_given); put("stop_eos", o.stop_eos); put("ram_reserve_mib", o.ram_reserve_mib); put("ram_reserve_given", o.ram_reserve_given);
     put("eos_ids", o.eos_ids); put("gpu", o.gpu); put("gpu_mode", o.gpu_mode);
-    put("gpu_share", o.gpu_share); put("gpu_wait", o.gpu_wait); put("gpu_plan", o.gpu_plan); put("arch", o.arch);
+    put("gpu_share", o.gpu_share); put("gpu_wait", o.gpu_wait); put("gpu_wait_given", o.gpu_wait_given); put("gpu_plan", o.gpu_plan); put("arch", o.arch);
     put("ppl_base", o.ppl_base); put("ppl_out", o.ppl_out); put("spec", o.spec);
     put("spec_given", o.spec_given); put("suffix_draft", o.suffix_draft); put("mtp_max_t", o.mtp_max_t);
     put("reproducible", o.reproducible); put("spec_oracle", o.spec_oracle); put("draft_experts", o.draft_experts);

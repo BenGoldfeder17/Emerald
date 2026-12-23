@@ -225,6 +225,8 @@ multi-token decode-window pruner (`T > 1`; off during prompts, drafter routing, 
 top `K` core experts, reuses any window core expert across all tokens at zero extra fetch cost, keeps non-core experts whose
 aggregate normalized window weight reaches `W`, preserves the first and last `P` layers unpruned, and L1-renormalizes surviving
 weights per token. Bare `--route-coprune` or `safe` selects `4:0.16:2`; custom thresholds pass `K:W[:P]`.
+It prunes windows of up to 32 tokens (256 routed experts). Wider ones run exact: a copy of a request running
+alone with `--spec` above 32, or several requests in one window.
 
 ### Teacher-forced quality cost (`--route-coprune`)
 

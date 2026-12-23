@@ -669,6 +669,9 @@ public:
     virtual KvFormats kv_formats() const { return {}; }
     /// The verify window a start with these flags runs (0: plain decode), once finish_flags() has run.
     virtual int planned_spec(const program::CommonOptions& o) const;
+    /// The --spec that gives a request running alone the model's widest windows for copying text the conversation holds
+    /// (prompt lookup); 0 for a model whose default windows are its widest. A start may choose it (machine_defaults.hpp).
+    virtual int widest_copy_window() const { return 0; }
     /// The flags the quality gate starts this model with, space separated.
     virtual const char* quality_flags() const { return ""; }
     /// The widest window the gate scores on this model; 0 takes what the request asks.

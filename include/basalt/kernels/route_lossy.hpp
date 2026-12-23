@@ -59,7 +59,8 @@ ROUTE_LOSSY_HD inline bool route_tail_drop(const int32_t* ids, const uint8_t* ta
 void route_tail_skip(int32_t* ids, float* weights, const ResidentTabs& held, int n_entries, int k, int rank, int n_expert,
                      unsigned long long* counts, void* stream);
 
-/// The most window entries (tokens x k) one route_coprune call takes.
+/// The most window entries (tokens x k) one route_coprune call takes: 32 tokens of 8 experts. A wider window runs exact
+/// (Verifier::route_coprune_layer), which the flag's description says.
 constexpr int kRouteCoPruneMax = 256;
 
 /// Configuration for opt-in core-anchored window-coherent MoE pruning (LuckySpec CoPrune,

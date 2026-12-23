@@ -32,7 +32,8 @@ refuses it.
   aggregate normalized window weight is below `W` (leaving the first and last `P` layers unpruned), and L1-renormalizes
   surviving weights per token. Runs in both all-resident VRAM and tiered offload (composing with `--route-tail-skip`). `SPEC`
   is `safe` (`4:0.16:2`, default when bare) or `K:W[:P]`. Wins on wide verify windows and tiered offload; can regress on
-  all-resident short sampled prose ([Qwen4-35B-A3B](qwen4-35b-a3b.md#lossy-routing-flags)).
+  all-resident short sampled prose. A window of more than 256 routed experts (32 tokens of Qwen4-35B-A3B) runs exact:
+  a wider copy of a request running alone (`--spec` above 32), or several requests in one window ([Qwen4-35B-A3B](qwen4-35b-a3b.md#lossy-routing-flags)).
 
 "Held" means a main-card slot or a second card's. Both `--route-tail-skip` and `--route-prior` are off for prompts and for the drafters' own routing, and off when
 every expert is held by a GPU (nothing to skip); `--route-coprune` is also off for prompts, drafter routing, and single-token (`T = 1`) steps. DeepSeek and Hy4 read which experts are held at the start of each decode window,

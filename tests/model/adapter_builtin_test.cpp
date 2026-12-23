@@ -207,6 +207,8 @@ int main(int argc, char** argv) {
         check(q->planned_spec(*o) == 64, "qwen4exp --spec 64 is a 64-row window");
         o->spec = 200;
         check(q->planned_spec(*o) == 64, "qwen4exp caps any wider --spec at the 64 rows a solo window holds");
+        check(q->widest_copy_window() == 64 && (o->spec = q->widest_copy_window(), q->planned_spec(*o) == 64),
+              "qwen4exp names 64 as the --spec of its widest copy windows");
         o->spec = 6;
         o->suffix_draft = 0;
         check(q->planned_spec(*o) == 6, "qwen4exp keeps --spec without prompt lookup");

@@ -114,7 +114,7 @@ its root and latest turn ends while the chat goes on.
 
 A pack converted with `--drafter` carries Meta's DFlash 2 drafter (`dflash.*`, 1.74 GiB):
 five layers that read the target's hidden rows at layers 1, 13, 25, 37 and 49 and draft a block of 16 tokens in one
-pass. `--spec 16` is the default with such a pack (`--spec 0` decodes plainly); a window checks the drafts against the target,
+pass. `--spec 16` is the default with such a pack, 64 when served on an integrated GPU under Windows (`--spec 0` decodes plainly); a window checks the drafts against the target,
 so greedy output is the target's token for token.
 
 ### Wide windows for a request running alone (Emerald)
