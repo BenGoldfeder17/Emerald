@@ -11,7 +11,7 @@ template <class Record>
 bool capture_graph(cudaStream_t cs, cudaGraphExec_t& exec, const char* what, std::string& err, Record&& record) {
     return capture_tries("basalt mtp", std::string("the draft's ") + what, nullptr, [&](CaptureTry& t) {
         if (cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { t.why = "mtp: begin capture"; return false; }
-        const bool ok = record(t.why);
+        const bool ok = record_captured(t.why, record);
         cudaGraph_t graph = nullptr;
         cudaError_t ce = cudaStreamEndCapture(cs, &graph);
         t.disturbed = ce == cudaErrorStreamCaptureInvalidated;

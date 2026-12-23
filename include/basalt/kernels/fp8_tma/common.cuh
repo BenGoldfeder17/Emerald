@@ -5,6 +5,7 @@
 // src/core/pdl.cuh, src/ops/common/host/launch.h.
 #pragma once
 
+#include "basalt/core/capture_tries.hpp"
 #include "basalt/log.hpp"
 #include <cuda.h>
 #include <cuda_bf16.h>
@@ -20,15 +21,20 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace basalt::kernels::fp8_tma {
 
 enum class Cache { ca, cg };
 
-/// A failed CUDA call in host launch code: report and stop (the engine's launch paths have no recovery).
+/// A failed CUDA call in host launch code: report and stop (the engine's launch paths have no recovery).  A graph's capture
+/// has one, nothing ran yet: there the failure is thrown (core::capture_tries).
 inline void cuda_check(cudaError_t e, const char* what, const char* file, int line) {
     if (e == cudaSuccess) return;
+    if (basalt::core::capture_open())
+        throw std::runtime_error(std::string(what) + " at " + file + ":" + std::to_string(line) + ": " + cudaGetErrorString(e));
     basalt::log::error("basalt", "%s failed at %s:%d: %s", what, file, line, cudaGetErrorString(e));
     std::abort();
 }

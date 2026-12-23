@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/core/capture_tries.hpp"
 
 namespace basalt::core {
 
@@ -52,7 +53,7 @@ bool MtpDrafter::capture_cond(int T, int steps, bool again) {
         ct.n = steps - 1;
         ctail_ = &ct;
         ctail_done_ = false;
-        bool rec = record_round(T, true, err);
+        bool rec = record_captured(err, [&](std::string& e) { return record_round(T, true, e); });
         ctail_ = nullptr;
         if (rec && !ctail_done_)
             rec = mtp_draft_cond(hv + 1, steps - 1, probs_, row_ + 1, row_ + 3, cs_, m_prob_, 0);
@@ -79,7 +80,7 @@ bool MtpDrafter::capture_cond(int T, int steps, bool again) {
         ct.n = 1;
         ctail_ = j + 1 < steps ? &ct : nullptr;
         ctail_done_ = false;
-        bool rec = record_step(j, false, err);
+        bool rec = record_captured(err, [&](std::string& e) { return record_step(j, false, e); });
         ctail_ = nullptr;
         if (rec && j + 1 < steps && !ctail_done_)
             rec = mtp_draft_cond(hv + j + 1, 1, probs_, row_ + 1, row_ + 3, cs_, m_prob_, j);

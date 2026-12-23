@@ -3,6 +3,7 @@
 #include "basalt/core/capture_tries.hpp"
 
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,13 @@ int main() {
     check("a disturbance, then a failure of its own", run({{false, true}, {false, false}, {true, false}}, &pdl, ok, err) == "PP-" && ok && !pdl);
     check("a capture without the choice is tried again too", run({{false, true}, {false, false}, {true, false}}, nullptr, ok, err) == "---" && ok);
     check("three failures are one, with the last reason", run({}, nullptr, ok, err) == "---" && !ok && err == "failure 3");
+    using basalt::core::capture_open;
+    bool inside = false;
+    const bool threw = !basalt::core::record_captured(err, [&](std::string&) -> bool {
+        inside = capture_open();
+        throw std::runtime_error("a launch failed");
+    });
+    check("what a launch throws ends the recording, not the process", threw && inside && !capture_open() && err == "a launch failed");
     std::printf("%s\n", failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }

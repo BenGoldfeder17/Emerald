@@ -7,9 +7,38 @@
 
 #include "basalt/log.hpp"
 
+#include <exception>
 #include <string>
 
 namespace basalt::core {
+
+/// Whether this thread records a capture that can be tried again: launch code without a way back (fp8_tma::cuda_check) throws
+/// then instead of ending the process.
+inline bool& capture_open() {
+    thread_local bool open = false;
+    return open;
+}
+struct CaptureOpen {
+    CaptureOpen() : was_(capture_open()) { capture_open() = true; }
+    ~CaptureOpen() { capture_open() = was_; }
+    CaptureOpen(const CaptureOpen&) = delete;
+    CaptureOpen& operator=(const CaptureOpen&) = delete;
+
+private:
+    bool was_;
+};
+
+/// `record(err)` between a capture's begin and its end: what it throws becomes its failure, so the end is always reached.
+template <class Record>
+bool record_captured(std::string& err, Record&& record) {
+    const CaptureOpen open;
+    try {
+        return record(err);
+    } catch (const std::exception& e) {
+        err = e.what();
+        return false;
+    }
+}
 
 /// One try: what it is to do, and what it says when it fails.
 struct CaptureTry {

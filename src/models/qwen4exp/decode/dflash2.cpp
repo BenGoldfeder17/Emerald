@@ -1,6 +1,7 @@
 // src/models/qwen4exp/decode/dflash2.cpp - the DFlash2 drafter's runtime: bind, commit, draft and take.
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 
+#include "basalt/core/capture_tries.hpp"
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -573,7 +574,7 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
                 return false;
             } else if (cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
                 kernels::pdl_count() = 0;
-                const bool emitted = emit_solo_draft(sess, pos, true, s, err);
+                const bool emitted = record_captured(err, [&](std::string& e) { return emit_solo_draft(sess, pos, true, s, e); });
                 const long pdl_n = kernels::pdl_count();
                 cudaGraph_t graph = nullptr;
                 const cudaError_t ce = cudaStreamEndCapture(s, &graph);
@@ -858,7 +859,7 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
                 return false;
             } else if (cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
                 kernels::pdl_count() = 0;
-                const bool emitted = emit_draft_pass(sess, pos, count, out0, true, s, err);
+                const bool emitted = record_captured(err, [&](std::string& e) { return emit_draft_pass(sess, pos, count, out0, true, s, e); });
                 const long pdl_n = kernels::pdl_count();
                 cudaGraph_t graph = nullptr;
                 const cudaError_t ce = cudaStreamEndCapture(s, &graph);

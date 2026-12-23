@@ -488,8 +488,11 @@ bool DmtpDrafter::capture(int sess, bool staged, const float* emb, const float* 
         mask_x_set_ = true;
     }
     return capture_tries("basalt dmtp", "the draft's graph", nullptr, [&](CaptureTry& t) {
-        const bool ok = cudaStreamBeginCapture(own_, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
-        if (ok) {
+        if (cudaStreamBeginCapture(own_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+            t.why = "dmtp: begin capture";
+            return false;
+        }
+        const bool ok = record_captured(t.why, [&](std::string&) {
             // the staging is mapped memory the host writes per round: the copies read it at execution
             dk::copy_i32_from_mapped(tok_, m_meta_, B, own_);
             dk::copy_i32_from_mapped(pos3_, m_meta_ + 8, B * 3 + 1, own_);
@@ -506,18 +509,14 @@ bool DmtpDrafter::capture(int sess, bool staged, const float* emb, const float* 
                 dk::copy_i32_from_mapped((int32_t*) m_conf_, (const int32_t*) t1p_, 1, own_);
                 dk::copy_i32_from_mapped((int32_t*) (m_conf_ + 1), (const int32_t*) conf_, Dn, own_);
             }
-        }
+            return true;
+        });
         cudaGraph_t graph = nullptr;
         const cudaError_t ce = cudaStreamEndCapture(own_, &graph);
-        if (!ok) {
-            if (graph) cudaGraphDestroy(graph);
-            t.why = "dmtp: begin capture";
-            return false;
-        }
-        if (ce != cudaSuccess || cudaGraphInstantiate(&gexec_[(size_t) sess], graph, 0) != cudaSuccess) {
+        if (!ok || ce != cudaSuccess || cudaGraphInstantiate(&gexec_[(size_t) sess], graph, 0) != cudaSuccess) {
             if (graph) cudaGraphDestroy(graph);
             t.disturbed = ce == cudaErrorStreamCaptureInvalidated;
-            t.why = std::string("dmtp: draft capture: ") + cudaGetErrorString(ce);
+            if (ok) t.why = std::string("dmtp: draft capture: ") + cudaGetErrorString(ce);
             (void) cudaGetLastError();
             gexec_[(size_t) sess] = nullptr;
             return false;

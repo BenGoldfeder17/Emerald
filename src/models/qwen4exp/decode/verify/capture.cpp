@@ -105,7 +105,7 @@ bool Verifier::capture(int T, std::string& err) {
         std::string rerr;
         pdl_rec_ = t.pdl;
         basalt::kernels::pdl_count() = 0;
-        const bool ok = record_window(T, cs_, rerr);
+        const bool ok = record_captured(rerr, [&](std::string& e) { return record_window(T, cs_, e); });
         pdl_rec_ = false;
         const long pdl_n = basalt::kernels::pdl_count();
         cudaGraph_t graph = nullptr;

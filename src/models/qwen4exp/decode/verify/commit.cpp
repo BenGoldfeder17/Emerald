@@ -137,6 +137,7 @@ bool Verifier::capture_commit(int T, std::string& err) {
             return false;
         }
         bool ok = true;
+        const CaptureOpen open;
         try {
             if (prof_on_) gpu_stamp(prof_, (int) (g.n_layers * kProfPer + 3), cm_);
             const int64_t nG = g.n_gdn_layers() + loop_extra_gdn(g, lp_, lb_, le_);

@@ -33,7 +33,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
             batch_rec_ = true;
             pdl_rec_ = t.pdl;
             std::string rerr;
-            const bool ok = record_window(R, cs_, rerr);
+            const bool ok = record_captured(rerr, [&](std::string& e) { return record_window(R, cs_, e); });
             batch_rec_ = false;
             pdl_rec_ = false;
             cudaGraph_t graph = nullptr;
@@ -125,13 +125,8 @@ bool Verifier::capture_batch_part(cudaGraphExec_t& ex, int R, const char* part, 
                 t.why = what + ": begin capture failed";
                 return false;
             }
-            bool ok = false;
             t.why.clear();
-            try {
-                ok = record(t.why);
-            } catch (const std::exception& e) {
-                t.why = what + ": " + e.what();
-            }
+            const bool ok = record_captured(t.why, record);
             cudaGraph_t graph = nullptr;
             const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
             if (!ok || ce != cudaSuccess) {
