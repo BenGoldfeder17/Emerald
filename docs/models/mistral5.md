@@ -67,10 +67,10 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   residual streams, about 0.56 GiB each, or when a full chunk cannot fit and smaller chunks share it). Each layer stages its experts
   once for the pass while each chunk keeps its own residual streams and positions. A short rest behind the last full chunk stays on
   the decode windows.
-  With experts on the SSD a pass is up to eight chunks of 4,096 rows: one reading of the experts for 32,768 rows. With no other request
-  running, a longer read goes in parts of that size from where it starts, between which a shorter request may take its turn. Beside running
-  requests a read of up to 32,768 rows is one part, for which they wait, and a longer one goes in parts of 16,384. A rest of up to
-  96 rows is read with the part before it.
+  With experts on the SSD a pass is up to eight chunks of 4,096 rows: one reading of the experts for 32,768 rows. A longer read goes in
+  parts of that size from where it starts, between which a shorter request may take its turn. Where the card has no room for eight
+  chunks' streams the parts are shorter, and conversations idle for a while leave the card for them first. A rest of up to 96 rows is
+  read with the part before it.
   The MXFP8 projections are W8A8 products on the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32 values); the experts are grouped by expert on the
   int8 tensor cores against their MXFP4 bytes in place; the DeltaProduct state is kept as the rows go.
 - **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): the running state is also kept shortly before the end of a prompt,
@@ -83,6 +83,17 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   the conversation in RAM or on disk; where the card has no room for it the read goes on without.
   An answer that goes on from a checkpoint reads the rest in other chunks, or in decode windows, than a whole read did. They round
   differently, so its wording can differ.
+- **Beside running requests:** the other replies write inside a pass, between its chunks and while the SSD reads. They get about a third
+  of the time of a read that takes several parts and a fifth of a shorter one's (`--exp read_turn_ms=0`: they wait for the end of each
+  part). The pass keeps its buffers and its staging meanwhile, so nothing is read twice; the experts keep their places until it is over, and
+  the read's bits are those of a read alone. Two replies streaming while a prompt is read, on the N1X laptop at the shipped preset, one run each:
+
+  | Prompt, tokens | Longest pause of the replies | First token of the prompt's answer | Both replies meanwhile, tokens a second |
+  | ---: | ---: | ---: | ---: |
+  | 665 | 0.8 s (4.0 waiting for the read) | 4.6 s (4.1) | 5 (2) |
+  | 2,069 | 0.8 s (4.9) | 5.6 s (5.0) | 7 (2) |
+  | 62,020 | 0.8 s (10.1) | 43.9 s (53.3; alone 29 to 34) | 12 (11) |
+
 - **Between requests:** with two or more slots a request also goes on from a checkpoint in another slot, even while that slot writes:
   the cells before a checkpoint never change, and the card copies them (2 to 5 ms for 500 to 9,000 rows, longer when a running window is waited for). With the experts held in place a
   copied start gives the same bits as going on in the slot that read it.
