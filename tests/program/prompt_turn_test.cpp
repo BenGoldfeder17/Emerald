@@ -1,15 +1,19 @@
 // tests/program/prompt_turn_test.cpp - a prompt read beside a running slot by a session whose pass takes long and lets the slot's
 // windows run inside it (PrefillRequest::others_turn): when they run, how the read is cut, and how it ends when one fails or
-// has no room.
+// has no room. Also a chunk read on a thread of its own beside the windows, when the host refuses either side memory.
 // CPU only: a session that takes its time and records what runs.
 #include "session_runtime.hpp"
 
 #include "basalt/core/conversation_cache.hpp"
 
+#include "basalt/platform/refused.hpp"
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <memory>
+#include <new>
 #include <string>
 #include <thread>
 #include <utility>
@@ -41,6 +45,8 @@ struct Log {
     bool short_inside = false;        // the card has no room for the writer's next cells inside a call ...
     bool says_so = false;             // ... and its session says so before (kv_room_wanted)
     int refused = 0;
+    std::atomic<int> beside{0};       // chunks on a thread of their own that are under way
+    int threw = 0;                    // ... or had begun when a window of the writer was refused memory
 };
 
 struct FakeSession final : basalt::model::ModelSession {
@@ -52,7 +58,9 @@ struct FakeSession final : basalt::model::ModelSession {
     FakeSession(Log& l, bool w) : log(l), writer(w) {}
 
     int prefill_window_rows() const override { return 16; }
-    int prefill_beside_rows() const override { return 1 << 30; }
+    int beside_rows = 1 << 30;        // from here on a chunk runs beside the windows
+    bool no_memory = false;           // the host refuses this session an allocation in such a chunk, or in a window beside it
+    int prefill_beside_rows() const override { return beside_rows; }
     int prefill_between_rows() const override { return between; }
     int prefill_rest_rows() const override { return 2; }
     int64_t prefill_first_turn_rows() const override { return 1000; }
@@ -66,6 +74,16 @@ struct FakeSession final : basalt::model::ModelSession {
     basalt::model::Result save_cells(std::vector<basalt::core::ConversationKv>&, int64_t) override { return {}; }
     basalt::model::Result set_logit_bias(const float*) override { return {}; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest& r) override {
+        if (r.beside) {
+            ++log.beside;
+            for (int i = 0; i < 20; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                basalt::model::beside_credit().store(0);   // it has spent its share: a window is due
+            }
+            --log.beside;
+            if (no_memory) throw std::bad_alloc();
+            return {};
+        }
         log.parts.push_back({r.pos, r.pos + r.n_tokens});
         log.turns.push_back(0), log.inside.push_back(0), log.behind.push_back(0);
         log.reading = true;
@@ -88,6 +106,10 @@ struct FakeSession final : basalt::model::ModelSession {
         if (r.next_token) *r.next_token = writer ? 9 : kEos;
         if (r.row_tokens) std::fill_n(r.row_tokens, r.n_tokens, writer ? 9 : kEos);
         if (!writer) return {};
+        if (no_memory && log.beside.load() > 0) {
+            ++log.threw;
+            throw std::bad_alloc();
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         if (log.windows++ == log.fail_at) return {basalt::model::Status::Error, "a window that fails"};
         if (!log.parts.empty()) ++(log.reading ? log.inside : log.behind).back();
@@ -114,7 +136,7 @@ struct Harness {
     std::string err;
     basalt::model::Started started;
     Log log;
-    FakeSession* reader = nullptr;
+    FakeSession *reader = nullptr, *writer = nullptr;   // (the first writer)
     std::unique_ptr<SessionRuntime> rt;
 
     explicit Harness(int writers) {
@@ -130,7 +152,11 @@ struct Harness {
         auto r = std::make_unique<FakeSession>(log, false);
         reader = r.get();
         started.sessions.push_back(std::move(r));
-        for (int b = 1; b < opts.batch; ++b) started.sessions.push_back(std::make_unique<FakeSession>(log, true));
+        for (int b = 1; b < opts.batch; ++b) {
+            auto w = std::make_unique<FakeSession>(log, true);
+            if (b == 1) writer = w.get();
+            started.sessions.push_back(std::move(w));
+        }
         rt = std::make_unique<SessionRuntime>(opts, model_file, err, started);
         CHECK(rt->init_before_input() == 0);
         for (int b = 1; b <= writers; ++b) {
@@ -233,6 +259,16 @@ int main() {
         h.rt->in_lines = {"BSTOP 1"};
         CHECK(h.read(41) == Flow::next);
         CHECK(!h.rt->bs[1].active && h.log.windows == 0 && h.log.refused == 0);
+    }
+    for (const int refused : {-1, 0, 1}) {   // a chunk beside the windows: nobody, the reader or the writer is refused an allocation
+        Harness h(1);
+        h.reader->beside_rows = 1;
+        if (refused == 0) h.reader->no_memory = true;
+        if (refused == 1) h.writer->no_memory = true;
+        Flow flow = Flow::error;
+        CHECK(basalt::platform::with_host_memory([&] { flow = h.read(17); }) == (refused < 0));   // else the engine says so and stops (run_requests)
+        CHECK(refused >= 0 || (flow == Flow::next && h.log.windows > 0));
+        CHECK(h.log.beside == 0 && h.log.threw == (refused == 1));   // the chunk's thread has ended
     }
 
     if (g_fail) {

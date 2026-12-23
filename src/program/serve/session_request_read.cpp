@@ -481,7 +481,8 @@ Flow SessionRequest::read_to(int64_t to) {
 // One chunk of a batch admission's prompt read beside the running slots: the chunk runs on a worker thread (its kernels on
 // the model's prompt stream, at the lowest priority) while this thread runs the slots' windows (at the greatest), so the
 // slots go on decoding and the chunk takes what the card has left. The chunk and the windows share no scratch and no
-// session, so every row's bits are those of the same work run alone. `failed`: a window failed (its ERR is out).
+// session, so every row's bits are those of the same work run alone. `failed`: a window failed (its ERR is out). An exception
+// of either side (a refused host allocation) leaves here once the chunk has ended, as it would from a chunk read alone.
 basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest& pr, bool& failed) {
     basalt::model::ModelSession& ses = rt_.session();
     basalt::model::PrefillRequest req = pr;
@@ -493,8 +494,13 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     req.beside = true;
     std::atomic<bool> done{false};
     basalt::model::Result res;
+    std::exception_ptr thrown;
     std::thread worker([&] {   // (a session makes its own card current for a prompt read, on any thread)
-        res = ses.prefill_chunk(req);
+        try {
+            res = ses.prefill_chunk(req);
+        } catch (...) {
+            thrown = std::current_exception();
+        }
         done.store(true, std::memory_order_release);
     });
     basalt::model::batch_capture_held().store(true);
@@ -504,6 +510,16 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     // each step: the running slots' round first, then the chunk takes the step's budget (model::step_tokens)
     auto& credit = basalt::model::beside_credit();
     credit.store(basalt::model::step_tokens(rt_.last_round_rows));
+    struct Join {
+        std::thread& worker;
+        std::atomic<int64_t>& credit;
+        ~Join() {
+            credit.store(INT64_MAX / 2);   // the rest of the chunk waits for no window
+            worker.join();
+            credit.store(0);
+        }
+    };
+    std::optional<Join> join(std::in_place, worker, credit);
     basalt::model::beside_waiting().store(false);
     while (!done.load(std::memory_order_acquire)) {
         if (!failed && rt_.read_window_ready()) {
@@ -522,8 +538,8 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
     }
-    worker.join();
-    credit.store(0);
+    join.reset();
+    if (thrown) std::rethrow_exception(thrown);
     if (const int64_t k = reached.load(); k >= 0) runtime_.pp_reached = std::max(runtime_.pp_reached, k);
     return res;
 }
