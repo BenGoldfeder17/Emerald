@@ -1,6 +1,6 @@
 # Known issues in Emerald 1.3.0
 
-What we know does not work, or not well, in version 1.3.0 of @@RELEASE_DATE@@. Most of it was found by our own tests and reviews; entries that were only read in the code say so.
+What we know does not work, or not well, in version 1.3.0. Most of it was found by our own tests and reviews; entries that were only read in the code say so.
 Each entry leaves this list when a release fixes it. The same list is on the [website](https://bengoldfeder17.github.io/Emerald/known-issues/).
 Something is missing? [Report a problem](https://github.com/BenGoldfeder17/Emerald/issues), or ask in [Discussions](https://github.com/BenGoldfeder17/Emerald/discussions).
 

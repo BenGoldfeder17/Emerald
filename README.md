@@ -21,7 +21,7 @@ of Basalt, and Basalt's author does not support it. The program and its commands
 
 Basalt's own documentation is kept in [`docs/`](docs/) and applies here except where this page says otherwise.
 
-**Emerald 1.3.0** (@@RELEASE_DATE@@) is the current [prebuilt download](#quick-start-prebuilt-130), built with all five tested
+**Emerald 1.3.0** is the current [prebuilt download](#quick-start-prebuilt-130), built with all five tested
 engines (`-DBASALT_MODELS=qwen35;qwen4exp;museglimmer;mistral5;nemotronh`) on **Basalt `0.10.0`** (`d59294d97`). What is new
 ([details](#known-issues-worked-off-and-qwen38-27b-130)):
 
