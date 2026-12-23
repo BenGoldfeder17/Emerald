@@ -105,8 +105,8 @@ void at_position(const std::vector<model::ModelSession*>& s, size_t nv, int prom
         check(bad == 0, "windows of " + std::to_string(width) + ": " + std::to_string(bad) + " of 64 rows differ from one row a window" + behind);
     }
 
-    // rounds of two to four slots; every slot goes through the same tokens at its own pace
-    const int share[][kSlots] = {{1, 1, 1, 1}, {16, 3, 8, 5}, {16, 16, 16, 16}, {2, 16, 0, 0}, {1, 7, 16, 0}, {5, 12, 1, 9}, {5, 12, 1, 9}};
+    // rounds of two to four slots; every slot goes through the same tokens at its own pace (at most kRows of them)
+    const int share[][kSlots] = {{1, 1, 1, 1}, {16, 3, 8, 5}, {16, 16, 16, 16}, {2, 12, 0, 0}, {1, 7, 16, 0}, {5, 12, 1, 9}, {5, 12, 1, 9}};
     int at[kSlots] = {}, bad = 0, rows = 0;
     for (const int (&n)[kSlots] : share) {
         std::vector<model::ModelSession*> peers;
