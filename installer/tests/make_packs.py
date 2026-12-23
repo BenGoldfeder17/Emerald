@@ -19,6 +19,7 @@ PACKS = {
     "Muse-Glimmer-1.5-30B-NVFP4.basalt": ("museglimmer", {"museglimmer.vision.block_count": 50}, False),
     "Mistral-5-Nano-Preview-MXFP4.basalt": ("mistral5", {"mistral5.vision.block_count": 30}, False),
     "Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt": ("nemotronh", {}, False),
+    "Qwen3.8-27B-QUASAR-NVFP4.basalt": ("qwen35", {}, True),
 }
 
 for name, (architecture, metadata, mmproj) in PACKS.items():

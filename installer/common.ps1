@@ -12,6 +12,7 @@ $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 #   NgramBytes     what the engine writes beside the pack at the first start (<pack>.ngram)
 #   DeskDive       the model can see, so DeskDive can use it; DeskDiveNote is what the menu says about its speed there
 #   Vision         image input on by default; VisionCost is what it takes while no image is read
+#   Extra          further settings of the model's entry (optional)
 #   VisionBudget   resident-budget-gib with image input on, ResidentBudget without (0: the engine's own choice)
 $script:ModelCatalog = @(
     [ordered]@{
@@ -159,6 +160,36 @@ $script:ModelCatalog = @(
         ResidentBudget  = 0
         VisionBudget    = 0
         ReasoningEffort = $null
+    },
+    [ordered]@{
+        Key             = "qwen38-27b"
+        Number          = 6
+        Label           = "Qwen3.8-27B (QUASAR NVFP4)"
+        Alias           = "Qwen3.8-27B"
+        FileName        = "Qwen3.8-27B-QUASAR-NVFP4.basalt"
+        Size            = [int64]21149505930
+        SizeText        = "21.1 GB"
+        Repo            = "jesdga/Qwen3.8-27B-Basalt"
+        Revision        = "531b0d26ccfb8d144b46d81a4f6ed295e75098b9"
+        Hashes          = @(
+            "5ec89e71b4bd461a5abf607825d3cd99e74d2476b8ba087fd690f09a067919ba"
+        )
+        LicenseLine     = "Qwen3.8-27B, QUASAR's NVFP4 checkpoint and its drafter are under the Apache-2.0 license: https://www.apache.org/licenses/LICENSE-2.0"
+        Kind            = "pack"
+        DeskDive        = $false
+        DeskDiveNote    = "not tested with this model"
+        Summary         = "27B dense - 100% VRAM resident, image input, 262K ctx"
+        NgramBytes      = [int64]0
+        EmbeddingGpu    = $true
+        Vision          = $true
+        VisionCost      = "0.9 GB of RAM"
+        Kv              = "int8"
+        MaxContext      = 262144
+        Spec            = 0
+        Extra           = [ordered]@{ "checkpoint-pool-mib" = 2048 }   # a checkpoint of this model is 195 MiB of locked RAM
+        ResidentBudget  = 0
+        VisionBudget    = 0
+        ReasoningEffort = $null
     }
 )
 
@@ -179,12 +210,13 @@ $script:DefaultDiskGiB = 8                       # the conversation cache on dis
 # Settings that can stand in a model's entry as well as under "engine", and the models of those that only some take
 # (data\flags.toml). A setting its model does not take stops the start when it is in the entry; under "engine" it is left out.
 $script:EntryKeys = @("max-context", "max-running", "fit-max-tokens", "kv", "spec", "resident-budget-gib", "vision", "reasoning-effort",
-    "drift-guard", "conversation-cache-disk-queue-mib", "embedding-gpu", "ple-io", "ple-file", "route-coprune", "prompt-a16")
-$script:OnlyFor = @{ "embedding-gpu" = "qwen4*"; "ple-io" = "qwen4*"; "ple-file" = "qwen4*"; "route-coprune" = "qwen4*"; "prompt-a16" = "muse" }
+    "drift-guard", "conversation-cache-disk-queue-mib", "embedding-gpu", "ple-io", "ple-file", "route-coprune", "prompt-a16",
+    "checkpoint-pool-mib")
+$script:OnlyFor = @{ "embedding-gpu" = "qwen*"; "ple-io" = "qwen4*"; "ple-file" = "qwen4*"; "route-coprune" = "qwen4*"; "prompt-a16" = "muse" }
 $script:TableFloorBytes = [int64](4GB)         # the engine writes <pack>.ngram only when this much stays free after it
 
 # The model that is loaded at the start and answers when a request names no model: the first of these that is installed.
-$script:HomeOrder = @("qwen4", "qwen4-abliterated", "muse", "cascade3", "mistral5")
+$script:HomeOrder = @("qwen4", "qwen4-abliterated", "muse", "cascade3", "qwen38-27b", "mistral5")
 # The model DeskDive uses, by how fast and how well it answers a step. The last two think briefly before every step.
 $script:DeskDiveOrder = @("qwen4", "qwen4-abliterated", "muse", "mistral5")
 

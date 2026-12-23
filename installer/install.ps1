@@ -195,7 +195,7 @@ if ($modelsAsked) {
         $tag = ""
         if ((Get-Served $m) -ne $null) { $tag = " [installed]" }
         elseif (Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)) { $tag = " [in models\, not in the config]" }
-        $ddTag = if (-not $m.DeskDive) { "DeskDive: NO (text-only)" } elseif ($m.DeskDiveNote) { "DeskDive: YES ($($m.DeskDiveNote))" } else { "DeskDive: YES" }
+        $ddTag = if (-not $m.DeskDive) { "DeskDive: NO ($(if ($m.DeskDiveNote) { $m.DeskDiveNote } else { "text-only" }))" } elseif ($m.DeskDiveNote) { "DeskDive: YES ($($m.DeskDiveNote))" } else { "DeskDive: YES" }
         Write-Host ("  [{0}] {1}{2}" -f $m.Number, $m.Label, $tag) -ForegroundColor White
         Write-Host ("      Size: {0}  |  {1}" -f $m.SizeText, $ddTag)
         Write-Host ("      {0}" -f $m.Summary) -ForegroundColor DarkGray
@@ -212,7 +212,7 @@ if ($modelsAsked) {
     if ($pick -match '^\s*(none|skip)\s*$') { $SkipModel = $true }
     else {
         foreach ($t in ($pick -split '[,\s]+' | Where-Object { $_ })) {
-            if (-not (Add-Pick $t)) { Stop-Install "Unrecognized choice '$t'. Run the installer again and enter 1-5, 'all', or 'none'." }
+            if (-not (Add-Pick $t)) { Stop-Install "Unrecognized choice '$t'. Run the installer again and enter 1-$($script:ModelCatalog.Count), 'all', or 'none'." }
         }
     }
 } elseif (-not $SkipModel) {
@@ -251,7 +251,7 @@ elseif ((-not $NonInteractive) -and (-not $PSBoundParameters.ContainsKey("SkipMo
     Write-DeskDiveModes "  "
     Write-Host "  It needs a model that can see: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano."
     Write-Host "  Muse and Mistral 5 still think briefly before every step, and Mistral 5 needs 15 to 19 s to read each"
-    Write-Host "  screenshot. Cascade-3 is text-only and does not work."
+    Write-Host "  screenshot. Cascade-3 is text-only and does not work; Qwen3.8-27B was not tested with it."
     if ($deskDiveWas) { $enableDeskDive = ((Read-Host "Keep DeskDive set up? [Y/n]") -notmatch '^\s*[nN]') }
     else { $enableDeskDive = ((Read-Host "Set up DeskDive with Emerald? [y/N]") -match '^\s*[yY]') }
 }
@@ -275,7 +275,7 @@ if ($enableDeskDive) {
     if ($DeskDiveModel) {
         $deskDiveItem = Find-Served $DeskDiveModel
         if ($deskDiveItem -eq $null) { Stop-Install "-DeskDiveModel '$DeskDiveModel' is not installed or picked. Nothing was changed." }
-        if (-not $sighted.Contains($deskDiveItem)) { Stop-Install "-DeskDiveModel '$DeskDiveModel' cannot see (text-only). Nothing was changed." }
+        if (-not $sighted.Contains($deskDiveItem)) { Stop-Install "-DeskDiveModel '$DeskDiveModel' $(if ($deskDiveItem.Model.DeskDiveNote) { "was $($deskDiveItem.Model.DeskDiveNote)" } else { "cannot see (text-only)" }). Nothing was changed." }
         $deskDiveChosen = $true
     } else {
         # a model chosen earlier, or written into deskdive.toml by hand, stays; otherwise the best one installed

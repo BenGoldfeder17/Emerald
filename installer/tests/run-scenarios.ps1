@@ -66,12 +66,13 @@ $names = [ordered]@{
     "muse"              = "Muse-Glimmer-1.5-30B-NVFP4.basalt"
     "mistral5"          = "Mistral-5-Nano-Preview-MXFP4.basalt"
     "cascade3"          = "Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt"
+    "qwen38-27b"        = "Qwen3.8-27B-QUASAR-NVFP4.basalt"
 }
 $alias = @{
     "qwen4" = "Qwen4-35B-A3B"; "qwen4-abliterated" = "Qwen4-35B-A3B-abliterated"; "muse" = "Muse-Glimmer-1.5-30B"
-    "mistral5" = "Mistral-5-Nano-Preview"; "cascade3" = "Nemotron-Labs-Cascade-3-30B-A3B"
+    "mistral5" = "Mistral-5-Nano-Preview"; "cascade3" = "Nemotron-Labs-Cascade-3-30B-A3B"; "qwen38-27b" = "Qwen3.8-27B"
 }
-$realSize = @{ "qwen4" = 34384266513; "qwen4-abliterated" = 34384266513; "muse" = 19307681408; "mistral5" = 59214119810; "cascade3" = 19706309633 }
+$realSize = @{ "qwen4" = 34384266513; "qwen4-abliterated" = 34384266513; "muse" = 19307681408; "mistral5" = 59214119810; "cascade3" = 19706309633; "qwen38-27b" = 21149505930 }
 
 $packBytes = 6000000
 function New-Pack([string]$Path, [string]$Text, [int]$Bytes = $packBytes) {     # the magic and other content: a wrong pack
@@ -107,6 +108,7 @@ if (`$env:EMERALD_TEST_SIZES -ne "real") {
     foreach (`$m in `$script:ModelCatalog) {
         if (`$m.Key -eq "qwen4")    { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['qwen4'])") }
         if (`$m.Key -eq "muse")     { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['muse'])") }
+        if (`$m.Key -eq "qwen38-27b") { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['qwen38-27b'])") }
         if (`$m.Key -eq "mistral5") { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['mistral5'])") }
         if (`$m.Key -eq "cascade3") {
             `$m.Size = [int64]1181116006; `$m.Hashes = @()
@@ -273,7 +275,7 @@ Scenario "picker-multi" {
 }
 Scenario "picker-all" {
     Install @("-Source", $packs, "-Link") @("all", "n", "", "")
-    Check "typed 'all' installs the five models" ($code -eq 0 -and @((Get-Cfg).models).Count -eq 5)
+    Check "typed 'all' installs the six models" ($code -eq 0 -and @((Get-Cfg).models).Count -eq 6)
     Check "the server's reader accepts the config" (Test-ServerReads)
 }
 Scenario "picker-none" {
@@ -850,6 +852,7 @@ Scenario "presets-agree" {
     }
     foreach ($c in @("qwen4 262k basalt_config.json", "qwen4-abliterated 262k basalt_config.abliterated.json", "muse 262k basalt_config.muse.json",
                      "mistral5 262k basalt_config.mistral5.json", "cascade3 262k basalt_config.cascade3.json",
+                     "qwen38-27b 262k basalt_config.qwen38-27b.json",
                      "qwen4 1m basalt_config.long-context.json", "muse 1m basalt_config.muse.long-context.json")) {
         $key, $size, $file = $c -split " "
         Reset-Tree
