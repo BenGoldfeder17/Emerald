@@ -207,6 +207,23 @@ function Find-PathUv([string]$Pinned) {
 # pyproject.toml, on a computer whose only Python is for x64 that one, and it leaves an environment for x64 as it is. uv downloads
 # this Python (about 20 MB) when the computer has none.
 $script:UvPython = "cpython-3.13-windows-aarch64"
+$script:OtherPythons = "cpython-3.14-windows-aarch64", "cpython-3.12-windows-aarch64"
+# After a failure: when the computer has no Python 3.13 for Arm and uv could not download it (UV_PYTHON_DOWNLOADS=never, a network
+# that blocks it), once more with another one for Arm that is there and fits pyproject.toml. Without one the failure stands.
+function Invoke-UvWithOtherPython([string]$Uv, [string[]]$Arguments) {
+    $failed = $LASTEXITCODE; $other = $null
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try {
+        foreach ($p in @($script:UvPython) + $script:OtherPythons) {
+            $at = "$(& $Uv python find --system --no-project --no-python-downloads $p 2>$null)".Trim()
+            if ($LASTEXITCODE -eq 0 -and $at) { $other = $p; break }
+        }
+    } finally { $ErrorActionPreference = $old }
+    $global:LASTEXITCODE = $failed
+    if ($other -eq $null -or $other -eq $script:UvPython) { return }
+    Say "note" "uv could not get Python 3.13 for Arm, the one Emerald is tested with. Going on with the one on this computer: $at"
+    Invoke-Uv $Uv @($Arguments | ForEach-Object { if ($_ -eq $script:UvPython) { $other } else { $_ } })
+}
 # What an environment is: "win-arm64 3.13", "win-amd64 3.13" (x64, emulated); "" when there is none or it does not run.
 function Get-VenvKind([string]$Python) {
     if (-not (Test-Path -LiteralPath $Python)) { return "" }

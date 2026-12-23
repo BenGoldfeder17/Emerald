@@ -86,6 +86,31 @@ Scenario "uv-x64-python" {
         Check "a first install with only a Python for x64 builds one for Arm" ($code -eq 0 -and (& $kind) -eq "win-arm64")
     } finally { $script:root = $keep }
 }
+# A computer where uv may not download Python, and that has another one for Arm than the tested 3.13, or none. In a tree of
+# its own, as above. From the internet: that Python, about 20 MB, into the scratch folder only.
+Scenario "uv-other-python" {
+    $py314 = Join-Path $Work "uv-python-314"; $old = $env:UV_PYTHON_INSTALL_DIR
+    try { $env:UV_PYTHON_INSTALL_DIR = $py314; & uv python install --quiet --no-bin --no-registry cpython-3.14-windows-aarch64 } finally { $env:UV_PYTHON_INSTALL_DIR = $old }
+    $e = @{ UV_PYTHON_INSTALL_DIR = $py314; UV_PYTHON_NO_REGISTRY = "1"; UV_PYTHON_DOWNLOADS = "never"
+        PATH = "$(Split-Path -Parent (Get-Command uv).Source);$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0" }
+    $keep = $script:root; $script:root = Join-Path $Work "uv-other-tree"
+    try {
+        New-Tree $script:root
+        $py = Join-Path $script:root ".venv\Scripts\python.exe"; $stampFile = Join-Path $script:root ".emerald\venv.stamp"
+        foreach ($f in (Join-Path $script:root ".venv"), $stampFile) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Recurse -Force } }
+        Install @("-SkipModel", "-NonInteractive") @() $e
+        Check "with only a Python 3.14 for Arm the installer uses it, and says so" ($code -eq 0 -and $text -match "could not get Python 3\.13 for Arm" -and (& $py -I -c "import sysconfig, numpy, huggingface_hub; print(sysconfig.get_platform(), sysconfig.get_python_version())") -eq "win-arm64 3.14")
+        Install @("-SkipModel", "-NonInteractive") @() $e
+        Check "and the next run leaves that environment alone" ($code -eq 0 -and $text -match "already done: \.venv matches")
+        [IO.File]::WriteAllText($stampFile, "of another version")
+        Install @("-SkipModel", "-NonInteractive") @() $e
+        Check "a new version goes on with it as well" ($code -eq 0 -and $text -match "Python environment ready")
+        Remove-Item -LiteralPath (Join-Path $script:root ".venv") -Recurse -Force; Remove-Item -LiteralPath $stampFile
+        $e.UV_PYTHON_INSTALL_DIR = (Join-Path $Work "uv-python-none")
+        Install @("-SkipModel", "-NonInteractive") @() $e
+        Check "without any Python for Arm it stops at uv sync" ($code -eq 1 -and $text -match "FAIL\][^\n]*uv sync")
+    } finally { $script:root = $keep }
+}
 Scenario "uv-listed" {
     Check "INSTALL.txt lists -ForceDownloadUv" ([IO.File]::ReadAllText((Join-Path $script:root "installer\INSTALL.txt")) -match "(?m)^\s+-ForceDownloadUv\s")
 }

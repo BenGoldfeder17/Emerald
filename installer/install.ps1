@@ -616,6 +616,7 @@ else {
     Push-Location -LiteralPath $root
     try {
         Invoke-Uv $uv $uvArgs
+        if ($LASTEXITCODE -ne 0) { Invoke-UvWithOtherPython $uv $uvArgs }
         if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice "https://files.pythonhosted.org/" } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again.$UvHint" }) }
     } finally { Pop-Location }
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
