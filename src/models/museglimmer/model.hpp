@@ -83,6 +83,9 @@ public:
     const Mat& head() const { return head_; }                 ///< NVFP4 [vocab_rows][n_embd]
     const float* output_norm() const { return output_norm_; }
     KvType kv_type() const { return kv_; }
+    /// The positions of a quantized layer the prompt path has room to write out as fp16 (prompt.hpp): the context where the
+    /// card holds them beside the rest of the start, else 0.
+    int64_t stage_cells() const { return stage_cells_; }
     /// The format layer `l`'s cells take (kernels.hpp layer_kv: --kv nvfp4 keeps the window layers fp16).
     KvType layer_kv_type(int l) const { return layer_kv(kv_, pack_.geo.swa[(size_t) l]); }
     int device() const { return device_; }
@@ -163,11 +166,12 @@ private:
     std::vector<core::KvFloorShape> floor_shapes_;   ///< per card: its cells' share of a conversation
     mutable vision::ImageEncoder vis_;       ///< [vision]
     uint64_t card_spare_ = 0;
+    int64_t stage_cells_ = 0;
 };
 
 /// [vision] The device bytes a request's pictures take beyond the prompt path's buffers they borrow (0 without --vision or
-/// with a pack without the tower).
-uint64_t vision_room(const Pack& pack, bool vision);
+/// with a pack without the tower); `stage_cells` as PromptPath::bytes takes it.
+uint64_t vision_room(const Pack& pack, bool vision, int64_t stage_cells);
 
 /// A session over `model`; null with `err` set.
 std::unique_ptr<model::ModelSession> make_session(MuseGlimmerModel& model, std::string& err);
@@ -176,8 +180,9 @@ std::unique_ptr<model::ModelSession> make_session(MuseGlimmerModel& model, std::
 constexpr uint64_t kSessionOwn = 16ull << 20;
 /// The device bytes a running slot's window graphs take, counted in the pool beside its pages.
 constexpr uint64_t kSessionGraphs = 48ull << 20;
-/// The device bytes every session shares once on the card: the forward's scratch and the prompt path's.
-uint64_t shared_bytes(const Geometry& g, int64_t context, KvType kv, int sessions);
+/// The device bytes every session shares once on the card: the forward's scratch and the prompt path's (with room for
+/// `stage_cells` positions written out as fp16).
+uint64_t shared_bytes(const Geometry& g, int64_t stage_cells, int sessions);
 /// A window layer's ring: the window and a chunk, rounded up to whole tiles of the prompt attention's keys (32 and 48), so
 /// a tile's cells never wrap.
 inline int64_t ring_cells(const Geometry& g) { return ((int64_t) g.window + kChunk + 95) / 96 * 96; }
@@ -188,7 +193,7 @@ void pool_cells(const Geometry& g, KvType kv, std::vector<uint64_t>& full, std::
                 int l0 = 0, int l1 = -1);
 /// The device bytes the start's attach allocates for `sessions` slots beside the pool: the forward's scratch and the
 /// prompt path's buffers the first session makes, and every session's own buffers.
-uint64_t attach_bytes(const Pack& pack, int64_t context, KvType kv, int sessions);
+uint64_t attach_bytes(const Pack& pack, int64_t stage_cells, int sessions);
 /// A session's fixed region of the pool, mapped while it holds a conversation: its logits and the head's padded rows, then
 /// with the drafter (`drafter`) its rings (pool_draft_rings).
 uint64_t pool_fixed_bytes(const Geometry& g, bool drafter);

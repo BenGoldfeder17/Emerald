@@ -31,8 +31,9 @@ class PromptPath {
 public:
     ~PromptPath();
     bool init(const MuseGlimmerModel& m, std::string& err);
-    /// The device bytes init takes for a model of geometry `g`.
-    static uint64_t bytes(const Geometry& g);
+    /// The device bytes init takes for a model of geometry `g`, with room to write `stage_cells` positions of a quantized
+    /// layer's keys and values out as fp16 (MuseGlimmerModel::stage_cells; the products' own buffers hold 106,496).
+    static uint64_t bytes(const Geometry& g, int64_t stage_cells);
     /// One chunk: `rows` (at most kChunk) tokens at positions pos0.. through every layer, their keys and values written to
     /// `caches` ([layer]); no head. Queued on `st`; `tokens` are host memory, staged before the call returns. `paced`: decode
     /// windows run beside it (PrefillRequest::beside): its layers go out a slice at a time against the step budget
@@ -70,7 +71,8 @@ public:
 
 private:
     struct Carve;
-    void layout(Carve& c, const Geometry& g);
+    void layout(Carve& c, const Geometry& g, int64_t stage_cells);
+    size_t stage_bytes_ = 0;           // of each of tmp_ and mlp_
     /// [drafter, --prompt-a16] y [rows][ld] = act (bf16 [rows][w.K]) times w (NVFP4, its values written out as bf16), on
     /// the BF16 tensor cores.
     void product(const Mat& w, float* y, int64_t ld, const void* act, int rows, cudaStream_t st);

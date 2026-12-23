@@ -1,6 +1,9 @@
 // src/models/museglimmer/split_test.cpp - the split's sizing on the CPU: each layer's bytes from the pack's blk.N tensors and
 // its cells (a global layer's at the context, a window layer's ring), the main card's fixed part, the rooms past the
-// reserve and margin, the cut model::split_cut takes from them, and which card runs a layer.
+// reserve and margin, the cut model::split_cut takes from them, and which card runs a layer. And the prompt path's room for
+// a quantized layer's cells written out as fp16.
+#include "models/museglimmer/model.hpp"
+#include "models/museglimmer/prompt.hpp"
 #include "models/museglimmer/split.hpp"
 
 #include <cstdio>
@@ -54,5 +57,9 @@ int main() {
     CardCut one;
     one.n_layers = 4;
     check(!one.split() && one.card_of(3) == 0 && one.end(0) == 4, "one card runs every layer");
+    Geometry g;   // Muse Glimmer 1.5's
+    g.n_embd = 6656, g.n_head = 32, g.n_kv = 2, g.hd = 128, g.n_ff = 19968;
+    check(PromptPath::bytes(g, 106496) == PromptPath::bytes(g, 0), "the products' buffers hold 106,496 positions as fp16");
+    check(PromptPath::bytes(g, 262144) == PromptPath::bytes(g, 0) + (152ull << 20), "262,144 positions take 152 MiB more");
     return fail ? 1 : 0;
 }
