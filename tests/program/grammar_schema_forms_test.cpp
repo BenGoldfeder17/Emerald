@@ -228,6 +228,85 @@ void test_open_parameters() {
     CHECK(closed && !pre(closed, head + par("mode", "x") + par("extra", "1")));
     auto declared = tool(R"({"type":"object","properties":{"mode":{"type":"string"}},"required":["mode"]})");
     CHECK(declared && !pre(declared, head + par("mode", "x") + par("extra", "1")));
+    // a parameter whose value is an object with "properties": {} is how generators write "any object" (#3492): it takes
+    // keys, while an object with declared properties stays closed
+    auto free_obj = tool(R"({"type":"object","properties":{"cfg":{"type":"object","properties":{},"required":[]},
+        "fixed":{"type":"object","properties":{"a":{"type":"integer"}}}},"required":["cfg"]})");
+    CHECK(free_obj && call_ok(free_obj, head + par("cfg", R"({"values": ["Car", "Truck"]})") + tail));
+    CHECK(free_obj && call_ok(free_obj, head + par("cfg", "{}") + tail));
+    CHECK(free_obj && !pre(free_obj, head + par("cfg", "{}") + "<parameter=fixed>\n" + R"({"b")"));
+}
+
+// "properties": {} without additionalProperties is how generators write "any object" (#3492). A value written so takes
+// any keys; a tool's own parameter list written so is a tool that takes no parameter and stays closed.
+void test_empty_properties() {
+    // a JSON answer: the whole schema, a nested object, an array of them, behind a $ref, without a "type"
+    auto top = build(R"({"type":"object","properties":{}})");
+    CHECK(top && ok(top, "{}") && ok(top, R"({"a": 1, "b": {"c": [true]}})"));
+    CHECK(top && !pre(top, "[") && !pre(top, "5"));                          // still an object
+    auto nested = build(R"({"type":"object","properties":{"cfg":{"type":"object","properties":{}}},"required":["cfg"]})");
+    CHECK(nested && ok(nested, R"({"cfg": {"a": 1}})") && ok(nested, R"({"cfg": {}})"));
+    CHECK(nested && !pre(nested, R"({"cfg": {}, "x")"));                    // the declared object around it is closed
+    auto rows = build(R"({"type":"array","items":{"type":"object","properties":{}},"minItems":1})");
+    CHECK(rows && ok(rows, R"([{"a": 1}, {}, {"b": "x"}])") && !pre(rows, "[5"));
+    auto ref = build(R"({"$defs":{"m":{"type":"object","properties":{}}},"type":"object","properties":{"meta":{"$ref":"#/$defs/m"}},"required":["meta"]})");
+    CHECK(ref && ok(ref, R"({"meta": {"a": 1}})"));
+    auto untyped = build(R"({"properties":{}})");
+    CHECK(untyped && ok(untyped, R"({"a": 1})"));
+    // required names with nothing declared for them: any keys; the names are not enforced, as for {"type":"object"}
+    auto req = build(R"({"type":"object","properties":{},"required":["a"]})");
+    CHECK(req && ok(req, R"({"a": 1})") && ok(req, "{}"));
+    // additionalProperties decides when it is written
+    auto shut = build(R"({"type":"object","properties":{},"additionalProperties":false})");
+    CHECK(shut && ok(shut, "{}") && !pre(shut, R"({")"));
+    auto open = build(R"({"type":"object","properties":{},"additionalProperties":true})");
+    CHECK(open && ok(open, R"({"a": 1})"));
+    auto typed = build(R"({"type":"object","properties":{},"additionalProperties":{"type":"integer"}})");
+    CHECK(typed && ok(typed, R"({"a": 1})") && !pre(typed, R"({"a": "x")"));
+    // the answer beside tools
+    std::string err;
+    auto beside = grammar_from_request(R"({"kind":"json_schema","schema":{"type":"object","properties":{}},"tools":[{"name":"ping","parameters":{"type":"object","properties":{}}}]})", err);
+    CHECK(beside.grammar && ok(beside.grammar, R"({"a": 1})"));
+
+    // tool parameters, each written as its own block
+    auto tool = [&](const std::string& params) {
+        return Grammar::parse(tool_call_gbnf(R"([{"name":"run","parameters":)" + params + "}]", ToolGrammarOptions{}, err), err);
+    };
+    const std::string head = "<tool_call>\n<function=run>\n";
+    const std::string tail = "</function>\n</tool_call>";
+    auto par = [](const std::string& k, const std::string& v) {
+        return "<parameter=" + k + ">\n" + v + "\n</parameter>\n";
+    };
+    auto g = tool(R"({"type":"object","properties":{"cfg":{"type":"object","properties":{},"required":[]},
+        "rows":{"type":"array","items":{"type":"object","properties":{}}},
+        "none":{"type":"object","properties":{},"additionalProperties":false},
+        "fixed":{"type":"object","properties":{"a":{"type":"integer"}}}},"required":["cfg"]})");
+    CHECK(g && call_ok(g, head + par("cfg", R"({"values": ["Car", "Truck"]})") + tail));
+    CHECK(g && call_ok(g, head + par("cfg", "{}") + tail));
+    CHECK(g && call_ok(g, head + par("cfg", "{}") + par("rows", R"([{"a": 1}, {"b": "x"}])") + tail));
+    CHECK(g && !pre(g, head + par("cfg", "{}") + "<parameter=none>\n" + R"({")"));
+    CHECK(g && !pre(g, head + par("cfg", "{}") + "<parameter=fixed>\n" + R"({"b")"));
+    auto own = tool(R"({"type":"object","properties":{},"required":["x"]})");     // the tool's own list: closed
+    CHECK(own && call_ok(own, head + tail) && !pre(own, head + par("x", "1")));
+
+    // a form that writes the arguments as one JSON object
+    const ToolForm saved = tool_form();
+    ToolForm f;
+    f.call_open = "<|m|>";
+    f.fn_mid = "<|j|>";
+    f.call_close = "<|e|>";
+    f.json_args = true;
+    set_tool_form(f);
+    const std::string open_call = "<|m|>run<|j|>", end = "<|e|>";
+    for (const char* none : {R"({"type":"object","properties":{}})", R"({"type":["object"],"properties":{}})",
+                             R"({"type":"object","properties":{},"required":["x"]})"}) {
+        auto j = tool(none);
+        CHECK(j && ok(j, open_call + "{}" + end) && !pre(j, open_call + R"({")"));
+    }
+    auto j = tool(R"({"type":"object","properties":{"cfg":{"type":"object","properties":{}}},"required":["cfg"]})");
+    CHECK(j && ok(j, open_call + R"({"cfg": {"a": 1}})" + end));
+    CHECK(j && !pre(j, open_call + R"({"cfg": {}, "x")"));
+    set_tool_form(saved);
 }
 
 // DeepSeek-V4.1's template writes a call with no parameter as `invoke name="N">\n` + no parameter line + `\n</invoke>`.
