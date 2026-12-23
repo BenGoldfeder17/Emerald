@@ -93,6 +93,7 @@ places are). What the CPU writes there between two kernels of one queued window 
 
 The installer compares the GPU's share with what each model needs. The figures were measured with 1.2.0 on a laptop with 64 GB and a
 share of 36.5 GB, while another program held the rest of the GPU's memory. About 1.2 GB of the share were in use by Windows.
+Those of Qwen3.8-27B are from the version after 1.2.0, which brought the model back, with about 1.7 GB of the share in use.
 
 | Model | Starts from | Nothing missing from | Between the two |
 | --- | --- | --- | --- |
@@ -110,7 +111,7 @@ worked out from the sizes in the engine's plan and were not tried on such a lapt
 
 | Setting | 64 GB laptop | Larger |
 | --- | --- | --- |
-| `max-running` | 4 | 8 where eight conversations of 262,144 tokens fit beside the whole model: Muse and Cascade-3 from 48 GB, Qwen4 from 60 GB, each with 24 GB of RAM or more. It takes 0.7 to 1.6 GB of RAM. Mistral 5 stays at 4 |
+| `max-running` | 4 | 8 where eight conversations of 262,144 tokens fit beside the whole model: Muse and Cascade-3 from 48 GB, Qwen4 from 60 GB, Qwen3.8-27B from 94 GB, each with 24 GB of RAM or more. It takes 0.7 to 1.6 GB of RAM. Mistral 5 stays at 4 |
 | `conversation-cache-mib` | 2048 | 4096 from 40 GB of RAM, 8192 from 56 GB |
 | `resident-budget-gib` (experts in RAM) | 6 | 12 from 40 GB of RAM, 24 from 56 GB |
 | `-Context 1m` for Qwen4 | `nvfp4` K/V, table on the SSD | `int8` K/V, and the engine places the table, from 60 GB |
@@ -131,6 +132,7 @@ server charged after a start with 1.2.0 on the 64 GB laptop (36.5 GB GPU share),
 | Cascade-3 | 21.4 GiB |
 | Qwen4-35B-A3B | 26.8 GiB |
 | Mistral 5 Nano | 33.8 GiB |
+| Qwen3.8-27B (measured with the version after 1.2.0) | 27.9 GiB |
 
 The installer adds the conversation cache in RAM (`conversation-cache-mib`, 2048 on this laptop) and 8 GiB for Windows and other
 programs, which is an allowance and not a measurement. The abliterated Qwen4 is counted as Qwen4. On other shares these figures were

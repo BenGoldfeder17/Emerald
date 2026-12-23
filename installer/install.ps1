@@ -26,6 +26,8 @@
 #
 # Exit code: 0 when all is well, 1 when the run stopped, 2 when everything is in place and a check of step 6 failed.
 #
+# A run that is cut off keeps its choices, and the next one without options asks whether to go on with them (install-resume.ps1).
+#
 # -Context, -Vision and -NoVision are for the models named by -Models (or picked in the menu); without any, for every
 # installed model.
 [CmdletBinding(PositionalBinding = $false)]
@@ -54,7 +56,7 @@ param(
     [switch]$NonInteractive,
     [string]$StartMenuName = "Emerald",
     [switch]$ForceDownloadUv,        # use the downloaded uv even when the one on PATH would do
-    [switch]$IgnoreChecks,           # go on although step 1 found a driver or GPU that Emerald cannot use
+    [switch]$IgnoreChecks,           # go on although a picked model does not fit the GPU, or bin\basalt.exe did not start
     [switch]$CheckModelOnHub,        # only ask Hugging Face for each pack's size and compare it with expected sizes
     [string]$CublasVersion = "13.4.2"
 )
@@ -70,6 +72,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { Write-Host
 . (Join-Path $PSScriptRoot "install-onedrive.ps1")
 . (Join-Path $PSScriptRoot "install-signing.ps1")
 . (Join-Path $PSScriptRoot "install-cache.ps1")
+. (Join-Path $PSScriptRoot "install-resume.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -120,6 +123,8 @@ if ($CheckModelOnHub) { exit (Test-Hub) }
 # ---------------------------------------------------------------- what is installed now
 $state = Get-StateInfo
 if ($state -ne $null -and $state.startMenuName -and -not $PSBoundParameters.ContainsKey("StartMenuName")) { $StartMenuName = [string]$state.startMenuName }
+$askedVision = @{}; $idleGiven = $PSBoundParameters.ContainsKey("IdleMinutes")
+$resumed = Resume-Begun $PSBoundParameters      # install-resume.ps1: a run that was cut off goes on with its choices
 
 $current = $null; $generated = $null
 if (Test-Path -LiteralPath $cfgPath) {
@@ -193,15 +198,17 @@ function Add-Pick([string]$Token) {     # $false when no model has that name
     return $true
 }
 $modelTokens = @($Models | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-$modelsAsked = (-not $NonInteractive) -and (-not $SkipModel) -and ($modelTokens.Count -eq 0) -and ($RemoveModel.Count -eq 0)
+$modelsAsked = (-not $NonInteractive) -and (-not $SkipModel) -and ($modelTokens.Count -eq 0) -and ($RemoveModel.Count -eq 0) -and -not $resumed
 
 if ($modelsAsked) {
     Write-Host "Select which tested models to install for Emerald:" -ForegroundColor Cyan
     Write-Host ""
+    $begun = @()      # models whose download an earlier run began, for the default
     foreach ($m in $script:ModelCatalog) {
         $tag = ""
         if ((Get-Served $m) -ne $null) { $tag = " [installed]" }
         elseif (Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)) { $tag = " [in models\, not in the config]" }
+        elseif (Get-BegunDownload $m) { $tag = " [download begun: $(Get-BegunDownload $m)]"; if (-not $begunDeclined) { $begun += $m } }
         $ddTag = if (-not $m.DeskDive) { "DeskDive: NO ($(if ($m.DeskDiveNote) { $m.DeskDiveNote } else { "text-only" }))" } elseif ($m.DeskDiveNote) { "DeskDive: YES ($($m.DeskDiveNote))" } else { "DeskDive: YES" }
         Write-Host ("  [{0}] {1}{2}" -f $m.Number, $m.Label, $tag) -ForegroundColor White
         Write-Host ("      Size: {0}  |  {1}" -f $m.SizeText, $ddTag)
@@ -216,6 +223,11 @@ if ($modelsAsked) {
     } else {
         Write-Host "Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models."
         $prompt = "Models to install [default: 1 (Qwen4-35B-A3B)]"
+    }
+    if ($begun.Count -gt 0) {
+        $orDefault = ($begun | ForEach-Object { $_.Number }) -join ","
+        $prompt = "$($prompt -replace ' \[.*$', '') [default: $orDefault]"
+        Write-Host "Enter goes on with the begun download: $(($begun | ForEach-Object { "$($_.Number) $($_.Alias)" }) -join ', ')."
     }
     $pick = Read-Answer $prompt {
         param($t)
@@ -342,8 +354,7 @@ foreach ($s in $served) {
     if ($old -ne $null -and $old.vision -ne $null) { $s.Vision = [bool]$old.vision }
 }
 $diskGiB = if ($ResetConfig -or $state -eq $null -or -not $state.diskCacheGiB) { 0 } else { [int]$state.diskCacheGiB }      # 0: not chosen
-$idle = Get-IdleChoice $PSBoundParameters.ContainsKey("IdleMinutes")
-$askedVision = @{}
+$idle = Get-IdleChoice $idleGiven
 if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $NoVision -or $DiskCacheGiB)) {
     Write-Host ""
     Write-Host "Advanced settings: context size, image input, video input, conversation cache on disk, unloading an idle model." -ForegroundColor Cyan
@@ -459,6 +470,7 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
         -not ($action -eq "link" -and (Test-Path -LiteralPath ($srcFile + ".ngram")))) { $tableBytes += $m.NgramBytes; $tableFor += $m.Alias }
     $modelPlan += @{ Model = $m; Dest = $dest; Src = $srcFile; Action = $action }
 }
+Show-Leftovers      # install-resume.ps1
 
 $wantBytes = $needBytes
 if ($tableBytes -gt 0) { $wantBytes += $tableBytes + $script:TableFloorBytes }
@@ -482,11 +494,14 @@ if (-not $fatal) { Show-DiskCache $drive $wantBytes }      # install-cache.ps1
 if ($served.Count -eq 0) { if ($Port) { Say-Warn "-Port does nothing without a model." } }
 elseif (-not $fatal) { Select-Port }      # install-port.ps1
 if ($fatal) {
+    if ($modelsAsked) { Save-Begun $PSBoundParameters }
     Write-Host ""
-    Say-Fail "Fix the problems above and run the installer again. Nothing was changed."
+    Say-Fail "Fix the problems above and run the installer again. Nothing was changed.$(if (($modelsAsked -or $resumed) -and -not $DryRun) { " Your answers are kept for the next run." })"
     if ($ignorable) { Write-Host "To install all the same: $(Get-InstallCommand "-IgnoreChecks")" }
     exit 1
 }
+
+Save-Begun $PSBoundParameters      # install-resume.ps1: a run that is cut off from here on can go on with these choices
 
 # ---------------------------------------------------------------- 2. cuBLAS
 Write-Host ""
@@ -590,7 +605,8 @@ else {
     Push-Location -LiteralPath $root
     try {
         Invoke-Uv $uv $uvArgs
-        if ($LASTEXITCODE -ne 0) { Invoke-UvWithOtherPython $uv $uvArgs }
+        # not after a proxy or a certificate refused: a second try signs in again, and too many wrong passwords lock an account
+        if ($LASTEXITCODE -ne 0 -and -not $script:ProxyRefused -and -not $script:CertRefused) { Invoke-UvWithOtherPython $uv $uvArgs }
         if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice "https://files.pythonhosted.org/" } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again.$UvHint" }) }
     } finally { Pop-Location }
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
@@ -882,6 +898,7 @@ if (-not $DryRun) {
         installedAt         = (Get-Date).ToString("s")
     }
     [IO.File]::WriteAllText($script:StateFile, (ConvertTo-PlainJson $record) + "`r`n")
+    Remove-Begun      # the configuration and this record hold the choices now
 }
 
 # ---------------------------------------------------------------- 6. doctor + config check

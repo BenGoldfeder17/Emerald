@@ -73,7 +73,7 @@ class Turn:
     """A request's place: waiting in the queue, then granted until it leaves. A preload holds nothing once granted;
     a `home` preload (home-model) also gives way to any request for another model queued before its load starts."""
     __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "session", "prefix", "home", "passed",
-                 "granted")
+                 "granted", "replied")
 
     def __init__(self, svc, holds: bool = True, *, generation: bool = False, session: bytes | None = None, prefix: str = "",
                  home: bool = False):
@@ -81,6 +81,7 @@ class Turn:
         self.home = home
         self.passed = 0                                 # the later requests that went ahead of it
         self.granted = self.at                          # when it was let go
+        self.replied = True                             # the request got its reply (False: refused, given up, failed)
         self.replica, self.generation, self.session = svc, generation, session
         self.prefix = prefix[:POOL_PREFIX_CHARS]
 

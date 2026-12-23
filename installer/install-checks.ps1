@@ -4,12 +4,15 @@
 # $modelPlan, $IgnoreChecks, $gpu; and sets $script:fatal. What the GPU's share of memory means is in install-fit.ps1.
 
 # ---------------------------------------------------------------- step 1: the computer
-# A finding that stops the installation, unless -IgnoreChecks was given: for what Emerald cannot work with, as far as we know.
+# A finding that stops the installation, unless -IgnoreChecks was given: for what may turn out to work, or can be put right after
+# the download. Not for a driver or a GPU that basalt.exe refuses: it does not start with them, whatever the installer does.
 $script:ignorable = $false      # one of them stopped this run, so that the end can name -IgnoreChecks
 function Stop-OrWarn([string]$Msg) {
     if ($IgnoreChecks) { Say-Warn "$Msg (-IgnoreChecks: going on)" }
     else { Say-Fail $Msg; $script:fatal = $true; $script:ignorable = $true }
 }
+
+function Stop-ForGood([string]$Msg) { Say-Fail "$Msg$(if ($IgnoreChecks) { " -IgnoreChecks does not help here." })"; $script:fatal = $true }
 
 # Judges what Get-ComputerFacts found (common.ps1), one line for each finding.
 function Test-Computer($Facts) {
@@ -33,8 +36,8 @@ function Test-DriverAndGpu($Facts) {
     }
     $age = Compare-DriverVersion $Facts.Driver $script:MinDriver
     if ($age -ne $null -and $age -lt 0) {     # what else fails then has this one cause
-        Stop-OrWarn "The NVIDIA driver $($Facts.Driver) is too old for Emerald on an RTX Spark laptop. $fix"
-        if (-not $IgnoreChecks) { return }
+        Stop-ForGood "The NVIDIA driver $($Facts.Driver) is too old for Emerald on an RTX Spark laptop: it does not start with one older than $($script:MinDriver). $fix"
+        return
     }
     if ($Facts.Gpus.Count -eq 0) {
         Say-Fail "The NVIDIA driver $($Facts.Driver) is there, but nvidia-smi listed no GPU with memory. $fix"
@@ -68,14 +71,16 @@ function Test-EngineOnComputer($Facts, [string]$Fix) {
         return
     }
     $driver = Get-FailedCheck $e.Checks "driver"; $gpu = Get-FailedCheck $e.Checks "gpu"
-    if ($driver -ne $null) { Stop-OrWarn "The NVIDIA driver $($Facts.Driver) is there, but bin\basalt.exe gets no CUDA 13 from it. $Fix" }
-    elseif ($gpu -ne $null) { Stop-OrWarn "bin\basalt.exe cannot use the GPU of this computer: $gpu." }
+    if ($driver -ne $null) { Stop-ForGood "bin\basalt.exe does not start here: $(Get-DriverFault $driver). $Fix" }
+    elseif ($gpu -ne $null) { Stop-ForGood "bin\basalt.exe cannot use the GPU of this computer: $gpu." }
     else { Say-Ok "bin\basalt.exe can use this driver and GPU" }
 }
 function Get-FailedCheck($Checks, [string]$Id) {
     foreach ($c in $Checks) { if ($c.id -eq $Id -and $c.status -eq "fail") { return [string]$c.message } }
     return $null
 }
+# What the engine says about the driver, without its own advice: the installer's names the same release and where to get it.
+function Get-DriverFault([string]$Message) { return ($Message -replace ': (install|restart|reinstall)\b.*$', '') }
 function Format-ExitCode([int]$Code) { if ($Code -lt 0) { return ("0x{0:X8}" -f $Code) } else { return "$Code" } }
 
 # ---------------------------------------------------------------- step 6: the installation
@@ -93,7 +98,7 @@ function Add-DoctorProblem([string]$Id, [string]$Message) {
     $do = "Put right what the line above names, $again"
     $Message = $Message -replace '(: (run `uv sync`|download a CUDA|stop what holds it|set "port" under|give another with)|, or name an interpreter).*$', ''      # advice for somebody else
     switch ($Id) {
-        "driver" { $means = "Emerald cannot use the GPU."; $Message = "bin\basalt.exe gets no CUDA 13 from the NVIDIA driver"; $do = "Install the current NVIDIA driver ($($script:MinDriver) or newer, from $($script:DriverUrl)), restart Windows, $again" }
+        "driver" { $means = "Emerald cannot use the GPU."; $Message = Get-DriverFault $Message; $do = "Install the current NVIDIA driver ($($script:MinDriver) or newer, from $($script:DriverUrl)), restart Windows, $again" }
         "gpu"    { $means = "Emerald runs only on the GPU of an RTX Spark (N1X) laptop, and it did not find that one." ; $do = "Install the current NVIDIA driver ($($script:MinDriver) or newer, from $($script:DriverUrl)), restart Windows, $again" }
         "cublas" { $means = "NVIDIA's cuBLAS library is missing or damaged. Emerald cannot compute without it."; $do = "Delete cublas64_13.dll and cublasLt64_13.dll in the bin folder, if they are there, and run the installer again; it downloads them anew." }
         "python" {
@@ -124,7 +129,12 @@ function Test-Installation {
         Write-Host ("> bin\basalt.exe " + ((@("doctor") + $docArgs) -join " "))
         $doc = Get-DoctorReport $docArgs
         foreach ($l in $doc.Lines) { Write-Host "  $l" }
-        foreach ($c in $doc.Checks) { Write-Host ("  {0}{1}" -f $(switch ($c.status) { "fail" { "error: " } "warn" { "warning: " } default { "" } }), $c.message) }
+        # without FFmpeg the doctor says how to add it: only for somebody who asked for video, step 2 has told the others
+        $video = $WithVideo -or (Get-OwnFFmpeg).Files.Count -gt 0
+        foreach ($c in $doc.Checks) {
+            if ($c.id -eq "video" -and $c.message -match "^video input is off") { if (-not $video) { continue }; $c.status = "warn" }
+            Write-Host ("  {0}{1}" -f $(switch ($c.status) { "fail" { "error: " } "warn" { "warning: " } default { "" } }), $c.message)
+        }
         $failed = @($doc.Checks | Where-Object { $_.status -eq "fail" })
         $noPython = (Get-FailedCheck $failed "python") -ne $null
         $cfgExit = 0; $cfgLines = @()

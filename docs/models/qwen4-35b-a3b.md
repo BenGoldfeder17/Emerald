@@ -147,7 +147,7 @@ releases it. Set the limit to zero to skip caching.
 
 ## Drafting
 
-On by default (`--spec` default 8; `--spec 0` turns it off): with the pack's DFlash 2 block drafter when it has
+On by default (`--spec` default 8, 64 when served with DFlash 2 on an integrated GPU under Windows; `--spec 0` turns it off): with the pack's DFlash 2 block drafter when it has
 one (below), else with its MTP drafter. Greedy output is bitwise the same
 with drafting on or off. The converter gives the drafter a draft vocabulary (`data/draft-vocab/qwen4-mtp.txt`, the
 `mtp/draft_vocab` section): its draft steps score those tokens' head rows, plus the conversation's own tokens that the list

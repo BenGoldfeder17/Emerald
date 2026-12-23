@@ -121,7 +121,7 @@ On Windows on Arm the installer fetches them: `powershell -ExecutionPolicy Bypas
 BtbN's LGPL build of FFmpeg 9.1 (57 MB), checks it against a pinned SHA-256 and puts `avformat-63.dll`, `avcodec-63.dll`,
 `avutil-61.dll`, `swscale-10.dll`, `swresample-7.dll` and the licence into `bin`; the uninstaller removes them. By hand: the
 `winarm64-lgpl-shared` archive from [BtbN's releases](https://github.com/BtbN/FFmpeg-Builds/releases), the same files beside `basalt.exe`.
-`basalt doctor` prints `video input: <release> from <path>` when they load, or a warning with the reason when they do not.
+`basalt doctor` prints `video input: <release> from <path>` when they load, or `video input is off` with the reason when they do not.
 GPU decoding needs an FFmpeg build with NVDEC (the distribution packages and the gyan.dev and BtbN builds have it); without it
 frames decode on the CPU.
 

@@ -378,14 +378,19 @@ class TheModelOpensItsThinking(unittest.TestCase):
 
     class Windows:
         """Decodes windows of 16 and keeps the limit; `caps_thinking` False: as an engine that does not know it."""
-        max_context, caps_thinking, window = 4096, True, 16
+        max_context, caps_thinking, window, QUOTE = 4096, True, 16, "\x01"
 
         def __init__(self, tok, script):
             self.tok, self.script, self.passes = tok, script, []
 
         def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None):
             cap = (sampling or {}).get("_think_cap") or ThinkCap()
-            out, kept = self.tok.encode(self.script(self.tok.decode(ids)), parse_special=True)[:max_new], []
+            # QUOTE stands for the end token's name typed as ordinary text
+            texts = self.script(self.tok.decode(ids)).split(self.QUOTE)
+            out = self.tok.encode(texts[0], parse_special=True)
+            for text in texts[1:]:
+                out += self.tok.encode(EOM, parse_special=False) + self.tok.encode(text, parse_special=True)
+            out, kept = out[:max_new], []
             self.passes.append((list(ids), kept))
             for at in range(0, len(out), self.window):
                 for t in out[at:at + self.window]:
@@ -421,6 +426,12 @@ class TheModelOpensItsThinking(unittest.TestCase):
         self.assertTrue(text["content"].startswith("answer after"))
         self.assertLess(len(self.reply("plan and plan again " * 20, 50)[0]["reasoning"]),
                         len(self.reply("plan and plan again " * 20, 50, caps=False)[0]["reasoning"]))
+
+    def test_a_thought_that_quotes_the_end_token_goes_on_to_the_limit(self):
+        # the reply is read by token id: the token's name typed in the thinking ends nothing, for the engine either
+        text, engine = self.reply("so " + self.Windows.QUOTE + " ends a message. " * 20, 60)
+        self.assertEqual(text["reasoning"], ("so " + EOM + " ends a message. " * 20)[:59])
+        self.assertEqual(len(engine.passes), 2)
 
     def test_an_answer_past_the_limit_is_not_stopped(self):
         text, engine = self.reply("short", 50)

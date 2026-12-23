@@ -15,8 +15,8 @@ from unittest import mock
 from serve.engine import image_source
 from serve.engine.image_source import image_sources_of
 from serve.service_prompt import OMITTED_IMAGE
-from serve.tests.test_tool_result_images import (A, BAD, CASES, DIALECTS, MODEL, PNG, POLICY, Base, Policy,
-                                                 RefusingVision, anthropic_request, image, openai_part,
+from serve.tests.test_tool_result_images import (A, APIS, BAD, CASES, DIALECTS, MODEL, PNG, POLICY, Base, Policy,
+                                                 RefusingVision, anthropic_part, anthropic_request, image, openai_part,
                                                  openai_request, text)
 
 
@@ -176,6 +176,22 @@ class History(Base):
                                              log)
                             self.assertNotIn("was left out", log)
                             self.assertEqual(engine.requests, [])
+
+    def test_a_system_message_after_the_question_does_not_make_it_an_earlier_turn(self):
+        # also where the model's template takes no later system turn and the server sends the message as the user's
+        for dialect in DIALECTS:
+            for api in ("openai", "anthropic"):
+                path, build = APIS[api]
+                part = {"openai": openai_part, "anthropic": anthropic_part}[api]
+                question = {"model": MODEL, "max_tokens": 2, "messages": [{"role": "user", "content": [part(text("RA")), part(image(BAD))]}]}
+                for name, body in (("user", question), ("result", build({"a": [text("RA"), image(BAD)]}))):
+                    body["messages"].append({"role": "system", "content": "Reply in French."})
+                    with self.subTest(dialect=dialect.name, api=api, picture=name):
+                        post, engine, _ = self.serve(dialect, RefusingVision)
+                        status, raw, log = self.post_logged(post, path, body)
+                        self.assertEqual(status, 400, raw)
+                        self.assertIn("the image could not be read: corrupt", raw)
+                        self.assertEqual(engine.requests, [])
 
     def test_a_policy_refusal_holds_in_an_earlier_turn(self):
         with tempfile.TemporaryDirectory() as d:

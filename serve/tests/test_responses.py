@@ -12,7 +12,7 @@ from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from serve.frontend import ChatTemplate  # noqa: E402
+from serve.frontend import LATE, ChatTemplate  # noqa: E402
 from serve.api.responses import (ENCRYPTED_PREFIX, ResponsesError, input_messages, request_tools,  # noqa: E402
                              allowed_tool_choice, template_kwargs, text_format)
 from serve.engine.mock import MockEngine  # noqa: E402
@@ -43,7 +43,7 @@ class Parsing(unittest.TestCase):
             {"role": "user", "content": "u"},
             {"type": "message", "role": "developer", "content": "late"}]})
         self.assertEqual(msgs, [{"role": "system", "content": "I\n\nD1D2"}, {"role": "user", "content": "u"},
-                                {"role": "user", "content": "late"}])
+                                {"role": "user", "content": "late", LATE: True}])
 
     def test_codex_history_becomes_one_assistant_turn_per_answer(self):
         items = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "edit it"}]},

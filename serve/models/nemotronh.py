@@ -2,7 +2,7 @@
 `<think>...</think>` reasoning channel, and Qwen3-Coder XML `<tool_call><function=...><parameter=...>` calls."""
 from __future__ import annotations
 
-from serve.models.qwen import Qwen
+from serve.models.qwen import Qwen, Renderer
 from serve.util.text import IM_END
 
 
@@ -42,6 +42,9 @@ class NemotronH(Qwen):
         "supports_system_role": True,
         "supports_preserve_reasoning": True,
     }
+
+    def template(self, source):
+        return Renderer(source)
 
     def off_lead(self, tools, begun, room):
         """Tools offered and a limit below OWN_THOUGHT_ROOM: a stock thought, already closed, so the whole limit is the call's or

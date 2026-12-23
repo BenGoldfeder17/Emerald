@@ -587,11 +587,14 @@ def unmark_think_literals(prompt: str, tags: dict[str, str] = LITERAL_TAGS) -> t
     return "".join(out), spans
 
 
+LATE = "_late_system"       # in a message that was the system's
+
+
 def place_late_system(messages: list[dict], keep: bool) -> list[dict]:
     """System messages after the first keep their role where the model's template takes a system turn anywhere (`keep`,
     Dialect.late_system). Else, and for one that holds pictures, they become user messages in place: merging them into
-    the first would change the prompt start and lose the cache."""
-    return [dict(m, role="user") if m.get("role") == "system" and i > 0 and not (keep and isinstance(m.get("content"), str))
+    the first would change the prompt start and lose the cache. LATE marks them: they are not the question."""
+    return [{**m, "role": "user", LATE: True} if m.get("role") == "system" and i > 0 and not (keep and isinstance(m.get("content"), str))
             else m for i, m in enumerate(messages)]
 
 

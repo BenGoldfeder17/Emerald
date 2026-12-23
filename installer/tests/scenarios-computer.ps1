@@ -32,8 +32,9 @@ Scenario "driver-too-old" {
     Check "before anything was downloaded or written" (Test-NothingDone)
     Install-On { param($f) $f.Driver = "616.5" } $fetchMuse
     Check "616.5 is older than 616.41" ($code -eq 1 -and (Test-NothingDone))
+    Check "-IgnoreChecks is not offered: basalt.exe refuses such a driver at every start" ($text -notmatch "To install all the same")
     Install-On { param($f) $f.Driver = "610.12" } ($fetchMuse + "-IgnoreChecks")
-    Check "-IgnoreChecks installs all the same, with a warning" ($code -eq 0 -and (Test-Pack "muse") -and (Get-Step 1) -match "\[WARN\][^\n]*610\.12")
+    Check "and does not get past it" ($code -eq 1 -and $text -match "-IgnoreChecks does not help here" -and (Test-NothingDone))
 }
 Scenario "driver-new-enough" {
     foreach ($v in "616.41", "617.02", "621.24") {
@@ -53,8 +54,8 @@ Scenario "engine-refuses-gpu" {
     # what `basalt.exe doctor` answers when nvidia-smi shows a GPU, but not one Emerald is built for
     Install-On { param($f) $f.Engine.Checks = @($f.Engine.Checks | ForEach-Object { if ($_.id -eq "gpu") { [pscustomobject]@{ id = "gpu"; status = "fail"; message = "no Blackwell GPU of compute capability 12.1 is visible (found GPU 0 RTX 4090 (8.9))" } } else { $_ } }) } $fetchMuse
     Check "a GPU the engine cannot use stops the run before the download" ($code -eq 1 -and $text -match "\[FAIL\][^\n]*RTX 4090" -and (Test-NothingDone))
-    Install-On { param($f) $f.Engine.Checks = @($f.Engine.Checks | ForEach-Object { if ($_.id -eq "driver") { [pscustomobject]@{ id = "driver"; status = "fail"; message = "no NVIDIA driver was found: install the NVIDIA driver, release 580 or newer" } } else { $_ } }) } $fetchMuse
-    Check "a driver that gives no CUDA stops the run, and the version named is the right one" ($code -eq 1 -and $text -match "\[FAIL\][^\n]*CUDA" -and $text -notmatch "release 580" -and (Test-NothingDone))
+    Install-On { param($f) $f.Engine.Checks = @($f.Engine.Checks | ForEach-Object { if ($_.id -eq "driver") { [pscustomobject]@{ id = "driver"; status = "fail"; message = "the NVIDIA driver 616.41 gives this program no CUDA: restart the computer, or reinstall the driver, release 616.41 or newer from https://www.nvidia.com/drivers" } } else { $_ } }) } $fetchMuse
+    Check "a driver that gives no CUDA stops the run with the engine's own finding and one advice" ($code -eq 1 -and $text -match "\[FAIL\][^\n]*gives this program no CUDA\. Install the current" -and $text -notmatch "To install all the same" -and (Test-NothingDone))
 }
 Scenario "engine-does-not-start" {
     Use-Program "basalt.exe" { param($p) [IO.File]::WriteAllText($p, "not a program") } {
@@ -87,6 +88,7 @@ Scenario "not-yet-installed-is-no-problem" {
 Scenario "last-screen-port-taken" {
     Install (@("-Models", "qwen4") + $link)
     Check "all checks passed: installed, exit 0" ($code -eq 0 -and (Get-LastScreen) -match "(?m)^Emerald is installed\.")
+    Check "and a normal installation ends without a warning, also about video, which nobody asked for" ((Get-Step 6) -notmatch "warning:|WARN|video")
     $port = $StubPort + 60
     Edit-Cfg { param($c) $c.server.port = $port }
     $l = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $port); $l.Start()
@@ -147,7 +149,7 @@ using System.Collections.Generic;
 public static class P {
     static string Quote(string s) { return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\""; }
     static readonly Dictionary<string, string> Bad = new Dictionary<string, string> {
-        { "driver", "no NVIDIA driver was found: install the NVIDIA driver, release 580 or newer" },
+        { "driver", "the NVIDIA driver 616.41 gives this program no CUDA: restart the computer, or reinstall the driver, release 616.41 or newer from https://www.nvidia.com/drivers" },
         { "gpu", "no Blackwell GPU of compute capability 12.1 is visible" },
         { "cublas", "cuBLAS 13 did not load (cublasLt64_13.dll is not beside the executable)" },
         { "python", "Python (.venv\\Scripts\\python.exe) was not found: run `uv sync`" },
@@ -184,9 +186,9 @@ public static class P {
             if (m.Success) port = m.Groups[1].Value;
         }
         var rows = new List<string>(); bool ok = true;
-        foreach (string id in new[] { "driver", "gpu", "cublas", "ram", "python", "port" }) {
+        foreach (string id in new[] { "driver", "gpu", "cublas", "video", "ram", "python", "port" }) {
             bool bad = wrong.Contains(id); ok = ok && !bad;
-            string text = bad ? Bad[id].Replace("{PORT}", port) : "stub: " + id;
+            string text = bad ? Bad[id].Replace("{PORT}", port) : id == "video" ? "video input is off (no FFmpeg libraries found): to add FFmpeg, run install.ps1 -WithVideo" : "stub: " + id;
             if (!all.Contains("--json")) Console.Error.WriteLine("basalt doctor: " + (bad ? "error: " : "") + text);
             rows.Add("{\"id\":" + Quote(id) + ",\"status\":" + (bad ? "\"fail\"" : "\"ok\"") + ",\"message\":" + Quote(text) + "}");
         }

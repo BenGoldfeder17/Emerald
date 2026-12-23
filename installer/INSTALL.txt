@@ -86,6 +86,10 @@ before it downloads such a model.
    instead, with nothing changed. "quit" (or q, exit, cancel) stops it at any
    question, also with nothing changed.
 
+   If a run is cut off, by Ctrl+C or a lost connection, run the installer again.
+   It lists what you had chosen, and Enter goes on with it; downloads continue
+   where they stopped. "n" asks everything again and keeps what has arrived.
+
 7. The last screen says how it went. "Emerald is installed." in green: everything
    was checked and is right. "Emerald is not ready yet": a check of the finished
    installation failed; the lines below it name what failed, what it means and
@@ -102,8 +106,8 @@ each model its own. Its size per model is 32 or 16 GiB where all of them togethe
 take at most an eighth of the drive's free space, else 8. A size you chose is
 kept, and a size the installer chose does not shrink when the drive fills up
 (unless more models are added). A conversation of 70,000 tokens takes about
-1 GiB on Qwen4-35B-A3B, 0.65 on Muse Glimmer, 0.55 on Mistral 5 and 0.4 on
-Cascade-3. A larger cache writes no more to the SSD: a long conversation that
+1 GiB on Qwen4-35B-A3B, 0.65 on Muse Glimmer, 0.55 on Mistral 5, 0.4 on
+Cascade-3 and 2.6 on Qwen3.8-27B. A larger cache writes no more to the SSD: a long conversation that
 leaves RAM is written whatever the size; the size only says how many are kept.
 
 The screen stays on while a model is loaded: with the screen off, the graphics
@@ -147,7 +151,7 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
                                no model that reads video takes images yet, it switches image input on as well
    -Port 8090                  the server's port
    -DiskCacheGiB 32            conversation cache on disk, per model, in %USERPROFILE%\.cache\basalt
-                               (default: 8, 16 or 32 by the free space of that drive, see below)
+                               (default: 8, 16 or 32 by the free space of that drive, see above)
    -IdleMinutes 30             minutes without a request before the home model is unloaded (0: never). The other
                                models leave after 1 minute, and the home model is then loaded again
    -DeskDive / -NoDeskDive     DeskDive on or off, without the question
@@ -162,8 +166,8 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
    -Verify                     hash the model packs again
    -ForceDownloadUv            build the Python environment with the installer's own uv (0.13.8), not the one on PATH
    -Autostart                  start Emerald when you sign in to Windows
-   -IgnoreChecks               go on although step 1 found a driver or GPU that Emerald cannot use, or a GPU share
-                               that is too small for a model you picked
+   -IgnoreChecks               go on although the GPU share is too small for a model you picked, or bin\basalt.exe did
+                               not start. It does not help with an old driver or another GPU: Emerald refuses them
 
    Exit code: 0 all is well, 1 the installer stopped, 2 everything is in place but a check of it failed.
 
@@ -220,7 +224,7 @@ If something goes wrong:
    Step 1 of the installer warns when the page file is off, set too small, or on
    a drive too full for it. On a 64 GB laptop whose GPU has 36.5 GB of it, a
    loaded model took this much of RAM plus page file: Cascade-3 21 GB, Muse 22 GB,
-   Qwen4 27 GB, Mistral 5 34 GB; conversations that wait take up to 2 GB more,
+   Qwen4 27 GB, Qwen3.8-27B 28 GB, Mistral 5 34 GB; conversations that wait take up to 2 GB more,
    and Windows and your other programs need their share.
  - A company network with a proxy: the installer uses the one set in Windows, or
    the one in the variable HTTPS_PROXY when it is set (NO_PROXY as well), and

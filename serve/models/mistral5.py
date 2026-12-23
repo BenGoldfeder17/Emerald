@@ -209,6 +209,11 @@ class Mistral5Parser:
         self._esc = False
         self.lead = True                  # nothing of the answer written yet: leading newlines are format
 
+    @property
+    def may_open(self) -> bool:
+        """Nothing of the reply is written yet: the model's [THINK] may still come first."""
+        return self.state == "content" and self.lead
+
     def _emit(self, out: list, kind: str, text: str) -> None:
         if not text:
             return

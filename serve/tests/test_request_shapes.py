@@ -19,6 +19,7 @@ from serve.frontend import ChatTemplate  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.handler import serve  # noqa: E402
+from serve.models.qwen import Qwen  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
@@ -33,7 +34,7 @@ class ClientShapes(unittest.TestCase):
     def setUpClass(cls):
         tok = ByteTokenizer()
         cls.engine = RecordingPrompt(tok, "</think>\n\n2", max_context=CTX)
-        cls.svc = Service(cls.engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        cls.svc = Service(cls.engine, tok, Qwen().template((ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8")))
         cls.httpd = serve(cls.svc, port=0)
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
 

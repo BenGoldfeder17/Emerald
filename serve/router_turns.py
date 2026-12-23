@@ -52,9 +52,11 @@ class RouterTurns:
         return self._leaving(svc) or self._wanting_out(svc) is not None
 
     def _note_reply(self, turn) -> None:
-        """`turn` has ended: how long its reply took. Requests that generate nothing say nothing about replies."""
-        if turn.generation:
-            self.reply_s.setdefault(turn.svc, collections.deque(maxlen=RECENT)).append(time.time() - turn.granted)
+        """`turn` has ended: how long its reply took. Requests that generate nothing say nothing about replies, nor does
+        one refused after its turn, given up or ended by an error, unless it took long."""
+        took = time.time() - turn.granted
+        if turn.generation and (turn.replied or took > LONG_S):
+            self.reply_s.setdefault(turn.svc, collections.deque(maxlen=RECENT)).append(took)
 
     def _replies_short(self, svc) -> bool:
         """Whether the model's last replies were all short, and enough of them to tell."""
@@ -62,10 +64,11 @@ class RouterTurns:
         return len(took) >= KNOWN and max(took) <= LONG_S
 
     def _patient(self, waiting, svc) -> bool:
-        """Whether requests for the loaded `svc` may still go ahead of `waiting`."""
+        """Whether requests for the loaded `svc` may still go ahead of `waiting`. Not once an engine of it has died: the
+        next request would load it again, only for the change to end it."""
         since = max(waiting.at, self.loaded_at.get(svc, 0.0))
         return (waiting.holds and waiting.passed < PASS_MAX and time.time() - since < PASS_S
-                and self._replies_short(svc))
+                and self._replies_short(svc) and all(getattr(r, "loaded", lambda: True)() for r in self.replicas_for(svc)))
 
     def _pass(self, svc) -> bool:
         """Let one request for `svc` go ahead of the one that waits for `svc` to leave, if the limits allow it; it is

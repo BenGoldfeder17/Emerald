@@ -97,11 +97,11 @@ int main() {
         const Finding no_path = check_video("FFmpeg 8 (libavformat 62.3.100)", "", "");
         check(!no_path.problem && !no_path.warn && !has(no_path.text, " from "), "video loaded without a path: passes");
         const Finding off = check_video("", "", "no FFmpeg libraries found (tried libavformat.so.62)");
-        check(!off.problem && off.warn && off.id == "video" && has(off.text, "video input is off") &&
+        check(!off.problem && !off.warn && off.id == "video" && has(off.text, "video input is off") &&
               has(off.text, "libavformat.so.62") && has(off.text, "FFmpeg 6, 7, 8 or 9") &&
-              has(off.text, "-WithVideo") && has(off.text, "docs/platforms.md#ffmpeg-for-video"), "video off: a warning with the reason and the fix");
+              has(off.text, "-WithVideo") && has(off.text, "docs/platforms.md#ffmpeg-for-video"), "video off: information with the reason and the way to add it, no warning");
         const Finding blank = check_video("", "", "");
-        check(!blank.problem && blank.warn && has(blank.text, "did not load"), "video off with no reason: still a warning");
+        check(!blank.problem && !blank.warn && has(blank.text, "did not load"), "video off with no reason: says so");
     }
     {
         const Finding f = check_ram(65536, 4096);
@@ -136,7 +136,7 @@ int main() {
         check(has(m, "\"driver\":null,\"gpus\":null") && has(m, "\"cublas\":null"), "json: a machine not queried is nulls");
         MachineReport no_video;
         no_video.findings = {check_video("", "", "no FFmpeg libraries found")};
-        check(has(machine_json(no_video), "{\"id\":\"video\",\"status\":\"warn\""), "json: video off is a warn check");
+        check(has(machine_json(no_video), "{\"id\":\"video\",\"status\":\"ok\""), "json: video off is no warning");
     }
     return failures != 0;
 }

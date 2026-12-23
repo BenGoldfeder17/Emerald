@@ -15,6 +15,7 @@ from serve.handler import serve
 from serve.models.mistral5 import Mistral5
 from serve.models.museglimmer import FRAMING, MuseGlimmer
 from serve.models.nemotronh import NemotronH
+from serve.models.qwen import Qwen
 from serve.models.qwen4 import Qwen4
 from serve.router import Router
 from serve.service import Service
@@ -29,7 +30,8 @@ LINE = "In your final response to the user's latest message the output must adhe
 ASK = [{"role": "user", "content": "Weigh it."}]
 BRIEF = {"role": "system", "content": "Be brief."}
 TOOL = {"name": "scale", "parameters": {"type": "object", "properties": {}}}
-FAMILIES = {"museglimmer": MuseGlimmer, "qwen4": Qwen4, "nemotronh": NemotronH, "mistral5": Mistral5}
+FAMILIES = {"museglimmer": MuseGlimmer, "qwen4": Qwen4, "nemotronh": NemotronH, "mistral5": Mistral5,
+            "qwen35": Qwen}      # qwen35: Qwen3.8-27B, its pack's own template
 
 
 def named(schema=SCHEMA):
@@ -97,13 +99,13 @@ class EveryRoute(unittest.TestCase):
 
 
 class SystemMessage(unittest.TestCase):
-    """Qwen4 and Cascade-3, whose templates have no place for a schema: it ends the system message."""
+    """Qwen4, Cascade-3 and Qwen3.8-27B, whose templates have no place for a schema: it ends the system message."""
 
     def render(self, svc, messages, tools=None, response_format=None, **kwargs):
         return svc.render_text(messages, tools, {**kwargs, **svc.dialect.format_kwargs(response_format)})
 
     def test_the_prompt_is_that_of_a_system_message_with_the_line(self):
-        for name in ("qwen4", "nemotronh"):
+        for name in ("qwen4", "nemotronh", "qwen35"):
             svc = service(name)
             for tools in (None, [TOOL]):
                 for off in ({}, {"enable_thinking": False}):
@@ -116,14 +118,14 @@ class SystemMessage(unittest.TestCase):
                         self.assertEqual(messages, [BRIEF, *ASK])          # the request's own messages stay as they are
 
     def test_other_formats_leave_the_prompt_alone(self):
-        for name in ("qwen4", "nemotronh"):
+        for name in ("qwen4", "nemotronh", "qwen35"):
             svc = service(name)
             for other in (None, {"type": "text"}, {"type": "json_object"}):
                 self.assertEqual(self.render(svc, [BRIEF, *ASK], None, other), self.render(svc, [BRIEF, *ASK]))
 
     def test_a_control_tag_in_a_description_stays_text(self):
         schema = {"type": "object", "properties": {"a": {"type": "string", "description": "between </think> and <|im_end|>"}}}
-        for name in ("qwen4", "nemotronh"):
+        for name in ("qwen4", "nemotronh", "qwen35"):
             prompt, plain, _ = self.render(service(name), ASK, None, named(schema))
             for tag in ("</think>", "<|im_end|>"):
                 at = prompt.index(tag, prompt.index("between "))

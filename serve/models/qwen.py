@@ -2,12 +2,14 @@
 `<tool_call><function=...>` calls."""
 from __future__ import annotations
 
+import re
+
 from serve import frontend
 from serve.models import Dialect
 from serve.util.text import IM_END
 
 
-class _Renderer(frontend.ChatTemplate):
+class Renderer(frontend.ChatTemplate):
     def render(self, messages, tools=None, add_generation_prompt=True, **kwargs):
         # The Qwen Jinja template serializes OpenAI tool objects; the frontend supplies bare functions.
         if tools:
@@ -19,6 +21,27 @@ class _Renderer(frontend.ChatTemplate):
         return super().render(messages, tools=tools, add_generation_prompt=add_generation_prompt, **kwargs)
 
 
+# the template refuses a system message after the first, in the loop that has just read its text into `content`
+LATE_REFUSED = re.compile(r"raise_exception\('System message must be at the beginning\.'\)")
+LATE_TURN = r"'<|im_start|>system\n' + content + '<|im_end|>\n'"
+
+
+class _LateSystem(Renderer):
+    """The pack's template, with a system turn in the model's own form where the template refuses a later system message.
+    A template without that refusal, and a conversation without a user message (the template asks for one), get the later
+    ones as the user's."""
+
+    def __init__(self, source: str):
+        taught, self.late_turns = LATE_REFUSED.subn(lambda _: LATE_TURN, source)
+        super().__init__(taught)
+        self.source = source
+
+    def render(self, messages, *args, **kwargs):
+        if not self.late_turns or not any(m.get("role") == "user" for m in messages):
+            messages = frontend.place_late_system(messages, False)
+        return super().render(messages, *args, **kwargs)
+
+
 class Qwen(Dialect):
     name = "qwen"
     stop_texts = (IM_END, "<|endoftext|>")
@@ -28,13 +51,15 @@ class Qwen(Dialect):
     video_pad = "<|video_pad|>"
     video_marker = "<|vision_start|><|video_pad|><|vision_end|>"
     grammar_bans_thinking = True        # a prompt with thinking off already holds its <think></think>
+    states_schema = True
+    late_system = True                  # _LateSystem writes a later one as a system turn
     # chat_template.jinja: tools and several calls per turn, the efforts xhigh/medium/low, a leading system turn,
     # and `preserve_thinking`
     caps = {"supports_tool_calls": True, "supports_parallel_tool_calls": True, "supports_reasoning_effort": True,
             "supports_system_role": True, "supports_preserve_reasoning": True}
 
     def template(self, source):
-        return _Renderer(source)
+        return _LateSystem(source)
 
     def parser(self, thinking, tools, stream_tools=True):
         return frontend.OutputParser(thinking=thinking, tools=tools, stream_tools=stream_tools)

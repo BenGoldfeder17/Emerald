@@ -29,6 +29,11 @@ from serve.service_turn import ServiceTurn
 from serve.service_finish import ServiceFinish
 
 
+def unopened(parser) -> bool:
+    """No block, or message, of the reply is open yet: thinking may still come first."""
+    return parser.state in ("between", "header") or getattr(parser, "may_open", False)
+
+
 # diagnostics, off unless the server flag sets them
 DEBUG = False            # --debug: one line per request plus the raw model text
 
@@ -239,7 +244,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             more = {**more, "pin_session": True}
                         if takes_stamps:
                             more = {**more, "stamps": stamps}
-                        pass_sampling, phase_thinking = phase_sampling(sampling, thinking, may_think)
+                        pass_sampling, phase_thinking = phase_sampling(
+                            sampling, thinking, may_think or (unopened(parser) and not thinking_n and not answered))
                         phase_stopped = False
                         if tcap is not None:
                             pass_sampling = {**(pass_sampling or {}), THINK_CAP_KEY: tcap}
@@ -384,7 +390,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                     finish = "stop"         # no second call after a forced one
                                     break
                                 if (phase_thinking and not phase_stopped and parser.state != "reasoning"
-                                        and not (parser.state == "between" and not thinking_n and not answered)
+                                        and not (unopened(parser) and not thinking_n and not answered)
                                         and not parser.buf and not detok.pending()):
                                     if soft is not None:
                                         soft.set()      # the tag closed the thinking: the next pass answers
@@ -417,7 +423,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 if live is not None:
                                     live.state = "thinking" if (
                                         parser.state == "reasoning"
-                                        or (thinking and parser.state == "between" and not answered)) else "answering"
+                                        or (thinking and unopened(parser) and not answered)) else "answering"
                                     if live.answer_now.is_set() and parser.state == "reasoning":
                                         if soft is not None:
                                             soft.set()      # the close follows the engine's last token
@@ -580,7 +586,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         if live is not None:
                             live.state = "thinking" if (
                                 parser.state == "reasoning"
-                                or (thinking and parser.state == "between" and not answered)) else "answering"
+                                or (thinking and unopened(parser) and not answered)) else "answering"
                         if stops is not None and stops.hit is not None:
                             finish = "stop"
                             break
@@ -612,6 +618,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                 finally:
                     if live is not None:            # generation is over: answer now hears "finished" from here on
                         live.state = "finished"
+                        live.replied = n > 0 and finish in ("stop", "length")
                     timings = self._settle_request(
                         st, par, path, ids=ids, n=n, finish=finish, cancel=cancel, engine_last0=engine_last0,
                         before=before, reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
@@ -631,6 +638,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         last_evs = last_evs + hold.release()
         if stops is not None and stops.hit is not None and finish == "length":
             finish = "stop"
+        if stops is not None and stops.hit is None and stops.held:
+            last_evs = [*last_evs, Event("content", stops.flush())]     # the held tail was not a stop string
         if lp_channels is not None:
             if stops is not None and stops.hit is not None:
                 lp_channels.pending.clear()             # the stop string's tokens: not in the answer
@@ -638,8 +647,6 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                 yield "logprobs", item
         for ev in last_evs:
             yield "event", ev
-        if stops is not None and stops.hit is None and stops.held:
-            yield "event", Event("content", stops.flush())     # the held tail was not a stop string
         # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}

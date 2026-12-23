@@ -29,7 +29,10 @@ class Model:
     gpu_index = 0
 
     def __init__(self, name, slots):
-        self.model, self.engine = name, types.SimpleNamespace(batch=slots, asleep=False)
+        self.model, self.engine, self.up = name, types.SimpleNamespace(batch=slots, asleep=False), True
+
+    def loaded(self):
+        return self.up
 
 
 class Machine:
@@ -297,7 +300,45 @@ class Simulation(unittest.TestCase):
         self.assertNotEqual(m.ask("A", 1.0).state, GRANTED)
 
 
+    def test_a_dead_engine_is_not_started_again_ahead_of_a_waiting_request(self):
+        """The router keeps a model whose engine has died until the next change: a retry would load it only to end it."""
+        for retry in (False, True):
+            with self.subTest(retry=retry):
+                m = self.machine("A", "B").loaded("A")
+
+                def died():
+                    m.svcs["A"].up = False
+                    if retry:
+                        m.at(0.2, lambda: m.ask("A", m.swap_s + 2.0))    # its load, then its reply
+                m.ask("A", 3.0, died)
+                m.at(1.0, lambda: m.ask("B", 1.0))
+                m.run()
+                self.assertAlmostEqual(m.waits["B"][0], 2.0 + m.swap_s)      # as in 1.2.0: the crash, then the change
+                self.assertEqual([name for _, name in m.swaps], ["A", "B", "A"] if retry else ["A", "B"])
+
+    def test_a_request_without_a_reply_says_nothing_about_replies(self):
+        """Refused after its turn, cancelled, ended by an error."""
+        m = self.machine("A")
+        for _ in range(router_turns.RECENT):
+            m.ask("A", 0.01).replied = False
+        m.run()
+        self.assertFalse(m.router._replies_short(m.svcs["A"]))
+        m.loaded("A")
+        self.assertTrue(m.router._replies_short(m.svcs["A"]))
+        m.ask("A", router_turns.LONG_S + 1).replied = False         # given up after a while: a long one all the same
+        m.run()
+        self.assertFalse(m.router._replies_short(m.svcs["A"]))
+
+
 class Served(Base):
+    def test_only_a_request_with_a_reply_counts(self):
+        with mock.patch.object(self.engines["A"], "generate", side_effect=ValueError("the prompt does not fit")):
+            for _ in range(router_turns.KNOWN):
+                self.assertEqual(self.chat("A")[0], 400)
+        self.assertFalse(self.router.reply_s)
+        self.assertEqual(self.chat("A")[0], 200)
+        self.assertEqual([len(took) for took in self.router.reply_s.values()], [1])
+
     def test_a_short_question_is_answered_while_another_model_waits(self):
         a = self.engines["A"]
         for _ in range(router_turns.KNOWN):

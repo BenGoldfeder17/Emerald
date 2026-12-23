@@ -74,9 +74,10 @@ class ServiceThink:
         opening = self.dialect.thinking_open
         if not may_think and not opening:
             return None
-        end = self.dialect.thinking_end or self._think_close_tag()
-        spellings = [self.tok.encode(end, parse_special=special) for special in (True, False)]
-        return ThinkCap(spellings[:1] if spellings[0] == spellings[1] else spellings,
+        end = self._think_close_tag()
+        # a parser that reads the end by its token takes the same characters typed as text for text, and so does the engine
+        spellings = [self.tok.encode(end, parse_special=special) for special in ((True,) if end in self.dialect.marked_controls else (True, False))]
+        return ThinkCap(spellings[:1] if spellings[0] == spellings[-1] else spellings,
                         self.tok.encode(opening, parse_special=True) if opening else (),
                         inside=parser.state == "reasoning" or not opening)
 

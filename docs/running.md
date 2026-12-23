@@ -230,7 +230,7 @@ paths, Kobold, the tokenizer routes, `/metrics`, `/props`, `/slots`. Each answer
 `/health` and `/api/health` answer on both. `--api-key` guards both as on one port: the page loads without it, its data
 needs it. The chat, Salty and the Benchmark call `--port` at the host the browser opened the page by (or at `--host` when
 that is one address other than `--web-host`), and the API port lets the page in through CORS without a `--cors-origin`.
-`--open` opens the page's port. A port in use stops the start ([see below](#taken-port)), and so do `--web-port` equal to `--port`
+`--open` opens the page's port. A port in use stops the start ([see below](#a-taken-port)), and so do `--web-port` equal to `--port`
 and `--web-host` without `--web-port`.
 
 ## A taken port

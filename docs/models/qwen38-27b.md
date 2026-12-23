@@ -209,8 +209,8 @@ for Flash-Next ([video](../running.md#video)); frames decode on the CPU.
 ## On the RTX Spark N1X (Emerald)
 
 `basalt_config.qwen38-27b.json` is Emerald's preset: 262,144 context, `--kv int8`, four requests at once, `--gpu-wait lazy`,
-`--embedding-gpu`, and `--checkpoint-pool-mib 2048`. One checkpoint of this model is 195 MiB of page-locked RAM, so the default
-pool holds 4,087 MiB of it from the start; Windows has 26 GiB on this laptop.
+`--embedding-gpu`, and `--checkpoint-pool-mib 2048`. One checkpoint of this model is 195 MiB of page-locked RAM. A start takes
+room for three; the default pool could grow to 4,087 MiB, so the preset stops it at 2,048. Windows has 26 GiB on this laptop.
 
 **The GPU's share of memory:** this model needs the largest of the models Emerald installs, because all of it stays on the GPU. By the
 engine's own plan of a start (`--gpu-plan`), with these settings and image input:
@@ -249,3 +249,8 @@ this version and two of Emerald 0.5.68 (0.5.68 in brackets), temperature 0 witho
   4 GiB a write to disk may hold in RAM (`--conversation-cache-disk-queue-mib`): about 115,000 tokens here. The same happens to
   a smaller one while the writer is still busy with others.
 - `--spec 64`, which Emerald's other presets set, runs as 16 here: this model's windows hold 16 tokens.
+- **JSON schemas and later system messages:** the server ends the system message with the schema of a `json_schema` response format,
+  since the template has no place for it. On ten short texts with five schemas whose descriptions carry units, formats and codes
+  (temperature 0), all 50 values were as described with thinking at `low` and with thinking off, and 9 and 8 of 50 with the schema enforced but not
+  stated. The template refuses a system message after the first; the server writes it as a system turn in its place. Of 48 replies (12
+  conversations whose instructions change), 47 followed the change as a system turn and 41 as a user turn.
