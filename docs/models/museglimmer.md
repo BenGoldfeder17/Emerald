@@ -217,6 +217,7 @@ Two config files beside `basalt_config.json`, both checked with `basalt config c
 | `spec` | 64 | a request running alone verifies long prompt-lookup copies in 64-row windows (rewrites 211-216 -> 433-448 tok/s); 16 rows a request while several run |
 | `gpu-wait` | `lazy` | a decode that spun one core (1.03 cores) uses 0.24-0.27, same speed |
 | `reasoning-effort` | `low` | see below |
+| `idle-unload` | 1800 | the screen stays on while a model is loaded: after 30 minutes without a request it leaves, see [running](../running.md#the-screen-and-an-idle-model-windows-on-arm) |
 | `conversation-cache-mib` / `-disk-mib` | 2048 / 8192 | as `basalt_config.json`; a finished turn's conversation is kept for the next |
 | `vram-reserve-mib`, `ram-reserve-mib` | 1024, 4096 | as `basalt_config.json` |
 | `prompt-a16` (the 1M file only) | `all` | see below |

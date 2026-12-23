@@ -121,7 +121,8 @@ to its first token and one back to Qwen4 ~15 s; a conversation under the disk ti
   one model serves any name. The other routes (`/v1/load`, `/v1/unload`, `/metrics?model=`, ...) still want a listed name.
 - When another model ends on its `idle-unload`, the home model loads again at once, so the next chat request finds it in
   place and does not pay for the swap. A request for another model that arrives before that load starts goes first. An
-  unload asked for (`POST /v1/unload`) and the home model's own `idle-unload` load nothing.
+  unload asked for (`POST /v1/unload`) and the home model's own `idle-unload` load nothing. After a pause as long as the home
+  model's `idle-unload` it is not loaded again either: with nobody there, nothing stays loaded.
 - Without `idle-unload` on the other models, the home model comes back only with the next request for it, as without the
   setting. Clients that take the first row of `/v1/models` see the first entry: list the home model first for them.
 - It needs two or more models; a name no model has stops the start. A home model that fails its checks leaves the
