@@ -6,6 +6,7 @@ import unittest.mock
 
 from serve.engine.process import ProcessEngine
 from serve.tests.test_parallel import ParallelCase
+from serve.util.text import ByteTokenizer
 
 
 def engine(held, ago, args=()):
@@ -127,7 +128,7 @@ class WhatTheServerKnows(unittest.TestCase):
         from serve.engine.read_book import ReadBook
         from serve.prompt import PromptText
         self.Book = ReadBook
-        self.text = lambda *turns: PromptText(None, "".join(
+        self.text = lambda *turns: PromptText(ByteTokenizer(), "".join(
             self.HEAD + t + self.OPEN + (r + "<|im_end|>\n" if r is not None else "") for t, r in turns))
 
     def read(self, book, slot, prompt, held=0, **kw):
@@ -141,7 +142,11 @@ class WhatTheServerKnows(unittest.TestCase):
         n = self.read(book, 0, first)
         after = self.text(("x" * 9000, "a reply"), ("more", None))
         new = len(after.text) - n
+        self.assertEqual(book.to_read(after, n + new, [n + 6, 0], [False, False]), new)
+        self.read(book, 0, first, reply=list(b"a reply"))                                       # ids: its bytes
         self.assertEqual(book.to_read(after, n + new, [n + 6, 0], [False, False]), new - 6)     # the reply too
+        self.read(book, 0, first, reply=list(b"thinking about it, then a reply"))
+        self.assertEqual(book.to_read(after, n + new, [n + 30, 0], [False, False]), new)        # not its thinking
         self.assertEqual(book.to_read(after, n + new, [n, 0], [True, False]), new)              # it is running
         self.assertEqual(book.to_read(first, n, [n, 0], [False, False]), 1)                     # asked again
         other = self.text(("y" * 9000, None))
@@ -200,7 +205,7 @@ class WhatTheServerKnows(unittest.TestCase):
         book.start(0, ids, len(ids), n + 39, n + 39)
         book.done(0)
         after = self.text(("x" * 9000, "ok"), ("more", None))
-        self.assertLess(book.to_read(after, len(after.text), [n + 60], [False]), 60)
+        self.assertLess(book.to_read(after, len(after.text), [n + 60], [False]), 90)
 
     def test_a_picture_conversation(self):
         book = self.Book()
@@ -264,6 +269,28 @@ class OverTheServer(ParallelCase):
         self.assertEqual(sorted(out.values()), ["ok, done."] * 2)
         sizes = [int(x[2]) for x in self.reads()[before:] if x[0] == "BGEN"]
         self.assertGreater(sizes[0], 3000, sizes)       # the chat: about 40 tokens to read, the new prompt 1,000
+
+    def test_a_pass_that_goes_on_with_its_reply_counts_as_read(self):
+        """The consumer stops the first pass (a thinking limit does), and the next one waits: it has next to nothing to read."""
+        from serve.prompt import PromptText
+        for solo in (False, True):
+            with self.subTest(solo=solo):
+                self.start(4, slot_cache=True, continuous=not solo, slot0_solo=solo, solo_any=solo)
+                asked, take = [], self.engine._take_control
+                self.engine._take_control = lambda cancel, to_read, **kw: asked.append(to_read) or take(cancel, to_read, **kw)
+                stamps, prompt = {}, PromptText(self.svc.tok, "LONGREPLY " + "x" * 2000)
+                gen, got = self.engine.generate(prompt, 60, {}, threading.Event(), stamps=stamps), []
+                for t in gen:
+                    if t is not None:
+                        got.append(int(t))
+                    if len(got) == 12:
+                        break
+                gen.close()
+                self.assertEqual(asked, [2010])
+                more = prompt.ids() + got + [10]
+                list(self.engine.generate(more, 8, {}, threading.Event(), stamps=stamps))
+                self.assertLess(asked[1], 64, asked)
+                self.tearDown()
 
     def test_a_long_read_gives_way_to_a_long_chat_with_a_short_message(self):
         self.start(4, slot_cache=True, continuous=True, ready=16384)

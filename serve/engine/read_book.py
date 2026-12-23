@@ -48,26 +48,36 @@ class Chat:
     """A conversation as its last prompt: `marks` are the ends of its prompts, (length of the key, tokens), where the
     engine keeps a checkpoint; `read` is false while the last of them is still being read. Once it has left its slot,
     `held` is what it held there and `seen` the tiers' evictions at that moment."""
-    __slots__ = ("key", "tokens", "marks", "read", "held", "seen")
+    __slots__ = ("key", "tokens", "marks", "read", "held", "seen", "tok", "reply")
 
     # The engine's turn checkpoint is before the header that opens the reply, which the next turn may write in other
     # words (without its thinking): a prompt that parts from the last one inside this much of its end continues it.
     HEADER = 64
+    OPENING = 8                 # tokens of the reply that tell whether a prompt goes on with it
     MARKS = 6                   # the engine keeps this many checkpoints of a conversation (--prompt-cache)
 
-    def __init__(self, key, tokens: int, marks=()):
+    def __init__(self, key, tokens: int, marks=(), tok=None, reply=()):
         self.key, self.tokens = key, tokens
         self.marks = [m for m in marks if m[0] < len(key)][-(self.MARKS - 1):] + [(len(key), tokens)]
         self.read, self.held, self.seen = False, 0, {}
+        self.tok, self.reply = tok, reply       # the prompt's tokenizer (None: the key is ids), and the reply so far
 
     def covers(self, key, held: int = 0) -> int:
         """The tokens of `key`'s prompt this conversation can give back; `held`: its tokens with the reply."""
         same = shared_start(self.key, key)
         marks = self.marks if self.read else self.marks[:-1]
         found = max((t for at, t in marks if at - self.HEADER <= same and 2 * same >= at), default=0)
-        if self.read and same == len(self.key) < len(key):
-            return max(found, held)             # the prompt goes on after the header: the reply is in it as it came
+        if self.read and same == len(self.key) < len(key) and self._replied(key[same:]):
+            return max(found, held)
         return found
+
+    def _replied(self, rest) -> bool:
+        """Whether `rest`, what a prompt holds after this one, goes on with the reply (its thinking may be left out)."""
+        ids = [int(t) for t in self.reply[:self.OPENING]]
+        if not ids:
+            return False
+        opening = array("i", ids).tobytes() if self.tok is None else self.tok.decode(ids).rstrip("\ufffd")
+        return bool(opening) and rest[:len(opening)] == opening
 
 
 class ReadBook:
@@ -120,8 +130,10 @@ class ReadBook:
                     best = got
         return max(1, int(n - best))
 
-    def start(self, slot: int, prompt, n: int, held: int = 0, meet: int = 0, cache: dict | None = None) -> None:
-        """`slot` reads this prompt from now on; `held`: the tokens it held until now, `meet`: those the engine matched."""
+    def start(self, slot: int, prompt, n: int, held: int = 0, meet: int = 0, cache: dict | None = None,
+              reply=()) -> None:
+        """`slot` reads this prompt from now on; `held`: the tokens it held until now, `meet`: those the engine matched,
+        `reply`: the list its reply's tokens are added to."""
         key = prompt_key(prompt)
         with self.lock:
             old, parent = self.slots.pop(slot, None), None
@@ -143,7 +155,7 @@ class ReadBook:
             same = shared_start(parent.key, key) if parent is not None else 0
             marks = [m for m in (parent.marks if parent.read else parent.marks[:-1]) if m[0] - Chat.HEADER <= same] \
                 if parent is not None else ()
-            self.slots[slot] = Chat(key, n, marks)
+            self.slots[slot] = Chat(key, n, marks, getattr(prompt, "tok", None), reply)
             while len(self.left) > self.CHATS or (len(self.left) > 1 and sum(len(c.key) for c in self.left) > self.CHARS):
                 self.left.pop(0)
 

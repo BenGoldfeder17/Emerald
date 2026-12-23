@@ -220,8 +220,8 @@ class EngineBatch:
                         stamps.setdefault("admitted", time.time())
                     run0, run_size, yield_sent = len(out), size(), False
                     if solo_slot is not None:
-                        self.read_book.start(solo_slot, ids, size(), self.slot_held[solo_slot], meets()[solo_slot],
-                                             self.conversation)
+                        self.read_book.start(solo_slot, ids, n, self.slot_held[solo_slot], meets()[solo_slot],
+                                             self.conversation, out)
                         self._hold(solo_slot, 0)                # the run overwrites what the slot held
                     phase = "solo"
                     self._ctl_mode, self._ctl_result, self._yielded = "solo", None, None
@@ -400,7 +400,7 @@ class EngineBatch:
                         stamped = stamps is not None and "admitted" not in stamps
                         if stamped:
                             stamps["admitted"] = time.time()
-                        self.read_book.start(slot, ids, size(), self.slot_held[slot], meets()[slot], self.conversation)
+                        self.read_book.start(slot, ids, n, self.slot_held[slot], meets()[slot], self.conversation, out)
                         self._hold(slot, 0)                     # admission overwrites the slot
                         phase = "admit"
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
@@ -601,6 +601,9 @@ class EngineBatch:
             if reserved is not None and self.gen == reserved_gen:
                 if reserved == solo_slot:
                     self._solo_kept(solo_slot, run_size, out[run0:], cancelled=cancel.is_set())
+                    if self.slot_held[solo_slot]:
+                        self.read_book.done(solo_slot)
+                    self.stamp_slot(stamps, solo_slot)      # as below
                 with self.slot_cv:
                     self.slot_busy[reserved] = False
                     self.slot_cv.notify_all()
@@ -611,6 +614,7 @@ class EngineBatch:
                     f = self._release_slot_when_done(slot, size(), wait_s=self.BDONE_WAIT_S, cancel=cancel,
                                                      born=slot_gen, received=received)
                     if f is not None:
+                        self.stamp_slot(stamps, slot)       # it may go on with another pass (its thinking is at its limit)
                         self._bdone_last(f)
                         self._carry_run(carry, first, last0, True)
                         stamp_eff()
