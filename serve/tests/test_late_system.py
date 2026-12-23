@@ -3,15 +3,22 @@ server sends a later one as a user turn in its place, and the prompt before it i
 system turn anywhere (Muse Glimmer, Mistral 5), it stays one."""
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import sys
 import unittest
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from serve.api.responses import input_messages  # noqa: E402
 from serve.frontend import ChatTemplate, TemplateRequestError, anthropic_to_messages, openai_to_messages  # noqa: E402
 from serve.models.mistral5 import Mistral5  # noqa: E402
+from serve.handler import serve  # noqa: E402
 from serve.models.museglimmer import MuseGlimmer  # noqa: E402
+from serve.router import Router  # noqa: E402
+from serve.tests.test_schema_shown import service  # noqa: E402
 
 TEMPLATE = ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja")
 MUSE = Path(__file__).resolve().parent / "fixtures" / "museglimmer_chat_template.jinja"
@@ -122,6 +129,91 @@ class SystemPromptAnywhere(unittest.TestCase):
         for messages in (anthropic_to_messages({"system": "S1", "messages": turns}, late_system=self.dialect.late_system)[0],
                          input_messages({"instructions": "S1", "input": turns}, self.dialect.late_system)):
             self.assertEqual([m["role"] for m in messages], ["system", "user", "system", "user"])
+
+
+class EveryModelAndRoute(unittest.TestCase):
+    """The prompt the engine is sent, for each model Emerald serves and through every chat API: the later instruction stands
+    between the reply before it and the question after it as a system turn, and what comes before it is as without it."""
+    OK, Q = "Start every answer with OK.", "3+3?"
+    TURN = {"museglimmer": "<|start|>system<|message|>" + OK + "<|eot|><|start|>user<|message|>" + Q + "<|eot|>",
+            "qwen4": "<|im_start|>system\n" + OK + "<|im_end|>\n<|im_start|>user\n" + Q + "<|im_end|>",
+            "nemotronh": "<|im_start|>system\n" + OK + "<|im_end|>\n<|im_start|>user\n" + Q + "<|im_end|>",
+            "mistral5": "[SYSTEM_PROMPT]" + OK + "[/SYSTEM_PROMPT][INST]" + Q + "[/INST]"}
+    USERS = {"museglimmer": "<|start|>user<|message|>", "qwen4": "<|im_start|>user\n", "nemotronh": "<|im_start|>user\n",
+             "mistral5": "[INST]"}
+
+    @contextlib.contextmanager
+    def serving(self, name):
+        svc = service(name)
+        with contextlib.redirect_stdout(io.StringIO()):
+            httpd = serve(Router([svc]), port=0)
+
+            def post(path, **body):
+                q = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}{path}", json.dumps({"model": "M", **body}).encode(),
+                                           {"Content-Type": "application/json"})
+                with urllib.request.urlopen(q, timeout=60) as r:
+                    return json.loads(r.read())
+            try:
+                yield svc, post
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+    def test_the_later_instruction_is_a_system_turn_in_its_place(self):
+        ask = {"role": "user", "content": self.Q}
+        for name, turn in self.TURN.items():
+            with self.serving(name) as (svc, post):
+                for role in ("system", "developer"):
+                    for content in (self.OK, [{"type": "text", "text": self.OK}]):
+                        late = {"role": role, "content": content}
+                        for path, body in (("/v1/chat/completions", dict(messages=[*HISTORY, late, ask], max_tokens=4)),
+                                           ("/v1/messages", dict(system="Be brief.", messages=[*HISTORY[1:], late, ask], max_tokens=4)),
+                                           ("/v1/responses", dict(instructions="Be brief.", input=[*HISTORY[1:], late, ask], max_output_tokens=4))):
+                            with self.subTest(model=name, path=path, role=role, parts=isinstance(content, list)):
+                                post(path, **body)
+                                prompt = svc.tok.decode(svc.engine.sent)
+                                self.assertIn(turn, prompt)
+                                self.assertEqual(prompt.count(self.USERS[name]), 2)
+                prompt = post("/apply-template", messages=[*HISTORY, LATE, ask])["prompt"]
+                self.assertIn(turn, prompt)
+                before = prompt[:prompt.index(turn)]                       # what the prompt cache holds stays as it was
+                self.assertTrue(post("/apply-template", messages=[*HISTORY, ask])["prompt"].startswith(before))
+
+    def test_one_after_the_question_ends_the_prompt(self):
+        # where Anthropic's API wants it: after the user's message (or a tool's results), before the reply
+        for name, turn in self.TURN.items():
+            mine = turn[:turn.index(self.OK)] + self.OK
+            with self.serving(name) as (svc, post):
+                post("/v1/messages", system="Be brief.", max_tokens=4,
+                     messages=[{"role": "user", "content": self.Q}, {"role": "system", "content": self.OK}])
+                prompt = svc.tok.decode(svc.engine.sent)
+                self.assertIn(mine, prompt)
+                self.assertLess(prompt.index(self.Q), prompt.index(mine))
+
+
+class AnthropicShapes(unittest.TestCase):
+    """The Messages API's own forms of a system message among the messages."""
+    USER, REPLY = {"role": "user", "content": "u1"}, {"role": "assistant", "content": "a1"}
+
+    def roles(self, *messages):
+        out = anthropic_to_messages({"system": "S", "messages": list(messages)}, late_system=True)[0]
+        return [(m["role"], m["content"]) for m in out[1:]]
+
+    def test_one_for_a_single_turn_is_gone_at_the_next_user_message(self):
+        once = {"role": "system", "content": "Now short.", "clear_at": "next_user_message"}
+        self.assertEqual(self.roles(self.USER, once), [("user", "u1"), ("system", "Now short.")])
+        self.assertEqual(self.roles(self.USER, once, self.REPLY), [("user", "u1"), ("system", "Now short."), ("assistant", "a1")])
+        self.assertEqual(self.roles(self.USER, once, self.REPLY, self.USER), [("user", "u1"), ("assistant", "a1"), ("user", "u1")])
+        result = {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "R"}]}
+        self.assertEqual(self.roles(self.USER, once, self.REPLY, result, once),
+                         [("user", "u1"), ("assistant", "a1"), ("tool", "R"), ("system", "Now short.")])
+        always = dict(once, clear_at="never")
+        self.assertEqual(self.roles(self.USER, always, self.REPLY, self.USER)[1], ("system", "Now short."))
+
+    def test_one_without_text_is_no_turn(self):
+        for empty in ("", [], None):
+            effort = {"role": "system", "content": empty, "output_config": {"effort": "low"}}
+            self.assertEqual(self.roles(self.USER, effort), [("user", "u1")])
 
 
 if __name__ == "__main__":

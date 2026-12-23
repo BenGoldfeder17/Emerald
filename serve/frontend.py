@@ -851,11 +851,18 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True,
     if system:
         system = _parts_of(system)
         messages.append({"role": "system", "content": pin_billing_stamp(system) if isinstance(system, str) else system})
-    for m in _object_list(req.get("messages"), "messages"):
+    turns = _object_list(req.get("messages"), "messages")
+    last_user = max((i for i, m in enumerate(turns) if m.get("role") == "user"), default=-1)
+    for i, m in enumerate(turns):
         role = m.get("role")
         if not isinstance(role, str) or not role:
             raise ValueError("each message must have a string role")
         content = m.get("content")
+        if role in ("system", "developer"):
+            role = "system"
+            # one that names an effort and no text says nothing; one for a single turn is over at the next user message
+            if content == "" or (m.get("clear_at") == "next_user_message" and i < last_user):
+                continue
         if isinstance(content, str):
             messages.append({"role": role, "content": content})
             continue
