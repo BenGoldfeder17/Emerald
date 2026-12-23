@@ -218,6 +218,67 @@ function Assert-Inside([string]$Path, [string]$Base) {
 
 function Format-GB([double]$Bytes) { return ("{0:N1} GB" -f ($Bytes / 1GB)) }
 
+# ---- this computer. Step 1 of install.ps1 judges what Get-ComputerFacts finds (install-checks.ps1); a new check of the
+# computer gets its fact here and its verdict there.
+$script:MinDriver = "616.41"       # the first NVIDIA driver with CUDA for the RTX Spark laptops (docs\platforms.md)
+$script:DriverUrl = "https://www.nvidia.com/drivers"
+
+# `basalt.exe doctor --json`, which says the same as without --json. Exit is $null when Windows did not start the program;
+# Lines is what it printed when that was no report. Report is $null then, else the JSON object; Checks its list of
+# {id, status, message}.
+function Get-DoctorReport([string[]]$ArgList) {
+    $ErrorActionPreference = "Continue"
+    $exe = Join-Path $script:EmeraldRoot "bin\basalt.exe"
+    $r = @{ Exit = $null; Lines = @(); Report = $null; Checks = @() }
+    try { $all = @(& $exe doctor --json @ArgList 2>&1); $r.Exit = $LASTEXITCODE }
+    catch { $r.Lines = @($_.Exception.Message); return $r }
+    $text = @($all | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] }) -join "`n"
+    try { $j = $text | ConvertFrom-Json; if ($j -ne $null -and $j.checks -ne $null) { $r.Report = $j; $r.Checks = @($j.checks) } } catch { }
+    if ($r.Report -eq $null) { $r.Lines = @($all | ForEach-Object { "$_" }) }
+    return $r
+}
+
+# What this computer is, as far as it can be read; nothing is judged and nothing is changed.
+#   Arch      ARM64, AMD64 ...: the machine's own (PROCESSOR_ARCHITECTURE and OSArchitecture say x64 under an x64 terminal)
+#   Smi       nvidia-smi was found
+#   Driver    the NVIDIA driver's version, "" when nothing names one
+#   Gpus      the GPUs with memory of their own or a share: Index (nvidia-smi's number), Name, MemoryMiB
+#   RamBytes  what Windows sees, without the GPU's share
+#   Engine    what bin\basalt.exe says about driver and GPU (Get-DoctorReport); $null when it cannot run on this Windows
+function Get-ComputerFacts {
+    $ErrorActionPreference = "Continue"
+    $f = @{ Arch = ""; Smi = $false; Driver = ""; Gpus = @(); RamBytes = [int64]0; Engine = $null }
+    try { $f.Arch = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
+    if (-not $f.Arch) { $f.Arch = [string]$env:PROCESSOR_ARCHITECTURE }
+    $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+    if ($smi -ne $null) {
+        $f.Smi = $true
+        foreach ($r in @(& $smi.Source --query-gpu=index,name,driver_version,memory.total --format=csv,noheader,nounits 2>$null)) {
+            if ("$r" -notmatch '^\s*(\d+),\s*(.+),\s*([^,]+?),\s*([^,]+?)\s*$') { continue }
+            $n = $Matches[1]; $name = $Matches[2]; $version = $Matches[3]; $mem = $Matches[4]
+            if (-not $f.Driver -and $version -match '^\d') { $f.Driver = $version }
+            if ($mem -match '^\d+$') { $f.Gpus += @{ Index = [int]$n; Name = $name; MemoryMiB = [int64]$mem } }     # the NPU is listed without
+        }
+    }
+    try { $f.RamBytes = [int64](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory } catch { }
+    if ($f.Arch -match "ARM64") {
+        # An interpreter that does not exist: Python comes in step 3, and without it the answer is the machine's part alone.
+        $f.Engine = Get-DoctorReport @("--python", (Join-Path $script:StateDir "no-python-yet.exe"))
+        if ($f.Engine.Report -ne $null) {     # it asks the driver itself, so it can know what nvidia-smi does not
+            if (-not $f.Driver -and $f.Engine.Report.driver -ne $null) { $f.Driver = [string]$f.Engine.Report.driver.name }
+            if ($f.Gpus.Count -eq 0) { foreach ($g in @($f.Engine.Report.gpus)) { if ($g -ne $null -and $g.vram_mib) { $f.Gpus += @{ Index = [int]$g.index; Name = [string]$g.name; MemoryMiB = [int64]$g.vram_mib } } } }
+        }
+    }
+    return $f
+}
+
+# -1, 0 or 1 as driver version $A is older than, equal to or newer than $B; $null when one of them is no version.
+function Compare-DriverVersion([string]$A, [string]$B) {
+    $x = $null; $y = $null
+    if (-not [version]::TryParse($A.Trim(), [ref]$x) -or -not [version]::TryParse($B, [ref]$y)) { return $null }
+    return $x.CompareTo($y)
+}
+
 # Verified-model stamp store (.emerald\models.verified.json) so a corrupt pack left on disk is never trusted on re-run.
 function Get-VerifiedStore {
     $map = @{}

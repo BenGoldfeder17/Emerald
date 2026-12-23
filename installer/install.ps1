@@ -22,6 +22,8 @@
 # an entry's. The download's own basalt_config.json, back in place after unzipping over the folder, is nobody's change. A
 # file is copied to <name>.bak-<time> before it is changed.
 #
+# Exit code: 0 when all is well, 1 when the run stopped, 2 when everything is in place and a check of step 6 failed.
+#
 # -Context, -Vision and -NoVision are for the models named by -Models (or picked in the menu); without any, for every
 # installed model.
 [CmdletBinding(PositionalBinding = $false)]
@@ -47,12 +49,14 @@ param(
     [switch]$NonInteractive,
     [string]$StartMenuName = "Emerald",
     [switch]$ForceDownloadUv,        # use the downloaded uv even when one is on PATH
+    [switch]$IgnoreChecks,           # go on although step 1 found a driver or GPU that Emerald cannot use
     [switch]$CheckModelOnHub,        # only ask Hugging Face for each pack's size and compare it with expected sizes
     [string]$CublasVersion = "13.4.2"
 )
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "common.ps1")
 . (Join-Path $PSScriptRoot "install-lib.ps1")
+. (Join-Path $PSScriptRoot "install-checks.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -408,36 +412,7 @@ Write-Host ""
 Write-Host "Step 1: checking this computer" -ForegroundColor Cyan
 $fatal = $false
 
-# The machine's own architecture. PROCESSOR_ARCHITECTURE and OSArchitecture both say x64 under an x64 terminal on ARM64.
-$arch = ""
-try { $arch = (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment").PROCESSOR_ARCHITECTURE } catch { }
-if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
-if ($arch -match "ARM64") { Say-Ok "Windows on ARM64" }
-else { Say-Fail "This is Windows for $arch. Emerald needs Windows 11 on Arm (the RTX Spark N1X laptops). It will not run here."; $fatal = $true }
-
-$gpuRows = @()
-$smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
-if ($smi -eq $null) {
-    Say-Fail "nvidia-smi was not found, so no NVIDIA driver is installed. Install the current NVIDIA driver for your RTX Spark laptop, restart, and run this again."
-    $fatal = $true
-} else {
-    $rows = & nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader,nounits
-    foreach ($r in $rows) { $c = $r -split ',\s*'; if ($c.Count -ge 3 -and $c[2] -match '^\d+$') { $gpuRows += ,$c } }
-    if ($gpuRows.Count -eq 0) {
-        Say-Fail "nvidia-smi ran but listed no GPU with memory. Update or reinstall the NVIDIA driver, restart, and run this again."
-        $fatal = $true
-    } else {
-        $g = $gpuRows[0]
-        Say-Ok ("GPU: {0}, driver {1}" -f $g[0], $g[1])
-        $gpuGB = [double]$g[2] / 1024
-        if ($gpuGB -lt 32) { Say-Warn ("The GPU can use only {0:N1} GB of memory. Emerald's default setup wants about 32 GB or more; it may not load. On N1X laptops the share is set in the BIOS or NVIDIA Control Panel." -f $gpuGB) }
-        else { Say-Ok ("GPU memory share: {0:N1} GB" -f $gpuGB) }
-    }
-}
-
-$ramBytes = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory
-if ($ramBytes / 1GB -lt 20) { Say-Warn ("Windows sees only {0:N0} GB of RAM (the GPU's share is not counted). Emerald needs roughly 20 GB or more for itself; with less, lower max-context in basalt_config.json." -f ($ramBytes / 1GB)) }
-else { Say-Ok ("RAM: {0:N0} GB" -f ($ramBytes / 1GB)) }
+Test-Computer (Get-ComputerFacts)      # common.ps1 finds out, install-checks.ps1 judges
 
 # What is still to do for each pack, and the disk space it takes: what is there already, partial downloads, hard links,
 # the abliterated delta, the checkpoint Cascade-3 is converted from, and the table copy the engine writes at the first start.
@@ -525,7 +500,12 @@ if ($cacheModels -gt 0 -and $diskCache -gt $script:DefaultDiskGiB) {
         else { Say-Ok $line }
     }
 }
-if ($fatal) { Write-Host ""; Say-Fail "Fix the problems above and run the installer again. Nothing was changed."; exit 1 }
+if ($fatal) {
+    Write-Host ""
+    Say-Fail "Fix the problems above and run the installer again. Nothing was changed."
+    if ($ignorable) { Write-Host "To install all the same: $(Get-InstallCommand "-IgnoreChecks")" }
+    exit 1
+}
 
 # ---------------------------------------------------------------- 2. cuBLAS
 Write-Host ""
@@ -909,28 +889,7 @@ Write-Host "Step 6: checking the install" -ForegroundColor Cyan
 if ($DryRun) {
     Say-Dry "run bin\basalt.exe doctor --config basalt_config.json and bin\basalt.exe config check basalt_config.json"
     if ($enableDeskDive) { Say-Dry "run bin\deskdive.exe --config deskdive.toml self-check" }
-} else {
-    Push-Location -LiteralPath $root
-    try {
-        $docArgs = if ($served.Count -gt 0) { @("doctor", "--config", "basalt_config.json") } else { @("doctor") }
-        Write-Host ("> bin\basalt.exe " + ($docArgs -join " "))
-        $docExit = Invoke-NativeCheck $exe $docArgs
-        if ($served.Count -gt 0) {
-            Write-Host "> bin\basalt.exe config check basalt_config.json"
-            $cfgExit = Invoke-NativeCheck $exe @("config", "check", "basalt_config.json") -ReportEmpty
-        }
-    } finally { Pop-Location }
-    if ($docExit -eq 0) { Say-Ok "doctor passed" } else { Say-Warn "doctor reported a problem (exit $docExit); read its output above" }
-    if ($served.Count -eq 0) { Say-Ok "config check skipped: no model is installed yet" }
-    elseif ($cfgExit -eq 0) { Say-Ok "config check passed (it reads the settings and the packs' headers; it does not load a model)" }
-    else { Say-Warn "config check failed (exit $cfgExit); read its output above" }
-
-    if ($enableDeskDive) {
-        Write-Host "> bin\deskdive.exe --config deskdive.toml self-check"
-        $ddExit = Invoke-NativeCheck $deskdiveExe @("--config", $deskdiveToml, "self-check")
-        if ($ddExit -eq 0) { Say-Ok "DeskDive self-check passed (it looks at this computer only, not at the model)" } else { Say-Warn "DeskDive self-check reported warnings (exit $ddExit)" }
-    }
-}
+} else { Test-Installation }
 
 # ---------------------------------------------------------------- 7. shortcuts
 Write-Host ""
@@ -968,7 +927,16 @@ else { Set-Lnk $startupLnk $d; Say-Ok "it is in the Startup folder: Emerald star
 
 Write-Host ""
 if ($DryRun) { Write-Host "Dry run finished. Nothing was changed." -ForegroundColor Cyan; exit 0 }
-Write-Host "Emerald is installed." -ForegroundColor Green
+$blocked = @($problems | Where-Object { $_.Blocks }).Count -gt 0
+if ($blocked) {      # the shortcuts and the record of this run are there all the same: Uninstall and the next run need them
+    Write-Host "Emerald is not ready yet: a check of the installation failed." -ForegroundColor Red
+    Show-Problems
+    Write-Host ""
+    Write-Host "The models, the configuration and the shortcuts are in place. The next run keeps them and checks again."
+    exit 2
+}
+if ($problems.Count -gt 0) { Write-Host "Emerald is installed, but a check failed; it is named at the end." -ForegroundColor Yellow }
+else { Write-Host "Emerald is installed." -ForegroundColor Green }
 if ((Get-OurServer) -ne $null) { Say-Warn "Emerald is running with its earlier settings. Stop and start it to use the new ones." }
 Write-Host "Open the Start Menu, find '$StartMenuName', and click 'Start Emerald'."
 Write-Host "Then open $(Get-ServerAddress $cfgPath)/ in your browser."
@@ -985,11 +953,12 @@ if ($finalCfg -ne $null) {
 }
 if ($enableDeskDive) {
     Write-Host ""
-    Write-Host "DeskDive desktop controller is ready:" -ForegroundColor Green
+    if ($problems.Count -gt 0) { Write-Host "DeskDive desktop controller:" } else { Write-Host "DeskDive desktop controller is ready:" -ForegroundColor Green }
     Write-Host "  1. Start Emerald first, then click 'Start DeskDive' in the Start Menu."
     Write-Host "  2. For MCP clients (Claude Code, Cursor, OpenCode), run:"
     Write-Host "     bin\deskdive.exe --config deskdive.toml mcp --print-config"
     Write-Host "  Moving the mouse or pressing any key pauses it; Esc twice stops it."
     Write-DeskDiveModes "  "
 }
+if ($problems.Count -gt 0) { Show-Problems; exit 2 }
 exit 0

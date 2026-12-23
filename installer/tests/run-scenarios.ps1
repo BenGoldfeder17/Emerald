@@ -11,8 +11,9 @@
 #   -StubEngine    use a stand-in for basalt.exe (fast; `doctor` and `config check` then prove nothing)
 #   -KeepWork      leave the scratch folder
 #
-# The scratch copy is changed in two ways: Hugging Face's address becomes the stub's, and the model catalog gets the
-# placeholders' sizes and hashes unless a scenario asks for the real ones. The installer itself has no test hook.
+# The scratch copy is changed in three ways: Hugging Face's address becomes the stub's, the model catalog gets the
+# placeholders' sizes and hashes unless a scenario asks for the real ones, and a scenario can change what the installer
+# finds out about the computer (Install-On in scenarios-computer.ps1). The installer itself has no test hook.
 # Exit code: 0 when every check passed, 1 when one failed, 2 when the test could not run.
 param(
     [Parameter(Mandatory = $true)][string]$Tree,
@@ -118,6 +119,11 @@ if (`$env:EMERALD_TEST_SIZES -ne "real") {
         }
     }
 }
+if (`$env:EMERALD_TEST_FACTS) {     # Install-On (scenarios-computer.ps1): what the installer finds out about this computer, changed
+    `$script:realFacts = `${function:Get-ComputerFacts}
+    `$script:changeFacts = [scriptblock]::Create([IO.File]::ReadAllText(`$env:EMERALD_TEST_FACTS))
+    function Get-ComputerFacts { `$f = & `$script:realFacts; & `$script:changeFacts `$f | Out-Null; return `$f }
+}
 "@
 
 # ------------------------------------------------------------------ building a tree
@@ -159,7 +165,7 @@ function Start-Script([string]$Script, [string[]]$ArgList, [string[]]$Answers, [
     foreach ($a in $ArgList) { $line += " " + $(if ($a -match '[\s()]') { "`"$a`"" } else { $a }) }
     [IO.File]::WriteAllText("$base.cmd", $line)
     $old = @{}
-    $all = @{ HF_ENDPOINT = "http://127.0.0.1:$StubPort"; EMERALD_TEST_SIZES = ""; EMERALD_TEST_CASCADE_HASH = "" }
+    $all = @{ HF_ENDPOINT = "http://127.0.0.1:$StubPort"; EMERALD_TEST_SIZES = ""; EMERALD_TEST_CASCADE_HASH = ""; EMERALD_TEST_FACTS = ""; EMERALD_TEST_ENGINE = "" }
     foreach ($k in $Env.Keys) { $all[$k] = $Env[$k] }
     foreach ($k in $all.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $all[$k]) }
     try {
@@ -920,16 +926,15 @@ Scenario "odd-path-and-uninstall" {
     } finally { $script:root = $keep }
 }
 
+. (Join-Path $PSScriptRoot "scenarios-computer.ps1")
+
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"
 $script:stub = $null
 $script:stubExe = Join-Path $Work "stub-basalt.exe"
 $t0 = Get-Date
 try {
-    if ($StubEngine) {
-        Add-Type -OutputType ConsoleApplication -OutputAssembly $script:stubExe -TypeDefinition `
-            'public static class P { public static int Main(string[] a) { System.Console.WriteLine("stub engine: " + string.Join(" ", a)); return 0; } }'
-    }
+    Add-Type -OutputType ConsoleApplication -OutputAssembly $script:stubExe -TypeDefinition $script:stubEngineCode
     Write-Host "scratch: $Work"
     Write-Host "installer under test: $InstallerDir"
     New-Tree $script:root

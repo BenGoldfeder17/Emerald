@@ -137,6 +137,7 @@ function Invoke-NativeCheck([string]$ExePath, [string[]]$ArgList, [switch]$Repor
     try { $lines = @(& $ExePath @ArgList 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE }
     catch { $lines = @($_.Exception.Message) }
     finally { $ErrorActionPreference = $old }
+    $script:nativeLines = $lines
     foreach ($l in $lines) { Write-Host "  $l" }
     if ($ReportEmpty -and $lines.Count -eq 0) { Write-Host "  (no output: the config has no problems)" }
     return $rc

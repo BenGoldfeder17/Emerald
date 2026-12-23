@@ -64,8 +64,12 @@ model(s) you pick.
 6. "Advanced settings": Enter leaves them as they are. "y" asks for the context
    size (262K or 1M), image input, and the size of the conversation cache on disk.
 
-7. When it says "Emerald is installed", open the Start Menu, find the "Emerald"
-   folder, and click "Start Emerald". Open the address it shows in your browser
+7. The last screen says how it went. "Emerald is installed." in green: everything
+   was checked and is right. "Emerald is not ready yet": a check of the finished
+   installation failed; the lines below it name what failed, what it means and
+   what to do. Then run the installer again; it keeps what is there.
+
+   Then open the Start Menu, find the "Emerald" folder, and click "Start Emerald". Open the address it shows in your browser
    (http://127.0.0.1:8080/ unless you changed the port).
    The last screen lists the exact model names to use in API requests.
    If you enabled DeskDive, click "Start DeskDive" after Emerald is ready (or wire
@@ -106,9 +110,16 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
    -ResetConfig                write basalt_config.json anew, without your changes (kept as a .bak file)
    -Verify                     hash the model packs again
    -Autostart                  start Emerald when you sign in to Windows
+   -IgnoreChecks               go on although step 1 found a driver or GPU that Emerald cannot use
+
+   Exit code: 0 all is well, 1 the installer stopped, 2 everything is in place but a check of it failed.
 
 If something goes wrong:
- - "no NVIDIA driver": install the current driver for your laptop, restart, run again.
+ - "no NVIDIA driver", or "The NVIDIA driver ... is too old": install the current
+   driver for your laptop (616.41 or newer) from https://www.nvidia.com/drivers,
+   restart, run again. Nothing was downloaded yet.
+ - "basalt.exe does not start": a security program or company policy may block it,
+   or a Windows DLL is missing (see below). Nothing was downloaded yet.
  - "Windows for AMD64": Emerald only runs on Windows 11 on Arm.
  - A model does not load, or Emerald stops, although memory looks free: Windows
    counts GPU memory against RAM plus page file. Let Windows manage the size of
