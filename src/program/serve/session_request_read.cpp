@@ -181,7 +181,7 @@ Flow SessionRequest::read_to(int64_t to) {
         sl.ids.assign(ids32.begin(), ids32.begin() + at);
         sl.cached = true;
         sl.partial = true;
-        sl.partial_from0 = read_from == 0 || resumed_from0;
+        sl.partial_begin = read_began();
         sl.partial_chunk = chunk_rows;
         sl.partial_prompt = ids32;
         sl.partial_imgs = runtime_.req_imgs;
@@ -214,7 +214,7 @@ Flow SessionRequest::read_to(int64_t to) {
     const bool one_part = to - at < rt_.session().prefill_between_min_rows();
     // the states a read keeps on its way (ModelSession::tail_kept) go to the conversation's checkpoints after each part: another
     // slot's window ends them
-    const int64_t fresh_from = std::max<int64_t>({read_from, root_at, 0});   // for ConversationCheckpoint::read_rows
+    const int64_t fresh_from = std::max<int64_t>({read_began(), root_at, 0});   // for ConversationCheckpoint::read_rows
     const auto save_kept = [&] {
         if (to != turn_at || runtime_.o.prompt_cache <= 0) return true;
         for (const int64_t k : rt_.session().tail_kept()) {
@@ -241,7 +241,7 @@ Flow SessionRequest::read_to(int64_t to) {
         if (runtime_.o.prompt_cache > 0 && turn_at > 0) {   // a model that keeps states inside a read (tail_kept)
             pr.tail_keep = runtime_.o.prompt_cache_tail;
             pr.tail_turn = turn_at;
-            pr.tail_from = std::max({read_from, root_at, pictures_end});   // never inside a picture
+            pr.tail_from = std::max({read_began(), root_at, pictures_end});   // never inside a picture
         }
     };
     // The running slots write on inside a chunk too, where the model can stop between its layers. A read that goes in chunks between their
@@ -252,7 +252,7 @@ Flow SessionRequest::read_to(int64_t to) {
     bool failed = false;   // a window beside the read failed: its ERR is out
     const auto others_turn = [&](bool idle) {
         const basalt::model::OthersTurn t = turns.take(idle, [&] { return rt_.chunk_window_ready(); },
-                                                       [&] { return rt_.next_batch_window(); });
+                                                       [&] { return rt_.next_chunk_window(); });
         failed = failed || t == basalt::model::OthersTurn::Failed;
         return t;
     };
@@ -263,7 +263,8 @@ Flow SessionRequest::read_to(int64_t to) {
     };
     // the running slots' windows between two parts of the read
     const auto slots_turn = [&] {
-        if (turns.inside && rt_.session().prefill_between_rows() > 0) {   // they had their turns, and the prompt path stays open for the next part
+        // they had their turns, and the prompt path stays open for the next part; a slot that waits for room gets it only here
+        if (turns.inside && rt_.session().prefill_between_rows() > 0 && !rt_.chunk_short()) {
             turns.inside = false;
             return Flow::proceed;
         }
@@ -480,7 +481,8 @@ Flow SessionRequest::read_to(int64_t to) {
 // One chunk of a batch admission's prompt read beside the running slots: the chunk runs on a worker thread (its kernels on
 // the model's prompt stream, at the lowest priority) while this thread runs the slots' windows (at the greatest), so the
 // slots go on decoding and the chunk takes what the card has left. The chunk and the windows share no scratch and no
-// session, so every row's bits are those of the same work run alone. `failed`: a window failed (its ERR is out).
+// session, so every row's bits are those of the same work run alone. `failed`: a window failed (its ERR is out). An exception
+// of either side (a refused host allocation) leaves here once the chunk has ended, as it would from a chunk read alone.
 basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest& pr, bool& failed) {
     basalt::model::ModelSession& ses = rt_.session();
     basalt::model::PrefillRequest req = pr;
@@ -492,8 +494,13 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     req.beside = true;
     std::atomic<bool> done{false};
     basalt::model::Result res;
+    std::exception_ptr thrown;
     std::thread worker([&] {   // (a session makes its own card current for a prompt read, on any thread)
-        res = ses.prefill_chunk(req);
+        try {
+            res = ses.prefill_chunk(req);
+        } catch (...) {
+            thrown = std::current_exception();
+        }
         done.store(true, std::memory_order_release);
     });
     basalt::model::batch_capture_held().store(true);
@@ -503,6 +510,16 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     // each step: the running slots' round first, then the chunk takes the step's budget (model::step_tokens)
     auto& credit = basalt::model::beside_credit();
     credit.store(basalt::model::step_tokens(rt_.last_round_rows));
+    struct Join {
+        std::thread& worker;
+        std::atomic<int64_t>& credit;
+        ~Join() {
+            credit.store(INT64_MAX / 2);   // the rest of the chunk waits for no window
+            worker.join();
+            credit.store(0);
+        }
+    };
+    std::optional<Join> join(std::in_place, worker, credit);
     basalt::model::beside_waiting().store(false);
     while (!done.load(std::memory_order_acquire)) {
         if (!failed && rt_.read_window_ready()) {
@@ -521,8 +538,8 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
     }
-    worker.join();
-    credit.store(0);
+    join.reset();
+    if (thrown) std::rethrow_exception(thrown);
     if (const int64_t k = reached.load(); k >= 0) runtime_.pp_reached = std::max(runtime_.pp_reached, k);
     return res;
 }
@@ -550,7 +567,7 @@ bool SessionRequest::yield_admission() {
     sb.cvec = runtime_.cvec_cached;
     sb.cached = true;
     sb.partial = true;
-    sb.partial_from0 = read_from == 0 || resumed_from0;
+    sb.partial_begin = read_began();
     sb.partial_prompt = ids32;
     sb.partial_imgs = runtime_.req_imgs;
     for (const ConvCheckpoint& c : runtime_.checks) (void) Runtime::copy_check(c, sb.checks);

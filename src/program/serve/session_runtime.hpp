@@ -68,6 +68,9 @@ public:
     bool prompt_window_ready();
     bool read_window_ready();
     bool chunk_window_ready();
+    bool next_chunk_window();
+    /// Whether the last window asked for inside a chunk was held back because a slot lacks room: the slots' turn at the chunk's end is due.
+    bool chunk_short() const { return chunk_short_; }
     bool next_batch_window() override;
     bool swap_out(int b);
     bool swap_in(int b);
@@ -202,6 +205,8 @@ private:
     std::vector<std::unique_ptr<basalt::model::ModelSession>> sessions_;
     int active_ = 0;
     bool in_window_ = false;   ///< next_batch_window runs: a write from a session in it holds every slot (no window nests)
+    bool in_chunk_ = false;    ///< ... inside a chunk of another session's read (next_chunk_window)
+    bool chunk_short_ = false;
 };
 
 class SessionRequest final : public Request {

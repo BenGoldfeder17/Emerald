@@ -38,6 +38,12 @@ bool BankReads::open(const std::string& path, int fd, std::string& err) {
     std::string why;
     if (!direct_.open(path, why, kIssuers, /*mapped_elsewhere=*/false))
         basalt::log::warn("basalt", "file experts read through the file cache: %s", why.c_str());
+    // Another file may have taken the name since `fd` was opened: its bytes at these offsets are not the experts.
+    platform::FileId held, named;
+    if (direct_.is_open() && platform::file_id(fd, held) && platform::file_id(path, named) && !named.same_file(held)) {
+        direct_.close();
+        basalt::log::warn("basalt", "file experts read through the file cache: %s is another file than at the start", path.c_str());
+    }
     try {
         thread_ = std::thread([this] { run(); });
     } catch (const std::exception& e) {

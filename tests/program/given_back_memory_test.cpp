@@ -1,5 +1,6 @@
 // tests/program/given_back_memory_test.cpp - RAM the serving core takes only when it is needed and gives back: checkpoint
-// blocks and the image encoder's weights (CPU only; the free RAM and the encoder are stand-ins).
+// blocks, also those of the conversations that leave RAM, and the image encoder's weights (CPU only; the free RAM and the
+// encoder are stand-ins).
 #include "session_runtime.hpp"
 
 #include "basalt/core/checkpoint_pool.hpp"
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace basalt::program::serve;
@@ -158,6 +160,67 @@ void given_back() {
     CHECK(Alloc::reserved_bytes() == 2 * kBlock);
 }
 
+// Three parked conversations of three checkpoint blocks each and one for their state.
+void park_three(Harness& h) {
+    for (int c = 1; c <= 3; ++c) {
+        basalt::core::SavedConversation image;
+        image.live.ids.assign(100, c);
+        image.live.state_a.resize(kBlock);
+        for (int k = 1; k <= 3; ++k) {
+            ConvCheckpoint p;
+            p.ids.assign(10 * k, c);
+            p.state_a.resize(kBlock);
+            image.checkpoints.push_back(std::move(p));
+        }
+        CHECK(h.rt->conversations->put(std::move(image)));
+    }
+    CHECK(h.rt->conversations->size() == 3);
+}
+
+// The conversations that leave RAM give back the blocks their checkpoints were in: all but the one kept for the next save.
+void conversations_give_their_blocks() {
+    using basalt::platform::commit_limited_memory;
+    Alloc::set_growth({kBlock, 16, nullptr, nullptr});
+    (void) Alloc::release_free(0);
+    CHECK(Alloc::reserved_bytes() == 0);
+    {
+        Harness h;
+        park_three(h);
+        CHECK(Alloc::reserved_bytes() == 12 * kBlock);
+        h.rt->clear_conversation_cache();
+        CHECK(h.rt->conversations->size() == 0 && Alloc::reserved_bytes() == kBlock);
+    }
+    // from here on the guard reads low: no machine has this much RAM
+    basalt::platform::set_ram_reserve(1ull << 50);
+    basalt::platform::start_ram_guard(1ull << 50);
+    for (int i = 0; i < 100 && basalt::platform::ram_guard_level() == basalt::platform::RamLevel::Ok; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(basalt::platform::ram_guard_level() != basalt::platform::RamLevel::Ok);
+    {
+        Harness h;
+        park_three(h);
+        { const std::vector<ConvCheckpoint> spare = [] { std::vector<ConvCheckpoint> v; for (int i = 0; i < 4; ++i) v.push_back(checkpoint(1)); return v; }(); }
+        CHECK(Alloc::reserved_bytes() == 16 * kBlock);
+        // the unused blocks bring the RAM back: the conversations stay, also at the calls before the guard looks again
+        h.rt->host_memory = [] { return std::optional(commit_limited_memory(1ull << 52, 1ull << 52)); };
+        for (int i = 0; i < 3; ++i) {
+            h.rt->shed_if_low();
+            CHECK(h.rt->conversations->size() == 3 && Alloc::reserved_bytes() == 13 * kBlock);
+        }
+        // the RAM stays low: they go, and their blocks with them
+        h.rt->host_memory = [] { return std::optional(commit_limited_memory(1ull << 30, 1ull << 52)); };
+        basalt::core::CheckpointBytes writing;   // a block the disk writer still holds
+        writing.resize(kBlock);
+        h.rt->shed_if_low();
+        CHECK(h.rt->conversations->size() == 0 && Alloc::reserved_bytes() == 2 * kBlock);
+        basalt::core::CheckpointBytes().swap(writing);
+        CHECK(Alloc::reserved_bytes() == 2 * kBlock);
+        h.rt->shed_if_low();   // the same drop
+        CHECK(Alloc::reserved_bytes() == kBlock);
+    }
+    basalt::platform::ram_guard_pause(true);
+}
+
 }  // namespace
 
 int main() {
@@ -165,6 +228,7 @@ int main() {
     parks_leave_the_promise();
     little_commit_charge();
     given_back();
+    conversations_give_their_blocks();
     std::printf("%s\n", g_fail == 0 ? "given_back_memory_test: PASS" : "given_back_memory_test: FAIL");
     return g_fail == 0 ? 0 : 1;
 }

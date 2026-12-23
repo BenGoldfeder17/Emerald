@@ -420,6 +420,7 @@ bool PromptPath::experts_in_place() const {
 
 bool PromptPath::end(cudaStream_t st, std::string& err) {
     if (!began_) return true;
+    if (!experts_in_place()) basalt::log::warn("basalt mistral5", "prompt path: experts moved while a pass could still read them");
     began_ = false;
     m_.experts()->hold(false);
     cudaStreamSynchronize(st);

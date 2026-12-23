@@ -159,6 +159,31 @@ int main() {
         reads.release(bank);
     }
     CHECK(reads.push(blobs) == 10);   // and the thread ends with reads queued
+
+    {   // the pack was replaced under its name since the descriptor was opened: the bytes are still those of the descriptor
+        const std::string name = path + ".other";
+        const auto write = [&](const std::vector<uint8_t>& b) {
+            std::FILE* f = std::fopen(name.c_str(), "wb");
+            CHECK(f && std::fwrite(b.data(), 1, b.size(), f) == b.size());
+            if (f) std::fclose(f);
+        };
+        write(data);
+        const int held = basalt::platform::open_fd_utf8(name);
+        CHECK(held >= 0 && basalt::platform::remove_file(name));
+        write(std::vector<uint8_t>(kBytes, 0x22));
+        {
+            BankReads late;
+            CHECK(late.open(name, held, err) && !late.unbuffered());
+            uint8_t* own = (uint8_t*) basalt::platform::alloc_aligned(kBank, 4096);
+            late.set_banks(own, 1, kBank, {});
+            CHECK(late.push({{70001, 65536, nullptr, 0}}) == 1);
+            CHECK(late.take(got, err) == 0 && got.size() == 1 && same(got[0], 70001, 65536));
+            late.cancel();
+            basalt::platform::free_aligned(own);
+        }
+        basalt::platform::close_fd(held);
+        basalt::platform::remove_file(name);
+    }
     if (g_fail == 0) std::printf("bank_reads_test: all passed\n");
     return g_fail == 0 ? 0 : 1;
 }

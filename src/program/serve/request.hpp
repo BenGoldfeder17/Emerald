@@ -93,14 +93,14 @@ protected:
     SoloBook solo_book{};
     bool solo_moved{};
     bool own_partial{};
-    bool own_partial_from0{};
+    int64_t own_partial_begin{};
     int64_t own_partial_chunk{};
     int64_t resume{};
     bool from_live{};
     int slot_source{};
     int64_t slot_tokens{};
     bool resumed_partial{};
-    bool resumed_from0{};
+    int64_t resumed_begin{-1};   ///< of a read that gave way and goes on: the token it had started at (-1: a read of its own)
     int64_t resumed_chunk{};
     const ConvCheckpoint* slot_ck{};
     const std::vector<ConvCheckpoint>* slot_chain{};   ///< the chain slot_ck (or the slot's root) comes from
@@ -122,6 +122,8 @@ protected:
     bool from_disk{};
     Clock::time_point restore_t0{};
     int64_t read_from{};
+    /// Where this prompt's read began, also before it gave way: what a read keeps goes by the rows from here.
+    int64_t read_began() const { return resumed_begin >= 0 ? std::min(resumed_begin, read_from) : read_from; }
 
     // per-request sampling (greedy when temperature is absent)
     basalt::kernels::SamplerParams req_sp{};

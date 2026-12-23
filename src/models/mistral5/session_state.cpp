@@ -48,7 +48,7 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
         const uint64_t prompt_room = m_.prompt_room();   // read again each attempt: ending the prompt frees its buffers
         // inside another session's read a window needs a page or two while the read's buffers fill the card: half the reserve is
         // enough room beside them, and nothing may be lent for more
-        const uint64_t floor = prompt_->aside ? tier->free_floor() / 2 : tier->free_floor() + prompt_room;
+        const uint64_t floor = prompt_->aside ? aside_floor() : tier->free_floor() + prompt_room;
         if (pk_.back(positions, pool, stream_, short_pool, e, floor)) break;
         bool pool_short = false;
         {
@@ -106,6 +106,26 @@ model::Result Session::ensured(int64_t positions) {
 }
 
 model::Result Session::kv_back(int64_t positions) { return ensured(positions); }
+
+uint64_t Session::aside_floor() const { return m_.tier()->free_floor() / 2; }
+
+uint64_t Session::kv_room_wanted(int64_t positions) {
+    if (!prompt_->aside || positions <= backed_) return 0;
+    const uint64_t need = pk_.growth(positions);
+    if (need == 0) return 0;
+    core::SharedKvPool& pool = m_.kv_pool();
+    {
+        const std::lock_guard<std::mutex> lk(pool.mu);
+        if (need > pool.pool.free()) return need - pool.pool.free();
+    }
+    size_t free_b = 0, total_b = 0;
+    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return 0;   // (ensure says what is wrong)
+    }
+    const uint64_t want = need + aside_floor();
+    return want > free_b ? want - free_b : 0;
+}
 
 void Session::kv_trim(int64_t positions) {
     positions = std::max<int64_t>(positions, 0);

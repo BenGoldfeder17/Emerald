@@ -200,6 +200,7 @@ Flow Runtime::dispatch() {
             }
             if (!next_batch_window()) return Flow::error;
             if (park_pool_active()) shed_if_low();
+            else (void) shed_unused();
             // a slot that ended its request has its last figures out with its BDONE
             stats_tick(active != (size_t) std::count_if(bs.begin(), bs.end(), [](const BSlot& b) { return b.active; }));
             if (!batch_on()) {

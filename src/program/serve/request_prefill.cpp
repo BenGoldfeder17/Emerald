@@ -68,7 +68,7 @@ Flow Request::read_prompt() {
     // the retention policy pins (conv_cache.hpp), so the next new chat reads only what comes after it.  Only
     // for a system prompt of --prompt-cache-root tokens or more: a small one is cheaper to read again than the
     // extra part costs.
-    root_at = runtime_.o.prompt_cache > 0 && (read_from == 0 || resumed_from0)
+    root_at = runtime_.o.prompt_cache > 0 && read_began() == 0
                   ? root_boundary(ids, turn_at, runtime_.o.turn_token, runtime_.o.reply_role_token, runtime_.o.prompt_cache_root,
                                   runtime_.o.system_role_token)
                   : -1;
@@ -97,10 +97,11 @@ Flow Request::read_prompt() {
     // (--prompt-cache-tail): a new chat with the same document and another question parts inside the turn, before the
     // turn checkpoint, and resumes from the deepest of them it reaches.
     tail_at.clear();
-    if (const int64_t from = std::max<int64_t>({read_from, root_at, 0});
+    if (const int64_t from = std::max<int64_t>({read_began(), root_at, 0});
         runtime_.o.prompt_cache > 0 && runtime_.o.prompt_cache_tail > 0 && turn_at > 0)
         tail_at = tail_boundaries(from, turn_at, tail_grid(turn_at - from), runtime_.o.prompt_cache_tail,
                                   [&](int64_t g) { return is_pad(ids[(size_t) g - 1]) && is_pad(ids[(size_t) g]); });
+    std::erase_if(tail_at, [&](int64_t p) { return p <= read_from; });   // (kept before the read gave way)
     if (!tail_at.empty())
         basalt::log::info("basalt serve", "prompt tail checkpoints at %lld%s (turn at %lld)", (long long) tail_at.front(),
                           tail_at.size() > 1 ? (" .. " + std::to_string((long long) tail_at.back())).c_str() : "",

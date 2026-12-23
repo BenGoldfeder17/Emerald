@@ -5,6 +5,9 @@
 // core asks (the RAM guard, or no picture for a while), and the next picture reads it again. Where the RAM for the block
 // is not there, or the driver locks no more, a picture reads the weights a part at a time through two small buffers: it is
 // slower, and it does not fail for want of RAM.
+//
+// The file stays open from the start on, so every picture reads the file the offsets were noted in, also when it was
+// deleted or another one took its name meanwhile.
 #pragma once
 
 #include <cstddef>
@@ -39,7 +42,7 @@ public:
     HostWeights& operator=(const HostWeights&) = delete;
 
     /// The model file and the parts' bytes: the globals, then one per layer. `area` names the model in the log.
-    void plan(std::string path, std::string area, std::vector<uint64_t> part_bytes);
+    void plan(const std::string& path, std::string area, std::vector<uint64_t> part_bytes);
     void add(int part, Piece piece);
     bool planned() const { return !parts_.empty(); }
     /// The bytes of every part together.
@@ -69,7 +72,8 @@ private:
     bool read(const std::vector<int>& which, uint8_t* const* to, std::string& err) const;
 
     HostMemorySource mem_;
-    std::string path_, area_;
+    int fd_ = -1;   // the model file, from plan() on
+    std::string area_;
     std::vector<Part> parts_;
     uint64_t bytes_ = 0, widest_ = 0;
     uint8_t* block_ = nullptr;

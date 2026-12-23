@@ -301,6 +301,7 @@ void Runtime::clear_conversation_cache() {
         (void) conversations->take_spilled();   // what leaves is not written to the disk tier
         conversations->segment_pool().clear();
         (void) conversations->take_freed();
+        (void) basalt::core::CheckpointBytes::allocator_type::release_free(1);   // (those their checkpoints were in)
         (void) basalt::core::CheckpointBytes::allocator_type::release_pooled();
         basalt::platform::release_free_heap();
     }
@@ -334,22 +335,25 @@ bool Runtime::expire_image_weights() {
     return false;
 }
 
+bool Runtime::shed_unused() {
+    if (basalt::platform::ram_guard_level() == basalt::platform::RamLevel::Ok && !basalt::platform::ram_guard_commit_low()) return false;
+    if (const uint64_t freed = release_unused(); freed > 0) {
+        const uint64_t avail = basalt::platform::available_memory();
+        basalt::log::info("basalt serve", "RAM guard: %llu MiB of unused checkpoint blocks and image weights given back, "
+                          "%llu MiB free now", (unsigned long long) (freed >> 20), (unsigned long long) (avail >> 20));
+    }
+    return true;
+}
+
 void Runtime::shed_if_low() {
-    if (basalt::platform::ram_guard_level() == basalt::platform::RamLevel::Ok && !basalt::platform::ram_guard_commit_low()) {
+    // what nothing uses goes first: it costs no conversation, and with it the RAM may be back above the floor
+    if (!shed_unused()) {
         park_shed_drop_.reset();
         return;
     }
+    // (looked at now: the guard's level is up to 100 ms old, and the calls of that time must not cost the conversations)
+    if (basalt::core::host_admission(true, 0, host_memory(), 0, untiered_park_floor())) return;
     const uint64_t drop = basalt::platform::ram_guard_drops();
-    // what nothing uses goes first: it costs no conversation, and with it the RAM may be back above the floor
-    if (drop != unused_drop) {
-        unused_drop = drop;
-        if (const uint64_t freed = release_unused(); freed > 0) {
-            const uint64_t avail = basalt::platform::available_memory();
-            basalt::log::info("basalt serve", "RAM guard: %llu MiB of unused checkpoint blocks and image weights given back, "
-                              "%llu MiB free now", (unsigned long long) (freed >> 20), (unsigned long long) (avail >> 20));
-            if (basalt::core::host_admission(true, 0, host_memory(), 0, untiered_park_floor())) return;
-        }
-    }
     if (shed_park_pool()) park_shed_drop_ = drop;
     if (park_shed_drop_ == drop) {
         basalt::core::Admission room;
@@ -371,6 +375,7 @@ void Runtime::shed_if_low() {
             basalt::log::info("basalt serve", "RAM guard: %zu parked conversations (%zu MiB) leave RAM, %zu of them "
                               "to disk", parked, freed >> 20, to_disk);
         if (to_disk > 0) report_conversations();   // as above: nothing else carries the disk tier's figures out
+        (void) shed_unused();   // their checkpoints' blocks; the disk writer's follow at the next calls
     }
     if (const size_t pooled = basalt::core::CheckpointBytes::allocator_type::release_pooled(); pooled > 0)
         basalt::log::info("basalt serve", "RAM guard: freed %zu MiB of checkpoint blocks kept for reuse",
@@ -404,6 +409,7 @@ bool Runtime::admit_streamed(uint64_t need, uint64_t floor, basalt::core::Admiss
             return disk_has(c.live.ids, c.live.imgs, c.checkpoints, c.cvec);
         },
         [&] {   // with what was just given up back at the OS
+            (void) basalt::core::CheckpointBytes::allocator_type::release_free(1);
             (void) basalt::core::CheckpointBytes::allocator_type::release_pooled();
             basalt::platform::release_free_heap();
             return capture_admit(need, floor, verdict);

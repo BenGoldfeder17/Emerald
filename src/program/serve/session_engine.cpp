@@ -163,16 +163,30 @@ bool SessionRuntime::read_window_ready() {
 }
 
 /// A window inside a chunk of a prompt read: only while every running slot's next window has its cells, or the card has them free.
-/// Room that experts, idle conversations or another slot would have to give waits for the chunk's end.
+/// Room that experts, idle conversations or another slot would have to give waits for the chunk's end (chunk_short). A stopped slot
+/// needs none: it ends.
 bool SessionRuntime::chunk_window_ready() {
-    if (!read_window_ready() || pool_waiting() > 0) return false;
+    if (!read_window_ready()) return false;
     for (size_t b = 0; b < bs.size(); ++b) {
         const BSlot& sl = bs[b];
-        if (!sl.active) continue;
+        if (!sl.active || sl.stop) continue;
         basalt::model::ModelSession& s = *sessions_[b];
-        if (sl.swapped || s.kv_room_wanted(std::min<int64_t>(sl.p + s.max_window(), o.max_context)) > 0) return false;
+        chunk_short_ = !slot_ready((int) b) || sl.swapped ||
+                       s.kv_room_wanted(std::min<int64_t>(sl.p + s.max_window(), o.max_context)) > 0;
+        if (chunk_short_) return false;
     }
     return true;
+}
+
+/// That window. A slot whose cells are refused all the same waits for the chunk's end too: until then nothing gives room, so no
+/// conversation leaves VRAM for it, no other slot is preempted, and its request does not end.
+bool SessionRuntime::next_chunk_window() {
+    in_chunk_ = true;
+    const struct Leave {
+        bool& on;
+        ~Leave() { on = false; }
+    } leave{in_chunk_};
+    return next_batch_window();
 }
 
 // VRAM <mib>: the session leaves that much free from now on; VRAM alone: the start's reserve.  One reply line.

@@ -113,7 +113,8 @@ void SessionRuntime::sched_note() {
 // Every active slot's next window backed from the KV pool, the longest running first. Preempted slots resume first, oldest
 // first, as the pool has room. A slot the pool cannot back preempts the newest running slot (its cells to RAM) and asks
 // again; when nothing newer is left to preempt it sits out the round. When none can run, the newest such request ends
-// (finish `room`): its conversation stays cached, so the next round's room comes from it.
+// (finish `room`): its conversation stays cached, so the next round's room comes from it. Inside a chunk of another session's
+// read (next_chunk_window) a slot without room only waits.
 bool SessionRuntime::next_batch_window() {
     struct InWindow {
         bool& on;
@@ -121,6 +122,7 @@ bool SessionRuntime::next_batch_window() {
         ~InWindow() { on = was; }
     } in_window{in_window_, in_window_};
     in_window_ = true;
+    if (!in_chunk_) chunk_short_ = false;
     std::vector<int> order;
     for (int b = 0; b < (int) bs.size(); ++b)
         if (bs[(size_t) b].active) order.push_back(b);
@@ -148,10 +150,14 @@ bool SessionRuntime::next_batch_window() {
             pool_ready_[(size_t) b] = 0;
             continue;
         }
+        if (in_chunk_ && sl.stop) {   // it ends at this round, without a window
+            ++ready;
+            continue;
+        }
         const int64_t want = std::min<int64_t>(sl.p + sessions_[(size_t) b]->max_window(), o.max_context);
         basalt::model::Result r = pool_back(b, want, true);
         // swap preemption: the newest running slot (younger than this one) gives its pages back, until this one fits
-        for (auto it = order.rbegin(); r.status == basalt::model::Status::Refused && it != order.rend() && *it != b; ++it) {
+        for (auto it = order.rbegin(); !in_chunk_ && r.status == basalt::model::Status::Refused && it != order.rend() && *it != b; ++it) {
             const BSlot& y = bs[(size_t) *it];
             if (!y.active || y.swapped) continue;
             // a job in flight on the split pipeline lands before a running slot gives its pages up: the job may hold that slot
@@ -184,7 +190,8 @@ bool SessionRuntime::next_batch_window() {
         if (!waited) basalt::log::info("basalt serve", "KV pool: slot %d waits at %lld positions for room (%s)", b, (long long) sl.p,
                                        r.message.c_str());
     }
-    if (ready == 0 && newest >= 0 && disk.writing_here()) return true;   // beside a write: its end may make room
+    // beside a write, or inside a chunk of a read: its end may make room
+    if (ready == 0 && newest >= 0 && (disk.writing_here() || in_chunk_)) return true;
     if (ready == 0 && newest >= 0) {
         basalt::log::warn("basalt serve", "KV pool: every running slot waits for room; slot %d's request ends at %lld positions",
                           newest, (long long) bs[(size_t) newest].p);
