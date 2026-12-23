@@ -161,6 +161,61 @@ void uploads(const std::string& clip) {
     fs::remove_all(dir, ec);
 }
 
+// The clip with the matrix {a, b, c, d} of a phone's track header in place of its own: a pixel stored at (x, y) is shown at
+// (a x + c y, b x + d y), moved back into the picture. Every quarter turn, alone and mirrored, comes out as a player shows it.
+void turned_clips(const std::string& clip) {
+    std::ifstream in(clip, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const size_t head = bytes.find("tkhd");
+    Video flat;
+    std::string err;
+    const bool ready = head != std::string::npos && head + 80 <= bytes.size() && bytes[head + 4] == 0 && read_video(clip, VideoOptions{}, flat, err);
+    check(ready, "the clip has a track header to turn" + (err.empty() ? "" : ": " + err));
+    if (!ready) return;
+    struct Turned { const char* what; int a, b, c, d; };
+    const Turned cases[] = {
+        {"upright phone clip (a quarter turn to the right)", 0, 1, -1, 0}, {"half a turn", -1, 0, 0, -1},
+        {"a quarter turn to the left", 0, -1, 1, 0}, {"mirrored left to right", -1, 0, 0, 1}, {"mirrored top to bottom", 1, 0, 0, -1},
+        {"mirrored along one diagonal", 0, 1, 1, 0}, {"mirrored along the other", 0, -1, -1, 0}, {"as stored", 1, 0, 0, 1},
+    };
+    std::error_code ec;
+    const std::filesystem::path file = std::filesystem::temp_directory_path(ec) /
+        ("basalt_video_turn_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".mp4");
+    const int w = flat.canvas.w, h = flat.canvas.h;
+    const size_t frame = (size_t) w * h * 3;
+    for (const Turned& t : cases) {
+        std::string changed = bytes;
+        const int m[4] = {t.a, t.b, t.c, t.d};
+        const size_t at[4] = {0, 4, 12, 16};   // a, b, (u), c, d in 16.16, big-endian, 44 bytes past the box's name
+        for (int i = 0; i < 4; ++i) {
+            const uint32_t v = (uint32_t) (m[i] * 65536);
+            for (int k = 0; k < 4; ++k) changed[head + 44 + at[i] + (size_t) k] = (char) (v >> (24 - 8 * k));
+        }
+        std::ofstream(file, std::ios::binary) << changed;
+        for (const bool source_size : {false, true}) {
+            VideoOptions o;
+            o.source_size = source_size;
+            Video v;
+            err.clear();
+            const bool read = read_video(file.string(), o, v, err);
+            const Size want = t.a != 0 ? Size{w, h} : Size{h, w};
+            bool same = read && v.canvas.w == want.w && v.canvas.h == want.h && v.src_w == want.w && v.src_h == want.h &&
+                        v.indices == flat.indices && v.frames.size() == flat.frames.size();
+            for (size_t f = 0; same && f < v.indices.size(); ++f)
+                for (int y = 0; same && y < h; ++y)
+                    for (int x = 0; same && x < w; ++x) {
+                        const int X = t.a * x + t.c * y + (t.a < 0 ? w - 1 : t.c < 0 ? h - 1 : 0);
+                        const int Y = t.b * x + t.d * y + (t.b < 0 ? w - 1 : t.d < 0 ? h - 1 : 0);
+                        for (int c = 0; c < 3; ++c)
+                            same = same && v.frames[f * frame + ((size_t) Y * want.w + X) * 3 + c] == flat.frames[f * frame + ((size_t) y * w + x) * 3 + c];
+                    }
+            check(same, std::string(t.what) + (source_size ? ", at its own size" : "") + " (" + std::to_string(v.canvas.w) + "x" +
+                            std::to_string(v.canvas.h) + ")" + (err.empty() ? "" : ": " + err));
+        }
+    }
+    std::filesystem::remove(file, ec);
+}
+
 void fixture(const std::string& clip) {
     std::string why;
     if (ffmpeg(why) == nullptr) {
@@ -193,6 +248,7 @@ void fixture(const std::string& clip) {
     check(!read_video(clip + ".missing", VideoOptions{}, bad, err) && !err.empty(), "a missing file is refused with a reason");
     check(read_video(clip, VideoOptions{}, v, err) && v.groups() == 3 && err.empty(), "the clip decodes after a refusal left its reason");
     uploads(clip);
+    turned_clips(clip);
     // Two 3 s browser recordings beside it: no frame count and no frame rate, and in the second no length either. Their
     // frames are counted and the rate is what their times say.
     for (const char* name : {"recording.webm", "recording_slices.webm"}) {

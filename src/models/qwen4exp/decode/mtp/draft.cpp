@@ -188,7 +188,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
         decode_gaps().mark(8);
     }
     run_launch_hook();   // no graph ran: the hook still runs, once
-    for (int j = n; j < max_t_ - 1; ++j) { drafts[j] = 0; if (probs) probs[j] = 0.0f; }
+    mtp_end_drafts(n, max_t_, drafts, probs);
     if (n_drafts) *n_drafts = n;
     decode_gaps().mark(9);
     if (gstamp_ != nullptr && !async_) {   // --profile: the GPU's idle time before the round and the draft's span

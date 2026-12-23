@@ -35,7 +35,9 @@ import time
 import uuid
 
 from serve.api.logprobs import MAX_TOP as MAX_TOP_LOGPROBS, REQUEST_KEY as LOGPROBS_KEY
-from serve.frontend import IMAGE_PARTS, VIDEO_PARTS, Event, _parts_of, effort_kwargs, place_late_system, stable_tool_order
+from serve.earlier_turns import settle_documents
+from serve.frontend import (IMAGE_PARTS, VIDEO_PARTS, Event, _parts_of, effort_kwargs, place_late_system, stable_tool_order,
+                            text_or_items)
 
 ENCRYPTED_PREFIX = "basalt.r1:"                   # our own reasoning replay strings; others' are ignored
 COMPACTION_ITEMS = ("compaction", "context_compaction")
@@ -354,7 +356,7 @@ def input_messages(req: dict, late_system: bool = False) -> list[dict]:
         lead += 1
     if lead > 1:
         messages[:lead] = [{"role": "system", "content": "\n\n".join(m["content"] for m in messages[:lead])}]
-    return place_late_system(messages, late_system)
+    return settle_documents(place_late_system(messages, late_system), text_or_items)
 
 
 def _order_tool_results(messages):

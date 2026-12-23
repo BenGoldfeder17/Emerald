@@ -48,6 +48,17 @@ struct ConversationKvSource;
 /// run on past the window so a window launched ahead has drafts.
 constexpr int kMtpChainMax = 16;
 
+/// The end of a draft call's outputs: zeros behind the `n` drafts the chain made, for a drafter whose windows hold `max_t` rows.
+/// A caller's `drafts` and `probs` hold kMtpChainMax entries at least, however wide the windows are: nothing is written past
+/// those (zeros up to a 64-row window's end ran over the engine's arrays and wiped the probabilities just made).
+inline void mtp_end_drafts(int n, int max_t, int32_t* drafts, float* probs) {
+    const int end = std::min(max_t - 1, kMtpChainMax);
+    for (int j = n; j < end; ++j) {
+        drafts[j] = 0;
+        if (probs != nullptr) probs[j] = 0.0f;
+    }
+}
+
 /// The drafter's files: the `mtp/...` sections of a .basalt.
 struct MtpFiles {
     FileRange dense, index, experts, draft_vocab;   ///< dense, dense.index, experts, draft_vocab (optional)

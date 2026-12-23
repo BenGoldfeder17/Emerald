@@ -20,6 +20,7 @@ from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from serve.api.documents import expand_documents, has_document
+from serve.earlier_turns import LATE, REFUSED, refusal_of, settle_documents
 from serve.output_parser import CodeTracker, JsonPrefix, OutputParser, ends_in_a_quote  # noqa: F401
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START,  # noqa: F401
                               THINK_END, THINK_QUOTE_WINDOW, Event, ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS,
@@ -228,9 +229,14 @@ def _parts_of(content):
     elif content is not None and not isinstance(content, (str, list)):
         raise ValueError("content must be a string, list, or object")
     if has_document(content):
-        content = expand_documents(content)
-    if not _has_image(content):
-        return _text_of(content)
+        content = expand_documents(content, keep_refused=True)
+        if any(refusal_of(part) for part in content):
+            return _items_of(content)                 # settle_documents says what becomes of it, once every turn is known
+    return _items_of(content) if _has_image(content) else _text_of(content)
+
+
+def _items_of(content: list) -> list[dict]:
+    """The text, image and video items of a list of parts."""
     items = []
     for part in content:
         if not isinstance(part, dict):
@@ -243,8 +249,13 @@ def _parts_of(content):
             text = part.get("text")
             if text is not None and not isinstance(text, str):
                 raise ValueError("content text must be a string")
-            items.append({"type": "text", "text": text or ""})
+            items.append({**({REFUSED: part[REFUSED]} if refusal_of(part) else {}), "type": "text", "text": text or ""})
     return items
+
+
+def text_or_items(items: list[dict]):
+    """A message's items as its content: their text when none is a picture or a video."""
+    return items if _has_image(items) else _text_of(items)
 
 
 def images_of(messages: list[dict]) -> list[str]:
@@ -587,9 +598,6 @@ def unmark_think_literals(prompt: str, tags: dict[str, str] = LITERAL_TAGS) -> t
     return "".join(out), spans
 
 
-LATE = "_late_system"       # in a message that was the system's
-
-
 def place_late_system(messages: list[dict], keep: bool) -> list[dict]:
     """System messages after the first keep their role where the model's template takes a system turn anywhere (`keep`,
     Dialect.late_system). Else, and for one that holds pictures, they become user messages in place: merging them into
@@ -815,7 +823,7 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
     if kwargs.get("enable_thinking") is False:
         kwargs = {"enable_thinking": False}
     kwargs.update(preserve_kwargs(template_kw.get("preserve_reasoning")))
-    return place_late_system(messages, late_system), tools, kwargs
+    return settle_documents(place_late_system(messages, late_system), text_or_items), tools, kwargs
 
 
 BILLING_HEADER = "x-anthropic-billing-header:"
@@ -916,4 +924,4 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True,
         # opt-in thinking: short helper calls that ask for none would otherwise spend their tokens thinking
         kwargs["enable_thinking"] = False
     _order_chat_tool_results(messages)
-    return place_late_system(messages, late_system), tools, kwargs
+    return settle_documents(place_late_system(messages, late_system), text_or_items), tools, kwargs

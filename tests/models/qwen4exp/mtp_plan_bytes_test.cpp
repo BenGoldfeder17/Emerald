@@ -2,11 +2,14 @@
 // cache sizing reserves it): the pack's dense section plus the routed experts' Q2_0 blobs.  Host only.
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace {
 int checks = 0;
@@ -19,7 +22,31 @@ void check(bool ok, const char* what) {
 }
 }  // namespace
 
+// A draft call's outputs in the engine's own order, the drafts before their probabilities (serve/engine.hpp): what the call
+// writes stays in its arrays for every window width, so the probabilities of the drafts it made are the caller's to read.
+void draft_outputs() {
+    using basalt::core::kMtpChainMax;
+    for (int max_t : {2, 8, 16, 17, 32, 33, 48, basalt::kernels::kVerifySegMaxT}) {
+        constexpr int kHeld = kMtpChainMax + 16;
+        std::vector<uint32_t> held((size_t) 4 * kHeld, 7u);
+        auto* drafts = reinterpret_cast<int32_t*>(held.data());
+        auto* probs = reinterpret_cast<float*>(held.data() + kHeld);
+        const int n = std::min(5, max_t - 1);
+        for (int j = 0; j < n; ++j) { drafts[j] = 100 + j; probs[j] = 0.5f; }
+        basalt::core::mtp_end_drafts(n, max_t, drafts, probs);
+        bool kept = true, zeroed = true, inside = true;
+        for (int j = 0; j < n; ++j) kept = kept && drafts[j] == 100 + j && probs[j] == 0.5f;
+        for (int j = n; j < std::min(max_t - 1, kMtpChainMax); ++j) zeroed = zeroed && drafts[j] == 0 && probs[j] == 0.0f;
+        for (int j = 2 * kHeld; j < 4 * kHeld; ++j) inside = inside && held[(size_t) j] == 7u;
+        const std::string at = " with windows of " + std::to_string(max_t) + " rows";
+        check(kept, ("a draft call keeps the drafts and probabilities it made" + at).c_str());
+        check(zeroed, ("a draft call zeroes what is behind them" + at).c_str());
+        check(inside, ("a draft call writes nothing past its outputs" + at).c_str());
+    }
+}
+
 int main() {
+    draft_outputs();
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / "basalt_mtp_plan_bytes_test";
     std::filesystem::create_directories(dir);
     const basalt::core::ModelGeometry g{};

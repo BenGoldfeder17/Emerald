@@ -12,13 +12,15 @@ from this machine. A [document](documents.md) named by URL or path follows the s
 Limits for every source: 32 MiB and 64 megapixels per image, 60 s per read, regular files only, 1 GiB of files per request.
 Videos follow the same rules, with 1 GiB per video and per request.
 
-**Earlier pictures:** chat programs send the whole conversation with each request. A picture that an earlier turn holds and that can
-no longer be read (a deleted file, an expired link, bytes the encoder refuses) is replaced in the prompt by
-`[image omitted: it could not be read]`, and the server logs a warning. A picture in the turn being asked (the last user message, or
-the tool results that end the conversation; a system message after them changes nothing) gets the error. A source the policy above refuses gets the error in any turn; a file that is
-gone from an `--image-dir` directory, and an allowed URL that now redirects, count as no longer readable, not as refused. The prompt
-changes where the picture was, so the engine reads the conversation again from there (or from an earlier point its cache can return
-to), once; later turns reuse it again. This covers pictures, not videos or documents.
+**Earlier pictures, videos and documents:** chat programs send the whole conversation with each request. What an earlier turn holds
+and can no longer be read (a deleted file, an expired link, bytes that do not decode) is replaced in the prompt by a note, and the
+server logs a warning: `[image omitted: it could not be read]`, `[video omitted: ...]` or `[document "NAME" omitted: ...]`. A chat that
+goes on with a model without image input, or where video cannot be read, gets `[image omitted: images cannot be read here]` or
+`[video omitted: videos cannot be read here]` in the same way. What the turn being asked holds (the last user message, or
+the tool results that end the conversation; a system message after them changes nothing) gets the error, and so does a system prompt.
+A source the policy above refuses gets the error in any turn; a file that is gone from an `--image-dir` directory, and an allowed URL
+that now redirects, count as no longer readable, not as refused. The prompt changes where the picture was, so the engine reads the
+conversation again from there (or from an earlier point its cache can return to), once; later turns reuse it again.
 
 **This machine** means a loopback peer with no forwarding header, no non-local `Host`, and no `Origin` or `Sec-Fetch-Site` other than
 `none` (any web page counts as remote, including the server's own page). `--image-remote-only` makes every request remote.
