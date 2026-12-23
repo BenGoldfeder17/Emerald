@@ -90,11 +90,13 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 
   | Document, tokens | First question | Second question |
   | ---: | ---: | ---: |
-  | 635 | 3.9 | 2.6 |
-  | 980 | 3.9 | 2.5 |
-  | 2,145 | 4.7 | 2.7 |
-  | 9,130 | 7.8 | 3.1 |
-  | 56,575 | 27.2 | 3.3 |
+  | 635 | 3.8 | 1.1 |
+  | 980 | 3.8 | 1.0 |
+  | 2,145 | 4.6 | 1.6 |
+  | 9,130 | 7.9 | 1.9 |
+  | 56,575 | 27.2 | not measured with the checkpoint 64 rows back |
+
+  The second question had fewer than 64 tokens here. A longer one starts from the second checkpoint and takes a pass, 2.5 to 3.3 s.
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
@@ -167,6 +169,20 @@ page-locked RAM; a picture borrows up to 0.85 GiB of the card from the expert co
 when the answer starts. `--vision cpu` and a GPU number (the sidecar) are refused; without `--vision` a request with an image
 gets a 400. A picture is read at its own aspect ratio, up to 1,540 pixels a side, one row of the model's width for each 28 x 28
 pixel cell, so a 448 x 336 picture is 192 rows plus 12 line breaks, and a 1,316 x 1,080 one about 1,900.
+
+A picture is read in one pass with the text around it, and so are several pictures. On the N1X laptop with `resident-budget-gib` 2, seconds to
+the first word of the reply (one run each):
+
+| New in the prompt | Tokens read | Seconds |
+| --- | ---: | ---: |
+| the first request after a start: a system prompt and a picture of 1,024 x 640 | 3,329 | 7.7 |
+| a picture of 1,024 x 640 behind that system prompt | 889 | 4.7 |
+| a picture of 1,920 x 1,200 behind it | 1,977 | 6.5 |
+| a picture of 1,920 x 1,200 alone | 1,992, 1,988 | 6.8, 6.1 |
+| three pictures of 1,024 x 640 | 2,652 | 7.1 |
+| another question about a picture already read | 9 | 0.7 |
+
+Of the 6 to 7 seconds for a large picture the encoder takes 1.1 to 1.2, the experts from the SSD about 4.
 
 Checked on a short set of pictures (shapes and colours, printed text, a chart, a CPU graph, a diagram, a 56-pixel square): every
 answer names what the picture shows; two pictures in one turn keep their order; a picture in an earlier turn is answered from two
