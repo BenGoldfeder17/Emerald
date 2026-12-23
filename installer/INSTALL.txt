@@ -36,6 +36,12 @@ model(s) you pick.
        of disk while it runs). NVIDIA's model, under the OpenMDW-1.1 license:
        https://openmdw.ai/license/1-1/
 
+   [6] Qwen3.8-27B (QUASAR NVFP4): 21.1 GB
+       27B dense, all in GPU memory, image input, 262K context. It needs the
+       largest GPU share of the six: 30 GB to start with 131K of context,
+       34.5 GB for 262K.
+       DeskDive was not tested with it.
+
    Every pack is checked against its known SHA-256 before it is used. A fresh
    download is checked while it arrives. A pack you bring with -Source, or one
    whose download was cut off, is read once more for it (1 to 3 minutes for a
@@ -98,16 +104,18 @@ It leaves %USERPROFILE%\.cache\basalt (engine logs, conversations kept on disk) 
 
 Power-user options. In a command prompt or PowerShell in the unzipped folder, for example:
    powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Models qwen4,muse
-   -Models qwen4,muse          choose models by key (qwen4, qwen4-abliterated, muse, mistral5, cascade3, all)
+   -Models qwen4,muse          choose models by key (qwen4, qwen4-abliterated, muse, mistral5, cascade3,
+                               qwen38-27b, all)
    -RemoveModel muse           stop serving a model (its pack stays in models\)
    -HomeModel muse             the model that is loaded at the start
    -Context 1m | 262k          context of Qwen4, Qwen4 abliterated and Muse. 1m: Qwen4 stores its cache in 4 bits
                                (a little less accurate) and gets a 32 GiB disk cache; Muse reads prompts 15 to
                                30% slower, a little more accurately
-   -Vision / -NoVision         image input. On by default for the two Qwen4 (0.9 GB of RAM from the first picture on), off for
-                               Muse (1.7 GB) and Mistral 5 (3.3 GB) unless DeskDive uses them
+   -Vision / -NoVision         image input. On by default for the two Qwen4 (0.9 GB of RAM from the first picture on) and
+                               Qwen3.8-27B (0.9 GB of RAM), off for Muse (1.7 GB) and Mistral 5 (3.3 GB) unless
+                               DeskDive uses them
                                (these three apply to the models in -Models; without it, to all installed ones)
-   -WithVideo                  video input for Qwen4, Qwen4 abliterated and Muse: downloads five libraries of FFmpeg 9.1
+   -WithVideo                  video input for Qwen4, Qwen4 abliterated, Muse and Qwen3.8-27B: downloads five libraries of FFmpeg 9.1
                                (57 MB) into bin\. They are under the LGPL 3; the uninstaller removes them. When
                                no model that reads video takes images yet, it switches image input on as well
    -DiskCacheGiB 32            conversation cache on disk, per model (default 8), in %USERPROFILE%\.cache\basalt
