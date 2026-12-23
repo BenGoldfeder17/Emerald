@@ -7,13 +7,11 @@ from pathlib import Path
 from serve.engine.errors import EngineStarting, ModelBusy
 from serve.frontend import (EFFORT_TIERS, effort_kwargs, images_of, joined_text_parts, mark_format, mark_think_literals,
                             media_of, unmark_think_literals, with_schema)
+from serve.models import OFF_LEAD
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
-
-
-OFF_LEAD = "_off_lead"      # in a request's template kwargs: (what ends its prompt, whether it may still think), Dialect.off_lead
 
 
 def continued_reply(messages, thinking: bool) -> tuple[list, str]:

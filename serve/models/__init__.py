@@ -8,6 +8,7 @@ from serve import frontend
 
 
 CHAT_PROTOCOL_KEY = "tokenizer.chat_protocol"      # the pack's gguf_kv key naming the protocol its chat is written in
+OFF_LEAD = "_off_lead"      # in a request's template kwargs: (what ends its prompt, whether it may still think), Dialect.off_lead
 PROTOCOL_PRETOKENIZERS = {"qwen4": "qwen4"}         # a pre-tokenizer only one chat protocol's models use -> that protocol
 
 
