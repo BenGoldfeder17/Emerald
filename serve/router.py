@@ -264,12 +264,15 @@ class Router(RouterTurns, RouterStatus):
         """The home model (home-model) once it is registered, with several models configured; else None."""
         return self.service_for(self.home_name) if self.home_name and self.multi else None
 
-    def _come_home(self, left, why: str = "unloaded idle") -> None:
+    def _come_home(self, left, why: str = "unloaded idle", idle_for: float | None = None) -> None:
         """`left` ended on its idle-unload, or did not load (`why`): load the home model again when nothing is loaded,
         swapping or waiting, so the next request for it finds it in place. A request for another model queued before the
-        load starts goes first (`_next_swap` drops the home turn)."""
+        load starts goes first (`_next_swap` drops the home turn). After a pause (`idle_for`) as long as the home model's
+        own idle-unload it stays unloaded too: nobody is there, and it would leave again."""
         home = self.home_service()
         if home is None or home is left:
+            return
+        if idle_for is not None and 0 < home.idle_unload_s <= idle_for:
             return
         with self.cv:
             if (self.stopping or self.paused or self.slept or self._sleep_control or self._unloading or self.swap
@@ -580,7 +583,7 @@ class Router(RouterTurns, RouterStatus):
                     self._unloading = None
                     self.cv.notify_all()
             if result == "unloaded" and idle_for is not None and self.home_name:
-                self._come_home(svc)
+                self._come_home(svc, idle_for=idle_for)
             return result
         if self.cache is not None:
             with self.park_lock:

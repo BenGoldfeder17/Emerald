@@ -9,7 +9,7 @@
 #   install.ps1 -HomeModel muse                         the model that is loaded at the start and answers unnamed requests
 #   install.ps1 -Context 1m                             1M context for Qwen4, Qwen4 abliterated or Muse (262k goes back)
 #   install.ps1 -Vision / -NoVision                     image input on or off
-#   install.ps1 -DiskCacheGiB 32                        conversation cache on disk, per model
+#   install.ps1 -DiskCacheGiB 32 -IdleMinutes 30        conversation cache on disk, per model; the home model leaves after this pause (0: never)
 #   install.ps1 -ResetConfig                            write the config anew, without the changes made by hand
 #   install.ps1 -Verify                                 hash the model packs again (minutes)
 #   install.ps1 -Autostart                              also start Emerald when you sign in to Windows
@@ -34,6 +34,7 @@ param(
     [switch]$Vision,
     [switch]$NoVision,
     [ValidateRange(0, 4096)][int]$DiskCacheGiB = 0,
+    [ValidateRange(0, 10080)][int]$IdleMinutes = 30,
     [switch]$DeskDive,
     [switch]$NoDeskDive,
     [string]$DeskDiveModel = "",
@@ -331,10 +332,11 @@ foreach ($s in $served) {
     if ($old -ne $null -and $old.vision -ne $null) { $s.Vision = [bool]$old.vision }
 }
 $diskGiB = if ($ResetConfig -or $state -eq $null -or -not $state.diskCacheGiB) { 0 } else { [int]$state.diskCacheGiB }      # 0: not chosen
+$idle = Get-IdleChoice $PSBoundParameters.ContainsKey("IdleMinutes")
 $askedVision = @{}
 if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $NoVision -or $DiskCacheGiB)) {
     Write-Host ""
-    Write-Host "Advanced settings: context size, image input, conversation cache on disk." -ForegroundColor Cyan
+    Write-Host "Advanced settings: context size, image input, conversation cache on disk, unloading an idle model." -ForegroundColor Cyan
     if ((Read-Host "Change them? [y/N]") -match '^\s*[yY]') {
         $long = @($targets | Where-Object { $script:LongContext.ContainsKey($_.Model.Key) })
         if ($long.Count -gt 0) {
@@ -355,6 +357,7 @@ if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $
             if ($a -notmatch '^\d{1,4}$' -or [int]$a -lt 1) { Stop-Install "Unrecognized size '$a': a whole number of GiB. Nothing was changed." }
             $DiskCacheGiB = [int]$a
         }
+        Read-IdleChoice $idle
     }
 }
 foreach ($s in $targets) {
@@ -781,7 +784,7 @@ if ($served.Count -eq 0) {
         $forced = @($s.Forced)
         if ($s -eq $deskDiveItem -and ($s.Now -eq $null -or -not $s.Now["vision"] -or $s.Now["vision"] -eq "off")) { $forced += Get-VisionKeys $s }
         if ($s.Now -ne $null -and -not $s.Now["alias"]) { $forced += "alias" }
-        if ($isHome -and $homeNow -and (Get-ServedName $s) -cne $homeNow) { $forced += "idle-unload" }
+        if ($isHome -and ($idle.Given -or ($homeNow -and (Get-ServedName $s) -cne $homeNow))) { $forced += "idle-unload" }
         $now = if ($ResetConfig) { $null } else { $s.Now }
         $own = Join-Path $modelsDir $s.Model.FileName
         if ($s.Now -ne $null -and $s.Path -ine $own) { $new["model"] = $s.Now["model"] }                                      # its pack is in another folder
@@ -896,6 +899,7 @@ if (-not $DryRun) {
         deskdiveModelChosen = [bool]$deskDiveChosen
         homeChosen          = $(if ($homeChosen -and $homeItem -ne $null) { Get-ServedName $homeItem } else { "" })
         diskCacheGiB        = $diskGiB
+        idleMinutes         = $idle.Saved
         models              = $keys
         choices             = $choices
         installedAt         = (Get-Date).ToString("s")
@@ -980,6 +984,7 @@ if ($finalCfg -ne $null) {
         Write-Host ("  {0}{1}" -f $n, $(if ($finalCfg.models.Count -gt 1 -and $n -ceq [string]$finalCfg.server["home-model"]) { "   (home model: also answers a request with another name, or with none)" } else { "" }))
     }
     if ($finalCfg.models.Count -eq 1) { Write-Host "  (with one model installed it answers whatever name is sent)" }
+    Write-IdleNote $finalCfg
 } else {
     Write-Host "No model is installed yet: run the installer again and pick one before you start Emerald."
 }

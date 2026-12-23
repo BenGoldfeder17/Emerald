@@ -306,6 +306,27 @@ reloads the pack from storage. In-memory conversations can be lost.
 
 With several models, [`--model-cache-mib`](configuration/models.md#parking-models-in-ram) keeps a model the router switches away from asleep in RAM in the same way, so its next turn wakes it instead of loading it.
 
+### The screen and an idle model (Windows on Arm)
+
+With the screen off, the driver of an RTX Spark laptop moves GPU memory out to RAM and the page file, so Basalt keeps the screen on for
+as long as a model is loaded. `idle-unload` is what lets the screen turn off again: the engine process ends, its GPU memory and its
+request to Windows go with it, and Windows' own timer decides from there. Emerald's presets and new installations unload the home
+model, or the only one, after 1,800 seconds without a request. To change it, run this in the unzipped folder and start Emerald again
+(30 is the number of minutes, 0 keeps the model loaded):
+
+```bat
+powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleMinutes 30
+```
+
+- The next request loads the model and waits for it. A conversation long enough for the disk tier comes back from disk
+  (`conversation-cache-disk-min-tokens`), a shorter one is read again.
+- The server itself keeps the screen on while a model loads, and until 10 s after an engine ended.
+- A request that arrives while the screen is off turns it on before the model loads, so that no model is in GPU memory while the
+  display changes. If it stays off (the lid is closed), the model loads after 10 s all the same, with a warning in the window.
+- With the lid closed Windows stops every program, on mains too. A model whose idle time ran out meanwhile is unloaded 15 s or more
+  after the laptop is back, unless a request arrived.
+- With a [home model](configuration/models.md#a-home-model), it comes back when another model leaves, and then has its own idle time.
+
 ### External GPU ownership: `POST /sleep` and `POST /wake`
 
 Send an empty JSON object (`{}`) to hold every loaded model (a model name sleeps one instead, below), with `Content-Type: application/json` and the configured API key. These controls use

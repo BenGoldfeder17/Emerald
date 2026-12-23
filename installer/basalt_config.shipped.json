@@ -9,7 +9,8 @@
       "kv": "int8",
       "fit-max-tokens": true,
       "max-running": 4,
-      "embedding-gpu": true
+      "embedding-gpu": true,
+      "idle-unload": 1800
     }
   ],
   "engine": {

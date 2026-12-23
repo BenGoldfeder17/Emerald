@@ -62,7 +62,8 @@ model(s) you pick.
    others are loaded when a request names them (7 to 17 seconds).
 
 6. "Advanced settings": Enter leaves them as they are. "y" asks for the context
-   size (262K or 1M), image input, and the size of the conversation cache on disk.
+   size (262K or 1M), image input, the size of the conversation cache on disk, and
+   the minutes without a request before the model is unloaded.
 
 7. When it says "Emerald is installed", open the Start Menu, find the "Emerald"
    folder, and click "Start Emerald". Open the address it shows in your browser
@@ -70,6 +71,17 @@ model(s) you pick.
    The last screen lists the exact model names to use in API requests.
    If you enabled DeskDive, click "Start DeskDive" after Emerald is ready (or wire
    it into an MCP client with: bin\deskdive.exe --config deskdive.toml mcp --print-config).
+
+The screen stays on while a model is loaded: with the screen off, the graphics
+driver moves GPU memory away. In a new installation the model is therefore unloaded
+after 30 minutes without a request, and the screen can turn off again. The next
+request loads it, and its answer waits for that. A configuration made by an earlier
+version stays as it was: there the model stays loaded until you stop Emerald. To
+change it, run this in Terminal in the unzipped folder, then stop and start Emerald
+(30 is the number of minutes, 0 keeps the model loaded):
+   powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleMinutes 30
+Before you close the lid or put the laptop to sleep, click "Stop Emerald" if a model
+is loaded.
 
 To stop: close the Emerald window, or click "Stop Emerald" in the Start Menu.
 To add a model: run the installer again. Installed models stay, and so does what
@@ -95,6 +107,8 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
                                (1.6 GB) and Mistral 5 (3.1 GB) unless DeskDive uses them
                                (these three apply to the models in -Models; without it, to all installed ones)
    -DiskCacheGiB 32            conversation cache on disk, per model (default 8), in %USERPROFILE%\.cache\basalt
+   -IdleMinutes 30             minutes without a request before the home model is unloaded (0: never). The other
+                               models leave after 1 minute, and the home model is then loaded again
    -DeskDive / -NoDeskDive     DeskDive on or off, without the question
    -DeskDiveModel muse         the model DeskDive uses
    -DeskDiveMode standard      or step_confirm
