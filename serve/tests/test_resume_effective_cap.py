@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from serve.engine.errors import EngineError
 from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
+from serve.engine.read_book import ReadBook
 from serve.engine.slots import AdmissionQueue
 from serve.frontend import ChatTemplate
 from serve.handler import serve
@@ -201,6 +202,7 @@ def _bare_process_engine(batch=0, max_context=CTX):
         eng.slot_thread = [None] * batch
         eng.slot_q = [queue.Queue() for _ in range(batch)]
         eng.slot_ends = 0
+        eng.read_book = ReadBook()
         eng.wait_lens = []
         eng._waiting_sizes = {}
         eng.admission = AdmissionQueue()

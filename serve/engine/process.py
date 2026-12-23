@@ -74,7 +74,8 @@ from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines  # noqa: F
 from serve.engine.process_run import EngineRun, FATAL_PREFIXES  # noqa: F401
 from serve.engine.flags import flag_int, flag_value
 from serve.engine.errors import SETTINGS_REFUSED_EXIT, EngineDied, EngineSilent, EngineStartError, EngineStuck
-from serve.engine.slots import AdmissionQueue
+from serve.engine.slots import AdmissionQueue, LineWaiter
+from serve.engine.read_book import ReadBook
 from serve.prompt import CLIP_KEY, REPLY_KEY
 from serve.util.loglevel import unstamp
 from serve.util.text import valid_think_close, valid_think_close_seq
@@ -277,10 +278,11 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.starting = self.loading = False
         self.waiting = 0                            # requests waiting for ctl
         self.admitting = 0
-        self.wait_lens: list[list[int]] = []        # their prompt lengths
+        self.wait_lens: list[LineWaiter] = []       # ... in order of arrival, with what each still has to read
         self.ctl_epoch = 0                          # times ctl was taken
         self.ctl = threading.Lock()                 # one admission or solo request at a time
         self.admission = AdmissionQueue()           # requests waiting for a free slot
+        self.read_book = ReadBook(args)             # what the slots and the conversation cache hold, as the server knows it
         self.prompt_lock = threading.Lock()         # one held prompt asked at a time: its answers come in order
         self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
         self.cache_lock = threading.Lock()          # one CACHE CLEAR at a time, across a restart
@@ -448,6 +450,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.slot_used = [0.0] * self.batch
         self.slot_epoch = [0] * self.batch
         self.slot_cancelled = [False] * self.batch
+        self.read_book = ReadBook(args)
         # session identity (a load-balancer header) -> the slots its conversations run in, one owner per slot: a
         # conversation stays in the slot where its K/V sits, so its next turn continues it instead of being admitted
         # wherever and copied in.  A session may hold several slots: parallel agents of one session (a subagent
