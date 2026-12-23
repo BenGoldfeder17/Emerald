@@ -190,7 +190,7 @@ function Get-VisionKeys($Item) {
 }
 function New-Entry($Item, [bool]$IsHome) {
     $m = $Item.Model
-    $x = if ($Item.Context -eq "1m") { $script:LongContext[$m.Key] } else { @{ MaxContext = $m.MaxContext; Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = $(if ($m.Extra) { $m.Extra } else { [ordered]@{} }) } }
+    $x = if ($Item.Context -eq "1m") { $script:LongContext[$m.Key] } else { @{ MaxContext = $m.MaxContext; Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = [ordered]@{} } }
     $sees = $Item.Vision -or $Item -eq $deskDiveItem
     $e = [ordered]@{
         model            = "models/" + $m.FileName
@@ -203,6 +203,7 @@ function New-Entry($Item, [bool]$IsHome) {
     }
     if ($x.Spec -gt 0) { $e["spec"] = $x.Spec }
     if ($x.EmbeddingGpu) { $e["embedding-gpu"] = $true }
+    if ($m.Extra) { foreach ($k in $m.Extra.Keys) { $e[$k] = $m.Extra[$k] } }
     foreach ($k in $x.Extra.Keys) { $e[$k] = $x.Extra[$k] }
     if ($m.ReasoningEffort) { $e["reasoning-effort"] = $m.ReasoningEffort }
     if ($sees) { $e["vision"] = "dynamic" }
