@@ -65,7 +65,7 @@ int run_copy_turns_test() {
     {
         CopyTurns t;
         const Run r = run(t, 1, 2, 13.0, 60.0, 16, 1, 1000);
-        check(r.writer > 0.64 && r.writer < 0.70 && r.copier > 1.0, "one writer beside two copiers keeps two thirds, and they stay ahead of it");
+        check(r.writer > 0.48 && r.writer < 0.53 && r.copier > 2.0, "one writer beside two copiers keeps half, and they stay ahead of it");
     }
     {   // where a wide window costs little nobody waits
         CopyTurns t;
@@ -109,7 +109,8 @@ int run_copy_turns_test() {
     check(same(CopyTurns::split({1, 3, 1.5}, {90, 90, 90}, {true, true, true}), {}, {}), "a reply that repeats a name now and then does not copy");
     check(same(CopyTurns::split({1, 9}, {1, 60}, {false, true}), {}, {}), "a slot that just started is no measure for the others");
     check(CopyTurns::split({1, 16, 2, 12}, {9, 9, 9, 9}, {false, true, false, true}).ratio == 6.0, "the slowest copier against the fastest writer");
-    check(CopyTurns::owed(3, 1) == 0.75 && CopyTurns::owed(7, 1) == 0.875 && CopyTurns::owed(1, 3) == CopyTurns::kLeast, "the writers' due is their share, two thirds at least");
+    check(CopyTurns::owed(3, 1) == 0.75 && CopyTurns::owed(7, 1) == 0.875 && CopyTurns::owed(2, 2) == 0.5 &&
+              CopyTurns::owed(1, 1) == 2.0 / 3.0 && CopyTurns::owed(1, 2) == 0.5, "the writers' due is their share of the slots, one writer counted as two");
     std::printf("%s: %d failures\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures == 0 ? 0 : 1;
 }

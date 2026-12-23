@@ -64,6 +64,14 @@ With more slots than rows each may take the cap and the windows are packed first
 one for batch windows, whose rounds cost differently. A runtime may hold a slot out of a round (`slot_ready`, Flash-Next's
 elastic KV beside a prompt read); it keeps its place.
 
+A slot that copies text by prompt lookup takes a much wider window than the slots that write, and every round then lasts as long
+as that window needs. `CopyTurns` (`copy_turns.hpp`) lets such a slot sit rounds out. A slot copies while its lookup has text for the
+next window and its windows gave at least four times the tokens of another slot's. The writing slots are owed their share of the
+slots (three of four: three quarters; one writer counts as two) of the speed they have among themselves: a round with the copier costs them its time past
+that, a round without pays back, and the copier waits while they are owed. Both times are measured, so the rule asks no model
+anything and nobody waits where the wide window costs little. A copier never waits so long that it falls behind the writers.
+`--reproducible` turns the turns off.
+
 A short text part before a prompt's last token (`Request::kWindowReadMax`, a model with `prompt_fold_window` above 1) is
 read as decode windows of forced rows. A batch admission leaves it to its slot (`BSlot::pend`), so many prompts share
 one pass over the weights. A solo request reads the same windows itself (`read_windows`). When another slot is running

@@ -28,7 +28,7 @@ class CopyTurns {
 public:
     static constexpr double kCopies = 4.0;      ///< a slot copies when it gets this many times the tokens a window another one gets
     static constexpr int kSettled = 4;          ///< the windows after which a slot's tokens a window count
-    static constexpr double kLeast = 2.0 / 3.0; ///< the least part of their speed the writers are owed
+    static constexpr int kLeastWriters = 2;     ///< the writers count as this many slots at least (owed)
     static constexpr double kGain = 0.2;        ///< how fast a slot's mean of tokens a window follows
 
     /// The slots by their mean tokens a window (`gain`), how many windows that mean has seen, and whether prompt lookup has
@@ -50,10 +50,11 @@ public:
         s.ratio = slow / std::max(fast, least);
         return s;
     }
-    /// The part of their speed without the copiers that `writers` slots keep beside `copiers`: their share of the slots, at
-    /// least kLeast.
+    /// The part of their speed without the copiers that `writers` slots keep beside `copiers`: their share of the slots, one
+    /// writer counted as two (beside one copier it keeps two thirds, not half).
     static double owed(int writers, int copiers) {
-        return std::max(kLeast, (double) writers / (double) std::max(1, writers + copiers));
+        const double w = (double) std::max(writers, kLeastWriters);
+        return w / (w + (double) std::max(0, copiers));
     }
     /// Whether the copiers sit out the round that starts now.
     bool wait(int writers, int copiers, double ratio) {
