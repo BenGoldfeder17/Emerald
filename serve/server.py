@@ -33,13 +33,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
 from serve import ROOT, service  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
-                          engine_flags_of, grammar_words, home_model_refusal, limit_problems, model_line, model_settings,
-                          more_samplers_on, settings_view,
+                          engine_flags_of, grammar_words, home_model_refusal, limit_problems, model_cache_refusal, model_line,
+                          model_settings, more_samplers_on, removed_settings, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
                           start_items, with_spec)
 from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import lifeline  # noqa: E402
-from serve.engine import suspend  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
 from serve.engine.flags import conversation_folder, flag_int, flag_value  # noqa: E402
@@ -574,17 +573,9 @@ RAM_RESERVE_DEFAULT_MIB = 2048
 
 def check_model_cache(a, models: int) -> None:
     """The model cache's setting against the options and the number of models; fail() for one that cannot work."""
-    if a.model_cache_mib < 0:
-        fail(f"--model-cache-mib {a.model_cache_mib} must be 0 (off) or more")
-    if not a.model_cache_mib:
-        return
-    if models < 2:
-        fail("--model-cache-mib parks a model when the router switches to another: it needs two or more models in --config")
-    if a.mock_engine:
-        fail("--model-cache-mib needs the engine, not --mock-engine")
-    if not suspend.available():
-        fail("--model-cache-mib needs the driver's process suspend, which is Linux only: it parks a model as an engine "
-             "asleep in RAM (idle-sleep uses the same)")
+    why = model_cache_refusal(a, models)
+    if why:
+        fail(f"--model-cache-mib {why}")
 
 
 def check_router_limits(a) -> None:
@@ -667,6 +658,8 @@ def main() -> int:
     sys.stdout, sys.stderr = (TeeStream(ColorStream.wrap(sys.stdout), logs, "srv"),
                               TeeStream(ColorStream.wrap(sys.stderr), logs, "srv"))
     print(tagged("legend", LEGEND), flush=True)          # first line, so the key precedes every value
+    for line in removed_settings(a.config) if a.config else []:
+        print(f"[server] warning: --config {a.config}: {line}", flush=True)
     problems = model_file_problems(settings)
     for line in problems:
         print(f"[server] error: {line}", file=sys.stderr)

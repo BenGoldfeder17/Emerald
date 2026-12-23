@@ -29,7 +29,8 @@ from pathlib import Path
 
 from serve import flag_table
 from serve.config import (ENGINE_FLAGS, ModelEntry, build_parser, check_engine_flags, check_engine_values, engine_flags_of,
-                          engine_groups, home_model_refusal, limit_problems, load_config_file, model_settings)
+                          engine_groups, home_model_refusal, limit_problems, load_config_file, model_cache_refusal, model_settings,
+                          removed_settings)
 from serve.engine.flags import conversation_folder, flag_value
 from serve.engine.modelfile import ModelFile, cache_dir, vision_refusal, with_conversation_dir
 from serve.totals import totals_path_for_model, totals_path_of
@@ -287,10 +288,13 @@ def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list
                 messages += [f"server.{option}: {why}" for option, why in limit_problems(settings[0][0])]
                 of_names, notes = name_problems(settings)
                 messages += of_names
+                if why := model_cache_refusal(settings[0][0], len(settings)):
+                    messages.append(f"server.model-cache-mib: {why}")
                 counters = counters_file(settings)
             except ValueError as e:
                 messages.append(str(e))
         messages += folder_problems(cfg.models)
+        notes += removed_settings(path)
         known = engine_flags_of(engine_bin) if engine_bin else None
         # the "engine" flags are the same in every entry: say each unknown one once
         shared = list(dict.fromkeys(tuple(g) for entry in cfg.models for g in engine_groups(entry.shared_words)))
