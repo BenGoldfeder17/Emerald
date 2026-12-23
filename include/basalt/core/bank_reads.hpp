@@ -46,7 +46,7 @@ public:
     BankReads& operator=(const BankReads&) = delete;
 
     /// `path` is the file, `fd` a descriptor of it that reads through the file cache: for a read the unbuffered handle
-    /// refuses. Starts the read thread.
+    /// refuses, and for all of them when `path` names another file by now. Starts the read thread.
     bool open(const std::string& path, int fd, std::string& err);
     bool is_open() const { return thread_.joinable(); }
 
