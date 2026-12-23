@@ -472,7 +472,7 @@ bool share(const TableSource& src, const Expect& e, const std::string& path, boo
         if (f.name == name || f.bytes < e.h.copy_bytes || f.name.size() <= ending.size() ||
             f.name.compare(f.name.size() - ending.size(), ending.size(), ending) != 0)
             continue;
-        const std::string other = dir + "/" + f.name;
+        const std::string other = path.substr(0, path.size() - name.size()) + f.name;
         Opened o;
         if (open_copy(other, o) != Copy::Ok || !pf::file_id(o.fd.fd, o.id) || (own_id && o.id.same_file(own.id)) ||
             !holds_rows(src, e, path, o, notes, opt, out))
