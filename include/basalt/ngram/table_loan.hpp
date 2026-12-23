@@ -38,6 +38,8 @@ struct LoanOps {
     std::function<bool(uint64_t off, uint64_t bytes)> fill;           ///< the table's bytes into it, there on return; false: not
     std::function<void(uint64_t off, uint64_t bytes)> drop;           ///< the range's memory back to the device
     std::function<uint64_t()> free_bytes;                             ///< the device's free memory now
+    std::function<uint64_t()> host_free;                              ///< what the host can still commit: device memory counts there on Windows
+    std::function<bool(uint64_t bytes)> host_room;                    ///< whether `bytes` more leave the host its own part
     std::function<void()> settle;                                     ///< waits until the device has finished what is launched
     std::function<void(int64_t delta)> lent;                          ///< the bytes held changed
     std::function<void()> rest;                                       ///< nothing to fill for now: let go of read buffers
@@ -47,6 +49,7 @@ struct LoanOptions {
     uint64_t piece = 64ull << 20;
     uint64_t keep = 1ull << 30;       ///< stays free on the device beside the loan
     uint64_t slack = 128ull << 20;    ///< given back beyond what a take lacks, so the next small one finds it
+    uint64_t host_low = 2ull << 30;   ///< with less than this left on the host, pieces go back until twice that is
     double calm_s = 3.0;              ///< after memory was taken back, nothing is filled for so long
 };
 
@@ -87,8 +90,10 @@ public:
         Fetching& operator=(const Fetching&) = delete;
     };
 
-    /// Fills the next piece when the device has room for it.  The thread's step; a test calls it itself.
+    /// Fills the next piece when the device and the host have room for it.  The thread's step; a test calls it itself.
     bool fill_next();
+    /// Gives back what the host is short of.  The thread's other step.
+    void ease_host();
 
 private:
     using Clock = std::chrono::steady_clock;

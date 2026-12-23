@@ -32,6 +32,7 @@ constexpr uint64_t kBytes = kRows * kRow;
 struct Fake {
     std::atomic<int64_t> free{0};
     std::atomic<int64_t> lent{0};
+    int64_t host = 1 << 30;   // what the host can commit
     std::set<uint64_t> backed;
     std::vector<uint64_t> filled, dropped;
     int settled = 0;
@@ -57,6 +58,8 @@ struct Fake {
             free += (int64_t) n;
         };
         o.free_bytes = [this] { return (uint64_t) std::max<int64_t>(0, free); };
+        o.host_free = [this] { return (uint64_t) host; };
+        o.host_room = [this](uint64_t n) { return host >= (int64_t) n + 4 * (int64_t) MiB; };
         o.settle = [this] { ++settled; };
         o.lent = [this](int64_t d) { lent += d; };
         o.rest = [] {};
@@ -69,6 +72,7 @@ LoanOptions options() {
     o.piece = MiB;
     o.keep = 4 * MiB;
     o.slack = MiB;
+    o.host_low = 2 * MiB;
     o.calm_s = 0;
     return o;
 }
@@ -167,6 +171,22 @@ void a_take_during_a_fill() {
     check("a piece that was not read is no piece", !loan.fill_next() && loan.first_row() == row_at(10 * MiB) && f.backed.size() == 1);
 }
 
+void the_host_is_short() {
+    Fake f;
+    f.free = 64 * (int64_t) MiB;
+    f.host = 5 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    check("a piece that leaves the host its part", loan.fill_next() && loan.fill_next());
+    f.host = 4 * (int64_t) MiB;
+    check("and none that does not", !loan.fill_next());
+    loan.ease_host();
+    check("nothing goes back while the host has enough", f.dropped.empty());
+    f.host = MiB;   // under 2: back to 4
+    const uint64_t held = loan.held_bytes();
+    loan.ease_host();
+    check("pieces go back when it is short", !f.dropped.empty() && loan.held_bytes() < held);
+}
+
 void takes_not_shown_yet() {
     Fake f;
     f.free = 9 * (int64_t) MiB;
@@ -247,6 +267,7 @@ int main() {
     said_ahead();
     waits_for_a_prompt();
     a_take_during_a_fill();
+    the_host_is_short();
     takes_not_shown_yet();
     readers_come_first();
     the_rows_left();

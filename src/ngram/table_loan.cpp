@@ -132,6 +132,7 @@ bool TableLoan::fill_next() {
         at = (from_ - 1) / o_.piece * o_.piece;
         // twice the slack above the margin: what a take gave back is not filled again until something else freed memory
         if (ops_.free_bytes() < o_.keep + 2 * o_.slack + (end - at)) return false;
+        if (!ops_.host_room(end - at)) return false;
         ops_.lent((int64_t) (end - at));
         if (!ops_.back(at, end - at)) {
             ops_.lent(-(int64_t) (end - at));
@@ -157,6 +158,17 @@ bool TableLoan::fill_next() {
     return false;
 }
 
+void TableLoan::ease_host() {
+    const uint64_t left = ops_.host_free();
+    if (left >= o_.host_low) return;
+    const std::lock_guard<std::mutex> lk(take_mu_);
+    const uint64_t before = bytes_ - from_;
+    give_back(2 * o_.host_low - left);
+    if (const uint64_t gave = before - (bytes_ - from_); gave > 0)
+        basalt::log::info("basalt ple", "the n-gram table gave %.2f GiB of GPU memory back: Windows had %.2f GiB of RAM and page file left "
+                          "for all programs, and GPU memory counts there too", gib(gave), gib(left));
+}
+
 void TableLoan::run() {
     ops_.enter();
     Clock::time_point began{};
@@ -167,6 +179,7 @@ void TableLoan::run() {
             while (!stop_ && fetching_.load() > 0) run_cv_.wait_for(lk, std::chrono::milliseconds(5));
             if (stop_) return;
         }
+        ease_host();
         const Clock::time_point t0 = Clock::now();
         const uint64_t before = held_bytes();
         const bool more = fill_next();

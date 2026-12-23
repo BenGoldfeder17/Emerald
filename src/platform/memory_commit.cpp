@@ -122,6 +122,32 @@ bool can_commit(uint64_t bytes) {
     return true;
 }
 
+uint64_t free_commit() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof ms;
+    return GlobalMemoryStatusEx(&ms) ? (uint64_t) ms.ullAvailPageFile : 0;
+#else
+    return ~uint64_t{0};
+#endif
+}
+
+bool commit_ahead(uint64_t bytes, uint64_t keep) {
+#if defined(_WIN32)
+    if (free_commit() >= bytes + keep) return true;
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return false;
+    const uint64_t growth = memory_detail::page_file_room(ms.ullTotalPageFile, ms.ullTotalPhys);
+    if (ms.ullAvailPageFile + growth < bytes + 2 * keep || !can_commit(bytes + keep)) return false;
+    return free_commit() >= bytes + keep;
+#else
+    (void) bytes;
+    (void) keep;
+    return true;
+#endif
+}
+
 void* alloc_reclaimable(size_t bytes) {
     if (bytes == 0) return nullptr;
 #if defined(_WIN32)

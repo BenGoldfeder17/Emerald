@@ -187,6 +187,15 @@ void watchdog_process() {
 #endif
 }  // namespace
 
+// GPU memory taken ahead of need: the charge kept free is really free afterwards, and a wish past every page file is refused
+void ahead() {
+    const uint64_t free = free_commit();
+    if (free == ~0ull) return;
+    check("this machine's free commit charge is read", free > 0);
+    check("a small commit with a small part kept", commit_ahead(1 << 20, 1 << 20) && free_commit() >= (2ull << 20));
+    check("none past what the page file can grow to", !commit_ahead(1ull << 50, 1ull << 30));
+}
+
 int commit_cases() {
     carveout_load();
     exhaustion();
@@ -195,6 +204,7 @@ int commit_cases() {
     no_floor();
     no_commit_limit();
     page_file();
+    ahead();
 #if !defined(_WIN32)
     watchdog_process();
 #endif

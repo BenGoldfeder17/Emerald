@@ -6,6 +6,7 @@
 #include "basalt/core/vmm.hpp"
 #include "basalt/log.hpp"
 #include "basalt/platform/direct_file.hpp"
+#include "basalt/platform/memory.hpp"
 
 #include <cuda_runtime.h>
 
@@ -104,18 +105,20 @@ struct Card {
 // The table's loan with its card, and the engine's way to it.
 struct Loan : ngram::TableLoan {
     Loan(uint64_t n_rows, uint32_t row_bytes, const ngram::LoanOptions& o, std::shared_ptr<Card> c)
-        : ngram::TableLoan(n_rows, row_bytes, o, ops(c)), card(std::move(c)) {
+        : ngram::TableLoan(n_rows, row_bytes, o, ops(c, o)), card(std::move(c)) {
         core::LentMemory::get().set_holder([](void* self, uint64_t bytes, core::LentAsk how) { static_cast<Loan*>(self)->want(bytes, how); }, this);
     }
     ~Loan() { core::LentMemory::get().clear_holder(this); }
 
-    static ngram::LoanOps ops(const std::shared_ptr<Card>& c) {
+    static ngram::LoanOps ops(const std::shared_ptr<Card>& c, const ngram::LoanOptions& o) {
         ngram::LoanOps p;
         p.enter = [c] { (void) cudaSetDevice(c->device); };
         p.back = [c](uint64_t off, uint64_t n) { return c->back(off, n); };
         p.fill = [c](uint64_t off, uint64_t n) { return c->fill(off, n); };
         p.drop = [c](uint64_t off, uint64_t n) { c->drop(off, n); };
         p.free_bytes = [c] { return c->free_bytes(); };
+        p.host_free = [] { return platform::free_commit(); };
+        p.host_room = [low = o.host_low](uint64_t n) { return platform::commit_ahead(n, 2 * low); };
         p.settle = [] { (void) cudaDeviceSynchronize(); };
         p.lent = [](int64_t d) { d >= 0 ? core::LentMemory::get().add((uint64_t) d) : core::LentMemory::get().sub((uint64_t) -d); };
         p.rest = [c] { c->rest(); };
