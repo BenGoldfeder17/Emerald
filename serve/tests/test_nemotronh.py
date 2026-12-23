@@ -138,10 +138,9 @@ class NemotronHDialectTest(unittest.TestCase):
     def test_no_other_dialect_changes_a_request_that_turns_thinking_off(self):
         from serve.models import Dialect
         from serve.models.mistral5 import Mistral5
-        from serve.models.museglimmer import MuseGlimmer
         from serve.models.qwen import Qwen
         from serve.models.qwen4 import Qwen4
-        for dialect in (Dialect, Qwen, Qwen4, MuseGlimmer, Mistral5):
+        for dialect in (Dialect, Qwen, Qwen4, Mistral5):         # Muse ends its prompt past the thinking: test_museglimmer_dialect
             self.assertFalse(dialect.tools_need_thinking)
             svc = make_service()
             svc.dialect = dialect()

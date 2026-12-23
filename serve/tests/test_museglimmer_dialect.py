@@ -229,24 +229,109 @@ class ForcedCall(unittest.TestCase):
 
 
 class ThinkingOff(unittest.TestCase):
-    """The template has no switch that turns the reasoning off: thinking off renders its lowest strength, and the model
-    still writes a reasoning message first. So a thinking-off request is a thinking reply to the server (`none_effort`):
-    its thinking is capped to leave the answer its room, where a short cap otherwise went to the reasoning whole."""
+    """The template has no switch that turns the reasoning off, and at its lowest strength the model still writes a reasoning
+    message first. So the prompt of a request with thinking off ends past it: with the header of the answer's message, or,
+    where tools are offered, with an empty reasoning message after which the model names the recipient."""
+    ASK = [{"role": "user", "content": "Weather in Paris?"}]
+    OFF = {"enable_thinking": False}
+    HEAD = EOT + START + "assistant"
 
-    def test_off_is_the_lowest_level_and_still_thinks(self):
+    def setUp(self):
+        from serve.engine.mock import MockEngine
+        from serve.service import Service
+        from serve.util.text import ByteTokenizer
+
+        class Tok(ByteTokenizer):
+            SPECIALS = ByteTokenizer.SPECIALS + ["<|begin_of_text|>", START, MESSAGE, EOM, EOT, END_TEXT]
         d = MuseGlimmer()
-        self.assertEqual(d.template_kwargs({"enable_thinking": False}).get("reasoning_effort"), "low")
+        self.svc = Service(MockEngine(Tok(), "x", max_context=32768), Tok(), d.template(TEMPLATE), dialect=d)
+
+    def prepared(self, messages=None, tools=None, kwargs=None, max_new=64, force=None):
+        ids, thinking, _ = self.svc.prepare(messages or self.ASK, tools, self.OFF if kwargs is None else kwargs, max_new, force=force)
+        return self.svc.tok.decode(ids), thinking, self.svc.dialect.parser_for_prompt(ids, self.svc.tok, thinking, tools)
+
+    def test_off_is_the_lowest_level_and_not_a_listed_tier_of_its_own(self):
+        d = MuseGlimmer()
+        self.assertEqual(d.template_kwargs(self.OFF).get("reasoning_effort"), "low")
         self.assertTrue(d.off_still_thinks)
         self.assertFalse(d.none_effort)   # the listed tiers keep `none`
 
-    def test_the_server_counts_a_thinking_off_reply_as_thinking(self):
-        from types import SimpleNamespace
-        from serve.service_prompt import ServicePrompt
-        svc = SimpleNamespace(dialect=MuseGlimmer())
-        self.assertTrue(ServicePrompt.thinking_on(svc, {"enable_thinking": False}))
-        self.assertTrue(ServicePrompt.thinking_on(svc, {}))
-        # a forced call already prefilled with thinking off starts inside the call
-        self.assertFalse(ServicePrompt.thinking_on(svc, {"enable_thinking": False}, force={"name": "get_weather"}))
+    def test_the_prompt_opens_the_answer(self):
+        for kwargs in (self.OFF, {"reasoning_effort": "minimal"}):
+            text, thinking, parser = self.prepared(kwargs=kwargs)
+            self.assertTrue(text.endswith("Weather in Paris?" + self.HEAD + " to=user" + MESSAGE), text[-90:])
+            self.assertFalse(thinking)
+            self.assertEqual(merged(parser.feed("Sunny." + M_EOT) + parser.finish()), [("content", "Sunny.")])
+        self.svc.reasoning_effort = "none"                  # the server's own default turns it off as well
+        self.assertTrue(self.prepared(kwargs={})[0].endswith(" to=user" + MESSAGE))
+
+    def test_with_tools_the_model_still_names_the_recipient(self):
+        text, thinking, parser = self.prepared(tools=WEATHER)
+        self.assertTrue(text.endswith(self.HEAD + " to=self" + MESSAGE + EOM), text[-90:])
+        self.assertTrue(thinking)                           # nothing forbids it a reasoning message: then the answer's room holds
+        call = ('assistant to=get_weather' + M_MESSAGE + '<atem:function_calls>\n<atem:invoke name="get_weather">\n'
+                '<atem:parameter name="city">Paris</atem:parameter>\n</atem:invoke>\n</atem:function_calls>' + M_EOT)
+        self.assertEqual(merged(parser.feed(M_START + call) + parser.finish())[-1], ("call", "get_weather", {"city": "Paris"}))
+        # a limit too short for any call, and for much more than the headers: the answer at once
+        self.assertTrue(self.prepared(tools=WEATHER, max_new=4)[0].endswith(self.HEAD + " to=user" + MESSAGE))
+
+    def test_thinking_on_and_a_forced_call_are_as_before(self):
+        for kwargs in ({}, {"reasoning_effort": "low"}, {"enable_thinking": True}):
+            text, thinking, parser = self.prepared(kwargs=kwargs)
+            self.assertTrue(text.endswith("Paris?" + self.HEAD))
+            self.assertTrue(thinking)
+            self.assertEqual(parser.state, "header")
+        force = self.svc.dialect.forced_opening("get_weather")
+        text, thinking, parser = self.prepared(tools=WEATHER, force=force)
+        self.assertTrue(text.endswith("Paris?" + self.HEAD + force), text[-120:])
+        self.assertFalse(thinking)
+        self.assertEqual(parser.state, "header")
+
+    def test_the_next_turn_finds_the_reply_where_it_was_written(self):
+        first = self.prepared()[0]
+        talk = self.ASK + [{"role": "assistant", "content": "Sunny."}, {"role": "user", "content": "And Rome?"}]
+        self.assertTrue(self.prepared(talk)[0].startswith(first + "Sunny." + EOT))
+        # one reply header at the prompt's end, where the engine keeps the conversation for the next turn
+        text = self.prepared(tools=WEATHER)[0]
+        self.assertEqual(text[text.rindex(EOT):].count(START), 1)
+
+    def test_a_begun_reply_goes_on(self):
+        marker = "It ends with " + START + "assistant to=x"
+        for begun in ("It is", marker):
+            text, thinking, parser = self.prepared(self.ASK + [{"role": "assistant", "content": begun}], tools=WEATHER)
+            self.assertTrue(text.endswith("Paris?" + self.HEAD + " to=user" + MESSAGE + begun), text[-120:])
+            self.assertFalse(thinking)
+            self.assertEqual(parser.state, "content")
+
+    def test_the_count_is_the_count_of_the_prompt_read(self):
+        for tools in (None, WEATHER):
+            self.assertEqual(self.svc.encode_prompt(self.ASK, tools, self.OFF), list(self.svc.prepare(self.ASK, tools, self.OFF, 64)[0]))
+
+    def test_the_parser_knows_a_prompt_the_engine_tokenizes(self):
+        from serve.prompt import PromptText
+        d, tok = self.svc.dialect, self.svc.tok
+        head = "x" + self.HEAD
+        for text, plain, state in ((head + " to=user" + MESSAGE, (), "content"), (head + " to=user" + MESSAGE + "It is", [(len(head) + 8 + len(MESSAGE), len(head) + 13 + len(MESSAGE))], "content"),
+                                   (head + " to=get_weather" + MESSAGE, (), "header"), (head, (), "header")):
+            self.assertEqual(d.parser_for_prompt(PromptText(tok, text, plain), tok, False, None).state, state, text)
+
+    def test_a_json_answer_is_held_from_its_first_token(self):
+        """The prompt opened the answer's message, so the grammar must not wait for its header."""
+        from serve.api.grammar import REQUEST_KEY
+        seen = []
+
+        class Engine:
+            max_context = 32768
+
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None):
+                seen.append(sampling)
+                yield from ()
+        import threading
+        self.svc.engine = Engine()
+        ids, thinking, _ = self.svc.prepare(self.ASK, None, self.OFF, 64)
+        spec = {"kind": "json_schema", "schema": {"type": "object"}}
+        list(self.svc.run(ids, thinking, None, 64, {REQUEST_KEY: spec}, threading.Event()))
+        self.assertIs(seen[0][REQUEST_KEY].get("think"), False)
 
 
 class QuotedMarkers(unittest.TestCase):

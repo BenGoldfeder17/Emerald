@@ -42,7 +42,7 @@ class Dialect:
     grammar_bans_thinking = False           # thinking off: a request's grammar is told, so its think tag never opens
     minimal_effort = False                  # the template has a `minimal` level (else minimal is thinking off)
     none_effort = False                     # the template has a `none` level that still opens a short thinking block
-    off_still_thinks = False                # no switch turns its thinking off: off renders its lowest level, which thinks
+    off_still_thinks = False                # its template has no switch that turns the thinking off: `off_lead` does it
     tools_need_thinking = False             # with thinking off it answers in place of calling: a request with tools keeps it on
     capped_finish = False                   # the parser's finish() takes `capped`: the token cap ended the output
     states_schema = False                   # its template has no place for a JSON format's schema: the system message ends with it
@@ -65,6 +65,12 @@ class Dialect:
         out = dict(kwargs)
         out["preserve_thinking"] = out.pop("preserve_reasoning")
         return out
+
+    def off_lead(self, tools, begun: bool, room: int | None) -> tuple[str, bool] | None:
+        """For a model that thinks although a request turned its thinking off: the text the prompt ends with so that it does
+        not, and whether the reply may still open a thinking of its own. None: the template's own prompt is enough.
+        `begun`: the request brings the start of the reply; `room`: its token limit (None or 0: none)."""
+        return None
 
     def format_kwargs(self, response_format) -> dict:
         """Template kwargs for a request's JSON response format (the chat path's shape; None for text): none, unless

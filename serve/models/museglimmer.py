@@ -24,6 +24,7 @@ from json.encoder import encode_basestring as _encode_str
 from serve import frontend
 from serve.frontend import Event, ToolCall
 from serve.models import Dialect
+from serve.prompt import PromptText
 
 BOS = "<|begin_of_text|>"
 START = "<|start|>"
@@ -41,6 +42,9 @@ VIDEO_PAD = "<|video|>"
 IMAGE_START, IMAGE_END = "<|image_start|>", "<|image_end|>"
 VID_START, VID_END, VID_SEP = "<|vid_start|>", "<|vid_end|>", "<|vid_frame_separator|>"
 OWN_TOKENS = (BOS, END_TEXT, START, MESSAGE, EOM, EOT, IMAGE_PAD, VIDEO_PAD)
+ANSWER_OPEN = " to=user" + MESSAGE       # the header of the answer's message
+NO_THOUGHT = " to=self" + MESSAGE + EOM  # a reasoning message with nothing in it
+CALL_ROOM = 8                           # below this limit no call fits, and the headers before an answer would take most of it
 MARK0 = 0xF2600                         # the marks of the dialect's own tokens while a message is rendered
 # the template writes "< |", "< image>" and "< video>" in every text so that none reads as a marker; marked, the text is
 # encoded as text anyway, so these arrive as written
@@ -417,10 +421,10 @@ class MuseGlimmer(Dialect):
     # the template writes a message's text parts one after the other: joined first, a marker split over two is seen whole
     joins_text_parts = True
     capped_finish = True
-    # thinking off renders the lowest strength (template_kwargs) and the model still writes its reasoning message first, so
-    # a thinking-off reply is a thinking one to the server: its thinking is capped to leave the answer its room. (Not
-    # none_effort: the listed tiers keep `none`, which a request may still name.)
+    # thinking off renders the lowest strength (template_kwargs), at which the model still writes a reasoning message first:
+    # off_lead ends the prompt past it. (Not none_effort: the listed tiers keep `none`, which a request may still name.)
     off_still_thinks = True
+    grammar_bans_thinking = True        # a prompt that opened the answer's message: a JSON grammar holds the first token
     late_system = True                  # the template writes a system turn wherever the conversation holds one
     answer_lead = ""
     call_newlines = 0
@@ -454,6 +458,16 @@ class MuseGlimmer(Dialect):
         out.pop("preserve_reasoning", None)    # the template keeps every message's reasoning_content
         return out
 
+    def off_lead(self, tools, begun, room):
+        """Without tools the prompt opens the answer's message itself, as the template writes a past reply without reasoning.
+        With tools it closes an empty reasoning message and the model names the next recipient, the user or a tool; the
+        model writes that message's `<|start|>assistant` too, so that the reply's own is the prompt's last (the engine's
+        checkpoint for the next turn is there). Measured at temperature 0 against the lowest strength, which thinks first:
+        36 of 36 short questions right with either, and 37 of 37 requests with tools (36 when it thinks)."""
+        if tools and not begun and not (room and 0 < room < CALL_ROOM):
+            return NO_THOUGHT, True
+        return ANSWER_OPEN, False
+
     def format_kwargs(self, response_format):
         """A json_schema format goes to the template, which states its schema in the system message."""
         kind = response_format.get("type") if isinstance(response_format, dict) else None
@@ -477,7 +491,21 @@ class MuseGlimmer(Dialect):
     def parser_for_prompt(self, prompt, tokenizer, thinking, tools, stream_tools=True, grammar=None):
         parser = self.parser(thinking, tools, stream_tools=stream_tools)
         parser.json_answer = isinstance(grammar, dict) and grammar.get("kind") in ("json_schema", "json_object")
+        if not thinking and self.opened_answer(prompt, tokenizer):
+            parser.state, parser.recipient = "content", "user"
         return parser
+
+    @staticmethod
+    def opened_answer(prompt, tokenizer) -> bool:
+        """Whether the prompt opened the answer's message (off_lead), with or without the start of the answer after it."""
+        if isinstance(prompt, PromptText):
+            text, plain = prompt.text, prompt.plain
+            return (text[:plain[-1][0]] if plain and plain[-1][1] == len(text) else text).endswith(START + ROLE + ANSWER_OPEN)
+        if not prompt:
+            return False
+        start = tokenizer.encode(START, parse_special=True)[0]
+        at = next((i for i in range(len(prompt) - 1, -1, -1) if prompt[i] == start), len(prompt))
+        return tokenizer.decode(prompt[at:]).startswith(START + ROLE + ANSWER_OPEN)
 
     def literal_tags(self, controls):
         own = {tok: chr(MARK0 + k) for k, tok in enumerate(OWN_TOKENS + MARKUP)}
