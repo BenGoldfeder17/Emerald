@@ -58,8 +58,20 @@ On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a 
 | Four copies of one code request at once, all together | 184 | 225-236 |
 | An essay | 78-79 | 75 |
 
-Four different requests at once (an essay, code, a tool call, JSON) made 119-120 tok/s together. While one request copies a file, a reply
-written beside it runs at 21-22 tok/s instead of 44 among writers only.
+Four different requests at once (an essay, code, a tool call, JSON) made 119-120 tok/s together.
+
+While one request copies a file and others write, the copying one sits some rounds out, so that the others keep most of their speed
+([Scheduling](../architecture/batching.md#scheduling-slots-x-draft-rows)). The text is the same. Decode tokens a second on the N1X, each
+request:
+
+| At once | Copying | Each writer | Each writer without the copier |
+|---|---|---|---|
+| 1 copying, 1 writing | 163-176 | 51-52 | 77-78 |
+| 1 copying, 3 writing | 144-145 | 33-35 | 44-46 |
+| 2 copying, 1 writing | 150-155 | 39 | 77-78 |
+| Emerald 1.2.0: 1 copying, 1 writing | 350-355 | 22 | 77-78 |
+| Emerald 1.2.0: 1 copying, 3 writing | 309-315 | 20-21 | 45-46 |
+| Emerald 1.2.0: 2 copying, 1 writing | 228-239 | 15 | 77-78 |
 
 The model's own editing is not exact, with prompt lookup or without. Asked for three one-line edits in each of two files, it
 changed one line too many in the first, and left out two edits and changed a comment in the second.
