@@ -212,6 +212,20 @@ for Flash-Next ([video](../running.md#video)); frames decode on the CPU.
 `--embedding-gpu`, and `--checkpoint-pool-mib 2048`. One checkpoint of this model is 195 MiB of page-locked RAM, so the default
 pool holds 4,087 MiB of it from the start; Windows has 26 GiB on this laptop.
 
+**The GPU's share of memory:** this model needs the largest of the models Emerald installs, because all of it stays on the GPU. By the
+engine's own plan of a start (`--gpu-plan`), with these settings and image input:
+
+| `max-context` | Free GPU memory needed | Share, when about 1.7 GB of it is in use by others |
+| --- | --- | --- |
+| 262,144 | 32,874 MiB | 34.5 GB |
+| 131,072 | 28,650 MiB | 30 GB |
+| 65,536 | 26,545 MiB | 28 GB |
+
+With less, the engine refuses the start and names what is missing. The preset does not start with a share of 32 GB: set `"max-context": 131072`.
+Without image input each figure is 512 MiB lower. The first two rows were also started on the 64 GB laptop, while another program held the rest of
+its 36.5 GB: short answers, a document of 8,844 tokens, four requests at once and a picture worked, and code was written at 78 tok/s
+in both. A laptop with a smaller share was not tried.
+
 Measured on one 64 GB laptop, at 131,072 context with the embedding on the GPU and the default checkpoint pool, two starts of
 this version and two of Emerald 0.5.68 (0.5.68 in brackets), temperature 0 without thinking:
 
