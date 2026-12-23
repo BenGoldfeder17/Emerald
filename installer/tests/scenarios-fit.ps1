@@ -35,11 +35,13 @@ Scenario "fit-menu" {
     Check "on a share that is enough for all the menu is as it was" ($code -eq 0 -and $text -notmatch "GPU memory:")
 }
 Scenario "fit-tight" {
-    Install-On (New-Laptop 24.5) (@("-Models", "muse") + $link)
+    Install-On (New-Laptop 24) (@("-Models", "muse") + $link)
     Check "a share that is enough to start, but tight: no questions, and it goes on" ($code -eq 0 -and (Test-Pack "muse"))
-    Check "with a warning that says what it means" ((Get-Step 1) -match "\[WARN\][^\n]*Muse[^\n]*24\.5 GB" -and (Get-Step 1) -notmatch "\[FAIL\]")
+    Check "with a warning that says what it means" ((Get-Step 1) -match "\[WARN\][^\n]*Muse[^\n]*24\.0 GB" -and (Get-Step 1) -notmatch "\[FAIL\]")
+    Check "and with a context it starts with" ((Get-Entry "muse").'max-context' -eq 131072)
     Install-On (New-Laptop 36.5) @("-SkipModel", "-NonInteractive")
-    Check "36.5 GB: no warning about memory" ($code -eq 0 -and (Get-Step 1) -match "GPU memory share: 36\.5 GB" -and (Get-Step 1) -notmatch "\[WARN\]")
+    Check "36.5 GB: the whole context again" ((Get-Entry "muse").'max-context' -eq 262144)
+    Check "and no warning about memory" ($code -eq 0 -and (Get-Step 1) -match "GPU memory share: 36\.5 GB" -and (Get-Step 1) -notmatch "\[WARN\]")
 }
 Scenario "fit-installed-already" {
     Install (@("-Models", "muse") + $link)

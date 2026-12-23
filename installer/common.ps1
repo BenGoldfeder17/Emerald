@@ -14,8 +14,10 @@ $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 #   Vision         image input on by default; VisionCost is what it takes while no image is read
 #   VisionBudget   resident-budget-gib with image input on, ResidentBudget without (0: the engine's own choice)
 #   Share          the GPU's share of memory in MiB, at 262,144 tokens and four conversations (install-fit.ps1). Least: it
-#                  starts from here on. Good: from here on nothing is missing; Tight says what is below it. Whole: everything
-#                  the engine can keep on the card, its reserve included; Talk: one full conversation (0: they share one)
+#                  starts from here on. Good: from here on nothing is missing; Tight says what is below it, and SmallContext
+#                  is the context it gets there. Whole: everything the engine can keep on the card, its reserve included;
+#                  Talk: one full conversation (0: they share one). Measured on the 64 GB laptop with 1.2.0 while a program
+#                  held the rest of the GPU's memory, on 23 December 2026; about 1.2 GB were in use by Windows.
 $script:ModelCatalog = @(
     [ordered]@{
         Key             = "qwen4"
@@ -43,7 +45,7 @@ $script:ModelCatalog = @(
         Spec            = 64
         ResidentBudget  = 6
         VisionBudget    = 6
-        Share           = @{ Least = 10240; Good = 30720; Whole = 34300; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly" }
+        Share           = @{ Least = 12288; Good = 28672; Whole = 35130; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly, with 16 GB at a little over half the speed" }
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -77,7 +79,7 @@ $script:ModelCatalog = @(
         Spec            = 64
         ResidentBudget  = 6
         VisionBudget    = 6
-        Share           = @{ Least = 10240; Good = 30720; Whole = 34300; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly" }
+        Share           = @{ Least = 12288; Good = 28672; Whole = 35130; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly, with 16 GB at a little over half the speed" }
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -106,7 +108,7 @@ $script:ModelCatalog = @(
         Spec            = 64
         ResidentBudget  = 0
         VisionBudget    = 0
-        Share           = @{ Least = 24576; Good = 27648; Whole = 21170; Talk = 1958; Tight = "with less there is room for one long conversation at a time; others wait in RAM" }
+        Share           = @{ Least = 24064; Good = 25088; Whole = 21170; Talk = 1958; SmallContext = 131072; Tight = "with less, its context is set to 131,072 tokens instead of 262,144" }
         ReasoningEffort = "low"
     },
     [ordered]@{
@@ -135,7 +137,7 @@ $script:ModelCatalog = @(
         Spec            = 0
         ResidentBudget  = 6
         VisionBudget    = 2
-        Share           = @{ Least = 12288; Good = 32768; Whole = 0; Talk = 0; Tight = "with less, more of its experts come from RAM and the SSD, and it answers more slowly than the figures in README.md" }
+        Share           = @{ Least = 16384; Good = 32768; Whole = 0; Talk = 0; Tight = "with less, more of its experts come from the SSD, and it is slow: 14 tokens a second with 24 GB, 5 with 16 GB" }
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -165,7 +167,7 @@ $script:ModelCatalog = @(
         Spec            = 0
         ResidentBudget  = 0
         VisionBudget    = 0
-        Share           = @{ Least = 10240; Good = 25600; Whole = 19930; Talk = 1747; Tight = "with less, a part of the model runs from RAM, and it answers more slowly" }
+        Share           = @{ Least = 12288; Good = 24576; Whole = 19930; Talk = 1747; Tight = "with less, a part of the model runs from RAM, and it answers a little more slowly" }
         ReasoningEffort = $null
     }
 )
@@ -176,11 +178,11 @@ $script:ModelCatalog = @(
 # basalt_config.muse.long-context.json have it. LeastShare is Share.Least at 1M; LargeKv the cache's format where the GPU's
 # share holds two whole conversations of 1M beside the model (Get-LongContext).
 $script:LongContext = @{
-    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 12288; LargeKv = "int8"
+    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 16384; LargeKv = "int8"
                              Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
-    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 12288; LargeKv = "int8"
+    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 16384; LargeKv = "int8"
                              Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
-    "muse"              = @{ MaxContext = 1048576; Kv = "int8"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 8; LeastShare = 29696
+    "muse"              = @{ MaxContext = 1048576; Kv = "int8"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 8; LeastShare = 30720
                              Extra = [ordered]@{ "prompt-a16" = "all" } }
 }
 $script:DefaultDiskGiB = 8                       # the conversation cache on disk, per model, at 262K

@@ -99,6 +99,11 @@ function Get-FullTalks($Model) {
     if (-not $Model.Share.Talk) { return 0 }
     return [int][Math]::Floor([Math]::Max(0, (Get-ShareMiB) - 1536 - $Model.Share.Whole) / $Model.Share.Talk)
 }
+# The context at 262k: smaller where a model starts with that, and with the whole one not.
+function Get-Context262($Model) {
+    if ($Model.Share.SmallContext -and (Get-Fit $Model) -in "no", "tight") { return $Model.Share.SmallContext }
+    return $Model.MaxContext
+}
 # Conversations at once: eight where eight full ones fit, else the four of every tested laptop.
 function Get-MaxRunning($Model) {
     if ((Get-ShareMiB) -ge $script:LargeShareMiB -and (Get-FullTalks $Model) -ge 8) { return 8 }

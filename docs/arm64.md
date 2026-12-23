@@ -81,6 +81,36 @@ carve-out and leaves out what the virtual memory API maps (the elastic KV, a seg
 figure as at most NVML's, which counts the carve-out alone. The GPU has no DXGI non-local budget: host registrations take what the
 driver grants, as on Linux.
 
+### The share on an N1X laptop
+
+The installer compares the GPU's share with what each model needs. The figures were measured with 1.2.0 on a laptop with 64 GB and a
+share of 36.5 GB, while another program held the rest of the GPU's memory. About 1.2 GB of the share were in use by Windows.
+
+| Model | Starts from | Nothing missing from | Between the two |
+| --- | --- | --- | --- |
+| Qwen4-35B-A3B, both variants | 12 GB | 28 GB | A part of the experts runs from RAM or the SSD. A short answer was written at 48 tokens/s with 12 GB, 117 with 16 GB, 191 with 24 GB and 206 with 32 GB |
+| Muse Glimmer 1.5 | 23.5 GB | 24.5 GB | The installer sets 131,072 tokens of context instead of 262,144 |
+| Mistral 5 Nano | 16 GB | 32 GB, an estimate: its published speeds are from 36.5 GB, where about half of its experts are on the GPU | More experts come from the SSD: 5 tokens/s with 16 GB, 14 with 24 GB |
+| Cascade-3 | 12 GB | 24 GB | A part of the experts runs from RAM: 67 tokens/s with 16 GB, 76 with 20 GB, 81 with 24 GB |
+
+These are single runs beside other work, not benchmarks. The least share of Cascade-3 is from the engine's own
+plan of a start (`--gpu-plan`, which says 8.5 GB); it was started here with 16 GB and more. For Mistral 5, 16 GB is the least that was tried.
+
+From a share of 48 GB on, or with more than 40 GB of RAM beside it, the installer writes other settings than on a 64 GB laptop. They are
+worked out from the sizes in the engine's plan and were not tried on such a laptop:
+
+| Setting | 64 GB laptop | Larger |
+| --- | --- | --- |
+| `max-running` | 4 | 8 where eight conversations of 262,144 tokens fit beside the whole model: Muse and Cascade-3 from 48 GB, Qwen4 from 60 GB. Mistral 5 stays at 4 |
+| `conversation-cache-mib` | 2048 | 4096 from 40 GB of RAM, 8192 from 56 GB |
+| `resident-budget-gib` (experts in RAM) | 6 | 12 from 40 GB of RAM, 24 from 56 GB |
+| `-Context 1m` for Qwen4 | `nvfp4` K/V, table on the SSD | `int8` K/V, and the engine places the table, from 60 GB |
+
+The context stays at 262,144 tokens unless you ask for 1M. Settings you changed yourself stay. `basalt_config.128gb.json` has the 1M settings
+for Qwen4 as a file of its own.
+
+With several GPUs the installer takes the one of compute capability 12.1, else the one named N1X, and writes its number into `gpu`.
+
 ## Benchmarks
 
 NVML reads little of an integrated GPU: no power limit or real PCIe link, and on Linux no memory size (on Windows it reports the
