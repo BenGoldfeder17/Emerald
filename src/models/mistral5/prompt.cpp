@@ -408,6 +408,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, 
     }
     open_res_ = tier->residency_table();
     open_ram_ = tier->ram_table();
+    m_.experts()->hold(true);
     began_ = true;
     return true;
 }
@@ -420,6 +421,7 @@ bool PromptPath::experts_in_place() const {
 bool PromptPath::end(cudaStream_t st, std::string& err) {
     if (!began_) return true;
     began_ = false;
+    m_.experts()->hold(false);
     cudaStreamSynchronize(st);
     cudaStreamSynchronize(copy_);
     free_all();

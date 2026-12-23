@@ -175,17 +175,16 @@ bool Session::steps_aside() const {
 
 // The windows of the sessions that write, between two pieces of this read. They have scratch and states of their own, so an open pass
 // keeps its buffers, its streams and the staging of the layer in hand, and goes on where it was; the experts stay in their places
-// (TierExperts::hold), because the pass's tables name them. Only copies beside the homes were lent to the pass.
+// as long as the path is open (TierExperts::hold), because the pass's tables name them. Only copies beside the homes were lent to the pass.
 bool Session::let_others() {
     if (cut_) return false;
     if (!turn_ || cudaStreamSynchronize(stream_) != cudaSuccess) return true;   // (an error shows at the read's own checks)
     if (!prompt_->began()) return !(cut_ = (*turn_)(false) == model::OthersTurn::Failed);
     struct Aside {
         PromptPath& p;
-        TierExperts& ex;
-        Aside(PromptPath& path, TierExperts& experts) : p(path), ex(experts) { p.aside = true, ex.hold(true); }
-        ~Aside() { p.aside = false, ex.hold(false); }
-    } aside(*prompt_, *m_.experts());
+        explicit Aside(PromptPath& path) : p(path) { p.aside = true; }
+        ~Aside() { p.aside = false; }
+    } aside(*prompt_);
     return !(cut_ = (*turn_)(false) == model::OthersTurn::Failed);
 }
 

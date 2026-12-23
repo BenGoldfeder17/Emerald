@@ -74,6 +74,7 @@ public:
     /// staging open and the experts' tables are written. Nothing when already begun with buffers that wide and passes of
     /// that many chunks. `ahead`: the rows that follow on the open path, these included; with experts on the SSD its passes
     /// are sized to them. On a memory shortage, restore the tier and set windows for the rest of this read.
+    /// From here to end() no window moves an expert (TierExperts::hold): the path's tables name their places.
     bool begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, std::string& err);
     /// The device bytes above the tier's floor from which a read of `rows` rows, with experts on the SSD, runs in the fewest passes:
     /// the buffers, the staging, and the streams of every chunk that can share a reading of them.
