@@ -454,15 +454,15 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
         p.pd = PeerDirect::make(tier, g, why);
         if (!p.pd) basalt::log::warn("basalt mistral5", "peer exchange through the host: %s", why.c_str());
     }
-    if (const uint64_t bytes = tier.peers().empty() ? stage_bytes(p.blob_bytes) : 0) {
+    if (const int places = tier.peers().empty() ? m.stage_places() : 0; places > 0) {
         p.ram_direct = true;
         if (tier.file_view()) {
             if (cudaMalloc(&p.d_staged, (size_t) p.n_expert * sizeof(unsigned long long)) == cudaSuccess)
-                p.stage = ExpertStage::make(p.n_expert, p.blob_bytes, ExpertStage::kSlots, ExpertStage::kHelpers);
+                p.stage = ExpertStage::make(p.n_expert, p.blob_bytes, places, ExpertStage::kHelpers);
             else (void) cudaGetLastError();
             if (!p.stage)
                 basalt::log::warn("basalt mistral5", "no page-locked RAM (%.0f MiB) for the card's reads of the file's experts: "
-                                  "the CPU computes them", (double) bytes / 1048576.0);
+                                  "the CPU computes them", (double) places * (double) p.blob_bytes / 1048576.0);
         }
     }
     if (!p.place(nullptr, err) || cudaDeviceSynchronize() != cudaSuccess) {
@@ -493,9 +493,6 @@ std::unique_ptr<TierExperts> TierExperts::make(const Mistral5Model& m, core::Exp
 
 bool TierExperts::off_card() const { return impl_->off; }
 int TierExperts::stage_groups() const { return impl_->stage ? impl_->stage->slots() : 0; }
-uint64_t TierExperts::stage_bytes(uint64_t slot_bytes) {
-    return core::current_device_integrated() ? slot_bytes * (uint64_t) ExpertStage::kSlots : 0;
-}
 
 const unsigned long long* TierExperts::staged_tab(int l, int rows, const int32_t* ids, cudaStream_t stream) {
     Impl& p = *impl_;

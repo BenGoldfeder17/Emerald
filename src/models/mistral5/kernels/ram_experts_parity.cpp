@@ -29,6 +29,14 @@ namespace m5 = basalt::models::mistral5;
 
 namespace {
 
+// The places of a start: a 4-slot laptop's windows have 160 pairs, an expert is 3.2 MiB.
+constexpr uint64_t kGiB = 1ull << 30, kBlobSize = 3342336;
+static_assert(m5::ExpertStage::places(6 * kGiB, kBlobSize, 160, 512) == 160);
+static_assert(m5::ExpertStage::places(2 * kGiB, kBlobSize, 160, 512) == 80);
+static_assert(m5::ExpertStage::places(kGiB / 2, kBlobSize, 160, 512) == 64);
+static_assert(m5::ExpertStage::places(64 * kGiB, kBlobSize, 1280, 512) == 512);
+static_assert(m5::ExpertStage::places(0, kBlobSize, 1280, 512) == 160);
+
 constexpr int kNE = 512, kK = 10, kLT = 768, kF = 4096, kMaxRows = 16, kPairs = kMaxRows * kK;
 
 void ck(cudaError_t e, const char* what) {
@@ -284,6 +292,41 @@ int run(bool bench) {
                 std::printf("BENCH rows %2d experts %3d %-14s %8.1f us  %6.1f GB/s\n", rows, rows * kK, m.name, us,
                             (double) rows * kK * (double) blob / us / 1e3);
             }
+    if (bench) {   // what a layer pays for visits it could have needed and did not
+        m5::MoeBell *bell = nullptr, *bell_dev = nullptr;
+        ck(cudaHostAlloc((void**) &bell, sizeof *bell, cudaHostAllocMapped), "bell");
+        ck(cudaHostGetDevicePointer((void**) &bell_dev, bell, 0), "bell");
+        *bell = m5::MoeBell{};
+        uint32_t* seq = device<uint32_t>(1);
+        unsigned long long *zero = nullptr, *zero_dev = nullptr, *staged = device<unsigned long long>(kNE);
+        ck(cudaHostAlloc((void**) &zero, (size_t) kNE * 8, cudaHostAllocMapped), "table");
+        ck(cudaHostGetDevicePointer((void**) &zero_dev, zero, 0), "table");
+        std::memset(zero, 0, (size_t) kNE * 8);
+        table(card);
+        for (int more : {0, 2, 7}) {
+            const auto layer = [&] {
+                const bk::PdlScope pdl(true, true);
+                launch(kMaxRows);
+                for (int i = 0; i <= more; ++i) {
+                    if (i == 0) m5::moe_staged(ids, kMaxRows, kK, kNE, tab, zero_dev, staged, st);
+                    else m5::moe_more(ids, kMaxRows, kK, kNE, 0, tab, zero_dev, bell_dev, seq, staged, st);
+                    {
+                        const bk::PdlScope plain(false);
+                        bk::moe_plan(ids, kMaxRows, kK, kNE, staged, ptr, start, ng, dst, tok, st);
+                    }
+                    bk::native_expert_grouped(L, ptr, start, ng, dst, tok, m5::ExpertStage::kSlots, kPairs, exq, scr, out, st, 2);
+                }
+            };
+            for (int i = 0; i < 4; ++i) layer();
+            ck(cudaStreamSynchronize(st), "sync");
+            const int iters = 200;
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < iters; ++i) layer();
+            ck(cudaStreamSynchronize(st), "sync");
+            std::printf("BENCH a layer of 16 rows, all on the card, %d further visits: %7.1f us\n", more,
+                        std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / iters);
+        }
+    }
     std::printf(bad ? "ram_experts_parity: %d FAILED\n" : "ram_experts_parity: ok\n", bad);
     return bad ? 1 : 0;
 }

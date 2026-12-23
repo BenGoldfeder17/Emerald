@@ -3,6 +3,7 @@
 // many as the rest of it holds and the others in RAM.
 #include "models/mistral5/model.hpp"
 
+#include "models/mistral5/expert_stage.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/session_internal.hpp"
@@ -496,8 +497,9 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     s.expert_cache = req.expert_cache;
     s.resident_budget = req.resident_budget;
     // the places a window's file experts pass through (TierExperts) are RAM of the same budget
-    if (const uint64_t places = req.gpus.cards.size() <= 1 ? TierExperts::stage_bytes(slot) : 0; s.resident_budget > 2 * places)
-        s.resident_budget -= places;
+    stage_places_ = req.gpus.cards.size() <= 1 && core::current_device_integrated()
+                        ? ExpertStage::places(req.resident_budget, slot, window_rows() * g.n_used, g.n_expert) : 0;
+    if (const uint64_t bytes = (uint64_t) stage_places_ * slot; s.resident_budget > 2 * bytes) s.resident_budget -= bytes;
     s.pool_workers = req.pool_workers;
     s.pool_affinity = req.pool_affinity;
     s.pool_affinity_given = req.pool_affinity_given;

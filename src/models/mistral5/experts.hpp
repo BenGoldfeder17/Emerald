@@ -79,8 +79,6 @@ public:
     int more_visits(int rows) const;
     const unsigned long long* more_tab(int l, int rows, const int32_t* ids, cudaStream_t stream);
     void end_layer(int l, cudaStream_t stream);
-    /// RAM the visits' places take (ExpertStage), 0 on a card with memory of its own.
-    static uint64_t stage_bytes(uint64_t slot_bytes);
     /// Once the window is launched: the window before's choices through the tier's lookups and promotions, then each
     /// layer's queued copies go out behind its event.
     void issue_copies();

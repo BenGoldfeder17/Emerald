@@ -122,10 +122,11 @@ If the startup log shows expert homes on the main card and long prompts fall bac
 - **Decode:** the card computes its resident experts from a table of their weights. Rows routed to the CPU pool go
   through mapped memory while the card computes its own. When there is room for copies, experts a conversation keeps
   routing to can replace cached copies of experts it stopped using.
-- **Decode on one memory:** the RTX Spark N1X's GPU reads Windows' RAM as fast as its own share, so there the card computes
-  every expert. Those in the RAM tier are read where they are. One that only the SSD holds is first copied to one of 64
-  page-locked places (204 MiB, part of `--resident-budget-gib`). A layer that needs more than 64 such experts at once, which only a
-  window of seven rows or more can, asks for the next ones as soon as it has computed the first. The CPU pool computes experts only when
+- **Decode on one memory:** the RTX Spark N1X's GPU reads page-locked Windows RAM itself (130 to 160 GB/s, its own share 230 to 270), so there the card computes
+  every expert. Those in the RAM tier are read where they are. One that only the SSD holds is first copied to a
+  page-locked place. With `--resident-budget-gib 6` there are 160 of them (510 MiB), one for each expert a window of 16 rows can name. They
+  are part of `--resident-budget-gib` and take at most an eighth of it, but never fewer than 64 places. A layer that needs more
+  such experts than there are places asks for the next ones as soon as it has computed the first. The CPU pool computes experts only when
   Windows does not lock the memory for the places; the log warns then.
 - **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card
   two layers ahead of the products. Experts on a second card travel directly when peer access and a test copy succeed,

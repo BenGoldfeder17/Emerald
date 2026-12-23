@@ -18,8 +18,17 @@ namespace basalt::models::mistral5 {
 
 class ExpertStage {
 public:
-    static constexpr int kSlots = 64;     ///< experts a visit copies; a layer that needs more takes several visits
+    static constexpr int kSlots = 64, kMostSlots = 160;   ///< places at least, and at most without a RAM budget
     static constexpr int kHelpers = 5;    ///< copying threads beside the doorbell's
+
+    /// The places for windows of `pairs` (row, slot) pairs within a RAM budget (0: none): one a pair where an eighth of the
+    /// budget holds them. Every further visit a window could need costs its launches, needed or not (0.15 ms a layer on the N1X).
+    static constexpr int places(uint64_t budget, uint64_t slot_bytes, int pairs, int n_expert) {
+        const uint64_t room = budget && slot_bytes ? budget / 8 / slot_bytes : (uint64_t) kMostSlots;
+        const int most = pairs < n_expert ? pairs : n_expert;
+        const int n = room < (uint64_t) most ? (int) room : most;
+        return n > kSlots ? n : kSlots;
+    }
 
     ~ExpertStage();
     /// Places for `slots` blobs of `slot_bytes` each; null when the RAM cannot be page-locked for the card.
