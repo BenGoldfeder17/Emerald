@@ -57,10 +57,13 @@ endif()
 
 # Every test is registered through one of these so it carries a label: `cpu` tests run with no GPU or driver present,
 # `gpu` tests need a device. `ctest -L cpu` is what the hosted CI runs.
+# A test that lacks what it needs (a GPU, a pack) exits 77: every test takes that as its skip code, so ctest reports it as
+# skipped, not as failed.
 function(_basalt_labelled_test label)
   add_test(${ARGN})
   cmake_parse_arguments(_t "" "NAME" "" ${ARGN})
   set_property(TEST ${_t_NAME} APPEND PROPERTY LABELS ${label})
+  set_property(TEST ${_t_NAME} PROPERTY SKIP_RETURN_CODE 77)
 endfunction()
 function(basalt_cpu_test)
   _basalt_labelled_test(cpu ${ARGN})
