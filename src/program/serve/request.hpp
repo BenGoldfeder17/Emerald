@@ -167,6 +167,12 @@ protected:
     /// The tail checkpoints before the turn's (--prompt-cache-tail, prompt_parts.hpp tail_boundaries), shortest first.
     std::vector<int64_t> tail_at{};
     bool tail_part(int64_t to) const { return std::find(tail_at.begin(), tail_at.end(), to) != tail_at.end(); }
+    /// Those of the root and the picture's edges that the model keeps inside the read, which does not stop there (kept_inside).
+    std::vector<int64_t> keep_at{};
+    /// Where the prompt's last picture ends (0: none).
+    int64_t pictures_end{};
+    /// The model's fewest rows for that (ModelSession::prefill_keep_rows; 0: it stops at every checkpoint).
+    virtual int64_t keep_rows() const { return 0; }
     /// Whether the read stops at `to` with a conversation checkpoint: the root, either edge of the last picture, a tail
     /// checkpoint, the turn.
     bool part_checkpoint(int64_t to) const {

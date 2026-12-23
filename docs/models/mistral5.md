@@ -59,31 +59,41 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 
 ## Prompt and decode
 
-- **Prompt:** a long read runs in chunks of up to 16,384 rows, a short one in decode windows. A chunk copies every expert the card
-  lacks onto it, once and whatever its length, so it pays from 33 rows with every expert on the card, from 321 with some in RAM and
-  from 1,001 with some on the SSD (the file tier; a picture's rows from 513). On the RTX Spark N1X, with 130 to 210 of a layer's 512 experts on the SSD, a read in one
-  chunk takes 13 to 14 s to its first token at any length up to a pass, and one in windows 1.3 s and 13 ms a token on
-  text it has not seen: the same at about 940 tokens. A picture's rows go to experts that text does not keep near: about 29 ms a row
-  in windows at first sight. Up to three chunks share a pass (fewer when the card has no room for the extra chunks'
+- **Prompt:** a long read runs in chunks of up to 16,384 rows, a short one in decode windows. A chunk copies the experts the card
+  lacks onto it once, so it pays from 33 rows with every expert on the card, from 321 with some in RAM and from 97 with some on the SSD (the
+  file tier), where a chunk of up to 4,096 rows reads only the experts its rows choose: 1,150 to 3,850 of some 5,500 for 170 to
+  2,400 tokens on the RTX Spark N1X. A read in windows brings them in one after the other as its tokens need them, at about 13 ms a
+  token on text it has not seen. Up to three chunks share a pass (fewer when the card has no room for the extra chunks'
   residual streams, about 0.56 GiB each, or when a full chunk cannot fit and smaller chunks share it). Each layer stages its experts
   once for the pass while each chunk keeps its own residual streams and positions. A short rest behind the last full chunk stays on
   the decode windows.
-  With experts on the SSD a pass is up to eight chunks of 4,096 rows: one reading of the experts for 32,768 rows. With no other request
-  running, a longer read goes in parts of that size from where it starts, between which a shorter request may take its turn. Beside running
-  requests a read of up to 32,768 rows is one part, for which they wait, and a longer one goes in parts of 16,384. A rest of up to
-  1,000 rows is read with the part before it.
+  With experts on the SSD a pass is up to eight chunks of 4,096 rows: one reading of the experts for 32,768 rows. A longer read goes in
+  parts of that size from where it starts, between which a shorter request may take its turn. Where the card has no room for eight
+  chunks' streams the parts are shorter, and conversations idle for a while leave the card for them first. A rest of up to 96 rows is
+  read with the part before it.
   The MXFP8 projections are W8A8 products on the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32 values); the experts are grouped by expert on the
   int8 tensor cores against their MXFP4 bytes in place; the DeltaProduct state is kept as the rows go.
 - **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): the running state is also kept shortly before the end of a prompt,
-  so another chat with the same document and another question reads only what follows. A read in decode windows of 512 rows or more
-  stops for it at the last two multiples of 256. A read in chunks does not stop, because a stop costs one more pass over the
-  experts off the card: it keeps the state 256 rows before the prompt's end and, from 8,192 fresh rows, 2,048 rows before it for longer
-  questions. Inside the chunk that holds such a point only the DeltaProduct scan runs in parts, and the read gives the same bits as
+  so another chat with the same document and another question reads only what follows. A read of 256 rows or more does not stop
+  for it, because a stop costs one more pass over the experts off the card: it keeps the state 64 rows before the prompt's end, from
+  where windows read a short question, and a second one for a longer question: 256 rows before the end from 512 fresh rows, 2,048
+  from 8,192. The end of a long system prompt (`--prompt-cache-root`) and a picture's edges are kept the same way, without a stop. Inside
+  the chunk that holds such a point only the DeltaProduct scan runs in parts, and the read gives the same bits as
   without it (checked on whole prompts of 899 to 22,222 tokens). Each point is 30 MiB, in the checkpoint pool and in every copy of
   the conversation in RAM or on disk; where the card has no room for it the read goes on without.
-  An answer that goes on from a checkpoint reads the rest in decode windows where a whole read used chunks. The two round differently,
-  so its wording can differ. When more than 1,000 rows follow the checkpoint (a question longer than about 750 tokens, or a
-  change further up), they cost a pass over the experts.
+  An answer that goes on from a checkpoint reads the rest in other chunks, or in decode windows, than a whole read did. They round
+  differently, so its wording can differ.
+- **Beside running requests:** the other replies write inside a pass, between its chunks and while the SSD reads. They get about a third
+  of the time of a read that takes several parts and a fifth of a shorter one's (`--exp read_turn_ms=0`: they wait for the end of each
+  part). The pass keeps its buffers and its staging meanwhile, so nothing is read twice; the experts keep their places until it is over, and
+  the read's bits are those of a read alone. Two replies streaming while a prompt is read, on the N1X laptop at the shipped preset, one run each:
+
+  | Prompt, tokens | Longest pause of the replies | First token of the prompt's answer | Both replies meanwhile, tokens a second |
+  | ---: | ---: | ---: | ---: |
+  | 665 | 0.8 s (4.0 waiting for the read) | 4.6 s (4.1) | 5 (2) |
+  | 2,069 | 0.8 s (4.9) | 5.6 s (5.0) | 7 (2) |
+  | 62,020 | 0.8 s (10.1) | 43.9 s (53.3; alone 29 to 34) | 12 (11) |
+
 - **Between requests:** with two or more slots a request also goes on from a checkpoint in another slot, even while that slot writes:
   the cells before a checkpoint never change, and the card copies them (2 to 5 ms for 500 to 9,000 rows, longer when a running window is waited for). With the experts held in place a
   copied start gives the same bits as going on in the slot that read it.
@@ -91,13 +101,13 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 
   | Document, tokens | First question | Second question |
   | ---: | ---: | ---: |
-  | 612 | 10.5 | 0.6 to 1.0 |
-  | 666 | 7.5 | 0.8 to 0.9 |
-  | 754 | 12.2 | 2.0 to 2.6 |
-  | 1,123 | 13.3 | 3.9 to 5.0 |
-  | 8,433 | 14.7 | 4.9 |
-  | 19,978 | 17.9 | 4.3 |
-  | 50,956 | 38.8 | 4.0 |
+  | 635 | 3.8 | 1.1 |
+  | 980 | 3.8 | 1.0 |
+  | 2,145 | 4.6 | 1.6 |
+  | 9,130 | 7.9 | 1.9 |
+  | 56,575 | 27.2 | not measured with the checkpoint 64 rows back |
+
+  The second question had fewer than 64 tokens here. A longer one starts from the second checkpoint and takes a pass, 2.5 to 3.3 s.
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
@@ -120,7 +130,10 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   through mapped memory while the card computes its own. When there is room for copies, experts a conversation keeps
   routing to can replace cached copies of experts it stopped using.
 - **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card
-  two layers ahead of the products. Experts on a second card travel directly when peer access and a test copy succeed,
+  two layers ahead of the products. Those only the pack holds are read around the file cache into 204 MiB of page-locked RAM first,
+  neighbours in the file as one read, because Windows runs such reads of a mapped file one at a time (`core::BankReads`): 3.4 to
+  3.6 GB/s here. A pass of several chunks reads all of them ahead, 17 GiB in 5 to 6 s; a pass of one chunk waits for each layer's router and reads
+  the experts it chose, the likeliest already on their way. The log says what a pass read. Experts on a second card travel directly when peer access and a test copy succeed,
   otherwise through a page-locked host buffer. The expert hidden rows reuse the mixer's projection buffer, and DeltaProduct and
   sparse attention share scratch because only one runs in each block. The buffers and staging can borrow VRAM from
   cached copies until decode starts. Expert homes stay in place. If even a 512-row chunk cannot fit, the engine
@@ -169,6 +182,20 @@ weights (3.1 GiB) into page-locked RAM ([when they leave it](../running.md#visio
 when the answer starts. `--vision cpu` and a GPU number (the sidecar) are refused; without `--vision` a request with an image
 gets a 400. A picture is read at its own aspect ratio, up to 1,540 pixels a side, one row of the model's width for each 28 x 28
 pixel cell, so a 448 x 336 picture is 192 rows plus 12 line breaks, and a 1,316 x 1,080 one about 1,900.
+
+A picture is read in one pass with the text around it, and so are several pictures. On the N1X laptop with `resident-budget-gib` 2, seconds to
+the first word of the reply (one run each):
+
+| New in the prompt | Tokens read | Seconds |
+| --- | ---: | ---: |
+| the first request after a start: a system prompt and a picture of 1,024 x 640 | 3,329 | 7.7 |
+| a picture of 1,024 x 640 behind that system prompt | 889 | 4.7 |
+| a picture of 1,920 x 1,200 behind it | 1,977 | 6.5 |
+| a picture of 1,920 x 1,200 alone | 1,992, 1,988 | 6.8, 6.1 |
+| three pictures of 1,024 x 640 | 2,652 | 7.1 |
+| another question about a picture already read | 9 | 0.7 |
+
+Of the 6 to 7 seconds for a large picture the encoder takes 1.1 to 1.2, the experts from the SSD about 4.
 
 Checked on a short set of pictures (shapes and colours, printed text, a chart, a CPU graph, a diagram, a 56-pixel square): every
 answer names what the picture shows; two pictures in one turn keep their order; a picture in an earlier turn is answered from two

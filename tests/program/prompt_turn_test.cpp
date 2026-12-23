@@ -1,0 +1,205 @@
+// tests/program/prompt_turn_test.cpp - a prompt read beside a running slot by a session whose pass takes long and lets the slot's
+// windows run inside it (PrefillRequest::others_turn): when they run, how the read is cut, and how it ends when one fails.
+// CPU only: a session that takes its time and records what runs.
+#include "session_runtime.hpp"
+
+#include "basalt/core/conversation_cache.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using namespace basalt::program::serve;
+
+namespace {
+
+int g_fail = 0;
+#define CHECK(c)                                                                         \
+    do {                                                                                 \
+        if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_fail; } \
+    } while (0)
+
+constexpr int32_t kEos = 2;
+using Span = std::pair<int64_t, int64_t>;   // from, to
+using Spans = std::vector<Span>;
+
+struct Log {
+    Spans parts;                      // the reader's calls
+    std::vector<int> turns;           // [call] how often a turn was offered
+    std::vector<int> inside;          // [call] the writer's windows inside it
+    std::vector<int> behind;          // [call] ... and after it, up to the next one
+    bool reading = false;
+    bool ended_early = false;         // a turn failed, and the read ended
+    int fail_at = -1;                 // the writer's window that fails
+    int windows = 0;
+};
+
+struct FakeSession final : basalt::model::ModelSession {
+    Log& log;
+    bool writer;
+    int steps = 0;                    // the pieces of 30 ms of a call
+    int between = 0;                  // the parts beside running slots (0: the grid's, with a turn between two)
+    bool asks = true;                 // it lets the windows in
+    FakeSession(Log& l, bool w) : log(l), writer(w) {}
+
+    int prefill_window_rows() const override { return 16; }
+    int prefill_beside_rows() const override { return 1 << 30; }
+    int prefill_between_rows() const override { return between; }
+    int prefill_rest_rows() const override { return 2; }
+    int64_t prefill_first_turn_rows() const override { return 1000; }
+    size_t running_bytes() const override { return 16; }
+    basalt::model::Result set_logit_bias(const float*) override { return {}; }
+    basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest& r) override {
+        log.parts.push_back({r.pos, r.pos + r.n_tokens});
+        log.turns.push_back(0), log.inside.push_back(0), log.behind.push_back(0);
+        log.reading = true;
+        for (int i = 0; i < steps; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            if (!asks || !r.others_turn) continue;
+            ++log.turns.back();
+            if (r.others_turn(false) == basalt::model::OthersTurn::Failed) {
+                log.ended_early = true;
+                break;
+            }
+        }
+        log.reading = false;
+        return {};
+    }
+    basalt::model::Result running_state(int64_t, bool, basalt::core::RunningState&) override {
+        return {basalt::model::Status::NotImplemented, "a test keeps no state"};
+    }
+    basalt::model::Result decode_window(const basalt::model::DecodeRequest& r) override {
+        if (r.next_token) *r.next_token = writer ? 9 : kEos;
+        if (r.row_tokens) std::fill_n(r.row_tokens, r.n_tokens, writer ? 9 : kEos);
+        if (!writer) return {};
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if (log.windows++ == log.fail_at) return {basalt::model::Status::Error, "a window that fails"};
+        if (!log.parts.empty()) ++(log.reading ? log.inside : log.behind).back();
+        return {};
+    }
+};
+
+struct FakeModel final : basalt::model::LoadedModel {
+    basalt::model::ModelDesc d{};
+    FakeModel() {
+        d.n_vocab = 64;
+        d.n_embd = 4;
+    }
+    const basalt::model::ModelDesc& desc() const override { return d; }
+    basalt::model::Result plan(const basalt::model::LoadRequest&, basalt::core::LoadPlan&,
+                               std::vector<std::unique_ptr<basalt::model::ModelSession>>&) override { return {}; }
+    basalt::model::Result attach(const basalt::model::LoadRequest&,
+                                 std::vector<std::unique_ptr<basalt::model::ModelSession>>&) override { return {}; }
+};
+
+struct Harness {
+    basalt::program::CommonOptions opts;
+    basalt::core::ModelFile model_file;
+    std::string err;
+    basalt::model::Started started;
+    Log log;
+    FakeSession* reader = nullptr;
+    std::unique_ptr<SessionRuntime> rt;
+
+    explicit Harness(bool writing) {
+        opts.max_context = 4096;
+        opts.batch = 2;
+        opts.prompt_cache = 8;
+        opts.prompt_cache_tail = 0;
+        opts.prompt_cache_root = 0;
+        opts.conversation_cache_prefault_mib = 0;
+        opts.suffix_draft = 0;
+        opts.eos_ids = {kEos};
+        started.model = std::make_unique<FakeModel>();
+        auto r = std::make_unique<FakeSession>(log, false);
+        reader = r.get();
+        started.sessions.push_back(std::move(r));
+        started.sessions.push_back(std::make_unique<FakeSession>(log, true));
+        rt = std::make_unique<SessionRuntime>(opts, model_file, err, started);
+        CHECK(rt->init_before_input() == 0);
+        if (!writing) return;
+        auto& sl = rt->bs[1];   // a reply in the middle
+        sl.active = true;
+        sl.ids = {1, 5, 6, 7, 8};
+        sl.x = 9, sl.p = 5;
+        sl.produced = 20, sl.max_new = 3000;
+        sl.t0 = Clock::now();
+    }
+
+    Flow read(int tokens) {
+        std::string ids = "1";
+        for (int i = 1; i < tokens; ++i) ids += "," + std::to_string(30 + i % 7);
+        rt->admit_slot = 0;
+        rt->admit_max_new = 1;
+        rt->line = "GEN 1 " + ids;
+        SessionRequest req(*rt);
+        return req.execute();
+    }
+};
+
+int sum(const std::vector<int>& v) {
+    int n = 0;
+    for (const int x : v) n += x;
+    return n;
+}
+
+}  // namespace
+
+int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    {   // the running reply writes inside the read: a turn after every 60 ms, and the read is not cut for it
+        Harness h(true);
+        h.reader->steps = 24, h.reader->between = 64;
+        CHECK(h.read(41) == Flow::next);
+        CHECK(h.log.parts == Spans({{0, 40}}));
+        CHECK(h.log.turns.size() == 1 && h.log.turns[0] == 24);
+        CHECK(sum(h.log.inside) >= 6);
+        CHECK(!h.log.ended_early);
+    }
+    {   // parts of 64 rows beside a running slot, a rest of up to 2 with the part before it; after a part with turns in it the next one follows
+        Harness h(true);
+        h.reader->steps = 12, h.reader->between = 64;
+        CHECK(h.read(64 + 64 + 2 + 1) == Flow::next);
+        CHECK(h.log.parts == Spans({{0, 64}, {64, 130}}));
+        CHECK(h.log.inside.size() == 2 && h.log.inside[0] >= 1 && h.log.inside[1] >= 1 && h.log.behind[0] == 0);
+    }
+    {   // a session that lets nobody in keeps its grid, and the slot's turn between two parts
+        Harness h(true);
+        h.reader->steps = 1, h.reader->asks = false;
+        CHECK(h.read(33) == Flow::next);
+        CHECK(h.log.parts == Spans({{0, 16}, {16, 32}}));
+        CHECK(sum(h.log.inside) == 0 && h.log.behind.size() == 2 && h.log.behind[0] >= 1);
+    }
+    {   // nobody writes: no turn is offered
+        Harness h(false);
+        h.reader->steps = 8;
+        CHECK(h.read(33) == Flow::next);
+        CHECK(sum(h.log.turns) == 0 && h.log.windows == 0);
+    }
+    {   // a window that fails inside the read ends it, and the engine
+        Harness h(true);
+        h.reader->steps = 60, h.reader->between = 64;
+        h.log.fail_at = 1;
+        CHECK(h.read(41) == Flow::error);
+        CHECK(h.log.ended_early && h.log.turns.back() < 60);
+    }
+    {   // a stopped reply ends at its next turn, and the read goes on without one
+        Harness h(true);
+        h.reader->steps = 24, h.reader->between = 64;
+        h.rt->in_lines.push_back("BSTOP 1");
+        CHECK(h.read(41) == Flow::next);
+        CHECK(!h.rt->bs[1].active && h.log.windows == 0 && !h.log.ended_early);
+    }
+
+    if (g_fail) {
+        std::printf("%d failures\n", g_fail);
+        return 1;
+    }
+    std::printf("prompt_turn_test: ok\n");
+    return 0;
+}

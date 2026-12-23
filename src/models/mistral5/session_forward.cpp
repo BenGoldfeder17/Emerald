@@ -149,9 +149,12 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
         }
     } else {
         gdp_conv_prep(w.proj, P, b.gdp.conv, cst, rows, s, w.conv, nullptr, ab, lab, b.gdp.a_log, b.gdp.dt_bias, stream_);
+        const auto taps_at = [&](int j) { return (float*) (keep_to_[j] + gs_bytes()) + (size_t) b.state * (s.conv - 1) * cc; };
+        for (int j = 0; j < keep_n_ && keep_rows_[j] < s.conv - 1; ++j)   // so early in the chunk that taps before it stay in the history
+            cudaMemcpyAsync(taps_at(j), cst, (size_t) (s.conv - 1) * cc * 4, cudaMemcpyDeviceToDevice, stream_);
         gdp_conv_commit(w.proj, P, 0, cst, 1, rows, s, stream_);
         gdp_gram(w.conv, ab, lab, rows, s, stream_);
-        if (keep_n_ > 0) {   // tail checkpoints inside the chunk: split the scan in ascending row order (the same bits)
+        if (keep_n_ > 0) {   // checkpoints inside the chunk: split the scan in ascending row order (the same bits)
             const float* prev_st = st;
             int prev_row = 0;
             for (int j = 0; j < keep_n_; ++j) {
@@ -159,8 +162,7 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
                 float* const to = (float*) keep_to_[j] + (size_t) b.state * sf;
                 gdp_scan_prompt(w.conv + (size_t) prev_row * cc, ab + (size_t) prev_row * lab, lab, prev_st, to,
                                 k - prev_row, s, w.go + (size_t) prev_row * s.heads * kGdpV, stream_);
-                gdp_conv_commit(w.proj, P, 0, (float*) (keep_to_[j] + gs_bytes()) + (size_t) b.state * (s.conv - 1) * cc,
-                                1, k, s, stream_);
+                gdp_conv_commit(w.proj, P, 0, taps_at(j), 1, k, s, stream_);
                 prev_st = to;
                 prev_row = k;
             }

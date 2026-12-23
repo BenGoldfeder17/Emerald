@@ -46,7 +46,10 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
         bool short_pool = false;
         std::string e;
         const uint64_t prompt_room = m_.prompt_room();   // read again each attempt: ending the prompt frees its buffers
-        if (pk_.back(positions, pool, stream_, short_pool, e, tier->free_floor() + prompt_room)) break;
+        // inside another session's read a window needs a page or two while the read's buffers fill the card: half the reserve is
+        // enough room beside them, and nothing may be lent for more
+        const uint64_t floor = prompt_->aside ? tier->free_floor() / 2 : tier->free_floor() + prompt_room;
+        if (pk_.back(positions, pool, stream_, short_pool, e, floor)) break;
         bool pool_short = false;
         {
             const std::lock_guard<std::mutex> lk(pool.mu);
@@ -57,7 +60,7 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
             err = "the caches cannot grow to " + std::to_string(positions) + " positions: " + e;
             return false;
         }
-        if (tier->frozen() || attempt == 3) {
+        if (tier->frozen() || prompt_->aside || attempt == 3) {
             if (lent && !take_back(err)) return false;
             refused = true;
             size_t fr = 0, tot = 0;
@@ -162,8 +165,10 @@ void Session::keep_here(int i, int64_t pos) {
 std::vector<int64_t> Session::tail_kept() const {
     std::vector<int64_t> out;
     if (stale_ || prompt_->kept_by != this) return out;
-    for (int i = PromptPath::kKept - 1; i >= 0; --i)   // the pass's start before the point inside it
-        if (const int64_t p = prompt_->kept(i).pos; p > 0 && (out.empty() || p > out.back())) out.push_back(p);
+    for (int i = 0; i < PromptPath::kKept; ++i)
+        if (const int64_t p = prompt_->kept(i).pos; p > 0) out.push_back(p);
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
 
