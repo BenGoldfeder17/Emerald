@@ -762,6 +762,8 @@ function Test-OurProcess([int]$Id) {
 # that program's place there.
 function Get-PortUser([string]$HostName, [int]$Number, [switch]$Any) {
     $taken = Test-PortTaken $HostName $Number
+    # Somebody may have it for a moment only: another check like this one, or a program that is just ending.
+    for ($i = 0; $taken -and $i -lt 3; $i++) { Start-Sleep -Milliseconds 200; $taken = Test-PortTaken $HostName $Number }
     if (-not $taken -and -not $Any) { return $null }
     # A socket with no peer, not one in the state Listen: Windows build 28000 reports a listener's state as one thing or another.
     $ids = @()
@@ -782,7 +784,7 @@ function Get-PortUser([string]$HostName, [int]$Number, [switch]$Any) {
 # The first of the twenty ports above $Number that can be listened on, leaving out $Not; 0 when none can.
 function Find-FreePort([string]$HostName, [int]$Number, [int]$Not = 0, [switch]$Any) {
     for ($n = $Number + 1; $n -le [Math]::Min($Number + 20, 65535); $n++) {
-        if ($n -ne $Not -and (Get-PortUser $HostName $n -Any:$Any) -eq $null -and -not (Test-PortTaken $HostName $n)) { return $n }
+        if ($n -ne $Not -and -not (Test-PortTaken $HostName $n) -and (Get-PortUser $HostName $n -Any:$Any) -eq $null) { return $n }
     }
     return 0
 }
