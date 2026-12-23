@@ -275,18 +275,18 @@ uint64_t shared_bytes(const Geometry& g, int64_t stage_cells, int sessions) {
     return attach_bytes(p, stage_cells, sessions) + 256 * kMiB;
 }
 
-namespace {
-
-// MuseGlimmerModel::stage_cells of a start that needs `need` of the card's `free_b` bytes without them: the context, where
-// a GiB is left past them and the slots' own buffers, so that they cost no start its context or its slots.
-int64_t stage_cells_of(const Pack& pack, KvType kv, int64_t context, bool vision, int sessions, uint64_t free_b, uint64_t need) {
+int64_t stage_cells_of(const Pack& pack, KvType kv, int64_t context, bool vision, int sessions, uint64_t free_b, uint64_t need,
+                       int64_t floor, const core::KvFloorShape& shape) {
     if (kv == KvType::F16) return 0;
     const auto at = [&](int64_t cells) { return attach_bytes(pack, cells, sessions) + vision_room(pack, vision, cells); };
-    const uint64_t slots = (uint64_t) std::max(sessions, 1) * kSessionOwn;
-    return need + (at(context) - at(0)) + slots + kGiB <= free_b ? context : 0;
+    const uint64_t slots = (uint64_t) std::max(sessions, 1);
+    uint64_t left = need + slots * kSessionOwn + kGiB;
+    if (floor != 0) {   // `need` counts one conversation of it, attach() leaves the slots' graphs out of its room
+        const uint64_t held = shape.plan.bytes(floor), one = shape.plan.conv(context);
+        left += (held > one ? held - one : 0) + slots * kSessionGraphs;
+    }
+    return left + (at(context) - at(0)) <= free_b ? context : 0;
 }
-
-}  // namespace
 
 model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPlan& reads, std::vector<std::unique_ptr<model::ModelSession>>&) {
     if (req.paths.empty()) return {model::Status::Error, "museglimmer: no model path"};
@@ -413,16 +413,16 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
     const auto need = [&] {
         return shared_bytes(g, stage_cells_, (int) n_sess) + spare + vision_extra + kSessionOwn + conv_bytes(g, want, kv_, has_drafter());
     };
-    stage_cells_ = 0;
-    stage_cells_ = stage_cells_of(pack_, kv_, want, req.vision, (int) n_sess, free_b, need());
-    vision_extra = vision_room(pack_, req.vision, stage_cells_);
-    pool_spares_ = {spare + vision_extra};
-    const uint64_t one_conv = need();
     const uint64_t gran = core::vmm::supported() ? core::vmm::granularity() : 0;
     if (req.kv_floor != 0 && gran == 0) return fail("--kv-pool " + core::kv_floor_text(req.kv_floor) + " needs the driver's virtual memory management");
     kv_floor_ = req.kv_floor;
     floor_shape_ = kv_floor_shape(pack_, kv_, want, (int) n_sess, has_drafter(), gran);
     floor_shapes_ = {floor_shape_};
+    stage_cells_ = 0;
+    stage_cells_ = stage_cells_of(pack_, kv_, want, req.vision, (int) n_sess, free_b, need(), kv_floor_, floor_shape_);
+    vision_extra = vision_room(pack_, req.vision, stage_cells_);
+    pool_spares_ = {spare + vision_extra};
+    const uint64_t one_conv = need();
     if (one_conv > free_b)
         return {model::Status::Error, core::refuse_settings("--max-context " + std::to_string(want) + " needs " + std::to_string(one_conv >> 20) +
                                                             " MiB, " + std::to_string(free_b >> 20) + " MiB available; lower --max-context")};
@@ -577,8 +577,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     const uint64_t n_sess = (uint64_t) std::max(req.sessions, 1);
     const bool drafter = req.draft && g.draft.layers > 0;
     const uint64_t conv = kSessionOwn + conv_bytes(g, want, kv, drafter);
-    const int64_t stage = stage_cells_of(pack, kv, want, req.vision, (int) n_sess, c.free > c.weights ? c.free - c.weights : 0,
-                                         shared_bytes(g, 0, (int) n_sess) + c.reserve + conv);
+    const uint64_t free_b = c.free > c.weights ? c.free - c.weights : 0;
+    const core::KvFloorShape shape = kv_floor_shape(pack, kv, want, (int) n_sess, drafter, core::vmm::supported() ? core::vmm::granularity() : 0);
+    const int64_t stage = stage_cells_of(pack, kv, want, req.vision, (int) n_sess, free_b, shared_bytes(g, 0, (int) n_sess) + c.reserve + conv,
+                                         req.kv_floor, shape);
     c.reserve = (uint64_t) reserve.mib * kMiB + vision_room(pack, req.vision, stage);
     const uint64_t shared = shared_bytes(g, stage, (int) n_sess);
     uint64_t need = shared + c.reserve + conv;
@@ -586,8 +588,6 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     c.kv_full = conv;
     for (int l = 0; l < g.n_layers; ++l)
         if (!g.swa[(size_t) l]) c.kv_per_token += 2 * cell_bytes(g, kv, false);
-    const uint64_t free_b = c.free > c.weights ? c.free - c.weights : 0;
-    const core::KvFloorShape shape = kv_floor_shape(pack, kv, want, (int) n_sess, drafter, core::vmm::supported() ? core::vmm::granularity() : 0);
     if (want < 1024 || (g.context_length > 0 && want > g.context_length)) {
         p.why = "--max-context " + std::to_string(want) + " is outside 1,024 .. " + std::to_string(g.context_length);
     } else if (c.weights > c.free) {

@@ -203,6 +203,11 @@ void pool_draft_rings(const Geometry& g, uint8_t* at, std::vector<uint16_t*>& dk
 /// Layers [l0, l1) only, and the fixed region only on the `main` card: a card of a split.
 core::KvFloorShape kv_floor_shape(const Pack& pack, KvType kv, int64_t context, int sessions, bool drafter, uint64_t gran,
                                   int l0 = 0, int l1 = -1, bool main = true);
+/// MuseGlimmerModel::stage_cells of a start on one card that needs `need` of its `free_b` bytes without them: the context,
+/// where a GiB is left past them, the slots' own buffers and the KV floor `floor` of `shape` (0: none) with the slots'
+/// window graphs, so that they cost no start its context, its slots or its floor. Else 0.
+int64_t stage_cells_of(const Pack& pack, KvType kv, int64_t context, bool vision, int sessions, uint64_t free_b, uint64_t need,
+                       int64_t floor, const core::KvFloorShape& shape);
 /// [split] A later card's device bytes beside its layers and pool: its forward scratch (no head) and its prompt path's
 /// buffers (session.cpp).
 uint64_t later_card_bytes(const Geometry& g, int sessions);

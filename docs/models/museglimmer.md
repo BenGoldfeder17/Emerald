@@ -89,7 +89,8 @@ quantized) and a tree window's kept path.
 
 The prompt path writes a layer's cells out as fp16 into the two buffers of its products' outputs. They hold 106,496 positions at no cost, and all
 of the context where the card has room for that with a GiB over: 152 MiB more at 262,144 positions, 920 MiB more at 1,048,576.
-Without the room the start keeps its context and its slots, and chunks past 106,496 positions read as slowly as in Emerald 1.2.0.
+A floor set with `--kv-pool` comes first. Without the room the start keeps its context, its slots and its floor, and chunks past
+106,496 positions read as slowly as in Emerald 1.2.0.
 
 ## Slots
 
