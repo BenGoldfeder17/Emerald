@@ -104,9 +104,10 @@ function Get-Context262($Model) {
     if ($Model.Share.SmallContext -and (Get-Fit $Model) -in "no", "tight") { return $Model.Share.SmallContext }
     return $Model.MaxContext
 }
-# Conversations at once: eight where eight full ones fit, else the four of every tested laptop.
+# Conversations at once: eight where eight full ones fit, else the four of every tested laptop. Eight take 0.7 to 1.6 GB more
+# of RAM, which a 64 GB laptop that gives 48 GB to the GPU does not have.
 function Get-MaxRunning($Model) {
-    if ((Get-ShareMiB) -ge $script:LargeShareMiB -and (Get-FullTalks $Model) -ge 8) { return 8 }
+    if ((Get-ShareMiB) -ge $script:LargeShareMiB -and $facts.RamBytes -ge 24GB -and (Get-FullTalks $Model) -ge 8) { return 8 }
     return 4
 }
 # What 1M of context changes: with a card for two whole conversations of 1M (eight of 262,144) the cache keeps 8 bits and the

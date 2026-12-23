@@ -101,7 +101,7 @@ worked out from the sizes in the engine's plan and were not tried on such a lapt
 
 | Setting | 64 GB laptop | Larger |
 | --- | --- | --- |
-| `max-running` | 4 | 8 where eight conversations of 262,144 tokens fit beside the whole model: Muse and Cascade-3 from 48 GB, Qwen4 from 60 GB. Mistral 5 stays at 4 |
+| `max-running` | 4 | 8 where eight conversations of 262,144 tokens fit beside the whole model: Muse and Cascade-3 from 48 GB, Qwen4 from 60 GB, each with 24 GB of RAM or more. It takes 0.7 to 1.6 GB of RAM. Mistral 5 stays at 4 |
 | `conversation-cache-mib` | 2048 | 4096 from 40 GB of RAM, 8192 from 56 GB |
 | `resident-budget-gib` (experts in RAM) | 6 | 12 from 40 GB of RAM, 24 from 56 GB |
 | `-Context 1m` for Qwen4 | `nvfp4` K/V, table on the SSD | `int8` K/V, and the engine places the table, from 60 GB |

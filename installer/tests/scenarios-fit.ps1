@@ -91,8 +91,10 @@ Scenario "share-first-run" {
     Install-On (New-Laptop 96 32) (@("-Models", "qwen4") + $link)
     Check "the first run on a large laptop writes its settings, not the shipped file's" ((Get-Entry "qwen4").'max-running' -eq 8 -and @((Get-Cfg).models).Count -eq 1)
     Check "and says nothing about an entry that is taken out" ($text -notmatch "its entry is taken out")
+    Install-On (New-Laptop 48 15) (@("-Models", "muse") + $link)
+    Check "48 GB of a 64 GB laptop leave Windows 16: Muse stays at four" ((Get-Entry "muse").'max-running' -eq 4)
     Install-On (New-Laptop 48 48) (@("-Models", "qwen4") + $link)
-    Check "48 GB: Qwen4 stays at four" ((Get-Entry "qwen4").'max-running' -eq 4 -and (Get-Cfg).engine.'conversation-cache-mib' -eq 4096)
+    Check "48 GB: Qwen4 stays at four" ((Get-Entry "qwen4").'max-running' -eq 4 -and (Get-Entry "muse").'max-running' -eq 8 -and (Get-Cfg).engine.'conversation-cache-mib' -eq 4096)
 }
 Scenario "share-one-million" {
     Install-On (New-Laptop 96 32) (@("-Models", "qwen4", "-Context", "1m") + $link)
