@@ -3,6 +3,7 @@
 #include "session_runtime.hpp"
 
 #include "basalt/core/checkpoint_pool.hpp"
+#include "basalt/core/lent_memory.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -136,6 +137,35 @@ void little_commit_charge() {
     CHECK(!h.rt->capture_admit(132 << 20, 4 * kGiB, &why) && !why.commit);
 }
 
+// Device memory lent until somebody wants it (the n-gram table's part) is charged to the commit charge too: a park that lacks
+// charge gets it from there, before a conversation is refused.
+void lent_memory_goes_first() {
+    using basalt::core::LentMemory;
+    using basalt::platform::commit_limited_memory;
+    constexpr uint64_t kGiB = 1ull << 30;
+    Harness h;
+    Alloc::set_growth({});
+    static uint64_t charge = 2 * kGiB;
+    static int asked = 0;
+    h.rt->host_memory = [] { return std::optional(commit_limited_memory(20 * kGiB, charge)); };
+    const uint64_t conversation = 3 * kGiB;
+    CHECK(!h.rt->capture_admit(conversation, 4 * kGiB));
+    int holder = 0;
+    LentMemory::get().set_holder([](void*, uint64_t bytes, basalt::core::LentAsk how) {
+        ++asked;
+        CHECK(how == basalt::core::LentAsk::Host && bytes > charge);
+        LentMemory::get().sub(bytes - charge);
+        charge = bytes;
+    }, &holder);
+    LentMemory::get().add(5 * kGiB);
+    CHECK(h.rt->capture_admit(1 * kGiB, 4 * kGiB) && asked == 0);   // it fits beside the lent memory
+    CHECK(h.rt->capture_admit(conversation, 4 * kGiB) && asked == 1);
+    CHECK(charge == conversation + kGiB / 2 && LentMemory::get().bytes() == 3 * kGiB + kGiB / 2);
+    CHECK(!h.rt->capture_admit(12 * kGiB, 4 * kGiB) && asked == 1);   // all of it would not be enough: none goes
+    LentMemory::get().clear_holder(&holder);
+    LentMemory::get().sub(LentMemory::get().bytes());
+}
+
 // Unused blocks and the encoder's weights go back at once under the RAM guard, the weights also when no picture comes.
 void given_back() {
     Harness h;
@@ -164,6 +194,7 @@ int main() {
     room_for_a_checkpoint();
     parks_leave_the_promise();
     little_commit_charge();
+    lent_memory_goes_first();
     given_back();
     std::printf("%s\n", g_fail == 0 ? "given_back_memory_test: PASS" : "given_back_memory_test: FAIL");
     return g_fail == 0 ? 0 : 1;
