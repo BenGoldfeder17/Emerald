@@ -17,7 +17,8 @@ check that both pages still render.
   `[Compacted context unavailable]` notice in the system prompt. Send readable conversation items too.
   A snapshot alone returns HTTP 400.
 - A `system` or `developer` message after the first keeps its role and its place on Qwen4, Muse Glimmer, Mistral 5 Nano and
-  Cascade-3, whose prompt formats take a system turn anywhere. On the other models it is sent as a user message in its place,
+  Cascade-3, whose prompt formats take a system turn anywhere, and on Qwen3.8-27B: its template refuses one, so the server
+  writes the turn in the model's own form. On the other models it is sent as a user message in its place,
   and so is one that holds a picture. `/v1/responses` joins the text ones at the very start into one.
 - On `/v1/messages`, a system message among the messages may say `"clear_at": "next_user_message"`: it is left out once a
   later user message (a tool result too) exists. The effort (`output_config`) and the tool changes such a message can carry
@@ -49,10 +50,10 @@ check that both pages still render.
   Not streamed, the cut call is left out (the Responses API lists it as an `incomplete` item). Streamed, pieces already sent
   cannot be taken back: they are a call whose arguments are not complete JSON. Do not run it.
 - A `json_schema` response format holds the answer to the schema's form, and the model reads the schema too, so that a field's
-  description, unit or format counts. Mistral 5 and Muse Glimmer state it where their templates put it; for Qwen4 and Cascade-3,
-  whose templates have no place for it, the server ends the system message with one line that holds it. It is part of the
+  description, unit or format counts. Mistral 5 and Muse Glimmer state it where their templates put it; for Qwen4, Cascade-3
+  and Qwen3.8-27B, whose templates have no place for it, the server ends the system message with one line that holds it. It is part of the
   prompt: it counts as input tokens, and a request that adds, drops or changes the schema in a running conversation reads that
-  conversation again. A `json_object` format states nothing on Qwen4, Cascade-3 and Muse Glimmer: say in your message what you want.
+  conversation again. A `json_object` format states nothing on Qwen4, Cascade-3, Qwen3.8-27B and Muse Glimmer: say in your message what you want.
 - The three routes answer on both listeners of `--web-port`, as `/health` does: the API's documentation belongs
   to the API's port.
 

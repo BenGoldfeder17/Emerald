@@ -22,6 +22,7 @@ from serve.frontend import ChatTemplate, anthropic_to_messages, images_of, mark_
 from serve.handler import serve
 from serve.models import deepseek41_encoding as enc
 from serve.models.deepseek41 import DeepSeek41, DeepseekTemplate
+from serve.models.qwen import Qwen as QwenDialect
 from serve.service import Service
 from serve.service_prompt import OMITTED_IMAGE
 from serve.util.text import ByteTokenizer
@@ -43,7 +44,7 @@ class Qwen:
     pad = "<|image_pad|>"
     quoted = "<|vision_start|><|image_pad|><|vision_end|>"
     result_open, result_close = "<tool_response>", "</tool_response>"
-    template = ChatTemplate.from_file(ROOT / "serve/chat_template.jinja")
+    template = QwenDialect().template((ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8"))
     service_args = {}
 
 

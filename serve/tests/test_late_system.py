@@ -17,6 +17,7 @@ from serve.frontend import ChatTemplate, TemplateRequestError, anthropic_to_mess
 from serve.models.mistral5 import Mistral5  # noqa: E402
 from serve.handler import serve  # noqa: E402
 from serve.models.museglimmer import MuseGlimmer  # noqa: E402
+from serve.models.qwen import Qwen  # noqa: E402
 from serve.router import Router  # noqa: E402
 from serve.tests.test_schema_shown import service  # noqa: E402
 
@@ -82,6 +83,39 @@ class SystemTurnAnywhere(unittest.TestCase):
         self.assertEqual([m["role"] for m in messages], ["system", "user", "assistant", "user"])
 
 
+class SystemTurnWhereTheTemplateRefusesOne(unittest.TestCase):
+    """Qwen3.8-27B: its template refuses a system message after the first. The server writes the turn in the model's own form
+    in its place, and changes nothing else of the prompt."""
+    SOURCES = (TEMPLATE.source, (Path(__file__).resolve().parent / "fixtures" / "qwen35_chat_template.jinja").read_text(encoding="utf-8"))
+    TOOL = {"name": "f", "description": "d", "parameters": {}}
+    CALL = {"role": "assistant", "content": "", "reasoning_content": "r1", "tool_calls": [{"function": {"name": "f", "arguments": {}}}]}
+
+    def test_a_conversation_without_a_later_one_is_the_templates_own(self):
+        result = {"role": "tool", "content": "R"}
+        for source in self.SOURCES:
+            ours, own = Qwen().template(source), ChatTemplate(source)
+            self.assertEqual(ours.source, source)
+            for messages, tools in ((HISTORY + [{"role": "user", "content": "3+3?"}], None), ([HISTORY[1], self.CALL, result], [self.TOOL])):
+                for kw in ({}, {"enable_thinking": False}, {"reasoning_effort": "low"}, {"preserve_thinking": False}):
+                    wrapped = [{"type": "function", "function": t} for t in tools] if tools else None
+                    self.assertEqual(ours.render(messages, tools=tools, **kw), own.render(messages, tools=wrapped, **kw))
+
+    def test_one_after_a_tools_result_leaves_the_thinking_of_the_turn(self):
+        # as a user message it was a new question, and the thinking of the calls before it was dropped
+        messages = [HISTORY[1], self.CALL, {"role": "tool", "content": "R"}, {"role": "system", "content": " Now OK. "}]
+        for source in self.SOURCES:
+            prompt = Qwen().template(source).render(messages, tools=[self.TOOL], preserve_thinking=False)
+            self.assertIn("r1", prompt)
+            self.assertIn("\n</tool_response><|im_end|>\n<|im_start|>system\nNow OK.<|im_end|>\n<|im_start|>assistant\n", prompt)
+
+    def test_where_it_cannot_be_one_it_is_the_users(self):
+        late = {"role": "system", "content": "S2"}
+        for source in self.SOURCES:                         # no user message: the template asks for one
+            self.assertIn("<|im_start|>user\nS2<|im_end|>", Qwen().template(source).render([HISTORY[0], late]))
+        silent = "{%- for m in messages %}{{ m.role }}:{{ m.content }};{% endfor %}"      # a template that says nothing about it
+        self.assertEqual(Qwen().template(silent).render([HISTORY[0], HISTORY[1], late]), "system:Be brief.;user:What is 2+2?;user:S2;")
+
+
 class SystemPromptAnywhere(unittest.TestCase):
     """Mistral 5's instruct tokenizer writes a system prompt wherever the conversation holds one, so a later one keeps its
     role. Left a user message, it was one turn with the user's own message beside it."""
@@ -138,9 +172,10 @@ class EveryModelAndRoute(unittest.TestCase):
     TURN = {"museglimmer": "<|start|>system<|message|>" + OK + "<|eot|><|start|>user<|message|>" + Q + "<|eot|>",
             "qwen4": "<|im_start|>system\n" + OK + "<|im_end|>\n<|im_start|>user\n" + Q + "<|im_end|>",
             "nemotronh": "<|im_start|>system\n" + OK + "<|im_end|>\n<|im_start|>user\n" + Q + "<|im_end|>",
+            "qwen35": "<|im_start|>system\n" + OK + "<|im_end|>\n<|im_start|>user\n" + Q + "<|im_end|>",
             "mistral5": "[SYSTEM_PROMPT]" + OK + "[/SYSTEM_PROMPT][INST]" + Q + "[/INST]"}
     USERS = {"museglimmer": "<|start|>user<|message|>", "qwen4": "<|im_start|>user\n", "nemotronh": "<|im_start|>user\n",
-             "mistral5": "[INST]"}
+             "qwen35": "<|im_start|>user\n", "mistral5": "[INST]"}
 
     @contextlib.contextmanager
     def serving(self, name):
