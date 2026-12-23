@@ -19,6 +19,9 @@ from serve.service import Service
 from serve.tests.test_server import CTX, RecordingEngine
 from serve.util.text import ByteTokenizer
 
+if os.name == "nt":
+    import _winapi
+
 DOC = "# Title\nintro words\n\n## Alpha\nalpha body zebra\n\n### Deep\ndeep body\n\n## Beta\nbeta body\n\n```\n# not a heading\n```\n"
 
 
@@ -84,7 +87,13 @@ class Index(unittest.TestCase):
         (self.base / "sub" / "b.md").write_text("# Other\n\nzebra zebra\n")
         (self.base / "community" / "c.md").write_text("# Hidden\nzebra\n")
         (Path(self.tmp.name) / "secret.md").write_text("# Secret\n")
-        (self.base / "link.md").symlink_to(Path(self.tmp.name) / "secret.md")
+        try:
+            (self.base / "link.md").symlink_to(Path(self.tmp.name) / "secret.md")
+            self.no_symlinks = None
+        except OSError as e:
+            if getattr(e, "winerror", None) != 1314:           # only Windows' missing privilege; anything else is an error
+                raise
+            self.no_symlinks = "symbolic links need a privilege this Windows account does not hold (WinError 1314)"
         self.idx = DocsIndex(self.base)
 
     def test_search_ranks_by_words_matched_and_heading_weight(self):
@@ -121,10 +130,31 @@ class Index(unittest.TestCase):
         self.assertEqual(e.exception.status, 404)
 
     def test_read_refuses(self):
-        for bad in ("../secret.md", "/etc/passwd", "a.txt", "", "link.md", "sub/../../secret.md", "community/c.md", "nope.md", "a.md\x00.md"):
+        for bad in ("../secret.md", "/etc/passwd", "a.txt", "", "sub/../../secret.md", "community/c.md", "nope.md", "a.md\x00.md"):
             with self.subTest(path=bad), self.assertRaises(DocsError) as e:
                 self.idx.read(bad)
             self.assertEqual(e.exception.status, 400)
+
+    def test_read_refuses_a_link_out(self):
+        if self.no_symlinks:
+            self.skipTest(self.no_symlinks)
+        with self.assertRaises(DocsError) as e:
+            self.idx.read("link.md")
+        self.assertEqual(e.exception.status, 400)
+
+    @unittest.skipUnless(os.name == "nt", "directory junctions are a Windows thing")
+    def test_a_junction_out_is_neither_read_nor_searched(self):
+        # a junction needs no privilege, and Python does not count it as a symbolic link
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "note.md").write_text("# Private\n\nwalrus\n")
+        junction = self.base / "out"
+        _winapi.CreateJunction(str(outside), str(junction))
+        self.addCleanup(os.rmdir, junction)                       # the link only, before the temporary folder goes
+        with self.assertRaises(DocsError) as e:
+            self.idx.read("out/note.md")
+        self.assertEqual(e.exception.status, 400)
+        self.assertEqual(self.idx.search("walrus"), [])
 
     def test_read_cap(self):
         (self.base / "big.md").write_text("# Big\n" + "x" * 40000)
