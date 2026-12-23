@@ -96,6 +96,11 @@ def trust() -> ssl.SSLContext | None:
     return context
 
 
+def read_json(url: str):
+    with urllib.request.urlopen(url, timeout=60, context=trust()) as r:
+        return json.load(r)
+
+
 def revision_files(repo: str, revision: str, folder: pathlib.Path) -> list[dict]:
     """The wanted files of the revision: [{path, size, sha256 or git}]. Kept in the folder, so that a complete download
     converts without a connection."""
@@ -103,8 +108,14 @@ def revision_files(repo: str, revision: str, folder: pathlib.Path) -> list[dict]
     key = f"{repo}@{revision}"
     url = f"{ENDPOINT}/api/models/{repo}/tree/{revision}?recursive=true"
     try:
-        with urllib.request.urlopen(url, timeout=60, context=trust()) as r:
-            tree = json.load(r)
+        try:
+            tree = read_json(url)
+        except OSError as e:                # a 403 is asked once more, as for a file
+            if not re.search(r"(?<![\w-])403(?![\w-])", str(e)):
+                raise
+            say(f"the file list was refused ({e}); asking once more")
+            time.sleep(RETRY_SECONDS)
+            tree = read_json(url)
         files = []
         for f in tree:
             path = f.get("path", "")
@@ -263,7 +274,7 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
         say(f"  {name}: going on at {gb(size_of(part))} of {gb(size)}")
     failures, best, whole, proxy = 0, size_of(part), False, proxy_environment(url)
     h = hasher_factory() if hasher_factory is not None and best == 0 else None
-    hashed = 0
+    hashed, refused = 0, 0
     while (pos := size_of(part)) < size:
         if pos != hashed:
             h = None
@@ -299,8 +310,16 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
             raise Stop(3, f"{name}: {PROXY_REFUSED}")
         if p.returncode == 60:
             raise Stop(3, f"{name}: {NOT_TRUSTED}")
-        if status and status[1] in ("401", "403", "404", "410"):
-            raise Stop(3, f"{name}: the server refused it (HTTP {status[1]}).")
+        # A 403, from the server or from a proxy asked for a tunnel, may be a signed address that ran out or a passing
+        # refusal: asked once more, as install.ps1 does for its downloads. Two in a row end it.
+        refused = refused + 1 if status and "403" in status.groups() else 0
+        if refused >= 2 or (status and status[1] in ("401", "404", "410")):
+            raise Stop(3, f"{name}: the server refused it (HTTP {403 if refused else status[1]}). What is here is kept; "
+                          "run this again to go on from there.")
+        if refused:
+            say(f"  {name}: refused (HTTP 403); asking once more")
+            time.sleep(RETRY_SECONDS)
+            continue
         if full or shutil.disk_usage(part.parent).free < 2 * CHUNK:
             raise Stop(5, f"{name}: writing failed at {gb(end)} ({full or why}); {gb(shutil.disk_usage(part.parent).free)} free. "
                           "What is here is kept.")
