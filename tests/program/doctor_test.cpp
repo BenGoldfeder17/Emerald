@@ -136,7 +136,7 @@ int main() {
         check(has(m, "\"driver\":null,\"gpus\":null") && has(m, "\"cublas\":null"), "json: a machine not queried is nulls");
         MachineReport no_video;
         no_video.findings = {check_video("", "", "no FFmpeg libraries found")};
-        check(has(machine_json(no_video), "{\"id\":\"video\",\"status\":\"warn\""), "json: video off is a warn check");
+        check(has(machine_json(no_video), "{\"id\":\"video\",\"status\":\"ok\""), "json: video off is no warning");
     }
     return failures != 0;
 }
