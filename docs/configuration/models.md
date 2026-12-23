@@ -64,8 +64,8 @@ A request's `model` is the alias or the file's name on every API, in any case as
 | Several, without one | 404 | 404 |
 
 Where another model answers for it, a misspelt name does not fail: the reply's `model`, always the name of the model that answered,
-and the home model's console line are the only signs. The installer's names are `Qwen4-35B-A3B`, `Qwen4-35B-A3B-abliterated`, `Muse-Glimmer-1.5-30B`, `Mistral-5-Nano-Preview`,
-`Nemotron-Labs-Cascade-3-30B-A3B` and `Qwen3.8-27B`; `/v1/models` lists those a server has.
+and the home model's console line are the only signs. The installer's names are `Qwen4-35B-A3B`, `Qwen4-35B-A3B-abliterated`, `Muse-Glimmer-1.5-30B`, `Mistral-5-Nano-Preview`
+and `Nemotron-Labs-Cascade-3-30B-A3B`; `/v1/models` lists those a server has.
 
 `/v1/models` shows `loaded`, `loading`, `unloaded` or `failed`. A checked model's row also names its context as `context_length`
 (beside `meta.n_ctx`) and the reasoning effort tiers its template takes as `reasoning.supported_efforts`, the two fields following

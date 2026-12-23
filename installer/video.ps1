@@ -12,7 +12,7 @@ $script:FFmpeg = @{
     Sha     = "91171f33f07b04caa67289f8b84f95f67f33ced6a508def30188d635eb081a8e"      # checksums.sha256 of that release says the same
     Files   = @("avutil-61.dll", "swresample-7.dll", "swscale-10.dll", "avcodec-63.dll", "avformat-63.dll")
 }
-$script:VideoModels = @("qwen4", "qwen4-abliterated", "muse", "qwen38-27b")
+$script:VideoModels = @("qwen4", "qwen4-abliterated", "muse")
 $script:VideoRecord = Join-Path $script:StateDir "ffmpeg.json"      # what the installer put into bin\, with its SHA-256
 $script:VideoProblem = ""
 
@@ -66,7 +66,7 @@ function Set-VideoTargets {
     if (@(Get-VideoItems $served | Where-Object { Test-Sees $_ }).Count -gt 0) { return }
     $can = @(Get-VideoItems $targets)
     if ($can.Count -eq 0) {
-        Say-Warn "-WithVideo: no model here reads video (Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 and Qwen3.8-27B do), so FFmpeg is not downloaded."
+        Say-Warn "-WithVideo: no model here reads video (Qwen4-35B-A3B, Qwen4 Abliterated and Muse Glimmer 1.5 do), so FFmpeg is not downloaded."
         $script:WithVideo = $false
         return
     }

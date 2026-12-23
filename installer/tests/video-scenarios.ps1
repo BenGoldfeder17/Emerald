@@ -114,9 +114,6 @@ Scenario "video-and-the-models" {
     Reset-Video
     Install (@("-Models", "qwen4,muse", "-WithVideo") + $link)
     Check "beside Qwen4, which sees already, Muse stays as it is" ($code -eq 0 -and (Get-Entry "qwen4").vision -eq "dynamic" -and (Get-Entry "muse").PSObject.Properties.Name -notcontains "vision" -and (Get-FFmpegFiles).Count -eq 6)
-    Reset-Video
-    Install (@("-Models", "qwen38-27b", "-WithVideo") + $link)
-    Check "Qwen3.8-27B reads video too" ($code -eq 0 -and (Get-Entry "qwen38-27b").vision -eq "dynamic" -and (Get-FFmpegFiles).Count -eq 6 -and $text -notmatch "reads video \(")
     Reset-Video; $n = Get-VideoRequests
     Install (@("-Models", "cascade3", "-WithVideo") + $link)
     Check "with a model that reads no video nothing is fetched" ($code -eq 0 -and (Get-VideoRequests) -eq $n -and (Get-FFmpegFiles).Count -eq 0 -and $text -match "WARN\][^\n]*reads video")

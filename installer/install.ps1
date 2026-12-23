@@ -209,7 +209,7 @@ if ($modelsAsked) {
         if ((Get-Served $m) -ne $null) { $tag = " [installed]" }
         elseif (Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)) { $tag = " [in models\, not in the config]" }
         elseif (Get-BegunDownload $m) { $tag = " [download begun: $(Get-BegunDownload $m)]"; if (-not $begunDeclined) { $begun += $m } }
-        $ddTag = if (-not $m.DeskDive) { "DeskDive: NO ($(if ($m.DeskDiveNote) { $m.DeskDiveNote } else { "text-only" }))" } elseif ($m.DeskDiveNote) { "DeskDive: YES ($($m.DeskDiveNote))" } else { "DeskDive: YES" }
+        $ddTag = if (-not $m.DeskDive) { "DeskDive: NO (text-only)" } elseif ($m.DeskDiveNote) { "DeskDive: YES ($($m.DeskDiveNote))" } else { "DeskDive: YES" }
         Write-Host ("  [{0}] {1}{2}" -f $m.Number, $m.Label, $tag) -ForegroundColor White
         Write-Host ("      Size: {0}  |  {1}" -f $m.SizeText, $ddTag)
         Write-Host ("      {0}" -f $m.Summary) -ForegroundColor DarkGray
@@ -295,7 +295,7 @@ if ($enableDeskDive) {
     if ($DeskDiveModel) {
         $deskDiveItem = Find-Served $DeskDiveModel
         if ($deskDiveItem -eq $null) { Stop-Install "-DeskDiveModel '$DeskDiveModel' is not installed or picked. Nothing was changed." }
-        if (-not $sighted.Contains($deskDiveItem)) { Stop-Install "-DeskDiveModel '$DeskDiveModel' $(if ($deskDiveItem.Model.DeskDiveNote) { "was $($deskDiveItem.Model.DeskDiveNote)" } else { "cannot see (text-only)" }). Nothing was changed." }
+        if (-not $sighted.Contains($deskDiveItem)) { Stop-Install "-DeskDiveModel '$DeskDiveModel' cannot see (text-only). Nothing was changed." }
         $deskDiveChosen = $true
     } else {
         # a model chosen earlier, or written into deskdive.toml by hand, stays; otherwise the best one installed

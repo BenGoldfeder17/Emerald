@@ -274,7 +274,6 @@ function New-Entry($Item, [bool]$IsHome) {
     }
     if ($x.Spec -gt 0) { $e["spec"] = $x.Spec }
     if ($x.EmbeddingGpu) { $e["embedding-gpu"] = $true }
-    if ($m.Extra) { foreach ($k in $m.Extra.Keys) { $e[$k] = $m.Extra[$k] } }
     foreach ($k in $x.Extra.Keys) { $e[$k] = $x.Extra[$k] }
     if ($m.ReasoningEffort) { $e["reasoning-effort"] = $m.ReasoningEffort }
     if ($sees) { $e["vision"] = "dynamic" }
@@ -331,7 +330,7 @@ function Write-DeskDiveOffer {
     Write-DeskDiveModes "  "
     Write-Host "  It needs a model that can see: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano."
     Write-Host "  Mistral 5 still thinks briefly before every step and needs 5 to 8 s to read each screenshot."
-    Write-Host "  Cascade-3 is text-only and does not work; Qwen3.8-27B was not tested with it."
+    Write-Host "  Cascade-3 is text-only and does not work."
 }
 # The text of a new deskdive.toml.
 function New-DeskDiveToml([string]$Endpoint, [string]$Model, [string]$Mode, [bool]$Slow) {

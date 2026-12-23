@@ -99,7 +99,6 @@ Those of Qwen3.8-27B are from the version after 1.2.0, which brought the model b
 | --- | --- | --- | --- |
 | Qwen4-35B-A3B, both variants | 12 GB | 28 GB | A part of the experts runs from RAM or the SSD. A short answer was written at 48 tokens/s with 12 GB, 117 with 16 GB, 191 with 24 GB and 206 with 32 GB |
 | Muse Glimmer 1.5 | 23.5 GB | 24.5 GB | The installer sets 131,072 tokens of context instead of 262,144 |
-| Qwen3.8-27B | 30 GB | 34.5 GB | The installer sets 131,072 tokens of context instead of 262,144 |
 | Mistral 5 Nano | 16 GB | 32 GB, an estimate: its published speeds are from 36.5 GB, where about half of its experts are on the GPU | More experts come from the SSD: 5 tokens/s with 16 GB, 14 with 24 GB |
 | Cascade-3 | 12 GB | 24 GB | A part of the experts runs from RAM: 67 tokens/s with 16 GB, 76 with 20 GB, 81 with 24 GB |
 

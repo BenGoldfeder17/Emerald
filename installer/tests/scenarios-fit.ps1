@@ -57,20 +57,6 @@ Scenario "fit-tight" {
     Check "36.5 GB: the whole context again" ((Get-Entry "muse").'max-context' -eq 262144)
     Check "and no warning about memory" ($code -eq 0 -and (Get-Step 1) -match "GPU memory share: 36\.5 GB" -and (Get-Step 1) -notmatch "\[WARN\]")
 }
-Scenario "fit-qwen38-27b" {
-    $go = @("-Models", "qwen38-27b") + $link
-    Install-On (New-Laptop 24) $go
-    Check "Qwen3.8-27B on a 24 GB share: the run stops and names the share it needs" ($code -eq 1 -and (Get-Step 1) -match "\[FAIL\][^\n]*Qwen3\.8-27B[^\n]*30\.0 GB[^\n]*24\.0 GB" -and (Test-NothingDone))
-    Install-On (New-Laptop 12) @("-Models", "muse", "-NoDeskDive", "-DryRun") @("n")
-    Check "it is not among the models that start with a small share" ($text -match "These start with your share: [^\n]*Qwen4" -and $text -notmatch "These start with your share: [^\n]*Qwen3\.8")
-    Install-On (New-Laptop 32) $go
-    $e = Get-Entry "qwen38-27b"
-    Check "32 GB: it goes on, with a warning and the context it starts with" ($code -eq 0 -and (Get-Step 1) -match "\[WARN\][^\n]*Qwen3\.8-27B[^\n]*32\.0 GB" -and $e.'max-context' -eq 131072)
-    Install-On (New-Laptop 36.5) @("-SkipModel", "-NonInteractive")
-    $e = Get-Entry "qwen38-27b"
-    Check "36.5 GB: the whole context and no warning" ($e.'max-context' -eq 262144 -and (Get-Step 1) -notmatch "\[WARN\]")
-    Check "its own settings stay beside those of the share" ($e.'checkpoint-pool-mib' -eq 2048 -and $e.'max-running' -eq 4 -and $e.'embedding-gpu' -eq $true)
-}
 Scenario "fit-installed-already" {
     Install (@("-Models", "muse") + $link)
     Install-On (New-Laptop 16) @("-SkipModel", "-NonInteractive")

@@ -5,8 +5,8 @@ You need: an RTX Spark (N1X) laptop with Windows 11 on Arm, a current NVIDIA
 driver (616.41 or newer), an internet connection, and free disk space for the
 model(s) you pick. The GPU uses a share of the laptop's memory, set in the BIOS or
 the NVIDIA Control Panel. Qwen4 and Cascade-3 start from a share of 12 GB, Mistral 5
-from 16 GB, Muse from 23.5 GB and Qwen3.8-27B from 30 GB; below 24 to 35 GB they are
-slower or get a smaller context. The menu says so when a model does not fit yours, and the installer asks
+from 16 GB and Muse from 23.5 GB; below 24 to 32 GB they are slower or get a smaller
+context. The menu says so when a model does not fit yours, and the installer asks
 before it downloads such a model.
 
 1. Unzip the Emerald download somewhere you want to keep it (for example
@@ -44,12 +44,6 @@ before it downloads such a model.
        Downloads 63 GB and converts it on your computer (about 8 minutes, 85 GB
        of disk while it runs). NVIDIA's model, under the OpenMDW-1.1 license:
        https://openmdw.ai/license/1-1/
-
-   [6] Qwen3.8-27B (QUASAR NVFP4): 21.1 GB
-       27B dense, all in GPU memory, image input, 262K context. It needs the
-       largest GPU share of the six: 30 GB to start with 131K of context,
-       34.5 GB for 262K.
-       DeskDive was not tested with it.
 
    Every pack is checked against its known SHA-256 before it is used. A fresh
    download is checked while it arrives. A pack you bring with -Source, or one
@@ -107,8 +101,8 @@ each model its own. Its size per model is 32 or 16 GiB where all of them togethe
 take at most an eighth of the drive's free space, else 8. A size you chose is
 kept, and a size the installer chose does not shrink when the drive fills up
 (unless more models are added). A conversation of 70,000 tokens takes about
-1 GiB on Qwen4-35B-A3B, 0.65 on Muse Glimmer, 0.55 on Mistral 5, 0.4 on
-Cascade-3 and 2.6 on Qwen3.8-27B. A larger cache writes no more to the SSD: a long conversation that
+1 GiB on Qwen4-35B-A3B, 0.65 on Muse Glimmer, 0.55 on Mistral 5 and 0.4 on
+Cascade-3. A larger cache writes no more to the SSD: a long conversation that
 leaves RAM is written whatever the size; the size only says how many are kept.
 
 The screen stays on while a model is loaded: with the screen off, the graphics
@@ -136,18 +130,16 @@ It leaves %USERPROFILE%\.cache\basalt (engine logs, conversations kept on disk) 
 
 Power-user options. In a command prompt or PowerShell in the unzipped folder, for example:
    powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Models qwen4,muse
-   -Models qwen4,muse          choose models by key (qwen4, qwen4-abliterated, muse, mistral5, cascade3,
-                               qwen38-27b, all)
+   -Models qwen4,muse          choose models by key (qwen4, qwen4-abliterated, muse, mistral5, cascade3, all)
    -RemoveModel muse           stop serving a model (its pack stays in models\)
    -HomeModel muse             the model that is loaded at the start
    -Context 1m | 262k          context of Qwen4, Qwen4 abliterated and Muse. 1m: Qwen4 stores its cache in 4 bits
                                (a little less accurate) and gets a 32 GiB disk cache; Muse reads prompts 15 to
                                30% slower, a little more accurately
-   -Vision / -NoVision         image input. On by default for the two Qwen4 (0.9 GB of RAM from the first picture on) and
-                               Qwen3.8-27B (0.9 GB of RAM), off for Muse (1.7 GB) and Mistral 5 (3.3 GB) unless
-                               DeskDive uses them
+   -Vision / -NoVision         image input. On by default for the two Qwen4 (0.9 GB of RAM from the first picture on), off for
+                               Muse (1.7 GB) and Mistral 5 (3.3 GB) unless DeskDive uses them
                                (these three apply to the models in -Models; without it, to all installed ones)
-   -WithVideo                  video input for Qwen4, Qwen4 abliterated, Muse and Qwen3.8-27B: downloads five libraries of FFmpeg 9.1
+   -WithVideo                  video input for Qwen4, Qwen4 abliterated and Muse: downloads five libraries of FFmpeg 9.1
                                (57 MB) into bin\. They are under the LGPL 3; the uninstaller removes them. When
                                no model that reads video takes images yet, it switches image input on as well
    -Port 8090                  the server's port
@@ -225,7 +217,7 @@ If something goes wrong:
    Step 1 of the installer warns when the page file is off, set too small, or on
    a drive too full for it. On a 64 GB laptop whose GPU has 36.5 GB of it, a
    loaded model took this much of RAM plus page file: Cascade-3 21 GB, Muse 22 GB,
-   Qwen4 27 GB, Qwen3.8-27B 28 GB, Mistral 5 34 GB; conversations that wait take up to 2 GB more,
+   Qwen4 27 GB, Mistral 5 34 GB; conversations that wait take up to 2 GB more,
    and Windows and your other programs need their share.
  - A company network with a proxy: the installer uses the one set in Windows, or
    the one in the variable HTTPS_PROXY when it is set (NO_PROXY as well), and

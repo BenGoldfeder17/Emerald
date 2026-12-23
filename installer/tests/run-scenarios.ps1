@@ -67,13 +67,12 @@ $names = [ordered]@{
     "muse"              = "Muse-Glimmer-1.5-30B-NVFP4.basalt"
     "mistral5"          = "Mistral-5-Nano-Preview-MXFP4.basalt"
     "cascade3"          = "Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt"
-    "qwen38-27b"        = "Qwen3.8-27B-QUASAR-NVFP4.basalt"
 }
 $alias = @{
     "qwen4" = "Qwen4-35B-A3B"; "qwen4-abliterated" = "Qwen4-35B-A3B-abliterated"; "muse" = "Muse-Glimmer-1.5-30B"
-    "mistral5" = "Mistral-5-Nano-Preview"; "cascade3" = "Nemotron-Labs-Cascade-3-30B-A3B"; "qwen38-27b" = "Qwen3.8-27B"
+    "mistral5" = "Mistral-5-Nano-Preview"; "cascade3" = "Nemotron-Labs-Cascade-3-30B-A3B"
 }
-$realSize = @{ "qwen4" = 34384266513; "qwen4-abliterated" = 34384266513; "muse" = 19307681408; "mistral5" = 59214119810; "cascade3" = 19706309633; "qwen38-27b" = 21149505930 }
+$realSize = @{ "qwen4" = 34384266513; "qwen4-abliterated" = 34384266513; "muse" = 19307681408; "mistral5" = 59214119810; "cascade3" = 19706309633 }
 
 $packBytes = 6000000
 function New-Pack([string]$Path, [string]$Text, [int]$Bytes = $packBytes) {     # the magic and other content: a wrong pack
@@ -109,7 +108,6 @@ if (`$env:EMERALD_TEST_SIZES -ne "real") {
     foreach (`$m in `$script:ModelCatalog) {
         if (`$m.Key -eq "qwen4")    { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['qwen4'])") }
         if (`$m.Key -eq "muse")     { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['muse'])") }
-        if (`$m.Key -eq "qwen38-27b") { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['qwen38-27b'])") }
         if (`$m.Key -eq "mistral5") { `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['mistral5'])") }
         if (`$m.Key -eq "cascade3") {
             `$m.Size = [int64]1181116006; `$m.Hashes = @()
@@ -285,7 +283,7 @@ Scenario "picker-multi" {
 }
 Scenario "picker-all" {
     Install @("-Source", $packs, "-Link") @("all", "n", "", "")
-    Check "typed 'all' installs the six models" ($code -eq 0 -and @((Get-Cfg).models).Count -eq 6)
+    Check "typed 'all' installs the five models" ($code -eq 0 -and @((Get-Cfg).models).Count -eq 5)
     Check "the server's reader accepts the config" (Test-ServerReads)
 }
 Scenario "picker-none" {
@@ -861,21 +859,6 @@ Scenario "one-million" {
     Install @("-SkipModel", "-Context", "2m", "-NonInteractive")
     Check "another size is refused" ($code -ne 0)
 }
-# ---- a model that is added to the catalog gets every number the others have
-Scenario "catalog-complete" {
-    # in a PowerShell of its own: common.ps1 sets script variables of the names used here
-    $o = & $psExe -NoProfile -ExecutionPolicy Bypass -Command ". '$((Join-Path $InstallerDir 'common.ps1').Replace("'", "''"))'; ConvertTo-Json @(`$script:ModelCatalog) -Depth 5 -Compress"
-    $models = @(($o -join "`n") | ConvertFrom-Json | ForEach-Object { $_ })
-    $keys = @($models | ForEach-Object { $_.PSObject.Properties.Name } | Select-Object -Unique)
-    $missing = @(foreach ($k in $keys) {
-        $without = @($models | Where-Object { $_.PSObject.Properties.Name -notcontains $k })
-        if ($without.Count -eq 1) { "$($without[0].Key) has no $k" }     # all the others have it
-    })
-    if ($missing.Count -gt 0) { Write-Host "      $($missing -join '; ')" }
-    Check "no model lacks what all the others have" ($models.Count -ge 6 -and $missing.Count -eq 0)
-    $s = @($models | Where-Object { $_.Key -eq "qwen38-27b" })[0].Share
-    Check "Qwen3.8-27B says which share of the GPU's memory it starts with, and which one gives it its whole context" ($s.Least -gt 21149505930 / 1MB -and $s.Good -gt $s.Least -and $s.Tight -match "context")
-}
 # ---- what the installer writes for one model is what that model's shipped preset sets
 Scenario "presets-agree" {
     # what a model ends up with: its entry over the engine settings. Image input is the installer's own default.
@@ -887,7 +870,6 @@ Scenario "presets-agree" {
     }
     foreach ($c in @("qwen4 262k basalt_config.json", "qwen4-abliterated 262k basalt_config.abliterated.json", "muse 262k basalt_config.muse.json",
                      "mistral5 262k basalt_config.mistral5.json", "cascade3 262k basalt_config.cascade3.json",
-                     "qwen38-27b 262k basalt_config.qwen38-27b.json",
                      "qwen4 1m basalt_config.long-context.json", "muse 1m basalt_config.muse.long-context.json")) {
         $key, $size, $file = $c -split " "
         Reset-Tree
