@@ -61,7 +61,9 @@ newest-first preemption with preempted requests resuming before new ones) with t
   and their memory gives way to a request the pool cannot otherwise hold (preemption), never the reverse.
 - **Skip-ahead.** A long prompt read can give way at a chunk boundary (`BYIELD`) when its
   [model and placement use a chunked read](#what-a-model-keeps-behind-the-hooks) and a slot is free for a waiting
-  request at most half its length. A read may give way twice. Longer requests wait for a read that gave way to finish.
+  request with at most half as much left to read. What a slot or the conversation cache holds of a prompt does not count,
+  so a long chat with a short new message goes ahead. A read may give way twice, and a waiting request is passed only until
+  the prompts let ahead of it add up to its own. Other requests wait for a read that gave way to finish.
 
 Swap preemption stands in for vLLM's recompute: the tokens are the same and nothing is read again.
 
