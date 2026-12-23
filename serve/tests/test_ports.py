@@ -141,6 +141,44 @@ class Doctor(Base):
         self.assertNotIn("in use", line)
 
 
+class Moment(unittest.TestCase):
+    """Two checks at the same instant, or a program that is just ending: the port is taken, and nobody has it at the next look."""
+
+    @contextlib.contextmanager
+    def tried_for(self, seconds):
+        with socket.socket() as s:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            s.bind(("127.0.0.1", 0))        # held as another check holds it, without a listener
+            port = s.getsockname()[1]
+            timer = threading.Timer(seconds, s.close)
+            timer.start()
+            try:
+                with mock.patch.object(ports, "holder", return_value=None):
+                    yield port
+            finally:
+                timer.cancel()
+
+    def check(self, port):
+        ports.check_port(SimpleNamespace(config="", port=port, web_port=None), [], "port", "127.0.0.1", port)
+
+    def test_a_port_held_for_a_moment_is_free(self):
+        with self.tried_for(0.25) as port:
+            self.check(port)
+
+    def test_one_that_stays_taken_is_refused_soon(self):
+        with self.tried_for(30) as port, mock.patch.object(ports.time, "sleep") as pause:
+            with self.assertRaises(ports.PortRefused):
+                self.check(port)
+        self.assertEqual(sum(c.args[0] for c in pause.call_args_list), ports.TAKEN_LOOKS * ports.TAKEN_PAUSE)
+
+    def test_a_program_that_has_it_is_named_at_once(self):
+        with taken() as port, mock.patch.object(ports.time, "sleep") as pause:
+            with self.assertRaisesRegex(ports.PortRefused, "in use by"):
+                self.check(port)
+        pause.assert_not_called()
+
+
 class Holder(unittest.TestCase):
     def test_the_listener_is_known_by_having_no_peer_not_by_its_state(self):
         def socket_of(status, peer, pid):

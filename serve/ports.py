@@ -9,6 +9,7 @@ import http.client
 import json
 import os
 import socket
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler
@@ -16,6 +17,7 @@ from http.server import BaseHTTPRequestHandler
 WSAEACCES, WSAEADDRINUSE = 10013, 10048
 ANY_ADDRESS = ("0.0.0.0", "::")
 TRY_PORTS = 20                              # how far above a taken port a free one to offer is looked for
+TAKEN_LOOKS, TAKEN_PAUSE = 3, 0.2           # how often a port that nobody seems to have is asked for again, seconds between
 
 
 class PortRefused(ValueError):
@@ -127,8 +129,13 @@ def refusal(a, cli: list[str], key: str, host: str, port: int, e: OSError) -> Po
 
 
 def check_port(a, cli: list[str], key: str, host: str, port: int) -> None:
-    """Try the listener the settings `a` ask for (`cli`: the command line as typed); PortRefused when it cannot be."""
-    try:
-        check_listener(host, port, f"--{key}")
-    except OSError as e:
-        raise refusal(a, cli, key, host, port, e) from None
+    """Try the listener the settings `a` ask for (`cli`: the command line as typed); PortRefused when it cannot be. A port
+    somebody had for a moment only (another check like this one, a program that was just ending) is asked for again."""
+    for looks in range(TAKEN_LOOKS, -1, -1):
+        try:
+            return check_listener(host, port, f"--{key}")
+        except OSError as e:
+            taken = (getattr(e, "winerror", None) or e.errno) in (errno.EADDRINUSE, WSAEADDRINUSE, errno.EACCES, WSAEACCES)
+            if not looks or not taken or holder(host, port):
+                raise refusal(a, cli, key, host, port, e) from None
+        time.sleep(TAKEN_PAUSE)
