@@ -3,7 +3,6 @@ process exists until its own request takes over, and past its end until the driv
 from __future__ import annotations
 
 import ctypes
-import os
 import sys
 import threading
 import time
@@ -77,7 +76,7 @@ class Holding(unittest.TestCase):
             pass
         self.assertEqual((refused.asked, refused.held), (1, 0))
 
-    @unittest.skipUnless(os.name == "nt", "Windows' power requests")
+    @unittest.skipUnless(awake.SHARED_MEMORY_WINDOWS, "Windows on Arm's power requests")
     def test_windows_grants_the_request_and_its_handle_goes_again(self):
         def handles():
             n = ctypes.c_ulong()
@@ -86,9 +85,9 @@ class Holding(unittest.TestCase):
             k.GetProcessHandleCount.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
             self.assertTrue(k.GetProcessHandleCount(k.GetCurrentProcess(), ctypes.byref(n)))
             return n.value
-        awake.windows_display_request()()               # what the first call loads stays loaded
+        awake.display_request()()               # what the first call loads stays loaded
         before = handles()
-        gives = [awake.windows_display_request() for _ in range(20)]
+        gives = [awake.display_request() for _ in range(20)]
         self.assertTrue(all(callable(g) for g in gives))
         self.assertGreaterEqual(handles(), before + 20)
         for give in gives:
@@ -96,8 +95,41 @@ class Holding(unittest.TestCase):
         self.assertLess(handles(), before + 20)
 
     def test_elsewhere_nothing_is_asked_for(self):
-        with mock.patch.object(awake, "WINDOWS", False):
-            self.assertIsNone(awake.windows_display_request())
+        with mock.patch.object(awake, "SHARED_MEMORY_WINDOWS", False):
+            self.assertIsNone(awake.display_request())
+            self.assertFalse(awake.display_is_off())
+
+
+class ADisplayThatIsOff(unittest.TestCase):
+    """A request can arrive while the display is off, now that an idle model leaves and lets it go off."""
+
+    def run_with(self, answers):
+        did, left = [], list(answers)
+
+        def is_off():
+            return left.pop(0) if len(left) > 1 else left[0]
+        with mock.patch("builtins.print", lambda *a, **k: did.append(" ".join(a))):
+            awake.display_on_first(is_off, lambda: did.append("on"), lambda s: did.append(s))
+        return did
+
+    def test_a_display_that_is_on_costs_nothing(self):
+        self.assertEqual(self.run_with([False]), [])
+
+    def test_it_comes_on_before_the_load_and_the_driver_gets_a_moment(self):
+        did = self.run_with([True, True, True, False])
+        self.assertIn("the screen is off", did[0])
+        self.assertEqual(did[1:], ["on", 1.0, 1.0, 1.0, awake.SETTLE_S])
+
+    def test_one_that_stays_off_does_not_stop_the_load(self):
+        did = self.run_with([True])
+        self.assertEqual(did.count(1.0), awake.WAKE_WAIT_S)
+        self.assertIn("warning: the screen stays off", did[-1])
+
+    @unittest.skipUnless(awake.SHARED_MEMORY_WINDOWS, "Windows on Arm's display notices")
+    def test_windows_says_the_present_state(self):
+        t = time.monotonic()
+        self.assertIsInstance(awake.display_is_off(wait_s=20), bool)
+        self.assertLess(time.monotonic() - t, 10)       # answered, not timed out
 
 
 ENGINE = """
@@ -118,6 +150,10 @@ class AroundTheEngine(unittest.TestCase):
         patch = mock.patch("serve.engine.process.display_hold", self.hold)
         patch.start()
         self.addCleanup(patch.stop)
+        first = mock.patch("serve.engine.process.display_on_first", lambda: self.first.append(self.rec.held))
+        self.first = []
+        first.start()
+        self.addCleanup(first.stop)
 
     def launch(self, seen, body):
         import subprocess
@@ -125,7 +161,7 @@ class AroundTheEngine(unittest.TestCase):
         real = lifeline.popen
 
         def popen(argv, **kw):
-            seen.append(("start", self.rec.held))
+            seen.append(("start", self.rec.held, len(self.first)))
             kw.pop("env", None)
             return real([sys.executable, "-c", body], **{**kw, "stderr": subprocess.DEVNULL})
         return mock.patch("serve.engine.lifeline.popen", popen)
@@ -134,7 +170,8 @@ class AroundTheEngine(unittest.TestCase):
         seen = []
         with self.launch(seen, ENGINE):
             engine = ProcessEngine("basalt", [], cwd=".", log=None)
-        self.assertEqual(seen, [("start", 1)])
+        self.assertEqual(seen, [("start", 1, 1)])       # asked for, a display that is off is on, and only then the engine
+        self.assertEqual(self.first, [1])
         proc = engine.proc
         wait = proc.wait
         proc.wait = lambda timeout=None: (seen.append(("end", self.rec.held)), wait(timeout))[1]

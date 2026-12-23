@@ -76,7 +76,7 @@ from serve.engine.flags import flag_int, flag_value
 from serve.engine.errors import SETTINGS_REFUSED_EXIT, EngineDied, EngineSilent, EngineStartError, EngineStuck
 from serve.engine.slots import AdmissionQueue
 from serve.prompt import CLIP_KEY, REPLY_KEY
-from serve.util.awake import display_hold
+from serve.util.awake import display_hold, display_on_first
 from serve.util.loglevel import unstamp
 from serve.util.text import valid_think_close, valid_think_close_seq
 from serve.engine.progress import narrate_start, start_errors, start_failure_hint, start_last_line
@@ -331,6 +331,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                 narrator.start()
             self.max_context = 0
             with display_hold.held():                   # the engine keeps the display on itself once its model is loaded
+                display_on_first()
                 ready_q = self._launch(engine_bin, args, cwd, log, env)
                 failure = self._wait_ready(ready_q, kv_rooms)
         except BaseException:
