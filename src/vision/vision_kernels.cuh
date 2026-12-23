@@ -2,7 +2,7 @@
 //
 // Activations: x is the fp32 residual stream [n][width]; `act` is bf16, the input of the next product; `g` is the fp32
 // output of a product.  q, k, v are fp16 [16 heads][n][padded head width]: [n][80] with columns 72..79 zero for the
-// 72-wide heads, [n][64] for the 64-wide ones, [n][128] for the 128-wide ones (Mistral 5's Pixtral tower).
+// 72-wide heads, [n][64] for the 64-wide ones, [n][128] for the 128-wide ones (the Pixtral tower).
 #pragma once
 
 #include <cstdint>
