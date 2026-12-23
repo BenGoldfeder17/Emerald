@@ -178,6 +178,7 @@ $script:ModelCatalog = @(
         Kind            = "pack"
         DeskDive        = $false
         DeskDiveNote    = "not tested with this model"
+        Commit          = 28576        # MiB its server charged to Windows' commit after a start on the 64 GB laptop, image input on
         Summary         = "27B dense - 100% VRAM resident, image input, 262K ctx"
         NgramBytes      = [int64]0
         EmbeddingGpu    = $true
