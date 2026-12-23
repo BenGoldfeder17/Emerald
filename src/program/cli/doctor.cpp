@@ -128,7 +128,7 @@ Finding check_video(const std::string& version, const std::string& path, const s
             "video input is off (" + reason + "): to add FFmpeg, run powershell -ExecutionPolicy "
             "Bypass -File installer\\install.ps1 -WithVideo in Emerald's folder, or install "
             "FFmpeg 6, 7, 8 or 9 yourself (docs/platforms.md#ffmpeg-for-video); images and text work without it",
-            true, "video"};
+            false, "video"};
 }
 
 std::string machine_json(const MachineReport& r) {
