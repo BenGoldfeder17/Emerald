@@ -185,20 +185,20 @@ public:
     /// inside it (let_others); never beside them on a thread of its own: they share the stream and the expert tier.
     int prefill_window_rows() const override { return m_.slots() > 1 ? kGridRows : 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
-    /// With experts on the SSD the cut decides how often a read sweeps them: it goes in parts of a sweep (a shorter request may
-    /// take its turn between two). The parts and their chunks then start where the read does, not on the grid, and round
+    /// With experts on the SSD the cut decides how often a read sweeps them: it goes in parts of a sweep, as many rows as one pass
+    /// takes with the room the card has (sweep_rows), and a shorter request may take its turn between two. The parts and their chunks then start where the read does, not on the grid, and round
     /// otherwise; a rest that windows read (chunk_from) goes with the part before it, whose open prompt path keeps the tail
     /// checkpoints in it.
-    int prefill_alone_rows() const override { return m_.slots() > 1 && spilled() ? kSweepRows : prefill_window_rows(); }
+    int prefill_alone_rows() const override { return m_.slots() > 1 && spilled() ? sweep_rows() : prefill_window_rows(); }
     int prefill_rest_rows() const override { return spilled() ? chunk_from() : 0; }
     /// A read in chunks passes over the experts off the card once whatever its rows, and once more for every stop: pictures go with the
     /// text around them, and the states at the checkpoints inside are kept on the way.
     bool prefill_mixed_images() const override { return true; }
-    int prefill_mixed_part_rows() const override { return spilled() ? kSweepRows : kGridRows; }
+    int prefill_mixed_part_rows() const override { return spilled() ? sweep_rows() : kGridRows; }
     int64_t prefill_keep_rows() const override { return chunk_from() + 1; }
     /// Beside running slots the parts are the same where their windows can run inside a pass. Where they cannot, they wait for a read
     /// of up to a sweep.
-    int prefill_between_rows() const override { return spilled() && steps_aside() ? kSweepRows : prefill_window_rows(); }
+    int prefill_between_rows() const override { return spilled() && steps_aside() ? sweep_rows() : prefill_window_rows(); }
     int64_t prefill_between_min_rows() const override { return spilled() && !steps_aside() ? kSweepRows + 1 : 0; }
     int64_t prefill_first_turn_rows() const override { return spilled() ? chunk_from() + 1 : 0; }   // before any sweep
     /// Tail checkpoints (prompt_plan.hpp): a stop would cost one more sweep of the experts off the card, so a read runs through
@@ -294,6 +294,8 @@ private:
     /// Whether a pass lets them: the card keeps homes a pass does not borrow (a tier of copies alone lends every one, and leaves a window
     /// nothing on the card), and it is the only card (never run with a second one, whose link the pass's copies take).
     bool steps_aside() const;
+    /// The rows of a sweep: kSweepRows, or the fewer the card has room to hold through one.
+    int sweep_rows() const;
     void shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out, bool xq = false);
     void glu(Work& w, float* h, int64_t n);
     const int32_t* draw(const model::DecodeRequest& r, int t0, int rows, cudaStream_t st, std::string& err);
@@ -350,6 +352,7 @@ private:
     uint8_t* keep_to_[kKept] = {};
     const std::function<bool()>* stop_ = nullptr;   // the read in hand's stop test (prefill_chunk only)
     const std::function<bool()>* turn_ = nullptr;   // ... and the other sessions' windows inside it (let_others)
+    bool cut_ = false;                              // a turn has told it to end
     core::HeadDraws draws_;
     int32_t* d_hist_ = nullptr;
     size_t d_hist_len_ = 0;

@@ -10,11 +10,13 @@
 #pragma once
 
 #include "models/mistral5/model.hpp"
+#include "models/mistral5/prompt_plan.hpp"
 
 #include <cuda_runtime.h>
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -76,6 +78,8 @@ public:
     /// The device bytes above the tier's floor from which a read of `rows` rows, with experts on the SSD, runs in the fewest passes:
     /// the buffers, the staging, and the streams of every chunk that can share a reading of them.
     uint64_t sweep_room(int64_t rows) const;
+    /// What the card had room for when a read last began (Session::sweep_rows).
+    int sweep_rows = kSweepRows;
     /// The rows a chunk of the open buffers takes.
     int chunk_rows() const { return rows_; }
     /// A pass: up to pass_cap() chunks of chunk_rows() rows, each with its own streams and rows (use), run block by
@@ -94,6 +98,10 @@ public:
     /// Whether the read has stepped aside for windows of other sessions, which leave its buffers and staging open and every expert
     /// where it is (Session::let_others).
     bool aside = false;
+    /// Set for a read that steps aside: called while the SSD reads the experts a layer's rows chose, which the card waits for anyway.
+    std::function<void()> meanwhile;
+    /// Whether the pass in hand reads the experts its rows choose, layer by layer.
+    bool reads_by_use() const { return by_use_; }
     /// The device bytes the open buffers and staging hold (0 when not begun): room the prompt already took.
     uint64_t held_bytes() const;
     Work& work() { return *w_; }

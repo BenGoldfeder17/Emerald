@@ -114,7 +114,8 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
                 prompt_->hold(s + 1 < S);
                 keep_in(s);
                 body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi);
-                if (!let_others()) {
+                // (a pass that reads its experts by use has let them write while the SSD read, and does so again a layer on)
+                if (cut_ || (!prompt_->reads_by_use() && !let_others())) {
                     stopped = true;
                     break;
                 }
@@ -176,15 +177,16 @@ bool Session::steps_aside() const {
 // keeps its buffers, its streams and the staging of the layer in hand, and goes on where it was; the experts stay in their places
 // (TierExperts::hold), because the pass's tables name them. Only copies beside the homes were lent to the pass.
 bool Session::let_others() {
+    if (cut_) return false;
     if (!turn_ || cudaStreamSynchronize(stream_) != cudaSuccess) return true;   // (an error shows at the read's own checks)
-    if (!prompt_->began()) return (*turn_)();
+    if (!prompt_->began()) return !(cut_ = !(*turn_)());
     struct Aside {
         PromptPath& p;
         TierExperts& ex;
         Aside(PromptPath& path, TierExperts& experts) : p(path), ex(experts) { p.aside = true, ex.hold(true); }
         ~Aside() { p.aside = false, ex.hold(false); }
     } aside(*prompt_, *m_.experts());
-    return (*turn_)();
+    return !(cut_ = !(*turn_)());
 }
 
 // The rows from which a read runs as a chunk rather than windows (prompt_plan.hpp).
@@ -194,6 +196,22 @@ int Session::chunk_from() const {
 }
 
 bool Session::spilled() const { return m_.tier() && m_.tier()->spill().experts > 0; }
+
+int Session::sweep_rows() const {
+    int& rows = prompt_->sweep_rows;
+    if (prompt_->began()) return rows;   // the parts of one read alike: a wider one would open the path again
+    rows = kSweepRows;
+    const core::ExpertTier* tier = m_.tier();
+    size_t free_b = 0, total_b = 0;
+    if (!tier || tier->main_card_homes() == 0) return rows;
+    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        cudaGetLastError();
+        return rows;
+    }
+    const uint64_t have = free_b + tier->ext_bytes();
+    while (rows > PromptPath::kHomeChunk && have < tier->free_floor() + prompt_->sweep_room(rows)) rows -= PromptPath::kHomeChunk;
+    return rows;
+}
 
 // The bytes the expert copies a lend closed need to open again, before a read that runs as chunks: the server's idle
 // conversations leave VRAM for them first (pool_yield_read). Otherwise the conversations a burst of requests left
@@ -224,10 +242,13 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     stale_ = true;   // until the rows are in (an error or an exception leaves it set)
     struct CallScope {
         const std::function<bool()>*&stop, *&turn;
-        ~CallScope() { stop = turn = nullptr; }
-    } call_scope{stop_, turn_};
+        std::function<void()>& meanwhile;
+        ~CallScope() { stop = turn = nullptr, meanwhile = {}; }
+    } call_scope{stop_, turn_, prompt_->meanwhile};
     stop_ = r.stop ? &r.stop : nullptr;
     turn_ = r.turn && steps_aside() ? &r.turn : nullptr;
+    cut_ = false;
+    if (turn_) prompt_->meanwhile = [this] { (void) let_others(); };
     if (!settle(r.pos, err)) return {model::Status::Error, "mistral5: " + err};
     hist_.resize((size_t) std::min<int64_t>(r.pos, (int64_t) hist_.size()));
     // the pictures' rows count as the model's own picture token
