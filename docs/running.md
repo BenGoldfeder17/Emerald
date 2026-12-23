@@ -297,7 +297,12 @@ With several models, [`--model-cache-mib`](configuration/models.md#parking-model
 With the screen off, the driver of an RTX Spark laptop moves GPU memory out to RAM and the page file, so Basalt keeps the screen on for
 as long as a model is loaded. `idle-unload` is what lets the screen turn off again: the engine process ends, its GPU memory and its
 request to Windows go with it, and Windows' own timer decides from there. Emerald's presets and new installations unload the home
-model, or the only one, after 1,800 seconds without a request; `install.ps1 -IdleMinutes N` changes it, 0 keeps the model loaded.
+model, or the only one, after 1,800 seconds without a request. To change it, run this in the unzipped folder and start Emerald again
+(30 is the number of minutes, 0 keeps the model loaded):
+
+```bat
+powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleMinutes 30
+```
 
 - The next request loads the model and waits for it. A conversation long enough for the disk tier comes back from disk
   (`conversation-cache-disk-min-tokens`), a shorter one is read again.

@@ -336,7 +336,7 @@ $idle = Get-IdleChoice $PSBoundParameters.ContainsKey("IdleMinutes")
 $askedVision = @{}
 if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $NoVision -or $DiskCacheGiB)) {
     Write-Host ""
-    Write-Host "Advanced settings: context size, image input, conversation cache on disk." -ForegroundColor Cyan
+    Write-Host "Advanced settings: context size, image input, conversation cache on disk, unloading an idle model." -ForegroundColor Cyan
     if ((Read-Host "Change them? [y/N]") -match '^\s*[yY]') {
         $long = @($targets | Where-Object { $script:LongContext.ContainsKey($_.Model.Key) })
         if ($long.Count -gt 0) {

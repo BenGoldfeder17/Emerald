@@ -233,11 +233,13 @@ function Write-IdleNote($Cfg) {     # for the last screen, from what the config 
     Write-Host ""
     if ([double]$s -gt 0) {
         Write-Host "After $([Math]::Round([double]$s / 60, 1)) minutes without a request the model is unloaded, so that the screen can turn off. The next request"
-        Write-Host "loads it again and waits for that. To keep it loaded: install.ps1 -IdleMinutes 0"
+        Write-Host "loads it again and waits for that. To keep it loaded, run this in Terminal, then stop and start Emerald:"
     } else {
-        Write-Host "The model stays loaded until you stop Emerald, and the screen stays on as long. To have it unloaded after a pause:"
-        Write-Host "install.ps1 -IdleMinutes 30"
+        Write-Host "The model stays loaded until you stop Emerald, and the screen stays on as long. To have it unloaded after 30 minutes"
+        Write-Host "without a request, run this in Terminal, then stop and start Emerald:"
     }
+    # whole, because Windows' default policy refuses a script called by its name
+    Write-Host "  powershell -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'install.ps1')`" -SkipModel -IdleMinutes $(if ([double]$s -gt 0) { 0 } else { 30 })"
 }
 
 # ---------------------------------------------------------------- DeskDive

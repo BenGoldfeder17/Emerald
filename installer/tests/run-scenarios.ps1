@@ -676,36 +676,6 @@ Scenario "home-question" {
     Check "with two models it asks, and takes the answer" ((Get-Cfg).server.'home-model' -eq $alias["muse"])
 }
 
-# ---- the screen stays on while a model is loaded: an idle one leaves
-function Get-Idle([string]$Key) { return (Get-Entry $Key).'idle-unload' }
-Scenario "idle-unload" {
-    Install (@("-Models", "qwen4") + $link)
-    Check "a new config unloads the only model after 30 minutes, and says so" ((Get-Idle "qwen4") -eq 1800 -and $text -match "After 30 minutes without a request" -and $text -match "-IdleMinutes 0")
-    Install @("-SkipModel", "-IdleMinutes", "0", "-NonInteractive")
-    Check "-IdleMinutes 0 keeps it loaded, and says what that means" ($null -eq (Get-Idle "qwen4") -and $text -match "stays on" -and $text -match "-IdleMinutes 30")
-    Install (@("-Models", "muse") + $link)
-    Check "the choice holds when a model is added" ($null -eq (Get-Idle "qwen4") -and (Get-Idle "muse") -eq 60)
-    Install @("-SkipModel", "-IdleMinutes", "10", "-HomeModel", "muse", "-NonInteractive")
-    Check "another time is for the home model alone" ((Get-Idle "muse") -eq 600 -and (Get-Idle "qwen4") -eq 60 -and (Test-ServerReads))
-    Edit-Cfg { param($c) $c.models[0].'idle-unload' = 7200 }
-    Install @("-SkipModel", "-NonInteractive")
-    Check "a time of your own stays, and is the one it names" ((Get-Idle "muse") -eq 7200 -and $text -match "After 120 minutes without a request")
-}
-Scenario "idle-unload-existing" {     # made by an installer before this setting: nothing of it in the config and the records
-    Install (@("-Models", "qwen4,muse") + $link)
-    foreach ($f in "basalt_config.json", ".emerald\basalt_config.generated.json", ".emerald\install.json") {
-        $c = [IO.File]::ReadAllText((Join-Path $root $f)) | ConvertFrom-Json
-        if ($c.server) { $c.models[0].PSObject.Properties.Remove("idle-unload") } else { $c.PSObject.Properties.Remove("idleMinutes") }
-        [IO.File]::WriteAllText((Join-Path $root $f), ($c | ConvertTo-Json -Depth 8))
-    }
-    foreach ($run in "stays as it is", "also on the run after that") {
-        Install @("-SkipModel", "-NonInteractive")
-        Check "an existing config $run, and the last screen names the switch" ($null -eq (Get-Idle "qwen4") -and (Get-Idle "muse") -eq 60 -and $text -match "-IdleMinutes 30")
-    }
-    Install @("-SkipModel", "-ResetConfig", "-NonInteractive")
-    Check "-ResetConfig sets it as a new config" ((Get-Idle "qwen4") -eq 1800)
-}
-
 # ---- REVIEW 1.5, 4.6
 Scenario "source-is-hashed" {
     Install (@("-Models", "qwen4,cascade3") + $link)
@@ -894,7 +864,7 @@ Scenario "presets-agree" {
 }
 Scenario "advanced-questions" {
     Install @("-Source", $packs, "-Link") @("1", "n", "n")
-    Check "answering n leaves the defaults" ($code -eq 0 -and $text -match "Advanced settings" -and (Get-Entry "qwen4").'max-context' -eq 262144)
+    Check "answering n leaves the defaults" ($code -eq 0 -and $text -match "Advanced settings: .*idle" -and (Get-Entry "qwen4").'max-context' -eq 262144)
     Reset-Tree
     Install @("-Source", $packs, "-Link") @("1", "n", "y", "1m", "n", "16", "45")
     Check "context, image input, disk cache and the idle time are asked" ((Get-Idle "qwen4") -eq 2700 -and (Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Entry "qwen4").PSObject.Properties.Name -notcontains "vision" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 16384)
@@ -949,6 +919,8 @@ Scenario "odd-path-and-uninstall" {
         Check "-RemoveModel deletes the links, not the source packs" (-not (Test-Pack "qwen4") -and -not (Test-Pack "qwen4" ".ngram") -and (Test-Path (Join-Path $packs $names["qwen4"])))
     } finally { $script:root = $keep }
 }
+
+. (Join-Path $PSScriptRoot "scenarios-idle.ps1")
 
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"

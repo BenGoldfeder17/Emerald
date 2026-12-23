@@ -75,9 +75,11 @@ model(s) you pick.
 The screen stays on while a model is loaded: with the screen off, the graphics
 driver moves GPU memory away. In a new installation the model is therefore unloaded
 after 30 minutes without a request, and the screen can turn off again. The next
-request loads it, and its answer waits for that. To keep the model loaded:
--IdleMinutes 0 (below). A configuration made by an earlier version stays as it was:
-there the model stays loaded until you stop Emerald, unless you set -IdleMinutes 30.
+request loads it, and its answer waits for that. A configuration made by an earlier
+version stays as it was: there the model stays loaded until you stop Emerald. To
+change it, run this in Terminal in the unzipped folder, then stop and start Emerald
+(30 is the number of minutes, 0 keeps the model loaded):
+   powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleMinutes 30
 Before you close the lid or put the laptop to sleep, click "Stop Emerald" if a model
 is loaded.
 
