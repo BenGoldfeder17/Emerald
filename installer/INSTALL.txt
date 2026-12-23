@@ -74,7 +74,9 @@ before it downloads such a model.
 
    Yes or no is answered with y or n; "ja", "oui", "si", "nein" or "non" work
    too. An answer the installer does not understand is asked again, at most three
-   times, and then it says which default it takes.
+   times, and then it says which default it takes. At the list of models it stops
+   instead, with nothing changed. "quit" (or q, exit, cancel) stops it at any
+   question, also with nothing changed.
 
 7. The last screen says how it went. "Emerald is installed." in green: everything
    was checked and is right. "Emerald is not ready yet": a check of the finished

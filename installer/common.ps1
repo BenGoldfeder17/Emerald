@@ -235,8 +235,10 @@ $script:YesNoHint = "Answer y (yes) or n (no), or press Enter for the default."
 
 # One question, asked again while the answer is not understood, three times at most. $Parse turns an answer into a value,
 # $null when it cannot. Returns $null for "take the default": Enter, three wrong answers, or no more input (a script).
-# With $Refusal, input that ends after a wrong answer stops the run, so a script's wrong value is not passed over.
-function Read-Answer([string]$Prompt, [scriptblock]$Parse, [string]$Hint, [string]$Default, [string]$Refusal = "") {
+# With $Refusal, input that ends after a wrong answer stops the run, so a script's wrong value is not passed over; with
+# -Strict too, three wrong answers do (a default that downloads 34 GB is no guess to make). "quit" stops at any question:
+# all of them come before the first change.
+function Read-Answer([string]$Prompt, [scriptblock]$Parse, [string]$Hint, [string]$Default, [string]$Refusal = "", [switch]$Strict) {
     $wrong = ""
     foreach ($try in 1..3) {
         $a = Read-Host $Prompt
@@ -248,9 +250,11 @@ function Read-Answer([string]$Prompt, [scriptblock]$Parse, [string]$Hint, [strin
         if (-not $a) { return $null }
         $value = & $Parse $a
         if ($null -ne $value) { return $value }
+        if ($a -in "quit", "q", "exit", "cancel") { Write-Host "Stopped. Nothing was changed."; exit 1 }
         $wrong = $a
         Write-Host "  '$a' is not an answer the installer understands. $Hint"
     }
+    if ($Strict) { Say-Fail ($Refusal -f $wrong); exit 1 }
     Say-Warn "Taking the default: $Default"
     return $null
 }

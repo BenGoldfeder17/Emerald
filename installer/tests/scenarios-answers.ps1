@@ -31,6 +31,29 @@ Scenario "answers-asked-again" {
     Check "each question is asked again until the answer is understood" ($code -eq 0 -and (Get-Toml) -and (Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 49152)
     Check "it says which answer it did not understand" ($text -match "'qwen' is not" -and $text -match "'maybe' is not" -and $text -match "'sure' is not" -and $text -match "'2m' is not" -and $text -match "'lots' is not" -and $text -match "'0' is not")
 }
+# ---- somebody who wants to leave, or types something else at the model list, does not get a 34 GB download
+Scenario "answers-model-list-stops" {
+    Install $fresh @("qwen", "x1", "x2", "n", "n")
+    Check "three unclear answers at the model list stop the run" ($code -eq 1 -and $text -match "Unrecognized choice 'x2'" -and $text -match "Nothing was changed" -and $text -notmatch "Taking the default")
+    Check "and nothing was fetched or written" (Test-NothingDone)
+    Install (@("-Models", "qwen4") + $link)
+    $before = [IO.File]::ReadAllText((& $cfgFile))
+    Install $fresh @("x1", "x2", "x3", "n", "n")
+    Check "also with a model installed" ($code -eq 1 -and $text -match "Unrecognized choice 'x3'" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $before)
+}
+Scenario "answers-quit" {
+    foreach ($w in "quit", "Q", "exit", "cancel") {
+        Install $fresh @($w, "n", "n")
+        Check "'$w' at the model list stops the run" ($code -eq 1 -and $text -match "Stopped\. Nothing was changed" -and $text -notmatch "'$w' is not an answer" -and (Test-NothingDone))
+    }
+    Install $fresh @("1", "quit", "n")
+    Check "so does 'quit' at the DeskDive question" ($code -eq 1 -and $text -match "Stopped\. Nothing was changed" -and (Test-NothingDone))
+    Install $fresh @("1", "n", "y", "q", "", "")
+    Check "and at the advanced settings" ($code -eq 1 -and $text -match "Stopped\. Nothing was changed" -and (Test-NothingDone))
+    Install (@("-Models", "qwen4") + $link)
+    Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-StartMenuName", $StartMenuName) @("quit", "y", "y")
+    Check "'quit' leaves the uninstaller with everything in place" ($text -match "Stopped\. Nothing was changed" -and (Test-Pack "qwen4") -and (Test-Link "Start Emerald"))
+}
 Scenario "answers-three-times" {
     Install $fresh @("1", "x1", "x2", "x3", "n")
     Check "after three answers it takes the default and says which" ($code -eq 0 -and -not (Get-Toml) -and $text -match "Taking the default: no")

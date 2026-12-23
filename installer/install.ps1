@@ -232,7 +232,7 @@ if ($modelsAsked) {
         param($t)
         if ($t -match '^(none|skip|no|n|nein|non|nee|nej|nie)$') { return "none" }
         if (@($t -split '[,\s]+' | Where-Object { $_ -and $_ -ine "all" -and (Get-ModelEntry $_) -eq $null }).Count -eq 0) { $t }
-    } "Enter numbers from 1 to 5, 'all', or 'none'." $(if ($orDefault -eq "1") { "1 (Qwen4-35B-A3B)" } else { $orDefault }) "Unrecognized choice '{0}'. Run the installer again and enter 1-5, 'all', or 'none'. Nothing was changed."
+    } "Enter numbers from 1 to 5, 'all', or 'none'; 'quit' stops the installer." $orDefault "Unrecognized choice '{0}'. Run the installer again and enter 1-5, 'all', or 'none'. Nothing was changed." -Strict
     if ($pick -eq $null) { $pick = $orDefault }
     if ($pick -eq "none") { $SkipModel = $true }
     else { foreach ($t in ($pick -split '[,\s]+' | Where-Object { $_ })) { [void](Add-Pick $t) } }
