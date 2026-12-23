@@ -21,10 +21,11 @@ void check(bool ok, const char* what) {
 }
 
 void points() {
-    check(tail_points(0, 8840, 2, 0) == At({6792, 8584}), "a document of 8.8K tokens: 256 and 2,048 tokens before its turn end");
-    check(tail_points(0, 8840, 1, 0) == At({8584}), "one asked: the near one");
+    check(tail_points(0, 24043, 2, 0) == At({21995, 23787}), "a document of 24K tokens: 256 and 2,048 tokens before its turn end");
+    check(tail_points(0, 24043, 1, 0) == At({23787}), "one asked: the near one");
+    check(tail_points(0, 8840, 2, 0) == At({8584}), "8.8K tokens: the near one, the farther one is not worth its cost");
     check(tail_points(0, 8840, 0, 0).empty() && tail_points(0, -1, 2, 0).empty(), "none asked, or no turn checkpoint: none");
-    check(tail_points(0, 3000, 2, 0) == At({2744}), "3,000 tokens: the near one only");
+    check(tail_points(0, 3000, 2, 0) == At({2744}), "3,000 tokens too");
     check(tail_points(0, 2000, 2, 0).empty(), "a short message is read again");
     check(tail_points(70000, 71900, 2, 0).empty() && tail_points(70000, 72100, 2, 0) == At({71844}),
           "a later message counts its own rows, not the conversation's");
