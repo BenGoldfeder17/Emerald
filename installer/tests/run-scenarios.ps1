@@ -530,7 +530,7 @@ Scenario "remove-model" {
     Install @("-RemoveModel", "qwen4", "-SkipModel", "-NonInteractive")
     Check "-RemoveModel takes Qwen4 out of the config" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"])
     Check "its pack stays on the disk" (Test-Pack "qwen4")
-    Check "one model left: no home-model, no idle-unload" ((Get-Cfg).server.PSObject.Properties.Name -notcontains "home-model" -and (Get-Entry "muse").PSObject.Properties.Name -notcontains "idle-unload")
+    Check "one model left: no home-model, and the idle time of a home model" ((Get-Cfg).server.PSObject.Properties.Name -notcontains "home-model" -and (Get-Entry "muse").'idle-unload' -eq 1800)
     Install @("-SkipModel", "-NonInteractive")
     Check "it does not come back by itself" ((Get-Aliases) -eq $alias["muse"])
     Install @("-RemoveModel", "muse", "-NonInteractive")
@@ -665,7 +665,7 @@ Scenario "home-order" {
     Check "Muse before Cascade-3 before Mistral 5" ((Get-Aliases) -eq "$($alias['muse']),$($alias['cascade3']),$($alias['mistral5'])" -and (Get-Cfg).server.'home-model' -eq $alias["muse"])
     Install @("-SkipModel", "-HomeModel", "cascade3", "-NonInteractive")
     Check "-HomeModel is followed" ((Get-Cfg).server.'home-model' -eq $alias["cascade3"] -and (Get-Cfg).models[0].alias -eq $alias["cascade3"])
-    Check "the home model has no idle-unload, the others have" ((Get-Entry "cascade3").PSObject.Properties.Name -notcontains "idle-unload" -and (Get-Entry "muse").'idle-unload' -eq 60 -and (Get-Entry "mistral5").'idle-unload' -eq 60)
+    Check "the home model leaves after 30 minutes, the others after one" ((Get-Entry "cascade3").'idle-unload' -eq 1800 -and (Get-Entry "muse").'idle-unload' -eq 60 -and (Get-Entry "mistral5").'idle-unload' -eq 60)
     Install (@("-Models", "qwen4") + $link)
     Check "the choice holds when a model is added" ((Get-Cfg).server.'home-model' -eq $alias["cascade3"])
     Install @("-SkipModel", "-HomeModel", "qwen4-abliterated", "-NonInteractive")
@@ -674,6 +674,36 @@ Scenario "home-order" {
 Scenario "home-question" {
     Install @("-Source", $packs, "-Link") @("1,3", "n", "muse", "n")
     Check "with two models it asks, and takes the answer" ((Get-Cfg).server.'home-model' -eq $alias["muse"])
+}
+
+# ---- the screen stays on while a model is loaded: an idle one leaves
+function Get-Idle([string]$Key) { return (Get-Entry $Key).'idle-unload' }
+Scenario "idle-unload" {
+    Install (@("-Models", "qwen4") + $link)
+    Check "a new config unloads the only model after 30 minutes, and says so" ((Get-Idle "qwen4") -eq 1800 -and $text -match "After 30 minutes without a request" -and $text -match "-IdleMinutes 0")
+    Install @("-SkipModel", "-IdleMinutes", "0", "-NonInteractive")
+    Check "-IdleMinutes 0 keeps it loaded, and says what that means" ($null -eq (Get-Idle "qwen4") -and $text -match "stays on" -and $text -match "-IdleMinutes 30")
+    Install (@("-Models", "muse") + $link)
+    Check "the choice holds when a model is added" ($null -eq (Get-Idle "qwen4") -and (Get-Idle "muse") -eq 60)
+    Install @("-SkipModel", "-IdleMinutes", "10", "-HomeModel", "muse", "-NonInteractive")
+    Check "another time is for the home model alone" ((Get-Idle "muse") -eq 600 -and (Get-Idle "qwen4") -eq 60 -and (Test-ServerReads))
+    Edit-Cfg { param($c) $c.models[0].'idle-unload' = 7200 }
+    Install @("-SkipModel", "-NonInteractive")
+    Check "a time of your own stays, and is the one it names" ((Get-Idle "muse") -eq 7200 -and $text -match "After 120 minutes without a request")
+}
+Scenario "idle-unload-existing" {     # made by an installer before this setting: nothing of it in the config and the records
+    Install (@("-Models", "qwen4,muse") + $link)
+    foreach ($f in "basalt_config.json", ".emerald\basalt_config.generated.json", ".emerald\install.json") {
+        $c = [IO.File]::ReadAllText((Join-Path $root $f)) | ConvertFrom-Json
+        if ($c.server) { $c.models[0].PSObject.Properties.Remove("idle-unload") } else { $c.PSObject.Properties.Remove("idleMinutes") }
+        [IO.File]::WriteAllText((Join-Path $root $f), ($c | ConvertTo-Json -Depth 8))
+    }
+    foreach ($run in "stays as it is", "also on the run after that") {
+        Install @("-SkipModel", "-NonInteractive")
+        Check "an existing config $run, and the last screen names the switch" ($null -eq (Get-Idle "qwen4") -and (Get-Idle "muse") -eq 60 -and $text -match "-IdleMinutes 30")
+    }
+    Install @("-SkipModel", "-ResetConfig", "-NonInteractive")
+    Check "-ResetConfig sets it as a new config" ((Get-Idle "qwen4") -eq 1800)
 }
 
 # ---- REVIEW 1.5, 4.6
@@ -866,8 +896,8 @@ Scenario "advanced-questions" {
     Install @("-Source", $packs, "-Link") @("1", "n", "n")
     Check "answering n leaves the defaults" ($code -eq 0 -and $text -match "Advanced settings" -and (Get-Entry "qwen4").'max-context' -eq 262144)
     Reset-Tree
-    Install @("-Source", $packs, "-Link") @("1", "n", "y", "1m", "n", "16")
-    Check "context, image input and disk cache are asked" ((Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Entry "qwen4").PSObject.Properties.Name -notcontains "vision" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 16384)
+    Install @("-Source", $packs, "-Link") @("1", "n", "y", "1m", "n", "16", "45")
+    Check "context, image input, disk cache and the idle time are asked" ((Get-Idle "qwen4") -eq 2700 -and (Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Entry "qwen4").PSObject.Properties.Name -notcontains "vision" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 16384)
 }
 
 # ---- REVIEW 1.8, 1.11

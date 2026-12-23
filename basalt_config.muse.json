@@ -9,7 +9,8 @@
       "kv": "int8",
       "fit-max-tokens": true,
       "max-running": 4,
-      "reasoning-effort": "low"
+      "reasoning-effort": "low",
+      "idle-unload": 1800
     }
   ],
   "engine": {

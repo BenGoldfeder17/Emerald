@@ -8,7 +8,8 @@
       "max-context": 262144,
       "kv": "fp8",
       "fit-max-tokens": true,
-      "max-running": 4
+      "max-running": 4,
+      "idle-unload": 1800
     }
   ],
   "engine": {

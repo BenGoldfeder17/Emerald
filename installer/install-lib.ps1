@@ -209,7 +209,35 @@ function New-Entry($Item, [bool]$IsHome) {
     $budget = if ($sees) { $m.VisionBudget } else { $m.ResidentBudget }
     if ($budget -gt 0) { $e["resident-budget-gib"] = $budget }
     if ($served.Count -gt 1 -and -not $IsHome) { $e["idle-unload"] = 60 }
+    elseif ($idle.Minutes -gt 0) { $e["idle-unload"] = $idle.Minutes * 60 }
     return $e
+}
+# The screen stays on for as long as a model is loaded, so an idle home model is unloaded after this many minutes, 0 for never.
+# A new config gets -IdleMinutes' 30; an existing one stays without until the switch or the question says so. Saved: what the
+# next run finds, "" while nothing was chosen. Given: said in this run, so it wins over what is in the file.
+function Get-IdleChoice([bool]$Given) {
+    $said = if (-not $Given -and -not $ResetConfig -and $state -ne $null) { [string]$state.idleMinutes } else { "" }
+    if ($said -ne "") { return @{ Minutes = [int]$said; Saved = [int]$said; Given = $false } }
+    if ($Given -or $ResetConfig -or $current -eq $null -or ($pristine -and $generated -eq $null)) { return @{ Minutes = $IdleMinutes; Saved = $IdleMinutes; Given = $Given } }
+    return @{ Minutes = 0; Saved = ""; Given = $false }
+}
+function Read-IdleChoice($Idle) {
+    Write-Host "  The screen stays on while a model is loaded. Unloaded after a pause, it is loaded again by the next request."
+    $a = ([string](Read-Host "Minutes without a request before the model is unloaded, 0 for never [default: $($Idle.Minutes)]")).Trim()
+    if (-not $a) { return }
+    if ($a -notmatch '^\d{1,5}$' -or [int]$a -gt 10080) { Stop-Install "Unrecognized time '$a': a whole number of minutes, 0 to 10080. Nothing was changed." }
+    $Idle.Minutes = [int]$a; $Idle.Saved = [int]$a; $Idle.Given = $true
+}
+function Write-IdleNote($Cfg) {     # for the last screen, from what the config says
+    $s = if ($Cfg.models[0].Contains("idle-unload")) { $Cfg.models[0]["idle-unload"] } else { $Cfg.engine["idle-unload"] }
+    Write-Host ""
+    if ([double]$s -gt 0) {
+        Write-Host "After $([Math]::Round([double]$s / 60, 1)) minutes without a request the model is unloaded, so that the screen can turn off. The next request"
+        Write-Host "loads it again and waits for that. To keep it loaded: install.ps1 -IdleMinutes 0"
+    } else {
+        Write-Host "The model stays loaded until you stop Emerald, and the screen stays on as long. To have it unloaded after a pause:"
+        Write-Host "install.ps1 -IdleMinutes 30"
+    }
 }
 
 # ---------------------------------------------------------------- DeskDive

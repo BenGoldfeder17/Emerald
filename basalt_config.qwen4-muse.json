@@ -10,7 +10,8 @@
       "fit-max-tokens": true,
       "max-running": 4,
       "spec": 64,
-      "embedding-gpu": true
+      "embedding-gpu": true,
+      "idle-unload": 1800
     },
     {
       "alias": "Muse-Glimmer-1.5-30B",
