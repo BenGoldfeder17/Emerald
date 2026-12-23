@@ -677,6 +677,12 @@ Result Session::running_state(int64_t pos, bool save, basalt::core::RunningState
     return {};
 }
 
+Result Session::tail_state(int64_t pos, basalt::core::RunningState& s) {
+    std::string err;
+    if (!e_.slot_kept_state(b_, pos, s, err)) return {Status::Error, err};
+    return {};
+}
+
 Result Session::running_restored(int64_t pos, const uint8_t* head) {
     clear_drawn();
     std::string err;

@@ -135,6 +135,10 @@ public:
     bool slot_copy_possible(int b, int64_t positions) override {
         return !bs[(size_t) b].swapped && session().can_copy_cells_from(*sessions_[(size_t) b], positions);
     }
+    bool checkpoint_copies(int b, int64_t positions) const override {
+        return bs.size() > 1 && !bs[(size_t) b].swapped && sessions_[b == 0 ? 1 : 0]->copies_shared_starts() &&
+               sessions_[b == 0 ? 1 : 0]->can_copy_cells_from(*sessions_[(size_t) b], positions);
+    }
     int64_t slot_context(int) const override { return o.max_context; }
     bool slot0_solo() const override { return o.batch > 0; }
     /// `kept`: from the state the read kept as it passed `to` (ModelSession::tail_kept).

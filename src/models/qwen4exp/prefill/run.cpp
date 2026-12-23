@@ -75,6 +75,7 @@ bool Prefill::Run::execute() {
         if (!chunk.execute()) return false;
         const int flow = chunk.finish();
         if (flow < 0) return false;
+        chunk.keep_done();
         if (flow > 0) break;
     }
     return finish();
@@ -110,6 +111,7 @@ bool Prefill::Run::Chunk::execute() {
     core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);
     ++owner.stats_.chunks;
     steps = core::loop_steps(g, ss.loop, LB, LE);
+    if (!keep_plan()) return false;
     if (!inputs()) return false;
     if (!start_stream()) return false;
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;

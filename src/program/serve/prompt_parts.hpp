@@ -132,6 +132,32 @@ std::vector<size_t> kept_tails(const std::vector<Checkpoint>& checks, const std:
     return out;
 }
 
+/// The tail checkpoint a chain drops once it holds more than `most` of them: its shallowest; checks.size() for none.
+template <class Checkpoint>
+size_t chain_tail_victim(const std::vector<Checkpoint>& checks, size_t most) {
+    size_t held = 0, victim = checks.size();
+    for (size_t i = 0; i < checks.size(); ++i)
+        if (periodic_checkpoint(checks[i])) {
+            ++held;
+            if (victim == checks.size() || checks[i].ids.size() < checks[victim].ids.size()) victim = i;
+        }
+    return held > most ? victim : checks.size();
+}
+
+/// The tail checkpoint the shared pool drops before any root or turn end: the least recently used of every chain's, as
+/// {chain, index}; {chains.size(), 0} for none. So they take only what the other checkpoints leave of the pool.
+template <class Checkpoint>
+std::pair<size_t, size_t> pool_tail_victim(const std::vector<std::vector<Checkpoint>*>& chains) {
+    std::pair<size_t, size_t> victim{chains.size(), 0};
+    for (size_t c = 0; c < chains.size(); ++c)
+        for (size_t i = 0; i < chains[c]->size(); ++i) {
+            const Checkpoint& k = (*chains[c])[i];
+            if (periodic_checkpoint(k) && (victim.first == chains.size() || k.used < (*chains[victim.first])[victim.second].used))
+                victim = {c, i};
+        }
+    return victim;
+}
+
 /// The exact edge of the final projected media block, using the same pad run as prefill.
 template <class ImageKey, class Token>
 int64_t media_end_boundary(const std::vector<ImageKey>& imgs, const std::vector<Token>& ids,

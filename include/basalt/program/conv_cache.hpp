@@ -50,6 +50,12 @@ inline size_t eviction_victim(const uint64_t* stamps, size_t n, int64_t cap) {
 /// prompt again.
 constexpr size_t kSlotCheckpoints = 3;
 
+/// The most multiples of --prompt-cache-every a conversation is checkpointed at, its deepest.
+constexpr size_t kInside = 4;
+/// The checkpoints inside a message (ConversationCheckpoint::kPeriodic) a conversation keeps beside those: --prompt-cache-tail's
+/// and --prompt-cache-every's. They have only the places of the pool that the others leave (pool_most does not count them).
+inline size_t inside_places(int64_t tail, int64_t every) { return (size_t) std::max<int64_t>(tail, 0) + (every > 0 ? kInside : 0); }
+
 /// The most checkpoints the chains can hold together.  `slots` 0: the solo chain alone, `prompt_cache`.  One slot: the
 /// solo chain and slot 0's kSlotCheckpoints (slot 0 is the solo session: no request sets the solo chain aside).  More
 /// slots: `prompt_cache` in the solo chain and in the chain of a request working in another slot, kSlotCheckpoints in

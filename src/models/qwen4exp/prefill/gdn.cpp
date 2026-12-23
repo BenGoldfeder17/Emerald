@@ -38,18 +38,26 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
     const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;
+    // the rule carries its state in FP32 from packet to packet, so a chunk run in pieces of whole packets writes the same rows
+    const auto recur = [&](auto rows) { return in_pieces(kept, T, rows, [&](const KeptRow& k) { return keep_gdn(k, state); }); };
     if (!g.native_dense) {
         // the norm writes ssm_out's int8 activations into the bound plane
-        void* plane = m.gemm.i8_plane();
-        gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
-                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, (int8_t*) plane,
-                            i8::plane_scales(plane, T, K));
+        int8_t* const codes = (int8_t*) m.gemm.i8_plane();
+        float* const scales = i8::plane_scales(codes, T, K);
+        if (!recur([&](int64_t a, int64_t n) {
+                gdn_recurrence_bf16(state, conv, m.qkv + a * C, (const float*) wc->data, m.gate + a * HV, m.beta + a * HV,
+                                    m.z + a * K, (const float*) wnm->data, EPS, m.gdn_work, m.y + a * K, n, m.cs, act, nullptr,
+                                    nullptr, nullptr, nullptr, (int) HV, codes + a * K, scales + a);
+            })) return false;
         if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
             return false;
     } else {
         // native GGUF blocks: the norm's BF16 rows as the FP16 rows of the dequantized product
-        gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
-                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, m.yn, nullptr, (int) HV, nullptr, nullptr);
+        if (!recur([&](int64_t a, int64_t n) {
+                gdn_recurrence_bf16(state, conv, m.qkv + a * C, (const float*) wc->data, m.gate + a * HV, m.beta + a * HV,
+                                    m.z + a * K, (const float*) wnm->data, EPS, m.gdn_work, m.y + a * K, n, m.cs, act, nullptr,
+                                    nullptr, m.yn + a * K, nullptr, (int) HV, nullptr, nullptr);
+            })) return false;
         bf16_to_f16(m.yn, m.yn, T * K, m.cs);
         if (!dense_proj(m.gemm, true, v, m.yn, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
             return false;

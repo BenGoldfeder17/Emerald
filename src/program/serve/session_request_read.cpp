@@ -195,7 +195,7 @@ Flow SessionRequest::read_to(int64_t to) {
     // the states a read keeps on its way (ModelSession::tail_kept) go to the conversation's checkpoints after each part: another
     // slot's window ends them
     const auto save_kept = [&] {
-        if (to != turn_at || runtime_.o.prompt_cache <= 0 || runtime_.o.prompt_cache_tail <= 0) return true;
+        if (to != turn_at || runtime_.o.prompt_cache <= 0 || runtime_.inside_places() == 0) return true;
         for (const int64_t k : rt_.session().tail_kept()) {
             if (k <= std::max(read_from, root_at) || k >= to) continue;
             if (!rt_.checkpoint_at(k, ConvCheckpoint::kPeriodic, ids, true)) {

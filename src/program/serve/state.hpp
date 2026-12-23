@@ -220,6 +220,8 @@ public:
     virtual bool slots_copy_checkpoints() const { return slots_share_cells(); }
     virtual int64_t idle_copy_limit() const { return 0; }
     virtual bool slot_copy_possible(int, int64_t) { return true; }
+    /// Whether some other slot can take slot `b`'s cells below `positions` at little cost (ModelSession::copies_shared_starts).
+    virtual bool checkpoint_copies(int, int64_t) const { return false; }
     virtual bool slot0_solo() const = 0;   // slot 0 of the batch windows is the solo session
     virtual void enc_command(const std::string& cmd) = 0;
     virtual size_t spill_to_disk(bool at_exit, size_t limit) = 0;
@@ -350,6 +352,8 @@ public:
     /// Past the pool (check_pool x check_bytes, or more checkpoints than the chains hold), the least recently used
     /// checkpoint of every chain goes.
     void trim_check_pool();
+    /// The checkpoints inside a message a conversation keeps (conv_cache::inside_places).
+    size_t inside_places() const { return basalt::program::conv_cache::inside_places(o.prompt_cache_tail, o.prompt_cache_every); }
     /// Windows run while a conversation's checkpoints are read where they lie (write_beside): no chain is trimmed.
     bool checks_read = false;
     /// The checkpoints of the largest running state every chain holds together: the pool --checkpoint-pool-mib fits

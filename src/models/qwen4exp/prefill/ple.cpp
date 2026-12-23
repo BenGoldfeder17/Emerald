@@ -182,14 +182,23 @@ bool Prefill::Run::Chunk::ple_rows() {
                 to_bf16(emb, e16, nb * N, m.cs);
             }
             m.gemm.bf16(e16, pw.value_bf16, val, nb, N, N);
+            // a state kept inside the sub-batch: the history before it, then moved past the rows before the state's
+            const auto here = [&](const KeptRow& k) { return k.row >= s0 && k.row < s0 + nb; };
+            for (const KeptRow& k : kept)
+                if (here(k) && !keep_ple(k, ss.ple.hist)) return false;
             try {
                 basalt::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ss.ple.hist, pw, qn, gate, (int) nb, m.cs);
+                for (const KeptRow& k : kept)
+                    if (here(k) && k.row > s0)
+                        basalt::kernels::native_ple_history(reinterpret_cast<float*>(k.state->to + kept_z.gdn), qn, (int) (k.row - s0), m.cs);
             } catch (const std::exception& e) { err = std::string("prefill PLE: ") + e.what(); return false; }
         }
         owner.stats_.ms_ple += ms_since(tp);
     } else {
         const auto tp = Clock::now();
         for (int64_t t = 0; t < T; ++t) {
+            for (const KeptRow& k : kept)
+                if (k.row == t && !keep_ple(k, ss.ple.hist)) return false;
             basalt::kernels::PleOut po;
             po.normalized = m.ple_norm;
             po.result = m.R + t * D;

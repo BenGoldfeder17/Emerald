@@ -322,6 +322,15 @@ bool Engine::cards_idle(const char* what, std::string& e) {
     return true;
 }
 
+void Engine::running_head(int b, int64_t pos, const int32_t* ple_prev, std::vector<uint8_t>& head) const {
+    head.assign(kHeadBytes, 0);
+    std::memcpy(head.data(), ple_prev, 2 * sizeof(int32_t));
+    const std::vector<VisImg> imgs = vis_head_imgs(b, pos);
+    const int32_t n = (int32_t) imgs.size();
+    std::memcpy(head.data() + 2 * sizeof(int32_t), &n, sizeof n);
+    if (n > 0) std::memcpy(head.data() + 3 * sizeof(int32_t), imgs.data(), (size_t) n * sizeof(VisImg));
+}
+
 // the head holds the PLE hash's last two tokens; the regions: the main card's part, then each later stage's on its card
 bool Engine::slot_running_state(int b, int64_t pos, bool save, basalt::core::RunningState& s, std::string& e) {
     solo_leave(e);
@@ -334,14 +343,8 @@ bool Engine::slot_running_state(int b, int64_t pos, bool save, basalt::core::Run
         return false;   // every stream is idle
     // the head: the PLE hash's last two tokens, the pictures' count and their rows and grids (the slot's table rows follow
     // from them)
-    s.head.assign(kHeadBytes, 0);
-    if (save) {
-        std::memcpy(s.head.data(), u.ple_prev, 2 * sizeof(int32_t));
-        const std::vector<VisImg> imgs = vis_head_imgs(b, pos);
-        const int32_t n = (int32_t) imgs.size();
-        std::memcpy(s.head.data() + 2 * sizeof(int32_t), &n, sizeof n);
-        if (n > 0) std::memcpy(s.head.data() + 3 * sizeof(int32_t), imgs.data(), (size_t) n * sizeof(VisImg));
-    }
+    if (save) running_head(b, pos, u.ple_prev, s.head);
+    else s.head.assign(kHeadBytes, 0);
     if (!stage_regions(0, b, s.regions, e)) return false;
     s.stream = nullptr;
     s.peer_regions.clear();
@@ -714,6 +717,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         make_view(sviews[k][(size_t) b], b, k + 1);
         stages[k]->sp.set_session(sviews[k][(size_t) b]);
     }
+    kept_plan(b, r);
     read_ids_.resize((size_t) last + 1);
     for (size_t i = 0; i < read_ids_.size(); ++i) read_ids_[i] = ids32[i];
     const int64_t* ids = read_ids_.data();
@@ -834,6 +838,7 @@ bool Engine::read_windows(Session& self, const int64_t* ids, int64_t a, int64_t 
 
 bool Engine::read_finish(int b, std::vector<uint32_t>& hist, int64_t& hist_tokens, std::string& e) {
     reading_claims.finish(b);
+    kept_drop();
     sp.set_ple_warm(nullptr, 0, 0, 0);
     if (!drive.d.usage.empty() && stages.empty() && !sp.route_hist_take(hist, hist_tokens)) hist.clear();
     return read_release(hist, true, e);

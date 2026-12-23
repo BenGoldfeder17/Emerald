@@ -654,6 +654,20 @@ int run_prompt_parts_test() {
               "of three tails the two longest are kept, the shortest as the root");
         std::vector<Ck> only_tails{ck(2048, Ck::kPeriodic), ck(4096, Ck::kPeriodic)};
         check(slot_checkpoint_victim(only_tails, -1, -1, 2) == 1, "with nothing else left a tail can go");
+        // past the pool the tails go first, whatever was used last: they take only what roots and turn ends leave
+        using basalt::program::serve::chain_tail_victim;
+        using basalt::program::serve::pool_tail_victim;
+        std::vector<Ck> a{ck(2500, Ck::kRoot), ck(6144, Ck::kPeriodic), ck(8418, Ck::kTurnEnd)}, b{ck(8192, Ck::kPeriodic), ck(9000, Ck::kTurnEnd)};
+        a[0].used = 1; a[1].used = 9; a[2].used = 2; b[0].used = 5; b[1].used = 3;
+        check(pool_tail_victim<Ck>({&a, &b}) == std::pair<size_t, size_t>(1, 0), "the least recently used tail of every chain, though turn ends are older");
+        b.erase(b.begin());
+        check(pool_tail_victim<Ck>({&a, &b}) == std::pair<size_t, size_t>(0, 1), "then the next");
+        a.erase(a.begin() + 1);
+        check(pool_tail_victim<Ck>({&a, &b}).first == 2, "no tail left: the others go by their own rule");
+        check(chain_tail_victim(three, 2) == 0 && chain_tail_victim(three, 3) == three.size(), "a chain past its count of tails drops the shallowest");
+        using basalt::program::conv_cache::inside_places;
+        check(inside_places(2, 0) == 2 && inside_places(2, 8192) == 6 && inside_places(0, 8192) == 4 && inside_places(0, 0) == 0,
+              "two tails, and four more places with --prompt-cache-every");
     }
     std::printf("%s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;
