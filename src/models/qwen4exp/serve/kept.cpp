@@ -44,8 +44,8 @@ void Engine::kept_take(int64_t a, int64_t n) {
     const uint64_t room = free_b > floor ? (free_b - floor) / bytes : 0;
     if (room < want.size()) want.erase(want.begin(), want.end() - (std::ptrdiff_t) room);
     if (want.empty()) return;
-    basalt::core::device_memory_wanted(want.size() * bytes);   // (what the n-gram table holds of the card counts as free above)
-    if (cudaMalloc(&kept_mem_, want.size() * bytes) != cudaSuccess) {
+    // (what the n-gram table holds of the card counts as free above)
+    if (!basalt::core::take_device_memory(want.size() * bytes, [&] { return cudaMalloc(&kept_mem_, want.size() * bytes) == cudaSuccess; })) {
         (void) cudaGetLastError();
         kept_mem_ = nullptr;
         return;

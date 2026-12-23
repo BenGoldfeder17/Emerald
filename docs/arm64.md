@@ -138,6 +138,11 @@ The installer adds the conversation cache in RAM (`conversation-cache-mib`, 2048
 programs, which is an allowance and not a measurement. The abliterated Qwen4 is counted as Qwen4. On other shares these figures were
 not measured. A page file that Windows manages is the simplest answer.
 
+Qwen4 takes up to 10.7 GiB more for its n-gram table [while nobody else uses that GPU memory](models/qwen4-35b-a3b.md#the-n-gram-table-and-reads).
+It leaves the 8 GiB for the other programs free and gives its part back when less is left, so the page file need not be larger for it.
+Where a page file cannot grow, a program that asks for more than 8 GiB at once can be refused while the model is loaded:
+`"ple-io": "direct"` in the model's entry keeps the table on the SSD.
+
 With several GPUs the installer takes the one of compute capability 12.1, else the one named N1X, and writes its number into `gpu`.
 
 ## Benchmarks

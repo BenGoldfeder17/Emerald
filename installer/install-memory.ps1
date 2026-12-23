@@ -29,7 +29,9 @@ function Show-RamAdvice {
 
 # ---------------------------------------------------------------- the page file
 # Windows counts the GPU's memory and locked RAM against RAM plus page file, and refuses memory past that although RAM is
-# free. What Windows and the other programs take of it beside Emerald is an allowance, not a measurement.
+# free. What Windows and the other programs take of it beside Emerald is an allowance, not a measurement. The engine leaves the
+# same free when it holds Qwen4's n-gram table in GPU memory nobody uses (kOtherProgramsCommit in memory.hpp), so that table
+# needs no place in this sum.
 $script:OtherCommitMiB = 8 * 1024
 $script:ManagePageFile = "Let Windows manage the page file: press the Windows key, type 'advanced system settings' and open it, then Performance: Settings, Advanced, Virtual memory: Change. Tick 'Automatically manage paging file size for all drives', choose OK and restart Windows."
 

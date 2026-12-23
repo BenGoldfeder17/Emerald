@@ -179,10 +179,10 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     const ModelGeometry& g = *g_;
     if (gs_live_ && !gs_move(false, err)) return false;
     gs_split_ = false;
-    struct Drop {   // whichever way this ends: the rows' hold does not outlive it
-        std::shared_lock<std::shared_mutex>& hold;
-        ~Drop() { hold = {}; }
-    } drop{ple_hold_};
+    struct Launched {   // whichever way this ends: the table may move again after it
+        basalt::ngram::TableLoan::Reading& hold;
+        ~Launched() { hold.launched(); }
+    } launched{ple_hold_};
     if (!stage_batch(rows, lens, S, tokens, pos, err)) return false;
     const int R = last_t_;   // the window's rows
     const bool dm = tail_on() && batch_dm_ && R <= dm_rows_;
@@ -212,7 +212,7 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
         }
     }
     if (ar_on() && !ple_done_) ar_handoff();
-    ple_hold_ = {};
+    ple_hold_.launched();
     for (int64_t k = 0; k < steps; ++k) {
         const int64_t l = step_layer_[(size_t) k];
         const uint32_t want = (uint32_t) (k + 1);
@@ -275,6 +275,7 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     if (tail_sample && !sample_rows(R, err, false)) return false;
     progress_at("verify batch: waiting for the GPU to finish the window", R);
     const cudaError_t se = basalt::core::stream_sync(cs_, lazy_batch_[(size_t) std::clamp(R, 0, 64)]);
+    if (se == cudaSuccess) ple_hold_.end();
     ms_stage_run += ms_since(run0);
     const bool dm_ok = !dm || dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;

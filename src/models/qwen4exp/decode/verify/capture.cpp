@@ -68,7 +68,7 @@ bool Verifier::ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err) 
     PleTable& table = *ss_->ple.table;
     if (ple_loan_ == nullptr) return table.gather_batch(rows, (size_t) R, h_ple_, err);
     const size_t n = (size_t) R * PLE_N_HEADS;
-    if (ple_hold_.owns_lock()) ple_hold_.unlock();
+    ple_hold_.end();   // (the window before has finished: this one's row numbers go where its kernel read its own)
     ple_hold_ = ple_loan_->reading();
     const uint32_t first = ple_loan_->first_row();
     h_ple_sel_[0] = first;
@@ -76,7 +76,7 @@ bool Verifier::ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err) 
     std::fill(h_ple_sel_ + 1 + n, h_ple_sel_ + 1 + (size_t) Rb * PLE_N_HEADS, basalt::ngram::TableLoan::kNone);   // zeros
     if (basalt::ngram::TableLoan::below(rows, n, first, ple_left_.data()) == 0) return true;
     if (table.gather_batch(ple_left_.data(), (size_t) R, h_ple_, err)) return true;
-    ple_hold_.unlock();
+    ple_hold_.launched();
     return false;
 }
 
@@ -96,59 +96,54 @@ bool Verifier::capture(int T, std::string& err) {
     cudaGraphExec_t& exec_t = ar_off_ ? exec_nr_[T] : exec_[T];
     bool& stale_t = ar_off_ ? stale_nr_[T] : stale_[T];
     if (exec_t != nullptr && !stale_t) return true;
-    const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
-    // a window that does not capture or instantiate with programmatic dependent launch is captured again without it
-    auto retry_plain = [&](const std::string& why) {
-        basalt::log::warn("basalt verify", "the %d-token window failed with programmatic dependent launch (%s): capturing it without", T,
-                     why.c_str());
-        (void) cudaGetLastError();
-        pdl_off_ = true;
-        if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);
-        exec_t = nullptr;
-        stale_t = false;
-        return capture(T, err);
+    const std::string what = "the " + std::to_string(T) + "-token window";
+    const auto once = [&](CaptureTry& t) {
+        if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+            t.why = "verify: begin capture failed";
+            return false;
+        }
+        std::string rerr;
+        pdl_rec_ = t.pdl;
+        basalt::kernels::pdl_count() = 0;
+        const bool ok = record_captured(rerr, [&](std::string& e) { return record_window(T, cs_, e); });
+        pdl_rec_ = false;
+        const long pdl_n = basalt::kernels::pdl_count();
+        cudaGraph_t graph = nullptr;
+        const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
+        const bool updated = exec_t != nullptr && stale_t;
+        cudaError_t ie = cudaSuccess;
+        if (ok && ce == cudaSuccess && !place_graph(exec_t, stale_t, graph, cudaGraphInstantiateFlagUseNodePriority)) ie = cudaGetLastError();
+        if (graph != nullptr) cudaGraphDestroy(graph);
+        if (!ok || ce != cudaSuccess || ie != cudaSuccess) {
+            t.disturbed = ce == cudaErrorStreamCaptureInvalidated;
+            t.why = !ok ? rerr : std::string(ce != cudaSuccess ? "verify: end capture: " : "verify: instantiate: ") +
+                                     cudaGetErrorString(ce != cudaSuccess ? ce : ie);
+            (void) cudaGetLastError();
+            if (exec_t != nullptr) cudaGraphExecDestroy(exec_t);
+            exec_t = nullptr;
+            stale_t = false;
+            return false;
+        }
+        const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
+        const cudaError_t us = cudaStreamSynchronize(cs_);
+        if (updated) return true;   // (a graph pointed at another session: no new capture to report)
+        if (t.pdl)
+            basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s), %ld programmatic "
+                                 "dependent launches", T, cudaGetErrorString(ue), cudaGetErrorString(us), pdl_n);
+        else
+            basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s)", T,
+                         cudaGetErrorString(ue), cudaGetErrorString(us));
+        return true;
     };
-    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
-        err = "verify: begin capture failed";
-        return false;
-    }
-    std::string rerr;
-    pdl_rec_ = pdl_try;
-    basalt::kernels::pdl_count() = 0;
-    const bool ok = record_window(T, cs_, rerr);
-    pdl_rec_ = false;
-    const long pdl_n = basalt::kernels::pdl_count();
-    cudaGraph_t graph = nullptr;
-    const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
-    if (!ok) {
-        if (graph) cudaGraphDestroy(graph);
-        if (pdl_try) return retry_plain(rerr);
-        err = rerr;
-        return false;
-    }
-    if (ce != cudaSuccess) {
-        if (pdl_try) return retry_plain(cudaGetErrorString(ce));
-        err = std::string("verify: end capture: ") + cudaGetErrorString(ce);
-        return false;
-    }
-    const bool updated = exec_t != nullptr && stale_t;
-    const cudaError_t ie = place_graph(exec_t, stale_t, graph, cudaGraphInstantiateFlagUseNodePriority) ? cudaSuccess : cudaGetLastError();
-    cudaGraphDestroy(graph);
-    if (ie != cudaSuccess) {
-        if (pdl_try) return retry_plain(cudaGetErrorString(ie));
-        err = std::string("verify: instantiate: ") + cudaGetErrorString(ie);
-        return false;
-    }
-    const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
-    const cudaError_t us = cudaStreamSynchronize(cs_);
-    if (updated) return true;   // (a graph pointed at another session: no new capture to report)
-    if (pdl_try)
-        basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s), %ld programmatic "
-                             "dependent launches", T, cudaGetErrorString(ue), cudaGetErrorString(us), pdl_n);
-    else
-        basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s)", T,
-                     cudaGetErrorString(ue), cudaGetErrorString(us));
-    return true;
+    return capture_with_pdl(what, once, err);
+}
+
+bool Verifier::capture_with_pdl(const std::string& what, const std::function<bool(CaptureTry&)>& once, std::string& err) {
+    const bool asked = basalt::kernels::pdl_requested() && !pdl_off_;
+    bool pdl = asked;
+    const bool ok = capture_tries("basalt verify", what, &pdl, once, err);
+    pdl_off_ = pdl_off_ || (asked && !pdl);
+    return ok;
 }
 
 bool Verifier::place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, unsigned long long flags) {

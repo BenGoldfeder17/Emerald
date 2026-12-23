@@ -159,10 +159,10 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         }
         ss.ple.table->prefetch_batch(ple_rows, (size_t) T);
     }
-    struct Drop {   // the rows' hold ends with this function, however it ends: the window is launched then, or never
-        std::shared_lock<std::shared_mutex>& hold;
-        ~Drop() { hold = {}; }
-    } drop{ple_hold_};
+    struct Launched {   // the table may move again after this function, however it ends: the window is launched then, or never
+        basalt::ngram::TableLoan::Reading& hold;
+        ~Launched() { hold.launched(); }
+    } launched{ple_hold_};
     ple_done_ = do_ple && ple_on_card(ple_rows, T, T);
     if (ple_done_) {   // no row to wait for: the window finds its flags up instead of waiting for the launch to return
         if (ar_on()) ar_handoff();
@@ -386,7 +386,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             ms_host += ms_since(tp);
         }
         *flag = want;
-        ple_hold_ = {};
+        ple_hold_.launched();
         if (tail_on() && T <= dm_rows_ && dm_->warm != nullptr && k + 1 < steps) {   // the next step's layer's warm-up
             const int64_t nl = step_layer_[(size_t) k + 1];
             CpuWarm& w = *dm_->warm;
@@ -464,6 +464,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     // outlives the process - which could leave the GPU in a lost state.  The wait itself stays a blocking sync: polling
     // with cudaStreamQuery here would cost decode time (a core calling the driver beside the expert workers).
     const cudaError_t se = basalt::core::stream_sync(cs_, lazy_solo_[(size_t) std::clamp(T, 0, 64)]);
+    if (se == cudaSuccess) ple_hold_.end();
     gm.mark(-1);
     const bool dm_ok = dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;

@@ -1,35 +1,40 @@
 #include "common.hpp"
+#include "basalt/core/capture_tries.hpp"
 
 namespace basalt::core {
 
 using namespace mtp_detail;
 
 namespace {
-bool finish_capture(cudaStream_t cs, bool ok, cudaGraphExec_t& exec, const char* what, std::string& err) {
-    cudaGraph_t graph = nullptr;
-    const cudaError_t ce = cudaStreamEndCapture(cs, &graph);
-    if (!ok) {
+// `record`'s launches on `cs` as the graph `exec`
+template <class Record>
+bool capture_graph(cudaStream_t cs, cudaGraphExec_t& exec, const char* what, std::string& err, Record&& record) {
+    return capture_tries("basalt mtp", std::string("the draft's ") + what, nullptr, [&](CaptureTry& t) {
+        if (cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { t.why = "mtp: begin capture"; return false; }
+        const bool ok = record_captured(t.why, record);
+        cudaGraph_t graph = nullptr;
+        cudaError_t ce = cudaStreamEndCapture(cs, &graph);
+        t.disturbed = ce == cudaErrorStreamCaptureInvalidated;
+        if (ok && ce == cudaSuccess) ce = cudaGraphInstantiate(&exec, graph, 0);
         if (graph) cudaGraphDestroy(graph);
-        return false;
-    }
-    if (ce != cudaSuccess || cudaGraphInstantiate(&exec, graph, 0) != cudaSuccess) {
-        if (graph) cudaGraphDestroy(graph);
-        err = std::string("mtp: ") + what + " capture: " + cudaGetErrorString(ce);
-        return false;
-    }
-    cudaGraphDestroy(graph);
-    // an explicit upload: the first launch's implicit one blocked behind a device-side spin (src/core/verify/)
-    cudaGraphUpload(exec, cs);
-    cudaStreamSynchronize(cs);
-    return true;
+        if (!ok || ce != cudaSuccess) {
+            if (ok) t.why = std::string("mtp: ") + what + " capture: " + cudaGetErrorString(ce);
+            (void) cudaGetLastError();
+            exec = nullptr;
+            return false;
+        }
+        // an explicit upload: the first launch's implicit one blocked behind a device-side spin (src/core/verify/)
+        cudaGraphUpload(exec, cs);
+        cudaStreamSynchronize(cs);
+        return true;
+    }, err);
 }
 }  // namespace
 
 bool MtpDrafter::capture_prefill_dev(int T, std::string& err) {
     if (prefill_dev_exec_[T]) return true;
-    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { err = "mtp: begin capture"; return false; }
-    const bool ok = record_forward(T, -1, cs_, err);   // K/V only, rows [0, T); tok_/step_/pos_ filled before launch
-    return finish_capture(cs_, ok, prefill_dev_exec_[T], "prefill (device inputs)", err);
+    return capture_graph(cs_, prefill_dev_exec_[T], "prefill (device inputs)", err,
+                         [&](std::string& e) { return record_forward(T, -1, cs_, e); });   // K/V only, rows [0, T); tok_/step_/pos_ filled before launch
 }
 
 // The round: the catch-up's K/V for the window's T cells, then the full layer for row a only (its cell's K/V is written
@@ -90,17 +95,13 @@ bool MtpDrafter::record_step(int j, bool copy_records, std::string& err) {
 bool MtpDrafter::capture_round(int T, std::string& err) {
     cudaGraphExec_t& exec = round_exec_[tier_][T];
     if (exec) return true;
-    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { err = "mtp: begin capture"; return false; }
-    const bool ok = record_round(T, false, err);
-    return finish_capture(cs_, ok, exec, "round", err);
+    return capture_graph(cs_, exec, "round", err, [&](std::string& e) { return record_round(T, false, e); });
 }
 
 bool MtpDrafter::capture_step(int j, std::string& err) {
     cudaGraphExec_t& exec = step_exec_[tier_][j];
     if (exec) return true;
-    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) { err = "mtp: begin capture"; return false; }
-    const bool ok = record_step(j, true, err);
-    return finish_capture(cs_, ok, exec, "step", err);
+    return capture_graph(cs_, exec, "step", err, [&](std::string& e) { return record_step(j, true, e); });
 }
 
 

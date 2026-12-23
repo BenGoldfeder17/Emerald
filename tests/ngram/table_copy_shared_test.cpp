@@ -355,6 +355,25 @@ void test_damaged_copy(const std::string& dir) {
     CHECK(!o.made && o.compared && one_file(p.ca, p.cb), "the damaged copy was not given up for the good one");
 }
 
+// A start that stopped after its copy became another name of the first one, before the old copy was deleted.
+void test_a_start_stopped_at_the_last_step(const std::string& dir) {
+    Pair p(dir);
+    write_model(p.a, kA);
+    write_model(p.b, kB);
+    start(p.a, kA, "first");
+    start(p.b, kB, "second");
+    CHECK(one_file(p.ca, p.cb), "the second model did not take the first one's copy");
+    const std::string left = p.cb + ".123456789.tmp";
+    const std::string used = p.cb + "." + std::to_string((long long) pf::process_id()) + ".tmp";
+    CHECK(write_file(left, std::vector<uint8_t>(8192, 1)) && write_file(used, std::vector<uint8_t>(8192, 1)), "cannot write %s", left.c_str());
+    start(p.a, kA, "the other model again");
+    CHECK(exists(left), "a start removed another model's file");
+    start(p.b, kB, "the model again");
+    CHECK(!exists(left), "what a stopped start set aside stayed");
+    CHECK(exists(used), "a file of a process that runs was removed");
+    pf::remove_file(used);
+}
+
 void test_two_starts_at_once(const std::string& dir) {
     for (int round = 0; round < 12; ++round) {
         Pair p(dir);
@@ -401,6 +420,7 @@ int main() {
     test_one_named_path(dir);
     test_notes_lost(dir);
     test_damaged_copy(dir);
+    test_a_start_stopped_at_the_last_step(dir);
     test_two_starts_at_once(dir);
     if (g_fail) {
         std::fprintf(stderr, "table_copy_shared_test: %d check(s) failed\n", g_fail);

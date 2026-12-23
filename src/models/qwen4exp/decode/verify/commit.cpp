@@ -130,61 +130,63 @@ bool Verifier::capture_commit(int T, std::string& err) {
     const int64_t ID = g.idx_key_dim, MT = max_t_;
     const int64_t TS = (s.idx_block - 1) * ID;
     const int64_t HS = (int64_t) NG_HIST * ple_hc_dim();
-    if (cudaStreamBeginCapture(cm_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
-        err = "verify: begin commit capture failed";
-        return false;
-    }
-    bool ok = true;
-    try {
-        if (prof_on_) gpu_stamp(prof_, (int) (g.n_layers * kProfPer + 3), cm_);
-        const int64_t nG = g.n_gdn_layers() + loop_extra_gdn(g, lp_, lb_, le_);
-        copy_i32_from_mapped(commit_, m_commit_, 2 + MT + nG, cm_);
-        gdn_commit_begin(commit_ctl_, m_commit_ + 2 + MT + nG, m_pend_, cm_);
-        {   // every QSA step's indexer appends in launches of up to kQsaCommitMaxLayers, every GDN slot's replay in one
-            const GdnCommitLayers ga = commit_gdn_args();
-            QsaCommitLayers qa;
-            qa.pos = commit_ + 2; qa.epsilon = EPS; qa.n_tok = (int) MT;
-            // the kept rows rotate as the window's appends did (pos_ holds them until the next window, after this graph)
-            qa.rope_pos = pos_ + MT * g.n_head; qa.rope_stride = (int) g.n_head_kv;
-            for (const LoopStep& stp : steps_) {
-                if (stp.qsa_slot < 0) continue;
-                const LayerView v(*wt_, stp.layer);
-                const WeightRef* wikn = need(v, "indexer.k_norm.weight", err);
-                if (!wikn) { ok = false; break; }
-                if (qa.n_layers == kQsaCommitMaxLayers) {
-                    native_qsa_indexer_commit_layers(qa, s, rope_scaling(), cm_);
-                    qa.n_layers = 0;
-                }
-                const QsaState& st = ss.qsa_states[stp.qsa_slot];
-                QsaCommitLayer& q = qa.layer[qa.n_layers++];
-                q.raw = idx_raw_L_ + (size_t) (stp.qsa_slot * MT) * ID;
-                q.tail_snap = tail_snap_ + (size_t) stp.qsa_slot * TS;
-                q.gamma = (const float*) wikn->data;
-                q.tail = st.idx_tail; q.dead = st.idx_dead; q.pooled = st.idx_pooled; q.block_pos = st.idx_block_pos;
-                q.max_cells = (int) st.max_cells; q.pooled_stride = (int) st.idx_pooled_stride;
-            }
-            if (ok) native_qsa_indexer_commit_layers(qa, s, rope_scaling(), cm_);
-            if (ok && ss.ple.ready() && ple_stage()) copy_indexed(ss.ple.hist, hist_snap_, HS, commit_ + 1, HS, cm_);
-            if (ok) gdn_commit_layers_dyn(ga, commit_ctl_, cm_, kCommitBlocks, commit_bucket_rows(b));
+    const auto once = [&](CaptureTry& t) {
+        std::string& err = t.why;
+        if (cudaStreamBeginCapture(cm_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+            err = "verify: begin commit capture failed";
+            return false;
         }
-        if (prof_on_) gpu_stamp(prof_, (int) (g.n_layers * kProfPer + 4), cm_);
-    } catch (const std::exception& e) {
-        err = std::string("verify commit: ") + e.what();
-        ok = false;
-    }
-    cudaGraph_t graph = nullptr;
-    const cudaError_t ce = cudaStreamEndCapture(cm_, &graph);
-    if (!ok) {
+        bool ok = true;
+        const CaptureOpen open;
+        try {
+            if (prof_on_) gpu_stamp(prof_, (int) (g.n_layers * kProfPer + 3), cm_);
+            const int64_t nG = g.n_gdn_layers() + loop_extra_gdn(g, lp_, lb_, le_);
+            copy_i32_from_mapped(commit_, m_commit_, 2 + MT + nG, cm_);
+            gdn_commit_begin(commit_ctl_, m_commit_ + 2 + MT + nG, m_pend_, cm_);
+            {   // every QSA step's indexer appends in launches of up to kQsaCommitMaxLayers, every GDN slot's replay in one
+                const GdnCommitLayers ga = commit_gdn_args();
+                QsaCommitLayers qa;
+                qa.pos = commit_ + 2; qa.epsilon = EPS; qa.n_tok = (int) MT;
+                // the kept rows rotate as the window's appends did (pos_ holds them until the next window, after this graph)
+                qa.rope_pos = pos_ + MT * g.n_head; qa.rope_stride = (int) g.n_head_kv;
+                for (const LoopStep& stp : steps_) {
+                    if (stp.qsa_slot < 0) continue;
+                    const LayerView v(*wt_, stp.layer);
+                    const WeightRef* wikn = need(v, "indexer.k_norm.weight", err);
+                    if (!wikn) { ok = false; break; }
+                    if (qa.n_layers == kQsaCommitMaxLayers) {
+                        native_qsa_indexer_commit_layers(qa, s, rope_scaling(), cm_);
+                        qa.n_layers = 0;
+                    }
+                    const QsaState& st = ss.qsa_states[stp.qsa_slot];
+                    QsaCommitLayer& q = qa.layer[qa.n_layers++];
+                    q.raw = idx_raw_L_ + (size_t) (stp.qsa_slot * MT) * ID;
+                    q.tail_snap = tail_snap_ + (size_t) stp.qsa_slot * TS;
+                    q.gamma = (const float*) wikn->data;
+                    q.tail = st.idx_tail; q.dead = st.idx_dead; q.pooled = st.idx_pooled; q.block_pos = st.idx_block_pos;
+                    q.max_cells = (int) st.max_cells; q.pooled_stride = (int) st.idx_pooled_stride;
+                }
+                if (ok) native_qsa_indexer_commit_layers(qa, s, rope_scaling(), cm_);
+                if (ok && ss.ple.ready() && ple_stage()) copy_indexed(ss.ple.hist, hist_snap_, HS, commit_ + 1, HS, cm_);
+                if (ok) gdn_commit_layers_dyn(ga, commit_ctl_, cm_, kCommitBlocks, commit_bucket_rows(b));
+            }
+            if (prof_on_) gpu_stamp(prof_, (int) (g.n_layers * kProfPer + 4), cm_);
+        } catch (const std::exception& e) {
+            err = std::string("verify commit: ") + e.what();
+            ok = false;
+        }
+        cudaGraph_t graph = nullptr;
+        const cudaError_t ce = cudaStreamEndCapture(cm_, &graph);
+        const bool placed = ok && ce == cudaSuccess && place_graph(exec_c, stale_c, graph, 0);
+        if (!placed) {
+            t.disturbed = ce == cudaErrorStreamCaptureInvalidated;
+            if (ok) err = std::string("verify: commit capture: ") + cudaGetErrorString(ce != cudaSuccess ? ce : cudaGetLastError());
+            (void) cudaGetLastError();
+        }
         if (graph) cudaGraphDestroy(graph);
-        return false;
-    }
-    if (ce != cudaSuccess || !place_graph(exec_c, stale_c, graph, 0)) {
-        if (graph) cudaGraphDestroy(graph);
-        err = std::string("verify: commit capture: ") + cudaGetErrorString(ce);
-        return false;
-    }
-    cudaGraphDestroy(graph);
-    return true;
+        return placed;
+    };
+    return capture_tries("basalt verify", "the commit of up to " + std::to_string(commit_bucket_rows(b)) + " rows", nullptr, once, err);
 }
 
 void Verifier::set_commit_async(bool on) { g_commit_async = on; }

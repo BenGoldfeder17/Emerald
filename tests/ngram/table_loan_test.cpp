@@ -31,11 +31,17 @@ constexpr uint64_t kBytes = kRows * kRow;
 
 struct Fake {
     std::atomic<int64_t> free{0};
+    std::atomic<int64_t> hidden{0};   // taken, and in the free memory only after a look
     std::atomic<int64_t> lent{0};
-    int64_t host = 1 << 30;   // what the host can commit
+    std::atomic<int64_t> host{1 << 30};   // what the host can commit
+    int64_t growth = 0;                   // and what it can add to that
+    int64_t host_keep = 4 * (int64_t) MiB;
     std::set<uint64_t> backed;
     std::vector<uint64_t> filled, dropped;
-    int settled = 0;
+    std::atomic<int> settled{0};
+    std::thread::id owner = std::this_thread::get_id();
+    bool settles = true;       // whether waiting for the device works
+    bool host_counts = false;  // what the device holds is taken off the host too, as Windows does
     bool fill_ok = true;
     std::function<void()> while_filling;
 
@@ -45,6 +51,7 @@ struct Fake {
         o.back = [this](uint64_t off, uint64_t n) {
             backed.insert(off);
             free -= (int64_t) n;
+            if (host_counts) host -= (int64_t) n;
             return true;
         };
         o.fill = [this](uint64_t off, uint64_t) {
@@ -56,11 +63,28 @@ struct Fake {
             if (backed.erase(off) != 1) check("a piece that has no memory was dropped", false);
             dropped.push_back(off);
             free += (int64_t) n;
+            if (host_counts) host += (int64_t) n;
         };
         o.free_bytes = [this] { return (uint64_t) std::max<int64_t>(0, free); };
-        o.host_free = [this] { return (uint64_t) host; };
-        o.host_room = [this](uint64_t n) { return host >= (int64_t) n + 4 * (int64_t) MiB; };
-        o.settle = [this] { ++settled; };
+        o.host_free = [this] { return (uint64_t) std::max<int64_t>(0, host); };
+        o.host_room = [this](uint64_t n, uint64_t) {
+            const int64_t lacks = (int64_t) n + host_keep - host;
+            if (lacks > growth) return false;
+            if (lacks > 0) {
+                growth -= lacks;
+                host += lacks;
+            }
+            return true;
+        };
+        o.look = [this] {
+            free -= hidden;
+            hidden = 0;
+        };
+        o.settle = [this] {   // it would end the capture of a graph the owner has open, and wait for work that waits for the owner
+            if (std::this_thread::get_id() != owner) check("another thread than the owner waited for the device", false);
+            ++settled;
+            return settles;
+        };
         o.lent = [this](int64_t d) { lent += d; };
         o.rest = [] {};
         return o;
@@ -73,8 +97,12 @@ LoanOptions options() {
     o.keep = 4 * MiB;
     o.least = 4 * MiB;
     o.slack = MiB;
+    o.host_keep = 4 * MiB;
     o.host_low = 2 * MiB;
+    o.host_least = MiB;
     o.calm_s = 0;
+    o.host_calm_s = 0;
+    o.take_s = 0;
     o.others_fall = MiB;
     o.others_room = 4 * MiB;
     o.own_s = 0;
@@ -222,8 +250,11 @@ void other_programs_take() {
     for (int i = 0; i < 3; ++i) loan.ease();
     loan.want(MiB, LentAsk::Take);
     f.free -= (int64_t) MiB;
+    f.hidden = MiB;
     for (int i = 0; i < 3; ++i) loan.ease();
-    check("the engine's own take moves nothing", loan.full() && f.dropped.empty());
+    check("the engine's own take moves nothing, seen late or not", loan.full() && f.dropped.empty() && f.hidden == 0);
+    f.free += (int64_t) MiB;
+    loan.ease();
     f.free -= MiB / 2;
     loan.ease();
     check("nor does a small change", loan.full());
@@ -232,6 +263,8 @@ void other_programs_take() {
     check("another program's take makes room for more, long before memory is short",
           f.free >= 8 * (int64_t) MiB && f.free < 10 * (int64_t) MiB && !loan.full() && loan.held_bytes() > 0);
     const uint64_t held = loan.held_bytes();
+    for (int i = 0; i < 2; ++i) loan.ease();
+    check("once", loan.held_bytes() == held);
     f.free -= 4 * (int64_t) MiB + MiB / 2;
     loan.ease();
     check("a larger one for as much again", f.free >= 8 * (int64_t) MiB + (int64_t) MiB / 2 && loan.held_bytes() < held);
@@ -297,16 +330,16 @@ void a_reserve_asked_for_during_a_fill() {
 void takes_not_shown_yet() {
     Fake f;
     f.free = 9 * (int64_t) MiB;
-    int64_t hidden = 0;   // taken, and in the free memory only once the device has caught up
-    LoanOps ops = f.ops();
-    ops.settle = [&] {
-        f.free -= hidden;
-        hidden = 0;
-    };
-    TableLoan loan(kRows, kRow, options(), ops);
+    LoanOptions o = options();
+    o.take_s = 0.2;
+    TableLoan loan(kRows, kRow, o, f.ops());
     loan.want(4 * MiB, LentAsk::Take);
-    hidden = 4 * (int64_t) MiB;
-    check("no filling into memory that was just taken", !loan.fill_next() && f.filled.empty());
+    check("no filling while an announced take is being made", !loan.fill_next() && f.filled.empty());
+    f.hidden = 4 * (int64_t) MiB;
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    check("nor into what it took", !loan.fill_next() && f.filled.empty() && f.free == 5 * (int64_t) MiB);
+    f.free += 4 * (int64_t) MiB;
+    check("but into memory that is free again", loan.fill_next());
 }
 
 void readers_come_first() {
@@ -317,14 +350,194 @@ void readers_come_first() {
     std::atomic<bool> done{false};
     auto hold = loan.reading();
     std::thread taker([&] {
+        f.owner = std::this_thread::get_id();   // (nobody owns a loan that was not started)
         loan.want(8 * MiB, LentAsk::Take);
         done = true;
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     check("a reader's rows stay while it holds them", !done && loan.first_row() == 0 && f.dropped.empty());
-    hold.unlock();
+    hold.launched();
     taker.join();
+    f.owner = std::this_thread::get_id();
     check("and go when it is done", loan.first_row() > 0 && !f.dropped.empty());
+}
+
+template <class F> bool soon(F&& f) {
+    for (int i = 0; i < 400 && !f(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return f();
+}
+
+// The loan's thread gives pieces back beside the engine's work: it waits for what reads them, not for the device.
+void given_back_beside_the_engine() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.least = 2 * MiB;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    loan.start();
+    check("the table is there", soon([&] { return loan.full(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));   // past its last look
+    auto window = loan.reading();
+    window.launched();
+    const int settled = f.settled;
+    f.free = (int64_t) MiB;   // someone else took nearly all of it
+    check("no reader sees the rows any more", soon([&] { return loan.first_row() > 0; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    check("the memory stays while a window that saw them runs", f.dropped.empty() && f.free == (int64_t) MiB);
+    { auto next = loan.reading(); }   // a later one does not hold them
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    check("also when a later one has ended", f.dropped.empty());
+    window.end();
+    check("and goes when it has finished", soon([&] { return f.free >= 2 * (int64_t) MiB; }));
+    check("without a wait for the device", f.settled == settled);
+}
+
+// The owner takes memory while the thread waits for the owner's own window: neither waits for the other.
+void a_take_beside_a_give_back() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.least = 2 * MiB;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    loan.start();
+    check("the table is there again", soon([&] { return loan.full(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    auto window = loan.reading();
+    window.launched();
+    f.free = (int64_t) MiB;
+    check("the thread is about to give some back", soon([&] { return loan.first_row() > 0; }));
+    loan.want(3 * MiB, LentAsk::Take);   // on the owner's thread: the device finishes the window
+    check("the owner has its memory at once", f.free >= 5 * (int64_t) MiB && loan.held_bytes() > 0);
+    f.free -= 3 * (int64_t) MiB;
+    window.end();
+    loan.stop();
+    check("every piece went once", (int64_t) loan.held_bytes() == f.lent && f.backed.size() + f.dropped.size() == f.filled.size());
+}
+
+// Memory another thread wants comes from the loan's own, and the asking thread waits for nothing.
+void another_threads_take() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    loan.start();
+    check("the whole table before another thread asks", soon([&] { return loan.full(); }));
+    auto window = loan.reading();
+    window.launched();
+    std::thread([&] { loan.want(4 * MiB, LentAsk::Take); }).join();   // (it would never return if it waited for the window)
+    check("nothing is dropped under the window", f.dropped.empty());
+    window.end();
+    check("another thread's take is served soon after", soon([&] { return f.free >= 8 * (int64_t) MiB; }));
+}
+
+void the_device_fails() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    while (loan.fill_next()) {}
+    f.settles = false;
+    loan.want(4 * MiB, LentAsk::Take);
+    check("no piece goes while work may read it", f.dropped.empty() && loan.first_row() > 0 && loan.held_bytes() == kBytes);
+    f.settles = true;
+    loan.want(4 * MiB, LentAsk::Take);
+    check("it goes with the next take that can wait", !f.dropped.empty() && f.free >= 8 * (int64_t) MiB);
+}
+
+// Device memory is charged to RAM plus page file, and the page file cannot grow (15.9 GiB free at the start, in MiB here).
+void a_page_file_that_cannot_grow() {
+    Fake f;
+    f.free = 64 * (int64_t) MiB;
+    f.host = 15 * (int64_t) MiB;
+    f.host_counts = true;
+    f.host_keep = 8 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.host_keep = 8 * MiB;
+    o.host_low = 7 * MiB;
+    o.host_least = 2 * MiB;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}
+    check("other programs keep their part of the page file", f.host >= 8 * (int64_t) MiB && f.host < 9 * (int64_t) MiB && loan.held_bytes() > 5 * MiB);
+    f.host -= 5 * (int64_t) MiB;   // one of them takes some
+    loan.ease();
+    check("and find as much again", f.host >= 8 * (int64_t) MiB && loan.held_bytes() > 0);
+    f.host += 5 * (int64_t) MiB;   // and gives it back
+    while (loan.fill_next()) {}
+    f.dropped.clear();
+    loan.want(5 * MiB, LentAsk::Take);   // the device has room for it
+    f.free -= 5 * (int64_t) MiB;
+    f.host -= 5 * (int64_t) MiB;
+    check("the engine's take leaves the host something", f.host >= 2 * (int64_t) MiB);
+    loan.want(4 * MiB, LentAsk::Take);
+    check("the next one is not refused for want of page file", f.host >= 6 * (int64_t) MiB && !f.dropped.empty());
+}
+
+void a_page_file_that_grows() {
+    Fake f;
+    f.free = 64 * (int64_t) MiB;
+    f.host = 9 * (int64_t) MiB;
+    f.growth = 100 * (int64_t) MiB;
+    f.host_counts = true;
+    f.host_keep = 8 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.host_keep = 8 * MiB;
+    o.host_low = 7 * MiB;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}
+    check("a page file that can grow does, and the whole table is there", loan.full() && f.host >= 8 * (int64_t) MiB);
+    f.host = 3 * (int64_t) MiB;
+    loan.ease();
+    check("it grows for another program too", loan.full() && f.host >= 8 * (int64_t) MiB);
+}
+
+void the_hosts_memory_alone() {
+    Fake f;
+    f.free = 64 * (int64_t) MiB;
+    f.host = 15 * (int64_t) MiB;
+    f.host_counts = true;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    while (loan.fill_next()) {}   // 11 MiB: 4 are left
+    const uint64_t held = loan.held_bytes();
+    loan.want(4 * MiB, LentAsk::Host);
+    check("a conversation that fits beside the table moves nothing", loan.held_bytes() == held);
+    loan.want(9 * MiB, LentAsk::Host);
+    check("a larger one gets the table's memory", f.host >= 9 * (int64_t) MiB && loan.held_bytes() > 0);
+}
+
+void nobody_reads() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.idle_s = 0.2;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}
+    { auto r = loan.reading(); }
+    loan.ease();
+    check("a table somebody just read stays", loan.full());
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    loan.ease();
+    check("one nobody reads goes back", loan.held_bytes() == 0 && f.backed.empty() && f.lent == 0);
+    loan.ease();
+    check("and stays away", !loan.fill_next());
+    { auto r = loan.reading(); }
+    loan.ease();
+    check("until a request comes", loan.fill_next());
+}
+
+void a_refused_take() {
+    basalt::core::LentMemory& m = basalt::core::LentMemory::get();
+    static std::vector<LentAsk> asks;
+    int self = 0, tries = 0;
+    const auto refused_once = [&] { return ++tries > 1; };
+    check("no second try without a holder", !basalt::core::take_device_memory(5, refused_once) && tries == 1);
+    m.set_holder([](void*, uint64_t, LentAsk how) { asks.push_back(how); }, &self);
+    m.add(100);
+    tries = 0;
+    check("a refused take is tried again once the holder gave", basalt::core::take_device_memory(5, refused_once) && tries == 2 &&
+                                                                   asks == std::vector<LentAsk>({LentAsk::Take, LentAsk::Refused}));
+    check("lent memory makes up for a short host", basalt::core::lent_memory_covers(150, 60) && asks.back() == LentAsk::Host);
+    asks.clear();
+    check("and is left alone where it does not", !basalt::core::lent_memory_covers(170, 60) && !basalt::core::lent_memory_covers(60, 60) && asks.empty());
+    m.clear_holder(&self);
+    m.sub(100);
 }
 
 void the_rows_left() {
@@ -382,6 +595,15 @@ int main() {
     a_reserve_asked_for_during_a_fill();
     takes_not_shown_yet();
     readers_come_first();
+    given_back_beside_the_engine();
+    a_take_beside_a_give_back();
+    another_threads_take();
+    the_device_fails();
+    a_page_file_that_cannot_grow();
+    a_page_file_that_grows();
+    the_hosts_memory_alone();
+    nobody_reads();
+    a_refused_take();
     the_rows_left();
     the_engines_way();
     on_its_own_thread();

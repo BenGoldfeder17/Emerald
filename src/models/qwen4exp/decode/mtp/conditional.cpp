@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/core/capture_tries.hpp"
 
 namespace basalt::core {
 
@@ -26,7 +27,7 @@ bool MtpDrafter::prewarm(std::string& err) {
     return ok;
 }
 
-bool MtpDrafter::capture_cond(int T, int steps) {
+bool MtpDrafter::capture_cond(int T, int steps, bool again) {
     cudaGraphExec_t& exec = cond_exec_[tier_][T];
     if (exec && cond_steps_[tier_][T] == steps) return true;
     if (exec) {
@@ -52,7 +53,7 @@ bool MtpDrafter::capture_cond(int T, int steps) {
         ct.n = steps - 1;
         ctail_ = &ct;
         ctail_done_ = false;
-        bool rec = record_round(T, true, err);
+        bool rec = record_captured(err, [&](std::string& e) { return record_round(T, true, e); });
         ctail_ = nullptr;
         if (rec && !ctail_done_)
             rec = mtp_draft_cond(hv + 1, steps - 1, probs_, row_ + 1, row_ + 3, cs_, m_prob_, 0);
@@ -79,7 +80,7 @@ bool MtpDrafter::capture_cond(int T, int steps) {
         ct.n = 1;
         ctail_ = j + 1 < steps ? &ct : nullptr;
         ctail_done_ = false;
-        bool rec = record_step(j, false, err);
+        bool rec = record_captured(err, [&](std::string& e) { return record_step(j, false, e); });
         ctail_ = nullptr;
         if (rec && j + 1 < steps && !ctail_done_)
             rec = mtp_draft_cond(hv + j + 1, 1, probs_, row_ + 1, row_ + 3, cs_, m_prob_, j);
@@ -95,11 +96,11 @@ bool MtpDrafter::capture_cond(int T, int steps) {
     }
     if (!ok) {
         const cudaError_t e = cudaGetLastError();
-        basalt::log::warn("basalt mtp", "the conditional draft graph failed (%s%s%s); one graph per "
-                             "step from now on",
-                     cudaGetErrorString(e), err.empty() ? "" : ", ", err.c_str());
+        basalt::log::warn("basalt mtp", "the conditional draft graph failed (%s%s%s); %s",
+                     cudaGetErrorString(e), err.empty() ? "" : ", ", err.c_str(), again ? "one graph per step from now on" : "trying once more");
         if (exec) cudaGraphExecDestroy(exec);
         exec = nullptr;
+        if (!again) return capture_cond(T, steps, true);
         cond_off_ = true;
         return false;
     }

@@ -365,7 +365,7 @@ wake permits loading it again. These routes run no external commands.
 ## Lending VRAM: `POST /v1/vram`
 
 With `--vram-elastic`, `POST /v1/vram` with `{"reserve_mib": N}` resizes the expert cache to keep N MiB free (`null`: the start's reserve).
-On the RTX Spark laptop the part of Qwen4's n-gram table that [free GPU memory holds](models/qwen4-35b-a3b.md#memory-and-cards) goes first, and stays out of the reserve;
+On the RTX Spark laptop the part of Qwen4's n-gram table that [free GPU memory holds](models/qwen4-35b-a3b.md#the-n-gram-table-and-reads) goes first, and stays out of the reserve;
 `vram_free_mib` in the answer is what other programs find. The cache shrinks in whole segments (`--vram-segment-mib`), so it can end up to one segment short of N.
 A resize needs a gap between requests. Idle, it applies at once and answers `200` with the new figures. While a request runs it is
 queued and answered `202 {"status": "pending"}`: it applies when the running requests have finished, and requests that arrive meanwhile

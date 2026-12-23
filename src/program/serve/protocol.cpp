@@ -140,8 +140,13 @@ bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admissi
     uint64_t guard_floor = 0;
     const bool guard_ok = basalt::platform::ram_guard_level(nullptr, &guard_floor) == basalt::platform::RamLevel::Ok;
     // (what checkpoints and the image encoder may still take stays free)
-    const basalt::core::Admission a = basalt::core::host_admission(guard_ok, guard_floor, host_memory(), need, floor,
-                                                                   basalt::platform::promised_ram());
+    const auto judge = [&] {
+        return basalt::core::host_admission(guard_ok, guard_floor, host_memory(), need, floor, basalt::platform::promised_ram());
+    };
+    basalt::core::Admission a = judge();
+    // Device memory that is lent only while nobody wants it is charged to RAM plus page file too: it goes before a
+    // conversation is refused or another one dropped.
+    if (!a && a.commit && basalt::core::lent_memory_covers(a.need + a.floor, a.available)) a = judge();
     if (verdict) *verdict = a;
     return (bool) a;
 }

@@ -12,6 +12,7 @@
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
+#include "basalt/ngram/table_loan.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
@@ -83,6 +84,7 @@ struct Prefill::Run {
     // with PleFeed::Packed, the rows free GPU memory holds (ple_loan.hpp): the host then gathers the others only
     basalt::ngram::TableLoan* ple_loan = nullptr;
     basalt::kernels::PleDev ple_lent;
+    basalt::ngram::TableLoan::Reading ple_hold[2];   // of the chunk whose rows went through that buffer, until it has read them
     void ple_buffers();
     bool ple_gather_left(int64_t a, int64_t b, uint32_t first, int buf, std::atomic<size_t>& left, std::string& e);
     // the PLE block batched over the chunk: a BF16 or GGUF-native key (else token by token)

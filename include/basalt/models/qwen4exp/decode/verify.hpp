@@ -21,6 +21,7 @@
 // selection, native indexer) and a profile-filled VRAM expert tier with its residency table on the device.
 #pragma once
 
+#include "basalt/core/capture_tries.hpp"
 #include "basalt/core/decode_host_timing.hpp"
 #include "basalt/core/lazy_wait.hpp"
 #include <functional>
@@ -601,6 +602,8 @@ private:
     void dm_free();
     std::string peer_released();           ///< after a release: whether the peer window ended (see dm_note)
     bool capture(int T, std::string& err);
+    /// `once` until it captures (capture_tries); a window that only works without programmatic dependent launch sets pdl_off_.
+    bool capture_with_pdl(const std::string& what, const std::function<bool(CaptureTry&)>& once, std::string& err);
     // run(), in three parts: the launch, the host's serving of the rings, the finish
     bool run_begin(int T, const int32_t* tokens, int64_t pos0, std::string& err, cudaEvent_t after = nullptr);
     bool run_serve(PoolMultiFn pool, void* user, std::string& err);
@@ -694,6 +697,7 @@ private:
     bool capture_commit_batch(int R, std::string& err);
     bool capture_commit_side_batch(int R, std::string& err);
     bool capture_commit_gdn_batch(int R, std::string& err);
+    bool capture_batch_part(cudaGraphExec_t& ex, int R, const char* part, const std::function<bool(std::string&)>& record, std::string& err);
     bool stage_batch(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos0, std::string& err);
     /// A zero-doorbell batch window's PLE rows are gathered after its graph is launched (the graph reads them behind the hand-off's
     /// flag): stage_batch leaves their keys here and run_slot_segs gathers them before ar_handoff.
@@ -721,9 +725,9 @@ private:
     basalt::kernels::PleDev ple_loan_dev_{};
     uint32_t* h_ple_sel_ = nullptr; uint32_t* m_ple_sel_ = nullptr;
     std::vector<uint32_t> ple_left_;
-    std::shared_lock<std::shared_mutex> ple_hold_;   ///< from the look-up until the window needs nothing more of the host
+    basalt::ngram::TableLoan::Reading ple_hold_;     ///< from the look-up until the window has finished
     /// The window's rows (`rows` of R tokens; the graph reads Rb) for its PLE block, on the host as far as the card lacks
-    /// them.  On success the caller launches or releases the window and then drops `ple_hold_`.
+    /// them.  On success the caller launches or releases the window, then says so to `ple_hold_`, and ends it with the window.
     bool ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err);
     /// The same before the window is launched, where the card has the whole table: true when nothing is left to gather, and
     /// the window can be launched with its flags up.
