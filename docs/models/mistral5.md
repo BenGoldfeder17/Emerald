@@ -101,12 +101,14 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
-- **Repeatable text:** at temperature 0 a reply repeats, alone or beside three others, while no expert changes its place and
-  no thinking budget cuts the reasoning (checked with `--diag-tier-frozen --diag-tier-ram 0` and `reasoning_budget_tokens: -1`).
-  With experts off the card the default moves them between the card and the CPU as the conversations go, and the two round
-  differently, so the same request asked again can part from its first answer after a few dozen words. The server's
-  thinking budget cuts the reasoning where an engine window ends, which moves with the timing. How many experts fit on the
-  card is settled at each start, so two starts can differ too: hold the number as well to compare them (`--diag-tier-vram 250`).
+- **Repeatable text:** on an integrated GPU (the RTX Spark N1X) the card computes every expert, wherever it is kept, so an
+  expert that changes its place changes no text: at temperature 0 four prompts of 700 tokens gave the same text alone, again,
+  beside each other, and at a start with 200 instead of 255 experts a layer on the card (with `reasoning_budget_tokens: -1`).
+  Two things can still part two replies. The server's thinking budget cuts the reasoning where an engine window ends, which moves
+  with the timing. And a layer that needs more than 64 experts from the SSD at once has the CPU compute the rest, which rounds
+  differently; the engine's log says so the first time.
+  On a card with memory of its own the CPU computes the experts in RAM and rounds differently, so there a reply repeats only while
+  no expert changes its place (`--diag-tier-frozen --diag-tier-ram 0`, and `--diag-tier-vram 250` to compare two starts).
 
 ## Memory
 

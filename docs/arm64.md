@@ -81,6 +81,11 @@ carve-out and leaves out what the virtual memory API maps (the elastic KV, a seg
 figure as at most NVML's, which counts the carve-out alone. The GPU has no DXGI non-local budget: host registrations take what the
 driver grants, as on Linux.
 
+The GPU's kernels read page-locked RAM of Windows in place. Measured on the N1X with Mistral 5's expert kernel (10 to 160 experts of
+3.2 MiB): 245 to 270 GB/s from the carve-out, 215 to 267 from `cudaHostAlloc`, 140 to 159 from host VMM (what the expert tier's RAM
+places are). What the CPU writes there between two kernels of one queued window is what the second kernel reads
+(`mistral5_ram_experts_parity`). [Mistral 5](models/mistral5.md) computes the experts outside the carve-out this way.
+
 ## Benchmarks
 
 NVML reads little of an integrated GPU: no power limit or real PCIe link, and on Linux no memory size (on Windows it reports the
