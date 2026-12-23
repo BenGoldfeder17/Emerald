@@ -341,7 +341,14 @@ if ($enableDeskDive -and $served.Count -gt 1 -and $homeItem -ne $deskDiveItem) {
 }
 
 # Context and image input per model: what was chosen before, then this run's switches or answers.
-$targets = @($served | Where-Object { $_.Model -ne $null -and ($picks.Count -eq 0 -or $picks.Contains($_.Model)) })
+# The switches are for the models this run named, for every installed one when it named none; a named model that was
+# declined (Confirm-Fit) counts as named, or its settings would go to the others.
+$anyNamed = $hadPicks -or $picks.Count -gt 0
+$targets = @($served | Where-Object { $_.Model -ne $null -and (-not $anyNamed -or $picks.Contains($_.Model)) })
+if ($anyNamed -and $targets.Count -eq 0 -and ($Context -or $Vision -or $NoVision)) {
+    Say-Warn "-Context, -Vision and -NoVision are not used: they were for a model that is left out. The installed models keep their settings."
+    $Context = ""; $Vision = $false; $NoVision = $false
+}
 foreach ($s in $served) {
     if ($s.Model -eq $null) { continue }
     $s.Context = "262k"; $s.Vision = [bool]$s.Model.Vision; $s.Forced = @()

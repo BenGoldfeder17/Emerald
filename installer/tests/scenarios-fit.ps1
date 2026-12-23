@@ -27,6 +27,20 @@ Scenario "fit-one-of-two" {
     Install-On (New-Laptop 16) @("-Models", "qwen4,muse", "-NoDeskDive", "-Source", $packs, "-Link") @("y", "n")
     Check "the model that was declined is left out, the other one is installed" ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"] -and -not (Test-Pack "muse"))
 }
+Scenario "fit-declined-settings" {
+    # -Context, -Vision and -NoVision are for the models named; with all of those declined they are for none
+    Install (@("-Models", "qwen4") + $link)
+    Edit-Cfg { param($c) $c.engine.'conversation-cache-disk-mib' = 4096 }
+    Install @("-SkipModel", "-NonInteractive")
+    $before = [IO.File]::ReadAllText((& $cfgFile))
+    Install-On (New-Laptop 20) @("-Models", "muse", "-Context", "1m", "-NoVision", "-NoDeskDive", "-Source", $packs, "-Link") @("n")
+    Check "Muse declined: Qwen4's context, image input and disk cache stay" ($code -eq 0 -and $text -match "Muse[^\n]*left out" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $before)
+    Check "and it says that the switches were not used" ($text -match "\[WARN\][^\n]*-Context[^\n]*left out")
+    Install-On (New-Laptop 20) @("-Models", "qwen4,muse", "-Context", "1m", "-NoDeskDive", "-Source", $packs, "-Link") @("n")
+    Check "named together with Qwen4, they are for Qwen4" ($code -eq 0 -and -not (Test-Pack "muse") -and (Get-Entry "qwen4").'max-context' -eq 1048576)
+    Install-On (New-Laptop 20) @("-Context", "262k", "-SkipModel", "-NonInteractive")
+    Check "and without -Models for every installed model" ((Get-Entry "qwen4").'max-context' -eq 262144)
+}
 Scenario "fit-menu" {
     Install-On (New-Laptop 16) @("-DryRun") @("3", "n")
     Check "the menu says at each model whether it fits" ($text -match "(?s)\[3\] Muse.*?GPU memory:[^\n]*needs[^\n]*16\.0 GB.*?\[4\]")
