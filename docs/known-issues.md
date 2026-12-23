@@ -27,7 +27,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="screen-stays-on"></a>The screen stays on while a model is loaded
 - **Affects:** all models, also on battery
-- **What happens:** with the screen off, the driver moves GPU memory away and a running engine stalls, so Emerald asks Windows to keep the screen on. A new configuration unloads the model after 30 minutes without a request, so that the screen can turn off; that it then does was not tested. The next request loads the model again: with Muse the first word then took 7 to 10 seconds, and Qwen4 needed 15.7 seconds to load.
+- **What happens:** with the screen off, the driver moves GPU memory away and a running engine stalls, so Emerald asks Windows to keep the screen on. A new configuration unloads the model after 30 minutes without a request, so that the screen can turn off; that it then does was not tested. If you unzip this version over the folder of 1.2.0, the installer keeps your configuration, and the model stays loaded. The next request loads the model again: with Muse the first word then took 7 to 10 seconds, and Qwen4 needed 15.7 seconds to load.
 - **Until then:** to change the time, open Terminal in the Emerald folder, run `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleMinutes 30` with your number of minutes (0 keeps the model loaded), then stop and start Emerald.
 
 ### <a id="qwen4-document-reread"></a>Qwen4 sometimes reads a document again when a new chat asks about it
@@ -37,12 +37,12 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="qwen4-free-memory"></a>Qwen4 fills GPU memory that nobody else uses
 - **Affects:** both Qwen4 models beside games and other programs that use the GPU
-- **What happens:** while GPU memory is free, Qwen4 keeps its lookup table there and reads new text faster. `nvidia-smi` shows up to 10.7 GiB more in use, and Windows' page file can grow by as much. After five minutes without a request the table leaves GPU memory. Another program finds 2 to 3 GiB free at first. When it takes memory, the table makes more room within a second and stays away for at least five minutes. What a program takes at once beyond the free part goes to slower memory first. Where the page file cannot grow, the table leaves 8 GiB of RAM plus page file to other programs; one that asks for more than that at once can be refused.
-- **Until then:** `"ple-io": "direct"` in the model's entry keeps the table on the SSD, as in 1.2.0.
+- **What happens:** while GPU memory is free, Qwen4 keeps its lookup table there and reads new text faster. `nvidia-smi` shows up to 10.7 GiB more in use, and Windows' page file can grow by as much. After five minutes without a request the table leaves GPU memory. Another program finds 2 to 3 GiB free at first. When it takes memory, the table makes more room within a second and takes none back for five minutes. What a program takes at once beyond the free part goes to slower memory first. Where the page file cannot grow, the table leaves 8 GiB of RAM plus page file to other programs; one that asks for more than that at once can be refused.
+- **Until then:** `"ple-io": "direct"` in the model's entry keeps the table on the SSD, as in 1.2.0. On a 64 GB laptop the installer sets this with the 1M context.
 
 ### <a id="mistral5-new-text"></a>Mistral 5 needs some seconds before it answers new text
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** the first word comes after about @@M5_FIRST_620@@ seconds for 600 to 1,000 tokens, @@M5_FIRST_2000@@ for 2,000, @@M5_FIRST_8400@@ for 9,000 and @@M5_FIRST_57000@@ for 57,000, because about half of the model is read from RAM and the SSD. Another question about the same document in a new chat takes @@M5_SECOND@@ seconds when it is short (under 64 tokens), and about 3 when it is longer.
+- **What happens:** the first word comes after about @@M5_FIRST_620@@ seconds for 600 to 1,000 tokens, @@M5_FIRST_2000@@ for 2,000, @@M5_FIRST_8400@@ for 8,500 and @@M5_FIRST_57000@@ for 57,000, because about half of the model is read from RAM and the SSD. Another question about the same document in a new chat takes @@M5_SECOND@@ seconds when it is short (under 64 tokens), and about 3 when it is longer.
 - **Until then:** ask further questions in the same chat. For prompts that change often, use another model.
 
 ### <a id="mistral5-pictures"></a>Mistral 5 needs some seconds for each picture
@@ -62,7 +62,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-cpu"></a>Mistral 5 leaves little memory free
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** free Windows memory fell to a little over 5 GiB in our tests, and another large program can make a request wait. While it writes, Mistral 5 uses about @@M5_CORES@@ CPU cores; the other models use less than one.
+- **What happens:** free Windows memory fell to between 4.6 and 5.4 GiB in our tests, and another large program can make a request wait. While it writes, Mistral 5 uses about @@M5_CORES@@ CPU cores; the other models use less than one.
 - **Until then:** close large programs first, and leave image input off if you do not need it.
 
 ### <a id="cascade3-edits"></a>Cascade-3 does not always return an edited file exactly

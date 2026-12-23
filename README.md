@@ -28,7 +28,8 @@ engines (`-DBASALT_MODELS=qwen35;qwen4exp;museglimmer;mistral5;nemotronh`) on **
 - **26 of the 55 known issues of 1.2.0 are gone**, and most of the others got smaller.
 - **Mistral 5 Nano answers sooner:** the first word about new text of 600 to 1,000 tokens comes after about @@M5_FIRST_620@@ seconds instead of 8 to 14, and it
   writes with about @@M5_CORES@@ CPU cores instead of 12.
-- **Qwen4 finds a document again** when a new chat asks about it, and it leaves Windows more memory after a start.
+- **Qwen4 finds a document again** when a new chat asks about it (after a first question of up to about 2,000 tokens), and it leaves
+  Windows more memory after a start.
 - **Qwen3.8-27B is back** as the sixth model of the installer.
 - **The installer checks before it downloads:** driver, GPU, whether a model fits your GPU's share of memory, page file, port and
   folder. "Emerald is installed." in green now means that every check passed.
@@ -166,7 +167,7 @@ The menu names a model that does not fit your GPU's share of memory, and the ins
 4. "Emerald is installed." in green means that every check passed: open the Start Menu, find the **Emerald** folder and click
    **Start Emerald** (and optionally **Start DeskDive** if you enabled it). "Emerald is not ready yet" names what failed and what to do.
    The API is at `http://127.0.0.1:8080/v1` and the web UI at `http://127.0.0.1:8080/`. If another program uses port 8080, the
-   installer takes the next free port and shows the address.
+   installer offers the next free port and shows the address.
 
 The installer checks the computer first: Windows on Arm, the NVIDIA driver (616.41 or newer), whether `basalt.exe` can use the GPU, RAM,
 whether the models you picked fit the GPU's share of memory, page file, disk space, port, and whether the folder is in OneDrive. It stops
@@ -182,7 +183,8 @@ It uses the proxy set in Windows or in `HTTPS_PROXY`, and the certificates insta
 a setting you changed by hand in `basalt_config.json` or `deskdive.toml` stays as you set it; the file it replaces is kept as
 `<name>.bak-<time>`. **To update**, stop Emerald, unzip the new version into a new folder and bring your packs along (`-Source <old folder>\models -Link`, below),
 or unzip it over the old folder and run the installer, which puts your models back into the configuration. Unzipping over it replaces
-`basalt_config.json`: copy that file first if you changed it by hand.
+`basalt_config.json`: copy that file first if you changed it by hand. After 1.2.0 a model then still stays loaded when it is idle, until
+you run the installer with `-IdleMinutes 30`.
 
 Options go after the command, in a command prompt or PowerShell in the unzipped folder:
 
@@ -326,8 +328,8 @@ revision `d0584559`).
     lowest-refusal operating point (`0.0%` refusal across 40 bilingual prompts with zero loops, vs `10.0%` with thinking off).
   - **Measured N1X config options on `SC117`** (RTX Spark N1X, 36.5 GiB GPU share, `basalt-bench --seed 42`, `15.0 s` `4×262K`
     cold start, `100%` bit-exact `--spec 0` parity for both `dflash2` and `mtp`). These are 1.0.0's figures, from before `"spec": 64`.
-    With `"drafter": "mtp"` set `"spec": 32` beside it: with 64, which the configurations set today, that drafter's proposals are
-    not used, and new text ran at 71 tok/s instead of 189 (measured on the standard pack):
+    With 64, which the configurations set today, 1.2.0 did not use the MTP drafter's proposals; since 1.3.0 it does: new text at 202 to
+    209 tok/s instead of 71 to 72 (standard pack, one start each, during development):
 
     | Config (on `basalt_config.abliterated.json`) | `conv` | `struct` | `prose` | `pp16k` / `pp64k` | Notes |
     |---|---:|---:|---:|---:|---|
@@ -441,7 +443,7 @@ The repository's default `basalt_config.json` is the Qwen4-35B-A3B configuration
   creates `<model>.ngram` once so row reads bypass the OS file cache (**+21–34%** cold first-sight prompt reads); models of one folder
   that hold the same table, such as Qwen4 and its abliterated variant, share that copy. While GPU memory is free, the engine also keeps
   the table there, until five minutes have passed without a request. Other GPU programs find about 2 to 3 GiB free at first; when they
-  take memory, the table makes more room within a second. Set `"ple-file": "off"` to skip the sidecar copy, or `"ple-io": "vram"` / `"direct"` to pin placement; `"direct"` also
+  take memory, the table makes more room within a second. The 1M preset leaves free GPU memory alone (`"ple-io": "direct"`). Set `"ple-file": "off"` to skip the sidecar copy, or `"ple-io": "vram"` / `"direct"` to pin placement; `"direct"` also
   leaves the free GPU memory alone.
 - **Shipped presets:** `basalt_config.json` (Qwen4 262K), `basalt_config.abliterated.json` (SC117 Qwen4 262K),
   `basalt_config.long-context.json` (Qwen4 1M, `nvfp4` K/V), `basalt_config.muse.json` (Muse Glimmer 1.5 262K),
@@ -496,15 +498,15 @@ Figures marked "during development" come from the builds of the single changes, 
 - The GPU computes the experts that lie in Windows' memory, so writing takes about @@M5_CORES@@ CPU cores instead of 12, and an
   expert that changes its place no longer changes the text. A chat that is continued, a second question about a document, or a
   reply whose thinking reaches its limit can still be worded differently ([details](docs/known-issues.md#mistral5-repeat)).
-- Other replies go on writing while a prompt is read: beside a 62,020-token prompt the longest pause of two replies was 0.8 s
-  instead of 10.1, and that prompt's answer began after 44 s instead of 53 (one run each, during development).
+- Other replies go on writing while a prompt is read: beside a 62,020-token prompt the longest pause of two replies was 0.8 s,
+  and 10.1 before this change; that prompt's answer began after 44 s instead of 53 (one run each, during development).
 
 **Qwen4-35B-A3B**
 - A new chat about the same document goes on from a state saved near the end of the first message. This works for messages of
   2,048 tokens or more, when the first question after the document was shorter than about 2,000 tokens (about 240 in a message
   under 8,192).
 - The lookup table is read into GPU memory that is free, and gives it back when a conversation, a prompt or another program
-  needs it, and after five minutes without a request.
+  needs it, and after five minutes without a request. The 1M preset does not do this.
 - A long read lets other replies write between two layers: the longest silence was 0.4 s instead of 1.1 to 1.7. In exchange a
   prompt of about 12,000 tokens starts its answer 0.35 s later while others write (during development).
 - What one request copied no longer sets the speed of the next: a file rewrite right after a request whose copies kept breaking
@@ -544,6 +546,7 @@ Figures marked "during development" come from the builds of the single changes, 
 - With two models in use, a few short requests for the loaded one go first, so that not every request costs a change.
 - RAM for restart points and for reading pictures is taken when it is first needed: after a start Windows had about 2.2 GiB more
   with Qwen4, 1.0 with Cascade-3, 0.9 with Muse and 0.65 with Mistral 5 (during development, before the change on Qwen4 above).
+  In exchange the first picture after a start takes 0.3 s longer on Qwen4 and 0.6 s on Muse.
 - When Windows refuses memory for a saved conversation or a picture, Emerald goes on without it.
 
 **Installer:** the checks and options in the [quick start](#quick-start-prebuilt-130), sign-in to a proxy, Windows'

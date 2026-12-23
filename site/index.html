@@ -296,7 +296,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
     <ul class="models">
       <li>
         <h3>Qwen4-35B-A3B <small>Qwen, the default</small></h3>
-        <p>Chat, coding and images. It writes code at @@QWEN4_CODE@@&nbsp;tok/s and returns edited files the fastest of the six.</p>
+        <p>Chat, coding and images. It writes code at @@QWEN4_CODE@@&nbsp;tok/s and returns edited files, like its abliterated variant, the fastest of the six.</p>
         <dl><div><dt>Images</dt><dd>Yes</dd></div><div><dt>Context</dt><dd>262K or 1M</dd></div><div><dt>Disk</dt><dd>45.9&nbsp;GB</dd></div></dl>
       </li>
       <li>
@@ -316,7 +316,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       </li>
       <li>
         <h3>Cascade-3&nbsp;30B A3B <small>NVIDIA, Nemotron-Labs</small></h3>
-        <p>Text only, ready 9&nbsp;s after the start. The installer downloads 63&nbsp;GB and converts it on your laptop in about 8&nbsp;minutes, which takes 85&nbsp;GB of disk meanwhile. Leave thinking on when it edits files, and check the result: in the tests not every file was exact.</p>
+        <p>Text only, ready @@C3_READY|round@@&nbsp;s after the start. The installer downloads 63&nbsp;GB and converts it on your laptop in about 8&nbsp;minutes, which takes 85&nbsp;GB of disk meanwhile. Leave thinking on when it edits files, and check the result: in the tests not every file was exact.</p>
         <dl><div><dt>Images</dt><dd>No</dd></div><div><dt>Context</dt><dd>262K</dd></div><div><dt>Disk</dt><dd>19.7&nbsp;GB</dd></div></dl>
       </li>
       <li>
@@ -354,7 +354,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       </article>
       <article>
         <h3>It does not read twice</h3>
-        <p>What the model has read of a conversation is kept on the GPU, in RAM and on disk. A follow-up question in the same chat starts at once, because only the question is new. A new chat about the same document goes on from a point near its end. A document of 193,475&nbsp;tokens takes Qwen4 @@QWEN4_LONG_193K@@&nbsp;s, once.</p>
+        <p>What the model has read of a conversation is kept on the GPU, in RAM and on disk. A follow-up question in the same chat starts at once, because only the question is new. A new chat about the same document usually goes on from a point near its end. A document of 193,475&nbsp;tokens takes Qwen4 @@QWEN4_LONG_193K@@&nbsp;s, once.</p>
         <figure class="how__figure">
           <dl class="times" style="--max:@@QWEN4_LONG_70K@@">
             <div style="--v:@@QWEN4_LONG_70K@@"><dt>A 70,415-token document</dt><dd>@@QWEN4_LONG_70K@@&nbsp;s</dd></div>
@@ -564,7 +564,7 @@ for part in answer:
   <div class="wrap state">
     <div>
       <h2>Known issues</h2>
-      <p>Four of the faults that come next. The full list also has the limits of 1.3.0 and what has not been tested.</p>
+      <p>The faults we work on next. The full list also has the limits of 1.3.0 and what has not been tested.</p>
       <!-- known-issues-top:start -->
 <ul class="ki-top">
   <li><a href="known-issues/#memory-limit">Emerald can still stop when Windows runs out of RAM plus page file</a><p>Windows counts GPU memory against RAM plus page file. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load. A refusal while Emerald saves a conversation or reads a picture no longer stops it, but one in the reply&#x27;s own work still ends the engine, which is then started again. We tested this with simulated refusals only.</p></li>
