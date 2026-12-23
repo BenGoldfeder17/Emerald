@@ -200,7 +200,7 @@ void PromptPath::stage_used(int l, const int32_t* ids, int rows, cudaStream_t st
         if (want[(size_t) i]) blobs.push_back(blob_of(*m_.tier(), staged[(size_t) i].host, staged[(size_t) i].bytes, i));
     const int waves = reads_->push(blobs);
     if (!blobs.empty() && waves == 0) throw std::runtime_error("an expert is larger than a read of the prompt path");
-    if (waves > 0 && meanwhile) meanwhile(waves >= kFileBanks);
+    if (waves > 0 && meanwhile) meanwhile();
     stage_file_waves(l, waves);
     cudaEventRecord(copied_[l & 1], copy_);
 }

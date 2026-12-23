@@ -380,7 +380,7 @@ Flow SessionRequest::read_to(int64_t to) {
             const bool beside = gs.beside;
             pr.between = gs.between;
             pr.others = rt_.batch_running();
-            if (!beside) open_turns(pr, gs.between ? 2 : 4);
+            if (!beside) open_turns(pr, gs.between && (at > read_from || end < text_end) ? 2 : 4);
             {
                 const basalt::core::trace::Scope cs(basalt::core::trace::Site::prefill_chunk);
                 mark_first_phase(FirstTokenTiming::Other);

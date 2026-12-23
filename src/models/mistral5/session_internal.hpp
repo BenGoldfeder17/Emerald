@@ -289,9 +289,9 @@ private:
     bool prefill_step(const int32_t* tokens, const std::vector<model::PrefillImageSpan>& images, int& rows, int64_t ahead,
                       int64_t pos0, bool& windows, std::string& err, const Kept& keep_at);
     bool prompt_end(std::string& err);
-    /// Between two pieces of the read in hand: the windows of the sessions that write (PrefillRequest::others_turn; `idle`: the read
-    /// waits for the SSD). False: a window failed, end the read.
-    bool let_others(bool idle = false);
+    /// Between two pieces of the read in hand: the windows of the sessions that write (PrefillRequest::others_turn). False: a window
+    /// failed, end the read.
+    bool let_others();
     /// Whether a pass lets them: the card keeps homes a pass does not borrow (a tier of copies alone lends every one, and leaves a window
     /// nothing on the card), and it is the only card (never run with a second one, whose link the pass's copies take).
     bool steps_aside() const;

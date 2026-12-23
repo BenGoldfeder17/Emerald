@@ -176,7 +176,7 @@ bool Session::steps_aside() const {
 // The windows of the sessions that write, between two pieces of this read. They have scratch and states of their own, so an open pass
 // keeps its buffers, its streams and the staging of the layer in hand, and goes on where it was; the experts stay in their places
 // (TierExperts::hold), because the pass's tables name them. Only copies beside the homes were lent to the pass.
-bool Session::let_others(bool idle) {
+bool Session::let_others() {
     if (cut_) return false;
     if (!turn_ || cudaStreamSynchronize(stream_) != cudaSuccess) return true;   // (an error shows at the read's own checks)
     if (!prompt_->began()) return !(cut_ = (*turn_)(false) == model::OthersTurn::Failed);
@@ -186,7 +186,7 @@ bool Session::let_others(bool idle) {
         Aside(PromptPath& path, TierExperts& experts) : p(path), ex(experts) { p.aside = true, ex.hold(true); }
         ~Aside() { p.aside = false, ex.hold(false); }
     } aside(*prompt_, *m_.experts());
-    return !(cut_ = (*turn_)(idle) == model::OthersTurn::Failed);
+    return !(cut_ = (*turn_)(false) == model::OthersTurn::Failed);
 }
 
 // The rows from which a read runs as a chunk rather than windows (prompt_plan.hpp).
@@ -243,13 +243,13 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     struct CallScope {
         const std::function<bool()>*& stop;
         const std::function<model::OthersTurn(bool)>*& turn;
-        std::function<void(bool)>& meanwhile;
+        std::function<void()>& meanwhile;
         ~CallScope() { stop = nullptr, turn = nullptr, meanwhile = {}; }
     } call_scope{stop_, turn_, prompt_->meanwhile};
     stop_ = r.stop ? &r.stop : nullptr;
     turn_ = r.others_turn && steps_aside() ? &r.others_turn : nullptr;
     cut_ = false;
-    if (turn_) prompt_->meanwhile = [this](bool idle) { (void) let_others(idle); };
+    if (turn_) prompt_->meanwhile = [this] { (void) let_others(); };
     if (!settle(r.pos, err)) return {model::Status::Error, "mistral5: " + err};
     hist_.resize((size_t) std::min<int64_t>(r.pos, (int64_t) hist_.size()));
     // the pictures' rows count as the model's own picture token

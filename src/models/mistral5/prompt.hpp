@@ -98,9 +98,9 @@ public:
     /// Whether the read has stepped aside for windows of other sessions, which leave its buffers and staging open and every expert
     /// where it is (Session::let_others).
     bool aside = false;
-    /// Set for a read that steps aside: called once the SSD reads the experts a layer's rows chose, which the card waits for. `idle`: it
-    /// reads for longer than a window takes, or as long as its banks last.
-    std::function<void(bool idle)> meanwhile;
+    /// Set for a read that steps aside: called once the SSD reads the experts a layer's rows chose, which the card waits for. (No free
+    /// turn: the banks are full after 60 ms, and a window of two replies takes 80.)
+    std::function<void()> meanwhile;
     /// Whether the pass in hand reads the experts its rows choose, layer by layer.
     bool reads_by_use() const { return by_use_; }
     /// The device bytes the open buffers and staging hold (0 when not begun): room the prompt already took.
