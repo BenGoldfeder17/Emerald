@@ -166,6 +166,8 @@ public:
     /// `verdict` gets the check that decided, as capture_admit's.
     bool capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core::Admission* verdict = nullptr);
     uint64_t untiered_park_floor() const;
+    /// The free host memory that parks and sheds are judged by; a test sets another reading.
+    std::function<std::optional<basalt::platform::HostMemory>()> host_memory = basalt::core::conversation_host_memory;
     size_t park_recycle_limit(std::optional<size_t> full_segments = std::nullopt);
     size_t park_prefault_segments(int64_t positions);
     void prefault_during_decode(int64_t positions, int slot = 0);

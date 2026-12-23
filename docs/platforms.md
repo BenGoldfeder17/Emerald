@@ -151,9 +151,13 @@ export LD_LIBRARY_PATH="$(dirname "$(ls /usr/lib/wsl/drivers/nv_dispi.inf_amd64_
   free; when that is near zero, a larger page file lets it load. RAM and commit are judged apart: what the engine puts in
   RAM is sized to fit both, counting what a page file that Windows manages may still grow by (to three times the RAM, as
   far as the drive has room). A low commit charge alone stops neither a load nor a request, since the GPU's memory may be
-  what filled it. When commit and growth together are below the RAM reserve, the engine parks no conversations in RAM and
-  says `commit charge low`. It stops a load or a request with `commit charge used up` only when under 64 MiB are left and
-  Windows refuses to commit more.
+  what filled it. While serving, the RAM reserve is kept of the RAM only: parked conversations, checkpoints and the image
+  encoder leave 512 MiB of commit and growth together, which matters where the page file is off or has a fixed size.
+  Under 256 MiB parked conversations leave RAM (`commit charge low`). The engine stops a load or a request with
+  `commit charge used up` only when under 64 MiB are left and Windows refuses to commit more.
+- At the start, experts kept in RAM leave the whole RAM reserve of both, because the load's GPU memory still has to fit
+  into the commit charge. With a page file that is off or has a fixed size, fewer experts can go to RAM than its free
+  size suggests, and the others are read from the SSD.
 - Memory that Windows refuses in the middle of the work ends that work, not the engine: a conversation is not parked or not
   read back from the disk (its prompt is read again), a checkpoint is not kept, a picture's request fails with
   `out of memory`. A refusal in the reply's own work still ends the engine, with the free commit charge in its log.

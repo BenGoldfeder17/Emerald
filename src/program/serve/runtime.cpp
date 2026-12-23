@@ -246,7 +246,8 @@ void Runtime::start_guard() {
     // Shed stale RAM right after the start when the load left the box below its floor, so the
     // RAM guard does not flag a dip that the load itself caused: parked conversations,
     // checkpoint blocks kept for reuse and the free heap.
-    if (basalt::platform::available_memory() < guard_floor && conversations) {
+    const auto start_hm = host_memory();
+    if ((!start_hm || start_hm->physical().available < guard_floor || start_hm->commit_low(guard_floor)) && conversations) {
         shed_park_pool();
         const size_t parked = conversations->size();
         const size_t freed = conversations->clear();
@@ -345,7 +346,7 @@ void Runtime::shed_if_low() {
             const uint64_t avail = basalt::platform::available_memory();
             basalt::log::info("basalt serve", "RAM guard: %llu MiB of unused checkpoint blocks and image weights given back, "
                               "%llu MiB free now", (unsigned long long) (freed >> 20), (unsigned long long) (avail >> 20));
-            if (!basalt::platform::ram_guard_commit_low() && avail >= untiered_park_floor()) return;
+            if (basalt::core::host_admission(true, 0, host_memory(), 0, untiered_park_floor())) return;
         }
     }
     if (shed_park_pool()) park_shed_drop_ = drop;

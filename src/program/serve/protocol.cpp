@@ -139,11 +139,9 @@ void Runtime::report_conversations(long long restored, double restored_ms) {
 bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admission* verdict) {
     uint64_t guard_floor = 0;
     const bool guard_ok = basalt::platform::ram_guard_level(nullptr, &guard_floor) == basalt::platform::RamLevel::Ok;
-    bool commit = false;
-    const std::optional<uint64_t> avail = basalt::core::conversation_available_memory(&commit);
-    floor += basalt::platform::promised_ram();   // what checkpoints and the image encoder may still take stays free
-    basalt::core::Admission a = basalt::core::conversation_admission(guard_ok, guard_floor, avail, need, floor);
-    a.commit = commit;
+    // (what checkpoints and the image encoder may still take stays free)
+    const basalt::core::Admission a = basalt::core::host_admission(guard_ok, guard_floor, host_memory(), need, floor,
+                                                                   basalt::platform::promised_ram());
     if (verdict) *verdict = a;
     return (bool) a;
 }

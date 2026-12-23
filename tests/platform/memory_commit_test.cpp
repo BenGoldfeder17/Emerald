@@ -97,6 +97,27 @@ void no_floor() {
               !guard_reading(commit_limited_memory(gib(0.1), 0), 0, refuses).commit);
 }
 
+// What the engine puts into RAM: the RAM keeps the reserve, the commit charge a small one of its own.
+void two_reserves() {
+    const HostMemory fixed = commit_limited_memory(gib(9.0), gib(3.0));   // a loaded model beside a fixed page file
+    check("9 GiB of RAM and 3 GiB of commit above a reserve of 4 GiB: 2.5 GiB",
+          fixed.room(gib(4.0), true) == gib(2.5) && fixed.room(gib(4.0), false) == gib(2.5));
+    check("... the RAM bounds where it is shorter", commit_limited_memory(gib(5.0), gib(3.0)).room(gib(4.0), true) == gib(1.0));
+    check("... nothing left of either", commit_limited_memory(gib(3.0), gib(9.0)).room(gib(4.0), true) == 0 &&
+                                            commit_limited_memory(gib(9.0), gib(0.4)).room(gib(4.0), true) == 0);
+    check("a reserve of 0 keeps no commit either", commit_limited_memory(gib(9.0), gib(3.0)).room(0, true) == gib(3.0));
+    HostMemory plain;
+    plain.available = gib(5.0);
+    plain.pinnable = gib(4.5);
+    check("without a commit limit: the RAM, less what cannot be pinned", plain.room(gib(4.0), false) == gib(1.0) &&
+                                                                             plain.room(gib(4.0), true) == gib(0.5));
+    check("parks leave RAM for want of commit under 256 MiB, not under the RAM's reserve",
+          !fixed.commit_low(gib(4.0)) && !commit_limited_memory(gib(9.0), 256 * kMiB).commit_low(gib(4.0)) &&
+              commit_limited_memory(gib(9.0), 255 * kMiB).commit_low(gib(4.0)));
+    check("... room for the page file to grow counts", !commit_limited_memory(gib(9.0), 10 * kMiB, gib(1.0)).commit_low(gib(4.0)));
+    check("... and never with the guard off", !commit_limited_memory(gib(9.0), 0).commit_low(0) && !plain.commit_low(gib(4.0)));
+}
+
 // Without a commit limit (Linux) a reading is judged as it is: the cgroup's room included.
 void no_commit_limit() {
     HostMemory m;
@@ -170,6 +191,7 @@ int commit_cases() {
     carveout_load();
     exhaustion();
     discrete_card();
+    two_reserves();
     no_floor();
     no_commit_limit();
     page_file();

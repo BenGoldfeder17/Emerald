@@ -118,6 +118,24 @@ void parks_leave_the_promise() {
     CHECK(h.rt->capture_admit(1 << 20, 0));
 }
 
+// A page file that cannot grow and a loaded model: little commit charge is left while RAM is free. Parks go on, up to the
+// commit charge's own small reserve.
+void little_commit_charge() {
+    using basalt::platform::commit_limited_memory;
+    constexpr uint64_t kGiB = 1ull << 30;
+    Harness h;
+    Alloc::set_growth({});
+    h.rt->host_memory = [] { return std::optional(commit_limited_memory(9 * kGiB, 3 * kGiB)); };
+    basalt::core::Admission why;
+    CHECK(h.rt->capture_admit(132 << 20, 4 * kGiB, &why));
+    CHECK(!h.rt->capture_admit(3 * kGiB, 4 * kGiB, &why) && why.commit);
+    CHECK(h.rt->park_recycle_limit() == 2 * kGiB + kGiB / 2);
+    h.rt->host_memory = [] { return std::optional(commit_limited_memory(9 * kGiB, 600 << 20)); };
+    CHECK(!h.rt->capture_admit(132 << 20, 4 * kGiB, &why) && why.commit && why.available == (600 << 20));
+    h.rt->host_memory = [] { return std::optional(commit_limited_memory(4 * kGiB, 40 * kGiB)); };
+    CHECK(!h.rt->capture_admit(132 << 20, 4 * kGiB, &why) && !why.commit);
+}
+
 // Unused blocks and the encoder's weights go back at once under the RAM guard, the weights also when no picture comes.
 void given_back() {
     Harness h;
@@ -145,6 +163,7 @@ void given_back() {
 int main() {
     room_for_a_checkpoint();
     parks_leave_the_promise();
+    little_commit_charge();
     given_back();
     std::printf("%s\n", g_fail == 0 ? "given_back_memory_test: PASS" : "given_back_memory_test: FAIL");
     return g_fail == 0 ? 0 : 1;

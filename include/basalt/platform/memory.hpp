@@ -184,6 +184,14 @@ bool parse_cgroup_memory_stat(const std::string& text, uint64_t current, CgroupM
 /// Returns false when the required memory.stat counters were unavailable.
 bool cgroup_available_bytes(uint64_t limit, const CgroupMemoryStat& stat, uint64_t& bytes);
 
+/// Commit charge that what the engine puts into RAM leaves free (Windows).  A reserve of its own, far below the RAM's
+/// (ram_reserve): the charge is a limit and not memory in use, and a loaded model's GPU memory fills most of it, so little
+/// of it left is normal beside a page file that cannot grow.
+inline constexpr uint64_t kCommitReserve = 512ull << 20;
+/// Commit charge below which the conversations parked in RAM leave it: under kCommitReserve, so that a park the reserve
+/// admitted is not taken back by the next small allocation.
+inline constexpr uint64_t kCommitLow = 256ull << 20;
+
 /// the RAM this process can get.  `available`: MemAvailable, lowered to the room under the tightest cgroup limit;
 /// `cgroup_limit`: that tightest limit itself (v2 memory.max of the group and its ancestors, or v1
 /// memory.limit_in_bytes), ~0 when there is none - what a container can never exceed.  `pinnable`: the part of
@@ -218,6 +226,21 @@ struct HostMemory {
         m.commit_available = m.commit_room = ~uint64_t{0};
         return m;
     }
+
+    /// The commit charge to keep free beside a RAM floor of `floor` (0 keeps nothing of either).
+    static uint64_t commit_floor(uint64_t floor) { return floor < kCommitReserve ? floor : kCommitReserve; }
+    /// What a new allocation may take: the RAM above `floor` (`pinned`: of the part page-locked memory may take), and no
+    /// more than the commit charge above its own floor.
+    uint64_t room(uint64_t floor, bool pinned) const {
+        const HostMemory ram = physical();
+        const auto above = [](uint64_t n, uint64_t keep) { return n > keep ? n - keep : uint64_t{0}; };
+        const uint64_t by_ram = above(pinned ? ram.pinnable : ram.available, floor);
+        const uint64_t by_commit = above(commit_room, commit_floor(floor));
+        return by_ram < by_commit ? by_ram : by_commit;
+    }
+    /// Whether so little commit charge is left, with what the page file may still grow by, that parked conversations leave
+    /// RAM (`floor`: the RAM guard's; 0, the guard off, never says so).
+    bool commit_low(uint64_t floor) const { return commit_room < (floor < kCommitLow ? floor : kCommitLow); }
 };
 
 /// The reading of an OS with a commit limit: `avail_phys` bytes of free RAM, `avail_commit` of free commit charge, and
@@ -272,8 +295,7 @@ inline constexpr uint64_t kDefaultRamReserveBytes = 2ull << 30;
 /// chunk is sized to stay within it).
 inline constexpr uint64_t kPromptFileReadBytes = 3584ull << 20;
 
-/// The RAM a page-locked or fully resident allocation may take now: HostMemory::pinnable (`available` when it is not
-/// `pinned`) less ram_reserve().  `known` is false when the OS gives no reading (nothing is refused then).
+/// The RAM a page-locked or fully resident allocation may take now: HostMemory::room above ram_reserve().  `known` is false when the OS gives no reading (nothing is refused then).
 uint64_t ram_budget(bool* known = nullptr, bool pinned = true);
 
 /// RAM that `owner` takes later than the start (checkpoint blocks not made yet, an image encoder no picture has needed
@@ -449,7 +471,7 @@ std::string ram_low_text(uint64_t avail, uint64_t floor, bool commit);
 /// While serving: polls the free RAM against `floor_bytes` (and, below it, memory_stalls()) and keeps the
 /// level for ram_guard_level. Nothing is shrunk or exited here; the serve loop acts on the level.
 void start_ram_guard(uint64_t floor_bytes);
-/// Whether the commit charge left, with what the page file may still grow by, is below the guard's floor.  Parked
+/// Whether the commit charge left, with what the page file may still grow by, is below kCommitLow.  Parked
 /// conversations then leave RAM, which gives their charge back, but no request waits or stops for it.
 bool ram_guard_commit_low();
 /// The level of the guard's last reading. Requesting `avail`, `stalls` or `commit` returns fields from that sample.

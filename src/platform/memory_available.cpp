@@ -306,14 +306,14 @@ void set_ram_reserve(uint64_t bytes) { g_ram_reserve = bytes; }
 
 uint64_t ram_budget(bool* known, bool pinned) {
     HostMemory m;
-    const bool read = host_available_memory(m);
-    const uint64_t avail =
-        read ? (pinned ? m.pinnable : m.available) : pinned ? os_pinnable_memory() : os_available_memory();
-    const bool reading = read || os_available_memory() > 0;   // a pinnable 0 is a reading
+    bool reading = host_available_memory(m);
+    if (!reading) {
+        m = os_memory();
+        m.pinnable = os_pinnable_memory();
+        reading = m.available > 0;   // a pinnable 0 is a reading
+    }
     if (known) *known = reading;
-    if (!reading) return UINT64_MAX;
-    const uint64_t reserve = ram_reserve();
-    return avail > reserve ? avail - reserve : 0;
+    return reading ? m.room(ram_reserve(), pinned) : UINT64_MAX;
 }
 
 namespace {
@@ -510,7 +510,7 @@ void guard_judge(const HostMemory& hm) {
     const RamLevel level = sample.commit ? RamLevel::Critical : ram_level(avail, floor, hard, stalls, below_ms);
     const RamLevel was = g_judged;
     // A low commit charge sheds what the engine can spare and refuses new parks; it says nothing about the RAM.
-    const bool commit_low = hm.commit_room < configured;
+    const bool commit_low = hm.commit_low(configured);
     const bool commit_drop = commit_low && !g_guard_commit_low.load();
     {
         std::lock_guard<std::mutex> lock(g_guard_mu);
