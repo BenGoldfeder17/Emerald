@@ -456,10 +456,11 @@ bool MtpDrafter::slots_publish(const SlotDraft* s, int n, const int32_t* outs, c
         const int32_t* o = outs + (size_t) i * D;
         const float* q = probs + (size_t) i * D;
         const int h = nh[i];
-        for (int j = 0; j < max_t_ - 1; ++j) {
-            d.drafts[j] = j < h ? o[j] : 0;
-            if (d.probs) d.probs[j] = j < h ? q[j] : 0.0f;
+        for (int j = 0; j < h; ++j) {
+            d.drafts[j] = o[j];
+            if (d.probs) d.probs[j] = q[j];
         }
+        mtp_end_drafts(h, max_t_, d.drafts, d.probs);
         if (d.n_drafts) *d.n_drafts = h;
         SessionState* const pss = d.ple ? d.ple : ss_;
         if (shadow || pss == nullptr || !pss->ple.ready() || pss->ple.table == nullptr) continue;
