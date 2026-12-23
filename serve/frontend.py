@@ -566,6 +566,31 @@ def _late_system_to_user(messages: list[dict]) -> list[dict]:
     return [dict(m, role="user") if m.get("role") == "system" and i > 0 else m for i, m in enumerate(messages)]
 
 
+SCHEMA_LINE = "In your final response to the user's latest message the output must adhere to the following json schema: "
+
+
+def with_schema(messages: list[dict], response_format) -> list[dict]:
+    """The conversation with a json_schema response format's schema at the end of its system message (a new one when there is
+    none), for a model whose template has no place for it: the grammar holds the answer's form, but only the prompt says what a
+    field's description, unit or format asks for. The words are those Muse Glimmer's own template uses."""
+    if not response_format:
+        return messages
+    line = SCHEMA_LINE + json.dumps(response_format["json_schema"]["schema"], ensure_ascii=False)
+    first = messages[0] if messages and messages[0].get("role") == "system" else None
+    if first is None:
+        return [{"role": "system", "content": line}, *messages]
+    content = first.get("content")
+    if not content:
+        content = line
+    elif isinstance(content, list):
+        content = [*content, {"type": "text", "text": "\n\n" + line}]
+    elif isinstance(content, TextParts):
+        content = TextParts([*content.parts, "\n\n" + line])
+    else:
+        content += "\n\n" + line
+    return [dict(first, content=content), *messages[1:]]
+
+
 def _object_list(value, name: str) -> list[dict]:
     """A list of objects from `value` (a double-encoded JSON string is decoded); None is empty, anything else a
     ValueError naming `name`."""

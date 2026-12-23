@@ -74,6 +74,10 @@ reasoning (`enable_thinking`, `preserve_reasoning` mapped to `truncate_history_t
 (`<tool_call><function=...><parameter=...>`). With thinking off the model answers for its tools instead of calling them, so
 the server keeps thinking on for a request that offers tools ([API](../api.md)); a forced `tool_choice` still runs without it.
 
+The template has no place for the schema of a `json_schema` response format, so the server ends the system message with it, in the
+words of Muse Glimmer's template. On ten short texts with five schemas whose descriptions carry units, formats and codes (N1X,
+temperature 0), 48 of 50 values were as described, and 6 of 50 with the schema enforced but not stated (thinking off: 42 and 8).
+
 ## Quality
 
 Against NVIDIA's BF16 checkpoint (a forward pass over it in FP32), over the whole vocabulary at 1,758 positions of 12 texts of

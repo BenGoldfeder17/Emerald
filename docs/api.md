@@ -40,6 +40,11 @@ check that both pages still render.
   says that the limit ended it (`finish_reason: "length"`, `stop_reason: "max_tokens"`, a Responses status `incomplete`).
   Not streamed, the cut call is left out (the Responses API lists it as an `incomplete` item). Streamed, pieces already sent
   cannot be taken back: they are a call whose arguments are not complete JSON. Do not run it.
+- A `json_schema` response format holds the answer to the schema's form, and the model reads the schema too, so that a field's
+  description, unit or format counts. Mistral 5 and Muse Glimmer state it where their templates put it; for Qwen4 and Cascade-3,
+  whose templates have no place for it, the server ends the system message with one line that holds it. It is part of the
+  prompt: it counts as input tokens, and a request that adds, drops or changes the schema in a running conversation reads that
+  conversation again. A `json_object` format states nothing on Qwen4, Cascade-3 and Muse Glimmer: say in your message what you want.
 - The three routes answer on both listeners of `--web-port`, as `/health` does: the API's documentation belongs
   to the API's port.
 

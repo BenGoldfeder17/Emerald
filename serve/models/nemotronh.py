@@ -24,6 +24,7 @@ class NemotronH(Qwen):
     # a tool and 12 that do not: `<think>` right on all 24; `<think></think>` calls on 3 of 12; with a newline after it (as the
     # template writes past calls) it calls on every prompt that needs a tool and on 11 of the 12 that do not.
     tools_need_thinking = True
+    states_schema = True
     caps = {
         "supports_tool_calls": True,
         "supports_parallel_tool_calls": True,

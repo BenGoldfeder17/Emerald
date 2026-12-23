@@ -68,6 +68,9 @@ close a call, so the same characters written as ordinary text (prose about tool 
 offers no tools (including `tool_choice: "none"`), even a call written with control tokens stays in the reasoning or
 answer as text. With tools enabled, a call written inside the thinking runs when the thinking ends on it.
 If the thinking continues after the call, the call stays in the reasoning as text.
+The encoder has no place for the schema of a `json_schema` response format, so the server ends the system message with it, in
+the words of Muse Glimmer's template. On ten short texts with five schemas whose descriptions carry units, formats and codes
+(N1X, temperature 0), all 50 values were as described, and 10 of 50 with the schema enforced but not stated (thinking off: 49 and 8).
 Generation stops on both `<|im_end|>` and `<|endoftext|>`. Sampling defaults are
 the checkpoint's `generation_config.json` (temperature
 1.0, top-p 0.95, top-k 20); request fields win.

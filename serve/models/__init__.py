@@ -45,6 +45,7 @@ class Dialect:
     off_still_thinks = False                # no switch turns its thinking off: off renders its lowest level, which thinks
     tools_need_thinking = False             # with thinking off it answers in place of calling: a request with tools keeps it on
     capped_finish = False                   # the parser's finish() takes `capped`: the token cap ended the output
+    states_schema = False                   # its template has no place for a JSON format's schema: the system message ends with it
     # what the model's template does with a conversation, as llama.cpp's /props `chat_template_caps` names it
     caps = {"supports_tool_calls": False, "supports_parallel_tool_calls": False, "supports_reasoning_effort": False,
             "supports_system_role": False, "supports_preserve_reasoning": False}
@@ -60,8 +61,9 @@ class Dialect:
 
     def format_kwargs(self, response_format) -> dict:
         """Template kwargs for a request's JSON response format (the chat path's shape; None for text): none, unless
-        the model's prompt states the schema."""
-        return {}
+        the model's prompt states the schema, in its template's words or the server's (`states_schema`)."""
+        kind = response_format.get("type") if isinstance(response_format, dict) else None
+        return {"response_format": response_format} if self.states_schema and kind == "json_schema" else {}
 
     def effort_level(self, level):
         """The frontend's reasoning level (low, medium, high, max or a number) as this model's template takes it."""
