@@ -108,7 +108,8 @@ bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready rea
 /// The running slots' turns beside a read on the serving thread. Between two chunks (`chunk_end`) they get at least one window and more for
 /// half the time the read had since their last turn. A model that stops between a chunk's layers (PrefillRequest::others_turn) gives
 /// them turns there as well (`take`): after each `every` of reading, for 1/`share` of it. The time a turn's last window took past its
-/// share comes off the next ones, so that many short turns cost the read what one long turn did.
+/// share comes off the next ones, so that many short turns cost the read what one long turn did; at most one `every`, since the first
+/// window after a start can take half a second (its kernels load) and the replies would wait for the read to make up for it.
 template <class Clock>
 struct ReadTurns {
     using Duration = typename Clock::duration;
@@ -152,7 +153,7 @@ private:
             if (!next()) return false;
         } while (Clock::now() - start < budget);
         since = Clock::now();
-        over = std::max(Duration::zero(), since - start - budget);
+        over = std::clamp(since - start - budget, Duration::zero(), std::max(every, Duration::zero()));
         return true;
     }
 };
