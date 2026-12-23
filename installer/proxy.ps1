@@ -397,8 +397,8 @@ The proxy $(if ($name) { $name } else { 'of this network' }) refused the sign-in
        Give them in the variable HTTPS_PROXY and run the installer again. In a PowerShell window in the Emerald folder:
          `$env:HTTPS_PROXY = 'http://NAME:PASSWORD@$at'
          powershell -ExecutionPolicy Bypass -File installer\install.ps1
-       Write a name in a Windows domain as DOMAIN%5CNAME, and in both @ as %40, : as %3A, / as %2F and % as %25. The variable is
-       gone when the window is closed. If you do not know the name and password, ask whoever runs the network, or install
+       Write a name in a Windows domain as DOMAIN%5CNAME, and in both @ as %40, : as %3A, / as %2F, ' as %27 and % as %25. The variable
+       is gone when the window is closed. If you do not know the name and password, ask whoever runs the network, or install
        over another one. What is downloaded already is kept.
 "@
 }

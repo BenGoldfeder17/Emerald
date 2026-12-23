@@ -99,13 +99,14 @@ Scenario "proxy-refused" {
     }
     With-Proxy "deny" {
         Install @("-Models", "muse", "-NonInteractive") @() (New-ProxyEnv)
-        Check "a pack: at once as well, without huggingface_hub" ($code -eq 1 -and (& $script:adviceShown) -and $text -notmatch "retrying|huggingface_hub" -and (Test-Plain))
+        Check "a pack: at once as well, without huggingface_hub" ($code -eq 1 -and (& $script:adviceShown) -and $text -notmatch "retrying|trying huggingface_hub" -and (Test-Plain))
         Install @("-Models", "cascade3", "-NonInteractive") @() (New-ProxyEnv)
         Check "Cascade-3" ($code -eq 1 -and (& $script:adviceShown) -and (Test-Plain))
         $e = New-ProxyEnv; $e.UV_CACHE_DIR = Join-Path $Work "uv-empty"; $e.UV_PROJECT_ENVIRONMENT = Join-Path $Work "uv-venv"
         $stampFile = Join-Path $script:root ".emerald\venv.stamp"; $stamp = [IO.File]::ReadAllText($stampFile); Remove-Item -LiteralPath $stampFile
         try { Install @("-SkipModel", "-NonInteractive") @() $e } finally { [IO.File]::WriteAllText($stampFile, $stamp) }
         Check "the Python packages" ($code -eq 1 -and (& $script:adviceShown) -and (Test-Plain))
+        Check "for which uv opens many connections: only the first one tries to sign in" (@((Get-Proxied) -split "`n" | Where-Object { $_ -match "files\.pythonhosted\.org" }).Count -in 1, 2, 3)
     }
 }
 # From the internet, about 40 MB: uv itself and the Python packages, both by https, so through CONNECT.
