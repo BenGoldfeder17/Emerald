@@ -4,18 +4,19 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from serve.earlier_turns import NOT_READ, NOUN, OMITTED, asked_from, by_policy, left_out
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve.frontend import (EFFORT_TIERS, LATE, effort_kwargs, images_of, joined_text_parts, mark_format, mark_think_literals,
-                            media_of, unmark_think_literals, with_schema)
+from serve.frontend import (EFFORT_TIERS, effort_kwargs, images_of, joined_text_parts, mark_format, mark_think_literals,
+                            media_of, text_or_items, unmark_think_literals, with_schema)
 from serve.models import OFF_LEAD
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
-from serve.engine.image_source import POLICY, VIDEO as VIDEO_KIND, ImageRefused
+from serve.engine.image_source import VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
 
 
 # what an earlier picture that cannot be read becomes in the prompt
-OMITTED_IMAGE = "[image omitted: it could not be read]"
+OMITTED_IMAGE = OMITTED["image"]
 
 
 def continued_reply(messages, thinking: bool) -> tuple[list, str]:
@@ -257,30 +258,39 @@ class ServicePrompt:
         return bool(state) and state.startswith("on")
 
     def _check_videos(self, items) -> None:
-        """Refuse, before anything is read, a request whose videos cannot reach the prompt; the sampling a part asks
-        for must be in range."""
-        if self.vision is None:
-            _refuse_images("this server was started without image input (--vision), so it cannot read videos")
-        if not self.dialect.video_pad:
-            _refuse_images("this model reads no video")
-        for item in items:
-            if item["role"] == "system":
-                _refuse_images("a system prompt cannot hold a video")
-            if item["role"] == "tool":
-                _refuse_images("a tool result cannot hold a video")
-            if not item.get("source"):
-                _refuse_images(VIDEO_KIND.usage)
-            fps, frames = item.get("fps"), item.get("max_frames")
-            if fps is not None and (isinstance(fps, bool) or not isinstance(fps, (int, float)) or not 0 < fps <= 60):
-                _refuse_images(f"a video's fps must be a number above 0 and at most 60, not {fps!r}")
-            if frames is not None and (isinstance(frames, bool) or not isinstance(frames, int) or not 4 <= frames <= 768):
-                _refuse_images(f"a video's max_frames must be a whole number from 4 to 768, not {frames!r}")
+        """Refuse, before anything is read, a request whose videos cannot reach the prompt."""
+        why = self._no_video() or next(filter(None, (self._video_refusal(item, item["role"]) for item in items)), None)
+        if why:
+            _refuse_images(why)
 
-    def _video_state_check(self) -> None:
-        """Refuse the video when the encoder process reads none (no FFmpeg found); the reason is its own."""
+    def _no_video(self) -> str | None:
+        """Why this server reads no video for the loaded model; None when it does. The encoder process says itself whether it
+        found FFmpeg."""
+        if self.vision is None:
+            return "this server was started without image input (--vision), so it cannot read videos"
+        if not self.dialect.video_pad:
+            return "this model reads no video"
+        if getattr(self.vision, "in_engine", False):   # the engine's encoder says whether it reads video
+            with self.fifo:
+                self.ensure_loaded()
         state = getattr(self.vision, "video_state", lambda: None)()
-        if not (state or "").startswith("on"):
-            _refuse_images("this server cannot read video: " + video_off_text(state))
+        return None if (state or "").startswith("on") else "this server cannot read video: " + video_off_text(state)
+
+    @staticmethod
+    def _video_refusal(item, role) -> str | None:
+        """What is wrong with a video part before it is read: its place, its source, the sampling it asks for."""
+        if role == "system":
+            return "a system prompt cannot hold a video"
+        if role == "tool":
+            return "a tool result cannot hold a video"
+        if not item.get("source"):
+            return VIDEO_KIND.usage
+        fps, frames = item.get("fps"), item.get("max_frames")
+        if fps is not None and (isinstance(fps, bool) or not isinstance(fps, (int, float)) or not 0 < fps <= 60):
+            return f"a video's fps must be a number above 0 and at most 60, not {fps!r}"
+        if frames is not None and (isinstance(frames, bool) or not isinstance(frames, int) or not 4 <= frames <= 768):
+            return f"a video's max_frames must be a whole number from 4 to 768, not {frames!r}"
+        return None
 
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
@@ -334,14 +344,16 @@ class ServicePrompt:
         """Count even an over-context prompt. No generation will consume the embeddings."""
         self.embeddings.path = None
         try:
+            messages = self._without_unplaced(messages, media)
             kwargs = self.request_kwargs(messages, tools, kwargs, force)
-            return len(self._prompt_ids(messages, tools, kwargs, force, image_access, media))
+            return len(self._prompt_ids(messages, tools, kwargs, force, image_access, media_of(messages)))
         finally:
             if self.embeddings.path:
                 Path(self.embeddings.path).unlink(missing_ok=True)
                 self.embeddings.path = None
 
     def _prepare(self, messages, tools, kwargs, max_new, force, image_access):
+        messages = self._without_unplaced(messages, media_of(messages))
         media = media_of(messages)
         if not media and getattr(self.engine, "takes_text", False):
             return self._prepare_text(messages, tools, kwargs, max_new, force)
@@ -355,16 +367,12 @@ class ServicePrompt:
             self._check_images(messages, images)
         if videos:
             self._check_videos(videos)
-            if getattr(self.vision, "in_engine", False):   # the engine's encoder says whether it reads video
-                with self.fifo:
-                    self.ensure_loaded()
-            self._video_state_check()
         results, spliced = [], None
         if media:
             try:
                 results, ms = self._encode_media(media, images, videos, image_access)
             except ValueError as e:                     # a refused image or video: the client gets the 400
-                kept = self._without_unreadable(messages, image_access) if retry and images else None
+                kept = self._without_unreadable(messages, image_access) if retry else None
                 if kept is None:
                     print(f"[server] error: {e.log_line if isinstance(e, ImageRefused) else e}", flush=True)
                     raise
@@ -512,46 +520,72 @@ class ServicePrompt:
                 print(line, flush=True)
         return now
 
+    def _without_unplaced(self, messages, media) -> list:
+        """The conversation with a note for each earlier picture and video that cannot reach the prompt whatever its bytes
+        are: a chat that goes on with a model or a server without image input, or without video. The turn being asked keeps
+        its refusal, and so does a system prompt. A message left without media is its text, as if it had never held any."""
+        if not media:
+            return messages
+        first_asked = asked_from(messages)
+        off: dict[str, str | None] = {}
+        out = list(messages)
+        for i, m in enumerate(messages[:first_asked]):
+            content = m.get("content")
+            if m.get("role") == "system" or not isinstance(content, list):
+                continue
+            parts = list(content)
+            for n, item in enumerate(parts):
+                kind = item.get("type")
+                if kind not in NOT_READ:
+                    continue
+                if kind not in off:
+                    off[kind] = self._no_video() if kind == "video" else (
+                        None if self.vision is not None else "this server was started without image input (--vision)")
+                why = off[kind] or (self._video_refusal(item, m.get("role")) if kind == "video" else None)
+                if why:
+                    left_out(m.get("role"), NOUN[kind], why)
+                    parts[n] = {"type": "text", "text": (NOT_READ if off[kind] else OMITTED)[kind]}
+            if parts != content:
+                out[i] = {**m, "content": text_or_items(parts)}
+        return out
+
     def _without_unreadable(self, messages, image_access) -> list | None:
-        """The conversation with each earlier picture that cannot be read on its own replaced by a note; None when
+        """The conversation with each earlier picture and video that cannot be read on its own replaced by a note; None when
         there is none. Clients resend the whole conversation every turn, so one picture that no longer reads (a file
-        gone, a link expired, a format another server took) would fail every later request. Pictures from the last
-        user message on, when the model has not replied after them, are the turn being asked and keep the refusal, as
-        does a source the server's policy refuses in any turn (one that only stopped reading, ImageRefused.gone, is
-        no such source). The note is the same every turn, so a reused prompt prefix stays valid."""
-        replied = max((i for i, m in enumerate(messages[:-1]) if m.get("role") == "assistant"), default=-1)
-        asked = max((i for i, m in enumerate(messages) if m.get("role") == "user" and not m.get(LATE)), default=-1)
+        gone, a link expired, a format another server took) would fail every later request. What the turn being asked
+        holds (earlier_turns.asked_from) keeps the refusal, as does a source the server's policy refuses in any turn. The
+        note is the same every turn, so a reused prompt prefix stays valid."""
         refusal_of: dict[str, ValueError | None] = {}
-        out, left_out = list(messages), False
-        for i, m in enumerate(messages[:max(asked, replied + 1)]):
+        out, any_out = list(messages), False
+        for i, m in enumerate(messages[:asked_from(messages)]):
             content = m.get("content")
             if not isinstance(content, list):
                 continue
             parts = list(content)
             for n, item in enumerate(parts):
-                if not isinstance(item, dict) or item.get("type") != "image":
+                if not isinstance(item, dict) or item.get("type") not in OMITTED:
                     continue
-                source = item["source"]
-                key = source if isinstance(source, str) else repr(source)   # a client may send any JSON here
+                kind = item["type"]
+                # a client may send any JSON as a source; a video is read with the sampling its part asks for
+                key = repr(sorted(item.items(), key=lambda kv: kv[0]))
                 if key not in refusal_of:
                     refusal_of[key] = self._unreadable(item, image_access)
                 e = refusal_of[key]
                 if e is None:
                     continue
-                if str(e).startswith(POLICY) and not getattr(e, "gone", False):
+                if by_policy(e):
                     return None
-                why = e.log_line if isinstance(e, ImageRefused) else e
-                print(f"[server] warning: an earlier {m.get('role')} picture was left out of the prompt: {why}",
-                      flush=True)
-                parts[n] = {"type": "text", "text": OMITTED_IMAGE}
+                left_out(m.get("role"), NOUN[kind], e)
+                parts[n] = {"type": "text", "text": OMITTED[kind]}
                 out[i] = {**m, "content": parts}
-                left_out = True
-        return out if left_out else None
+                any_out = True
+        return out if any_out else None
 
     def _unreadable(self, item, image_access) -> ValueError | None:
-        """The refusal one picture gets when read and encoded alone; None when it reads (its rows are then cached)."""
+        """The refusal one picture or video gets when read and encoded alone; None when it reads (its rows are then cached)."""
+        video = item["type"] == "video"
         try:
-            self._encode_media([item], [item["source"]], [], image_access)
+            self._encode_media([item], [] if video else [item["source"]], [item] if video else [], image_access)
         except ValueError as e:
             return e
         finally:
