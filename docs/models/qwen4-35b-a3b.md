@@ -116,9 +116,10 @@ bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple
   from the KV pool ([running](../running.md#concurrent-requests)). Requests beyond the slots queue
   and are admitted as the pool has room. `--kv-pool N` or `full` holds that much of the pool's KV from the end of the start.
 - **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): a read of 2,048 or more new tokens keeps the running state
-  256 tokens before its turn's end, and from 16,384 new tokens also 2,048 before it, for a longer question. Another chat with the same
-  document then reads only what follows the deepest one it shares. The read does not stop there and gives the same bits as without
-  them; without free memory on the card it keeps none. `--prompt-cache-every N` (off by default) also keeps the states at the last four
+  256 tokens before its turn's end, and from 8,192 new tokens also 2,048 before it, for a longer question. Another chat with the same
+  document then reads only what follows the deepest one it shares. For that the first chat's question after the document may have up
+  to about 2,000 tokens, or about 240 when the message is shorter than 8,192; behind a longer question the document is read again.
+  The read does not stop at these points and gives the same bits as without them; without free memory on the card it keeps none. `--prompt-cache-every N` (off by default) also keeps the states at the last four
   multiples of N tokens in a long message, for a prompt that changes further up. Each is 63 MiB, in the checkpoint pool
   and in a copy of the conversation in RAM or on disk. A full pool gives up the farther ones first, then turns older than a chat's
   last two, then the nearer ones. On one card only.

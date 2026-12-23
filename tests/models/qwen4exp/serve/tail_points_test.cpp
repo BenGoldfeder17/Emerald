@@ -23,7 +23,9 @@ void check(bool ok, const char* what) {
 void points() {
     check(tail_points(0, 24043, 2, 0) == At({21995, 23787}), "a document of 24K tokens: 256 and 2,048 tokens before its turn end");
     check(tail_points(0, 24043, 1, 0) == At({23787}), "one asked: the near one");
-    check(tail_points(0, 8840, 2, 0) == At({8584}), "8.8K tokens: the near one, the farther one is not worth its cost");
+    check(tail_points(0, 8840, 2, 0) == At({6792, 8584}), "8.8K tokens: both, so the first question may be longer than 256 tokens");
+    check(tail_points(0, 8192, 2, 0) == At({6144, 7936}) && tail_points(0, 8191, 2, 0) == At({7935}), "the farther one from 8,192 fresh tokens");
+    check(tail_points(20000, 28191, 2, 0) == At({27935}), "counted from where the read starts");
     check(tail_points(0, 8840, 0, 0).empty() && tail_points(0, -1, 2, 0).empty(), "none asked, or no turn checkpoint: none");
     check(tail_points(0, 3000, 2, 0) == At({2744}), "3,000 tokens too");
     check(tail_points(0, 2000, 2, 0).empty(), "a short message is read again");

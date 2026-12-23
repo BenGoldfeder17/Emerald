@@ -13,9 +13,10 @@ namespace basalt::models::qwen4exp::serve {
 /// The tail checkpoints lie this many rows before the turn checkpoint: the near one, from which a new chat with the same document
 /// and a short question reads little more than the question, and the far one for a longer question.
 constexpr int64_t kTailNear = 256, kTailFar = 2048;
-/// The fewest fresh rows before the turn a read keeps each of them for: a shorter one is read again in well under half a second, and
-/// a kept state costs its read some 20 ms on an RTX Spark N1X and a place in the pool.
-constexpr int64_t kTailNearFrom = 2048, kTailFarFrom = 16384;
+/// The fewest fresh rows before the turn a read keeps each of them for. A kept state costs its read some 20 ms on an RTX Spark N1X;
+/// below 2,048 rows all is read again in well under half a second. Between the two limits a first question of more than about 240
+/// tokens leaves no point inside the document (at most 1.2 s of reading again); from 8,192 the far one serves up to some 2,000.
+constexpr int64_t kTailNearFrom = 2048, kTailFarFrom = 8192;
 
 /// The points kept by a read of the fresh rows [from, turn) before the turn checkpoint at `turn`, ascending: `tail` (at most two)
 /// before the turn, and with `every` above 0 also the last conv_cache::kInside multiples of it, none within half of `every` of
