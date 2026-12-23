@@ -3,7 +3,6 @@
     BASALT_BIN=bin/basalt BASALT_BENCH_BIN=bin/basalt-bench python3 -m unittest tools.test_bench_flags
 """
 import json
-import os
 import re
 import subprocess
 import tempfile
@@ -11,9 +10,11 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from serve.tests.support import built_program
+
 ROOT = Path(__file__).resolve().parent.parent
-ENGINE = Path(os.environ.get("BASALT_BIN", ROOT / "bin" / "basalt"))
-BENCH = Path(os.environ.get("BASALT_BENCH_BIN", ROOT / "bin" / "basalt-bench"))
+ENGINE = built_program("basalt", "BASALT_BIN")
+BENCH = built_program("basalt-bench", "BASALT_BENCH_BIN")
 TABLE = tomllib.loads((ROOT / "data/flags.toml").read_text(encoding="utf-8"))
 # bench's own options that share an engine flag's name
 BENCH_OWNED = {"--" + key for key in TABLE["bench"] if key in TABLE["engine"]}
