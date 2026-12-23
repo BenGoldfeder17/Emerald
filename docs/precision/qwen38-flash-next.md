@@ -8,9 +8,9 @@ build. Geometry: 2560 hidden, 4 hyper-connection streams, 48 layers (36 GDN, 12 
 
 ## Summary
 
-- **Drafting does not change output** unless `--relaxed-drafting` is set. With the tiers pinned, 275 of 275 greedy prompts gave
+- **Drafting does not change output.** With the tiers pinned, 275 of 275 greedy prompts gave
   identical tokens on both packs tested (IQ3_XXS and IQ3_S), and every full-vocabulary logit row matched bit for bit.
-- **Lossy flags are opt-in:** `--relaxed-drafting`, `--route-prior`, `--route-tail-skip`. Each is named in one start warning,
+- **Lossy flags are opt-in:** `--route-prior`, `--route-tail-skip`. Each is named in one start warning,
   which `basalt-bench` shows too; it marks such a run LOSSY, and a community run refuses them.
 - **Closer to BF16 than llama.cpp.** Same Q8_0 weights, against the BF16 reference: llama.cpp scores KLD 0.0325, top-1 93.98%;
   the Basalt Q8_0 pack scores KLD 0.0200, top-1 95.34%.
@@ -255,30 +255,7 @@ equal across T = 1..32, so the width identity covers those opt-in widths too; th
 ## Request grammar
 
 - **Grammar** is checked after each window. The first refused token is redrawn under the grammar mask, and the window ends there. The
-  prompt is not constrained. Tool-call grammars start at the call opener. Relaxed drafting is off for a request with a grammar.
-
-## Relaxed drafting
-
-Under sampling, a draft with target probability P or more is kept even when the target's own draw would differ. At that row the output
-is then greedy: total-variation distance from the model's distribution is 1 - p(d), and 0 elsewhere. Greedy, `logit_bias`, JSON
-formats, the quality gate, batch slots and tool-name tokens stay exact.
-
-Replay, per generated token (TV = mean total-variation per token; gain = extra tokens per window):
-
-| Model | Temperature | Exact accept | P = 0.5 gain / TV | P = 0.3 gain / TV | P = 0.2 gain / TV |
-|---|---|---|---|---|---|
-| IQ3_S, natural prompts | 1.0 | 62.3% | +7.1% / 0.042 | +11.9% / 0.072 | +14.7% / 0.089 |
-| IQ3_XXS, natural prompts | 1.0 | 62.9% | +6.6% / 0.043 | +12.1% / 0.073 | +15.2% / 0.089 |
-
-Speed, 400 W + 180 W, IQ3_XXS, prose and natural prompts at temperature 1.0, two seeds: exact 332.5 tok/s, P = 0.5 366.9 (+10.3%), P = 0.3 385.5 (+15.9%),
-P = 0.2 399.1 (+20.0%). Greedy struct is unchanged.
-
-Quality, IQ3_S served with temperature 1.0, top_p 0.95, top_k 20, thinking off, paired per item: gsm8k (300 items) exact 0.947, P = 0.5
-0.973 (+0.027 ± 0.020), P = 0.3 0.980 (+0.033 ± 0.022); MMLU-Pro (280) exact 0.682, P = 0.5 0.714 (+0.032 ± 0.040), P = 0.3 0.725.
-The KLD gate cannot see this change, because it scores logits and relaxed drafting changes which token is emitted. Drafts kept by the
-rule: 3.0% of generated tokens at P = 0.5, 5.0% at P = 0.3. Diversity is what this costs; these tasks do not measure it.
-
-`--relaxed-drafting` alone means 0.5: the smallest cost, +5% at temperature 0.6 and +6 to 10% at 1.0.
+  prompt is not constrained. Tool-call grammars start at the call opener.
 
 ## Two-stage verify head
 

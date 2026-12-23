@@ -18,7 +18,6 @@
 
 namespace basalt::models::qwen4exp {
 namespace {
-constexpr float kRelaxedDraftingDefault = 0.5f;
 constexpr int kTopK = 10;                // the routed experts per token
 constexpr float kRoutePriorBare = 0.5f;  // --route-prior alone: on the log probability
 constexpr basalt::kernels::CoPruneSpec kCoPruneSafe{4, 0.16f, 2};
@@ -108,18 +107,6 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
         }
         break;
     }
-    case Flag::relaxed_drafting:   // the value is optional: a number in (0, 1] when one follows
-        o.relaxed_drafting = kRelaxedDraftingDefault;
-        if (args.peek() != nullptr) {
-            char* e = nullptr;
-            const float v = std::strtof(args.peek(), &e);
-            if (e != args.peek() && *e == '\0') {
-                args.take();
-                if (!(v > 0.0f && v <= 1.0f)) { basalt::log::error("basalt", "--relaxed-drafting: P must be in (0, 1]"); { code = 2; return true; } }
-                o.relaxed_drafting = v;
-            }
-        }
-        break;
     case Flag::short_read: o.short_read = value.number; break;
     case Flag::drafter: o.drafter = text; break;
     case Flag::dmtp_weights: o.dmtp_weights = text; break;
@@ -226,10 +213,6 @@ std::optional<int> finish_flags(Options& o) {
         o.resident_headroom = 0;
     }
     char effect[128];
-    if (o.relaxed_drafting > 0.0f) {
-        std::snprintf(effect, sizeof effect, "--relaxed-drafting %g accepts draft tokens the model would not pick", (double) o.relaxed_drafting);
-        o.lossy.push_back({"--relaxed-drafting", effect});
-    }
     if (o.route_coprune.k_min > 0) {
         std::snprintf(effect, sizeof effect, "--route-coprune %d:%g:%d prunes low-utility window experts",
                       o.route_coprune.k_min, (double) o.route_coprune.w_min, o.route_coprune.protect);

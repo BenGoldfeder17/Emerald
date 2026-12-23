@@ -222,7 +222,7 @@ Two config files beside `basalt_config.json`, both checked with `basalt config c
 | `prompt-a16` (the 1M file only) | `all` | see below |
 
 Left out because Muse does not take them (the server skips each with a line in the log, so they would only read as if they did
-something): `relaxed-drafting`, `route-coprune`, `route-tail-skip`, `route-prior`, `ple-io`, `embedding-gpu`, `prefill`,
+something): `route-coprune`, `route-tail-skip`, `route-prior`, `ple-io`, `embedding-gpu`, `prefill`,
 `prompt-cache-every`, `loop-adapter`, `drafter`, `short-read`, `kv-disk`, `kv-resident`, and `resident-budget-gib` (a dense model
 has no experts to budget). `drift-guard` is left out too (it changes output). `vision` is left out: add `"vision": "dynamic"` to
 the model entry to read pictures and video (the tower's weights stay in page-locked RAM).

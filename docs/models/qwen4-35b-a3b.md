@@ -156,8 +156,7 @@ and their 1,024 context rows. A drafter whose head scores the whole vocabulary (
 the MTP's whole-head diagnostic modes) refuses the flag. Each draft step reads one head row per listed token, so a
 shorter base tier makes the steps cheaper; tokens it lacks are proposed only from the context rows. Greedy output is
 the same with any list. Exactly sampled output keeps the model's distribution, but a seeded reply can differ, since the
-drafts decide which draws are made. Under `--relaxed-drafting` the list changes which drafts can be kept, so no
-equivalence holds.
+drafts decide which draws are made.
 
 `--mtp-window` limits MTP attention to the last N cells (default 32768, or 0 for every cell). A window shorter than the
 configured context can keep the draft KV in a GPU ring backed by pinned host RAM, independent of the target's
