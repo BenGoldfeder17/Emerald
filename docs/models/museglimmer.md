@@ -262,8 +262,20 @@ checkable questions (a clock sum, a divisibility sum, a code task run against te
 
 All were right, so on questions this small the higher tiers only cost time (4x the tokens of `low`); the table does not show
 what they buy on hard problems, which this test did not measure. Put `medium` or `high` in the entry (or in the request) for hard
-reasoning and coding. Thinking "off" is `low` on Muse (the template has no off switch), and a short `max_tokens` still gets its
-answer.
+reasoning and coding.
+
+**Thinking off.** The template has no off switch, so the server ends the prompt past the reasoning: with the header of the
+answer's message or, where tools are offered, with an empty reasoning message. The whole `max_tokens` is then the answer's.
+Measured at temperature 0 against `low` (N1X):
+
+| test | off: right | tokens | `low`: right | tokens |
+| --- | ---: | ---: | ---: | ---: |
+| 36 short questions (facts, sums, sorting, translation) | 36 | 88 | 36 | 2,403 |
+| 37 requests with tools | 37 | 2,799 | 36 | 3,500 |
+| 16 word problems, "only the final number" | 9 | 34 | 16 | 1,292 |
+| the same 16, free to show the steps in the answer | 16 | 1,590 | - | - |
+
+So turn thinking off for quick answers, and ask for `low` where a result needs several steps and the answer must not show them.
 
 **A near-1M read** (`basalt_config.muse.long-context.json`, one request of 899,809 tokens of English documents with two notes
 planted at 20% and 80% depth, asked for at the end; one run, 2026-12-21): the read took 2,094 s (430 tok/s over the whole read,

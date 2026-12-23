@@ -95,7 +95,8 @@ them, and decode speed stays within a few percent.
   reserve closes the thinking with the bare close instead. A smaller budget (the request's, else the entry's
   `reasoning-budget-tokens`) still wins. Reserved space does not guarantee a complete answer.
   - `auto` (the default): the reserve is `min(max(512, cap // 4), cap // 2)`. An 8,192-token cap keeps 2,048 for the answer; a
-    700-token cap keeps 350. A cap under 32 tokens is left as it is.
+    700-token cap keeps 350. A cap under 32 tokens is left as it is, except where the request turned thinking off and the model
+    thinks all the same (Mistral 5): there the thinking gets a quarter of it.
   - A whole number `N`: a fixed reserve at any cap, larger or smaller than `auto`'s, so thinking is limited to `cap - N` less the
     wrap-up. `0` reserves nothing. An `N` of the cap or more leaves thinking one token.
   - In a config file the value is `"auto"` or a whole number, written `100` or `"100"`; on the command line, `--answer-room auto` or

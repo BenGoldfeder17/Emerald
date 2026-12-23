@@ -39,7 +39,9 @@ check that both pages still render.
 - A model that makes up a tool's result when its thinking is off keeps thinking on for a request that offers tools, whatever
   the request says (`enable_thinking: false`, `reasoning_effort: "none"`, Anthropic's `thinking: {"type": "disabled"}`) or
   the server's `reasoning-effort` default is. Of Emerald's models only Nemotron-Labs Cascade-3 does. Its reply then carries
-  `reasoning_content` and spends output tokens on it, so leave `max_tokens` room; the console says so once. Thinking stays
+  `reasoning_content` and spends output tokens on it; the console says so once. With `max_tokens` below 128 there is no room for
+  both, so the prompt ends with a short stock thought in place of the model's own, and the whole limit is the call's or the
+  answer's ([figures](models/nemotronh.md#chat)). Thinking stays
   off as asked for a request without tools (or with `tool_choice: "none"`), for a forced call (`tool_choice` `required` or a
   named tool) and for a request that ends with the start of the assistant's reply.
 - A tool call that the token limit (or the context window) cuts is not sent as answer text and not as a whole call. The reply

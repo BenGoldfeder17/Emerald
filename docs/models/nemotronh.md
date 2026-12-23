@@ -73,6 +73,18 @@ The `nemotronh` dialect (`serve/models/nemotronh.py`) renders the checkpoint's C
 reasoning (`enable_thinking`, `preserve_reasoning` mapped to `truncate_history_thinking`) and Qwen3-Coder XML tool calls
 (`<tool_call><function=...><parameter=...>`). With thinking off the model answers for its tools instead of calling them, so
 the server keeps thinking on for a request that offers tools ([API](../api.md)); a forced `tool_choice` still runs without it.
+With `max_tokens` below 128 a thinking and a call do not both fit, so the prompt then ends with a short stock thought ("I check
+my tools first ...") and the whole limit is the call's or the answer's. Right means the tools that the request needs, and no
+others (N1X, temperature 0, 67 requests, 47 of which need a call):
+
+| thinking | right | calls missing | calls too many | tokens a reply |
+| --- | ---: | ---: | ---: | ---: |
+| the model's own (`max_tokens` 128 and more) | 64 of 67 | 2 | 1 | 102 |
+| the stock thought (below 128) | 61 of 67 | 2 | 4 | 37 |
+| none (`<think></think>`) | 40 of 67 | 27 | 0 | 45 |
+
+Where the model's own thinking reaches its limit in such a request, it is closed without the wrap-up sentence: after "time to give
+my answer" it answered in 9 of 29 requests that needed a call, without the sentence in 2.
 
 The template has no place for the schema of a `json_schema` response format, so the server ends the system message with it, in the
 words of Muse Glimmer's template. On ten short texts with five schemas whose descriptions carry units, formats and codes (N1X,
