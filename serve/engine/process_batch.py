@@ -8,6 +8,7 @@ import time
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
+from serve.engine.think_cap import THINK_CAP_KEY
 from serve.prompt import PromptText, room_error
 
 
@@ -73,6 +74,7 @@ class EngineBatch:
         if isinstance(ids, PromptText) and ids.clip:
             keys += " clip=1"
         out: list[int] = []
+        tcap = (sampling or {}).get(THINK_CAP_KEY)       # the thinking tokens the reply may still write, over all its runs
         pending: list[int] = []
         cap_limit = left = int(max_new)
         eff_prompt: int | None = None
@@ -106,9 +108,19 @@ class EngineBatch:
                 aux_h = int(sampling["_lookup_aux"])
             elif aux_h is not None and held.get("aux_gen") != self.gen:
                 aux_h = None
+            if tcap is not None:      # what this run may still think, before the grammar's keys
+                k += tcap.key()
             if aux_h is not None:     # prompt lookup's second source, only while bound to this engine generation
                 k += f" aux={int(aux_h)}"
             return k + (f" gprompt={n}" if out and " grammar=" in k and " gprompt=" not in k else "")
+
+        def took(t) -> None:        # a token of the reply
+            out.append(t)
+            if tcap is not None:
+                tcap.note(t)
+
+        def thought_out() -> bool:  # the thinking has written all it may: the engine ended the run there
+            return tcap is not None and tcap.reached
 
         def can_yield() -> bool:
             return not embeddings or self.info.get("prefill_yield_media") == 1
@@ -220,7 +232,7 @@ class EngineBatch:
                             sync_resume(run0)
                         while pending:
                             t = pending.pop(0)
-                            out.append(t)
+                            took(t)
                             yield t
                         if x is None:                       # heartbeat
                             if (not yield_sent and not out and can_yield() and yields < self.YIELDS_MAX and
@@ -245,7 +257,7 @@ class EngineBatch:
                     self._note_first_reused(first, last0)
                     while pending:
                         t = pending.pop(0)
-                        out.append(t)
+                        took(t)
                         yield t
                     if self._yielded is not None and reserved is not None and self._yielded[0] == reserved:
                         slot, slot_gen, reserved, reserved_gen = reserved, reserved_gen, None, None
@@ -263,7 +275,7 @@ class EngineBatch:
                         finish = (self.last or {}).get("finish") if isinstance(self.last, dict) else None
                         left = cap_limit - len(out)
                         soft = stop_soon is not None and stop_soon.is_set()
-                        if cancel.is_set() or soft or left <= 0 or finish in ("stop", "length", "error") or (out and out[-1] in self.eos_ids()):
+                        if cancel.is_set() or soft or left <= 0 or thought_out() or finish in ("stop", "length", "error") or (out and out[-1] in self.eos_ids()):
                             self._carry_run(carry, first, last0, True)
                             stamp_eff()
                             return
@@ -391,7 +403,7 @@ class EngineBatch:
                                 sync_resume(admit0)
                             while pending:
                                 t = pending.pop(0)
-                                out.append(t)
+                                took(t)
                                 yield t
                             if x is None:
                                 ask_yield()
@@ -437,7 +449,7 @@ class EngineBatch:
                         phase = "slot" if cont else "none"
                         while pending:
                             t = pending.pop(0)
-                            out.append(t)
+                            took(t)
                             yield t
                         if yielded_here:
                             continue                            # gave way: retry after the shorter request
@@ -497,14 +509,14 @@ class EngineBatch:
                         lps, slot_lp[:] = list(slot_lp), []
                         for k, t in enumerate(int(x) for x in tokens):   # a window's tokens for this slot, in order
                             t = logprob_token(t, lps[k] if k < len(lps) else None)
-                            out.append(t)
+                            took(t)
                             if cancel.is_set():
                                 if not stop_sent:
                                     self._send(f"BSTOP {slot}")
                                     stop_sent = True
                                 continue
                             yield t
-                        if not going_solo and not stop_sent and not cancel.is_set() and \
+                        if not going_solo and not stop_sent and not cancel.is_set() and not thought_out() and \
                                 self._may_go_solo(cap_limit - len(out), solo_again, embeddings):
                             self._send(f"BSTOP {slot}")         # alone now: continue solo
                             going_solo = True
@@ -519,6 +531,7 @@ class EngineBatch:
                         note(slot)
                         self.stamp_slot(stamps, slot)       # this request's next pass looks for its conversation here
                         again = (going_solo and f[3:4] == ["cancel"] and not cancel.is_set() and len(out) < cap_limit
+                                 and not thought_out()
                                  and not (out and out[-1] in self.eos_ids())
                                  and not (stop_soon is not None and stop_soon.is_set()))
                         self._carry_run(carry, first, last0, not again)

@@ -1,0 +1,323 @@
+"""The thinking limit the engine keeps itself (think_cap=): the cut falls on the limit's token whatever the engine's window,
+alone or beside other requests, and a reply whose thinking fits is one run, as without a limit.
+
+A fake engine behind the real ProcessEngine and Service decodes whole windows, as the engine does. The answer it writes names
+the characters it thought, so a cut one token later is another answer."""
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from serve.engine import lifeline
+from serve.engine.process import ProcessEngine
+from serve.engine.think_cap import ThinkCap
+from serve.frontend import ChatTemplate
+from serve.models.museglimmer import EOM, EOT, MESSAGE, OWN_TOKENS, ROLE, START, MuseGlimmer
+from serve.prompt import PromptText
+from serve.service import Service
+from serve.util.text import ByteTokenizer
+
+ROOT = Path(__file__).resolve().parents[2]
+CASES = ROOT / "tests/data/serve/think_cap_cases.txt"
+CTX = 4096
+THOUGHT = "Weighing each option in turn, once more. "
+
+FAKE = r'''import queue, sys, threading, time
+root, slots, window, thought, log = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), open(sys.argv[5], "a")
+sys.path.insert(0, root)
+from serve.engine.think_cap import ThinkCap
+from serve.util.text import ByteTokenizer
+tok, lines, stop = ByteTokenizer(), queue.Queue(), threading.Event()
+prompts, seq = {}, 0
+def say(*words):
+    print(*words, flush=True)
+def reader():
+    global seq
+    rd = sys.stdin.buffer
+    for raw in iter(rd.readline, b""):
+        l = raw.decode().strip()
+        if l == "STOP":
+            stop.set()
+        elif l.startswith("PROMPT"):
+            text = l.startswith("PROMPT ")
+            ids = tok.encode(rd.read(int(l.split()[1])).decode(), parse_special=True) if text else [int(x) for x in l.split()[-1].split(",")]
+            seq += 1
+            prompts[seq] = ids
+            say("PROMPT", seq, len(ids))
+        elif l.startswith("GENT "):
+            seq += 1
+            f = l.split()
+            prompts[seq] = tok.encode(rd.read(int(f[-1])).decode(), parse_special=True)
+            say("PT", len(prompts[seq]), f[1])
+            lines.put(" ".join(["GEN", *f[1:-1], f"#{seq}"]))
+        else:
+            lines.put(l)
+    lines.put("QUIT")
+threading.Thread(target=reader, daemon=True).start()
+say("INFO text_prompt=1 think_cap=1" + (f" batch_slots={slots} slot_cache=1" if slots else ""))
+say("READY 4096 stop")
+THOUGHT = ("Weighing each option in turn, once more. " * (thought // 41 + 1))[:thought]
+def rest(ids):
+    """What the model writes after the prompt: its thinking from where it is, then an answer that tells its length."""
+    said = tok.decode(ids).rsplit("<think>\n", 1)[-1]
+    think, closed, answer = said.partition("</think>")
+    if not closed:
+        return tok.encode(THOUGHT[len(think):] + "</think>\n\n" + f"Thought {len(THOUGHT)}." * 8) + [257]
+    whole = "\n\n" + f"Thought {len(think)}." * 8
+    return tok.encode(whole[len(answer):]) + [257]
+class Run:
+    def __init__(self, f, max_new):
+        ref, _, more = f[-1].partition("+")
+        self.prompt = (list(prompts[int(ref[1:])]) if ref.startswith("#") else [int(x) for x in ref.split(",")]) + [int(x) for x in more.split(",") if x]
+        self.left, self.max_new, self.n, self.stopped = rest(self.prompt), max_new, 0, False
+        spec = next((w[10:] for w in f if w.startswith("think_cap=")), "")
+        self.cap = ThinkCap.parse(spec) if spec else ThinkCap()
+        log.write(f"run {spec or '-'} {max_new}\n"); log.flush()
+    def window(self, rows):
+        """(tokens, finish or None): a whole window is decoded, and what the reply may not hold is dropped."""
+        out = []
+        for t in self.left[:rows]:
+            out.append(t)
+            self.cap.note(t)
+            self.n += 1
+            if t == 257 or self.n >= self.max_new or self.cap.reached:
+                break
+        self.left = self.left[len(out):]
+        fin = "stop" if out[-1] == 257 else "length" if self.n >= self.max_new or self.cap.reached else "cancel" if self.stopped else None
+        return out, fin
+active = {}
+while True:
+    try:
+        l = lines.get(timeout=0.001 if active else None)
+    except queue.Empty:
+        l = ""
+    f = l.split()
+    if l == "QUIT":
+        break
+    if l.startswith("PMATCH "):
+        say("PMATCH", f[1], *["0:0"] * slots)
+    elif l.startswith("BSTOP ") and int(f[1]) in active:
+        active[int(f[1])].stopped = True
+    elif l.startswith("GEN "):
+        stop.clear()
+        r, fin = Run(f, int(f[1])), None
+        say("PP", len(r.prompt), len(r.prompt), "1.0")
+        while fin is None:
+            time.sleep(0.0005)
+            r.stopped = stop.is_set()
+            out, fin = r.window(window)
+            for t in out:
+                say("T", t)
+        say("DONE", r.n, len(r.prompt), "1.0 1.0", fin)
+    elif l.startswith("BGEN "):
+        b, r = int(f[1]), Run(f, int(f[2]))
+        out, fin = r.window(1)
+        say("T", out[0])
+        say("DONE", 1, len(r.prompt), "1.0 1.0", "length")
+        say("BADM", b, 0 if fin else 1)
+        if not fin:
+            active[b] = r
+    for b, r in list(active.items()):
+        out, fin = r.window(max(1, window // len(active)))
+        say("BT", b, *out)
+        if fin:
+            say("BDONE", b, r.n, fin, "1.0")
+            del active[b]
+'''
+
+
+class Rule(unittest.TestCase):
+    def test_the_shared_table(self):
+        cases = [line for line in CASES.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
+        self.assertGreaterEqual(len(cases), 17)
+        for line in cases:
+            spec, tokens, at = (part.strip() for part in line.split("|"))
+            with self.subTest(line=line):
+                cap, reached = ThinkCap.parse(spec), 0
+                for n, t in enumerate(map(int, tokens.split()), 1):
+                    cap.note(t)
+                    if cap.reached:
+                        reached = n
+                        break
+                self.assertEqual(reached, int(at))
+
+    def test_a_run_that_goes_on_names_what_is_left(self):
+        cap = ThinkCap([[7], [20, 21]], [30], inside=True, left=5)
+        self.assertEqual(cap.key(), " think_cap=5:1:7/20,21:30")
+        for t in (1, 2):
+            cap.note(t)
+        self.assertEqual(cap.key(), " think_cap=3:1:7/20,21:30")
+        cap.note(7)
+        self.assertEqual(cap.key(), " think_cap=3:0:7/20,21:30")
+        closed = ThinkCap([[7]], left=5)
+        closed.note(7)
+        self.assertEqual(closed.key(), "", "the thinking is over and cannot open again: no limit any more")
+        self.assertEqual(ThinkCap([[7]]).key(), "", "not settled yet")
+
+
+class EngineKeepsTheLimit(unittest.TestCase):
+    TEXT = ("one", "two", "three", "four")
+
+    def service(self, slots, window, thought=3000):
+        d = tempfile.TemporaryDirectory(prefix="think-cap-")
+        self.addCleanup(d.cleanup)
+        script, self.log = Path(d.name) / "engine.py", Path(d.name) / "runs.txt"
+        script.write_text(FAKE, encoding="utf-8")
+        real = lifeline.popen
+
+        def popen(cmd, **kw):       # the engine's command line starts the script instead
+            return real([sys.executable, str(script), str(ROOT), str(slots), str(window), str(thought), str(self.log)], **kw)
+        with mock.patch.object(lifeline, "popen", popen):
+            engine = ProcessEngine("basalt", [])
+        self.addCleanup(engine.close)
+        tok = ByteTokenizer()
+        svc = Service(engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"), fit_max_tokens=True)
+        return svc
+
+    def ask(self, svc, question="one", cap=1200, clip=True, sampling=None):
+        text = svc.render_text([{"role": "user", "content": question}], None, {})[0]
+        prompt = PromptText(svc.tok, text, clip=clip)
+        events = list(svc.run(prompt, True, None, cap, sampling or {}, threading.Event()))
+        said = {kind: "".join(e.text or "" for k, e in events if k == "event" and e.kind == kind) for kind in ("reasoning", "content")}
+        return said["reasoning"], said["content"], events[-1][1]
+
+    def runs(self):
+        return [line.split()[1:] for line in self.log.read_text().splitlines()]
+
+    def test_the_cut_is_the_limit_at_every_window(self):
+        for clip in (True, False):
+            for slots in (0, 4):
+                for window in (1, 7, 16, 64):
+                    with self.subTest(clip=clip, slots=slots, window=window):
+                        svc = self.service(slots, window)
+                        budget = svc.answer_budget({}, 1200, None)
+                        thought, answer, done = self.ask(svc, clip=clip)
+                        kept = thought.split("\n\nI have thought")[0]
+                        self.assertEqual(len(kept), budget)
+                        self.assertEqual(done["finish"], "stop")
+                        self.assertIn(f"Thought {len(thought)}", answer)
+                        first, second = self.runs()
+                        self.assertEqual(first[0].split(":")[0], str(budget))
+                        self.assertEqual(first[1], "1200", "the run keeps the whole cap: only the thinking is limited")
+                        self.assertEqual(second[0], "-", "the answer has no limit")
+                        svc.engine.close()
+
+    def test_a_limit_the_request_names(self):
+        for slots in (0, 4):
+            with self.subTest(slots=slots):
+                svc = self.service(slots, 64)
+                thought, _, _ = self.ask(svc, sampling={"reasoning_budget_tokens": 77})
+                self.assertEqual(len(thought.split("\n\nI have thought")[0]), 77)
+                svc.engine.close()
+
+    def test_thinking_that_fits_is_one_run_past_the_limit(self):
+        # 560 characters of thinking under a limit near 600, an answer that takes the reply past it: nothing stops
+        for slots in (0, 4):
+            for clip in (True, False):
+                with self.subTest(slots=slots, clip=clip):
+                    svc = self.service(slots, 64, thought=560)
+                    self.assertLess(560, svc.answer_budget({}, 1200, None))
+                    self.assertGreater(560 + 8 * len("Thought 560."), svc.answer_budget({}, 1200, None))
+                    thought, answer, done = self.ask(svc, clip=clip)
+                    self.assertEqual((len(thought.rstrip("\n")), answer, done["finish"]), (560, "Thought 560." * 8, "stop"))
+                    self.assertEqual(len(self.runs()), 1)
+                    svc.engine.close()
+
+    def test_no_limit_sends_none(self):
+        svc = self.service(4, 64, thought=900)
+        thought, answer, _ = self.ask(svc, sampling={"reasoning_budget_tokens": -1})
+        self.assertEqual(answer, "Thought 900." * 8)
+        self.assertEqual([r[0] for r in self.runs()], ["-"])
+
+    def test_the_same_beside_other_requests(self):
+        # solo runs move into slots and back while others come and go: the parts of a run share one limit
+        svc = self.service(4, 64)
+        alone = {q: self.ask(svc, q)[:2] for q in self.TEXT}
+        for _ in range(4):
+            out = {}
+            threads = [threading.Thread(target=lambda q=q: out.update({q: self.ask(svc, q)[:2]})) for q in self.TEXT]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
+            self.assertEqual(out, alone)
+        self.assertGreater(len(self.runs()), 2 * 5 * len(self.TEXT), "some runs were in parts")
+
+    def test_a_prompt_over_the_context_is_refused_and_the_engine_goes_on(self):
+        for slots in (0, 4):
+            with self.subTest(slots=slots):
+                svc = self.service(slots, 16)
+                with self.assertRaisesRegex(ValueError, "context"):
+                    self.ask(svc, "x" * CTX)
+                self.assertEqual(self.ask(svc)[2]["finish"], "stop")
+                svc.engine.close()
+
+
+class TheModelOpensItsThinking(unittest.TestCase):
+    """Muse Glimmer: the prompt ends before the reply's first message, whose header says it is thinking."""
+
+    class Tok(ByteTokenizer):
+        SPECIALS = list(OWN_TOKENS)
+
+    class Plain:
+        source = ""
+
+        def render(self, messages, **kwargs):
+            return "prompt"
+
+    class Windows:
+        """Decodes windows of 16 and keeps the limit; `caps_thinking` False: as an engine that does not know it."""
+        max_context, caps_thinking, window = 4096, True, 16
+
+        def __init__(self, tok, script):
+            self.tok, self.script, self.passes = tok, script, []
+
+        def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None):
+            cap = (sampling or {}).get("_think_cap") or ThinkCap()
+            out, kept = self.tok.encode(self.script(self.tok.decode(ids)), parse_special=True)[:max_new], []
+            self.passes.append((list(ids), kept))
+            for at in range(0, len(out), self.window):
+                for t in out[at:at + self.window]:
+                    kept.append(t)
+                    cap.note(t)
+                    yield t
+                    if cap.reached:
+                        return
+                if stop_soon is not None and stop_soon.is_set():
+                    return
+
+    def reply(self, thought, budget, caps=True):
+        tok = self.Tok()
+
+        def script(text):
+            said = text[len("prompt"):]
+            if START + ROLE in said:
+                return f" to=user{MESSAGE}answer after {len(said.split(EOM)[0])}{EOT}"
+            whole = f" to=self{MESSAGE}{thought}{EOM}{START}{ROLE} to=user{MESSAGE}{'the answer ' * 20}{EOT}"
+            return whole[len(said):]
+        engine = self.Windows(tok, script)
+        engine.caps_thinking = caps
+        svc = Service(engine, tok, self.Plain(), dialect=MuseGlimmer())
+        events = list(svc.run(tok.encode("prompt"), True, None, 2000, {"reasoning_budget_tokens": budget}, threading.Event()))
+        text = {kind: "".join(e.text for k, e in events if k == "event" and e.kind == kind) for kind in ("reasoning", "content")}
+        return text, engine
+
+    def test_the_limit_counts_from_the_opening(self):
+        text, engine = self.reply("plan and plan again " * 20, 50)
+        # the opening's last token counts, as it does for the server
+        self.assertEqual(text["reasoning"], ("plan and plan again " * 20)[:49])
+        self.assertEqual(len(engine.passes), 2)
+        self.assertTrue(text["content"].startswith("answer after"))
+        self.assertLess(len(self.reply("plan and plan again " * 20, 50)[0]["reasoning"]),
+                        len(self.reply("plan and plan again " * 20, 50, caps=False)[0]["reasoning"]))
+
+    def test_an_answer_past_the_limit_is_not_stopped(self):
+        text, engine = self.reply("short", 50)
+        self.assertEqual(text, {"reasoning": "short", "content": "the answer " * 20})
+        self.assertEqual(len(engine.passes), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

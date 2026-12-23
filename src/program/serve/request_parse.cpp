@@ -31,6 +31,7 @@ Flow Request::parse() {
     req_think_close = -1;
     req_think_close_seq[0] = req_think_close_seq[1] = req_think_close_seq[2] = req_think_close_seq[3] = -1;
     req_think_close_seq_n = 0;
+    think_cap = ThinkCap{};
     req_top_p = 1.0f;
     req_top_k = 0;    // absent: no top-k limit (the whole vocabulary)
     req_seed = 0;
@@ -115,6 +116,12 @@ Flow Request::parse() {
                     req_think_close_seq[req_think_close_seq_n++] = (int32_t) std::atoi(c);
                     while (*c != 0 && *c != 44) ++c;   // 44: ,
                     if (*c == 44) ++c;
+                }
+            }
+            else if (key == "think_cap") {
+                if (!ThinkCap::parse(tok.substr(eq + 1), think_cap)) {
+                    std::printf("ERR think_cap: expected <n>:<0|1>:<ids>[/<ids>]:[<ids>]\n");
+                    return Flow::next;
                 }
             }
             else if (key == "top_p") req_top_p = fv;
