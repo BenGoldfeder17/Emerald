@@ -122,7 +122,10 @@ The published NVFP4 pack and the abliterated variant hold the same table, and mo
   is ready, the table is read into the GPU memory nothing else uses, in some seconds and beside the first requests, so new text
   needs no SSD read. As soon as a conversation, a prompt or a graph takes memory, the table gives it back in pieces of 64 MiB
   and the rows of those pieces come from the SSD again; when memory is free for a while they return. The table is filled while `--vram-reserve-mib` stays free
-  beside it, and gives way when half of that is left, also to other programs. Free memory is reported as if the table were not there, and the text is the same wherever a row comes from.
+  beside it, and a take may use half of that before the table gives any back. When other programs take 256 MiB or more, the table
+  makes 2 GiB free beside the reserve, or as much as they took if that is more, and takes nothing back for five minutes; it looks twice a second, so what a program takes at once
+  beyond the free memory lands in Windows' RAM first. `POST /v1/vram` ([running](../running.md#lending-vram-post-v1vram)) takes the table's part before any expert's.
+  The engine's log reports free memory as if the table were not there, and the text is the same wherever a row comes from.
   `nvidia-smi` shows up to 10.7 GiB more in use. Windows counts GPU memory against RAM plus page file, so a page file Windows manages can
   grow by as much; the table stops where less than 4 GiB of that would stay free for other programs, and goes back below 2 GiB.
   `--ple-io direct` turns all this off.
