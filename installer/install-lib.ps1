@@ -328,8 +328,8 @@ function Write-DeskDiveOffer {
     Write-Host "  Moving the mouse or pressing a key pauses it; Esc twice stops it."
     Write-DeskDiveModes "  "
     Write-Host "  It needs a model that can see: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano."
-    Write-Host "  Muse and Mistral 5 still think briefly before every step, and Mistral 5 needs 15 to 19 s to read each"
-    Write-Host "  screenshot. Cascade-3 is text-only and does not work; Qwen3.8-27B was not tested with it."
+    Write-Host "  Mistral 5 still thinks briefly before every step and needs 15 to 19 s to read each screenshot."
+    Write-Host "  Cascade-3 is text-only and does not work; Qwen3.8-27B was not tested with it."
 }
 # The text of a new deskdive.toml.
 function New-DeskDiveToml([string]$Endpoint, [string]$Model, [string]$Mode, [bool]$Slow) {
@@ -343,7 +343,7 @@ function New-DeskDiveToml([string]$Endpoint, [string]$Model, [string]$Mode, [boo
         "endpoint = `"$Endpoint`""
         "# a model of basalt_config.json that can see (not Cascade-3)"
         "model = `"$Model`""
-        "# Qwen4 then answers without thinking; Muse and Mistral 5 still think briefly before every step"
+        "# Qwen4 and Muse then answer without thinking; Mistral 5 still thinks briefly before every step"
         "thinking = false"
     )
     if ($Slow) { $lines += "timeout_secs = 120" }

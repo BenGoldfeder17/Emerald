@@ -96,7 +96,7 @@ $script:ModelCatalog = @(
         EmbeddingGpu    = $false
         Vision          = $false
         VisionCost      = "1.7 GB of RAM from the first picture on"
-        DeskDiveNote    = "slower: it still thinks before each step"
+        DeskDiveNote    = "slower than Qwen4"
         Kv              = "int8"
         MaxContext      = 262144
         Spec            = 64
@@ -220,7 +220,7 @@ $script:TableFloorBytes = [int64](4GB)         # the engine writes <pack>.ngram 
 
 # The model that is loaded at the start and answers when a request names no model: the first of these that is installed.
 $script:HomeOrder = @("qwen4", "qwen4-abliterated", "muse", "cascade3", "qwen38-27b", "mistral5")
-# The model DeskDive uses, by how fast and how well it answers a step. The last two think briefly before every step.
+# The model DeskDive uses, by how fast and how well it answers a step. The last one thinks briefly before every step.
 $script:DeskDiveOrder = @("qwen4", "qwen4-abliterated", "muse", "mistral5")
 
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }

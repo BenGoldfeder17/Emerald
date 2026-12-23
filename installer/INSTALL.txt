@@ -51,7 +51,7 @@ model(s) you pick.
    model looks at your screen, moves the mouse and types.
    - It needs a model that can see: #1, #2, #3 or #4. The installer takes the
      first of them that is installed and makes it the home model, unless you
-     chose another. Muse and Mistral 5 still think briefly before every step, and Mistral 5 is slow
+     chose another. Mistral 5 still thinks briefly before every step and is slow
      here: it needs 15 to 19 seconds to read each screenshot.
    - Moving the mouse or pressing any key pauses it; Esc twice stops it.
    - Mode "step_confirm" (what the installer sets): every action is shown and
