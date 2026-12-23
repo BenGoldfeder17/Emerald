@@ -329,7 +329,7 @@ void TableLoan::let_prompts_read() {
 
 void TableLoan::run() {
     ops_.enter();
-    Clock::time_point began{};
+    Clock::time_point began{}, last{};   // a filling: its first piece, and the end of its last one so far
     uint64_t had = 0;
     for (;;) {
         let_prompts_read();
@@ -342,14 +342,18 @@ void TableLoan::run() {
         };
         const bool more = !(gave_ && since_read() < kQuiet) && fill_next();
         const Clock::time_point t1 = Clock::now();
-        if (more && began == Clock::time_point{}) {
-            began = t0;
-            had = before;
+        if (more) {
+            if (began == Clock::time_point{}) {
+                began = t0;
+                had = before;
+            }
+            last = t1;
         }
-        if (began != Clock::time_point{} && (!more || full())) {
+        // (a take of the engine stops it for a moment only: one line for all of it)
+        if (began != Clock::time_point{} && (full() || (!more && t1 - last > kQuiet))) {
             basalt::log::info("basalt ple", "%.2f GiB of the n-gram table read into free GPU memory in %.1f s: %.2f of its %.2f GiB "
                               "are there now, until something else wants the memory", gib(held_bytes() - std::min(had, held_bytes())),
-                              std::chrono::duration<double>(t1 - began).count(), gib(held_bytes()), gib(bytes_));
+                              std::chrono::duration<double>(last - began).count(), gib(held_bytes()), gib(bytes_));
             began = {};
         }
         std::unique_lock<std::mutex> lk(run_mu_);
@@ -357,7 +361,8 @@ void TableLoan::run() {
             lk.unlock();
             ops_.rest();
             lk.lock();
-            run_cv_.wait_for(lk, kLook, [this] { return stop_ || asked_.load() > 0; });
+            const bool taken = !full() && takes_.load() != looked_takes_;   // the engine takes memory: soon again
+            run_cv_.wait_for(lk, taken ? seconds(o_.take_s) : Clock::duration(kLook), [this] { return stop_ || asked_.load() > 0; });
         } else {
             // a fifth of the time then: the SSD and the memory bus are the requests' first
             if (since_read() < kActive)

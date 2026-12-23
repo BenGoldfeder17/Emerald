@@ -19,7 +19,8 @@ namespace basalt::kernels {
 namespace {
 
 constexpr uint64_t kPage = platform::DirectFile::alignment();
-constexpr uint64_t kReadBytes = 8ull << 20;    // one read of the copy, and one upload
+constexpr uint64_t kReadBytes = 8ull << 20;    // one read of the copy, and one upload; the next is read beside it
+constexpr uint64_t kHalf = kReadBytes + 2 * kPage;
 
 // The device's and the file's side of a loan.  The loan's thread fills, and drops what it gave back itself; the owner drops
 // what it wants.
@@ -77,26 +78,30 @@ struct Card {
     bool fill(uint64_t off, uint64_t bytes) {
         std::string err;
         if (!file.is_open() && !file.open(path, err, 1)) return fail(err);
-        for (uint64_t at = 0; at < bytes;) {
+        cudaError_t e = cudaSuccess;
+        bool read = true;
+        for (uint64_t at = 0, i = 0; at < bytes && read && e == cudaSuccess; ++i) {
             const uint64_t n = std::min(kReadBytes, bytes - at);
             const uint64_t from = rows_offset + off + at, page = from / kPage * kPage;
             const uint64_t span = (from + n - page + kPage - 1) / kPage * kPage;
+            uint8_t* const half = buffer + (i & 1) * kHalf;
             loan->let_prompts_read();
-            if (!file.read_all(page, buffer, span, err)) return fail(err);
-            cudaError_t e = cudaMemcpyAsync(base + off + at, buffer + (from - page), (size_t) n, cudaMemcpyHostToDevice, stream);
-            if (e == cudaSuccess) e = cudaStreamSynchronize(stream);
-            if (e != cudaSuccess) {
-                (void) cudaGetLastError();
-                return fail(cudaGetErrorString(e));
-            }
+            read = file.read_all(page, half, span, err);
+            // the upload before this one is the last that may still run: its half is read into next
+            e = cudaStreamSynchronize(stream);
+            if (read && e == cudaSuccess) e = cudaMemcpyAsync(base + off + at, half + (from - page), (size_t) n, cudaMemcpyHostToDevice, stream);
             at += n;
         }
+        const cudaError_t end = cudaStreamSynchronize(stream);   // also after a failure: the piece's memory goes back then
+        if (e == cudaSuccess) e = end;
+        if (e != cudaSuccess) (void) cudaGetLastError();
+        if (!read || e != cudaSuccess) return fail(read ? cudaGetErrorString(e) : err);
         return true;
     }
     // NVML counts what was taken with the next work that reaches the device, on whatever stream (measured: a wait without work, on
     // a stream or for 50 ms, changes nothing).
     void look() {
-        if (cudaMemcpyAsync(spot, buffer + kReadBytes + 2 * kPage, (size_t) kPage, cudaMemcpyHostToDevice, look_stream) != cudaSuccess ||
+        if (cudaMemcpyAsync(spot, buffer + 2 * kHalf, (size_t) kPage, cudaMemcpyHostToDevice, look_stream) != cudaSuccess ||
             cudaStreamSynchronize(look_stream) != cudaSuccess)
             (void) cudaGetLastError();
     }
@@ -159,7 +164,7 @@ bool ple_loan_open(PleTable& table, ngram::LoanOptions o, std::string& why) {
     c->rows_offset = table.copy_offset();
     c->reserved = c->whole(table.table_bytes());
     c->handles.assign((size_t) ((table.table_bytes() + c->piece - 1) / c->piece), 0);
-    if (cudaHostAlloc((void**) &c->buffer, kReadBytes + 3 * kPage, cudaHostAllocDefault) != cudaSuccess ||
+    if (cudaHostAlloc((void**) &c->buffer, 2 * kHalf + kPage, cudaHostAllocDefault) != cudaSuccess ||
         cudaMalloc(&c->spot, (size_t) kPage) != cudaSuccess ||
         cudaStreamCreateWithFlags(&c->stream, cudaStreamNonBlocking) != cudaSuccess ||
         cudaStreamCreateWithFlags(&c->look_stream, cudaStreamNonBlocking) != cudaSuccess) {

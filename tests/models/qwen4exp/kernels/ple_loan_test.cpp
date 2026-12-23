@@ -227,7 +227,7 @@ void run(const std::string& path) {
     o.others_calm_s = 0.3;
     o.others_room = 256ull << 20;
     o.own_s = 0.2;
-    o.take_s = 0.05;
+    o.take_s = 0;
     o.idle_s = 6;
     if (!k::ple_loan_open(table, o, why)) {
         if (table.copy_path().empty() || !table.reads_bypass_cache() || !basalt::core::vmm::supported()) std::printf("SKIP: %s (%s)\n", why.c_str(), note.c_str());
@@ -290,7 +290,9 @@ void run(const std::string& path) {
     // a loan of its own for what follows, as the engine starts one
     const uint64_t rest = free_now(false) + table.loan()->held_bytes();
     table.set_loan(nullptr);
-    o.keep = o.least = rest - (160ull << 20) - 2 * o.slack - (64ull << 20);
+    o.keep = rest - (160ull << 20) - 2 * o.slack - (64ull << 20);
+    o.least = o.keep - (256ull << 20);
+    o.take_s = 0.05;
     if (!k::ple_loan_open(table, o, why)) { check("a second loan: " + why, false); return; }
     Reader again(table, 7);
     if (again.ok) captures_beside_its_thread(table, again);
