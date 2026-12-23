@@ -84,11 +84,15 @@ it. A row of a model not checked yet carries the config's context alone.
 
 Clients wait through a swap; they do not get a 503 for it. A streamed response sends keep-alive comments every 10 s while it waits.
 
-- A request for the loaded model runs at once while nothing waits. Once a request for another model waits, later arrivals queue behind it.
-- The head of the queue picks the next model; its swap starts when the running requests finish. The model takes every request queued
-  for it at that moment, in one batch.
+- A request for the loaded model runs at once while nothing waits.
+- While a request waits for another model, later requests for the loaded one still go first if the model has a free slot. At most 8
+  go ahead of a waiting request, and only in its first 15 s, counted from the load of the model in its way. The rest queue behind it.
+- When requests for the loaded model follow each other closely, the change waits up to 1 s after a reply for the next one. So two
+  programs with two models do not cost a load for every request. A load asked for with `POST /v1/load` is not held up like this.
+- The head of the queue picks the next model; its swap starts when the running requests finish. A model that has loaded takes every
+  request queued for it at that moment, in one batch.
 - With [several models loaded at once](#several-models-loaded-at-once), a request waits only behind a request that needs its
-  model gone.
+  model gone, with the same limits.
 - A failed load answers its batch with a 503 naming the model, and the queue goes on. A load tries twice. With one model, a failed start
   load ends the server. With a [home model](#a-home-model) and nothing else waiting, that one comes back by itself, as the swap had
   ended it; if it fails too, it waits for the next request.
@@ -115,6 +119,8 @@ time".
 N1X (37.4 GB GPU share), one model loaded at a time: Qwen4 holds ~21 GiB, Muse ~18 GiB; a swap to Muse takes ~9-10 s
 to its first token and one back to Qwen4 ~15 s; a conversation under the disk tier's floor
 (`conversation-cache-disk-min-tokens`, 2,048 in that file) is read again after a swap, a longer one comes back from disk.
+A lower floor gains next to nothing: Qwen4 reads 719 tokens in 0.31 s and gets 715 back from disk in 0.28 s, and the swap before
+it takes 0.1 s longer for each conversation written (about 75 MiB for Qwen4).
 
 - The home model loads at the start (in place of the first entry).
 - A request naming no model, or a name no model answers to, goes to the home model instead of a 404, as a server with
@@ -191,7 +197,8 @@ Requests that wait for their model's turn (a swap, or a model that must finish f
 | Metrics | per model (`GET /metrics?model=NAME`) |
 
 `POST /v1/load` with `{"model": NAME}` swaps ahead of a request. `/health` and `/metrics` show the swap's progress. The console prints
-`[server] swap: Flash-Next -> DeepSeek, 2 waiting`.
+`[server] swap Flash-Next -> DeepSeek (2 waiting)` when one begins and `[server] swap: DeepSeek ready in 14.2 s (2.6 s to end Flash-Next)`
+when it is done.
 
 ## Parking models in RAM
 
