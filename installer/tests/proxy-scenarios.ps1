@@ -77,10 +77,9 @@ foreach ($kind in "ntlm", "negotiate") {
         Install-WindowsProxy @("-Models", "muse", "-NonInteractive")
         Check "huggingface_hub, which knows no Windows sign-in, gets through as well" (`$code -eq 0 -and (Test-Pack "muse") -and `$text -match "trying huggingface_hub" -and (Get-Requests) -match "GET \S+NVFP4\.basalt 200 (?!emerald)")
         `$bf16 = Join-Path `$script:root "models\.cascade3-bf16"; New-Item -ItemType Directory -Force `$bf16 | Out-Null
-        `$py = Join-Path `$script:root ".venv\Scripts\python.exe"
         [IO.File]::WriteAllText((Join-Path `$serveDir "README.md"), "a licence")
         `$rev = [regex]::Match([IO.File]::ReadAllText((Join-Path `$script:root "installer\common.ps1")), '"([0-9a-f]{40})"\s+SourceBytes').Groups[1].Value
-        [IO.File]::WriteAllText((Join-Path `$bf16 "revision-files.txt"), "{```"key```": ```"nvidia/Nemotron-Labs-Cascade-3-30B-A3B@`$rev```", ```"files```": [{```"path```": ```"README.md```", ```"size```": 9, ```"git```": ```"`$(& `$py -c 'import hashlib; print(hashlib.sha1(b"blob 9\0a licence").hexdigest())')```"}]}")
+        [IO.File]::WriteAllText((Join-Path `$bf16 "revision-files.txt"), "{```"key```": ```"nvidia/Nemotron-Labs-Cascade-3-30B-A3B@`$rev```", ```"files```": [{```"path```": ```"README.md```", ```"size```": 9, ```"git```": ```"c9703d4e181dc44d14bfeea8ea1ee3b97bbd570f```"}]}")
         Install-WindowsProxy @("-Models", "cascade3", "-NonInteractive")
         Check "and so do Python and curl for Cascade-3" ((Get-Proxied) -match "/tree/\S+ 404 $kind" -and (Get-Requests) -match "GET \S+README\.md 200 curl/" -and `$text -match "checked: 1 files")
     }
@@ -88,7 +87,6 @@ foreach ($kind in "ntlm", "negotiate") {
 }
 Scenario "proxy-refused" {
     With-Proxy "deny" -NoCublas {
-        $t = Get-Date
         Install @("-Models", "muse", "-NonInteractive", "-CublasVersion", "test") @() (New-ProxyEnv)
         Check "the first download stops at once and says what to do" ($code -eq 1 -and (& $script:adviceShown) -and $text -match "did not accept your Windows sign-in" -and $text -notmatch "retrying")
         Check "no raw error" (Test-Plain)
