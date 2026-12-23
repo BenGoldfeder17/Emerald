@@ -195,6 +195,14 @@ int main() {
         CHECK(h.read(41) == Flow::next);
         CHECK(!h.rt->bs[1].active && h.log.windows == 0 && !h.log.ended_early);
     }
+    for (const std::string wait : {"BYIELD 0", "CACHE CLEAR"}) {   // ... also when a command that waits for the read's end came first
+        Harness h(true);
+        h.reader->steps = 24, h.reader->between = 64;
+        h.rt->in_lines = {wait, "BSTOP 1"};
+        CHECK(h.read(41) == Flow::next);
+        CHECK(!h.rt->bs[1].active && h.log.windows == 0 && !h.log.ended_early);
+        CHECK(h.rt->in_lines == std::deque<std::string>{wait});
+    }
 
     if (g_fail) {
         std::printf("%d failures\n", g_fail);

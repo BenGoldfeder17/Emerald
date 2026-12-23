@@ -60,22 +60,29 @@ inline FirstTurn first_turn_before_read(bool resumed, bool yieldable, bool batch
                                                                                                                  : FirstTurn::none;
 }
 
-/// Apply leading stops for active slots. Lines that change nothing a window runs are passed over and stay in the queue
-/// for dispatch: "TRACE" (its trace_reply is a no-op once a window's gaps_flush answered it), a held prompt's PFREE, and
-/// a stop for a slot that is not running (one that ended meanwhile, or the slot being admitted). The server sends PFREE
-/// and BSTOP as a request ends, so holding the windows behind them left the running slots without one for the rest of
-/// a long read. Any other command keeps its place before the next window.
-template <class Slot>
-bool prompt_window_queue(std::deque<std::string>& lines, std::vector<Slot>& slots) {
+/// Apply leading stops for active slots; false when a command holds its place before the next window. Lines that change
+/// nothing a window runs are passed over and stay in the queue for dispatch: "TRACE" (its trace_reply is a no-op once a
+/// window's gaps_flush answered it), a held prompt's PFREE, a stop for a slot that is not running (one that ended meanwhile,
+/// or the slot being admitted), and those `pass` names. The server sends PFREE and BSTOP as a request ends, so holding the
+/// windows behind them left the running slots without one for the rest of a long read.
+template <class Slot, class Pass>
+bool apply_leading_stops(std::deque<std::string>& lines, std::vector<Slot>& slots, Pass pass) {
     for (size_t i = 0; i < lines.size();) {
         const std::string& cmd = lines[i];
-        if (cmd == "TRACE" || cmd.rfind("PFREE ", 0) == 0) { ++i; continue; }   // passed over, not popped
+        if (cmd == "TRACE" || cmd.rfind("PFREE ", 0) == 0 || pass(cmd)) { ++i; continue; }   // passed over, not popped
         if (cmd.rfind("BSTOP ", 0) != 0) return false;
         const int b = std::atoi(cmd.c_str() + 6);
         if (b < 0 || b >= (int) slots.size() || !slots[(size_t) b].active) { ++i; continue; }
         slots[(size_t) b].stop = true;
         lines.erase(lines.begin() + (long) i);
     }
+    return true;
+}
+
+/// The windows outside a read's chunks: none while another command waits, and while a slot runs.
+template <class Slot>
+bool prompt_window_queue(std::deque<std::string>& lines, std::vector<Slot>& slots) {
+    if (!apply_leading_stops(lines, slots, [](const std::string&) { return false; })) return false;
     for (const Slot& s : slots)
         if (s.active) return true;
     return false;
@@ -83,10 +90,12 @@ bool prompt_window_queue(std::deque<std::string>& lines, std::vector<Slot>& slot
 
 /// The windows during a prompt read, beside a chunk or between two, go on whatever waits behind the read: the next
 /// request's command is taken once the read is done either way, so holding the windows for it stalls the running slots
-/// for the rest of the read. The leading stops apply first; true while a slot runs.
+/// for the rest of the read. The leading stops apply first, also those behind a BYIELD, which waits for the end of the
+/// read's part, and a CACHE CLEAR, which waits for the read's: else a stopped slot wrote on, unread, until then. No
+/// admission passes them while a prompt is read, so a stop cannot reach the slot's next request. True while a slot runs.
 template <class Slot>
 bool prompt_read_queue(std::deque<std::string>& lines, std::vector<Slot>& slots) {
-    prompt_window_queue(lines, slots);
+    (void) apply_leading_stops(lines, slots, [](const std::string& cmd) { return cmd.rfind("BYIELD ", 0) == 0 || cmd == "CACHE CLEAR"; });
     for (const Slot& s : slots)
         if (s.active) return true;
     return false;

@@ -59,7 +59,18 @@ void prompt_windows() {
     check(prompt_read_queue(commands, slots) && slots[0].stop &&
               commands == std::deque<std::string>{"BGEN 1 4 3,4", "BSTOP 0"},
           "during a read a queued admission does not hold the running slot's window, and the stop behind it waits");
+    for (const std::string wait : {"BYIELD 1", "CACHE CLEAR"}) {
+        slots[0].stop = false;
+        commands = {wait, "TRACE", "BSTOP 0"};
+        check(prompt_read_queue(commands, slots) && slots[0].stop && commands == std::deque<std::string>{wait, "TRACE"},
+              "during a read a stop behind a command that waits for the read's end applies, and that command stays");
+        slots[0].stop = false;
+        commands = {wait, "BSTOP 0"};
+        check(!prompt_window_queue(commands, slots) && !slots[0].stop && commands.size() == 2,
+              "a first turn before a read ends for that command");
+    }
     slots[0].active = false;
+    commands = {"BGEN 1 4 3,4", "BSTOP 0"};
     check(!prompt_read_queue(commands, slots) && commands.size() == 2, "during a read with no slot running: no window");
 
     using basalt::program::serve::prompt_decode_windows;
