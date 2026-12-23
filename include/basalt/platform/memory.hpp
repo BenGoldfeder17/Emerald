@@ -284,6 +284,13 @@ uint64_t pinnable_memory();
 /// <limit> (RAM plus page file), <ram> of RAM".  Windows charges GPU allocations and page-locked RAM to that limit, so
 /// the note tells a full commit charge from a lack of RAM.  Empty where allocations are not charged to a commit limit.
 std::string commit_headroom_note();
+/// The commit charge that is free now, without what the page file may still grow by; ~0 where there is no commit limit.
+uint64_t free_commit();
+/// Whether `bytes` can be committed next and leave `keep` of the commit charge free.  Where they do not, Windows is made to
+/// grow the page file it manages for them first, by a commit of that size that is given back at once: otherwise the growth
+/// would come when the charge is used up, and Windows refuses every program's allocations until it is done.  Not where the
+/// page file cannot grow so far, or its drive would be left with less than `keep`.
+bool commit_ahead(uint64_t bytes, uint64_t keep);
 
 /// The RAM left free for the rest of the system (--ram-reserve-mib): the expert tiers leave it, and while serving the
 /// RAM guard holds that line.  0: nothing is kept and the guard is off.

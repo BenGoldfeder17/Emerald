@@ -66,8 +66,7 @@ struct Prefill::Run {
     const bool ple_on = ss.ple.ready() && LB <= 1 && 1 < LE;
     const basalt::kernels::PleDev* resolve_ple_dev() const {
         if (!ple_on || ss.ple.table == nullptr) return nullptr;
-        if ((size_t) (m.T + 2) * sizeof(int32_t) > m.region_bytes ||
-            m.ple_emb_host[0] == nullptr || m.ple_emb_host[1] == nullptr) return nullptr;
+        if ((size_t) (m.T + 2) * sizeof(int32_t) > m.region_bytes) return nullptr;
         const bool is_vram = ss.ple.table->mode() == basalt::kernels::PleIo::Vram;
         if (core::exp_flag("ple_dev", is_vram ? 1 : 0) == 0) return nullptr;
         std::string why;
@@ -76,6 +75,14 @@ struct Prefill::Run {
         return d;
     }
     const basalt::kernels::PleDev* const ple_dev = resolve_ple_dev();
+    // what a chunk's host buffer holds, and with PleFeed::Packed how the card decodes it (ple_buffers)
+    PleFeed ple_feed = PleFeed::Decoded;
+    basalt::kernels::PleDev ple_packed;
+    // with PleFeed::Packed, the rows free GPU memory holds (ple_loan.hpp): the host then gathers the others only
+    basalt::ngram::TableLoan* ple_loan = nullptr;
+    basalt::kernels::PleDev ple_lent;
+    void ple_buffers();
+    bool ple_gather_left(int64_t a, int64_t b, uint32_t first, int buf, std::atomic<size_t>& left, std::string& e);
     // the PLE block batched over the chunk: a BF16 or GGUF-native key (else token by token)
     const bool ple_batch = ple_on &&
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
@@ -138,6 +145,7 @@ struct Prefill::Run::Chunk {
     decltype(Run::cs)& cs = run.cs;
     decltype(Run::ple_on)& ple_on = run.ple_on;
     decltype(Run::ple_dev)& ple_dev = run.ple_dev;
+    decltype(Run::ple_feed)& ple_feed = run.ple_feed;
     decltype(Run::ple_batch)& ple_batch = run.ple_batch;
     decltype(Run::prev0)& prev0 = run.prev0;
     decltype(Run::ple_next_err)& ple_next_err = run.ple_next_err;

@@ -27,7 +27,8 @@ before it downloads such a model.
        start (a copy of the model's table, for faster reading of new text).
        Fast default for chat and coding, image input, 262K context or 1M.
 
-   [2] Qwen4-35B-A3B Abliterated (SC117 NVFP4): 46 GB, as [1]
+   [2] Qwen4-35B-A3B Abliterated (SC117 NVFP4): 46 GB, or 34.4 GB more beside
+       [1] (they hold the same table and share the 11.5 GB copy of it).
        4.2 GB download when [1] is installed (not with the pack of 0.4.1 to
        0.5.68: then 34.4 GB). Reduced refusals.
 

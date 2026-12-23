@@ -98,7 +98,7 @@ Given on the command line or in a config file ([configuration](../configuration/
 | Setting | What it does here |
 | --- | --- |
 | `--ple-io direct` or `ram` | `direct` (the default) reads the n-gram table's rows from the SSD, so it takes no RAM of its own; `ram` locks the table in RAM at start and reads its rows faster. A rotational disk needs `ram`. |
-| `--ple-file` | Where a table on the SSD is read from. `auto` (the default): on Windows, which reads a file the engine maps only through its file cache, from a copy of the table beside the model (`<model>.ngram`, 10.7 GiB, made at the first start and again when the model file changes), read around the cache; elsewhere from the model file. `off`: the model file. On the RTX Spark laptop, text seen for the first time reads 21–34% faster and is written 4–5% faster than from the model file, with the same output; the first start takes about 5 s more. |
+| `--ple-file` | Where a table on the SSD is read from. `auto` (the default): on Windows, which reads a file the engine maps only through its file cache, from a copy of the table beside the model (`<model>.ngram`, 10.7 GiB, made at the first start and again when the model file changes), read around the cache; elsewhere from the model file. `off`: the model file. On the RTX Spark laptop, text seen for the first time reads 21–34% faster and is written 4–5% faster than from the model file, with the same output; the first start takes about 5 s more. The NVFP4 pack and its abliterated variant hold the same table: in one folder they share one copy, see [the table's copy](#the-tables-copy). |
 | `--kv` | `fp16` (default), `int8` (recommended) or `nvfp4` (7.0 KB a token against int8's 11.8; opt-in, [KV cache](#kv-cache-formats)). `k8v4` and `k8v5` are accepted as on Flash-Next and are not measured on this model. |
 | `--max-context` | Default 8,192, up to 1,048,576. |
 | `--drafter`, `--spec` | `dflash2` (the default) or `mtp`; `--spec` default 8 (64 when served with DFlash 2 on an integrated GPU under Windows; at most 32 with `mtp`), `0` turns drafting off ([drafting](#drafting)). |
@@ -110,10 +110,36 @@ Given on the command line or in a config file ([configuration](../configuration/
 bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple-io ram --vision dynamic
 ```
 
+### The table's copy
+
+`<model>.ngram` is tied to its model file by size and write time, and a spread of its pages is compared with the model file at every start.
+The published NVFP4 pack and the abliterated variant hold the same table, and models of one folder with the same table share one copy (10.7 GiB instead of 21.5):
+
+- At its first start beside the other model's copy, a model compares every row of that copy with its own table. When all are equal, its `.ngram` becomes another name (a hard link) of
+  the same file. A copy of its own from an earlier version gives way, and its space is free again. One different bit keeps the two apart.
+- `<model>.ngram.same` beside it notes what was compared, so later starts neither compare nor copy again. A model file that changes is compared again, and gets a copy of its own if its table is another one.
+- Explorer shows the full size for both names; the disk holds the bytes once. Either model can be deleted with its `.ngram` while the other one keeps working, even while it runs.
+- A volume without hard links (exFAT) keeps one copy for each model.
+
 ## Memory and cards
 
 - **One card:** on a 32 GB card every expert is resident, and the n-gram table's rows are read from the SSD as they
   are needed (`--ple-io ram` locks the table in RAM instead, which reads its rows faster and takes the RAM).
+- **Free GPU memory holds the table meanwhile** (RTX Spark laptop, `--ple-io auto` with the table on the SSD): once the server
+  is ready, the table is read into the GPU memory nothing else uses, in some seconds and beside the first requests, so new text
+  needs no SSD read. As soon as a conversation, a prompt or a graph takes memory, the table gives it back in pieces of 64 MiB
+  and the rows of those pieces come from the SSD again; when memory is free for a while they return. The table is filled while `--vram-reserve-mib` stays free
+  beside it, and a take may use half of that before the table gives any back. When other programs take 256 MiB or more, the table
+  makes 2 GiB free beside the reserve, or as much as they took if that is more, and takes nothing back for five minutes; it looks twice a second, so what a program takes at once
+  beyond the free memory lands in Windows' RAM first. `POST /v1/vram` ([running](../running.md#lending-vram-post-v1vram)) takes the table's part before any expert's.
+  The engine's log reports free memory as if the table were not there, and the text is the same wherever a row comes from.
+  `nvidia-smi` shows up to 10.7 GiB more in use. Windows counts GPU memory against RAM plus page file, so a page file Windows manages can
+  grow by as much; the table stops where less than 4 GiB of that would stay free for other programs, and goes back below 2 GiB.
+  `--ple-io direct` turns all this off.
+- **RAM for reading prompts:** the rows of the n-gram table pass through two page-locked buffers as the table stores them,
+  72 bytes a row, and are decoded on the card. The buffers hold the longest chunk of a read: 36 MiB in all where chunks
+  are 16,384 tokens, as on one card that holds every expert (2 MiB more where free GPU memory holds the table meanwhile), and
+  0.25 MiB with `--ple-io vram`.
 - **16 GB cards:** the experts that do not fit stay in RAM in the shared expert tier, with the adaptive swaps placing the
   ones a conversation uses. On an RTX 5060 Ti alone (`"gpu": "1"`) drafting, images, video, tools and parallel slots all
   run. The shipped profile (`data/profiles/qwen4exp-40x256.prof`) was learned on that card.
@@ -195,8 +221,9 @@ It reads five target layers, each as the next layer's block input (the hyper-con
 causal block of 7 tokens in one pass, its selector picking the path through the target head's top 16 candidates. With
 the pack's draft vocabulary its head scores the list's base tokens and 1,024 context rows (the tokens the list lacks
 that the conversations used: each draft's anchor, a prompt's latest 768) instead of every row, and its selector holds the
-listed tokens' rows on the card: the whole codebooks stay in pinned host memory, read for the other tokens (the same
-values, so the same drafts). It is
+listed tokens' rows on the card: the whole codebooks stay in 242.5 MiB of pinned host memory, read for the other tokens (the same
+values, so the same drafts). On a laptop GPU with memory of its own they move to the card at the start of the server, when
+every expert is there and it has room. It is
 much faster than the MTP on structured output (nearly every draft kept, over 7 tokens a window) and a little slower on prose.
 
 With `--drafter mtp` set `--spec` to 32 at most. A configuration that sets `spec` 64 needs `"spec": 32` beside

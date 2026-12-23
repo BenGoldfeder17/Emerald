@@ -12,6 +12,8 @@
 #include "basalt/kernels/f16_bits.hpp"
 #include "basalt/ngram/ple_reader.hpp"
 #include "basalt/ngram/table_copy.hpp"
+#include "basalt/ngram/table_loan.hpp"
+#include "gather_pool.hpp"
 #include <cuda_runtime.h>
 
 #include <cerrno>
@@ -21,13 +23,8 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
-#ifdef BASALT_PLE_CAPTURE_SEAM
-#include <chrono>
-#endif
-#include <condition_variable>
 #include <mutex>
 #include <memory>
-#include <thread>
 #include <vector>
 #include <stdexcept>
 #include "basalt/log.hpp"
@@ -181,6 +178,12 @@ struct PleTable::Impl {
     std::string source_path;
     uint64_t table_offset = 0;
     std::string copy_path;            // the table's copy the reader reads, empty: the model file (read_from_copy)
+    uint64_t copy_offset = 0;         // byte of row 0 in it
+    std::unique_ptr<basalt::ngram::TableLoan> loan;   // the rows free GPU memory holds meanwhile (lend_card)
+    /// `rows` without those the loan holds, in `out`: false when it holds them all.  What a prefetch asks the SSD for.
+    bool off_card(const uint32_t* rows, size_t n, uint32_t* out) const {
+        return basalt::ngram::TableLoan::below(rows, n, loan->first_row(), out) > 0;
+    }
     PleIoOptions io;                  // the options of the open, to open the reader again on the copy
     uint8_t* vram = nullptr;
     int vram_dev = 0;
@@ -519,6 +522,12 @@ void PleTable::prefetch_rows(const uint32_t* rows16) {
         return;
     }
     if (!impl_->reader.is_open()) return;
+    uint32_t left[PLE_N_HEADS];
+    if (impl_->loan) {   // as gather_batch will ask for them
+        if (impl_->loan->full()) return;
+        (void) impl_->off_card(rows16, PLE_N_HEADS, left);
+        rows16 = left;
+    }
     for (;;) {
         {
             std::lock_guard<std::mutex> lk(impl_->ring_mu);
@@ -540,6 +549,12 @@ void PleTable::prefetch_batch(const uint32_t* rows, size_t n_tokens) {
         return;
     }
     if (!impl_->reader.is_open() || n_tokens == 0 || n_tokens > Impl::kMaxPrefetch) return;
+    uint32_t left[Impl::kMaxPrefetch * PLE_N_HEADS];
+    if (impl_->loan) {   // as gather_batch will ask for them
+        if (impl_->loan->full()) return;
+        (void) impl_->off_card(rows, n_tokens * PLE_N_HEADS, left);
+        rows = left;
+    }
     std::lock_guard<std::mutex> lk(impl_->ring_mu);
     const size_t have = std::min(impl_->n_prefetch, n_tokens);
     // The ring holds other tokens: leave it. Draining it here would wait for its reads on the caller's thread;
@@ -550,6 +565,7 @@ void PleTable::prefetch_batch(const uint32_t* rows, size_t n_tokens) {
 }
 
 void PleTable::close() {
+    impl_->loan.reset();
     wait_prefetches();
     impl_->reader.close();
     impl_->ram.close();
@@ -563,6 +579,7 @@ void PleTable::close() {
     impl_->source_path.clear();
     impl_->table_offset = 0;
     impl_->copy_path.clear();
+    impl_->copy_offset = 0;
     impl_->pending = false;
     impl_->locked = false;
     impl_->mode = PleIo::Mmap;
@@ -590,6 +607,9 @@ PleIo PleTable::mode() const { return impl_->mode; }
 
 bool PleTable::reads_bypass_cache() const { return impl_->mode == PleIo::Direct && impl_->reader.bypasses_cache(); }
 const std::string& PleTable::copy_path() const { return impl_->copy_path; }
+uint64_t PleTable::copy_offset() const { return impl_->copy_offset; }
+basalt::ngram::TableLoan* PleTable::loan() const { return impl_->loan.get(); }
+void PleTable::set_loan(std::unique_ptr<basalt::ngram::TableLoan> loan) { impl_->loan = std::move(loan); }
 
 bool PleTable::read_from_copy(const std::string& copy_path, std::string& note, std::string& err) {
     note.clear();
@@ -631,11 +651,18 @@ bool PleTable::read_from_copy(const std::string& copy_path, std::string& note, s
         return true;
     }
     m.copy_path = copy_path;
+    m.copy_offset = copy.offset;
     char buf[160];
     std::snprintf(buf, sizeof buf, " (%.1f GiB, %s in %.1f s%s)", (double) copy.bytes / 1073741824.0,
-                  copy.made ? "made" : "checked", copy.seconds,
+                  copy.made ? "made" : copy.compared ? "compared with the model file" : "checked", copy.seconds,
                   m.reader.bypasses_cache() ? "" : "; read through the file cache all the same");
     note = "the n-gram table's rows are read from its copy " + copy_path + buf;
+    if (!copy.linked_with.empty()) {
+        std::snprintf(buf, sizeof buf, "%s", copy.freed ? "; the second copy of it is gone from the disk" : "");
+        note += ". It holds the same rows as " + copy.linked_with + ", so the two are one file now" + buf;
+    } else if (copy.shared) {
+        note += ". It is one file with the copy of another model that holds the same table";
+    }
     return true;
 }
 
@@ -657,6 +684,7 @@ bool PleTable::host_view(PleHostView& v) const {
     v.mul1_by_sum = cb.v;
     return true;
 }
+uint32_t PleTable::row_bytes() const { return impl_->rb; }
 uint64_t PleTable::rows() const { return impl_->n_rows; }
 int PleTable::head_dim() const { return impl_->hd; }
 uint64_t PleTable::bytes_read() const { return impl_->bytes_read; }
@@ -731,86 +759,6 @@ bool PleTable::collect(float* out2560, std::string& err) {
     return true;
 }
 
-namespace {
-// A few persistent helper threads that split a batch gather's rows (the rows are independent pure reads and decodes,
-// so any split gives the same bytes).  The caller works too and waits on a counter; the threads sleep between calls.
-//
-// Every gather owns its claim state (a GatherJob): run() publishes it under mu and waits on ITS counters, and a
-// helper copies the job pointer under mu and claims on that job's own counters.  A helper descheduled between
-// waking and its first claim therefore claims the exhausted job of the generation it woke for - every one of its
-// chunks is taken - and returns to the park without touching that gather's context, a stack local of the caller
-// that is already dead.  No counter is shared between generations, so there is nothing to reset and no captured
-// generation can outlive its gather.
-struct GatherJob {
-    void (*fn)(const void*, size_t) = nullptr;
-    const void* ctx = nullptr;
-    size_t n = 0;
-    std::atomic<size_t> next{0}, done{0};
-};
-
-struct GatherPool {
-    static constexpr int kHelpers = 3;
-    std::mutex mu;
-    std::condition_variable cv;
-    uint64_t gen = 0;
-    std::shared_ptr<GatherJob> cur;
-    // Keeps one gather's run() body away from another's for throughput (the helpers stay on a single split);
-    // correctness does not rest on it - concurrent gathers are safe by construction above.
-    std::mutex call_mu;
-#ifdef BASALT_PLE_CAPTURE_SEAM
-    // Test seam: a helper sleeps this long after capturing a generation and before its first claim, widening
-    // the window in which a capture can overlap the next gather (0 = off).
-    static inline std::atomic<double> capture_delay_us{0};
-#endif
-    GatherPool() {
-        for (int i = 0; i < kHelpers; ++i)
-            std::thread([this] {
-                uint64_t seen = 0;
-                for (;;) {
-                    std::shared_ptr<GatherJob> job;
-                    {
-                        std::unique_lock<std::mutex> lk(mu);
-                        cv.wait(lk, [&] { return gen != seen; });
-                        seen = gen;
-                        job = cur;
-                    }
-#ifdef BASALT_PLE_CAPTURE_SEAM
-                    const double delay = capture_delay_us.load();
-                    if (delay > 0) std::this_thread::sleep_for(std::chrono::duration<double, std::micro>(delay));
-#endif
-                    for (size_t c; (c = job->next.fetch_add(1)) < job->n;) {
-                        job->fn(job->ctx, c);
-                        // The job's shared_ptr copy keeps it alive across this notify: the caller may have
-                        // returned already.
-                        if (job->done.fetch_add(1) + 1 == job->n) job->done.notify_one();
-                    }
-                }
-            }).detach();
-    }
-    void run(void (*f)(const void*, size_t), const void* ctx, size_t n) {
-        std::lock_guard<std::mutex> call(call_mu);
-        auto job = std::make_shared<GatherJob>();
-        job->fn = f;
-        job->ctx = ctx;
-        job->n = n;
-        {
-            std::lock_guard<std::mutex> lk(mu);
-            cur = job;
-            ++gen;
-        }
-        cv.notify_all();
-        for (size_t c; (c = job->next.fetch_add(1)) < n;) {
-            f(ctx, c);
-            if (job->done.fetch_add(1) + 1 == n) job->done.notify_one();
-        }
-        // The caller worked chunks too; the wait parks on the completion counter (C++20 atomic wait) rather
-        // than spinning, so a descheduled helper costs the caller nothing and no timer granularity is tuned.
-        for (size_t d; (d = job->done.load()) < n;) job->done.wait(d);
-    }
-};
-GatherPool& gather_pool() { static GatherPool* p = new GatherPool; return *p; }
-}  // namespace
-
 #ifdef BASALT_PLE_CAPTURE_SEAM
 void ple_gather_set_capture_delay_us(double us) { GatherPool::capture_delay_us.store(us); }
 #endif
@@ -860,8 +808,28 @@ bool PleTable::gather_rows(const uint32_t* rows, size_t n_tokens, float* out, st
     return true;
 }
 
+bool PleTable::gather_packed(const uint32_t* rows, size_t n_tokens, uint8_t* out, std::string& err) {
+    const size_t n = n_tokens * (size_t) PLE_N_HEADS, rb = impl_->rb;
+    impl_->bytes_read += (uint64_t) n * rb;
+    if (impl_->mode == PleIo::Direct) return impl_->reader.collect(impl_->reader.issue(rows, n, out), err);
+    if (impl_->mode == PleIo::Vram || impl_->data == nullptr) { err = "PleTable::gather_packed: no rows in host memory"; return false; }
+    for (size_t i = 0; i < n; ++i) {
+        if (i % 256 == 0 && !impl_->locked && impl_->ram.data() == nullptr)
+            basalt::ngram::prefetch_mapped_rows(impl_->data, impl_->n_rows, impl_->rb, rows + i, std::min<size_t>(256, n - i));
+        if (rows[i] < impl_->n_rows) std::memcpy(out + i * rb, impl_->data + (size_t) rows[i] * rb, rb);
+        else std::memset(out + i * rb, 0, rb);
+    }
+    return true;
+}
+
 bool PleTable::warm_rows(const uint32_t* rows, size_t n_tokens, std::string& err) {
     if (impl_->mode != PleIo::Direct) return true;
+    std::vector<uint32_t> left;
+    if (impl_->loan) {   // rows the card holds need no warming
+        left.resize(n_tokens * (size_t) PLE_N_HEADS);
+        if (!impl_->off_card(rows, left.size(), left.data())) return true;
+        rows = left.data();
+    }
     std::vector<uint8_t> raw(n_tokens * (size_t) PLE_N_HEADS * impl_->rb);
     return impl_->reader.collect(impl_->reader.issue(rows, n_tokens * (size_t) PLE_N_HEADS, raw.data()), err);
 }
@@ -928,7 +896,9 @@ std::string PleTable::io_report() const {
         n += std::snprintf(buf + n, sizeof buf - (size_t) n, ", SSD kept awake by %llu reads (slowest %.1f ms)",
                            (unsigned long long) s.keepalive_reads, s.keepalive_us_max / 1000.0);
     if (!impl_->copy_path.empty() && n > 0 && n < (int) sizeof buf)
-        std::snprintf(buf + n, sizeof buf - (size_t) n, ", from the table's copy");
+        n += std::snprintf(buf + n, sizeof buf - (size_t) n, ", from the table's copy");
+    if (impl_->loan && n > 0 && n < (int) sizeof buf)
+        std::snprintf(buf + n, sizeof buf - (size_t) n, ", %.2f GiB of it in GPU memory", (double) impl_->loan->held_bytes() / 1073741824.0);
     return buf;
 }
 

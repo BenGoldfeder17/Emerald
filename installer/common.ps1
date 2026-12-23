@@ -11,6 +11,7 @@ $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 #   Hashes         SHA-256 of the pack at the pinned revision (older accepted revisions after it). Empty: no pinned hash
 #                  yet, so only the header can be checked. With a hash, Size must match to the byte as well.
 #   NgramBytes     what the engine writes beside the pack at the first start (<pack>.ngram)
+#   NgramTable     the table in it: the models of one folder that hold the same table share one copy
 #   DeskDive       the model can see, so DeskDive can use it; DeskDiveNote is what the menu says about its speed there
 #   Commit         what its server charged to Windows' commit (RAM plus page file, the GPU's memory included), in MiB:
 #                  measured with 1.2.0 after a start on the 64 GB laptop with a 36.5 GB share, on 23 December 2026.
@@ -42,6 +43,7 @@ $script:ModelCatalog = @(
         DeskDive        = $true
         Summary         = "35B-A3B MoE - fast default chat & coding, image input, 262K ctx or 1M"
         NgramBytes      = [int64]11520262144
+        NgramTable      = "Qwen4-35B-A3B"
         EmbeddingGpu    = $true
         Vision          = $true
         VisionCost      = "0.9 GB of RAM from the first picture on"
@@ -62,7 +64,7 @@ $script:ModelCatalog = @(
         Alias           = "Qwen4-35B-A3B-abliterated"
         FileName        = "Qwen4-35B-A3B-abliterated-NVFP4.basalt"
         Size            = [int64]34384266513
-        SizeText        = "34.4 GB (a 4.2 GB download when #1 is installed), plus 11.5 GB at the first start"
+        SizeText        = "34.4 GB (a 4.2 GB download when #1 is installed), plus 11.5 GB at the first start (shared with #1)"
         Repo            = "SC117/Qwen4-35B-A3B-abliterated-Basalt"
         Revision        = "d058455920332244d3c82aafba8640d805dbbeef"
         Hashes          = @(
@@ -78,6 +80,7 @@ $script:ModelCatalog = @(
         DeskDive        = $true
         Summary         = "35B-A3B MoE abliterated - reduced refusals, otherwise as #1"
         NgramBytes      = [int64]11520262144
+        NgramTable      = "Qwen4-35B-A3B"
         EmbeddingGpu    = $true
         Vision          = $true
         VisionCost      = "0.9 GB of RAM from the first picture on"

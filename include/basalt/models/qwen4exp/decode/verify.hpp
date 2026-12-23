@@ -36,6 +36,7 @@
 #include "basalt/model/loop/kernels.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
+#include "basalt/ngram/table_loan.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
@@ -714,6 +715,21 @@ private:
     const basalt::kernels::PleDev* ple_dev_ = nullptr;
     bool ple_dev_tried_ = false;
     void pick_ple_dev();
+    /// A table read from the SSD whose last rows free GPU memory holds (ple_loan.hpp): the host gathers the other rows only,
+    /// and the window reads which are which from `h_ple_sel_`.
+    basalt::ngram::TableLoan* ple_loan_ = nullptr;
+    basalt::kernels::PleDev ple_loan_dev_{};
+    uint32_t* h_ple_sel_ = nullptr; uint32_t* m_ple_sel_ = nullptr;
+    std::vector<uint32_t> ple_left_;
+    std::shared_lock<std::shared_mutex> ple_hold_;   ///< from the look-up until the window needs nothing more of the host
+    /// The window's rows (`rows` of R tokens; the graph reads Rb) for its PLE block, on the host as far as the card lacks
+    /// them.  On success the caller launches or releases the window and then drops `ple_hold_`.
+    bool ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err);
+    /// The same before the window is launched, where the card has the whole table: true when nothing is left to gather, and
+    /// the window can be launched with its flags up.
+    bool ple_on_card(const uint32_t* rows, int R, int Rb);
+    bool ple_done_ = false;                          ///< ple_on_card answered for the window being launched
+    void ple_copy_rows(int64_t T, void* stream);     ///< records: those rows into `ple_`
     bool head_sampling_ = true;          ///< set_head_sampling
     bool draft_probe_ = false;           ///< set_draft_probe
     float* row_bias_device_ = nullptr;      ///< resample_row's per-row bias override (e.g. ScriptGuard)

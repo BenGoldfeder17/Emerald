@@ -204,7 +204,7 @@ void test_copy_damaged(const std::string& dir) {
 
     // a byte of the table's first page
     std::vector<uint8_t> bad = good;
-    bad[4096 + 100] ^= 0x5A;
+    bad[(size_t) out.offset + 100] ^= 0x5A;
     CHECK(write_file(copy, bad), "cannot damage the copy");
     opt.make = false;
     CHECK(!ng::prepare_table_copy(source(model), copy, opt, out, why), "a changed page was accepted");

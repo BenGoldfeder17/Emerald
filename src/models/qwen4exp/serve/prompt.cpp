@@ -27,6 +27,9 @@ uint64_t Engine::part_bytes(const PfPart& p, int32_t first) {
 // before its prompt path's own buffers are priced, so a chunk that does not fit is tried one size smaller, down to
 // 256 tokens, instead of stopping the start.
 int Engine::init_prompt_paths() {   // 0: ready; 1: failed (err set); 2: failed with "do not fit"
+    // a read takes chunks of read_cap() tokens at most, often far fewer than the start lays out
+    sp.set_read_rows(read_cap());
+    for (auto& stp : stages) stp->sp.set_read_rows(read_cap());
     for (size_t i = 0; i < stages.size(); ++i) {
         GpuStage& st = *stages[i];
         st.sp.set_stage(st.lb, i + 1 < stages.size() ? st.le : -1, i + 1 < stages.size() ? &stages[i + 1]->sp : nullptr);

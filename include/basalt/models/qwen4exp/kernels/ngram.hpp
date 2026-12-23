@@ -26,10 +26,14 @@
 #include "basalt/models/qwen4exp/shape.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace basalt::core {
 class LoadPlan;
+}
+namespace basalt::ngram {
+class TableLoan;
 }
 
 namespace basalt::kernels {
@@ -213,6 +217,11 @@ public:
     /// prefetch ring or the single-token slot, so a prompt read on another thread cannot collect, or wait on,
     /// the decode path's prefetches. Safe to call concurrently with the decode path's methods.
     bool gather_rows(const uint32_t* rows, size_t n_tokens, float* out, std::string& err);
+    /// The same rows as the table stores them, `row_bytes()` each, for a decode on the card (`ple_dev_decode_packed`).
+    /// Not for a table in GPU memory, whose rows the card reads where they are.  Safe to call as `gather_rows` is.
+    bool gather_packed(const uint32_t* rows, size_t n_tokens, uint8_t* out, std::string& err);
+    /// Bytes of one row as stored.
+    uint32_t row_bytes() const;
     /// Reads the rows of `n_tokens` tokens (16 each) into the reader's row cache and discards them, so a later
     /// `gather_rows` of the same rows is served from memory.  Direct mode only (no-op otherwise); the gathered
     /// values are unchanged.  Safe to call concurrently with `gather_rows`.
@@ -257,6 +266,13 @@ public:
     bool read_from_copy(const std::string& copy_path, std::string& note, std::string& err);
     /// The copy the rows are read from; empty when they come from the model file.
     const std::string& copy_path() const;
+    /// Byte of row 0 in the copy (0 without one).
+    uint64_t copy_offset() const;
+    /// The rows free GPU memory holds while nothing else wants it (kernels/ple_loan.hpp makes it, with the table read from
+    /// its copy); null without one.  The prefetches and `warm_rows` leave out the rows it holds; the gathers do not, so
+    /// their caller asks for the others alone (TableLoan::below) and has the card read the rest.
+    basalt::ngram::TableLoan* loan() const;
+    void set_loan(std::unique_ptr<basalt::ngram::TableLoan> loan);
     /// Values per row (the table's ne0: n_embd / 16, 160 for Flash-Next); a gathered token is 16 rows of it.
     int head_dim() const;
     /// "IQ4_NL", "Q5_0", "Q5_1", "Q8_0", "BF16" or "EXL3R_<K>".

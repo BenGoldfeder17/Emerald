@@ -802,12 +802,19 @@ Scenario "disk-space" {
     Install @("-Models", "qwen4", "-Source", $big, "-Link", "-DryRun", "-NonInteractive") @() $real
     $need = if ($text -match "need about (\d+) GB") { [int]$Matches[1] } else { 0 }
     Check "the 11.5 GB table copy and the 4 GiB floor are counted ($need GB)" ($need -ge 15 -and $need -le 17)
+    if (-not (Test-Path -LiteralPath (Join-Path $big $names["qwen4-abliterated"]))) { New-SparsePack (Join-Path $big $names["qwen4-abliterated"]) $realSize["qwen4-abliterated"] }
+    Install @("-Models", "qwen4,qwen4-abliterated", "-Source", $big, "-Link", "-DryRun", "-NonInteractive") @() $real
+    $need = if ($text -match "need about (\d+) GB") { [int]$Matches[1] } else { 0 }
+    Check "both Qwen4 share one table copy, so it is counted once ($need GB)" ($need -ge 15 -and $need -le 17 -and $text -match "11\.5 GB is written[^\n]*Qwen4-35B-A3B and Qwen4-35B-A3B-abliterated")
     [IO.File]::WriteAllText((Join-Path $big ($names["qwen4"] + ".ngram")), "table")
     Install @("-Models", "qwen4", "-Source", $big, "-Link", "-DryRun", "-NonInteractive") @() $real
     $need = if ($text -match "need about (\d+) GB") { [int]$Matches[1] } else { 0 }
     Check "not when the source's copy is linked too ($need GB)" ($need -ge 1 -and $need -le 2)
     Install (@("-Models", "qwen4") + $link)
     Check "-Link links <pack>.ngram as well" (Test-Pack "qwen4" ".ngram")
+    Install @("-Models", "qwen4-abliterated", "-Source", $big, "-Link", "-DryRun", "-NonInteractive") @() $real
+    $need = if ($text -match "need about (\d+) GB") { [int]$Matches[1] } else { 0 }
+    Check "no table for the second Qwen4 when the first one's copy is there ($need GB)" ($need -ge 1 -and $need -le 2)
     Check "INSTALL.txt says the real footprint" ([IO.File]::ReadAllText((Join-Path $root "installer\INSTALL.txt")) -match "11\.5 GB")
 }
 

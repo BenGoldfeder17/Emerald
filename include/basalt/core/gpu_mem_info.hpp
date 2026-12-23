@@ -4,6 +4,7 @@
 #pragma once
 
 #include "basalt/core/device_copy.hpp"
+#include "basalt/core/lent_memory.hpp"
 #include "basalt/platform/dynlib.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
@@ -71,7 +72,7 @@ inline size_t integrated_free_bytes(size_t runtime_free, size_t total, uint64_t 
 ///
 /// An integrated GPU with a carve-out of its own, which the OS does not see, has its size in NVML: cudaMemGetInfo adds
 /// a shared segment of the OS's RAM to it and leaves out what the virtual memory API maps, so each figure is at most NVML's.
-inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
+inline cudaError_t gpu_mem_info_unlent(size_t* free_bytes, size_t* total_bytes) {
     const cudaError_t e = cudaMemGetInfo(free_bytes, total_bytes);
     if (e != cudaSuccess) return e;
     if (!current_device_integrated()) {
@@ -92,6 +93,14 @@ inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
         return e;
     }
     *free_bytes = integrated_free_bytes(*free_bytes, *total_bytes, basalt::platform::available_memory());
+    return e;
+}
+
+/// The same with the bytes a holder gives back when they are wanted (LentMemory) counted as free: what a plan may spend.
+/// Whoever then takes a large part of it says so first (device_memory_wanted).
+inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
+    const cudaError_t e = gpu_mem_info_unlent(free_bytes, total_bytes);
+    if (e == cudaSuccess) *free_bytes = std::min<size_t>(*total_bytes, *free_bytes + (size_t) LentMemory::get().bytes());
     return e;
 }
 

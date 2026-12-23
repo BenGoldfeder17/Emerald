@@ -155,6 +155,24 @@ bool list_files(const std::string& dir, std::vector<DirFile>& out);
 /// Moves `from` to `to`, replacing a file already there, in one step on the same volume.
 bool rename_replace(const std::string& from, const std::string& to);
 
+/// Which file a name stands for: two names with the same volume and number are hard links to one file.
+struct FileId {
+    uint64_t volume = 0;
+    uint64_t number[2] = {0, 0};
+    uint64_t links = 0;   ///< how many names the file has
+    bool same_file(const FileId& o) const {
+        return volume == o.volume && number[0] == o.number[0] && number[1] == o.number[1];
+    }
+};
+/// The file an open descriptor, or a path, stands for. False when it cannot be opened or its file system has no such
+/// numbers.
+bool file_id(int fd, FileId& out);
+bool file_id(const std::string& path, FileId& out);
+
+/// Gives the file at `existing` a second name on the same volume: the bytes stay until both names are deleted. False
+/// when `name` is taken or the file system has no hard links.
+bool hard_link(const std::string& existing, const std::string& name);
+
 /// Deletes a file. True when it is gone afterwards.
 bool remove_file(const std::string& path);
 
