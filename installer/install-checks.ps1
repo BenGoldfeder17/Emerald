@@ -36,7 +36,7 @@ function Test-DriverAndGpu($Facts) {
         if (-not $IgnoreChecks) { return }
     }
     if ($Facts.Gpus.Count -eq 0) {
-        Say-Fail "The NVIDIA driver $($Facts.Driver) is there, but no GPU with memory was listed. $fix"
+        Say-Fail "The NVIDIA driver $($Facts.Driver) is there, but nvidia-smi listed no GPU with memory. $fix"
         $script:fatal = $true
         return
     }
