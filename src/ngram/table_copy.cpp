@@ -3,6 +3,7 @@
 
 #include "basalt/platform/direct_file.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/shared_memory.hpp"
 #include "basalt/platform/system.hpp"
 
 #include <algorithm>
@@ -303,15 +304,16 @@ void split_path(const std::string& path, std::string& dir, std::string& name) {
     name = k == std::string::npos ? path : path.substr(k + 1);
 }
 
-// What a start that stopped while it wrote a copy left: `<name>.<digits>.tmp`, other than this process's own.
+// What a start that stopped while it wrote a copy, or set one aside, left: `<name>.<process>.tmp` of a process that is gone.
 void remove_orphans(const std::string& dir, const std::string& name, const std::vector<pf::DirFile>& files) {
-    const std::string head = name + ".", mine = std::to_string((long long) pf::process_id());
+    const std::string head = name + ".";
     for (const auto& f : files) {
         if (f.name.size() <= head.size() + 4 || f.name.compare(0, head.size(), head) != 0 ||
             f.name.compare(f.name.size() - 4, 4, ".tmp") != 0)
             continue;
         const std::string id = f.name.substr(head.size(), f.name.size() - head.size() - 4);
-        if (id.empty() || id == mine || id.find_first_not_of("0123456789") != std::string::npos) continue;
+        if (id.empty() || id.size() > 18 || id.find_first_not_of("0123456789") != std::string::npos) continue;
+        if (pf::SharedMemoryRegion::pid_alive(std::stoull(id))) continue;   // this process's too: another thread may be at it
         pf::remove_file(dir + "/" + f.name);
     }
 }
@@ -436,7 +438,9 @@ bool holds_rows(const TableSource& src, const Expect& e, const std::string& path
 // Makes `path` another name of the open copy at `other`. What was at `path` is set aside first and deleted last, so a
 // start that stops in between, or another one doing the same the other way round, never leaves a model without a file
 // that the next start finds.
-bool link_copy(const std::string& path, const std::string& other, const Opened& o) {
+// `freed`: nothing is left of it.
+bool link_copy(const std::string& path, const std::string& other, const Opened& o, bool& freed) {
+    freed = false;
     const std::string aside = temp_path(path);
     uint64_t size = 0;
     const bool had = pf::file_size(path, size);
@@ -444,7 +448,7 @@ bool link_copy(const std::string& path, const std::string& other, const Opened& 
     pf::FileId now;
     const bool linked = pf::hard_link(other, path);
     if (linked && pf::file_id(path, now) && now.same_file(o.id)) {
-        if (had) pf::remove_file(aside);
+        freed = had && pf::remove_file(aside);
         return true;
     }
     if (linked) pf::remove_file(path);
@@ -478,10 +482,10 @@ bool share(const TableSource& src, const Expect& e, const std::string& path, boo
             !holds_rows(src, e, path, o, notes, opt, out))
             continue;
         own.fd.close();
-        remove_orphans(dir, name, files);
-        if (!link_copy(path, other, o)) return false;   // no hard links here, or the model's own copy is in use
+        bool freed = false;
+        if (!link_copy(path, other, o, freed)) return false;   // no hard links here, or the model's own copy is in use
         out.linked_with = other;
-        out.freed = own_id && own.id.links == 1;
+        out.freed = freed && own_id && own.id.links == 1;
         return true;
     }
     return false;
@@ -523,6 +527,12 @@ bool prepare_table_copy(const TableSource& src, const std::string& path, const T
             return false;
         }
         out.made = placed;
+    }
+    if (opt.make) {   // also when nothing was made or shared: a start stopped at its last step leaves a table under another name
+        std::string dir, name;
+        split_path(path, dir, name);
+        std::vector<pf::DirFile> files;
+        if (pf::list_files(dir, files)) remove_orphans(dir, name, files);
     }
     out.offset = e.h.rows_offset;
     out.bytes = e.h.copy_bytes;
