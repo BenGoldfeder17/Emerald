@@ -1,6 +1,7 @@
 // tests/models/museglimmer/kv_state_test.cpp - a session's KV through a conversation checkpoint after the prompt has
 // wrapped the window layers' rings, at --kv int8, fp16 and nvfp4: the drafter still offers its block on the wrapped cache, the
-// saved state is running_bytes() long, restored it saves to the same bytes and decodes the same greedy tokens; filled to
+// saved state is running_bytes() long, restored it saves to the same bytes and decodes the same greedy tokens; a prompt cut
+// inside a chunk leaves the same bytes as one read in one call; filled to
 // within 12 positions of the context end, fewer than a drafter block, the drafter offers nothing and the last positions
 // still decode. Needs a Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77 without either; the
 // drafter's checks need a pack that carries it. The cases follow PierpaoloPernici's community port (its kv_state_test).
@@ -95,6 +96,25 @@ void run(const std::string& pack, const char* kv, bool drafter) {
     p.n_tokens = kPrompt - 1;
     p.total_tokens = kPrompt - 1;
     need(s.prefill_chunk(p), "prefill");
+    // the last chunk's rows read again in two calls, cut a few rows before the prompt's end (the server's turn checkpoint)
+    // or within the chunk's first 16 rows (a system prompt's checkpoint): the rings' bytes of the read in one call
+    const std::vector<uint8_t> whole = save(s, kPrompt - 1);
+    bool cuts = true, behind = true;
+    for (const int tail : {1, 3, 16, 200, 439, 450}) {
+        constexpr int kLast = 6144;   // the last chunk's first position
+        const int cut = kPrompt - 1 - tail;
+        model::PrefillRequest head = p, rest = p;
+        head.tokens = prompt.data() + kLast, head.pos = kLast, head.n_tokens = cut - kLast;
+        head.total_tokens = kPrompt - 1 - kLast, rest.total_tokens = tail;
+        rest.tokens = prompt.data() + cut, rest.pos = cut, rest.n_tokens = tail;
+        need(s.prefill_chunk(head), "prefill to the cut");
+        const std::vector<uint8_t> at_cut = save(s, cut);
+        need(s.prefill_chunk(rest), "prefill past the cut");
+        cuts = cuts && save(s, kPrompt - 1) == whole;
+        behind = behind && save(s, cut) == at_cut;
+    }
+    check(cuts, "a prompt cut 1 to 450 rows before its end: the rings of a read in one call" + at_kv);
+    check(behind, "a state saved behind the read's end has the bytes of the one saved at the cut" + at_kv);
     const std::vector<int32_t> lead = greedy(s, prompt.back(), kPrompt - 1, 8);
     const int64_t at = kPrompt - 1 + 8;
     int32_t ids[32] = {};
@@ -108,6 +128,7 @@ void run(const std::string& pack, const char* kv, bool drafter) {
     const std::vector<uint8_t> state = save(s, at);
     check(state.size() == s.running_bytes(), "the saved state of the wrapped rings is running_bytes() long" + at_kv);
     const std::vector<int32_t> first = greedy(s, lead.back(), at, 24);
+    check(save(s, at) == state, "saved 24 rows later it has the same bytes" + at_kv);
     check(restore(s, state, at), "the wrapped state goes back" + at_kv);
     check(save(s, at) == state, "saved again it has the same bytes" + at_kv);
     check(greedy(s, lead.back(), at, 24) == first, "the same greedy tokens after restoring the wrapped rings" + at_kv);
