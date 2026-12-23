@@ -603,13 +603,22 @@ if ((Test-Path -LiteralPath $venvPy) -and (Test-Path -LiteralPath $stampFile) -a
     try { & $venvPy -I -c "import numpy, jinja2, psutil, huggingface_hub" 2>$null } catch { }
     if ($LASTEXITCODE -eq 0) { $venvOk = $true }
 }
+# Another kind of environment makes uv delete .venv first. While Emerald runs from it that would stop half way.
+$venvKind = Get-VenvKind $venvPy
+$venvBusy = $venvKind -and $venvKind -ne "win-arm64 3.13" -and (Test-Running $venvPy)
+if ($venvOk -and $venvKind -notlike "win-arm64*") {
+    if ($venvBusy) { Say-Warn "the Python environment is one for x64, which Windows has to emulate. It is in use: stop Emerald and run the installer again to replace it." }
+    else { Say-Do "the Python environment is one for x64, which Windows has to emulate; it is built again for Arm"; $venvOk = $false }
+}
+$uvArgs = @("sync", "--python", $script:UvPython, "--locked", "--group", "installer")
 if ($venvOk) { Say-Ok "already done: .venv matches uv.lock (with locked huggingface_hub)" }
-elseif ($DryRun) { Say-Dry "run '$uv sync --locked --group installer' in $root" }
+elseif ($DryRun) { Say-Dry "run '$uv $uvArgs' in $root" }
 else {
+    if ($venvBusy) { Stop-Install "The Python environment (.venv, $venvKind) has to be replaced, and it is in use. Stop Emerald and run the installer again." }
     Say-Do "building .venv from uv.lock (including pinned huggingface_hub)"
     Push-Location -LiteralPath $root
     try {
-        Invoke-Uv $uv @("sync", "--locked", "--group", "installer")
+        Invoke-Uv $uv $uvArgs
         if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice "https://files.pythonhosted.org/" } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again.$UvHint" }) }
     } finally { Pop-Location }
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null

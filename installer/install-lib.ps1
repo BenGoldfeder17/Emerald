@@ -203,6 +203,17 @@ function Find-PathUv([string]$Pinned) {
     }
     return $cmd.Source
 }
+# The Python that uv is asked for: the version Emerald is tested with, for Arm. Without the request uv takes the first one that fits
+# pyproject.toml, on a computer whose only Python is for x64 that one, and it leaves an environment for x64 as it is. uv downloads
+# this Python (about 20 MB) when the computer has none.
+$script:UvPython = "cpython-3.13-windows-aarch64"
+# What an environment is: "win-arm64 3.13", "win-amd64 3.13" (x64, emulated); "" when there is none or it does not run.
+function Get-VenvKind([string]$Python) {
+    if (-not (Test-Path -LiteralPath $Python)) { return "" }
+    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try { return "$(& $Python -I -c 'import sysconfig; print(sysconfig.get_platform(), sysconfig.get_python_version())' 2>$null)".Trim() } catch { return "" } finally { $ErrorActionPreference = $old }
+}
+function Test-Running([string]$Exe) { try { [IO.File]::Open($Exe, "Open", "ReadWrite", "None").Close(); return $false } catch { return $true } }
 
 # ---------------------------------------------------------------- basalt_config.json
 # The three-way rule of the header, for one group of settings: $Now is the file's, $Was what the installer generated last

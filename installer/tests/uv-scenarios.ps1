@@ -48,6 +48,44 @@ Scenario "uv-newer-fails" {
         Check "when the tested uv fails, it does not" ($code -eq 1 -and $text -match "FAIL\][^\n]*uv sync" -and $text -notmatch "ForceDownloadUv")
     } finally { [IO.File]::WriteAllText($stampFile, $stamp) }
 }
+# A computer whose only Python is one for x64 (first on PATH, none in the registry, none that uv brought). In a tree of its
+# own, because the stub runs from the other one's environment. From the internet: Python for Arm, about 20 MB.
+Scenario "uv-x64-python" {
+    & uv python install --quiet cpython-3.13-windows-x86_64
+    $x64 = "$(& uv python find --no-project cpython-3.13-windows-x86_64)"
+    $e = @{ UV_PYTHON_INSTALL_DIR = (Join-Path $Work "uv-no-python"); UV_PYTHON_NO_REGISTRY = "1"
+        PATH = "$(Split-Path -Parent $x64);$(Split-Path -Parent (Get-Command uv).Source);$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0" }
+    $keep = $script:root; $script:root = Join-Path $Work "uv-x64-tree"
+    try {
+        New-Tree $script:root
+        $py = Join-Path $script:root ".venv\Scripts\python.exe"; $stampFile = Join-Path $script:root ".emerald\venv.stamp"
+        $kind = { "$(& $py -I -c "import sysconfig, numpy, huggingface_hub; print(sysconfig.get_platform())")" }
+        New-Item -ItemType Directory -Force (Join-Path $script:root ".emerald") | Out-Null
+        & uv sync --quiet --project $script:root --python cpython-3.13-windows-x86_64 --locked --group installer      # as 1.2.0 could leave it
+        Copy-Item -LiteralPath (Join-Path $keep ".emerald\venv.stamp") -Destination $stampFile
+        Check "(the environment to begin with is one for x64)" ((& $kind) -eq "win-amd64")
+
+        $p = Start-Process -FilePath $py -ArgumentList "-I -c `"import time; time.sleep(600)`"" -WindowStyle Hidden -PassThru
+        try {
+            Start-Sleep -Seconds 1
+            Install @("-SkipModel", "-NonInteractive") @() $e
+            Check "while Emerald runs from it, it stays whole, and the run says what to do" ($code -eq 0 -and (& $kind) -eq "win-amd64" -and $text -match "WARN\][^\n]*x64[^\n]*[Ss]top Emerald")
+            [IO.File]::WriteAllText($stampFile, "of another version")
+            Install @("-SkipModel", "-NonInteractive") @() $e
+            Check "also when a new version needs another one: then the run stops before anything is deleted" ($code -eq 1 -and (& $kind) -eq "win-amd64" -and $text -match "FAIL\][^\n]*[Ss]top Emerald")
+        } finally { & taskkill.exe /PID $p.Id /T /F | Out-Null; Start-Sleep -Seconds 1 }
+
+        Copy-Item -LiteralPath (Join-Path $keep ".emerald\venv.stamp") -Destination $stampFile -Force
+        Install @("-SkipModel", "-NonInteractive") @() $e
+        Check "an environment for x64 that an earlier version built is replaced by one for Arm" ($code -eq 0 -and (& $kind) -eq "win-arm64" -and $text -match "x64")
+        Install @("-SkipModel", "-NonInteractive") @() $e
+        Check "and the next run leaves that one alone" ($code -eq 0 -and $text -match "already done: \.venv matches")
+
+        Remove-Item -LiteralPath (Join-Path $script:root ".venv") -Recurse -Force; Remove-Item -LiteralPath $stampFile
+        Install @("-SkipModel", "-NonInteractive") @() $e
+        Check "a first install with only a Python for x64 builds one for Arm" ($code -eq 0 -and (& $kind) -eq "win-arm64")
+    } finally { $script:root = $keep }
+}
 Scenario "uv-listed" {
     Check "INSTALL.txt lists -ForceDownloadUv" ([IO.File]::ReadAllText((Join-Path $script:root "installer\INSTALL.txt")) -match "(?m)^\s+-ForceDownloadUv\s")
 }

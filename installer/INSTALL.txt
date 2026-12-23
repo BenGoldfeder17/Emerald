@@ -114,6 +114,8 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
 
 The installer brings uv, which builds the Python environment. A uv you have already is used when it is a build for
 Arm, version 0.13.8 or newer. Else the installer downloads its own and leaves yours as it is.
+The environment gets a Python 3.13 for Arm. uv downloads one (about 20 MB) when the computer has none, also when it has
+a Python for x64. An environment for x64 that an earlier version built is replaced; stop Emerald before you update.
 
 If something goes wrong:
  - "no NVIDIA driver": install the current driver for your laptop, restart, run again.

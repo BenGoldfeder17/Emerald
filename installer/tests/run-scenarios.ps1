@@ -942,7 +942,7 @@ try {
     Push-Location -LiteralPath $script:root
     try {
         $ErrorActionPreference = "Continue"
-        & uv sync --locked --group installer 2>&1 | ForEach-Object { "$_" } | Out-File (Join-Path $logs "uv.log")
+        & uv sync --python cpython-3.13-windows-aarch64 --locked --group installer 2>&1 | ForEach-Object { "$_" } | Out-File (Join-Path $logs "uv.log")
         if ($LASTEXITCODE -ne 0) { Write-Host "uv sync failed; see $logs\uv.log"; exit 2 }
     } finally { Pop-Location; $ErrorActionPreference = "Stop" }
     $stamp = ((Get-FileHash -LiteralPath (Join-Path $root "pyproject.toml")).Hash + (Get-FileHash -LiteralPath (Join-Path $root "uv.lock")).Hash)

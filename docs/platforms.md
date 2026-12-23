@@ -60,6 +60,9 @@ uv sync
 bin/basalt doctor                            # the driver, the GPU, cuBLAS, FFmpeg and the Python packages, one line per problem
 ```
 
+On Windows on Arm run `uv sync --python cpython-3.13-windows-aarch64`. Plain `uv sync` takes a Python for x64 when it
+finds no other, and Windows then emulates the server. Emerald's installer asks for the Arm one itself.
+
 Then follow the README's quick start from the model download on: `bin/basalt serve --config basalt_config.json`. `bin/basalt-bench` starts the `basalt` beside it and
 reads the archive's `data/bench`.
 
