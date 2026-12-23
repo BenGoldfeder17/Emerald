@@ -2,6 +2,7 @@
 // load error and shipped profiles, and the flags each model reports as lossy. Linking the models needs the CUDA runtime,
 // so this runs where that is installed; no GPU work. ctest passes the repo's data/profiles as the first argument.
 #include "basalt/core/expert_cache.hpp"
+#include "basalt/core/model_file.hpp"
 #include "basalt/core/shipped_profiles.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/flag_table.hpp"
@@ -19,8 +20,11 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -28,6 +32,32 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace {
+
+/// A .basalt of these sections, one byte each: enough for what a start reads from the section table alone.
+std::string write_pack(const std::filesystem::path& path, const std::vector<std::string>& sections) {
+    using namespace basalt::core;
+    std::vector<char> file((size_t) kHeaderBytes, 0);
+    FileHeader h{};
+    std::memcpy(h.magic, kModelMagic, sizeof h.magic);
+    h.version = kModelVersion;
+    h.n_sections = (uint32_t) sections.size();
+    for (size_t i = 0; i < sections.size(); ++i) {
+        SectionEntry e{};
+        std::memcpy(e.name, sections[i].data(), sections[i].size());
+        e.offset = (file.size() + kSectionAlign - 1) / kSectionAlign * kSectionAlign;
+        e.bytes = 1;
+        file.resize((size_t) e.offset + 1, 0);
+        std::memcpy(file.data() + sizeof h + i * sizeof e, &e, sizeof e);
+    }
+    h.file_bytes = file.size();
+    std::memcpy(file.data(), &h, sizeof h);
+    std::ofstream(path, std::ios::binary).write(file.data(), (std::streamsize) file.size());
+    return path.string();
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
     using namespace basalt;
@@ -207,14 +237,47 @@ int main(int argc, char** argv) {
         check(q->planned_spec(*o) == 64, "qwen4exp --spec 64 is a 64-row window");
         o->spec = 200;
         check(q->planned_spec(*o) == 64, "qwen4exp caps any wider --spec at the 64 rows a solo window holds");
-        check(q->widest_copy_window() == 64 && (o->spec = q->widest_copy_window(), q->planned_spec(*o) == 64),
-              "qwen4exp names 64 as the --spec of its widest copy windows");
         o->spec = 6;
         o->suffix_draft = 0;
         check(q->planned_spec(*o) == 6, "qwen4exp keeps --spec without prompt lookup");
         o->suffix_draft = 3;
         o->mtp_max_t = 4;
         check(q->planned_spec(*o) == 6, "qwen4exp keeps --spec with a separate MTP cap");
+
+#ifdef BASALT_MODEL_QWEN4EXP
+        {   // the wide copy windows a start may choose: only where the DFlash 2 drafter runs (the MTP drafts new text
+            // 2.7 times slower in a 64-row start)
+            namespace fs = std::filesystem;
+            const fs::path dir = fs::temp_directory_path() /
+                ("basalt-adapter-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+            fs::create_directories(dir);
+            const std::vector<std::string> mtp = {"mtp/dense", "mtp/dense.index", "mtp/experts"};
+            const auto with = [&mtp](std::vector<std::string> more) { more.insert(more.end(), mtp.begin(), mtp.end()); return more; };
+            const std::string both = write_pack(dir / "both.basalt", with({"dflash2"})),
+                              block = write_pack(dir / "block.basalt", {"dflash2"}),
+                              mtp_only = write_pack(dir / "mtp.basalt", mtp),
+                              three = write_pack(dir / "three.basalt", with({"dflash2", "dmtp"})),
+                              none = write_pack(dir / "none.basalt", {"dense"});
+            const auto widest = [q](const std::string& pack, const std::string& drafter) {
+                const auto a = q->make_options();
+                a->model = pack;
+                static_cast<models::qwen4exp::Options&>(*a).drafter = drafter;
+                const int rows = q->widest_copy_window(*a);
+                if (rows == 0) return 0;
+                a->spec = rows, a->spec_given = true;   // as the start sets it
+                return q->planned_spec(*a);
+            };
+            check(widest(both, "") == 64 && widest(both, "dflash2") == 64 && widest(block, "") == 64,
+                  "qwen4exp names 64 as the --spec of its widest copy windows where DFlash 2 drafts");
+            check(widest(both, "mtp") == 0, "qwen4exp --drafter mtp keeps its own windows");
+            check(widest(mtp_only, "") == 0, "a pack with the MTP drafter alone keeps its own windows");
+            check(widest(three, "") == 0 && widest(three, "dmtp") == 0, "the DMTP drafter, which drafts behind the MTP, too");
+            check(widest(three, "dflash2") == 64, "--drafter dflash2 beside a dmtp section takes the wide ones");
+            check(widest(none, "") == 0 && widest("", "") == 0, "no drafter, no pack: no wide windows");
+            std::error_code ignored;
+            fs::remove_all(dir, ignored);
+        }
+#endif
 
         check(lossy_of(*q, {}).empty(), "qwen4exp with no flag is not lossy");
         const auto one = lossy_of(*q, {"--route-tail-skip", "7"});

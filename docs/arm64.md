@@ -74,8 +74,8 @@ basalt: gpu 0 is integrated: cudaMemGetInfo <free> MiB free of <total> MiB; host
 The planner sizes the weights and caches from what is available and keeps the reserve clear of it. Anything the RAM tiers hold
 comes out of the same pool, so `--vram-reserve-mib` and `--ram-reserve-mib` together are the room left for the rest of the system.
 Under Windows a start chooses three settings itself when they are not given, and logs them (`integrated GPU on Windows: ...`):
-`ram-reserve-mib` 4096, `gpu-wait` `lazy`, and `spec` 64 when it serves a model with 64-token copy windows (Qwen4-35B-A3B, Muse
-Glimmer 1.5). A value you give is kept. On Linux the reserve has no integrated-GPU default: set it to what the OS and anything
+`ram-reserve-mib` 4096, `gpu-wait` `lazy`, and `spec` 64 when it serves a model with 64-token copy windows (Qwen4-35B-A3B with its
+DFlash 2 drafter, Muse Glimmer 1.5). A value you give is kept. On Linux the reserve has no integrated-GPU default: set it to what the OS and anything
 else on the machine need (a few GiB).
 
 Under Windows the GPU has memory of its own: a carve-out sized in the NVIDIA Control Panel, which Windows does not see; a larger

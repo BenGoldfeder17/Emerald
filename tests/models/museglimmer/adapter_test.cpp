@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
     check(a->max_slots() > 1, "slots");
     {
         program::CommonOptions o;
-        o.spec = a->widest_copy_window(), o.spec_given = true;
+        o.spec = a->widest_copy_window(o), o.spec_given = true;
         check(o.spec == 64 && !a->finish_flags(o).has_value(), "64 is the --spec of its widest copy windows, and it is taken");
     }
     {

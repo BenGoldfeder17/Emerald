@@ -36,7 +36,7 @@ inline std::string choose_machine_defaults(CommonOptions& o, const model::ModelA
     }
     // the wide windows only copy: they need prompt lookup, and a drafter for the text that repeats nothing (planned_spec:
     // the pack has one). A cap on the drafter's own windows says how wide the user wants them.
-    const int rows = adapter != nullptr ? adapter->widest_copy_window() : 0;
+    const int rows = adapter != nullptr ? adapter->widest_copy_window(o) : 0;
     if (rows > 0 && o.serve && cards == 1 && !o.spec_given && o.suffix_draft > 0 && o.mtp_max_t == 0 && o.spec_oracle.empty() &&
         adapter->planned_spec(o) >= 2) {
         o.spec = rows;

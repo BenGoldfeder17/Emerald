@@ -29,7 +29,7 @@ public:
     PreTokenizer pretokenizer() const override { return {}; }
     program::grammar::ToolForm tool_form() const override { return {}; }
     int planned_spec(const program::CommonOptions& o) const override { return o.spec_given ? o.spec : window_; }
-    int widest_copy_window() const override { return copies_; }
+    int widest_copy_window(const program::CommonOptions& o) const override { return o.model == "slow drafter" ? 0 : copies_; }
 
 private:
     int window_, copies_;
@@ -83,6 +83,8 @@ int main() {
     const auto nothing = [](program::CommonOptions&) {};
     check(spec_after(plain, 1, nothing) == 0, "a model without wide copy windows keeps its own window");
     check(spec_after(no_drafter, 1, nothing) == 0, "a pack without a drafter stays at plain decode");
+    check(spec_after(wide, 1, [](program::CommonOptions& o) { o.model = "slow drafter"; }) == 0,
+          "the adapter is asked about this start: a drafter that wide windows slow down keeps its own");
     check(spec_after(wide, 2, nothing) == 0, "several cards keep the model's own window");
     check(spec_after(wide, 1, [](program::CommonOptions& o) { o.suffix_draft = 0; }) == 0, "prompt lookup off: nothing to widen");
     check(spec_after(wide, 1, [](program::CommonOptions& o) { o.mtp_max_t = 4; }) == 0, "a cap on the drafter's windows is kept");
