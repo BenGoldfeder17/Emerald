@@ -631,6 +631,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         last_evs = last_evs + hold.release()
         if stops is not None and stops.hit is not None and finish == "length":
             finish = "stop"
+        if stops is not None and stops.hit is None and stops.held:
+            last_evs = [*last_evs, Event("content", stops.flush())]     # the held tail was not a stop string
         if lp_channels is not None:
             if stops is not None and stops.hit is not None:
                 lp_channels.pending.clear()             # the stop string's tokens: not in the answer
@@ -638,8 +640,6 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                 yield "logprobs", item
         for ev in last_evs:
             yield "event", ev
-        if stops is not None and stops.hit is None and stops.held:
-            yield "event", Event("content", stops.flush())     # the held tail was not a stop string
         # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}

@@ -77,7 +77,9 @@ _BETWEEN_TOKENS = frozenset((
     "<|message_model|>", "<|content_thinking|>", "<|content_text|>",
     "<|content_tool_error|>", "<|content_invoke_tool_text|>",
     "<|end_message|>", "<|content_model_end_sampling|>",
+    "<|start|>", "<|message|>", "<|eom|>", "<|eot|>",
 ))
+_FRAMING_STATES = frozenset(("between", "header"))
 
 
 class Channels:
@@ -119,15 +121,25 @@ class Channels:
             entry = None                                 # the thinking's close: in neither text
             if not any(ev.kind == "reasoning" and ev.text for ev in evs):
                 self.pending.clear()                     # (held pieces of the tag)
-        elif state0 != "between" and state1 == "between":
+        elif state0 not in _FRAMING_STATES and state1 in _FRAMING_STATES:
             if state0 in ("content", "literal_call") and not any(ev.kind == "content" and ev.text for ev in evs):
                 self._drop_tag(entry)
+            elif state0 == "call" and entry is not None:
+                self._drop_tag(entry)
             entry = None                                 # a block's close (or an unclosed block's next header)
-        elif state0 == "between":
-            if state1 != "between":
-                self.frame.clear()                       # header/opener tokens before the block's body
-                if not shows and state1 in ("reasoning", "content"):
-                    entry = None                         # block opener tag (<|content_thinking|>, <|content_text|>, ...)
+        elif state0 == "content" and state1 == "reasoning" and not any(ev.kind == "reasoning" and ev.text for ev in evs):
+            if not shows:
+                self.pending.clear()                     # (held pieces of the tag, a blank before it)
+            entry = None                                 # the tag with which the model opens its thinking: in neither text
+        elif state0 in _FRAMING_STATES:
+            if state1 not in _FRAMING_STATES:
+                if shows and self.frame:
+                    self.pending.extend(self.frame)      # malformed/overlong header fell back to body text
+                    self.frame.clear()
+                else:
+                    self.frame.clear()                   # header/opener tokens before the block's body
+                    if not shows and (state1 in ("reasoning", "content") or state0 == "header"):
+                        entry = None                     # block/message opener tag (<|content_thinking|>, <|content_text|>, <|message|>)
             elif not shows:
                 if entry is not None and entry["token"] not in _BETWEEN_TOKENS:
                     self.frame.append(entry)
@@ -135,27 +147,35 @@ class Channels:
             elif self.frame:
                 self.pending.extend(self.frame)
                 self.frame.clear()
-        if entry is not None and (state0 == "between" or state1 == "between") and entry["token"] in _BETWEEN_TOKENS:
+        if entry is not None and (state0 in _FRAMING_STATES or state1 in _FRAMING_STATES) and entry["token"] in _BETWEEN_TOKENS:
             entry = None
         if entry is not None:
             self.pending.append(entry)
         if not shows:
             return []
         held = self.drop_tail(held_chars) if held_chars else []
+        opens_call = state1 == "call" != state0 or any(ev.kind == "tool_start" for ev in shows)
+        rest = self._after_shown(shows) if shows[0].kind == "content" and opens_call else []
         out = self._flush(shows[0].kind)
-        self.pending = held
+        self.pending = rest                              # the opener of a call that let go of the answer's last text
+        if rest and any(ev.kind != "content" for ev in shows):
+            out += self._flush("tool_start")
+        self.pending += held
         self.calls += sum(ev.kind == "tool_call" for ev in evs)
         return out
 
     def finish(self, evs, *, dropped_call: bool = False) -> list[tuple]:
-        """The parser's last events: the entries still waiting go with them, else with the last call or the answer.
+        """The parser's last events: the entries still waiting go with them, else with the last call. What the parser
+        dropped, a call the token limit cut inside its opener for one, is in no text, and so are its entries.
         `dropped_call`: the parser ended inside a tool call and dropped it rather than reporting a call or text, so
-        its buffered tokens do not belong to `content` or to an earlier completed call."""
+        its buffered tokens do not belong to an earlier completed call."""
         shows = [ev for ev in evs if ev.text or ev.kind in ("tool_start", "tool_call")]
         if shows:
             if self.frame:
                 self.pending.extend(self.frame)
                 self.frame.clear()
+            if shows[0].kind == "content":
+                self._after_shown(shows)
             return self._flush(shows[0].kind)
         self.frame.clear()
         if dropped_call and self.last != ("tool", self.calls):
@@ -163,7 +183,22 @@ class Channels:
             return []
         if self.pending and self.last is not None and self.last[0] == "tool":
             return self._flush("tool_call", self.last[1])  # a call's closing markup after its event
-        return self._flush("content") if self.pending else []
+        self.pending.clear()
+        return []
+
+    def _after_shown(self, shows) -> list[dict]:
+        """Take the waiting entries after the ones that spell the answer text of `shows` off the list, and return them."""
+        text = "".join(ev.text for ev in shows if ev.kind == "content" and ev.text).encode()
+        at = b"".join(bytes(e["bytes"]) for e in self.pending).find(text)
+        if at < 0:
+            return []
+        n, left = 0, at + len(text)
+        while left > 0:
+            left -= len(self.pending[n]["bytes"])
+            n += 1
+        rest = self.pending[n:]
+        del self.pending[n:]
+        return rest
 
     def _flush(self, kind: str, index: int | None = None) -> list[tuple]:
         channel = "reasoning" if kind == "reasoning" else "content" if kind == "content" else "tool"
