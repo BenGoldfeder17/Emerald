@@ -13,7 +13,7 @@
 <meta property="og:site_name" content="Emerald">
 <meta property="og:url" content="https://bengoldfeder17.github.io/Emerald/">
 <meta property="og:title" content="Emerald: local AI for RTX Spark laptops">
-<meta property="og:description" content="Large language models on the laptop's own GPU, for your editor, your scripts and your browser. Version 1.2.0.">
+<meta property="og:description" content="Large language models on the laptop's own GPU, for your editor, your scripts and your browser. Version 1.3.0.">
 <meta property="og:image" content="https://bengoldfeder17.github.io/Emerald/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -42,7 +42,7 @@
       <a href="known-issues/">Known issues</a>
       <a href="https://github.com/BenGoldfeder17/Emerald">GitHub</a>
     </nav>
-    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.2.0/emerald-v1.2.0-windows-arm64.zip"><span>Download Emerald 1.2.0</span></a>
+    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.0/emerald-v1.3.0-windows-arm64.zip"><span>Download Emerald 1.3.0</span></a>
     <details class="menu">
       <summary class="btn"><span class="menu__shut">Menu</span><span class="menu__open">Close</span></summary>
       <nav aria-label="Menu">
@@ -65,10 +65,10 @@
       <h1>Local AI for RTX&nbsp;Spark laptops</h1>
       <p class="lead">Emerald runs large language models on your laptop's own GPU. Your editor, your scripts and your browser reach them through OpenAI- and Anthropic-compatible APIs. It is free and open source.</p>
       <div class="btn-row">
-        <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.2.0/emerald-v1.2.0-windows-arm64.zip"><span>Download Emerald&nbsp;1.2.0</span></a>
+        <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.0/emerald-v1.3.0-windows-arm64.zip"><span>Download Emerald&nbsp;1.3.0</span></a>
         <a class="btn" href="install/"><span>Read the install guide</span></a>
       </div>
-      <p class="small">A 97&nbsp;MB zip, released 22 December 2026. The installer then downloads the models you pick.</p>
+      <p class="small">A @@ZIP_MB@@&nbsp;MB zip, released @@RELEASE_DATE@@. The installer then downloads the models you pick.</p>
       <p class="small on-phone" data-copy-link="https://bengoldfeder17.github.io/Emerald/">Emerald runs on the laptop. To go on there, open <b>bengoldfeder17.github.io/Emerald</b>.</p>
     </div>
     <!-- The picture is the same object in the pose the script starts from. -->
@@ -78,7 +78,7 @@
     <button class="stone-button" type="button" data-stone-button hidden><svg viewBox="0 0 12 12" aria-hidden="true"><path class="i-stop" d="M2 2h3v8H2zM7 2h3v8H7z"/><path class="i-play" d="M3 1v10l7-5z"/></svg><span>Stop turning</span></button>
     <dl class="needs">
       <div><dt>Laptop</dt><dd>RTX Spark with the N1X chip. <a class="link" href="#runs">Owners' runs on Asus and MSI</a></dd></div>
-      <div><dt>Memory</dt><dd>Tested with 64&nbsp;GB. <a class="link" href="known-issues/#other-laptops">32, 96 and 128&nbsp;GB: not tested with 1.2.0</a></dd></div>
+      <div><dt>Memory</dt><dd>Tested with 64&nbsp;GB. <a class="link" href="known-issues/#other-laptops">32, 96 and 128&nbsp;GB: not tested with 1.3.0</a></dd></div>
       <div><dt>System</dt><dd>Windows 11 on Arm, a current NVIDIA driver</dd></div>
       <div><dt>Disk</dt><dd>19.3 to 59.2&nbsp;GB for each model</dd></div>
       <div><dt>Not needed</dt><dd>Compiler, Python, CUDA toolkit, administrator rights</dd></div>
@@ -96,7 +96,7 @@
     <!-- The rates and times are right without a script too. assets/js/replay.js takes the rates from the table in #figures. -->
     <div class="replay" id="replay" data-replay>
       <div class="replay__bar">
-        <p role="status" data-status>First stream: 700&nbsp;tokens in 3.37&nbsp;s. Second: 3,105&nbsp;tokens in 3.71&nbsp;s.</p>
+        <p role="status" data-status>First stream: 700&nbsp;tokens in @@QWEN4_CODE|sec700@@&nbsp;s. Second: 3,105&nbsp;tokens in @@QWEN4_CPP|sec3105@@&nbsp;s.</p>
         <button class="btn btn--primary" type="button" data-play><svg viewBox="0 0 12 12" aria-hidden="true"><path class="i-stop" d="M2 2h8v8H2z"/><path class="i-play" d="M3 1v10l7-5z"/></svg><span>Start both</span></button>
       </div>
       <div class="lanes">
@@ -111,6 +111,7 @@
                 <option value="muse">Muse Glimmer&nbsp;1.5 30B</option>
                 <option value="mistral5">Mistral&nbsp;5 Nano Preview</option>
                 <option value="cascade3">Cascade-3&nbsp;30B A3B</option>
+                <option value="qwen38">Qwen3.8-27B</option>
                 <option value="old">Qwen4 in Emerald&nbsp;1.0.0</option>
               </select></label>
             <label>Task
@@ -120,8 +121,8 @@
                 <option value="cpp">Return an edited C++ file</option>
               </select></label>
           </div>
-          <p class="lane__rate"><b data-rate>208</b> tokens a second</p>
-          <p class="lane__count"><span><b data-tokens>700</b> <span class="lane__of">of <span data-total>700</span></span> tokens</span><span><b data-time>3.37</b> s</span></p>
+          <p class="lane__rate"><b data-rate>@@QWEN4_CODE@@</b> tokens a second</p>
+          <p class="lane__count"><span><b data-tokens>700</b> <span class="lane__of">of <span data-total>700</span></span> tokens</span><span><b data-time>@@QWEN4_CODE|sec700@@</b> s</span></p>
           <div class="cells" data-blocks aria-hidden="true"></div>
           <pre tabindex="0" role="region" aria-label="Text of the first stream"><code data-text>import re
 
@@ -158,6 +159,7 @@ def iso8601_duration_to_seconds(duration: str) -&gt; float:
                 <option value="muse">Muse Glimmer&nbsp;1.5 30B</option>
                 <option value="mistral5">Mistral&nbsp;5 Nano Preview</option>
                 <option value="cascade3">Cascade-3&nbsp;30B A3B</option>
+                <option value="qwen38">Qwen3.8-27B</option>
                 <option value="old">Qwen4 in Emerald&nbsp;1.0.0</option>
               </select></label>
             <label>Task
@@ -167,8 +169,8 @@ def iso8601_duration_to_seconds(duration: str) -&gt; float:
                 <option value="cpp" selected>Return an edited C++ file</option>
               </select></label>
           </div>
-          <p class="lane__rate"><b data-rate>838</b> tokens a second</p>
-          <p class="lane__count"><span><b data-tokens>3,105</b> <span class="lane__of">of <span data-total>3,105</span></span> tokens</span><span><b data-time>3.71</b> s</span></p>
+          <p class="lane__rate"><b data-rate>@@QWEN4_CPP@@</b> tokens a second</p>
+          <p class="lane__count"><span><b data-tokens>3,105</b> <span class="lane__of">of <span data-total>3,105</span></span> tokens</span><span><b data-time>@@QWEN4_CPP|sec3105@@</b> s</span></p>
           <div class="cells" data-blocks aria-hidden="true"></div>
           <pre tabindex="0" role="region" aria-label="Text of the second stream"><code data-text>// src/spec/suffix_drafter.cpp - see include/basalt/spec/suffix_drafter.hpp.
 #include "basalt/spec/suffix_drafter.hpp"
@@ -195,7 +197,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
           <p class="lane__note" data-note hidden></p>
         </div>
       </div>
-      <p class="replay__foot"><span class="js-off">The replay could not start here. Every rate is in the table below.</span> The clock starts at the first token. The time to read your request comes before it: 1.7&nbsp;s for a new document of about 8,500&nbsp;tokens with Qwen4. A token is a short piece of text, often part of a word. <span class="with-blocks">One block is ten tokens, and pale blocks hold the edited lines.</span> Every stream shows a text that Qwen4 wrote, counted in Qwen4's tokens.</p>
+      <p class="replay__foot"><span class="js-off">The replay could not start here. Every rate is in the table below.</span> The clock starts at the first token. The time to read your request comes before it: @@QWEN4_COLD@@&nbsp;s for a new document of about 8,500&nbsp;tokens with Qwen4. A token is a short piece of text, often part of a word. <span class="with-blocks">One block is ten tokens, and pale blocks hold the edited lines.</span> Every stream shows a text that Qwen4 wrote, counted in Qwen4's tokens.</p>
     </div>
   </div>
 </section>
@@ -203,23 +205,25 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
 <section class="section band" id="since">
   <div class="wrap">
     <div class="head">
-      <h2>2.4 times as fast as 1.0.0 with edited files</h2>
-      <p>Both versions ran on the same laptop, on the same day, with the same Qwen4 file and the settings each came with. The text they return is the same.</p>
+      <h2>What is new in 1.3.0</h2>
+      <p>26 of the 55 known issues of 1.2.0 are gone, and most of the others got smaller. You notice it first where you had to wait: these are the seconds until the first word of the answer, on the same laptop.</p>
     </div>
-    <!-- --from and --to are the slowest and the fastest run, tok/s. -->
-    <dl class="since">
-      <div class="first"><dt>An edited file comes back<small class="small">About 200 lines, three edits. Two files, two runs each.</small></dt>
-        <dd class="was"><span>1.0.0</span><b><i style="--from:345;--to:357"></i>345 to 357&nbsp;tok/s</b></dd>
-        <dd class="is"><span>1.2.0</span><b><i style="--from:827;--to:871"></i>827 to 871&nbsp;tok/s</b></dd></div>
-      <div><dt>New code<small class="small">Nothing to copy, so no gain.</small></dt>
-        <dd class="was"><span>1.0.0</span><b><i style="--from:204;--to:219"></i>204 to 219&nbsp;tok/s</b></dd>
-        <dd class="is"><span>1.2.0</span><b><i style="--from:210;--to:218"></i>210 to 218&nbsp;tok/s</b></dd></div>
+    <!-- --from and --to are the shortest and the longest time in seconds, --max the end of the scale. -->
+    <dl class="since" style="--max:16.5">
+      <div class="first"><dt>Mistral&nbsp;5 reads a new document<small class="small">About 8,500 tokens.</small></dt>
+        <dd class="was"><span>1.2.0</span><b><i style="--from:@@M5_FIRST_8400_OLD|min@@;--to:@@M5_FIRST_8400_OLD|max@@"></i>@@M5_FIRST_8400_OLD@@&nbsp;s</b></dd>
+        <dd class="is"><span>1.3.0</span><b><i style="--from:@@M5_FIRST_8400|min@@;--to:@@M5_FIRST_8400|max@@"></i>@@M5_FIRST_8400@@&nbsp;s</b></dd></div>
+      <div><dt>Mistral&nbsp;5 looks at a new picture<small class="small">1,024 x 640 pixels.</small></dt>
+        <dd class="was"><span>1.2.0</span><b><i style="--from:15.8;--to:16.3"></i>15.8 to 16.3&nbsp;s</b></dd>
+        <dd class="is"><span>1.3.0</span><b><i style="--from:@@M5_PICTURE_SMALL|min@@;--to:@@M5_PICTURE_SMALL|max@@"></i>@@M5_PICTURE_SMALL@@&nbsp;s</b></dd></div>
+      <div><dt>Qwen4 answers a second question about a document<small class="small">In a new chat, about 84,000 tokens.</small></dt>
+        <dd class="was"><span>1.2.0</span><b><i style="--from:13.0;--to:13.0"></i>13.0&nbsp;s</b></dd>
+        <dd class="is"><span>1.3.0</span><b><i style="--from:@@QWEN4_SECOND_84K|min@@;--to:@@QWEN4_SECOND_84K|max@@"></i>@@QWEN4_SECOND_84K@@&nbsp;s</b></dd></div>
     </dl>
     <div class="since__foot">
-      <p>These runs were made separately from the replay above and the table below, where one run of each file gave 794 and 838&nbsp;tok/s, and new code 208.</p>
-      <p>1.0.0 could copy faster with a setting that was off, <code>"spec": 32</code>. If you had set it, the gain is smaller: such files came back at 462 to 476&nbsp;tok/s in an earlier test.</p>
-      <p>1.0.0 reads a new document a little faster: with 8,843&nbsp;tokens, its first word comes after 1.3&nbsp;s, and that of 1.2.0 after 1.6&nbsp;s.</p>
-      <p><a class="link" href="#replay" data-pair="old cpp qwen4 cpp">Play both versions in the replay</a></p>
+      <p>Mistral&nbsp;5 now writes with about @@M5_CORES@@ CPU cores instead of 12. Qwen3.8-27B is back as the sixth model. The installer checks your driver, your GPU's memory and the page file before it downloads anything.</p>
+      <p>Some answers change: Muse no longer thinks when thinking is turned off, and models now read the JSON schema they are held to. The <a class="link" href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0">release notes</a> have the details.</p>
+      <p>Against 1.0.0, files come back more than twice as fast: that version returned an edited file at 345 to 357&nbsp;tok/s. <a class="link" href="#replay" data-pair="old cpp qwen4 cpp">Play both versions in the replay</a></p>
     </div>
   </div>
 </section>
@@ -227,7 +231,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
 <section class="section" id="figures">
   <div class="wrap">
     <div class="head">
-      <h2>Five models on one laptop</h2>
+      <h2>Six models on one laptop</h2>
       <p>An essay and new code are written from nothing. An edited file is mostly text the model has just read, so it comes back several times as fast. Four at once adds up what four requests write at the same time.</p>
     </div>
 
@@ -236,11 +240,12 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       <caption>Speed in tokens a second (tok/s from here on). All bars have one scale, 0 to 900.</caption>
       <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col"><span class="vh">Model</span></th><th role="columnheader" scope="col">Essay</th><th role="columnheader" scope="col">New code</th><th role="columnheader" scope="col">Edited C++ file</th><th role="columnheader" scope="col">Four code requests at once</th></tr></thead>
       <tbody role="rowgroup">
-        <tr role="row"><th role="rowheader" scope="row">Qwen4-35B-A3B</th><td role="cell" data-task="Essay"><span style="--v:92">92</span></td><td role="cell" data-task="New code"><span style="--v:208">208</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:838">838</span></td><td role="cell" data-task="Four at once"><span style="--v:495">495</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Qwen4-35B-A3B abliterated</th><td role="cell" data-task="Essay"><span style="--v:109">109</span></td><td role="cell" data-task="New code"><span style="--v:244">244</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:826">826</span></td><td role="cell" data-task="Four at once"><span style="--v:492">492</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Muse Glimmer&nbsp;1.5 30B</th><td role="cell" data-task="Essay"><span style="--v:38">38</span></td><td role="cell" data-task="New code"><span style="--v:89">89</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:443">443</span></td><td role="cell" data-task="Four at once"><span style="--v:148">148</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Mistral&nbsp;5 Nano Preview</th><td role="cell" data-task="Essay"><span style="--v:41">41</span></td><td role="cell" data-task="New code"><span style="--v:36">36</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:118">118</span></td><td role="cell" data-task="Four at once"><span style="--v:107">107</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Cascade-3&nbsp;30B A3B</th><td role="cell" data-task="Essay"><span style="--v:75">75</span></td><td role="cell" data-task="New code"><span style="--v:87">87</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:640">640</span></td><td role="cell" data-task="Four at once"><span style="--v:225">225</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Qwen4-35B-A3B</th><td role="cell" data-task="Essay"><span style="--v:@@QWEN4_ESSAY@@">@@QWEN4_ESSAY@@</span></td><td role="cell" data-task="New code"><span style="--v:@@QWEN4_CODE@@">@@QWEN4_CODE@@</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:@@QWEN4_CPP@@">@@QWEN4_CPP@@</span></td><td role="cell" data-task="Four at once"><span style="--v:@@QWEN4_FOUR@@">@@QWEN4_FOUR@@</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Qwen4-35B-A3B abliterated</th><td role="cell" data-task="Essay"><span style="--v:@@ABL_ESSAY@@">@@ABL_ESSAY@@</span></td><td role="cell" data-task="New code"><span style="--v:@@ABL_CODE@@">@@ABL_CODE@@</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:@@ABL_CPP@@">@@ABL_CPP@@</span></td><td role="cell" data-task="Four at once"><span style="--v:@@ABL_FOUR@@">@@ABL_FOUR@@</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Muse Glimmer&nbsp;1.5 30B</th><td role="cell" data-task="Essay"><span style="--v:@@MUSE_ESSAY@@">@@MUSE_ESSAY@@</span></td><td role="cell" data-task="New code"><span style="--v:@@MUSE_CODE@@">@@MUSE_CODE@@</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:@@MUSE_CPP@@">@@MUSE_CPP@@</span></td><td role="cell" data-task="Four at once"><span style="--v:@@MUSE_FOUR@@">@@MUSE_FOUR@@</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Mistral&nbsp;5 Nano Preview</th><td role="cell" data-task="Essay"><span style="--v:@@M5_ESSAY@@">@@M5_ESSAY@@</span></td><td role="cell" data-task="New code"><span style="--v:@@M5_CODE@@">@@M5_CODE@@</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:@@M5_CPP@@">@@M5_CPP@@</span></td><td role="cell" data-task="Four at once"><span style="--v:@@M5_FOUR@@">@@M5_FOUR@@</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Cascade-3&nbsp;30B A3B</th><td role="cell" data-task="Essay"><span style="--v:@@C3_ESSAY@@">@@C3_ESSAY@@</span></td><td role="cell" data-task="New code"><span style="--v:@@C3_CODE@@">@@C3_CODE@@</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:@@C3_CPP@@">@@C3_CPP@@</span></td><td role="cell" data-task="Four at once"><span style="--v:@@C3_FOUR@@">@@C3_FOUR@@</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Qwen3.8-27B</th><td role="cell" data-task="Essay"><span style="--v:@@Q38_ESSAY@@">@@Q38_ESSAY@@</span></td><td role="cell" data-task="New code"><span style="--v:@@Q38_CODE@@">@@Q38_CODE@@</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:@@Q38_CPP@@">@@Q38_CPP@@</span></td><td role="cell" data-task="Four at once"><span style="--v:@@Q38_FOUR@@">@@Q38_FOUR@@</span></td></tr>
       </tbody>
     </table>
 
@@ -253,30 +258,30 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
           <tr><th scope="col">Model</th><th scope="col">Essay<small>tok/s</small></th><th scope="col">New code<small>tok/s</small></th><th scope="col">Edited file, Python<small>tok/s</small></th><th scope="col">Edited file, C++<small>tok/s</small></th><th scope="col">Four at once<small>tok/s together</small></th><th scope="col">New document<small>first word after</small></th><th scope="col">Start<small>until ready</small></th><th scope="col">GPU memory<small>GiB</small></th><th scope="col">Disk<small>GB</small></th></tr>
         </thead>
         <tbody>
-          <tr data-model="qwen4"><th scope="row">Qwen4-35B-A3B</th><td>92</td><td data-rate="code">208</td><td data-rate="python">794</td><td data-rate="cpp">838</td><td>495</td><td>1.7&nbsp;s</td><td>25&nbsp;s</td><td>22.7</td><td>45.9</td></tr>
-          <tr data-model="abliterated"><th scope="row">Qwen4-35B-A3B abliterated</th><td>109</td><td data-rate="code">244</td><td data-rate="python">775</td><td data-rate="cpp">826</td><td>492</td><td>1.8&nbsp;s</td><td>20&nbsp;s</td><td>22.7</td><td>45.9</td></tr>
-          <tr data-model="muse"><th scope="row">Muse Glimmer&nbsp;1.5 30B</th><td>38</td><td data-rate="code">89</td><td data-rate="python">409</td><td data-rate="cpp">443</td><td>148</td><td>3.0&nbsp;s</td><td>13&nbsp;s</td><td>19.0</td><td>19.3</td></tr>
-          <tr data-model="mistral5"><th scope="row">Mistral&nbsp;5 Nano Preview</th><td>41</td><td data-rate="code">36</td><td data-rate="python">106</td><td data-rate="cpp">118</td><td>107</td><td>14.9&nbsp;s</td><td>17&nbsp;s</td><td>31.7</td><td>59.2</td></tr>
-          <tr data-model="cascade3"><th scope="row">Cascade-3&nbsp;30B A3B</th><td>75</td><td data-rate="code">87</td><td data-rate="python">523</td><td data-rate="cpp">640</td><td>225</td><td>1.9&nbsp;s</td><td>9&nbsp;s</td><td>20.0</td><td>19.7</td></tr>
+          <tr data-model="qwen4"><th scope="row">Qwen4-35B-A3B</th><td>@@QWEN4_ESSAY@@</td><td data-rate="code">@@QWEN4_CODE@@</td><td data-rate="python">@@QWEN4_PY@@</td><td data-rate="cpp">@@QWEN4_CPP@@</td><td>@@QWEN4_FOUR@@</td><td>@@QWEN4_COLD@@&nbsp;s</td><td>@@QWEN4_READY|round@@&nbsp;s</td><td>@@QWEN4_GPU_MIB|gib@@</td><td>45.9</td></tr>
+          <tr data-model="abliterated"><th scope="row">Qwen4-35B-A3B abliterated</th><td>@@ABL_ESSAY@@</td><td data-rate="code">@@ABL_CODE@@</td><td data-rate="python">@@ABL_PY@@</td><td data-rate="cpp">@@ABL_CPP@@</td><td>@@ABL_FOUR@@</td><td>@@ABL_COLD@@&nbsp;s</td><td>@@ABL_READY|round@@&nbsp;s</td><td>@@ABL_GPU_MIB|gib@@</td><td>45.9</td></tr>
+          <tr data-model="muse"><th scope="row">Muse Glimmer&nbsp;1.5 30B</th><td>@@MUSE_ESSAY@@</td><td data-rate="code">@@MUSE_CODE@@</td><td data-rate="python">@@MUSE_PY@@</td><td data-rate="cpp">@@MUSE_CPP@@</td><td>@@MUSE_FOUR@@</td><td>@@MUSE_COLD@@&nbsp;s</td><td>@@MUSE_READY|round@@&nbsp;s</td><td>@@MUSE_GPU_MIB|gib@@</td><td>19.3</td></tr>
+          <tr data-model="mistral5"><th scope="row">Mistral&nbsp;5 Nano Preview</th><td>@@M5_ESSAY@@</td><td data-rate="code">@@M5_CODE@@</td><td data-rate="python">@@M5_PY@@</td><td data-rate="cpp">@@M5_CPP@@</td><td>@@M5_FOUR@@</td><td>@@M5_COLD@@&nbsp;s</td><td>@@M5_READY|round@@&nbsp;s</td><td>@@M5_GPU_MIB|gib@@</td><td>59.2</td></tr>
+          <tr data-model="cascade3"><th scope="row">Cascade-3&nbsp;30B A3B</th><td>@@C3_ESSAY@@</td><td data-rate="code">@@C3_CODE@@</td><td data-rate="python">@@C3_PY@@</td><td data-rate="cpp">@@C3_CPP@@</td><td>@@C3_FOUR@@</td><td>@@C3_COLD@@&nbsp;s</td><td>@@C3_READY|round@@&nbsp;s</td><td>@@C3_GPU_MIB|gib@@</td><td>19.7</td></tr>
+          <tr data-model="qwen38"><th scope="row">Qwen3.8-27B</th><td>@@Q38_ESSAY@@</td><td data-rate="code">@@Q38_CODE@@</td><td data-rate="python">@@Q38_PY@@</td><td data-rate="cpp">@@Q38_CPP@@</td><td>@@Q38_FOUR@@</td><td>@@Q38_COLD@@&nbsp;s</td><td>@@Q38_READY|round@@&nbsp;s</td><td>@@Q38_GPU_MIB|gib@@</td><td>21.1</td></tr>
         </tbody>
       </table>
     </div>
     <div class="notes">
       <div>
         <h3>How it was measured</h3>
-        <p>HP OmniBook X 14 with 64&nbsp;GB of memory, of which the GPU's share is 36.5&nbsp;GiB. 22 December 2026, on AC power, with the settings the installer writes and thinking turned off in the request. Muse and Mistral&nbsp;5 have no off switch and still think briefly. One run each.</p>
-        <p>The edited files have about 200 lines and get three edits. The new document has about 8,500&nbsp;tokens.</p>
+        <p>HP OmniBook X 14 with 64&nbsp;GB of memory, of which the GPU's share is 36.5&nbsp;GiB. @@MEASURE_DATE@@, on AC power, with the settings the installer writes and thinking turned off in the request; Muse was set to <code>low</code>, and Mistral&nbsp;5 has no off switch and still thinks briefly. The mean of two runs each.</p>
+        <p>The edited files have about 200 lines and get three edits. The new document has about 8,500&nbsp;tokens. "GPU memory" is what a model needs; the two Qwen4 also keep a lookup table in memory that is free, up to 10.7&nbsp;GiB.</p>
       </div>
       <div>
         <h3>What to keep in mind</h3>
-        <p>With one run each, small differences mean little. The abliterated model is not the faster Qwen4: plain Qwen4 wrote an essay at 109&nbsp;tok/s and code at 233 the day before.</p>
-        <p>Cascade-3 did not return the edited files exactly: it changed a line nobody asked about in one and left out two edits in the other. The other four models returned both exactly.</p>
-        <p>The essay speed of Mistral&nbsp;5 moved between 41 and 56&nbsp;tok/s in several runs.</p>
+        <p>Small differences mean little. The two Qwen4 models do the same work, and with 1.2.0 the same one wrote an essay at 92&nbsp;tok/s on one day and at 109 the day before.</p>
+        <p>Cascade-3 did not return the edited files exactly: it changed a line nobody asked about in one and left out two edits in the other. The other models returned both exactly.</p>
       </div>
       <div>
         <h3>Power and CPU</h3>
-        <p>The GPU draws 35 to 42&nbsp;W while Qwen4 writes.</p>
-        <p>Writing keeps 0.3 to 0.65 of one CPU core busy with Qwen4, Muse and Cascade-3, and about 12 cores with Mistral&nbsp;5.</p>
+        <p>The GPU drew 35 to 42&nbsp;W while Qwen4 wrote, measured with 1.2.0.</p>
+        <p>Writing keeps less than one CPU core busy, and about @@M5_CORES@@ cores with Mistral&nbsp;5.</p>
       </div>
     </div>
   </div>
@@ -286,18 +291,18 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
   <div class="wrap">
     <div class="head">
       <h2>Choosing a model</h2>
-      <p>Start with Qwen4-35B-A3B. You can install several and add more later: one is loaded at a time, and a request loads the model it names in 7 to 17&nbsp;s.</p>
+      <p>Start with Qwen4-35B-A3B. You can install several and add more later: one is loaded at a time, and a request loads the model it names in @@SWAP@@&nbsp;s.</p>
     </div>
     <ul class="models">
       <li>
         <h3>Qwen4-35B-A3B <small>Qwen, the default</small></h3>
-        <p>Chat, coding and images. It writes code at 208&nbsp;tok/s and returns edited files the fastest of the five.</p>
+        <p>Chat, coding and images. It writes code at @@QWEN4_CODE@@&nbsp;tok/s and returns edited files the fastest of the six.</p>
         <dl><div><dt>Images</dt><dd>Yes</dd></div><div><dt>Context</dt><dd>262K or 1M</dd></div><div><dt>Disk</dt><dd>45.9&nbsp;GB</dd></div></dl>
       </li>
       <li>
         <h3>Qwen4 abliterated <small>Qwen, changed by SC117</small></h3>
         <p>The same model with fewer refusals. Beside the first it is a 4.2&nbsp;GB download.</p>
-        <dl><div><dt>Images</dt><dd>Yes</dd></div><div><dt>Context</dt><dd>262K or 1M</dd></div><div><dt>Disk</dt><dd>45.9&nbsp;GB</dd></div></dl>
+        <dl><div><dt>Images</dt><dd>Yes</dd></div><div><dt>Context</dt><dd>262K or 1M</dd></div><div><dt>Disk</dt><dd>45.9&nbsp;GB, or 34.4 beside the first</dd></div></dl>
       </li>
       <li>
         <h3>Muse Glimmer&nbsp;1.5 30B <small>Meta</small></h3>
@@ -306,13 +311,18 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       </li>
       <li>
         <h3>Mistral&nbsp;5 Nano Preview <small>Mistral AI</small></h3>
-        <p>The largest: 95B parameters, 7B active. It is larger than the laptop's memory: about half of its experts are read from RAM and the SSD while it runs, which makes it slower. It needs 15 to 19&nbsp;s for each screenshot.</p>
+        <p>The largest: 95B parameters, 7B active. It is larger than the laptop's memory: about half of its experts are read from RAM and the SSD while it runs, which makes it slower. It needs @@M5_PICTURE_RANGE@@&nbsp;s for each picture.</p>
         <dl><div><dt>Images</dt><dd>If turned on</dd></div><div><dt>Context</dt><dd>262K</dd></div><div><dt>Disk</dt><dd>59.2&nbsp;GB</dd></div></dl>
       </li>
       <li>
         <h3>Cascade-3&nbsp;30B A3B <small>NVIDIA, Nemotron-Labs</small></h3>
-        <p>Text only, ready 9&nbsp;s after the start. The installer downloads 63&nbsp;GB and converts it on your laptop in about 8&nbsp;minutes, which takes 85&nbsp;GB of disk meanwhile. Check the files it edits: in the test they were not exact.</p>
+        <p>Text only, ready 9&nbsp;s after the start. The installer downloads 63&nbsp;GB and converts it on your laptop in about 8&nbsp;minutes, which takes 85&nbsp;GB of disk meanwhile. Leave thinking on when it edits files, and check the result: in the tests not every file was exact.</p>
         <dl><div><dt>Images</dt><dd>No</dd></div><div><dt>Context</dt><dd>262K</dd></div><div><dt>Disk</dt><dd>19.7&nbsp;GB</dd></div></dl>
+      </li>
+      <li>
+        <h3>Qwen3.8-27B <small>Qwen</small></h3>
+        <p>A dense model, back in this version. It needs the largest share of memory for the GPU: 34.5&nbsp;GB, or 30&nbsp;GB with half the context.</p>
+        <dl><div><dt>Images</dt><dd>Yes</dd></div><div><dt>Context</dt><dd>262K</dd></div><div><dt>Disk</dt><dd>21.1&nbsp;GB</dd></div></dl>
       </li>
     </ul>
     <p class="after"><a class="link" href="models/">Compare the models in detail</a></p>
@@ -339,16 +349,16 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
             <li><b>Keep</b> Here an edit begins at the 42nd. 41 stay, the model writes its own, 22 go.</li>
             <li><b>Go on</b> After the edit the file matches again, and the next 64 are proposed.</li>
           </ol>
-          <figcaption>A drawn example, one block a token. How many fit depends on the text. Up to 64 are proposed for a request that runs alone; 16 when several run, and always at most 16 with Mistral&nbsp;5.</figcaption>
+          <figcaption>A drawn example, one block a token. How many fit depends on the text. Up to 64 are proposed for a request that runs alone; 16 when several run, and always at most 16 with Mistral&nbsp;5 and Qwen3.8-27B.</figcaption>
         </figure>
       </article>
       <article>
         <h3>It does not read twice</h3>
-        <p>What the model has read of a conversation is kept on the GPU, in RAM and on disk. A follow-up question in the same chat starts at once, because only the question is new. A document of 193,475&nbsp;tokens takes Qwen4 30.2&nbsp;s, once.</p>
+        <p>What the model has read of a conversation is kept on the GPU, in RAM and on disk. A follow-up question in the same chat starts at once, because only the question is new. A new chat about the same document goes on from a point near its end. A document of 193,475&nbsp;tokens takes Qwen4 @@QWEN4_LONG_193K@@&nbsp;s, once.</p>
         <figure class="how__figure">
-          <dl class="times">
-            <div style="--v:9.8"><dt>A 70,415-token document</dt><dd>9.8&nbsp;s</dd></div>
-            <div style="--v:.16"><dt>The next question about it</dt><dd>0.16&nbsp;s</dd></div>
+          <dl class="times" style="--max:@@QWEN4_LONG_70K@@">
+            <div style="--v:@@QWEN4_LONG_70K@@"><dt>A 70,415-token document</dt><dd>@@QWEN4_LONG_70K@@&nbsp;s</dd></div>
+            <div style="--v:@@QWEN4_LONG_70K_NEXT@@"><dt>The next question about it</dt><dd>@@QWEN4_LONG_70K_NEXT@@&nbsp;s</dd></div>
           </dl>
           <figcaption>Qwen4, time until the answer starts.</figcaption>
         </figure>
@@ -357,10 +367,10 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
         <h3>Four requests share each pass</h3>
         <p>A coding tool often asks several things at once. Up to four requests go through the model together. Each is slower than it would be alone, and all of them are done sooner than one after the other.</p>
         <figure class="how__figure">
-          <!-- One second of writing, ten tokens a block: 208 for one request, 495 / 4 = 123.75 for each of four. -->
+          <!-- One second of writing, ten tokens a block: one request, then a quarter of the four requests' speed for each. -->
           <dl class="second">
-            <div><dt>One code request</dt><dd>208&nbsp;tok/s</dd><dd aria-hidden="true"><span class="cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="part" style="--p:.8"></i></span></dd></div>
-            <div><dt>Four code requests</dt><dd>495&nbsp;tok/s together</dd><dd aria-hidden="true"><span class="cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="part" style="--p:.4"></i></span><span class="cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="part" style="--p:.4"></i></span><span class="cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="part" style="--p:.4"></i></span><span class="cells"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="part" style="--p:.4"></i></span></dd></div>
+            <div><dt>One code request</dt><dd>@@QWEN4_CODE@@&nbsp;tok/s</dd><dd aria-hidden="true"><span class="cells">@@QWEN4_CODE|cells@@</span></dd></div>
+            <div><dt>Four code requests</dt><dd>@@QWEN4_FOUR@@&nbsp;tok/s together</dd><dd aria-hidden="true"><span class="cells">@@QWEN4_FOUR|cells4@@</span><span class="cells">@@QWEN4_FOUR|cells4@@</span><span class="cells">@@QWEN4_FOUR|cells4@@</span><span class="cells">@@QWEN4_FOUR|cells4@@</span></dd></div>
           </dl>
           <figcaption>Qwen4, what is written in one second. One block is ten tokens.</figcaption>
         </figure>
@@ -368,7 +378,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       <article class="where">
         <div class="where__intro">
         <h3>Every part of the model sits where it fits</h3>
-        <p>GPU memory is the fastest place on the laptop, and a limited one. Most of these models are made of many small parts, called experts, and a token needs only a few of them. With Qwen4 and Cascade-3 all experts fit on the GPU. Mistral&nbsp;5 is too large for that: the experts used often stay on the GPU, others wait in RAM, and the rest is read from the SSD.</p>
+        <p>GPU memory is the fastest place on the laptop, and a limited one. Most of these models are made of many small parts, called experts, and a token needs only a few of them. With Qwen4 and Cascade-3 all experts fit on the GPU. Mistral&nbsp;5 is too large for that: the experts used often stay on the GPU, others wait in RAM, where the GPU reads them, and the rest comes from the SSD.</p>
         </div>
         <figure class="how__figure">
           <div class="where__pick">
@@ -385,19 +395,19 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
             <div class="layer gpu">
               <div><h4>GPU memory</h4><p>36.5&nbsp;GiB of this laptop's 64&nbsp;GB</p></div>
               <div>
-                <p data-of="qwen4">22.7&nbsp;GiB in use after the start, for all of its experts. Long conversations take more as they grow.</p>
-                <p data-of="muse">19.0&nbsp;GiB in use. Muse is dense: every token needs the whole model, so all of it is here.</p>
-                <p data-of="mistral5">31.7&nbsp;GiB in use, for about half of the experts: the ones used often.</p>
-                <p data-of="cascade3">20.0&nbsp;GiB in use. All of its experts and layers fit here.</p>
+                <p data-of="qwen4">@@QWEN4_GPU_MIB|gib@@&nbsp;GiB in use after the start, for all of its experts. While memory is free, a copy of its lookup table <i class="swatch"></i> is here too; it makes room when conversations grow.</p>
+                <p data-of="muse">@@MUSE_GPU_MIB|gib@@&nbsp;GiB in use. Muse is dense: every token needs the whole model, so all of it is here.</p>
+                <p data-of="mistral5">@@M5_GPU_MIB|gib@@&nbsp;GiB in use, for about half of the experts: the ones used often.</p>
+                <p data-of="cascade3">@@C3_GPU_MIB|gib@@&nbsp;GiB in use. All of its experts and layers fit here.</p>
                 <div class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
               </div>
             </div>
             <div class="layer ram">
               <div><h4>RAM</h4><p>The rest, shared with Windows and your programs</p></div>
               <div>
-                <p data-of="qwen4">No experts. The part that reads images (0.9&nbsp;GB) is here, and conversations wait here for your next question.</p>
+                <p data-of="qwen4">No experts. The part that reads images (0.9&nbsp;GB) comes here with your first picture, and conversations wait here for your next question.</p>
                 <p data-of="muse">No part of the model. Conversations wait here for your next question.</p>
-                <p data-of="mistral5">Experts used less often, read from here while it writes, and conversations that wait.</p>
+                <p data-of="mistral5">Experts used less often, which the GPU reads from here while it writes, and conversations that wait.</p>
                 <p data-of="cascade3">A small table of the model (0.7&nbsp;GB). Conversations wait here for your next question.</p>
                 <div class="cells shared" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
               </div>
@@ -424,21 +434,22 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
   <div class="wrap">
     <div class="head">
       <h2>Installation in four steps</h2>
-      <p>Two real installs took 12&nbsp;minutes (Qwen4 with the abliterated model) and 21&nbsp;minutes (Cascade-3, with its conversion).</p>
+      <p>Two real installs of 1.2.0 took 12&nbsp;minutes (Qwen4 with the abliterated model) and 21&nbsp;minutes (Cascade-3, with its conversion).</p>
     </div>
     <div class="install">
       <div>
       <ol class="steps">
-        <li><h3>Unzip the download</h3><p>Put it where you want to keep it, for example <code>C:\Emerald</code>.</p></li>
-        <li><h3>Open the installer</h3><p>In the unzipped folder, open <code>installer</code> and double-click <code>Install Emerald.cmd</code>. The programs are not code-signed, so Windows may say it protected your PC: choose More info, then Run anyway.</p></li>
+        <li><h3>Unzip the download</h3><p>Put it where you want to keep it, for example <code>C:\Emerald</code>, and not in a folder that OneDrive backs up.</p></li>
+        <li><h3>Open the installer</h3><p>In the unzipped folder, open <code>installer</code> and double-click <code>Install Emerald.cmd</code>. The programs are not code-signed, so Windows may say it protected your PC: choose More info, then Run anyway. With Smart App Control on, <a class="link" href="known-issues/#unsigned">Windows blocks the installer instead</a>.</p></li>
         <li><h3>Pick your models</h3><p>Press Enter for Qwen4, type <code>1,3</code> for two of them, or <code>all</code>.</p></li>
-        <li><h3>Start Emerald</h3><p>In the Start Menu, open the folder Emerald and click Start Emerald. Then open <code>http://127.0.0.1:8080/</code> in your browser to chat.</p></li>
+        <li><h3>Start Emerald</h3><p>In the Start Menu, open the folder Emerald and click Start Emerald. Then open the address the window shows, usually <code>http://127.0.0.1:8080/</code>, in your browser to chat.</p></li>
       </ol>
       <div class="safe">
         <h3>What it changes on your laptop</h3>
         <ul>
           <li>It needs no administrator rights.</li>
-          <li>It downloads Python, NVIDIA's cuBLAS library (147&nbsp;MB) and your models, and checks each against a pinned SHA-256.</li>
+          <li>It checks your computer first, and stops before the download when Emerald cannot run on it.</li>
+          <li>It downloads Python, NVIDIA's cuBLAS library (147&nbsp;MB) and your models, and FFmpeg (57&nbsp;MB) if you ask for video.</li>
           <li>The models run on the laptop, and the server listens on 127.0.0.1 unless you change it. There is no account.</li>
           <li>Uninstall Emerald is in the Start Menu. It asks before it deletes models.</li>
         </ul>
@@ -448,10 +459,10 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       <figure class="screen" aria-label="The model menu of the installer">
         <figcaption><span>Install Emerald.cmd</span></figcaption>
         <pre><code><span class="go">Emerald installer</span>
-  folder: C:\Emerald\emerald-v1.2.0-windows-arm64
+  folder: C:\Emerald\emerald-v1.3.0-windows-arm64
 
 <span class="hi">Select which tested models to install for Emerald:</span>
-<span class="item">[1] Qwen4-35B-A3B (Standard NVFP4)</span><span class="sub">Size: 34.4&nbsp;GB, plus 11.5&nbsp;GB written at the first start  |  DeskDive: YES</span><span class="sub dim">35B-A3B MoE - fast default chat &amp; coding, image input, 262K ctx or 1M</span><span class="item">[2] Qwen4-35B-A3B Abliterated (SC117 NVFP4)</span><span class="sub dim">...</span><span class="item">[3] Muse Glimmer 1.5 30B (Meta NVFP4)</span><span class="sub dim">...</span><span class="item">[4] Mistral 5 Nano Preview 95B-A7B (MXFP4)</span><span class="sub dim">...</span><span class="item">[5] Nemotron-Labs Cascade-3 30B A3B (NVFP4, local convert)</span><span class="sub dim">...</span>
+<span class="item">[1] Qwen4-35B-A3B (Standard NVFP4)</span><span class="sub">Size: 34.4&nbsp;GB, plus 11.5&nbsp;GB written at the first start  |  DeskDive: YES</span><span class="sub dim">35B-A3B MoE - fast default chat &amp; coding, image input, 262K ctx or 1M</span><span class="item">[2] Qwen4-35B-A3B Abliterated (SC117 NVFP4)</span><span class="sub dim">...</span><span class="item">[3] Muse Glimmer 1.5 30B (Meta NVFP4)</span><span class="sub dim">...</span><span class="item">[4] Mistral 5 Nano Preview 95B-A7B (MXFP4)</span><span class="sub dim">...</span><span class="item">[5] Nemotron-Labs Cascade-3 30B A3B (NVFP4, local convert)</span><span class="sub dim">...</span><span class="item">[6] Qwen3.8-27B (QUASAR NVFP4)</span><span class="sub dim">...</span>
 Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models.
 Models to install [default: 1 (Qwen4-35B-A3B)]: <b>1,3</b><i class="caret"></i></code></pre>
       </figure>
@@ -486,7 +497,7 @@ Models to install [default: 1 (Qwen4-35B-A3B)]: <b>1,3</b><i class="caret"></i><
         <div><dt>OpenAI's API</dt><dd><code>http://127.0.0.1:8080/v1</code></dd></div>
         <div><dt>Anthropic's API</dt><dd><code>http://127.0.0.1:8080</code></dd></div>
         <div><dt>Chat in the browser</dt><dd><code>http://127.0.0.1:8080/</code></dd></div>
-        <div><dt>Model names</dt><dd><code>Qwen4-35B-A3B</code> <code>Qwen4-35B-A3B-abliterated</code> <code>Muse-Glimmer-1.5-30B</code> <code>Mistral-5-Nano-Preview</code> <code>Nemotron-Labs-Cascade-3-30B-A3B</code></dd></div>
+        <div><dt>Model names</dt><dd><code>Qwen4-35B-A3B</code> <code>Qwen4-35B-A3B-abliterated</code> <code>Muse-Glimmer-1.5-30B</code> <code>Mistral-5-Nano-Preview</code> <code>Nemotron-Labs-Cascade-3-30B-A3B</code> <code>Qwen3.8-27B</code></dd></div>
         <div><dt>Thinking</dt><dd>The three examples turn it off, as in the measurements. Leave out <code>reasoning_effort</code> to let the model think first.</dd></div>
       </dl>
       <div class="codes">
@@ -553,25 +564,25 @@ for part in answer:
   <div class="wrap state">
     <div>
       <h2>Known issues</h2>
-      <p>The first of the faults we are fixing now. The full list also has the limits of 1.2.0 and what has not been tested.</p>
+      <p>Four of the faults that come next. The full list also has the limits of 1.3.0 and what has not been tested.</p>
       <!-- known-issues-top:start -->
 <ul class="ki-top">
-  <li><a href="known-issues/#memory-limit">Emerald can fail to load, or stop, when Windows runs out of RAM plus page file</a><p>Windows counts GPU memory against RAM plus page file. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load, or the engine may stop while it reads a saved conversation from the SSD. The installer does not check the page file. The stop was found by reading the code.</p></li>
-  <li><a href="known-issues/#installed-despite-failure">The installer says &quot;Emerald is installed&quot; even when its own checks failed</a><p>The check of driver, GPU and configuration runs after the models are downloaded. If it fails you get a yellow warning, and then still the green last line. A driver that is too old is found only at that point.</p></li>
-  <li><a href="known-issues/#small-gpu-share">The installer does not say whether a model fits your GPU&#x27;s share of memory</a><p>Muse and Cascade-3 have to fit into GPU memory whole (19.0 and 20.0 GiB on our laptop). With a 16 GB share both would be refused, but only at the first start, after the download.</p></li>
-  <li><a href="known-issues/#cut-tool-call">A tool call cut off by the token limit can arrive as raw text or without its arguments</a><p>When <code>max_tokens</code> ends a reply inside a tool call, the unfinished call is sent as answer text, or with empty arguments. The reply&#x27;s <code>finish_reason</code> is <code>length</code>.</p></li>
+  <li><a href="known-issues/#memory-limit">Emerald can still stop when Windows runs out of RAM plus page file</a><p>Windows counts GPU memory against RAM plus page file. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load. A refusal while Emerald saves a conversation or reads a picture no longer stops it, but one in the reply&#x27;s own work still ends the engine, which is then started again. We tested this with simulated refusals only.</p></li>
+  <li><a href="known-issues/#cascade3-booleans">Cascade-3 sends yes and no to a tool as text</a><p>The model writes <code>True</code> and <code>False</code>, and the server passes them on as the texts <code>&quot;True&quot;</code> and <code>&quot;False&quot;</code> instead of <code>true</code> and <code>false</code>. A program that checks the arguments can refuse the call.</p></li>
+  <li><a href="known-issues/#old-picture">An unreadable video or document earlier in a chat makes every later message fail</a><p>An old picture that can no longer be read is now left out with a note. For videos and documents the server still refuses every new message (read in the code). A model without image input refuses every message of a chat that holds a picture.</p></li>
+  <li><a href="known-issues/#qwen38-27b-conversations">Qwen3.8-27B reads a very long conversation again when it had to leave GPU memory</a><p>A conversation of that size is too large for the queue that writes to the disk, so it is dropped when another one needs its place. The next question reads all of it again: 241 seconds for 246,000 tokens.</p></li>
 </ul>
 <!-- known-issues-top:end -->
       <p class="after"><a class="link" href="known-issues/">See all known issues</a> <a class="link" href="https://github.com/BenGoldfeder17/Emerald/issues">Report a problem</a></p>
     </div>
     <div>
-      <h2>Tests of 1.2.0</h2>
+      <h2>Tests of 1.3.0</h2>
       <p>All on the laptop of the measurements.</p>
       <ul class="tests">
-        <li><b>Same text as 1.0.0.</b> Qwen4 gave it in 13 of 13 requests.</li>
-        <li><b>Four at once.</b> At temperature&nbsp;0, four requests give the text each gives alone, on every model but Mistral&nbsp;5. That one does not repeat its wording exactly.</li>
-        <li><b>Long documents.</b> Three conversations of 193,475&nbsp;tokens answered together with Qwen4. With the 1M preset, it read 949,417&nbsp;tokens in 204&nbsp;s; that was measured a day earlier, on the build before the last fixes.</li>
-        <li><b>The installer.</b> 197 checks and two real installs.</li>
+        <li><b>Same text as 1.2.0.</b> Qwen4 and Cascade-3 gave it in @@TEXT_SAME@@ requests. The others are held to a JSON schema, which the models now read. Muse and Mistral&nbsp;5 word most replies differently.</li>
+        <li><b>Four at once.</b> At temperature&nbsp;0, four requests gave the text each gives alone, on @@TEXT_BUSY@@, also while other programs kept the CPU busy.</li>
+        <li><b>Long documents.</b> Three conversations of 193,000&nbsp;tokens answered together with Qwen4 in @@QWEN4_THREE_193K@@&nbsp;s. With the 1M setting, 1.2.0 read 949,417&nbsp;tokens in 204&nbsp;s.</li>
+        <li><b>The programs and the installer.</b> @@PYTEST_SERVE@@ tests of the server, @@PYTEST_TOOLS@@ of the tools and @@INSTALLER_CHECKS@@ checks of the installer, none failed.</li>
       </ul>
     </div>
   </div>
@@ -593,14 +604,14 @@ for part in answer:
 <footer class="foot">
   <div class="wrap">
     <div class="foot__get">
-      <h2>Emerald&nbsp;1.2.0 for Windows 11 on Arm</h2>
-      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.2.0/emerald-v1.2.0-windows-arm64.zip"><span>Download Emerald&nbsp;1.2.0</span></a>
+      <h2>Emerald&nbsp;1.3.0 for Windows 11 on Arm</h2>
+      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.0/emerald-v1.3.0-windows-arm64.zip"><span>Download Emerald&nbsp;1.3.0</span></a>
     </div>
     <nav class="foot__links" aria-label="Footer">
       <a href="install/">Install guide</a>
       <a href="models/">Models</a>
       <a href="known-issues/">Known issues</a>
-      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.2.0">Release notes</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0">Release notes</a>
       <a href="https://github.com/BenGoldfeder17/Emerald">Source on GitHub</a>
       <a href="https://github.com/BenGoldfeder17/Emerald/discussions">Questions</a>
     </nav>

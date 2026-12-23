@@ -2,7 +2,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Share an Emerald benchmark run on RTX Spark N1X or other Blackwell hardware. Keep the summary fields short so your row fits cleanly in the [main-page table](https://github.com/BenGoldfeder17/Emerald#recent-benchmarks) and [`BENCHMARKS.md`](https://github.com/BenGoldfeder17/Emerald/blob/main/BENCHMARKS.md), and put full tables or config files in the notes box below.
+        Share an Emerald benchmark run on RTX Spark N1X or other Blackwell hardware. Keep the summary fields short so your row fits cleanly in the [main-page table](https://github.com/BenGoldfeder17/Emerald#recent-benchmarks) and [`BENCHMARKS.md`](https://github.com/BenGoldfeder17/Emerald/blob/main/BENCHMARKS.md), and put full tables or config files in the notes box below. A further run can go into a reply: paste its COMMUNITY ROW as a json code block and it gets a line of its own.
 
   - type: input
     id: hardware
@@ -17,8 +17,8 @@ body:
     id: build
     attributes:
       label: Emerald build
-      description: "Release version or short commit/variant."
-      placeholder: "1.0.0"
+      description: "Emerald release version or short commit/variant."
+      placeholder: "1.3.0"
     validations:
       required: true
 
@@ -35,7 +35,7 @@ body:
     id: results
     attributes:
       label: Headline results
-      description: "Short tok/s summary (solo decode, 4-slot, prefill). Optional if pasting a basalt-bench --community JSON block below."
+      description: "Short tok/s summary (solo decode, 4-slot, prefill). Leave it empty if you paste a basalt-bench --community row below: the table takes the speeds from the newest row."
       placeholder: "87–92 essay, 190–204 code, 368 (4×), 6,321 prefill"
     validations:
       required: false
