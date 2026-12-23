@@ -1,18 +1,35 @@
 // tests/vision/host_weights_test.cpp - an image encoder's weights read at the first picture (basalt/vision/host_weights.hpp):
 // the bytes are the file's, whole or part by part, and they go back and come again (CPU only; ordinary memory stands in for
-// the page-locked).
+// the page-locked). A host that refuses an allocation on the way, and a file that is deleted or replaced, change none of that.
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/platform/refused.hpp"
 #include "basalt/vision/host_weights.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <new>
 #include <string>
 #include <vector>
 
 using namespace basalt::vision;
+
+namespace {
+std::atomic<long> g_left{-1};   // small allocations until one is refused (-1: none is)
+}
+
+void* operator new(std::size_t n) {
+    long left = g_left.load();
+    while (left >= 0 && !g_left.compare_exchange_weak(left, left - 1)) {}
+    void* const p = left == 0 ? nullptr : std::malloc(n ? n : 1);
+    if (p == nullptr) throw std::bad_alloc();
+    return p;
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -23,10 +40,12 @@ int g_fail = 0;
     } while (0)
 
 size_t g_refuse_from = SIZE_MAX;   // a block this large is refused
+long g_refuse_after = -1;          // with the block taken: this many small allocations, and the next one is refused
 int g_blocks = 0;
 const HostMemorySource kMemory{[](size_t n) -> void* {
                                    if (n >= g_refuse_from) return nullptr;
                                    ++g_blocks;
+                                   g_left = g_refuse_after;
                                    return std::malloc(n);
                                },
                                [](void* p) {
@@ -120,6 +139,48 @@ int main() {
         CHECK(w.open(err) && !w.held());
         w.close();
         basalt::platform::set_ram_reserve(0);
+    }
+    // The commit charge runs out once the block is there: that picture is refused, and the next one gets the file's weights.
+    bool through = false;
+    int refused = 0;
+    for (long at = 0; !through && at < 100; ++at) {
+        HostWeights w(kMemory);
+        plan(w, path, want);
+        bool ok = false;
+        err.clear();
+        g_refuse_after = at;
+        const bool ran = basalt::platform::with_host_memory([&] { ok = w.open(err); });
+        g_refuse_after = -1;
+        through = g_left.exchange(-1) >= 0;   // fewer allocations than that
+        refused += !ran || !ok;
+        CHECK(ran && ok ? w.held() : !w.held() && g_blocks == 0);
+        err.clear();
+        CHECK(w.open(err) && w.held() && g_blocks == 1);
+        for (int p = 0; p <= kLayers; ++p) CHECK(same(w.part(p, 0, err), want[(size_t) p], p == 0));
+    }
+    CHECK(through && refused > 0 && g_blocks == 0);
+    {   // the pack is deleted while the server runs, and another file takes its name: the pictures read the one of the start
+        HostWeights w(kMemory);
+        plan(w, path, want);
+        CHECK(w.hold(err) && same(w.part(1, 0, err), want[1], false));
+        w.release();
+        const std::string kept = path + ".kept";
+        CHECK(std::filesystem::copy_file(path, kept, std::filesystem::copy_options::overwrite_existing));
+        CHECK(std::filesystem::remove(path));
+        CHECK(w.hold(err) && same(w.part(2, 0, err), want[2], false));
+        w.release();
+        std::FILE* f = basalt::platform::open_file_utf8(path, "wb");
+        const std::vector<uint8_t> other(bytes, 0x22);
+        CHECK(f != nullptr && std::fwrite(other.data(), 1, other.size(), f) == other.size());
+        if (f) std::fclose(f);
+        CHECK(w.hold(err) && same(w.part(3, 0, err), want[3], false));
+        w.release();
+        g_refuse_from = (size_t) w.bytes();   // and part by part
+        CHECK(w.open(err) && !w.held() && same(w.part(2, 0, err), want[2], false));
+        w.close();
+        g_refuse_from = SIZE_MAX;
+        std::filesystem::remove(path);
+        std::filesystem::rename(kept, path);
     }
     std::filesystem::resize_file(path, 5000 + kLayer);   // a file cut short
     {
