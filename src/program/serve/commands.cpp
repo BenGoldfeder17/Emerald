@@ -323,7 +323,10 @@ Flow Runtime::dispatch() {
             }
             void model(bool down, std::string& err, std::string& reply) {
                 const BusyScope busy_scope(down ? "sleep" : "wake");
-                if (down) rt.shed_park_pool();
+                if (down) {
+                    rt.shed_park_pool();
+                    (void) rt.release_unused();   // (checkpoint blocks and image weights come back when they are needed)
+                }
                 rt.sleep_command(down, err, reply);
             }
             // asleep, the driver holds the engine's GPU state in RAM until the wake: the RAM guard judges no reading
