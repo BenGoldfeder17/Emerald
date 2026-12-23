@@ -178,14 +178,37 @@ void fixture(const std::string& clip) {
     long long got[3] = {0, 0, 0};
     for (size_t i = 0; i < v.frames.size(); ++i) got[i % 3] += v.frames[i];
     const long long px = (long long) v.frames.size() / 3;
+    // swscale's Arm conversion to RGB rounds where x86's cuts off: measured with FFmpeg 8.1 and 9.1, a channel's mean is up
+    // to 0.32 of a step above the reference, which was decoded on x86 (the exact conversion is 0.51 above it)
+#if defined(_M_ARM64) || defined(__aarch64__)
+    const long long most = px * 2 / 5;
+#else
+    const long long most = px / 50;
+#endif
     bool close = true;
-    for (int c = 0; c < 3; ++c) close &= std::llabs(got[c] - want[c]) <= px / 50;
+    for (int c = 0; c < 3; ++c) close &= std::llabs(got[c] - want[c]) <= most;
     check(close, "the decoded pixels are the reference's (channel sums " + std::to_string(got[0]) + "," +
                      std::to_string(got[1]) + "," + std::to_string(got[2]) + ")");
     Video bad;
     check(!read_video(clip + ".missing", VideoOptions{}, bad, err) && !err.empty(), "a missing file is refused with a reason");
     check(read_video(clip, VideoOptions{}, v, err) && v.groups() == 3 && err.empty(), "the clip decodes after a refusal left its reason");
     uploads(clip);
+    // Two 3 s browser recordings beside it: no frame count and no frame rate, and in the second no length either. Their
+    // frames are counted and the rate is what their times say.
+    for (const char* name : {"recording.webm", "recording_slices.webm"}) {
+        const std::string rec = clip.substr(0, clip.find_last_of("/\\") + 1) + name;
+        err.clear();
+        const bool decoded = read_video(rec, VideoOptions{}, v, err);
+        check(decoded, std::string(name) + " decodes" + (err.empty() ? "" : ": " + err));
+        if (!decoded) continue;
+        const std::vector<double> t = group_times(v.indices, v.fps);
+        check(v.total > 60 && v.total < 110 && v.fps > 20 && v.fps < 35, std::string(name) + ": " + std::to_string(v.total) + " frames at " + std::to_string(v.fps));
+        check(v.groups() == 3 && v.indices.back() == v.total - 1 && t.back() > 2.5 && t.back() < 3.3, std::string(name) + ": sampled to its end");
+        VideoOptions two;
+        two.max_seconds = 2;
+        const bool refused = !read_video(rec, two, bad, err);
+        check(refused && err.find("the limit is 2 s") != std::string::npos, std::string(name) + " is refused past the length limit: " + err);
+    }
 }
 
 // Parity with a reference dump: sampling and canvas exact, pixels within one uint8 step after normalisation.
