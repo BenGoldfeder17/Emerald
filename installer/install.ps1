@@ -9,6 +9,7 @@
 #   install.ps1 -HomeModel muse                         the model that is loaded at the start and answers unnamed requests
 #   install.ps1 -Context 1m                             1M context for Qwen4, Qwen4 abliterated or Muse (262k goes back)
 #   install.ps1 -Vision / -NoVision                     image input on or off
+#   install.ps1 -WithVideo                              video input: fetches FFmpeg's libraries (video.ps1)
 #   install.ps1 -DiskCacheGiB 32                        conversation cache on disk, per model
 #   install.ps1 -ResetConfig                            write the config anew, without the changes made by hand
 #   install.ps1 -Verify                                 hash the model packs again (minutes)
@@ -33,6 +34,7 @@ param(
     [ValidateSet("", "262k", "1m")][string]$Context = "",
     [switch]$Vision,
     [switch]$NoVision,
+    [switch]$WithVideo,
     [ValidateRange(0, 4096)][int]$DiskCacheGiB = 0,
     [switch]$DeskDive,
     [switch]$NoDeskDive,
@@ -92,27 +94,13 @@ if (-not (Test-Path -LiteralPath $exe)) {
 if ($DeskDive -and $NoDeskDive) { Stop-Install "Do not pass both -DeskDive and -NoDeskDive." }
 if ($NoDeskDive -and ($DeskDiveModel -or $DeskDiveMode)) { Stop-Install "-DeskDiveModel and -DeskDiveMode turn DeskDive on; do not pass them with -NoDeskDive." }
 if ($Vision -and $NoVision) { Stop-Install "Do not pass both -Vision and -NoVision." }
+if ($WithVideo -and $NoVision) { Stop-Install "-WithVideo needs image input; do not pass it with -NoVision." }
 if ($DeskDiveModel -or $DeskDiveMode) { $DeskDive = $true }
 if ($Source -and -not (Test-Path -LiteralPath $Source)) { Stop-Install "-Source '$Source' does not exist. Nothing was changed." }
 if ($Link -and -not $Source) { Say-Warn "-Link does nothing without -Source." }
 
 # ---------------------------------------------------------------- hub check only
-if ($CheckModelOnHub) {
-    $allOk = $true
-    foreach ($m in $script:ModelCatalog) {
-        if ($m.Kind -ne "pack") { continue }
-        $url = "https://huggingface.co/$($m.Repo)/resolve/$($m.Revision)/$($m.FileName)"
-        Say-Do "checking $($m.FileName) at $($m.Repo) @ $($m.Revision.Substring(0,8))"
-        $req = [Net.HttpWebRequest]::Create($url)
-        $req.Method = "HEAD"; $req.UserAgent = "emerald-installer"; $req.AllowAutoRedirect = $true; if ((Get-ProxyRoute) -ne $null) { $req.Proxy = $script:ProxyRoute }
-        $resp = $req.GetResponse()
-        $len = $resp.ContentLength
-        $resp.Close()
-        if ($len -eq $m.Size) { Say-Ok ("{0}: {1} bytes matches" -f $m.Key, $len) }
-        else { Say-Fail ("{0}: expected {1}, Hub reported {2}" -f $m.Key, $m.Size, $len); $allOk = $false }
-    }
-    if ($allOk) { exit 0 } else { exit 1 }
-}
+if ($CheckModelOnHub) { exit (Test-Hub) }
 
 # ---------------------------------------------------------------- what is installed now
 $state = Get-StateInfo
@@ -350,6 +338,7 @@ if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $
             $a = Read-Host "Image input for $(Get-ServedName $s) (takes $($s.Model.VisionCost))? $yn"
             if ($a -match '^\s*[yYnN]') { $askedVision[$s.Model.Key] = ($a -match '^\s*[yY]') }
         }
+        Read-VideoAnswer
         $a = ([string](Read-Host "Conversation cache on disk in GiB, per model [default: $(if ($diskGiB) { $diskGiB } else { "$($script:DefaultDiskGiB), 32 with Qwen4 at 1m" })]")).Trim()
         if ($a) {
             if ($a -notmatch '^\d{1,4}$' -or [int]$a -lt 1) { Stop-Install "Unrecognized size '$a': a whole number of GiB. Nothing was changed." }
@@ -371,6 +360,7 @@ foreach ($s in $targets) {
         else { $s.Vision = $v; $s.Forced += Get-VisionKeys $s }
     }
 }
+Set-VideoTargets
 if ($deskDiveItem -ne $null -and $NoVision -and $targets.Contains($deskDiveItem)) { Say-Warn "DeskDive needs image input on $(Get-ServedName $deskDiveItem), so it stays on there." }
 if ($DiskCacheGiB -gt 0) { $diskGiB = $DiskCacheGiB }
 $diskCache = $diskGiB
@@ -572,6 +562,7 @@ else {
         Remove-Item -LiteralPath $zip -Force
     }
 }
+Install-Video      # video.ps1
 
 # ---------------------------------------------------------------- 3. python
 Write-Host ""
@@ -993,4 +984,5 @@ if ($enableDeskDive) {
     Write-Host "  Moving the mouse or pressing any key pauses it; Esc twice stops it."
     Write-DeskDiveModes "  "
 }
+Show-VideoResult
 exit 0

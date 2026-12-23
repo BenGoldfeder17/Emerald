@@ -2,6 +2,25 @@
 # They read install.ps1's variables: $root, $modelsDir, $ps, $served (the models of the new config), $generated (the config
 # the installer wrote last), $deskDiveItem, $q4 and $q4Path (the standard Qwen4 and its place in models\), $Source.
 . (Join-Path $PSScriptRoot "proxy.ps1")      # how the downloads get through a proxy
+. (Join-Path $PSScriptRoot "video.ps1")      # FFmpeg's libraries for video input
+
+# -CheckModelOnHub: whether what the installer downloads is still there with the expected size. Returns the exit code.
+function Test-Hub {
+    $want = @($script:ModelCatalog | Where-Object { $_.Kind -eq "pack" } | ForEach-Object { @{ Name = $_.Key; Url = "https://huggingface.co/$($_.Repo)/resolve/$($_.Revision)/$($_.FileName)"; Size = $_.Size } })
+    $want += @{ Name = "FFmpeg (-WithVideo)"; Url = $script:FFmpeg.Url; Size = $script:FFmpeg.Size }
+    $bad = 0
+    foreach ($w in $want) {
+        Say-Do "checking $($w.Url)"
+        try {
+            $req = [Net.HttpWebRequest]::Create($w.Url)
+            $req.Method = "HEAD"; $req.UserAgent = "emerald-installer"; $req.AllowAutoRedirect = $true; if ((Get-ProxyRoute) -ne $null) { $req.Proxy = $script:ProxyRoute }
+            $resp = $req.GetResponse(); $len = $resp.ContentLength; $resp.Close()
+        } catch { Say-Fail "$($w.Name): $($_.Exception.Message)"; $bad++; continue }
+        if ($len -eq $w.Size) { Say-Ok ("{0}: {1} bytes matches" -f $w.Name, $len) }
+        else { Say-Fail ("{0}: expected {1}, the server reported {2}" -f $w.Name, $w.Size, $len); $bad++ }
+    }
+    return [int]($bad -gt 0)
+}
 
 # ---------------------------------------------------------------- models and their entries
 function Get-ModelByFile([string]$PathText) {
