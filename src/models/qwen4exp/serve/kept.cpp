@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/kept.cpp - the running states a prompt read keeps on its way for the tail checkpoints
 // (--prompt-cache-tail, --prompt-cache-every): their points, their device memory and what a checkpoint takes from them.
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/lent_memory.hpp"
 #include "engine.hpp"
 #include "tail_points.hpp"
 
@@ -43,6 +44,7 @@ void Engine::kept_take(int64_t a, int64_t n) {
     const uint64_t room = free_b > floor ? (free_b - floor) / bytes : 0;
     if (room < want.size()) want.erase(want.begin(), want.end() - (std::ptrdiff_t) room);
     if (want.empty()) return;
+    basalt::core::device_memory_wanted(want.size() * bytes);   // (what the n-gram table holds of the card counts as free above)
     if (cudaMalloc(&kept_mem_, want.size() * bytes) != cudaSuccess) {
         (void) cudaGetLastError();
         kept_mem_ = nullptr;

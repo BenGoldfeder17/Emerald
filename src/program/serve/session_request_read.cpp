@@ -338,7 +338,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.images = spans.data();
             pr.n_images = (int) spans.size();
             pr.others = rt_.batch_running();
-            keep_in(pr, end);
+            if (rt_.session().prefill_keep_rows() > 0) keep_in(pr, end);   // a model that keeps states in a part with pictures
             open_turns(pr, 4);
             {
                 const basalt::core::trace::Scope cs(basalt::core::trace::Site::prefill_chunk);
