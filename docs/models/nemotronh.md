@@ -99,7 +99,8 @@ Against NVIDIA's BF16 checkpoint (a forward pass over it in FP32, a layer at a t
 | Text | Texts, tokens each | Rows | mean KLD | same top-1 |
 |---|---|---:|---:|---:|
 | Files returned with edits (the right file) | 4 of 4,685-6,046 | 10,498 | 0.0003 | 100.0% |
-| Replies the pack wrote: essay, code, table, JSON | 4 of 343-1,342 | 3,213 | 0.019 | 97.1% |
+| An essay the pack wrote | 1 of 654 | 615 | 0.075 | 88.9% |
+| Code, a table and JSON the pack wrote | 3 of 343-1,342 | 2,598 | 0.005 | 99.1% (98.3%, 99.9%, 98.1%) |
 | Source code | 2 of 4,096 and 16,384 | 6,142 | 0.069 | 90.7% |
 | Prose and documentation | 3 of 2,048-16,384 | 7,165 | 0.108 | 82.7% |
 
@@ -107,8 +108,8 @@ Against NVIDIA's BF16 checkpoint (a forward pass over it in FP32, a layer at a t
 - `--kv int8` is as good as `fp16` on the same rows (-0.0016 +- 0.0013). `fp8` was measured on short texts only: +0.0136 +- 0.0025.
 - 1.2.0 stated 0.088 and 86.8%, from 1,758 positions of 12 texts of at most 161 tokens. Most of those were pieces of plain text, where every
   model is unsure of the next word. The same measurement gives the same numbers today.
-- The replies were written by the pack itself, which flatters it, and none of this compares with the [quality suite](../precision/quality-suite.md) of the
-  other models, whose replies the BF16 model wrote.
+- An essay is nearly as hard as plain text; code, tables and JSON are not. The pack wrote these four replies itself, which flatters it.
+  None of this compares with the [quality suite](../precision/quality-suite.md) of the other models, whose replies the BF16 model wrote.
 
 Where the loss comes from, each part rounded alone in the FP32 reference (10,387 rows of six of these texts; the parts do not add up):
 
@@ -123,11 +124,23 @@ Where the loss comes from, each part rounded alone in the FP32 reference (10,387
 | Activations of the decode windows (int8, BF16), weights unrounded | 0.003 |
 | For comparison: the model run in BF16 throughout instead of FP32 | 0.003 |
 
-- The engine adds nothing of its own: on these rows its decode windows are within 0.009 KLD of the pack's weights computed in FP32 with the
+- The engine's decode windows add nothing of their own: on these rows they are within 0.009 KLD of the pack's weights computed in FP32 with the
   same rounding of activations. The user's part of a chat, which no model writes, reacts far more to any rounding: on the 3,103 tokens of
   an edit request BF16 instead of FP32 already costs 0.065, the pack 0.20 to 0.21 and the engine 0.22.
-- The prompt path rounds the dense products' activations to 8 bits a row. On plain text that adds 0.016 (prose) and 0.004 (code) to the rows after
-  the prompt, on the edits and replies nothing. The same rounding in the FP32 reference gives the same loss, so it is the price of the format.
+- The prompt path rounds the dense products' activations to 8 bits a row. For the rows after the prompt that means, against the decode windows
+  alone, and with the same rounding done in the FP32 reference:
+
+  | Text | Windows only | Prompt path, then windows | The same rounding in the reference |
+  |---|---:|---:|---:|
+  | Documentation, 4,096 tokens | 0.086 | 0.134 | 0.136 |
+  | Python, 4,096 | 0.059 | 0.091 | 0.072 |
+  | C++, 16,384 | 0.068 | 0.058 | 0.059 |
+  | Prose, 2,048 | 0.074 | 0.080 | 0.087 |
+  | Prose, 16,384 | 0.100 | 0.102 | not computed |
+  | Edits and replies | 0.005 | 0.005 | not computed |
+
+  So the format explains the documentation, C++ and prose, but not the Python text: there the engine loses 0.019 +- 0.002 more than the
+  reference, all along the text. We have not found the cause.
 - One of the 2,944 experts, number 108 of layer 6, causes 40 to 50% of the loss on plain text that does not start with the chat
   template. Its error on the first tokens of a text stays with the whole text. Rounded again against the inputs it sees (same format and
   size), it brings prose, documentation and Python code from 0.078 to 0.042 and from 85.7% to 89.4%, in the FP32 reference (10,240
