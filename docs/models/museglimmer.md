@@ -169,12 +169,26 @@ with fp16 cells), or two 16 GB cards for the pack.
 
 ## Chat
 
-The dialect (`serve/models/museglimmer.py`) renders the checkpoint's template, its `Current date` line included. A reply
+The dialect (`serve/models/museglimmer.py`) renders the checkpoint's template, its `Current date` line included, except
+that `<|`, `<image>` and `<video>` inside a text stay as written (the template puts a space in them). The template's other
+change to your words stays: in the first system message, "reasoning effort" is written as "reasoning strength". A reply's
+framing tokens are read by id, so a reply that writes `<|eom|>` or `<|eot|>` as text keeps it. A reply
 is addressed: `<|start|>assistant to=self<|message|>` holds reasoning, `to=user` the answer, `to=commentary` an update,
 and `to=NAME` a call of tool NAME written as `<atem:function_calls>`, `<atem:invoke name="...">` and
 `<atem:parameter name="...">` blocks; the parser turns them into JSON arguments, a parameter the tool's schema types as
-other than a string read as JSON. Reasoning effort `low`, `medium`, `high` and `xhigh` (8, 32, 256 and 512 in the template); `max`
-is `xhigh`, `none` and `minimal` are `low`, and a number picks the nearest.
+other than a string read as JSON. The schema of a `json_schema` response format is stated in the system message, as the template
+writes it. Reasoning effort `low`, `medium`, `high` and `xhigh` (8, 32, 256 and 512 in the template); `max`
+is `xhigh`, `none` and `minimal` turn the thinking off ([below](#presets-for-the-rtx-spark-n1x-emerald)), and a number picks the nearest.
+
+A JSON response format holds the answer's message: the model reasons before it as always, with tools offered it may call one
+instead, and an update it writes first is returned with the reasoning, so the content is the JSON value alone. On ten short
+texts with five schemas whose descriptions carry units, formats and codes (N1X, temperature 0, effort `low`), 7 of 50 values were
+as described with the schema enforced and not stated, 38 with it stated and the JSON written at once, and 50 with it stated and
+the model reasoning first (149 tokens a reply in place of 37).
+
+A system message after the first is a system turn in its place, as the template writes it. Of 24 replies (12 conversations whose
+instructions change, before or after the last question; N1X, temperature 0, effort `low`), 19 followed the change as a system turn
+and 16 as a user turn.
 
 ## Quality
 
@@ -258,8 +272,20 @@ checkable questions (a clock sum, a divisibility sum, a code task run against te
 
 All were right, so on questions this small the higher tiers only cost time (4x the tokens of `low`); the table does not show
 what they buy on hard problems, which this test did not measure. Put `medium` or `high` in the entry (or in the request) for hard
-reasoning and coding. Thinking "off" is `low` on Muse (the template has no off switch), and a short `max_tokens` still gets its
-answer.
+reasoning and coding.
+
+**Thinking off.** The template has no off switch, so the server ends the prompt past the reasoning: with the header of the
+answer's message or, where tools are offered, with an empty reasoning message. The whole `max_tokens` is then the answer's.
+Measured at temperature 0 against `low` (N1X):
+
+| test | off: right | tokens | `low`: right | tokens |
+| --- | ---: | ---: | ---: | ---: |
+| 36 short questions (facts, sums, sorting, translation) | 36 | 88 | 36 | 2,403 |
+| 37 requests with tools | 37 | 2,799 | 36 | 3,500 |
+| 16 word problems, "only the final number" | 9 | 34 | 16 | 1,292 |
+| the same 16, free to show the steps in the answer | 16 | 1,590 | - | - |
+
+So turn thinking off for quick answers, and ask for `low` where a result needs several steps and the answer must not show them.
 
 **A near-1M read** (`basalt_config.muse.long-context.json`, one request of 899,809 tokens of English documents with two notes
 planted at 20% and 80% depth, asked for at the end; one run with Emerald 1.2.0's engine, 2026-12-21): the read took 2,094 s (430 tok/s over the whole read,

@@ -5,7 +5,9 @@ import time
 from pathlib import Path
 
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
+from serve.frontend import (EFFORT_TIERS, effort_kwargs, images_of, joined_text_parts, mark_format, mark_think_literals,
+                            media_of, unmark_think_literals, with_schema)
+from serve.models import OFF_LEAD
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
 from serve.engine.image_source import POLICY, VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES
@@ -130,14 +132,24 @@ class ServicePrompt:
         A reply the request has begun (continued_reply) follows the reply's header as plain text, tokenized afresh from
         its start as the model's own reply would be: the model goes on writing it."""
         messages, lead = continued_reply(messages, self.thinking_on(kwargs))
+        opening = kwargs.get(OFF_LEAD, ("",))[0]
+        kwargs = {k: v for k, v in kwargs.items() if k != OFF_LEAD}
+        if self.dialect.states_schema:
+            messages = with_schema(messages, kwargs.get("response_format"))
+        if self.dialect.joins_text_parts:
+            messages = joined_text_parts(messages)
         segmented = getattr(self.template, "render_spans", None)
         if segmented is not None:
             prompt, plain, cuts = segmented(messages, tools=tools, **self.template_args(kwargs))
         else:
             marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
+            if kwargs.get("response_format"):
+                marked_format, hit = mark_format(kwargs["response_format"], self.literals)
+                kwargs, changed = {**kwargs, "response_format": marked_format}, changed or hit
             prompt = self.render_prompt(marked, marked_tools, kwargs)
             prompt, plain = unmark_think_literals(prompt, self.literals) if changed else (prompt, [])
             cuts = []
+        prompt += opening
         if not lead:
             return prompt, plain, cuts
         start = len(prompt)
@@ -148,8 +160,9 @@ class ServicePrompt:
         its own `none` level (Inkling 2): there the level turns thinking down and the model still opens a short block,
         so banning the block as well changes the reply (a call turn opens as text and ends, #980). When a forced tool
         call is already prefilled onto the prompt with thinking off, the reply starts inside that call, not thinking.
-        A template with no off switch at all (`off_still_thinks`, Muse Glimmer) thinks at its lowest level: the reply is a
-        thinking one, so a short cap keeps its answer's room instead of going to the reasoning whole."""
+        Where the prompt's end keeps the model from thinking (`Dialect.off_lead`), the dialect says whether it still may."""
+        if not force and OFF_LEAD in kwargs:
+            return kwargs[OFF_LEAD][1]
         if kwargs.get("enable_thinking", True) is not False:
             return True
         if force:
@@ -170,16 +183,27 @@ class ServicePrompt:
             return kwargs
         return {**kwargs, **effort_kwargs(self.reasoning_effort)}
 
-    def request_kwargs(self, messages, tools, kwargs: dict, force=None) -> dict:
+    def request_kwargs(self, messages, tools, kwargs: dict, force=None, max_new=None) -> dict:
         """The template kwargs one request renders with: `thinking_kwargs`, and thinking kept on for a request that offers
         tools to a model that makes their results up without it (`tools_need_thinking`, Cascade-3), whatever turned it off:
         the request's switch, its effort or the server's default. Two requests keep it off: a forced call (`force`), whose
         opening is written for the model, and one that ends with a begun reply, which only a prompt without thinking can
-        go on with (`continued_reply`)."""
-        kwargs = self.thinking_kwargs(kwargs)
-        if (not tools or force or not self.dialect.tools_need_thinking or kwargs.get("enable_thinking", True) is not False
-                or continued_reply(messages, False)[1]):
+        go on with (`continued_reply`). A model that would think all the same gets what ends its prompt instead
+        (`Dialect.off_lead`), which may depend on the request's token limit `max_new`."""
+        if OFF_LEAD in kwargs:                          # settled when the request was prepared
             return kwargs
+        kwargs = self.thinking_kwargs(kwargs)
+        if force or kwargs.get("enable_thinking", True) is not False:
+            return kwargs
+        begun = bool(continued_reply(messages, False)[1])
+        kept = bool(tools and not begun and self.dialect.tools_need_thinking)
+        lead = self.dialect.off_lead(tools, begun, max_new)
+        if lead is not None:
+            kwargs = {**kwargs, OFF_LEAD: lead}
+        if not kept:
+            return kwargs
+        if lead is not None:                            # it follows the prompt that opens the thinking
+            return {k: v for k, v in kwargs.items() if k != "enable_thinking"}
         if not self._tools_thinking_noted:
             self._tools_thinking_noted = True
             print(f"[server] {self.model}: a request with tools asked for no thinking; thinking stays on for such requests "
@@ -265,8 +289,11 @@ class ServicePrompt:
         connection may name as an image; without one, the remote policy."""
         self.embeddings.path = None
         off = self.thinking_kwargs(kwargs).get("enable_thinking", True) is False
-        kwargs = self.request_kwargs(messages, tools, kwargs, force)
-        self.request_ctx.thinking_kept = off and kwargs.get("enable_thinking", True) is not False       # budget_request reads it
+        kwargs = self.request_kwargs(messages, tools, kwargs, force, max_new)
+        # a reply that may think although the request turned it off: answer_reserve reads it, and budget_request, except for
+        # a model whose `none` is a level that thinks
+        self.request_ctx.off_thinks = off and self.thinking_on(kwargs, force)
+        self.request_ctx.thinking_kept = self.request_ctx.off_thinks and not self.dialect.none_effort
         try:
             return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
         except BaseException:

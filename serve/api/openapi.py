@@ -193,7 +193,9 @@ def _schemas() -> dict:
         "MessagesRequest": {"type": "object", "properties": {
             "model": {"type": "string"},
             "messages": {"type": "array", "items": {"type": "object", "properties": {
-                "role": {"type": "string", "enum": ["user", "assistant"]},
+                "role": {"type": "string", "enum": ["user", "assistant", "system"]},
+                "clear_at": {"type": "string", "enum": ["never", "next_user_message"],
+                             "description": "on a system message: leave it out once a later user message exists"},
                 "content": {"oneOf": [{"type": "string"}, {"type": "array", "items": _ref("MessagesBlock")}]}}},
                 "required": ["role"]},
             "max_tokens": {"type": "integer"},
@@ -209,7 +211,9 @@ def _schemas() -> dict:
         "CountTokensRequest": {"type": "object", "properties": {
             "model": {"type": "string"},
             "messages": {"type": "array", "items": {"type": "object", "properties": {
-                "role": {"type": "string", "enum": ["user", "assistant"]},
+                "role": {"type": "string", "enum": ["user", "assistant", "system"]},
+                "clear_at": {"type": "string", "enum": ["never", "next_user_message"],
+                             "description": "on a system message: leave it out once a later user message exists"},
                 "content": {"oneOf": [{"type": "string"}, {"type": "array", "items": _ref("MessagesBlock")}]}}},
                 "required": ["role"]},
             "system": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "object"}}]},

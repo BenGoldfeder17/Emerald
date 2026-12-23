@@ -8,6 +8,7 @@ from serve import frontend
 
 
 CHAT_PROTOCOL_KEY = "tokenizer.chat_protocol"      # the pack's gguf_kv key naming the protocol its chat is written in
+OFF_LEAD = "_off_lead"      # in a request's template kwargs: (what ends its prompt, whether it may still think), Dialect.off_lead
 PROTOCOL_PRETOKENIZERS = {"qwen4": "qwen4"}         # a pre-tokenizer only one chat protocol's models use -> that protocol
 
 
@@ -44,11 +45,21 @@ class Dialect:
     grammar_bans_thinking = False           # thinking off: a request's grammar is told, so its think tag never opens
     minimal_effort = False                  # the template has a `minimal` level (else minimal is thinking off)
     none_effort = False                     # the template has a `none` level that still opens a short thinking block
-    off_still_thinks = False                # no switch turns its thinking off: off renders its lowest level, which thinks
+    off_still_thinks = False                # its template has no switch that turns the thinking off: `off_lead` does it
     tools_need_thinking = False             # with thinking off it answers in place of calling: a request with tools keeps it on
+    kept_thinking_closes_bare = False       # ... and at its limit that thinking gets no wrap-up sentence: it promises an answer, not a call
+    capped_finish = False                   # the parser's finish() takes `capped`: the token cap ended the output
+    states_schema = False                   # its template has no place for a JSON format's schema: the system message ends with it
+    late_system = False                     # a system message after the first keeps its role (else it is sent as the user's)
     # what the model's template does with a conversation, as llama.cpp's /props `chat_template_caps` names it
     caps = {"supports_tool_calls": False, "supports_parallel_tool_calls": False, "supports_reasoning_effort": False,
             "supports_system_role": False, "supports_preserve_reasoning": False}
+
+    joins_text_parts = False                # the template writes a message's text parts one after the other, nothing between
+
+    def control_mark(self, tag: str) -> str:
+        """The mark the Detokenizer writes for `tag`, one of `marked_controls`."""
+        return frontend.LITERAL_TAGS[tag]
 
     def template_kwargs(self, kwargs: dict) -> dict:
         """The frontend's template kwargs as this model's template names them: `preserve_reasoning` (keep earlier
@@ -59,10 +70,17 @@ class Dialect:
         out["preserve_thinking"] = out.pop("preserve_reasoning")
         return out
 
+    def off_lead(self, tools, begun: bool, room: int | None) -> tuple[str, bool] | None:
+        """For a model that thinks although a request turned its thinking off: the text the prompt ends with so that it does
+        not, and whether the reply may still open a thinking of its own. None: the template's own prompt is enough.
+        `begun`: the request brings the start of the reply; `room`: its token limit (None or 0: none)."""
+        return None
+
     def format_kwargs(self, response_format) -> dict:
         """Template kwargs for a request's JSON response format (the chat path's shape; None for text): none, unless
-        the model's prompt states the schema."""
-        return {}
+        the model's prompt states the schema, in its template's words or the server's (`states_schema`)."""
+        kind = response_format.get("type") if isinstance(response_format, dict) else None
+        return {"response_format": response_format} if self.states_schema and kind == "json_schema" else {}
 
     def effort_level(self, level):
         """The frontend's reasoning level (low, medium, high, max or a number) as this model's template takes it."""
