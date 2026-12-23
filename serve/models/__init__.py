@@ -44,6 +44,7 @@ class Dialect:
     none_effort = False                     # the template has a `none` level that still opens a short thinking block
     off_still_thinks = False                # its template has no switch that turns the thinking off: `off_lead` does it
     tools_need_thinking = False             # with thinking off it answers in place of calling: a request with tools keeps it on
+    kept_thinking_closes_bare = False       # ... and at its limit that thinking gets no wrap-up sentence: it promises an answer, not a call
     capped_finish = False                   # the parser's finish() takes `capped`: the token cap ended the output
     states_schema = False                   # its template has no place for a JSON format's schema: the system message ends with it
     late_system = False                     # a system message after the first keeps its role (else it is sent as the user's)

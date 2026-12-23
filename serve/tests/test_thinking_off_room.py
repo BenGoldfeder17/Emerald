@@ -164,6 +164,18 @@ class EveryLimit(Case):
         self.start(Cascade())
         self.check_every_cap(tools=True)
 
+    def test_cascade3_has_room_for_a_whole_call(self):
+        """The call is whole wherever the limit holds it beside the thinking's share: below 128 it has the whole limit."""
+        self.start(Cascade(), CALL)
+        size = len(Cascade.tok.encode(CALL, parse_special=True))
+        self.assertLess(size, 110)
+        for cap in (size + 1, 127, 2 * size + 1, 400):
+            b = self.post("/v1/chat/completions", messages=ASK, max_tokens=cap, enable_thinking=False, tools=[CHAT_TOOL])
+            c = b["choices"][0]
+            self.assertEqual(c["finish_reason"], "tool_calls", cap)
+            self.assertEqual(json.loads(c["message"]["tool_calls"][0]["function"]["arguments"]), {"q": "x"})
+            self.assertLessEqual(b["usage"]["completion_tokens"], cap)
+
     def test_mistral5_answers_when_the_limit_holds_its_thinking_marks(self):
         self.start(Mistral())                                  # it opens and closes a block, two tokens, at any setting
         self.check_every_cap(tools=False, least=3)

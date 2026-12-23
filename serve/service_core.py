@@ -515,7 +515,8 @@ class ServiceCore:
         return 0
 
     def wrap_up_text(self) -> str:
-        return "" if self.reasoning_wrap_up_mode == "bare" else self.dialect.reasoning_wrap_up
+        kept = self.dialect.kept_thinking_closes_bare and getattr(self.request_ctx, "thinking_kept", False)
+        return "" if kept or self.reasoning_wrap_up_mode == "bare" else self.dialect.reasoning_wrap_up
 
     def wrap_up_cost(self) -> int:
         """The tokens of the wrap-up the server writes when thinking reaches its budget."""
