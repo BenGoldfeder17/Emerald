@@ -53,6 +53,8 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/serve/batch.cpp
   src/models/qwen4exp/serve/commands.cpp
   src/models/qwen4exp/serve/kv.cpp
+  src/models/qwen4exp/serve/kept.cpp
+  src/models/qwen4exp/serve/read_turns.cpp
   src/models/qwen4exp/serve/kv_pool_floor.cpp
   src/models/qwen4exp/serve/loans.cpp
   src/models/qwen4exp/serve/loan_moves.cpp
@@ -126,6 +128,11 @@ if(BUILD_TESTING)
   target_include_directories(qwen4exp_reading_claims_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(qwen4exp_reading_claims_test PRIVATE warnings)
   basalt_cpu_test(NAME qwen4exp_reading_claims_test COMMAND qwen4exp_reading_claims_test)
+  # the points of a read whose running states it keeps, and the pieces a chunk is cut into for them
+  add_executable(qwen4exp_tail_points_test tests/models/qwen4exp/serve/tail_points_test.cpp)
+  target_include_directories(qwen4exp_tail_points_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qwen4exp_tail_points_test PRIVATE warnings)
+  basalt_cpu_test(NAME qwen4exp_tail_points_test COMMAND qwen4exp_tail_points_test)
   # an image the expert cache cannot lend for is named by what it needs (#2886; host only)
   add_executable(qwen4exp_image_refusal_test tests/models/qwen4exp/serve/image_refusal_test.cpp)
   target_include_directories(qwen4exp_image_refusal_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

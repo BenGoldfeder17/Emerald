@@ -495,6 +495,9 @@ public:
     /// The positional state below `positions` copied device to device from `from`, another session of this model whose
     /// cells below `positions` hold the conversation to continue; copies_cells() says whether the model does.
     virtual bool copies_cells() const { return false; }
+    /// Whether two slots may both hold a long start their prompts share. A model whose cells take the room of its experts says no:
+    /// a prompt that shares a document with an idle conversation then takes that conversation's slot.
+    virtual bool copies_shared_starts() const { return false; }
     /// Check source eligibility without changing either session or issuing device work.
     virtual bool can_copy_cells_from(const ModelSession&, int64_t) const { return copies_cells(); }
     virtual Result copy_cells_from(ModelSession& from, int64_t positions) { (void) from; (void) positions; return {Status::NotImplemented, "this model copies no cells"}; }

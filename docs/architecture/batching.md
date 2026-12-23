@@ -61,7 +61,8 @@ takes the rows it would take alone, shared max-min fairly when they do not fit (
 least served in full, the others splitting what is left), and the policy only weighs a lookup proposal against its drafts.
 With more slots than rows each may take the cap and the windows are packed first fit into passes of at most `cap` rows
 (`batch_groups`). A lone window runs as `decode_window`, the solo path. The engine keeps one draft policy for solo windows and
-one for batch windows, whose rounds cost differently. A runtime may hold a slot out of a round (`slot_ready`, Flash-Next's
+one for batch windows, whose rounds cost differently. What prompt lookup's copies are worth depends on the text, so each
+request learns that for itself (`DraftPolicy::LookupTrust`): it neither takes it over from the request before nor from one beside it. A runtime may hold a slot out of a round (`slot_ready`, Flash-Next's
 elastic KV beside a prompt read); it keeps its place.
 
 A slot that copies text by prompt lookup takes a much wider window than the slots that write, and every round then lasts as long

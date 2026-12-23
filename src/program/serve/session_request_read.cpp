@@ -214,14 +214,15 @@ Flow SessionRequest::read_to(int64_t to) {
     const bool one_part = to - at < rt_.session().prefill_between_min_rows();
     // the states a read keeps on its way (ModelSession::tail_kept) go to the conversation's checkpoints after each part: another
     // slot's window ends them
+    const int64_t fresh_from = std::max<int64_t>({read_from, root_at, 0});   // for ConversationCheckpoint::read_rows
     const auto save_kept = [&] {
         if (to != turn_at || runtime_.o.prompt_cache <= 0) return true;
         for (const int64_t k : rt_.session().tail_kept()) {
             const bool named = std::find(keep_at.begin(), keep_at.end(), k) != keep_at.end();   // the root, a picture's edge
-            if (k <= read_from || k >= to || (!named && (runtime_.o.prompt_cache_tail <= 0 || k <= root_at))) continue;
+            if (k <= read_from || k >= to || (!named && (runtime_.inside_places() == 0 || k <= root_at))) continue;
             const ConvCheckpoint::Source source = !named ? ConvCheckpoint::kPeriodic
                                                   : k == root_at ? ConvCheckpoint::kRoot : ConvCheckpoint::kTurnEnd;
-            if (!rt_.checkpoint_at(k, source, ids, true)) {
+            if (!rt_.checkpoint_at(k, source, ids, true, named ? 0 : k - fresh_from)) {
                 std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
                 return false;
             }
@@ -466,7 +467,7 @@ Flow SessionRequest::read_to(int64_t to) {
                                           : ck_to == turn_at || ck_to == media_at || ck_to == media_prefix_at || !tail_part(ck_to)
                                               ? ConvCheckpoint::kTurnEnd
                                               : ConvCheckpoint::kPeriodic;
-    if (ck_to >= 0 && !rt_.checkpoint_at(ck_to, source, ids)) {
+    if (ck_to >= 0 && !rt_.checkpoint_at(ck_to, source, ids, false, source == ConvCheckpoint::kPeriodic ? ck_to - fresh_from : 0)) {
         std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
         return Flow::error;
     }

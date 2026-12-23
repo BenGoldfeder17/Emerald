@@ -14,7 +14,9 @@
 #include "basalt/core/expert_source.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
+#include "basalt/models/qwen4exp/prefill/kept_state.hpp"
 #include "basalt/core/weights.hpp"
+#include "basalt/model/others_turn.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -162,6 +164,11 @@ public:
     /// them find the rows in memory.  Needs `from >= 2`; `to` is cut to what the cache holds.  Cleared by that run.
     void set_ple_warm(const int64_t* tokens, int64_t run_pos0, int64_t from, int64_t to);
 
+    /// The next runs keep the running states at `states` as they pass them (kept_state.hpp), those past `from` only; a stage of
+    /// one card. The chunks, their products and their rows are the ones of a run that keeps none. Empty: none.
+    void keep_states(std::vector<KeptState> states, int64_t from);
+    const std::vector<KeptState>& kept_states() const { return kept_; }
+
     const PrefillStats& stats() const { return stats_; }
 
     /// Starts counting, per (layer, expert), the routed entries of the prompt rows this stage and the stages after it
@@ -217,6 +224,9 @@ public:
 
     /// Checked before every chunk: true stops the prompt early (`run` returns false with err "cancelled").
     std::function<bool()> should_stop;
+    /// Checked between two layers of a chunk, with this path's streams synchronized (one card, no expert streamed): other sessions'
+    /// windows may run on the calling thread. `idle`: the read waits for the SSD. Null: never called.
+    std::function<basalt::model::OthersTurn(bool idle)> others_turn;
     /// Layer split, a first stage with `set_keep_last`: checked at each chunk's end (the position reached) before the
     /// chunk is handed on; true keeps that chunk as the last one and ends the run there.
     std::function<bool(int64_t done)> keep_here;
@@ -258,6 +268,8 @@ private:
     kernels::cpu::ExpertPool* cpu_pool_ = nullptr;
     int64_t stage_lb_ = 0, stage_le_ = -1;
     int64_t head_chunk_ = 0;
+    std::vector<KeptState> kept_;        ///< keep_states
+    int64_t kept_from_ = 0;
     float* df_taps_ = nullptr;   ///< set_dflash2_taps
     std::vector<float*> df_taps_ring_;
     size_t df_tap_slot_ = 0;

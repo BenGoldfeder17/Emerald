@@ -9,6 +9,7 @@ void SessionRequest::decode_state_begin() {
     n_draft_ = 0;
     n_own_ = 0;
     hybrid_drafts_ = false;
+    lookup_trust_ = {};
     drafter_before_ = drafter_after_ = false;
     drafts_.assign((size_t) max_window(), 0);
     conf_.assign((size_t) max_window(), 0.0f);
@@ -57,8 +58,8 @@ void SessionRequest::lookup_window(int& T, bool& from_sfx, int& sfx_match) {
     const bool is_tree = n_draft_ > 0 && conf_[0] > 1.5f;
     const bool allow_override = sfx_match >= basalt::spec::SuffixDrafter::LONG_ORDER && (is_tree || n_draft_ == 0 || conf_[0] < 0.85f);
     if (k <= 0 || (n_draft_ > 0 && sbuf_[0] != drafts_[0] && !allow_override)) return;
-    const basalt::spec::DraftPolicy::Pick pk = is_tree ? rt_.policy->choose(T, k, sfx_match)
-                                                    : rt_.policy->choose_window(conf_.data(), n_draft_, k, sfx_match);
+    const basalt::spec::DraftPolicy::Pick pk = is_tree ? rt_.policy->choose(T, k, sfx_match, lookup_trust_)
+                                                    : rt_.policy->choose_window(conf_.data(), n_draft_, k, sfx_match, lookup_trust_);
     if (pk.lookup) {
         T = rt_.session().window_rows_fit(std::min(pk.t, most));
         from_sfx = true;
@@ -75,7 +76,7 @@ int SessionRequest::grammar_extend_limit(int n_in, bool from_sfx, int sfx_match)
     int lim = 0;
     double joint = 1.0;
     for (; lim < n_in; ++lim) {
-        joint *= from_sfx ? rt_.policy->lookup_rate(sfx_match) : rt_.policy->chance_rate(conf_[(size_t) lim]);
+        joint *= from_sfx ? rt_.policy->lookup_rate(sfx_match, lookup_trust_) : rt_.policy->chance_rate(conf_[(size_t) lim]);
         if (joint < 0.60) break;
     }
     return lim;
@@ -199,7 +200,7 @@ void SessionRequest::observe_policy(bool from_sfx, bool from_grammar, int n_neur
     const double ms = s.window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - round0).count() - s.window_capture_ms();
     if (!from_grammar) rt_.policy->observe_round(drafter_before_ && !from_sfx, drafter_after_, T, a + 1, ms);
     if (!from_grammar) {
-        if (from_sfx) rt_.policy->observe(true, T, a, sfx_match, ms);
+        if (from_sfx) rt_.policy->observe(true, T, a, sfx_match, ms, lookup_trust_);
         else rt_.policy->observe_window(window_conf_.data(), T, a, ms);
     } else {
         rt_.policy->observe_cost(T, ms);

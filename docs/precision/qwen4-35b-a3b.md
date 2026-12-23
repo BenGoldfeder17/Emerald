@@ -24,6 +24,10 @@ What the `qwen4exp` pack of Qwen4-35B-A3B costs against the BF16 model. Where ea
   committed text that follows it from its idle slot. This requires the same next pick and a valid draft window. When
   the original suffix exceeds `--short-read`, the restore still starts at the checkpoint: replaying those rows in a
   batched prompt can round differently from the decode windows that produced the reply.
+- **Tail checkpoints:** a read keeps the running states for `--prompt-cache-tail` and `--prompt-cache-every` as it passes them. Its
+  chunks and products are those of a read that keeps none, and its rows are bitwise the same (`kept_state_parity`). A prompt that goes
+  on from such a checkpoint reads the rest as a chunk of its own, which can round differently from one read of the whole prompt, as with
+  any other checkpoint.
 - **Prompt attention:** eight adjacent queries walk the union of their selected blocks once (FP16 MMAs, FP32
   accumulation) when that union holds at most 2,048 blocks; any other tile takes split-D per query, which sums in
   another order. A query's bits depend on its tile alone; `qsa_prompt_union_parity` bounds both kernels against FP64.

@@ -136,8 +136,6 @@ struct Options : CommonOptions {
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere
     /// --route-coprune [SPEC]: opt-in core-anchored window-coherent MoE pruning (LuckySpec CoPrune; off by default).
     basalt::kernels::CoPruneSpec route_coprune;
-    /// --serve: also keep a checkpoint every N freshly read prompt tokens (0 = only at the last turn boundary)
-    int64_t prompt_cache_every = model::flag_default::prompt_cache_every;
     /// --kv-disk DIR: back streamed INT8 K/V blocks on disk in this directory (empty = off).
     std::string kv_disk;
 };

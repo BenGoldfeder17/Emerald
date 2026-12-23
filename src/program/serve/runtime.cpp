@@ -9,6 +9,7 @@
 
 #include <new>
 #include <system_error>
+#include <tuple>
 
 namespace basalt::program::serve {
 
@@ -478,15 +479,24 @@ bool Runtime::copy_check(const ConvCheckpoint& c, std::vector<ConvCheckpoint>& c
 void Runtime::keep_check(ConvCheckpoint&& c) {
     c.used = ++check_clock;
     checks.push_back(std::move(c));
-    while ((int) checks.size() > o.prompt_cache) {
-        std::vector<uint64_t> stamps;
-        size_t victim = 0;
+    for (;;) {   // the tail checkpoints have a count of their own: --prompt-cache counts the others
+        size_t victim = checks.size();
+        bool enough = false;
         // (without memory for the choice the chain stays one longer, and the next checkpoint trims it)
         if (!basalt::platform::with_host_memory([&] {
-                stamps.reserve(checks.size());
-                for (const ConvCheckpoint& k : checks) stamps.push_back(k.used);
-                victim = basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache);
+                victim = chain_tail_victim(checks, inside_places());
+                if (victim < checks.size()) return;
+                std::vector<uint64_t> stamps;
+                std::vector<size_t> at;
+                for (size_t i = 0; i < checks.size(); ++i)
+                    if (!periodic_checkpoint(checks[i])) {
+                        stamps.push_back(checks[i].used);
+                        at.push_back(i);
+                    }
+                enough = (int) at.size() <= o.prompt_cache;
+                if (!enough) victim = at[basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache)];
             })) return;
+        if (enough) break;
         if (ckd_inflight(checks[victim].state_a.data())) {
             ckd_finish();   // a failed save drops its own checkpoint: look again
             continue;
@@ -622,7 +632,7 @@ bool Runtime::slot_turn_checkpoint(int b) {
         for (ConvCheckpoint& k : sl.checks) k.anchor = false;
     const bool has_anchor = std::any_of(sl.checks.begin(), sl.checks.end(), [](const ConvCheckpoint& k) { return k.anchor; });
     // and the tail checkpoints a new chat with the same document resumes from (--prompt-cache-tail)
-    const size_t tails = (size_t) o.prompt_cache_tail;
+    const size_t tails = inside_places();
     const size_t most = basalt::program::conv_cache::kSlotCheckpoints + (has_media_prefix ? 1 : 0) +
                         (has_media_end ? 1 : 0) + (has_anchor ? 1 : 0) + slot_tail_places(sl.checks, tails);
     while (sl.checks.size() >= most) {
@@ -661,8 +671,9 @@ bool Runtime::drop_oldest_check(bool keep_roots) {
     std::vector<std::vector<uint64_t>> stamps(chains.size());
     for (size_t i = 0; i < chains.size(); ++i)
         for (const ConvCheckpoint& k : *chains[i]) stamps[i].push_back(k.used);
-    const auto [chain, at] = basalt::program::conv_cache::pool_victim(stamps);
-    if (chain == chains.size() || (keep_roots && at == 0)) return false;
+    auto [chain, at] = pool_spare_victim(chains);
+    if (chain == chains.size()) std::tie(chain, at) = basalt::program::conv_cache::pool_victim(stamps);
+    if (chain == chains.size() || (keep_roots && at == 0 && !periodic_checkpoint((*chains[chain])[at]))) return false;
     std::vector<ConvCheckpoint>& ch = *chains[chain];
     if (ckd_inflight(ch[at].state_a.data())) {
         ckd_finish();   // a failed save drops its own checkpoint: the caller looks again

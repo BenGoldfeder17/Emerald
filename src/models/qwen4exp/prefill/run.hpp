@@ -3,10 +3,12 @@
 #include "state.hpp"
 #include "layout.hpp"
 #include "stream_copy.hpp"
+#include "kept_rows.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
@@ -106,6 +108,7 @@ struct Prefill::Run::Chunk {
     bool start_stream();
     bool publish_route(int64_t layer);
     bool layer(size_t step);
+    bool others_turn(int64_t layer);
     bool loop_in();
     bool loop_keep(float* dst);   // R's FP32 rows into `dst` (the anchor or M)
     bool lora(int target, const float* x, int64_t ldx, float* y, int64_t ldy);   // false (err set) when it fails
@@ -115,6 +118,13 @@ struct Prefill::Run::Chunk {
     bool moe(int64_t l, const core::LayerView& v);
     bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                        const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done);
+    // the running states kept inside the chunk (kept.cpp): their rows, and each part as its layer passes them
+    bool keep_plan();
+    bool keep_bytes(const KeptRow& k, size_t at, const void* from, size_t bytes);
+    bool keep_gdn(const KeptRow& k, const float* state);
+    bool keep_ple(const KeptRow& k, const float* hist);
+    bool keep_indexer(const KeptRow& k, const core::QsaState& st);
+    void keep_done();
     int finish();
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }
     void copy_ahead(int64_t L);
@@ -159,6 +169,8 @@ struct Prefill::Run::Chunk {
     int64_t c0;
     const int64_t T, p0;
     bool ple_pending = ple_on;
+    std::vector<KeptRow> kept;
+    core::ConversationStateSizes kept_z;
     cudaEvent_t ple_wait = nullptr;          // the side upload's event the compute stream still has to wait for
     std::vector<core::LoopStep> steps;   // the chunk's layer visits (loop_hooks.hpp): each layer once without the looped adapter
     size_t step_i = 0;
@@ -208,6 +220,7 @@ struct Prefill::Run::Chunk {
                                 m.guess_cap >= T * K
                             ? (m.ring - STAGE) / 2 : 0;
     int64_t guess_for = -1;   // the layer whose routing this layer's half guessed
+    bool home = false;     // every expert of the chunk's layers has a slot (others_turn)
     bool normed = false;   // the previous half's write already normed R for this half (grs, xn16)
 };
 

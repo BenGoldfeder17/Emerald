@@ -36,6 +36,9 @@ void native_ple_postops(const float* projected_key, const float* hidden,
 /// and `gate` (T x 4) are scratch; `history` (9 rows per channel) is advanced past the T tokens.
 void native_ple_postops_batch(const float* key, float* hidden, const float* value, float* history, const PleWeights& w,
                               float* query_norm, float* gate, int T, void* stream);
+/// `history` moved past the first `T` rows of `normalized` (native_ple_postops_batch's `query_norm` once it has run): what it
+/// is after a batch of those rows alone.
+void native_ple_history(float* history, const float* normalized, int T, void* stream);
 
 /// A verify window's PLE after its projections, T rows in two launches: per row, element for element, native_gr_post's
 /// pending write into the hidden rows, native_ple_postops, the history advance and a copy of the advanced history.

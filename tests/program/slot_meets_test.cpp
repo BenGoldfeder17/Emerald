@@ -46,6 +46,8 @@ struct TestRuntime final : Runtime {
     int64_t slot_context(int) const override { return 4096; }
     bool copy_to_slot(int, const std::vector<int32_t>&, std::string&) override { return false; }
     bool slot0_solo() const override { return false; }
+    bool copies = false;
+    bool checkpoint_copies(int, int64_t) const override { return copies; }
     void enc_command(const std::string&) override {}
     size_t spill_to_disk(bool, size_t) override { return 0; }
     bool park_idle_engine(std::string&) override { return false; }
@@ -111,6 +113,15 @@ void test_slot_meets_turn() {
     // 4. Full match (match == held == 6): turn is false (already a full cover)
     auto mf = rt.slot_meets({1, 2, 3, 4, 5, 6, 9}, /*media=*/false);
     CHECK(mf[0].match == 6 && mf[0].held == 6 && !mf[0].turn);
+
+    // 5. The same document with another question (parts at the tail checkpoint, inside a message): the slot is named only where its
+    // start cannot be copied into another one; a turn end and a root name it either way
+    CHECK(rt.slot_meets({1, 2, 3, 4, 5, 9}, false)[1].match == 5);
+    rt.copies = true;
+    CHECK(rt.slot_meets({1, 2, 3, 4, 5, 9}, false)[1].match == 4);
+    CHECK(rt.slot_meets({1, 2, 9}, false)[1].match == 2);
+    rt.bs[1].checks.erase(rt.bs[1].checks.begin() + 1);
+    CHECK(rt.slot_meets({1, 2, 3, 4, 5, 9}, false)[1].match == 2);
 }
 
 void test_tight() {

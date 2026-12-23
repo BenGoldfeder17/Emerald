@@ -59,8 +59,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         k = std::min(k, lone_lookup_room(s, most, w.match) - 1);
         const bool allow_override = lone_round && w.match >= basalt::spec::SuffixDrafter::LONG_ORDER && (is_tree || sl.n_dr == 0 || sl.dprob[0] < 0.85f);
         if (k > 0 && (sl.n_dr == 0 || sl.sbuf[0] == sl.dr[0] || allow_override)) {
-            const basalt::spec::DraftPolicy::Pick pk = own > 0 || is_tree ? bpolicy->choose(w.T, k, w.match)
-                                                           : bpolicy->choose_window(sl.dprob, std::min(sl.n_dr, most - 1), k, w.match);
+            const basalt::spec::DraftPolicy::Pick pk = own > 0 || is_tree ? bpolicy->choose(w.T, k, w.match, sl.lookup_trust)
+                                                           : bpolicy->choose_window(sl.dprob, std::min(sl.n_dr, most - 1), k, w.match, sl.lookup_trust);
             if (pk.lookup) {
                 w.T = s.window_rows_fit(std::min(pk.t, most));
                 w.from_sfx = true;
@@ -84,7 +84,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         if (allow_extend) {
             double joint = 1.0;
             for (; max_extend_kept < n_in; ++max_extend_kept) {
-                joint *= w.from_sfx ? bpolicy->lookup_rate(w.match) : bpolicy->chance_rate(w.chance[max_extend_kept]);
+                joint *= w.from_sfx ? bpolicy->lookup_rate(w.match, sl.lookup_trust) : bpolicy->chance_rate(w.chance[max_extend_kept]);
                 if (joint < 0.60) break;
             }
         }
@@ -330,7 +330,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         // a request whose grammar is on never skips: refine_drafts may prune every lookup proposal, and the launch is
         // what leaves the neural drafts behind them
         const bool grammar_window = sl.guard != nullptr && sl.guard->on();
-        if (sl.sfx->replaces_launch(m, k, next_room, bpolicy->lookup_rate(m) >= 0.90, grammar_window)) {
+        if (sl.sfx->replaces_launch(m, k, next_room, bpolicy->lookup_rate(m, sl.lookup_trust) >= 0.90, grammar_window)) {
             w.want = 0;
             w.sfx_skip = m;
             w.sfx_skip_k = k;
@@ -442,7 +442,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
                 int ext = sl.sfx->propose_after(sl.dr, (size_t) sl.n_dr, max_n - sl.n_dr, sl.dr + sl.n_dr, &tail_match);
                 ext = std::min(ext, lone_lookup_room(s, max_n + 1, tail_match) - 1 - sl.n_dr);   // a short match: a segment's width
                 if (ext > 0 && tail_match >= 6) {
-                    const float q = (float) bpolicy->lookup_rate(tail_match);
+                    const float q = (float) bpolicy->lookup_rate(tail_match, sl.lookup_trust);
                     for (int j = 0; j < ext; ++j) sl.dprob[sl.n_dr + j] = q;
                     sl.n_dr += ext;
                 }
@@ -460,7 +460,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             const double ms = basalt::spec::own_window_ms(w.solo, s.window_cold(), std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count(),
                                                           s.window_capture_ms());
             if (!w.from_grammar) {
-                if (w.from_sfx) bpolicy->observe(true, T, a, w.match, ms);
+                if (w.from_sfx) bpolicy->observe(true, T, a, w.match, ms, sl.lookup_trust);
                 else bpolicy->observe_window(w.chance, T, a, ms);
             } else {
                 bpolicy->observe_cost(T, ms);

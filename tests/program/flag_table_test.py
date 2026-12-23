@@ -79,7 +79,10 @@ CASES = [
     ("museglimmer", ["--prompt-a16", "global"], None, "prompt_a16=2"),
     ("mistral5", ["--route-prior"], None, "route.prior=0.0500000007"),
     ("mistral5", ["--route-tail-skip"], None, "route.tail_skip=9"),
-    ("qwen4exp", ["--prompt-cache-tail", "2"], 2, "unknown argument: --prompt-cache-tail"),
+    ("qwen4exp", ["--prompt-cache-tail", "1"], None, "prompt_cache_tail=1"),
+    ("qwen4exp", ["--max-running", "2"], None, "qwen4exp.prompt_cache_every=0"),         # default 0
+    ("qwen4exp", ["--prompt-cache-every", "8192"], None, "qwen4exp.prompt_cache_every=8192"),
+    ("gemma4", ["--prompt-cache-tail", "2"], 2, "unknown argument: --prompt-cache-tail"),
     ("-", ["--max-running", "2"], None, "max_running=2"),                             # a flag of every model but two
     ("ernie55", ["--max-running", "2"], 2, "unknown argument: --max-running"),
     ("-", ["--list-flags"], 2, "unknown argument: --list-flags"),                     # read before the flags, alone

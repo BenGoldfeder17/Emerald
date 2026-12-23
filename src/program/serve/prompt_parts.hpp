@@ -126,17 +126,64 @@ bool periodic_checkpoint(const Checkpoint& c) {
     else return false;
 }
 
-/// The `tails` longest tail checkpoints among checks[i] for i in `on`, longest first: a slot keeps them beside its root
-/// and latest turn ends, so a new chat with the same document finds them after the chat that read it has gone on for
-/// turns.
+/// The `tails` tail checkpoints among checks[i] for i in `on` that a slot keeps beside its root and latest turn ends: the
+/// longest, for the latest message sent again with another end, then those of the longest reads, so a new chat with the same
+/// document finds them after the chat that read it has gone on for turns with shorter messages; of equals the longer.
 template <class Checkpoint>
 std::vector<size_t> kept_tails(const std::vector<Checkpoint>& checks, const std::vector<size_t>& on, size_t tails) {
     std::vector<size_t> out;
     for (const size_t i : on)
         if (periodic_checkpoint(checks[i])) out.push_back(i);
     std::stable_sort(out.begin(), out.end(), [&](size_t a, size_t b) { return checks[a].ids.size() > checks[b].ids.size(); });
+    if constexpr (requires(const Checkpoint& c) { c.read_rows; })
+        if (out.size() > 2)
+            std::stable_sort(out.begin() + 1, out.end(), [&](size_t a, size_t b) { return checks[a].read_rows > checks[b].read_rows; });
     if (out.size() > tails) out.resize(tails);
     return out;
+}
+
+/// A tail checkpoint a chain drops once it holds more than the `most` it keeps (kept_tails); checks.size() for none.
+template <class Checkpoint>
+size_t chain_tail_victim(const std::vector<Checkpoint>& checks, size_t most) {
+    std::vector<size_t> every(checks.size());
+    for (size_t i = 0; i < every.size(); ++i) every[i] = i;
+    const std::vector<size_t> kept = kept_tails(checks, every, checks.size());
+    return kept.size() > most ? kept.back() : checks.size();
+}
+
+/// The checkpoint the shared pool gives up first, as {chain, index}; {chains.size(), 0} when only what every chain needs is left
+/// (then conv_cache::pool_victim's rule).  In this order: a tail checkpoint beside a better one of its chain; a turn end past
+/// the root, the anchor and the two latest of its chain (what a batch slot keeps, conv_cache::kSlotCheckpoints), the least
+/// recently used first; the last tail of a chain.  Of tails the one whose read was the shortest goes first, then the least recently
+/// used.  So a document's point outlasts old turns, and never takes the place of a turn a chat goes on from.
+template <class Checkpoint>
+std::pair<size_t, size_t> pool_spare_victim(const std::vector<std::vector<Checkpoint>*>& chains) {
+    const std::pair<size_t, size_t> none{chains.size(), 0};
+    std::pair<size_t, size_t> extra = none, turn = none, last = none;
+    const auto at = [&](std::pair<size_t, size_t> v) -> const Checkpoint& { return (*chains[v.first])[v.second]; };
+    const auto worse = [](const Checkpoint& a, const Checkpoint& b) {
+        return a.read_rows != b.read_rows ? a.read_rows < b.read_rows : a.used < b.used;
+    };
+    for (size_t c = 0; c < chains.size(); ++c) {
+        const std::vector<Checkpoint>& ch = *chains[c];
+        size_t best = ch.size();
+        std::vector<size_t> turns;
+        for (size_t i = 0; i < ch.size(); ++i) {
+            if (!periodic_checkpoint(ch[i])) turns.push_back(i);
+            else if (best == ch.size() || !worse(ch[i], ch[best])) best = i;
+        }
+        for (size_t i = 0; i < ch.size(); ++i)
+            if (periodic_checkpoint(ch[i]) && i != best && (extra == none || worse(ch[i], at(extra)))) extra = {c, i};
+        if (best < ch.size() && (last == none || worse(ch[best], at(last)))) last = {c, best};
+        std::stable_sort(turns.begin(), turns.end(), [&](size_t a, size_t b) { return ch[a].ids.size() < ch[b].ids.size(); });
+        for (size_t k = 1; k + (basalt::program::conv_cache::kSlotCheckpoints - 1) < turns.size(); ++k) {
+            const Checkpoint& t = ch[turns[k]];
+            if (!t.anchor && t.source != Checkpoint::kRoot && (turn == none || t.used < at(turn).used)) turn = {c, turns[k]};
+        }
+    }
+    // with no tail anywhere the chains keep what they always did
+    if (last == none) return none;
+    return extra != none ? extra : turn != none ? turn : last;
 }
 
 /// The exact edge of the final projected media block, using the same pad run as prefill.

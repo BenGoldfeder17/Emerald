@@ -111,6 +111,13 @@ void prompt_windows() {
     check(turns.take(false, [] { return false; }, step) == OthersTurn::None && windows == 6, "no window while none is ready");
     check(turns.take(false, ready, [] { return false; }) == OthersTurn::Failed, "a failed window ends the read");
 
+    ReadTurns<TestClock> cold{60ms, 4};
+    TestClock::time += 160ms;
+    check(cold.take(false, ready, [] { TestClock::time += 560ms; return true; }) == OthersTurn::Ran && cold.over == 60ms,
+          "a first window that loads its kernels");
+    TestClock::time += 250ms;
+    check(cold.take(false, ready, step) == OthersTurn::Ran, "does not hold the replies for the rest of the read");
+
     // the read's share over many turns: 35-ms layers and 20-ms windows
     const auto share_of = [&](int share) {
         ReadTurns<TestClock> t{60ms, share};
