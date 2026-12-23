@@ -47,6 +47,12 @@ if(BUILD_TESTING)
   basalt_embed_manifest(ple_packed_test)
   basalt_gpu_test(NAME ple_packed_test COMMAND ple_packed_test)
   set_tests_properties(ple_packed_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+  # the table's rows in GPU memory nobody else wants: the card's bits, and the memory back when it is wanted
+  add_executable(ple_loan_test tests/models/qwen4exp/kernels/ple_loan_test.cpp)
+  target_link_libraries(ple_loan_test PRIVATE model_qwen4exp_kernels core ${_gpu_runtime_target})
+  basalt_embed_manifest(ple_loan_test)
+  basalt_gpu_test(NAME ple_loan_test COMMAND ple_loan_test)
+  set_tests_properties(ple_loan_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   # the warm-up blocks its caller and spawns no thread, and survives warm-ups beside driver traffic
   add_executable(prefill_ple_warm_race_test tests/models/qwen4exp/prefill/prefill_ple_warm_race_test.cpp)
   target_link_libraries(prefill_ple_warm_race_test PRIVATE model_qwen4exp_prefill platform ${_gpu_runtime_target})

@@ -45,6 +45,15 @@ bool ple_dev_packed(const PleTable& table, PleDev& d);
 /// `out` (`n_rows * d.hd` floats): bit for bit what PleTable::gather_rows returns for them.
 void ple_dev_decode_packed(const PleDev& d, const uint8_t* packed, size_t n_rows, float* out, void* stream);
 
+/// Rows a table lent to the card (kernels/ple_loan.hpp) holds in part.  `sel` is the first row it holds, then `n_rows` row
+/// numbers (all device-readable, read when the launch runs): a number from the first on is decoded where the table has it on
+/// the card (`d.rows` is row 0's address there), any other row i is the host's: stored bytes at `host` + i * d.row_bytes when
+/// `packed`, else d.hd floats at i * d.hd.  Into `out`, as the other gathers.  A captured launch serves every later window.
+void ple_dev_select_rows(const PleDev& d, const uint32_t* sel, const void* host, bool packed, size_t n_rows, float* out,
+                         void* stream);
+/// The words of `sel` for `n_rows` rows.
+inline size_t ple_dev_select_words(size_t n_rows) { return 1 + n_rows; }
+
 /// Synchronous host fallback for a VRAM-backed table: uploads `h_rows`, decodes on GPU, and copies `h_out` back.
 bool ple_dev_gather_rows_host(const PleDev& d, const uint32_t* h_rows, size_t n_rows, float* h_out, std::string& err);
 

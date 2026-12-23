@@ -1,6 +1,7 @@
 // src/core/vmm.cpp - the driver's virtual memory functions through the runtime's entry points (no link against the
 // driver library).  Read the header first.
 #include "basalt/core/vmm.hpp"
+#include "basalt/core/lent_memory.hpp"
 #include "basalt/log.hpp"
 
 #include <cuda_runtime.h>
@@ -60,6 +61,16 @@ CUmemAllocationProp device_prop(int dev) {
     prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
     prop.location.id = dev;
     return prop;
+}
+
+/// cuMemCreate on `dev`, with the memory a holder keeps only until it is wanted (LentMemory) given back first.
+CUresult create_wanted(CUmemGenericAllocationHandle* h, uint64_t bytes, int dev) {
+    const CUmemAllocationProp prop = device_prop(dev);
+    device_memory_wanted(bytes);
+    const CUresult r = fns().create(h, (size_t) bytes, &prop, 0);
+    if (r != CUDA_ERROR_OUT_OF_MEMORY || LentMemory::get().bytes() == 0) return r;
+    LentMemory::get().wanted(bytes, true);
+    return fns().create(h, (size_t) bytes, &prop, 0);
 }
 }  // namespace
 
@@ -206,10 +217,9 @@ unsigned long long map(uint8_t* va, uint64_t bytes, bool* out_of_memory) {
     const Fns& v = fns();
     if (!v.ok) return 0;
     const int dev = current_device();
-    const CUmemAllocationProp prop = device_prop(dev);
     const CUdeviceptr p = reinterpret_cast<CUdeviceptr>(va);
     CUmemGenericAllocationHandle h = 0;
-    if (const CUresult r = v.create(&h, (size_t) bytes, &prop, 0); r != CUDA_SUCCESS) {
+    if (const CUresult r = create_wanted(&h, bytes, dev); r != CUDA_SUCCESS) {
         if (out_of_memory) *out_of_memory = r == CUDA_ERROR_OUT_OF_MEMORY;
         return 0;
     }
@@ -256,9 +266,8 @@ unsigned long long create(uint64_t bytes, bool* out_of_memory) {
     if (out_of_memory) *out_of_memory = false;
     const Fns& v = fns();
     if (!v.ok) return 0;
-    const CUmemAllocationProp prop = device_prop(current_device());
     CUmemGenericAllocationHandle h = 0;
-    const CUresult r = v.create(&h, (size_t) bytes, &prop, 0);
+    const CUresult r = create_wanted(&h, bytes, current_device());
     if (out_of_memory) *out_of_memory = r == CUDA_ERROR_OUT_OF_MEMORY;
     return r == CUDA_SUCCESS ? (unsigned long long) h : 0;
 }

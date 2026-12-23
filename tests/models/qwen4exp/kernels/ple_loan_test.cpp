@@ -1,0 +1,214 @@
+// ple_loan_test - the n-gram table in GPU memory nobody else wants (kernels/ple_loan.hpp), on a real device: the rows the card
+// reads there and those the host brings give the host's bits, whatever part is there, stored rows and FP32 ones; the memory
+// is counted as free and comes back when the driver's functions take some; and nothing changes while pieces come and go under
+// a reader.  A synthetic table of 160 MiB, no model; exit 77 without a CUDA device or with too little free memory.
+#include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/vmm.hpp"
+#include "basalt/models/qwen4exp/kernels/ple_loan.hpp"
+
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+namespace k = basalt::kernels;
+using basalt::ngram::TableLoan;
+
+constexpr uint32_t kIq4Nl = 20;   // ggml type id
+constexpr int kHd = 128;
+constexpr uint64_t kRowBytes = kHd / 32 * 18;
+constexpr uint64_t kRows = (160ull << 20) / kRowBytes + 11;   // two pieces of 64 MiB and one of 32
+int failures = 0;
+
+void check(const std::string& what, bool ok) {
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
+    std::fflush(stdout);
+    if (!ok) ++failures;
+}
+
+template <typename T>
+void put(std::vector<uint8_t>& b, T v) {
+    const auto* p = reinterpret_cast<const uint8_t*>(&v);
+    b.insert(b.end(), p, p + sizeof(T));
+}
+
+bool write_gguf(const std::string& path) {
+    std::vector<uint8_t> b;
+    put<uint32_t>(b, 0x46554747u);   // "GGUF"
+    put<uint32_t>(b, 3);
+    put<uint64_t>(b, 1);             // tensors
+    put<uint64_t>(b, 0);             // metadata
+    const std::string name = "per_layer_token_embd.weight";
+    put<uint64_t>(b, name.size());
+    b.insert(b.end(), name.begin(), name.end());
+    put<uint32_t>(b, 2);
+    put<uint64_t>(b, (uint64_t) kHd);
+    put<uint64_t>(b, kRows);
+    put<uint32_t>(b, kIq4Nl);
+    put<uint64_t>(b, 0);
+    b.resize((b.size() + 31) / 32 * 32);
+    const size_t head = b.size();
+    b.resize(head + kRows * kRowBytes);
+    std::mt19937_64 rng(7);
+    for (size_t i = head; i < b.size(); i += 8) {
+        const uint64_t v = rng();
+        std::memcpy(b.data() + i, &v, std::min<size_t>(8, b.size() - i));
+    }
+    for (size_t i = head; i < b.size(); i += 18)   // finite scales
+        if ((b[i + 1] & 0x7c) == 0x7c) b[i + 1] ^= 0x40;
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(b.data()), (std::streamsize) b.size());
+    return out.good();
+}
+
+// Windows of rows as the decode and the prompt path read them: looked up, the missing ones gathered, the rest left to the card.
+struct Reader {
+    k::PleTable& table;
+    k::PleDev d;
+    size_t tokens, n;
+    uint8_t* host = nullptr;
+    void* host_dev = nullptr;
+    uint32_t* sel = nullptr;
+    void* sel_dev = nullptr;
+    float* out = nullptr;
+    cudaStream_t stream = nullptr;
+    std::vector<float> want, got;
+    std::vector<uint32_t> rows, left;
+    std::mt19937 rng{3};
+    bool ok = false;
+
+    Reader(k::PleTable& t, size_t tok) : table(t), tokens(tok), n(tok * k::PLE_N_HEADS), want(n * kHd), got(n * kHd), rows(n), left(n) {
+        ok = k::ple_loan_dev(t, 0, d) && cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess &&
+             cudaHostAlloc((void**) &host, n * kHd * 4, cudaHostAllocMapped) == cudaSuccess &&
+             cudaHostGetDevicePointer(&host_dev, host, 0) == cudaSuccess &&
+             cudaHostAlloc((void**) &sel, k::ple_dev_select_words(n) * 4, cudaHostAllocMapped) == cudaSuccess &&
+             cudaHostGetDevicePointer(&sel_dev, sel, 0) == cudaSuccess && cudaMalloc((void**) &out, n * kHd * 4) == cudaSuccess;
+    }
+    ~Reader() {
+        if (stream) cudaStreamDestroy(stream);
+        if (host) cudaFreeHost(host);
+        if (sel) cudaFreeHost(sel);
+        if (out) cudaFree(out);
+    }
+    // the rows are the host's bits; `card` returns how many of them the card had
+    bool window(bool packed, size_t& card) {
+        std::string err;
+        for (uint32_t& r : rows) r = (uint32_t) (rng() % kRows);
+        if (!table.gather_rows(rows.data(), tokens, want.data(), err)) return false;
+        {
+            const auto hold = table.loan()->reading();
+            sel[0] = table.loan()->first_row();
+            std::copy(rows.begin(), rows.end(), sel + 1);
+            const size_t below = TableLoan::below(rows.data(), n, sel[0], left.data());
+            card = n - below;
+            if (below > 0 && !(packed ? table.gather_packed(left.data(), tokens, host, err)
+                                      : table.gather_rows(left.data(), tokens, reinterpret_cast<float*>(host), err))) return false;
+            k::ple_dev_select_rows(d, static_cast<const uint32_t*>(sel_dev), host_dev, packed, n, out, stream);
+        }
+        return cudaStreamSynchronize(stream) == cudaSuccess &&
+               cudaMemcpy(got.data(), out, got.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess &&
+               std::memcmp(want.data(), got.data(), got.size() * 4) == 0;
+    }
+};
+
+uint64_t free_now(bool lent) {
+    size_t f = 0, t = 0;
+    (void) cudaDeviceSynchronize();
+    (void) (lent ? basalt::core::gpu_mem_info(&f, &t) : basalt::core::gpu_mem_info_unlent(&f, &t));
+    return f;
+}
+
+void run(const std::string& path) {
+    k::PleTable table;
+    std::string err, note;
+    if (!table.open(path, err, k::PleIoOptions{}) || !table.read_from_copy(path + ".ngram", note, err)) { check("open: " + err, false); return; }
+    std::string why;
+    basalt::ngram::LoanOptions o;
+    o.slack = 64ull << 20;
+    o.calm_s = 0;
+    o.keep = free_now(false) - (160ull << 20) - 2 * o.slack - (64ull << 20);   // room for the table and little more
+    if (!k::ple_loan_open(table, o, why)) {
+        if (table.copy_path().empty() || !table.reads_bypass_cache() || !basalt::core::vmm::supported()) std::printf("SKIP: %s (%s)\n", why.c_str(), note.c_str());
+        else check("a loan: " + why, false);
+        return;
+    }
+    Reader small(table, 7), large(table, 5000);   // 80,000 rows: more than the grid's blocks
+    check("buffers", small.ok && large.ok);
+    if (failures) return;
+    const uint64_t before = free_now(true);
+    size_t card = 0;
+    for (int piece = 0; piece <= 3; ++piece) {
+        for (const bool packed : {true, false}) {
+            const std::string what = std::to_string(piece) + " of 3 pieces on the card, " + (packed ? "stored" : "FP32") + " host rows: the host's bits";
+            const bool a = small.window(packed, card), b = large.window(packed, card);
+            check(what, a && b && (piece == 0 ? card == 0 : piece == 3 ? card == large.n : card > 0 && card < large.n));
+        }
+        if (piece < 3) check("a piece is filled", table.loan()->fill_next());
+    }
+    const uint64_t with = free_now(true), without = free_now(false);
+    check("the memory it holds counts as free", with + (48ull << 20) > before && before + (48ull << 20) > with && without + (100ull << 20) < with);
+
+    // someone else takes memory through the driver's functions
+    const uint64_t take = 512ull << 20;
+    uint8_t* va = basalt::core::vmm::reserve(take);
+    const unsigned long long h = va != nullptr ? basalt::core::vmm::map(va, take) : 0;
+    check("a large take succeeds and the table goes", h != 0 && table.loan()->held_bytes() == 0 && !table.loan()->fill_next());
+    check("the rows come from the SSD then", large.window(true, card) && card == 0);
+    if (h) basalt::core::vmm::unmap(va, take, h);
+    if (va) basalt::core::vmm::release_range(va, take);
+    check("back again when the memory is free", table.loan()->fill_next() && large.window(true, card) && card > 0);
+
+    // pieces come and go under a reader
+    std::atomic<bool> stop{false};
+    std::atomic<int> gone{0}, came{0};
+    std::thread mover([&] {
+        (void) cudaSetDevice(0);
+        std::mt19937 rng(5);
+        while (!stop) {
+            if (rng() % 3 == 0) {
+                table.loan()->want(1, true);
+                ++gone;
+            } else if (table.loan()->fill_next()) ++came;
+        }
+    });
+    int windows = 0, bad = 0, mixed = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(4)) {
+        if (!small.window(windows % 2 == 0, card)) ++bad;
+        mixed += card > 0 && card < small.n ? 1 : 0;
+        ++windows;
+    }
+    stop = true;
+    mover.join();
+    std::printf("INFO %d windows, %d with rows from both sides, %d pieces came, %d takes\n", windows, mixed, came.load(), gone.load());
+    check("pieces come and go under a reader: the host's bits", bad == 0 && windows > 20 && mixed > 0 && gone > 3 && came > 3);
+}
+}  // namespace
+
+int main() {
+    int ndev = 0;
+    size_t free_b = 0, total_b = 0;
+    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0 || cudaSetDevice(0) != cudaSuccess ||
+        basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess || free_b < (size_t{2} << 30)) {
+        std::printf("SKIP: no CUDA device with 2 GiB free\n");
+        return 77;
+    }
+    const std::string path = (std::filesystem::temp_directory_path() / "ple_loan_test.gguf").string();
+    if (!write_gguf(path)) check("write " + path, false);
+    else run(path);
+    std::error_code ec;
+    for (const char* tail : {"", ".ngram", ".ngram.same"}) std::filesystem::remove(path + tail, ec);
+    std::printf("%s\n", failures ? "FAILED" : "all passed");
+    return failures ? 1 : 0;
+}

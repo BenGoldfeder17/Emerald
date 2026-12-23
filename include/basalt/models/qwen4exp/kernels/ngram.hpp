@@ -26,10 +26,14 @@
 #include "basalt/models/qwen4exp/shape.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace basalt::core {
 class LoadPlan;
+}
+namespace basalt::ngram {
+class TableLoan;
 }
 
 namespace basalt::kernels {
@@ -262,6 +266,13 @@ public:
     bool read_from_copy(const std::string& copy_path, std::string& note, std::string& err);
     /// The copy the rows are read from; empty when they come from the model file.
     const std::string& copy_path() const;
+    /// Byte of row 0 in the copy (0 without one).
+    uint64_t copy_offset() const;
+    /// The rows free GPU memory holds while nothing else wants it (kernels/ple_loan.hpp makes it, with the table read from
+    /// its copy); null without one.  The prefetches and `warm_rows` leave out the rows it holds; the gathers do not, so
+    /// their caller asks for the others alone (TableLoan::below) and has the card read the rest.
+    basalt::ngram::TableLoan* loan() const;
+    void set_loan(std::unique_ptr<basalt::ngram::TableLoan> loan);
     /// Values per row (the table's ne0: n_embd / 16, 160 for Flash-Next); a gathered token is 16 rows of it.
     int head_dim() const;
     /// "IQ4_NL", "Q5_0", "Q5_1", "Q8_0", "BF16" or "EXL3R_<K>".

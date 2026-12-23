@@ -440,6 +440,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
                 }
                 bool kept = false;
                 if (room) {
+                    basalt::core::device_memory_wanted(need);
                     kept = cudaMalloc(&ptr, (size_t) need) == cudaSuccess;
                     if (!kept) (void) cudaGetLastError();   // a refused malloc: this code's own error
                 }

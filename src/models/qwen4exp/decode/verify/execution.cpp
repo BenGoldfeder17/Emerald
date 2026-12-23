@@ -249,7 +249,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (ar_on()) {
         if (do_ple) {
             const Clock::time_point tp = Clock::now();
-            if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
+            if (!ple_fetch(ple_rows, T, T, err)) {
                 release_gpu_waits(5000);
                 (void) peer_released();
                 return false;
@@ -257,12 +257,13 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
             ms_host += ms_since(tp);
         }
         ar_handoff();
+        ple_hold_ = {};
     } else {
     // the side branch of layer 1's PLE projections (and a stage starting at layer 1) waits for the rows alone
     const bool ple_early = (ple_side_[ar_off_ ? 1 : 0][T] || lb_ == 1) && do_ple;
     if (ple_early) {
         const Clock::time_point tp = Clock::now();
-        if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
+        if (!ple_fetch(ple_rows, T, T, err)) {
             release_gpu_waits(5000);
             (void) peer_released();
             return false;
@@ -270,6 +271,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();
         *(volatile uint32_t*) (h_flag_ + 8) = 1;
+        ple_hold_ = {};
         ms_host += ms_since(tp);
     }
     fl_.ple_early = ple_early;
@@ -367,7 +369,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         // MtpDrafter::draft and Layer 0's attention + router + expert execution!
         if (k == 0 && do_ple && !ple_early) {
             const Clock::time_point tp = Clock::now();
-            if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
+            if (!ple_fetch(ple_rows, T, T, err)) {
                 release_gpu_waits(5000);
                 (void) peer_released();
                 return -1;
@@ -377,6 +379,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             ms_host += ms_since(tp);
         }
         *flag = want;
+        ple_hold_ = {};
         if (tail_on() && T <= dm_rows_ && dm_->warm != nullptr && k + 1 < steps) {   // the next step's layer's warm-up
             const int64_t nl = step_layer_[(size_t) k + 1];
             CpuWarm& w = *dm_->warm;

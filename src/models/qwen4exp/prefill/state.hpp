@@ -157,6 +157,8 @@ struct Prefill::Impl {
     cudaEvent_t ple_go = nullptr;            // the compute stream's point the side upload of the rows starts after
     cudaEvent_t ple_copied[2] = {};          // marks that buffer's upload done
     std::vector<uint32_t> ple_rows[2];
+    uint32_t ple_first[2] = {};              // the first row the card has itself, as the buffer's gather found it
+    size_t ple_left[2] = {};                 // the rows below it: those the buffer holds
     float* ple_norm = nullptr;
     uint8_t* region = nullptr;               // the attention/MoE scratch region (idle while the PLE block runs)
     uint64_t region_bytes = 0;

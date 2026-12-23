@@ -2,7 +2,9 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
+#include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/models/qwen4exp/kernels/ple_loan.hpp"
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -38,6 +40,18 @@ void Verifier::pick_ple_dev() {
     if (ple_dev_tried_ || ss_ == nullptr || !ss_->ple.ready() || !ple_stage()) return;
     ple_dev_tried_ = true;
     const bool is_vram = ss_->ple.table != nullptr && ss_->ple.table->mode() == basalt::kernels::PleIo::Vram;
+    if (ss_->ple.table != nullptr && ss_->ple.table->loan() != nullptr &&
+        basalt::kernels::ple_loan_dev(*ss_->ple.table, device_, ple_loan_dev_)) {
+        const size_t words = basalt::kernels::ple_dev_select_words((size_t) max_t_ * basalt::kernels::PLE_N_HEADS);
+        if (cudaHostAlloc((void**) &h_ple_sel_, words * 4, cudaHostAllocMapped) == cudaSuccess &&
+            cudaHostGetDevicePointer((void**) &m_ple_sel_, h_ple_sel_, 0) == cudaSuccess) {
+            ple_loan_ = ss_->ple.table->loan();
+            ple_left_.resize(words);
+            return;
+        }
+        (void) cudaGetLastError();
+        basalt::log::warn("basalt ple", "no page-locked RAM for the row numbers: this verifier reads every row from the SSD");
+    }
     if (basalt::core::exp_flag("ple_dev", is_vram ? 1 : 0) == 0) return;
     std::string why;
     const basalt::kernels::PleDev* d = basalt::kernels::ple_dev_get(*ss_->ple.table, ss_->ple.consts, why);
@@ -47,6 +61,29 @@ void Verifier::pick_ple_dev() {
     }
     ple_dev_ = d;
     if (ple_dev_ == nullptr) basalt::log::warn("basalt ple", "device gather off: %s", why.c_str());
+}
+
+bool Verifier::ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err) {
+    using namespace basalt::kernels;
+    PleTable& table = *ss_->ple.table;
+    if (ple_loan_ == nullptr) return table.gather_batch(rows, (size_t) R, h_ple_, err);
+    const size_t n = (size_t) R * PLE_N_HEADS;
+    if (ple_hold_.owns_lock()) ple_hold_.unlock();
+    ple_hold_ = ple_loan_->reading();
+    const uint32_t first = ple_loan_->first_row();
+    h_ple_sel_[0] = first;
+    std::copy(rows, rows + n, h_ple_sel_ + 1);
+    std::fill(h_ple_sel_ + 1 + n, h_ple_sel_ + 1 + (size_t) Rb * PLE_N_HEADS, basalt::ngram::TableLoan::kNone);   // zeros
+    if (basalt::ngram::TableLoan::below(rows, n, first, ple_left_.data()) == 0) return true;
+    if (table.gather_batch(ple_left_.data(), (size_t) R, h_ple_, err)) return true;
+    ple_hold_.unlock();
+    return false;
+}
+
+void Verifier::ple_copy_rows(int64_t T, void* stream) {
+    using namespace basalt::kernels;
+    if (ple_loan_ == nullptr) copy_from_mapped(ple_, m_ple_, T * g_->n_embd, stream);
+    else ple_dev_select_rows(ple_loan_dev_, m_ple_sel_, m_ple_, false, (size_t) T * PLE_N_HEADS, ple_, stream);
 }
 
 bool Verifier::capture(int T, std::string& err) {

@@ -1,0 +1,210 @@
+// table_loan_test - an n-gram table's last rows in device memory nobody else wants (ngram::TableLoan): what is filled and in
+// which order, what a take gives back and what it leaves alone, that no reader's rows go while it holds them, and that the
+// bytes held are counted at every moment.  A device of numbers, no GPU.
+#include "basalt/core/lent_memory.hpp"
+#include "basalt/ngram/table_loan.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+using basalt::ngram::LoanOps;
+using basalt::ngram::LoanOptions;
+using basalt::ngram::TableLoan;
+
+int failures = 0;
+void check(const std::string& what, bool ok) {
+    std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
+    if (!ok) ++failures;
+}
+
+constexpr uint64_t MiB = 1ull << 20;
+constexpr uint32_t kRow = 72;
+constexpr uint64_t kRows = 10 * MiB / kRow + 5;   // ten pieces of 1 MiB and a short eleventh
+constexpr uint64_t kBytes = kRows * kRow;
+
+struct Fake {
+    std::atomic<int64_t> free{0};
+    std::atomic<int64_t> lent{0};
+    std::set<uint64_t> backed;
+    std::vector<uint64_t> filled, dropped;
+    int settled = 0;
+    bool fill_ok = true;
+    std::function<void()> while_filling;
+
+    LoanOps ops() {
+        LoanOps o;
+        o.enter = [] {};
+        o.back = [this](uint64_t off, uint64_t n) {
+            backed.insert(off);
+            free -= (int64_t) n;
+            return true;
+        };
+        o.fill = [this](uint64_t off, uint64_t) {
+            filled.push_back(off);
+            if (while_filling) while_filling();
+            return fill_ok;
+        };
+        o.drop = [this](uint64_t off, uint64_t n) {
+            if (backed.erase(off) != 1) check("a piece that has no memory was dropped", false);
+            dropped.push_back(off);
+            free += (int64_t) n;
+        };
+        o.free_bytes = [this] { return (uint64_t) std::max<int64_t>(0, free); };
+        o.settle = [this] { ++settled; };
+        o.lent = [this](int64_t d) { lent += d; };
+        o.rest = [] {};
+        return o;
+    }
+};
+
+LoanOptions options() {
+    LoanOptions o;
+    o.piece = MiB;
+    o.keep = 4 * MiB;
+    o.slack = MiB;
+    o.calm_s = 0;
+    return o;
+}
+
+uint32_t row_at(uint64_t off) { return (uint32_t) ((off + kRow - 1) / kRow); }
+
+void fills_from_the_end() {
+    Fake f;
+    f.free = 64 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    check("nothing is held before a fill", loan.first_row() == kRows && loan.held_bytes() == 0);
+    check("a piece is filled", loan.fill_next());
+    check("the last, short piece first", f.filled.size() == 1 && f.filled[0] == 10 * MiB && loan.first_row() == row_at(10 * MiB));
+    check("a row that starts before the piece is not in it", (uint64_t) loan.first_row() * kRow >= 10 * MiB);
+    while (loan.fill_next()) {}
+    check("then all of it", loan.full() && loan.held_bytes() == kBytes && f.lent == (int64_t) kBytes && f.filled.back() == 0);
+}
+
+void leaves_the_margin() {
+    Fake f;
+    f.free = 9 * (int64_t) MiB;   // the margin of 4, twice the slack of 1: three pieces fit, the short one among them
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    while (loan.fill_next()) {}
+    check("filled down to the margin", f.free >= 6 * (int64_t) MiB && f.free < 7 * (int64_t) MiB && loan.first_row() == row_at(8 * MiB));
+    loan.want(MiB, false);
+    check("a take the margin covers takes nothing back", f.dropped.empty());
+    f.free -= (int64_t) MiB;
+    loan.want(4 * MiB, false);   // 5.x free, 4 taken, 4 stay: 3 lack, and the slack
+    f.free -= 4 * (int64_t) MiB;
+    check("a larger one takes the lowest pieces, all that are there", f.dropped == std::vector<uint64_t>({8 * MiB, 9 * MiB, 10 * MiB}));
+    check("and the rows are the SSD's again", loan.first_row() == kRows && loan.held_bytes() == 0 && f.lent == 0);
+}
+
+void gives_in_pieces() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    while (loan.fill_next()) {}
+    check("the whole table with 6 MiB left", loan.full());
+    const int settled = f.settled;
+    loan.want(3 * MiB, false);
+    f.free -= 3 * (int64_t) MiB;
+    check("one MiB short: two pieces go, the first ones", f.dropped == std::vector<uint64_t>({0, MiB}) && loan.first_row() == row_at(2 * MiB));
+    check("the device was waited for", f.settled > settled);
+    check("the margin is there after the take", f.free >= 4 * (int64_t) MiB);
+    check("no filling back into the slack", !loan.fill_next());
+    f.free += 3 * (int64_t) MiB;
+    check("filled again once memory is free", loan.fill_next() && loan.fill_next() && loan.full());
+    loan.want(2 * MiB, true);
+    check("a refused take gives whatever is free", f.dropped.size() == 5 && loan.first_row() == row_at(3 * MiB));
+}
+
+void a_take_during_a_fill() {
+    Fake f;
+    f.free = 64 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    for (int i = 0; i < 3; ++i) loan.fill_next();   // from 8 MiB on
+    f.while_filling = [&] {
+        f.free = 4 * (int64_t) MiB;
+        loan.want(MiB, false);   // two pieces: 8 and 9
+        f.while_filling = nullptr;
+    };
+    check("the piece being filled is given back too", !loan.fill_next());
+    check("no hole in what is held", loan.first_row() == row_at(10 * MiB) && f.backed == std::set<uint64_t>({10 * MiB}) &&
+                                         loan.held_bytes() == kBytes - 10 * MiB && f.lent == (int64_t) (kBytes - 10 * MiB));
+    f.free = 64 * (int64_t) MiB;
+    f.fill_ok = false;
+    check("a piece that was not read is no piece", !loan.fill_next() && loan.first_row() == row_at(10 * MiB) && f.backed.size() == 1);
+}
+
+void readers_come_first() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    while (loan.fill_next()) {}
+    std::atomic<bool> done{false};
+    auto hold = loan.reading();
+    std::thread taker([&] {
+        loan.want(8 * MiB, false);
+        done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    check("a reader's rows stay while it holds them", !done && loan.first_row() == 0 && f.dropped.empty());
+    hold.unlock();
+    taker.join();
+    check("and go when it is done", loan.first_row() > 0 && !f.dropped.empty());
+}
+
+void the_rows_left() {
+    const std::vector<uint32_t> rows = {5, 99, 100, 101, 7};
+    std::vector<uint32_t> out(5);
+    check("the rows below the first one held are left",
+          TableLoan::below(rows.data(), 5, 100, out.data()) == 3 &&
+              out == std::vector<uint32_t>({5, 99, TableLoan::kNone, TableLoan::kNone, 7}));
+    check("none when all are held", TableLoan::below(rows.data(), 5, 0, out.data()) == 0);
+}
+
+void the_engines_way() {
+    basalt::core::LentMemory& m = basalt::core::LentMemory::get();
+    static uint64_t asked = 0;
+    int self = 0;
+    m.set_holder([](void*, uint64_t b, bool) { asked += b; }, &self);
+    basalt::core::device_memory_wanted(7);
+    check("nobody is asked while nothing is held", asked == 0);
+    m.add(100);
+    basalt::core::device_memory_wanted(7);
+    {
+        const basalt::core::LentMemory::Own own;
+        basalt::core::device_memory_wanted(1000);
+    }
+    check("the holder is asked, but not for its own takes", asked == 7);
+    m.clear_holder(&self);
+    m.sub(100);
+    basalt::core::device_memory_wanted(7);
+    check("and no more once it is gone", asked == 7 && m.bytes() == 0);
+}
+
+void on_its_own_thread() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    loan.start();
+    for (int i = 0; i < 200 && !loan.full(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    check("the thread fills it", loan.full());
+    loan.stop();
+}
+}  // namespace
+
+int main() {
+    fills_from_the_end();
+    leaves_the_margin();
+    gives_in_pieces();
+    a_take_during_a_fill();
+    readers_come_first();
+    the_rows_left();
+    the_engines_way();
+    on_its_own_thread();
+    std::printf("%s\n", failures == 0 ? "ok" : "FAILED");
+    return failures == 0 ? 0 : 1;
+}

@@ -2,6 +2,7 @@
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/models/qwen4exp/kernels/ple_loan.hpp"
 #include "basalt/ngram/table_copy.hpp"
 #include "basalt/platform/memory.hpp"
 #include "context.hpp"
@@ -284,6 +285,17 @@ int resident_plan(Context& context) {
         if (!context.ple_table->read_from_copy(copy, note, err)) return fatal_start_error(err);
         if (context.ple_table->copy_path().empty()) basalt::log::warn("basalt generate", "%s", note.c_str());
         else basalt::log::info("basalt generate", "%s", note.c_str());
+        // auto: as much of the table as fits goes to GPU memory all the same, for as long as nothing else wants it there
+        // (ple_loan.hpp).  Free memory reads as before, and conversations, prompts and graphs get theirs first.
+        if (ple_vram_auto && basalt::core::current_device_integrated() && !basalt::core::current_device_unified_memory()) {
+            std::string why;
+            basalt::ngram::LoanOptions lo;
+            lo.keep = (uint64_t) std::max<int64_t>(512, o.vram_reserve_mib) << 20;
+            if (basalt::kernels::ple_loan_open(*context.ple_table, lo, why))
+                basalt::log::info("basalt generate", "the table is read into GPU memory that is free once the server is ready, and given "
+                                  "back as conversations need it");
+            else basalt::log::info("basalt generate", "the table is not kept in free GPU memory: %s", why.c_str());
+        }
     }
     // Single-GPU all-resident fast path: when every expert sits in VRAM and free VRAM holds own prompt buffers
     // (at least a 4K-token chunk beyond the reserve and late allocations), prompts run in free VRAM with zero

@@ -26,6 +26,10 @@ inline size_t ple_stage_bytes(PleFeed feed, int64_t rows, size_t packed_token, i
     }
 }
 
+/// The bytes that say which of `rows` tokens' rows (`heads` each) the card has itself (ple_dev_select_rows): the first such
+/// row's number, then every row's.
+inline size_t ple_select_bytes(int64_t rows, int heads) { return rows > 0 ? (1 + (size_t) rows * (size_t) heads) * sizeof(uint32_t) : 0; }
+
 /// The tokens the buffers are made for at the start: the longest chunk a read takes when the caller named it
 /// (`read_rows`, 0: not named), at most the largest one the prompt path is laid out for.  A longer chunk grows them.
 inline int64_t ple_stage_rows(int64_t chunk, int64_t read_rows) {

@@ -153,7 +153,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
         if (do_ple && ar_on() && lb_ == 0) {   // gathered once the graph is launched (run_slot_segs)
             ple_defer_keys_.assign(ple_rows, ple_rows + (size_t) R * PLE_N_HEADS);
             ple_defer_n_ = (size_t) R;
-        } else if (do_ple && !ss_->ple.table->gather_batch(ple_rows, (size_t) R, h_ple_, err)) return false;
+        } else if (do_ple && !ple_fetch(ple_rows, R, Rb, err)) return false;
     }
     *(volatile uint32_t*) h_seq_ = 0;
     *(volatile uint32_t*) h_flag_ = 0;
@@ -176,6 +176,10 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     const ModelGeometry& g = *g_;
     if (gs_live_ && !gs_move(false, err)) return false;
     gs_split_ = false;
+    struct Drop {   // whichever way this ends: the rows' hold does not outlive it
+        std::shared_lock<std::shared_mutex>& hold;
+        ~Drop() { hold = {}; }
+    } drop{ple_hold_};
     if (!stage_batch(rows, lens, S, tokens, pos, err)) return false;
     const int R = last_t_;   // the window's rows
     const bool dm = tail_on() && batch_dm_ && R <= dm_rows_;
@@ -197,13 +201,14 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     if (ple_defer_n_ > 0) {   // the GPU runs the window's head while the rows are gathered; the graph waits for the hand-off
         const size_t n = ple_defer_n_;
         ple_defer_n_ = 0;
-        if (!ss_->ple.table->gather_batch(ple_defer_keys_.data(), n, h_ple_, err)) {
+        if (!ple_fetch(ple_defer_keys_.data(), (int) n, last_cap_, err)) {
             ar_handoff();   // the window runs on stale rows and is discarded with the error
             (void) cudaStreamSynchronize(cs_);
             return false;
         }
     }
     if (ar_on()) ar_handoff();
+    ple_hold_ = {};
     for (int64_t k = 0; k < steps; ++k) {
         const int64_t l = step_layer_[(size_t) k];
         const uint32_t want = (uint32_t) (k + 1);

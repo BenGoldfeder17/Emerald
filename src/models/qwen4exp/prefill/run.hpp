@@ -78,7 +78,11 @@ struct Prefill::Run {
     // what a chunk's host buffer holds, and with PleFeed::Packed how the card decodes it (ple_buffers)
     PleFeed ple_feed = PleFeed::Decoded;
     basalt::kernels::PleDev ple_packed;
+    // with PleFeed::Packed, the rows free GPU memory holds (ple_loan.hpp): the host then gathers the others only
+    basalt::ngram::TableLoan* ple_loan = nullptr;
+    basalt::kernels::PleDev ple_lent;
     void ple_buffers();
+    bool ple_gather_left(int64_t a, int64_t b, uint32_t first, int buf, std::atomic<size_t>& left, std::string& e);
     // the PLE block batched over the chunk: a BF16 or GGUF-native key (else token by token)
     const bool ple_batch = ple_on &&
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
