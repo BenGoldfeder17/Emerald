@@ -22,7 +22,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="lid"></a>Closing the lid or putting the laptop to sleep with a model loaded interrupts Emerald
 - **Affects:** all models
-- **What happens:** when the display goes off, the NVIDIA driver moves the model out of GPU memory. Emerald keeps the display on while a model is loaded, but cannot do that when you close the lid. The first request afterwards took 16 to 43 seconds. In a week of November, before Emerald kept the display on, 5 of 55 display switch-offs on our laptop ended in a freeze or a blue screen; none of the five came from closing the lid. Qwen4 now holds up to 10.7 GiB more GPU memory; whether that changes anything here was not tested.
+- **What happens:** when the display goes off, the NVIDIA driver moves the model out of GPU memory. Emerald keeps the display on while a model is loaded, but cannot do that when you close the lid. The first request afterwards took 16 to 43 seconds. In a week of November, before Emerald kept the display on, 5 of 55 display switch-offs on our laptop ended in a freeze or a blue screen; none of the five came from closing the lid. Until it has been idle for five minutes, Qwen4 now holds up to 10.7 GiB more GPU memory; whether that changes anything here was not tested.
 - **Until then:** click Stop Emerald before you close the lid or put the laptop to sleep. In a new configuration a model that was idle for 30 minutes is unloaded already.
 
 ### <a id="screen-stays-on"></a>The screen stays on while a model is loaded
@@ -37,7 +37,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="qwen4-free-memory"></a>Qwen4 fills GPU memory that nobody else uses
 - **Affects:** both Qwen4 models beside games and other programs that use the GPU
-- **What happens:** while GPU memory is free, Qwen4 keeps its lookup table there and reads new text faster. `nvidia-smi` shows up to 10.7 GiB more in use, and Windows' page file can grow by as much. Another program finds 2 to 3 GiB free at first. When it takes memory, the table makes more room within a second and stays away for at least five minutes. What a program takes at once beyond the free part goes to slower memory first.
+- **What happens:** while GPU memory is free, Qwen4 keeps its lookup table there and reads new text faster. `nvidia-smi` shows up to 10.7 GiB more in use, and Windows' page file can grow by as much. After five minutes without a request the table leaves GPU memory. Another program finds 2 to 3 GiB free at first. When it takes memory, the table makes more room within a second and stays away for at least five minutes. What a program takes at once beyond the free part goes to slower memory first. Where the page file cannot grow, the table leaves 8 GiB of RAM plus page file to other programs; one that asks for more than that at once can be refused.
 - **Until then:** `"ple-io": "direct"` in the model's entry keeps the table on the SSD, as in 1.2.0.
 
 ### <a id="mistral5-new-text"></a>Mistral 5 needs some seconds before it answers new text

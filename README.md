@@ -440,8 +440,8 @@ The repository's default `basalt_config.json` is the Qwen4-35B-A3B configuration
   conversations this config allows would need the room). When left on the SSD on Windows, `--ple-file auto` (default)
   creates `<model>.ngram` once so row reads bypass the OS file cache (**+21–34%** cold first-sight prompt reads); models of one folder
   that hold the same table, such as Qwen4 and its abliterated variant, share that copy. While GPU memory is free, the engine also keeps
-  the table there. Other GPU programs find about 2 to 3 GiB free at first; when they take memory, the table makes more room within a
-  second. Set `"ple-file": "off"` to skip the sidecar copy, or `"ple-io": "vram"` / `"direct"` to pin placement; `"direct"` also
+  the table there, until five minutes have passed without a request. Other GPU programs find about 2 to 3 GiB free at first; when they
+  take memory, the table makes more room within a second. Set `"ple-file": "off"` to skip the sidecar copy, or `"ple-io": "vram"` / `"direct"` to pin placement; `"direct"` also
   leaves the free GPU memory alone.
 - **Shipped presets:** `basalt_config.json` (Qwen4 262K), `basalt_config.abliterated.json` (SC117 Qwen4 262K),
   `basalt_config.long-context.json` (Qwen4 1M, `nvfp4` K/V), `basalt_config.muse.json` (Muse Glimmer 1.5 262K),
@@ -504,7 +504,7 @@ Figures marked "during development" come from the builds of the single changes, 
   2,048 tokens or more, when the first question after the document was shorter than about 2,000 tokens (about 240 in a message
   under 8,192).
 - The lookup table is read into GPU memory that is free, and gives it back when a conversation, a prompt or another program
-  needs it.
+  needs it, and after five minutes without a request.
 - A long read lets other replies write between two layers: the longest silence was 0.4 s instead of 1.1 to 1.7. In exchange a
   prompt of about 12,000 tokens starts its answer 0.35 s later while others write (during development).
 - What one request copied no longer sets the speed of the next: a file rewrite right after a request whose copies kept breaking
@@ -536,7 +536,8 @@ Figures marked "during development" come from the builds of the single changes, 
 - A `json_schema` format is shown to Muse, Qwen4, Cascade-3 and Qwen3.8-27B, so units and formats described in it count. Of 50
   test values, right before and now: Qwen4 10 and 50, Cascade-3 6 and 48, Muse 7 and @@MUSE_SCHEMA@@, Qwen3.8-27B 9 and 50.
 - A system message in the middle of a chat keeps its role. `"properties": {}` in a schema allows any keys. A tool call cut by
-  `max_tokens` is no longer sent as text or as a whole call. A picture that can no longer be read is left out with a note.
+  `max_tokens` is no longer sent as text or as a whole call. An earlier picture, video or document that can no longer be read is left
+  out with a note.
 - A long chat with a short new message is answered before a new long prompt. A reply paused for a read of more than five minutes no
   longer ends the engine. A saved conversation is no longer thrown away because GPU memory is full.
 - With two models in use, a few short requests for the loaded one go first, so that not every request costs a change.
