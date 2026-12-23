@@ -22,33 +22,15 @@ import json
 import os
 import shutil
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
+
+from serve.ports import PortRefused, check_port, serves_basalt  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 MIN_PYTHON = (3, 12)
 UV_URL = "https://docs.astral.sh/uv/getting-started/installation/"
 DISK_WARN_BYTES = 10 << 30                  # less free space than this where the models live is a warning
 PROBLEMS = 3                                # the exit code that says the problems were named; src/program/cli/doctor_run.cpp
-
-
-def serves_basalt(host: str, port: int) -> bool:
-    """Whether what listens on host:port is a Basalt server: its /health says `"service": "basalt"` (also while it starts, 503)."""
-    target = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
-    url = f"http://[{target}]:{port}/health" if ":" in target else f"http://{target}:{port}/health"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(url, timeout=2) as r:
-            body = r.read(1 << 16)
-    except urllib.error.HTTPError as e:
-        body = e.read(1 << 16)
-    except (OSError, ValueError):
-        return False
-    try:
-        return json.loads(body).get("service") == "basalt"
-    except (ValueError, AttributeError):
-        return False
 
 
 def sync_fix(root: Path = ROOT) -> str:
@@ -126,10 +108,21 @@ def environment_problems() -> list[str]:
 Check = tuple[str, bool, str]               # (id, ok, text)
 
 
+def listener_check(id_: str, host: str, port: int | None, probe) -> Check:
+    """One listener's check. A server like this one already running there is fine: the port is in the right hands."""
+    try:
+        probe()
+    except PortRefused as e:
+        return (id_, True, f"port {port} on {host}: this server") if e.ours else (id_, False, str(e))
+    except ValueError as e:
+        return id_, False, str(e)
+    return id_, True, f"port {port} on {host} is free"
+
+
 def settings_checks(argv: list[str]) -> list[Check]:
     """The model files and listeners, read the way the server reads them, one check per line."""
     from serve.config import build_parser, model_settings
-    from serve.server import check_listener, check_web_listener, model_file_problems
+    from serve.server import check_web_listener, model_file_problems
     ap = build_parser()
     config = ap.parse_known_args(argv)[0].config
     if config and not os.path.isfile(config):
@@ -143,25 +136,11 @@ def settings_checks(argv: list[str]) -> list[Check]:
     if not checks:
         checks = [("model", True, f"model: {m.model}") for m, *_rest in settings if m.model]
     a = settings[0][0]
-    try:
-        check_listener(a.host, a.port, "--port")
-    except ValueError as e:
-        checks.append(("port", False, str(e)))
-    except OSError as e:
-        if serves_basalt(a.host, a.port):           # a Basalt server already runs there: the port is in the right hands
-            checks.append(("port", True, f"port {a.port} on {a.host}: this server"))
-        else:
-            checks.append(("port", False, f"port {a.port} on {a.host} is not free ({e.strerror or e}): stop what holds it, "
-                                          "or give another with --port N"))
-    else:
-        checks.append(("port", True, f"port {a.port} on {a.host} is free"))
-    try:
-        web_host = check_web_listener(a)
-    except ValueError as e:
-        checks.append(("web_port", False, str(e)))
-    else:
-        if a.web_port is not None:
-            checks.append(("web_port", True, f"port {a.web_port} on {web_host} is free"))
+    checks.append(listener_check("port", a.host, a.port, lambda: check_port(a, argv, "port", a.host, a.port)))
+    web_host = a.web_host or "127.0.0.1"
+    web = listener_check("web_port", web_host, a.web_port, lambda: check_web_listener(a, argv))
+    if a.web_port is not None or not web[1]:
+        checks.append(web)
     return checks
 
 

@@ -145,7 +145,7 @@ class Settings(unittest.TestCase):
             code, lines = run(self.args("--quiet", "--model", str(self.model), "--port", str(port)))
         self.assertEqual(code, doctor.PROBLEMS)
         self.assertEqual(len(lines), 1, lines)
-        self.assertRegex(lines[0], rf"^basalt doctor: error: port {port} on 127\.0\.0\.1 is not free .*--port N$")
+        self.assertRegex(lines[0], rf"^basalt doctor: error: port {port} on 127\.0\.0\.1 is in use by .*--port N .*stop that program$")
 
     def test_port_held_by_this_server_is_ok(self):
         self.check_basalt_port()
@@ -204,7 +204,7 @@ class Settings(unittest.TestCase):
             code, lines = run(self.args("--quiet", "--model", str(self.model), "--port", str(port)))
             srv.shutdown()
         self.assertEqual(code, doctor.PROBLEMS)
-        self.assertRegex(lines[0], rf"port {port} on 127\.0\.0\.1 is not free")
+        self.assertRegex(lines[0], rf"port {port} on 127\.0\.0\.1 is in use")
 
     def test_ports_out_of_range(self):
         for flag in ("--port", "--web-port"):
@@ -244,7 +244,8 @@ class Settings(unittest.TestCase):
             web = s.getsockname()[1]
             code, lines = run(self.args("--quiet", "--port", str(free_port()), "--web-port", str(web)))
         self.assertEqual(code, doctor.PROBLEMS)
-        self.assertEqual(lines, [f"basalt doctor: error: port {web} is in use (--web-port N)"])
+        self.assertEqual(len(lines), 1, lines)
+        self.assertRegex(lines[0], rf"^basalt doctor: error: port {web} on 127\.0\.0\.1 is in use by .*--web-port N")
 
     def test_split_ports_from_config_are_released(self):
         with socket.socket() as s:
@@ -345,13 +346,14 @@ class JsonReport(Settings):
             api = str(free_port())
             cases = [(["--web-port", api], "--web-port must differ from --port"),
                      (["--web-host", "127.0.0.1"], "--web-host needs --web-port N"),
-                     (["--web-port", str(web)], f"port {web} is in use (--web-port N)")]
+                     (["--web-port", str(web)], f"port {web} on 127.0.0.1 is in use by ")]
             for opts, reason in cases:
                 with self.subTest(opts=opts):
                     code, doc, err = self.report("--port", api, *opts)
                     self.assertEqual((code, doc["ok"], err), (doctor.PROBLEMS, False, ""))
-                    self.assertEqual([c for c in doc["checks"] if c["status"] == "fail"],
-                                     [{"id": "web_port", "status": "fail", "message": reason}])
+                    [failed] = [c for c in doc["checks"] if c["status"] == "fail"]
+                    self.assertEqual(failed["id"], "web_port")
+                    self.assertTrue(failed["message"].startswith(reason), failed["message"])
 
     def test_models_dir_names_the_disk_before_any_model_exists(self):
         folder = self.here / "not" / "yet"

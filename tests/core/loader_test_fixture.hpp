@@ -51,6 +51,7 @@ inline bool has_device() {
 }
 
 void device(const TestFile& f);
+void joined_reads(const TestFile& f);
 void cards_first(const TestFile& f);
 void pinned_fallback(const TestFile& f);
 void preallocated_staging(const TestFile& f);

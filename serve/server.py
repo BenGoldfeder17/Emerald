@@ -20,7 +20,6 @@ import signal
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 if sys.version_info < (3, 12):
@@ -48,7 +47,8 @@ from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.engine.vision import (EngineVision, Vision, check_gpu, child_env, engine_args, flag_refused, gpu_card_name,  # noqa: E402
                                  VIDEO_MAX_TOKENS, gpu_text, gpus_in_play, model_plan, vision_card, vision_env, vision_item)
 from serve.models import dialect_for  # noqa: E402
-from serve.handler import Server, serve  # noqa: E402
+from serve.ports import check_port  # noqa: E402
+from serve.handler import serve  # noqa: E402
 from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file, api_key_of,  # noqa: E402
                             exposed_without_key, lan_addresses, origins_of, url_host)
 from serve.router import Router  # noqa: E402
@@ -117,25 +117,15 @@ def open_when_ready(svc, url, now=False, opener=None):
     svc.on_loaded = loaded
 
 
-def check_listener(host: str, port: int, flag: str) -> None:
-    """Probe the same socket the server uses, including its address family and bind options."""
-    if not 0 <= port <= 65535:
-        raise ValueError(f"{flag} {port} must be between 0 and 65535")
-    Server((host, port), BaseHTTPRequestHandler).server_close()
-
-
-def check_web_listener(a) -> str:
+def check_web_listener(a, cli: list[str]) -> str:
     """Check the page's own listener when configured and return its bind address, for both serve and doctor."""
     if a.web_host is not None and a.web_port is None:
         raise ValueError("--web-host needs --web-port N")
     if a.web_port == a.port:
         raise ValueError("--web-port must differ from --port")
     web_host = a.web_host or "127.0.0.1"                # the page stays on this PC unless --web-host says otherwise
-    if a.web_port is not None:
-        try:                                             # fail fast if the web port is taken
-            check_listener(web_host, a.web_port, "--web-port")
-        except OSError:
-            raise ValueError(f"port {a.web_port} is in use (--web-port N)") from None
+    if a.web_port is not None:                           # fail fast if the web port is taken
+        check_port(a, cli, "web-port", web_host, a.web_port)
     return web_host
 
 
@@ -721,10 +711,8 @@ def main() -> int:
     except (ValueError, SystemExit) as e:
         fail(str(e).removeprefix("[server] error: "))
     try:                                                # fail fast if the port is taken
-        check_listener(a.host, a.port, "--port")
-        web_host = check_web_listener(a)
-    except OSError:
-        fail(f"port {a.port} is in use (--port N)")
+        check_port(a, sys.argv[1:], "port", a.host, a.port)
+        web_host = check_web_listener(a, sys.argv[1:])
     except ValueError as e:
         fail(str(e))
     split = a.web_port is not None
