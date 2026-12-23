@@ -101,7 +101,7 @@ Given on the command line or in a config file ([configuration](../configuration/
 | `--ple-file` | Where a table on the SSD is read from. `auto` (the default): on Windows, which reads a file the engine maps only through its file cache, from a copy of the table beside the model (`<model>.ngram`, 10.7 GiB, made at the first start and again when the model file changes), read around the cache; elsewhere from the model file. `off`: the model file. On the RTX Spark laptop, text seen for the first time reads 21–34% faster and is written 4–5% faster than from the model file, with the same output; the first start takes about 5 s more. The NVFP4 pack and its abliterated variant hold the same table: in one folder they share one copy, see [the table's copy](#the-tables-copy). |
 | `--kv` | `fp16` (default), `int8` (recommended) or `nvfp4` (7.0 KB a token against int8's 11.8; opt-in, [KV cache](#kv-cache-formats)). `k8v4` and `k8v5` are accepted as on Flash-Next and are not measured on this model. |
 | `--max-context` | Default 8,192, up to 1,048,576. |
-| `--drafter`, `--spec` | `dflash2` (the default) or `mtp`; `--spec` default 8 (64 when served with DFlash 2 on an integrated GPU under Windows; at most 32 with `mtp`), `0` turns drafting off ([drafting](#drafting)). |
+| `--drafter`, `--spec` | `dflash2` (the default) or `mtp`; `--spec` default 8 (64 when served with DFlash 2 on an integrated GPU under Windows), `0` turns drafting off ([drafting](#drafting)). |
 | `--max-running` | The most requests that run at once, 1 to 64, default 1 (continuous batching: every slot's cells and state come from the KV pool; the batch windows are sized for N). |
 | `gpu`, `gpu-mode`, `gpu-share` | Cards and what they do together: `peer` and `split` as on Flash-Next, and the server's `pool` (one engine per card). One card by default. |
 | `--vision`, `--video-max-tokens` | Images and video ([images and video](#images-and-video)). |
@@ -237,9 +237,8 @@ values, so the same drafts). On a laptop GPU with memory of its own they move to
 every expert is there and it has room. It is
 much faster than the MTP on structured output (nearly every draft kept, over 7 tokens a window) and a little slower on prose.
 
-With `--drafter mtp` set `--spec` to 32 at most. A configuration that sets `spec` 64 needs `"spec": 32` beside
-`"drafter": "mtp"`: with 64 the MTP's drafts are not used. On an RTX Spark N1X laptop new text ran at 71 tok/s with 64, 189 with 32
-and 180 with 8, a file rewrite at 683, 564 and 310 tok/s. The text is the same.
+With `--drafter mtp` a wide `--spec` widens the prompt-lookup windows as it does with DFlash 2. On an RTX Spark N1X laptop with `"spec": 64`
+new text ran at 202 to 209 tok/s and a file rewrite at 847, against 215 to 221 and 815 with DFlash 2 (one run each, with 4 slots). The text is the same.
 
 ## Looped adapter (experimental)
 
