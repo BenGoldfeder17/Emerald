@@ -122,6 +122,8 @@ bool TableLoan::fill_next() {
         ops_.settle();
         settled_takes_ = n;
     }
+    // the host's part before the lock, as Windows may grow its page file for it; asked for only where the device has room
+    if (full() || ops_.free_bytes() < o_.keep + 2 * o_.slack || !ops_.host_room(o_.piece)) return false;
     uint64_t at = 0, end = 0;
     {
         const std::lock_guard<std::mutex> lk(take_mu_);
@@ -132,7 +134,6 @@ bool TableLoan::fill_next() {
         at = (from_ - 1) / o_.piece * o_.piece;
         // twice the slack above the margin: what a take gave back is not filled again until something else freed memory
         if (ops_.free_bytes() < o_.keep + 2 * o_.slack + (end - at)) return false;
-        if (!ops_.host_room(end - at)) return false;
         ops_.lent((int64_t) (end - at));
         if (!ops_.back(at, end - at)) {
             ops_.lent(-(int64_t) (end - at));
