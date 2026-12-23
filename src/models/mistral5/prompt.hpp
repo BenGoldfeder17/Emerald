@@ -155,6 +155,8 @@ private:
     bool restore_tier(cudaStream_t st, std::string& err);
     void free_all();
     uint64_t work_bytes(int R) const;
+    /// Whether every expert is where the open path's tables name it.
+    bool experts_in_place() const;
 
     Mistral5Model& m_;
     std::unique_ptr<Work> w_;
@@ -165,6 +167,7 @@ private:
     Kept kept_[kKept];
     bool keep_full_ = false;            // no room for a kept state in this read
     bool began_ = false;
+    std::vector<int32_t> open_res_, open_ram_;   // the tier's tables (residency_table, ram_table) when the path's own were written
     int rows_ = 0;                      // the open buffers' rows
     int chunks_ = 0;                    // the chunks a pass that begin() asked room for (pass_cap(): those it got)
     int fit_ = kMaxChunk;               // the widest buffers the card had room for in this read

@@ -240,7 +240,10 @@ bool PromptPath::begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, 
     const int want = std::min(fit_, (std::max(rows, 1) + kMinChunk - 1) / kMinChunk * kMinChunk);
     // The chunks of a pass with streams of their own. For more than a sweep's the tier would lend so much that fewer fit.
     const auto pass_chunks = [&] { return std::min(file_spill ? kSweepRows / kHomeChunk : pass_limit(), (rows + rows_ - 1) / rows_); };
-    if (began_ && rows_ >= want && chunks_ >= pass_chunks()) return true;
+    if (began_ && rows_ >= want && chunks_ >= pass_chunks()) {
+        if (experts_in_place()) return true;
+        basalt::log::warn("basalt mistral5", "prompt path: experts moved while it was open, its tables are written again");
+    }
     if (began_ && !end(st, err)) return false;
     rows_ = want;
     const Geometry& g = m_.geo();
@@ -403,8 +406,15 @@ bool PromptPath::begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, 
         err = "cannot write the prompt's expert tables";
         return false;
     }
+    open_res_ = tier->residency_table();
+    open_ram_ = tier->ram_table();
     began_ = true;
     return true;
+}
+
+bool PromptPath::experts_in_place() const {
+    const core::ExpertTier* tier = m_.tier();
+    return tier->residency_table() == open_res_ && tier->ram_table() == open_ram_;
 }
 
 bool PromptPath::end(cudaStream_t st, std::string& err) {
