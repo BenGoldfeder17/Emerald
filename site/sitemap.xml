@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://bengoldfeder17.github.io/Emerald/</loc><lastmod>2026-12-22</lastmod></url>
-  <url><loc>https://bengoldfeder17.github.io/Emerald/install/</loc><lastmod>2026-12-22</lastmod></url>
-  <url><loc>https://bengoldfeder17.github.io/Emerald/models/</loc><lastmod>2026-12-22</lastmod></url>
-  <url><loc>https://bengoldfeder17.github.io/Emerald/known-issues/</loc><lastmod>2026-12-22</lastmod></url>
+  <url><loc>https://bengoldfeder17.github.io/Emerald/</loc><lastmod>@@RELEASE_DATE_ISO@@</lastmod></url>
+  <url><loc>https://bengoldfeder17.github.io/Emerald/install/</loc><lastmod>@@RELEASE_DATE_ISO@@</lastmod></url>
+  <url><loc>https://bengoldfeder17.github.io/Emerald/models/</loc><lastmod>@@RELEASE_DATE_ISO@@</lastmod></url>
+  <url><loc>https://bengoldfeder17.github.io/Emerald/known-issues/</loc><lastmod>@@RELEASE_DATE_ISO@@</lastmod></url>
 </urlset>

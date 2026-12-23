@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Known issues in Emerald 1.2.0</title>
-<meta name="description" content="What does not work yet in Emerald 1.2.0, on which model, and what to do until it is fixed. Also its limits and what has not been tested.">
+<title>Known issues in Emerald 1.3.0</title>
+<meta name="description" content="What does not work yet in Emerald 1.3.0, on which model, and what to do until it is fixed. Also its limits and what has not been tested.">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#07120c" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f5faf6" media="(prefers-color-scheme: light)">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Emerald">
 <meta property="og:url" content="https://bengoldfeder17.github.io/Emerald/known-issues/">
-<meta property="og:title" content="Known issues in Emerald 1.2.0">
+<meta property="og:title" content="Known issues in Emerald 1.3.0">
 <meta property="og:description" content="What does not work yet, on which model, and what to do until it is fixed.">
 <meta property="og:image" content="https://bengoldfeder17.github.io/Emerald/og.png">
 <meta property="og:image:width" content="1200">
@@ -43,7 +43,7 @@
       <a href="../known-issues/" aria-current="page">Known issues</a>
       <a href="https://github.com/BenGoldfeder17/Emerald">GitHub</a>
     </nav>
-    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.2.0/emerald-v1.2.0-windows-arm64.zip"><span>Download Emerald 1.2.0</span></a>
+    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.0/emerald-v1.3.0-windows-arm64.zip"><span>Download Emerald 1.3.0</span></a>
     <details class="menu">
       <summary class="btn"><span class="menu__shut">Menu</span><span class="menu__open">Close</span></summary>
       <nav aria-label="Menu">
@@ -63,8 +63,8 @@
 <section class="section page">
   <div class="wrap">
     <div class="head head--page">
-      <h1>Known issues in 1.2.0</h1>
-      <p>This is what we know does not work, or not well, in Emerald 1.2.0 as of 22&nbsp;December 2026. Each entry says what is wrong, what it affects and, where there is something to do, what helps until it is fixed.</p>
+      <h1>Known issues in 1.3.0</h1>
+      <p>This is what we know does not work, or not well, in Emerald 1.3.0 as of @@RELEASE_DATE@@. Each entry says what is wrong, what it affects and, where there is something to do, what helps until it is fixed.</p>
     </div>
     <div class="ki-cols">
     <!-- On a narrow screen known-issues.js puts the rail into this bar, which stays under the header. -->
@@ -103,11 +103,11 @@
   <article class="ki" id="mistral5-cpu"><h3>Mistral 5 leaves little memory free</h3><dl><div><dt>Affects</dt><dd>Mistral 5 on 64 GB laptops</dd></div><div><dt>What happens</dt><dd>Free Windows memory fell to a little over 5 GiB in our tests, and another large program can make a request wait. While it writes, Mistral 5 uses about @@M5_CORES@@ CPU cores; the other models use less than one.</dd></div><div><dt>Until then</dt><dd>Close large programs first, and leave image input off if you do not need it.</dd></div></dl></article>
   <article class="ki" id="cascade3-edits"><h3>Cascade-3 does not always return an edited file exactly</h3><dl><div><dt>Affects</dt><dd>Cascade-3, most of all with thinking off</dd></div><div><dt>What happens</dt><dd>Asked for three one-line edits in each of two files with thinking off, it changed one line too many in the first, and in the second made one of the three edits and changed a comment. This is the model itself: NVIDIA&#x27;s original goes wrong at the same places. With thinking on it made all requested edits in four test tasks, but in two of them it also changed a comment or a help text.</dd></div><div><dt>Until then</dt><dd>Leave thinking on for edits and compare the result with the original, or edit files with another model.</dd></div></dl></article>
   <article class="ki" id="cascade3-tools"><h3>Cascade-3 thinks before it uses a tool, even when you turn thinking off</h3><dl><div><dt>Affects</dt><dd>Cascade-3 with requests that offer tools</dd></div><div><dt>What happens</dt><dd>Without thinking this model makes up the tool&#x27;s result: it left out the call in 27 of 47 test requests that needed one, with thinking in 2. So the server keeps thinking on, which takes about 60 more tokens. With <code>max_tokens</code> below 128 a short ready-made thought takes its place; it then called a tool that was not needed in 4 of 67 requests, with its own thinking in 1.</dd></div><div><dt>Until then</dt><dd>Leave 128 tokens or more in <code>max_tokens</code>. A call that does not fit gives an empty reply whose <code>finish_reason</code> is <code>length</code>.</dd></div></dl></article>
-  <article class="ki" id="cascade3-copy"><h3>Requests slow each other down while one copies a file</h3><dl><div><dt>Affects</dt><dd>Cascade-3 and Qwen4 with several requests at once</dd></div><div><dt>What happens</dt><dd>The requests share the GPU. With Cascade-3, three replies ran at 33 to 35 tokens a second each instead of 44 to 46 while a fourth request returned a file. Replies that are done before the file finish sooner than in 1.2.0; longer ones finish at the same time, and the file takes about twice as long (16 seconds instead of 7.5 for 2,309 tokens). With Qwen4 the file took 10.5 to 11.3 seconds instead of 7.1 to 7.5.</dd></div><div><dt>Until then</dt><dd>Send the request for the file alone when it has to be quick.</dd></div></dl></article>
+  <article class="ki" id="cascade3-copy"><h3>Requests slow each other down while one copies a file</h3><dl><div><dt>Affects</dt><dd>Cascade-3 and Qwen4 with several requests at once</dd></div><div><dt>What happens</dt><dd>The requests share the GPU. With Cascade-3, three replies ran at 33 to 35 tokens a second each instead of 44 to 46 while a fourth request returned a file. Replies that are done before the file end sooner than in 1.2.0; longer ones end at the same time, and the file takes about twice as long (16 seconds instead of 7.5 for 2,309 tokens). With Qwen4 the file took 10.5 to 11.3 seconds instead of 7.1 to 7.5.</dd></div><div><dt>Until then</dt><dd>Send the request for the file alone when it has to be quick.</dd></div></dl></article>
   <article class="ki" id="muse-long-reads"><h3>Muse needs minutes to read very long documents</h3><dl><div><dt>Affects</dt><dd>Muse, above all with 1M context</dd></div><div><dt>What happens</dt><dd>A first read of 66,000 tokens takes 27 seconds and one of 190,000 takes 112, or 138 with the 1M setup, which reads more precisely. @@MUSE_900K@@ A follow-up in the same conversation starts after less than a second at 190,000 tokens.</dd></div><div><dt>Until then</dt><dd>Use Qwen4 for very long documents: 949,417 tokens in 204 seconds, measured with 1.2.0.</dd></div></dl></article>
   <article class="ki" id="muse-off"><h3>Muse without thinking is weaker on problems with several steps</h3><dl><div><dt>Affects</dt><dd>Muse with thinking turned off in the request</dd></div><div><dt>What happens</dt><dd>&quot;off&quot; now really is off. Short questions and tool calls came out as well as before. When the answer may hold only the result, it had 9 of 16 word problems right without thinking, and all 16 with <code>reasoning_effort</code> <code>low</code>, which is also what the installer sets for requests that do not name a level.</dd></div><div><dt>Until then</dt><dd>Ask for <code>low</code> or more when a task needs several steps, or let the answer show the steps.</dd></div></dl></article>
   <article class="ki" id="qwen38-27b"><h3>Qwen3.8-27B needs a large GPU share</h3><dl><div><dt>Affects</dt><dd>Qwen3.8-27B on laptops that give the GPU less than 34.5 GB</dd></div><div><dt>What happens</dt><dd>The whole model has to fit in GPU memory. From a share of 30 GB the installer sets 131,072 tokens of context, from 34.5 GB 262,144. With less it does not start, and the installer says so before the download. DeskDive and video were not tested with this model.</dd></div><div><dt>Until then</dt><dd>Give the GPU a larger share in the BIOS or the NVIDIA Control Panel, or take Qwen4.</dd></div></dl></article>
-  <article class="ki" id="one-model"><h3>With several models installed, one is loaded at a time</h3><dl><div><dt>Affects</dt><dd>Servers with more than one model</dd></div><div><dt>What happens</dt><dd>A request for another model waits @@SWAP@@ seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long is finished all the same. Conversations shorter than 2,048 tokens are read again after a change.</dd></div><div><dt>Until then</dt><dd>Make the model you use most the home model (<code>-HomeModel qwen4</code>) and send requests for one model together.</dd></div></dl></article>
+  <article class="ki" id="one-model"><h3>With several models installed, one is loaded at a time</h3><dl><div><dt>Affects</dt><dd>Servers with more than one model</dd></div><div><dt>What happens</dt><dd>A request for another model waits @@SWAP@@ seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.</dd></div><div><dt>Until then</dt><dd>Make the model you use most the home model (<code>-HomeModel qwen4</code>) and send requests for one model together.</dd></div></dl></article>
   <article class="ki" id="port-8080"><h3>If another program takes Emerald&#x27;s port after the installation, Emerald does not start</h3><dl><div><dt>Affects</dt><dd>Computers where another program uses the port in <code>basalt_config.json</code></dd></div><div><dt>What happens</dt><dd>The Start Emerald window names the program and says what to do. Emerald does not move to another port by itself.</dd></div><div><dt>Until then</dt><dd>Close that program, or change <code>&quot;port&quot;</code> under <code>&quot;server&quot;</code> in <code>basalt_config.json</code>. The installer keeps the change.</dd></div></dl></article>
   <article class="ki" id="video"><h3>Video input is a separate download, and upright phone clips arrive on their side</h3><dl><div><dt>Affects</dt><dd>Both Qwen4 models, Muse and Qwen3.8-27B</dd></div><div><dt>What happens</dt><dd>The installer fetches FFmpeg (57 MB) only when you ask for it with <code>-WithVideo</code> or in the advanced settings. The rotation that a phone writes into a clip is not read. We tested MP4 clips of up to 60 seconds.</dd></div><div><dt>Until then</dt><dd>Turn a clip before you send it, or send single frames as pictures.</dd></div></dl></article>
   <article class="ki" id="benchmark"><h3>No community benchmark row for Mistral 5 on a 64 GB laptop</h3><dl><div><dt>Affects</dt><dd><code>basalt-bench --community</code> with Mistral 5</dd></div><div><dt>What happens</dt><dd>A row needs the whole model in memory, so that rows can be compared. On a 64 GB laptop part of Mistral 5 stays on the SSD, so the benchmark stops after loading and prints the command that works instead.</dd></div><div><dt>Until then</dt><dd>Run that command and post its table with your hardware in a <a href="https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks">Benchmarks discussion</a>.</dd></div></dl></article>
@@ -160,14 +160,14 @@
 <footer class="foot">
   <div class="wrap">
     <div class="foot__get">
-      <h2>Emerald 1.2.0 for Windows 11 on Arm</h2>
-      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.2.0/emerald-v1.2.0-windows-arm64.zip"><span>Download Emerald 1.2.0</span></a>
+      <h2>Emerald 1.3.0 for Windows 11 on Arm</h2>
+      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.0/emerald-v1.3.0-windows-arm64.zip"><span>Download Emerald 1.3.0</span></a>
     </div>
     <nav class="foot__links" aria-label="Footer">
       <a href="../install/">Install guide</a>
       <a href="../models/">Models</a>
       <a href="../known-issues/">Known issues</a>
-      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.2.0">Release notes</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0">Release notes</a>
       <a href="https://github.com/BenGoldfeder17/Emerald">Source on GitHub</a>
       <a href="https://github.com/BenGoldfeder17/Emerald/discussions">Questions</a>
     </nav>

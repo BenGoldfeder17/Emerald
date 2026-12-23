@@ -92,7 +92,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="cascade3-copy"></a>Requests slow each other down while one copies a file
 - **Affects:** Cascade-3 and Qwen4 with several requests at once
-- **What happens:** the requests share the GPU. With Cascade-3, three replies ran at 33 to 35 tokens a second each instead of 44 to 46 while a fourth request returned a file. Replies that are done before the file finish sooner than in 1.2.0; longer ones finish at the same time, and the file takes about twice as long (16 seconds instead of 7.5 for 2,309 tokens). With Qwen4 the file took 10.5 to 11.3 seconds instead of 7.1 to 7.5.
+- **What happens:** the requests share the GPU. With Cascade-3, three replies ran at 33 to 35 tokens a second each instead of 44 to 46 while a fourth request returned a file. Replies that are done before the file end sooner than in 1.2.0; longer ones end at the same time, and the file takes about twice as long (16 seconds instead of 7.5 for 2,309 tokens). With Qwen4 the file took 10.5 to 11.3 seconds instead of 7.1 to 7.5.
 - **Until then:** send the request for the file alone when it has to be quick.
 
 ### <a id="muse-long-reads"></a>Muse needs minutes to read very long documents
@@ -112,7 +112,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="one-model"></a>With several models installed, one is loaded at a time
 - **Affects:** servers with more than one model
-- **What happens:** a request for another model waits @@SWAP@@ seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long is finished all the same. Conversations shorter than 2,048 tokens are read again after a change.
+- **What happens:** a request for another model waits @@SWAP@@ seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
 - **Until then:** make the model you use most the home model (`-HomeModel qwen4`) and send requests for one model together.
 
 ### <a id="port-8080"></a>If another program takes Emerald's port after the installation, Emerald does not start
