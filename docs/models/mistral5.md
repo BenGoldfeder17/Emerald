@@ -102,11 +102,13 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
 - **Repeatable text:** on an integrated GPU (the RTX Spark N1X) the card computes every expert, wherever it is kept, so an
-  expert that changes its place changes no text: at temperature 0 four prompts of 700 tokens gave the same text alone, again,
-  beside each other, and at a start with 200 instead of 255 experts a layer on the card (with `reasoning_budget_tokens: -1`).
-  Two things can still part two replies. The server's thinking budget cuts the reasoning where an engine window ends, which moves
-  with the timing. And a layer that needs more than 64 experts from the SSD at once has the CPU compute the rest, which rounds
-  differently; the engine's log says so the first time.
+  expert that changes its place changes no text. At temperature 0 the same request gives the same text alone, again and beside four others, also
+  after another start with fewer experts on the card (checked with 257 and with 100 of 512 a layer, `reasoning_budget_tokens: -1`).
+  What the engine has read before can still matter. Another question about a document it already read goes on from a tail checkpoint,
+  and that rest is read in decode windows, which round differently from one read of the whole. If a question about a document must get the same
+  text whatever was asked before it, set `"prompt-cache-tail": 0` in the model's entry: each new question then reads its document again, so it takes as
+  long as the first one (table above). Asking the same question again stays fast. A chat that goes on from its kept state can part in the same way from
+  one read anew.
   On a card with memory of its own the CPU computes the experts in RAM and rounds differently, so there a reply repeats only while
   no expert changes its place (`--diag-tier-frozen --diag-tier-ram 0`, and `--diag-tier-vram 250` to compare two starts).
 
