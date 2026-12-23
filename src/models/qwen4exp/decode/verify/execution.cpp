@@ -159,6 +159,15 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         }
         ss.ple.table->prefetch_batch(ple_rows, (size_t) T);
     }
+    struct Drop {   // the rows' hold ends with this function, however it ends: the window is launched then, or never
+        std::shared_lock<std::shared_mutex>& hold;
+        ~Drop() { hold = {}; }
+    } drop{ple_hold_};
+    ple_done_ = do_ple && ple_on_card(ple_rows, T, T);
+    if (ple_done_) {   // no row to wait for: the window finds its flags up instead of waiting for the launch to return
+        if (ar_on()) ar_handoff();
+        else if (ple_side_[ar_off_ ? 1 : 0][T] || lb_ == 1) *(volatile uint32_t*) (h_flag_ + 8) = 1;
+    }
     std::atomic_thread_fence(std::memory_order_seq_cst);
     gm.mark(12);
     const bool tail = tail_on() && T <= dm_rows_;   // the graph launched below runs the device-planned tail, for windows it holds
@@ -247,7 +256,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     fl_.early_sample = early_sample;
     fl_.probe = probe;
     if (ar_on()) {
-        if (do_ple) {
+        if (do_ple && !ple_done_) {
             const Clock::time_point tp = Clock::now();
             if (!ple_fetch(ple_rows, T, T, err)) {
                 release_gpu_waits(5000);
@@ -256,12 +265,11 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
             }
             ms_host += ms_since(tp);
         }
-        ar_handoff();
-        ple_hold_ = {};
+        if (!ple_done_) ar_handoff();
     } else {
     // the side branch of layer 1's PLE projections (and a stage starting at layer 1) waits for the rows alone
     const bool ple_early = (ple_side_[ar_off_ ? 1 : 0][T] || lb_ == 1) && do_ple;
-    if (ple_early) {
+    if (ple_early && !ple_done_) {
         const Clock::time_point tp = Clock::now();
         if (!ple_fetch(ple_rows, T, T, err)) {
             release_gpu_waits(5000);
@@ -271,7 +279,6 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();
         *(volatile uint32_t*) (h_flag_ + 8) = 1;
-        ple_hold_ = {};
         ms_host += ms_since(tp);
     }
     fl_.ple_early = ple_early;

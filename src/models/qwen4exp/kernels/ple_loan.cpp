@@ -36,6 +36,7 @@ struct Card {
     uint8_t* buffer = nullptr;
     cudaStream_t stream = nullptr;
     bool told = false;
+    ngram::TableLoan* loan = nullptr;
 
     ~Card() {
         rest();
@@ -83,6 +84,7 @@ struct Card {
             const uint64_t n = std::min(kReadBytes, bytes - at);
             const uint64_t from = rows_offset + off + at, page = from / kPage * kPage;
             const uint64_t span = (from + n - page + kPage - 1) / kPage * kPage;
+            loan->let_prompts_read();
             if (!file.read_all(page, buffer, span, err)) return fail(err);
             cudaError_t e = cudaMemcpyAsync(base + off + at, buffer + (from - page), (size_t) n, cudaMemcpyHostToDevice, stream);
             if (e == cudaSuccess) e = cudaStreamSynchronize(stream);
@@ -106,6 +108,7 @@ struct Card {
 struct Loan : ngram::TableLoan {
     Loan(uint64_t n_rows, uint32_t row_bytes, const ngram::LoanOptions& o, std::shared_ptr<Card> c)
         : ngram::TableLoan(n_rows, row_bytes, o, ops(c, o)), card(std::move(c)) {
+        card->loan = this;
         core::LentMemory::get().set_holder([](void* self, uint64_t bytes, core::LentAsk how) { static_cast<Loan*>(self)->want(bytes, how); }, this);
     }
     ~Loan() { core::LentMemory::get().clear_holder(this); }

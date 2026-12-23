@@ -143,6 +143,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     }
     for (int sg = S; sg < segf_cap_; ++sg) { h_segf_[sg] = SegRow{}; h_segf_[sg].j = 1; }   // no segment: its blocks exit
     ple_defer_n_ = 0;
+    ple_done_ = false;
     if (do_ple && ple_dev_ != nullptr) {   // device gather inside the batch graph reads the row ids from m_ple_
         auto* ids = reinterpret_cast<uint32_t*>(h_ple_);
         std::memcpy(ids, ple_rows, (size_t) R * PLE_N_HEADS * sizeof(uint32_t));
@@ -150,7 +151,9 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             std::fill(ids + (size_t) R * PLE_N_HEADS, ids + (size_t) Rb * PLE_N_HEADS, 0u);
     } else {
         if (do_ple && Rb > R) std::fill(h_ple_ + (size_t) R * (size_t) g.n_embd, h_ple_ + (size_t) Rb * (size_t) g.n_embd, 0.0f);
-        if (do_ple && ar_on() && lb_ == 0) {   // gathered once the graph is launched (run_slot_segs)
+        if (do_ple && ple_on_card(ple_rows, R, Rb)) {   // no row to gather
+            ple_done_ = true;
+        } else if (do_ple && ar_on() && lb_ == 0) {   // gathered once the graph is launched (run_slot_segs)
             ple_defer_keys_.assign(ple_rows, ple_rows + (size_t) R * PLE_N_HEADS);
             ple_defer_n_ = (size_t) R;
         } else if (do_ple && !ple_fetch(ple_rows, R, Rb, err)) return false;
@@ -187,6 +190,7 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     order_after_commit();
     set_head_keep(0);   // the slots sample with their own parameters: every row exact
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
+    if (ar_on() && ple_done_) ar_handoff();   // the window finds its flags up instead of waiting for the launch to return
     const Clock::time_point run0 = Clock::now();
     const cudaError_t le = cudaGraphLaunch(exec_bm_[bkey(last_cap_)], cs_);
     if (le != cudaSuccess) {
@@ -207,7 +211,7 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
             return false;
         }
     }
-    if (ar_on()) ar_handoff();
+    if (ar_on() && !ple_done_) ar_handoff();
     ple_hold_ = {};
     for (int64_t k = 0; k < steps; ++k) {
         const int64_t l = step_layer_[(size_t) k];

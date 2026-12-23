@@ -11,6 +11,7 @@ namespace {
 constexpr uint64_t kDoubt = 1ull << 30;   // a reading this much above what is needed is taken without waiting for the device
 constexpr auto kReadingAge = std::chrono::milliseconds(500);
 constexpr auto kActive = std::chrono::milliseconds(100);   // a reader this recent: requests run
+constexpr auto kQuiet = std::chrono::seconds(3);           // no reader for so long: nobody writes, and no prompt is between two chunks
 constexpr auto kLook = std::chrono::milliseconds(500);     // between two looks for room
 double gib(uint64_t b) { return (double) b / 1073741824.0; }
 }  // namespace
@@ -76,6 +77,7 @@ void TableLoan::give_back(uint64_t bytes) {
         ops_.drop(at, end - at);
         at = end;
     }
+    gave_ = true;
     held_.fetch_sub(to - old);
     ops_.lent(-(int64_t) (to - old));
     gave_at_ = Clock::now();
@@ -170,20 +172,25 @@ void TableLoan::ease_host() {
                           "for all programs, and GPU memory counts there too", gib(gave), gib(left));
 }
 
+void TableLoan::let_prompts_read() {
+    std::unique_lock<std::mutex> lk(run_mu_);
+    while (!stop_ && fetching_.load() > 0) run_cv_.wait_for(lk, std::chrono::milliseconds(5));
+}
+
 void TableLoan::run() {
     ops_.enter();
     Clock::time_point began{};
     uint64_t had = 0;
     for (;;) {
-        {   // a prompt's reads have the SSD to themselves (its chunks compute between them)
-            std::unique_lock<std::mutex> lk(run_mu_);
-            while (!stop_ && fetching_.load() > 0) run_cv_.wait_for(lk, std::chrono::milliseconds(5));
-            if (stop_) return;
-        }
+        let_prompts_read();
         ease_host();
         const Clock::time_point t0 = Clock::now();
         const uint64_t before = held_bytes();
-        const bool more = fill_next();
+        // Beside requests the first filling goes on, slowly; what conversations took back returns when it is quiet.
+        const auto since_read = [this] {
+            return Clock::duration(Clock::now().time_since_epoch().count() - read_at_ns_.load(std::memory_order_relaxed));
+        };
+        const bool more = !(gave_ && since_read() < kQuiet) && fill_next();
         const Clock::time_point t1 = Clock::now();
         if (more && began == Clock::time_point{}) {
             began = t0;
@@ -202,10 +209,9 @@ void TableLoan::run() {
             lk.lock();
             run_cv_.wait_for(lk, kLook, [this] { return stop_; });
         } else {
-            // beside running requests half of the time: the SSD and the memory bus are theirs first
-            const auto idle = t1.time_since_epoch().count() - read_at_ns_.load(std::memory_order_relaxed);
-            if (idle < std::chrono::duration_cast<Clock::duration>(kActive).count())
-                run_cv_.wait_for(lk, std::min<Clock::duration>(t1 - t0, std::chrono::milliseconds(100)), [this] { return stop_; });
+            // a fifth of the time then: the SSD and the memory bus are the requests' first
+            if (since_read() < kActive)
+                run_cv_.wait_for(lk, std::min<Clock::duration>(4 * (t1 - t0), std::chrono::milliseconds(250)), [this] { return stop_; });
         }
         if (stop_) return;
     }

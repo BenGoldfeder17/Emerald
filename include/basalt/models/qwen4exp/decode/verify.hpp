@@ -725,6 +725,10 @@ private:
     /// The window's rows (`rows` of R tokens; the graph reads Rb) for its PLE block, on the host as far as the card lacks
     /// them.  On success the caller launches or releases the window and then drops `ple_hold_`.
     bool ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err);
+    /// The same before the window is launched, where the card has the whole table: true when nothing is left to gather, and
+    /// the window can be launched with its flags up.
+    bool ple_on_card(const uint32_t* rows, int R, int Rb);
+    bool ple_done_ = false;                          ///< ple_on_card answered for the window being launched
     void ple_copy_rows(int64_t T, void* stream);     ///< records: those rows into `ple_`
     bool head_sampling_ = true;          ///< set_head_sampling
     bool draft_probe_ = false;           ///< set_draft_probe

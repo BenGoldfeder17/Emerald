@@ -90,6 +90,9 @@ public:
         Fetching& operator=(const Fetching&) = delete;
     };
 
+    /// Returns once no Fetching lives, or the loan stops.  The thread's, before each read of its own.
+    void let_prompts_read();
+
     /// Fills the next piece when the device and the host have room for it.  The thread's step; a test calls it itself.
     bool fill_next();
     /// Gives back what the host is short of.  The thread's other step.
@@ -124,6 +127,7 @@ private:
     std::mutex run_mu_;
     std::condition_variable run_cv_;
     bool stop_ = false;
+    std::atomic<bool> gave_{false};              // pieces went back once: the filling waits for quiet from then on
     std::thread thread_;
 };
 

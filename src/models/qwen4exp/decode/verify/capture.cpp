@@ -80,6 +80,11 @@ bool Verifier::ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err) 
     return false;
 }
 
+bool Verifier::ple_on_card(const uint32_t* rows, int R, int Rb) {
+    std::string none;
+    return ple_loan_ != nullptr && ple_loan_->full() && ple_fetch(rows, R, Rb, none);
+}
+
 void Verifier::ple_copy_rows(int64_t T, void* stream) {
     using namespace basalt::kernels;
     if (ple_loan_ == nullptr) copy_from_mapped(ple_, m_ple_, T * g_->n_embd, stream);
