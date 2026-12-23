@@ -10,12 +10,16 @@ context. The menu says so when a model does not fit yours, and the installer ask
 before it downloads such a model.
 
 1. Unzip the Emerald download somewhere you want to keep it (for example
-   C:\Emerald). Do not run it from inside the zip.
+   C:\Emerald). Do not run it from inside the zip. Choose a folder that OneDrive
+   does not back up (often Desktop and Documents are): the models are stored in
+   the Emerald folder and are large.
 
 2. Open the unzipped folder, then the "installer" folder, and double-click
    "Install Emerald.cmd".
    Windows may say it protected your PC (the files are not code-signed). Click
    "More info", then "Run anyway". No administrator rights are needed.
+   With Smart App Control on, or under a company rule that allows only signed
+   programs, there is no "Run anyway": see "Unsigned programs" below.
 
 3. Choose which tested model(s) to install. Sizes are the disk space they keep:
    [1] Qwen4-35B-A3B (Standard NVFP4): 46 GB
@@ -120,6 +124,18 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
 
    Exit code: 0 all is well, 1 the installer stopped, 2 everything is in place but a check of it failed.
 
+Unsigned programs. Emerald's programs and scripts are not code-signed. So:
+ - Smart App Control (Windows Security > App & browser control) blocks scripts that
+   came from the internet, such as "Install Emerald.cmd" from a downloaded zip, and
+   programs that are unsigned and that Microsoft's service does not know as safe.
+   It makes no exception for one program. You can turn it off there, which lowers
+   the protection for every program, or leave it on and not use Emerald. This was
+   not tried on a computer with it on.
+ - On a company's computer, application control or Group Policy may allow only
+   signed programs or scripts. Ask the IT department. Do not try to get around it.
+ - Step 1 of the installer says when Smart App Control is on or in evaluation, and
+   stops before any download when Windows refuses bin\basalt.exe.
+
 The port. Step 1 says when another program uses the port of the server (8080 in a
 new configuration) and names it. For a new configuration it offers the next free
 port; with -NonInteractive it takes it and says so. A configuration that already
@@ -133,8 +149,14 @@ If something goes wrong:
  - "no NVIDIA driver", or "The NVIDIA driver ... is too old": install the current
    driver for your laptop (616.41 or newer) from https://www.nvidia.com/drivers,
    restart, run again. Nothing was downloaded yet.
- - "basalt.exe does not start": a security program or company policy may block it,
-   or a Windows DLL is missing (see below). Nothing was downloaded yet.
+ - "basalt.exe does not start": a security program may block it, or a Windows DLL
+   is missing (see below). Nothing was downloaded yet.
+ - "Windows refuses bin\basalt.exe", "PowerShell runs this script restricted" or
+   "A Group Policy of this computer": see "Unsigned programs" above.
+ - "The models go into ..., which is inside the OneDrive folder": move the whole
+   Emerald folder out of it, for example to C:\Emerald, and run the installer
+   there. If you already installed, stop Emerald first. Before a download the
+   installer asks; with -NonInteractive it warns and goes on.
  - "... needs a GPU share of about ... to start": that model does not fit your GPU's
    share of memory. Give the GPU more, or pick another model. Nothing was downloaded.
  - "Windows for AMD64": Emerald only runs on Windows 11 on Arm.

@@ -245,15 +245,46 @@ $script:DriverUrl = "https://www.nvidia.com/drivers"
 $script:EngineArch = "12.1"        # the compute capability this build is for: the N1X's own GPU
 $script:OwnGpuName = 'N1X|RTX Spark'
 
-# `basalt.exe doctor --json`, which says the same as without --json. Exit is $null when Windows did not start the program;
-# Lines is what it printed when that was no report. Report is $null then, else the JSON object; Checks its list of
+# The folders that OneDrive keeps in step with the cloud: what the OneDrive program says in its variables and in the
+# registry, with the libraries of a company's SharePoint it synchronizes.
+function Get-SyncedFolders {
+    $found = @($env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial)
+    foreach ($a in @(Get-ChildItem -LiteralPath "HKCU:\Software\Microsoft\OneDrive\Accounts" -ErrorAction SilentlyContinue)) {
+        $found += [string]$a.GetValue("UserFolder")
+        foreach ($t in @(Get-ChildItem -LiteralPath (Join-Path $a.PSPath "Tenants") -ErrorAction SilentlyContinue)) { $found += @($t.GetValueNames()) }
+    }
+    return @($found | Where-Object { $_ -match '^[A-Za-z]:\\[^\\]' } | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Unique)
+}
+
+# Smart App Control: 0 off, 1 on, 2 evaluation; $null on a Windows that does not have it.
+function Get-SmartAppControl {
+    try { return [int](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -ErrorAction Stop).VerifiedAndReputablePolicyState }
+    catch { return $null }
+}
+
+# Whether Windows refused to run a program because of a rule about what may run: Code is the error of the start (4551 and
+# 4556 to 4559: application control, Smart App Control's too; 1260: Group Policy; 577: signature), Exit the exit code of a
+# program that was ended for a file it loads (0xC0E90002, 0xC0000428).
+function Test-Refused($Code, $Exit) { return ($Code -in 4551, 4556, 4557, 4558, 4559, 1260, 577) -or ($Exit -in -1058471934, -1073740760) }
+
+# What a refusal means and what can be done. Nothing here goes round a rule.
+function Get-RefusalAdvice($SmartAppControl) {
+    $who = if ($SmartAppControl -eq 1) { "Smart App Control is on: it" } else { "A policy of this computer (often a company's) or Smart App Control" }
+    return "$who does not let it run, and Emerald's programs are not signed. On a computer of your organisation, ask the IT department to allow them. On your own: Windows Security > App & browser control > Smart App Control shows whether that is on; turning it off lets Emerald run and lowers the protection for every program (there is no exception for one program)."
+}
+
+# `basalt.exe doctor --json`, which says the same as without --json. Exit is $null when Windows did not start the program,
+# and Code is then Windows' error number; Lines is what it printed when that was no report. Report is $null then, else the JSON object; Checks its list of
 # {id, status, message}.
 function Get-DoctorReport([string[]]$ArgList) {
     $ErrorActionPreference = "Continue"
     $exe = Join-Path $script:EmeraldRoot "bin\basalt.exe"
-    $r = @{ Exit = $null; Lines = @(); Report = $null; Checks = @() }
+    $r = @{ Exit = $null; Code = $null; Lines = @(); Report = $null; Checks = @() }
     try { $all = @(& $exe doctor --json @ArgList 2>&1); $r.Exit = $LASTEXITCODE }
-    catch { $r.Lines = @($_.Exception.Message); return $r }
+    catch {
+        for ($x = $_.Exception; $x -ne $null; $x = $x.InnerException) { if ($x -is [ComponentModel.Win32Exception]) { $r.Code = $x.NativeErrorCode } }
+        $r.Lines = @($_.Exception.Message); return $r
+    }
     $text = @($all | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] }) -join "`n"
     try { $j = $text | ConvertFrom-Json; if ($j -ne $null -and $j.checks -ne $null) { $r.Report = $j; $r.Checks = @($j.checks) } } catch { }
     if ($r.Report -eq $null) { $r.Lines = @($all | ForEach-Object { "$_" }) }
@@ -268,10 +299,13 @@ function Get-DoctorReport([string[]]$ArgList) {
 #             capability by the engine's word, "" without it)
 #   RamBytes  what Windows sees, without the GPU's share
 #   PageFile  the page files (Get-PageFileFacts); $null when Windows did not tell
+#   Synced    the folders OneDrive synchronizes (Get-SyncedFolders)
+#   SmartAppControl  its state (Get-SmartAppControl)
 #   Engine    what bin\basalt.exe says about driver and GPU (Get-DoctorReport); $null when it cannot run on this Windows
 function Get-ComputerFacts {
     $ErrorActionPreference = "Continue"
-    $f = @{ Arch = ""; Smi = $false; Driver = ""; Gpus = @(); RamBytes = [int64]0; PageFile = $null; Engine = $null }
+    $f = @{ Arch = ""; Smi = $false; Driver = ""; Gpus = @(); RamBytes = [int64]0; PageFile = $null; Engine = $null; Synced = @(); SmartAppControl = $null }
+    $f.Synced = @(Get-SyncedFolders); $f.SmartAppControl = Get-SmartAppControl
     try { $f.Arch = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
     if (-not $f.Arch) { $f.Arch = [string]$env:PROCESSOR_ARCHITECTURE }
     $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue

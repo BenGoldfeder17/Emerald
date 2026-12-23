@@ -15,6 +15,7 @@ function Stop-OrWarn([string]$Msg) {
 function Test-Computer($Facts) {
     if ($Facts.Arch -match "ARM64") { Say-Ok "Windows on ARM64" }
     else { Say-Fail "This is Windows for $($Facts.Arch). Emerald needs Windows 11 on Arm (the RTX Spark N1X laptops). It will not run here."; $script:fatal = $true }
+    Test-SmartAppControl $Facts      # install-signing.ps1
     Test-DriverAndGpu $Facts
     $ram = $Facts.RamBytes / 1GB
     if ($ram -le 0) { Say-Warn "The amount of RAM could not be read." }
@@ -54,6 +55,11 @@ function Test-EngineOnComputer($Facts, [string]$Fix) {
     $e = $Facts.Engine
     if ($e -eq $null) { return }
     if ($e.Report -eq $null) {
+        if (Test-Refused $e.Code $e.Exit) {
+            $why = if ($e.Exit -eq $null) { $e.Lines -join " " } else { "exit code " + (Format-ExitCode $e.Exit) }
+            Stop-OrWarn "Windows refuses bin\basalt.exe ($why). $(Get-RefusalAdvice $Facts.SmartAppControl)"
+            return
+        }
         if ($e.Exit -eq 0) { Say-Warn "bin\basalt.exe gave no report about driver and GPU; step 6 asks it again."; return }
         $why = if ($e.Exit -eq $null) { $e.Lines -join " " } else { "exit code " + (Format-ExitCode $e.Exit) }
         $do = if ($e.Exit -eq -1073741515) { "A Windows DLL it needs is missing: install Microsoft's Visual C++ Redistributable for ARM64 (https://aka.ms/vc14/vc_redist.arm64.exe) and run this installer again." }
@@ -90,7 +96,10 @@ function Add-DoctorProblem([string]$Id, [string]$Message) {
         "driver" { $means = "Emerald cannot use the GPU."; $Message = "bin\basalt.exe gets no CUDA 13 from the NVIDIA driver"; $do = "Install the current NVIDIA driver ($($script:MinDriver) or newer, from $($script:DriverUrl)), restart Windows, $again" }
         "gpu"    { $means = "Emerald runs only on the GPU of an RTX Spark (N1X) laptop, and it did not find that one." ; $do = "Install the current NVIDIA driver ($($script:MinDriver) or newer, from $($script:DriverUrl)), restart Windows, $again" }
         "cublas" { $means = "NVIDIA's cuBLAS library is missing or damaged. Emerald cannot compute without it."; $do = "Delete cublas64_13.dll and cublasLt64_13.dll in the bin folder, if they are there, and run the installer again; it downloads them anew." }
-        "python" { $means = "Emerald's Python environment is missing or incomplete. The server cannot start without it."; $do = "Delete the folder .venv in the Emerald folder and run the installer again; it builds it anew." }
+        "python" {
+            $means = "Emerald's Python environment is missing or incomplete. The server cannot start without it."; $do = "Delete the folder .venv in the Emerald folder and run the installer again; it builds it anew."
+            if ($facts.SmartAppControl -eq 1) { $means += " Smart App Control is on, and Python and its libraries are not signed, so it may be what stops them."; $do += " If it fails again, see Smart App Control in step 1." }
+        }
         "port"   {
             $srv = $null; try { $srv = (Read-Config (Join-Path $root "basalt_config.json"))["server"] } catch { }
             $at = $script:DefaultPort; $hostName = "127.0.0.1"

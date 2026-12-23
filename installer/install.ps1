@@ -56,12 +56,20 @@ param(
     [string]$CublasVersion = "13.4.2"
 )
 $ErrorActionPreference = "Stop"
+# Under application control PowerShell runs unsigned scripts with most of .NET taken away, and this one would break off
+# with PowerShell's own errors. It stands before everything else, and uses nothing that is refused there.
+if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") {
+    Write-Host "[FAIL] PowerShell runs this script restricted ($($ExecutionContext.SessionState.LanguageMode)), as it does when a rule of this computer allows only signed scripts. Emerald's scripts are not signed, so the installer cannot work here. On a computer of your organisation, ask the IT department; do not try to get around the rule. Nothing was changed." -ForegroundColor Red
+    exit 1
+}
 . (Join-Path $PSScriptRoot "common.ps1")
 . (Join-Path $PSScriptRoot "install-lib.ps1")
 . (Join-Path $PSScriptRoot "install-checks.ps1")
 . (Join-Path $PSScriptRoot "install-fit.ps1")
 . (Join-Path $PSScriptRoot "install-memory.ps1")
 . (Join-Path $PSScriptRoot "install-port.ps1")
+. (Join-Path $PSScriptRoot "install-onedrive.ps1")
+. (Join-Path $PSScriptRoot "install-signing.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -504,6 +512,7 @@ if ($drive -ne $null) {
         if ($tableBytes -gt 0) { Say-Ok ("  of that, {0:N1} GB is written beside the pack at the first start (the table copy of {1}), and 4 GB stay free" -f ($tableBytes / 1e9), ($tableFor -join " and ")) }
     }
 }
+if (-not $fatal) { Test-OneDrive $facts }      # install-onedrive.ps1
 if (-not $fatal) { Test-PageFile $facts $(if ($drive -ne $null) { "$($drive.Name):" }) ($needBytes + $tableBytes) }      # install-memory.ps1
 $cacheModels = @($served | Where-Object { $_.Model -ne $null }).Count
 if ($cacheModels -gt 0 -and $diskCache -gt $script:DefaultDiskGiB) {
