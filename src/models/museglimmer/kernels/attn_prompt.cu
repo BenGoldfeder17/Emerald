@@ -3,9 +3,10 @@
 // rows in a few copies) into a ring of stages, an mbarrier a stage full and one a stage free, and 7 consumer warps compute
 // without a block barrier a tile. Over fp16 tiles of 32 keys there is no producer: 12 warps compute, three a scheduler, and
 // the first lane issues the copies between its own tiles. A block takes the query heads of one key/value head over a run of
-// positions: its rows are (head, position) pairs, head-major, 16 a warp. Blocks are grouped by key/value head so concurrent
-// blocks share the same cache stream in L2. Long global quantized prompts dequantize the layer's cache once into a stream-ordered contiguous
-// fp16 buffer and run the direct fp16 tile path over the same tile width, giving the same bits as inline conversion.
+// positions: its rows are (head, position) pairs, head-major, 16 a warp. The blocks of one key/value head run together, so
+// they share its tiles in L2. A quantized layer's cells are written out as fp16 once a chunk into the caller's two buffers
+// (AttnPrompt::stage_k, stage_v) where they hold them, and read as fp16 tiles of the same width: the bits of the tiles
+// converted block by block.
 // The m16n8k16 fragment use (the scores' accumulators reused as the probabilities' A fragments, keys and values through
 // ldmatrix) follows FlashAttention-2 as llama.cpp's fattn-mma-f16 lays it out (MIT). The softmax is online, in fp32,
 // base 2 (the hardware's ex2); a row's output is multiplied by sigmoid of its gate as it is stored.
@@ -410,10 +411,12 @@ __global__ void __launch_bounds__(Cfg<KF, kKeys, kStages, kRawStages>::kThreads,
                 }
             l[e] = l[e] * corr + sum;
             m[e] = mn;
+            if (__any_sync(0xffffffffu, corr != 1.f)) {   // a new largest score: rare past the first tiles
 #pragma unroll
-            for (int dt = 0; dt < NT; ++dt) {
-                o[dt][2 * e] *= corr;
-                o[dt][2 * e + 1] *= corr;
+                for (int dt = 0; dt < NT; ++dt) {
+                    o[dt][2 * e] *= corr;
+                    o[dt][2 * e + 1] *= corr;
+                }
             }
         }
 #pragma unroll
@@ -429,16 +432,24 @@ __global__ void __launch_bounds__(Cfg<KF, kKeys, kStages, kRawStages>::kThreads,
             }
         }
     };
+    // with two warps a scheduler a warp scores the keys of tile t + 1 before tile t's softmax and values, so that the tensor
+    // cores have work meanwhile; with three (kSelf) the other warps are that work, and tiles in turn need fewer registers
+    constexpr bool kAhead = !C::kSelf;
     float sc[NK][4] = {};
-    bar_wait(full, 0);
-    qk(keys_of(0), sc);
+    if constexpr (kAhead) {
+        bar_wait(full, 0);
+        qk(keys_of(0), sc);
+    }
     for (int i = 0; t0 + i <= t1; ++i) {
         const int s = i % kStages, tile = t0 + i;
         // the stage of the tile before the last one, which every warp has long left
         if constexpr (C::kSelf)
             if (tid == 0 && i >= 2 && tile + kStages - 2 <= t1) stage_tile(i + kStages - 2);
         float sn[NK][4] = {};
-        if (tile < t1) {
+        if constexpr (!kAhead) {
+            bar_wait(full + s, (unsigned) ((i / kStages) & 1));
+            qk(keys_of(s), sc);
+        } else if (tile < t1) {
             const int s1 = (i + 1) % kStages;
             bar_wait(full + s1, (unsigned) (((i + 1) / kStages) & 1));
             qk(keys_of(s1), sn);

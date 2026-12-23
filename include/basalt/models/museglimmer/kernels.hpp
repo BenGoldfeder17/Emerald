@@ -188,9 +188,11 @@ struct AttnPrompt {
     KvType kv_type = KvType::F16;
     SegKv kv;
     float* out = nullptr;                ///< [rows][n_head][hd]
+    /// Two buffers of stage_bytes each where a quantized layer's keys and values may be written out as fp16
+    /// ([cells][n_kv][hd], the cells in use), read by every block of the call; null or too small: converted block by block.
     void* stage_k = nullptr;
     void* stage_v = nullptr;
-    size_t stage_bytes = 0;             ///< capacity of each stream-local staging plane
+    size_t stage_bytes = 0;
 };
 void attn_prompt(const AttnPrompt& a, int rows, void* stream);
 
