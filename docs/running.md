@@ -228,8 +228,22 @@ paths, Kobold, the tokenizer routes, `/metrics`, `/props`, `/slots`. Each answer
 `/health` and `/api/health` answer on both. `--api-key` guards both as on one port: the page loads without it, its data
 needs it. The chat, Salty and the Benchmark call `--port` at the host the browser opened the page by (or at `--host` when
 that is one address other than `--web-host`), and the API port lets the page in through CORS without a `--cors-origin`.
-`--open` opens the page's port. A port in use stops the start, naming its flag, and so do `--web-port` equal to `--port`
+`--open` opens the page's port. A port in use stops the start ([see below](#taken-port)), and so do `--web-port` equal to `--port`
 and `--web-host` without `--web-port`.
+
+## A taken port
+
+When another program listens on the server's port, neither the start nor `basalt doctor --config FILE` goes on. The line
+names the program where the system says which it is, and the setting to change: `"port"` (or `"web-port"`) under
+`"server"` in the configuration file, or `--port N` for a server started with options alone, or given its port that way.
+It offers a free number when one is near.
+
+```
+port 8080 on 127.0.0.1 is in use by node.exe (pid 1234): set "port" under "server" in C:\Emerald\basalt_config.json to another number, for example 8081, or stop that program
+```
+
+A server like this one that already runs there is not a stranger: `basalt doctor` passes it as `this server`, and a second
+start says that it already runs.
 
 ## Parked conversations hold their RAM
 
