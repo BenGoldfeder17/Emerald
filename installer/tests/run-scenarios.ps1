@@ -654,7 +654,7 @@ Scenario "deskdive-does-not-start" {
     try {
         [IO.File]::WriteAllText($dd, "not a program")
         Install (@("-Models", "qwen4", "-DeskDive") + $link)
-        Check "a deskdive.exe that Windows will not start: said, and the installer finishes" ($code -eq 0 -and $text -match "self-check reported" -and (Test-Link "Start Emerald") -and $text -match "Emerald is installed")
+        Check "a deskdive.exe that Windows will not start: said, exit code 2, and the installer finishes" ($code -eq 2 -and $text -match "self-check failed" -and (Test-Link "Start Emerald") -and $text -match "Emerald is installed, but")
     } finally { Remove-Item -LiteralPath $dd -Force; Move-Item -LiteralPath "$dd.real" -Destination $dd }
 }
 Scenario "server-addresses" {
