@@ -25,7 +25,7 @@ Basalt's own documentation is kept in [`docs/`](docs/) and applies here except w
 engines (`-DBASALT_MODELS=qwen35;qwen4exp;museglimmer;mistral5;nemotronh`) on **Basalt `0.10.0`** (`d59294d97`). What is new
 ([details](#known-issues-worked-off-and-qwen38-27b-130)):
 
-- **27 of the 55 known issues of 1.2.0 are gone**, and most of the others got smaller.
+- **28 of the 55 known issues of 1.2.0 are gone**, and most of the others got smaller.
 - **Mistral 5 Nano answers sooner:** the first word about new text of 600 to 1,000 tokens comes after about @@M5_FIRST_620@@ seconds instead of 8 to 14, and it
   writes with about @@M5_CORES@@ CPU cores instead of 12.
 - **Qwen4 finds a document again** when a new chat asks about it (after a first question of up to about 2,000 tokens), and it leaves
@@ -86,6 +86,7 @@ Against 1.2.0, on the same laptop:
 | Mistral 5, CPU cores while it writes | 12 | @@M5_CORES@@ |
 | Qwen4, second question about a document of about 8,400 tokens, in a new chat | @@QWEN4_SECOND_OLD@@ s | @@QWEN4_SECOND@@ s |
 | Qwen4, first word about a new document of 8,843 tokens | @@QWEN4_COLD_OLD@@ s | @@QWEN4_COLD@@ s |
+| Qwen4, from the start to ready | 22.5 s | @@QWEN4_READY@@ s |
 | Qwen4, free RAM of Windows after the start | 8.5 GiB | @@QWEN4_FREE_RAM@@ GiB |
 | Muse, first word about a new document of 190,372 tokens (one run each, during development) | 146.6 s | 111.7 s |
 
@@ -108,7 +109,7 @@ figure moves by about 10%. Answer quality was not measured independently here. F
 | | |
 |---|---|
 | Works | Six tested models on five engines (`-DBASALT_MODELS=qwen35;qwen4exp;museglimmer;mistral5;nemotronh`): **Qwen4-35B-A3B** and **Qwen4-35B-A3B abliterated (`SC117`)** (34.4 GB each), **Muse Glimmer 1.5 30B** (19.3 GB), **Mistral 5 Nano Preview** (59.2 GB), **Nemotron-Labs Cascade-3 30B A3B** (19.7 GB, converted from 63.2 GB of BF16) and **Qwen3.8-27B** (21.1 GB), one or several behind `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache, image input on all but Cascade-3, video input on the two Qwen4 and Muse, and optional **DeskDive `v0.4.1`** desktop control with the two Qwen4, Muse and Mistral 5. |
-| Changed in 1.3.0 | **Known issues:** 27 of the 55 entries of 1.2.0 are gone. **Mistral 5:** new text, pictures and long system prompts are read much faster, the GPU computes every expert, and other replies go on while a prompt is read. **Qwen4:** a new chat goes on from a point near the end of a document it has read, the lookup table uses GPU memory that is free, replies no longer stand still for more than a second while a prompt is read, and the two variants share one table copy. **Muse:** "thinking off" is off, server and command line give the same text, long documents are read faster. **All models:** a limit on thinking falls on the same token each time, the schema of a JSON format is shown to the model, a system message in the middle of a chat keeps its role. **Memory:** RAM for restart points and pictures is taken when it is needed. **Qwen3.8-27B** is back. **Installer:** checks before the download, proxies, certificates, video, port, idle time. [Details](#known-issues-worked-off-and-qwen38-27b-130). |
+| Changed in 1.3.0 | **Known issues:** 28 of the 55 entries of 1.2.0 are gone. **Mistral 5:** new text, pictures and long system prompts are read much faster, the GPU computes every expert, and other replies go on while a prompt is read. **Qwen4:** a new chat goes on from a point near the end of a document it has read, the lookup table uses GPU memory that is free, replies no longer stand still for more than a second while a prompt is read, and the two variants share one table copy. **Muse:** "thinking off" is off, server and command line give the same text, long documents are read faster. **All models:** a limit on thinking falls on the same token each time, the schema of a JSON format is shown to the model, a system message in the middle of a chat keeps its role. **Memory:** RAM for restart points and pictures is taken when it is needed. **Qwen3.8-27B** is back. **Installer:** checks before the download, proxies, certificates, video, port, idle time. [Details](#known-issues-worked-off-and-qwen38-27b-130). |
 | Tested on ARM64 | 1.3.0, on a 64 GB HP OmniBook X 14 (@@MEASURE_DATE@@): @@TESTED_MODELS@@ Text at temperature 0 against 1.2.0, on Qwen4, its abliterated variant and Cascade-3: the same in @@TEXT_SAME@@ requests; the others are held to a JSON schema, which the models now read. With the CPU kept busy, requests at once gave the text each gives alone on @@TEXT_BUSY@@. Server tests: @@PYTEST_SERVE@@ passed, 0 failed; tests of the tools: @@PYTEST_TOOLS@@ passed, 0 failed; C++ tests: @@CTEST@@; installer: @@INSTALLER_CHECKS@@ checks. Video input on Qwen4 and Muse with FFmpeg 9.1, 8 of 8 questions about clips of 12 and 60 seconds right on each (measured during development). |
 | Changed in 1.2.0 | **One installer** for all models, **four engines** on Basalt `0.10.0` and several models behind one server, `--ple-file auto` for Qwen4's table on the SSD, prompt lookup on Cascade-3, 1M context for Qwen4 and Muse with fast copying, `basalt config check` reads the model files. [Details](#multi-model-installer-deskdive-and-new-engines-120). |
 | Changed in 1.1.0 (not published on its own) | **One-step installer.** **64-row lookup windows** (`"spec": 64`, on in the Qwen4 and Muse presets since 1.2.0): a file returned with a few edits decodes at 823–874 tok/s against 346–355 at the default, with the same text. **`--ple-io auto`** places the n-gram table by what the conversations can take. **Fixes:** two engine exits in 1.0.0 with `"spec"` above 8 on a server for several requests, a repeated answer under `--drift-guard`, and long idle conversations pushing experts into RAM that is not there. [Measurements](#64-row-windows-table-placement-and-fixes-110). |
@@ -543,8 +544,8 @@ Figures marked "during development" come from the builds of the single changes, 
 - A long chat with a short new message is answered before a new long prompt. A reply paused for a read of more than five minutes no
   longer ends the engine. A saved conversation is no longer thrown away because GPU memory is full.
 - With two models in use, a few short requests for the loaded one go first, so that not every request costs a change.
-- RAM for restart points and for reading pictures is taken when it is first needed: after a start Windows had about 2.2 GiB more
-  with Qwen4, 1.0 with Cascade-3, 0.9 with Muse and 0.65 with Mistral 5 (during development, before the change on Qwen4 above).
+- RAM for restart points and for reading pictures is taken when it is first needed: after a start Windows has about 2.8 GiB more
+  with Qwen4, 1.1 with Muse and Cascade-3 and 0.7 with Mistral 5.
   In exchange the first picture after a start takes 0.3 s longer on Qwen4 and 0.6 s on Muse.
 - When Windows refuses memory for a saved conversation or a picture, Emerald goes on without it.
 

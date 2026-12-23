@@ -153,11 +153,6 @@ It may work. We have not seen it.
 - **What happens:** Emerald's programs and scripts are not code-signed. "More info", then "Run anyway" works where Windows only warns. Smart App Control, when on, blocks the downloaded `Install Emerald.cmd`, and can block the programs. The installer says when it sees such a block, but this was not tried on a protected computer.
 - **Until then:** on your own computer you can turn Smart App Control off (Windows Security, App & browser control), which protects every program less, or not use Emerald with it on. On a company computer, ask the IT department.
 
-### <a id="muse-mistral-downloads"></a>Full downloads of Muse, Mistral 5 and Qwen3.8-27B
-- **Affects:** the installer
-- **What happens:** Qwen4, its abliterated version and Cascade-3 were downloaded and installed for real with 1.2.0; these three were installed from files already on the laptop. They use the same download code, and every file is checked against its SHA-256.@@DOWNLOADS_RESULT@@
-- **Until then:** if a download stops, run the installer again: it goes on where it stopped.
-
 ### <a id="accuracy"></a>Accuracy on very long texts, and of tool calls
 - **Affects:** all models; most of all Cascade-3
 - **What happens:** the published accuracy comes from conversations of up to about 31,000 tokens, Cascade-3's from 13 texts of up to 16,384. Its figures do not compare with those of the other models, which come from a larger test. @@TOOL_CALLS@@
