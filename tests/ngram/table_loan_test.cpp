@@ -7,6 +7,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <new>
 #include <set>
 #include <string>
 #include <thread>
@@ -45,25 +47,39 @@ struct Fake {
     bool fill_ok = true;
     std::function<void()> while_filling;
 
+    bool drops = true;         // whether the driver takes memory back
+    bool counted_late = false; // the driver counts what the loan takes with the next work only
+    std::atomic<int64_t> most{0};   // the most anybody could have read as free, the lent bytes with it
+    void watch() { most = std::max(most.load(), free + lent); }
+
     LoanOps ops() {
         LoanOps o;
         o.enter = [] {};
         o.back = [this](uint64_t off, uint64_t n) {
-            backed.insert(off);
-            free -= (int64_t) n;
+            if (!backed.insert(off).second) {   // memory a failed drop left there
+                watch();
+                return true;
+            }
+            (counted_late ? hidden : free) += counted_late ? (int64_t) n : -(int64_t) n;
             if (host_counts) host -= (int64_t) n;
+            watch();
             return true;
         };
         o.fill = [this](uint64_t off, uint64_t) {
             filled.push_back(off);
+            free -= hidden.exchange(0);   // work reached the device
             if (while_filling) while_filling();
             return fill_ok;
         };
         o.drop = [this](uint64_t off, uint64_t n) {
+            watch();
+            if (!drops) return false;
             if (backed.erase(off) != 1) check("a piece that has no memory was dropped", false);
             dropped.push_back(off);
             free += (int64_t) n;
             if (host_counts) host += (int64_t) n;
+            watch();
+            return true;
         };
         o.free_bytes = [this] { return (uint64_t) std::max<int64_t>(0, free); };
         o.host_free = [this] { return (uint64_t) std::max<int64_t>(0, host); };
@@ -85,7 +101,10 @@ struct Fake {
             ++settled;
             return settles;
         };
-        o.lent = [this](int64_t d) { lent += d; };
+        o.lent = [this](int64_t d) {
+            lent += d;
+            watch();
+        };
         o.rest = [] {};
         return o;
     }
@@ -429,6 +448,92 @@ void another_threads_take() {
     check("another thread's take is served soon after", soon([&] { return f.free >= 8 * (int64_t) MiB; }));
 }
 
+// The engine reads free memory at any moment and adds what is lent: never more than there is.
+void nothing_counted_twice() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    f.counted_late = true;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    while (loan.fill_next()) {}
+    check("the whole table", loan.full());
+    loan.want(4 * MiB, LentAsk::Refused);
+    check("a give-back of several pieces", f.dropped.size() >= 4);
+    f.free = MiB;   // the rest was taken
+    f.most = 0;
+    const int64_t there = f.free + f.lent;
+    loan.ease();
+    check("and one by the thread", loan.held_bytes() < 6 * MiB);
+    check("no byte is free and lent at once", f.most == there);
+    Fake g;
+    g.free = 17 * (int64_t) MiB;
+    g.counted_late = true;
+    TableLoan other(kRows, kRow, options(), g.ops());
+    while (other.fill_next()) {}
+    g.while_filling = [&] { g.watch(); };
+    other.want(4 * MiB, LentAsk::Refused);
+    g.fill_ok = false;
+    (void) other.fill_next();
+    check("nor while pieces come, or are not read", g.most == 17 * (int64_t) MiB);
+}
+
+void a_drop_the_driver_refuses() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    while (loan.fill_next()) {}
+    f.drops = false;
+    loan.want(4 * MiB, LentAsk::Refused);
+    check("memory the driver kept is neither held nor lent", f.lent == (int64_t) loan.held_bytes() && loan.held_bytes() < kBytes && f.free < 7 * (int64_t) MiB);
+    f.drops = true;
+    f.free += 5 * (int64_t) MiB;   // room for a filling
+    while (loan.fill_next()) {}
+    check("it is used again when the table returns", loan.full() && f.lent == (int64_t) kBytes && f.backed.size() == 11);
+}
+
+// The owner could not wait for the device: its pieces stay, and the idle rule does not try for ever.
+void idle_after_the_device_failed() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.idle_s = 0.05;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}
+    f.settles = false;
+    loan.want(20 * MiB, LentAsk::Refused);
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    std::atomic<bool> back{false};
+    std::thread look([&] {
+        loan.ease();
+        back = true;
+    });
+    if (!soon([&] { return back.load(); })) {
+        check("the idle rule returns", false);
+        std::fflush(stdout);
+        std::_Exit(1);
+    }
+    look.join();
+    check("the idle rule returns, and the memory stays", loan.held_bytes() == kBytes && f.dropped.empty());
+    f.settles = true;
+}
+
+void no_ram_for_the_thread() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    std::atomic<int> tries{0};
+    f.while_filling = [&] {
+        if (++tries == 3) throw std::bad_alloc();
+    };
+    LoanOptions o = options();
+    o.others_calm_s = 1.0;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    loan.start();
+    check("a refused allocation stops the filling, not the process", soon([&] { return tries == 3; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    check("the piece at hand is given back", tries == 3 && f.backed.size() == 2 && f.lent == (int64_t) loan.held_bytes() && loan.held_bytes() > 0);
+    check("and the table is filled later", soon([&] { return loan.full(); }));
+    loan.stop();
+}
+
 void the_device_fails() {
     Fake f;
     f.free = 17 * (int64_t) MiB;
@@ -599,6 +704,10 @@ int main() {
     a_take_beside_a_give_back();
     another_threads_take();
     the_device_fails();
+    nothing_counted_twice();
+    a_drop_the_driver_refuses();
+    idle_after_the_device_failed();
+    no_ram_for_the_thread();
     a_page_file_that_cannot_grow();
     a_page_file_that_grows();
     the_hosts_memory_alone();

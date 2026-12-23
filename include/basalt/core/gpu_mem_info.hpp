@@ -99,8 +99,10 @@ inline cudaError_t gpu_mem_info_unlent(size_t* free_bytes, size_t* total_bytes) 
 /// The same with the bytes a holder gives back when they are wanted (LentMemory) counted as free: what a plan may spend.
 /// Whoever then takes a large part of it says so first (device_memory_wanted).
 inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
+    // the holder's thread may give back or fill between two readings: the smaller count beside the free memory counts nothing twice
+    const uint64_t before = LentMemory::get().bytes();
     const cudaError_t e = gpu_mem_info_unlent(free_bytes, total_bytes);
-    if (e == cudaSuccess) *free_bytes = std::min<size_t>(*total_bytes, *free_bytes + (size_t) LentMemory::get().bytes());
+    if (e == cudaSuccess) *free_bytes = std::min<size_t>(*total_bytes, *free_bytes + (size_t) std::min(before, LentMemory::get().bytes()));
     return e;
 }
 

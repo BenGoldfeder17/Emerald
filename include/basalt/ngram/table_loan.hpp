@@ -45,7 +45,9 @@ struct LoanOps {
     std::function<void()> enter;                                      ///< the loan's thread starts: make the device current
     std::function<bool(uint64_t off, uint64_t bytes)> back;           ///< device memory under the range; false: none to be had
     std::function<bool(uint64_t off, uint64_t bytes)> fill;           ///< the table's bytes into it, there on return; false: not
-    std::function<void(uint64_t off, uint64_t bytes)> drop;           ///< the range's memory back to the device; nothing reads it
+    /// The range's memory back to the device; nothing reads it.  False: the device kept it.  It is nobody's then, until `back`
+    /// is asked for the same range and finds it there.
+    std::function<bool(uint64_t off, uint64_t bytes)> drop;
     std::function<uint64_t()> free_bytes;                             ///< the device's free memory, as far as the driver has counted
     std::function<void()> look;                                       ///< makes the driver count what was taken a moment ago; waits for nobody's work
     std::function<uint64_t()> host_free;                              ///< what the host can still commit: device memory counts there on Windows
@@ -53,7 +55,9 @@ struct LoanOps {
     /// make room once instead of a piece at a time.
     std::function<bool(uint64_t bytes, uint64_t soon)> host_room;
     std::function<bool()> settle;                                     ///< the owner's only: waits until the device has finished what is launched; false: it failed
-    std::function<void(int64_t delta)> lent;                          ///< the bytes held changed
+    /// What whoever reads the device's free memory may add to it changed: up once a piece's bytes are there, by when the driver
+    /// counts its memory as used, and down before its memory goes.  Never both free and lent, or a plan takes it twice.
+    std::function<void(int64_t delta)> lent;
     std::function<void()> rest;                                       ///< nothing to fill for now: let go of the file
 };
 
@@ -173,13 +177,14 @@ private:
         uint64_t from, to;
     };
     void run();
+    void turn();                                 // one round of the thread: gives back, fills a piece, waits
     void watch_others();
     void idle_rule();
     void ended(unsigned era);
     bool owner() const { return owner_.load() == std::thread::id{} || owner_.load() == std::this_thread::get_id(); }
     double since(Clock::time_point t) const { return std::chrono::duration<double>(Clock::now() - t).count(); }
     uint64_t raise(uint64_t bytes);              // `take_mu_` held: that much leaves the readers' sight; how much did
-    void drop_going();                           // `take_mu_` held, nothing reads them: their memory goes back
+    uint64_t drop_going();                       // `take_mu_` held, nothing reads them: their memory goes back; how much did
     uint64_t give_back(uint64_t bytes);          // the owner's, `take_mu_` held: raise, wait for the device, drop
     uint64_t retire(uint64_t bytes);             // the thread's, no lock held: raise, wait for the readers, drop
     void set_from(uint64_t from);                // the first held byte, and the row it makes the first
@@ -213,6 +218,8 @@ private:
     bool moved_ = false;                         // pieces came or went since the last look
     Clock::time_point others_until_{};
     Clock::time_point started_at_{};
+    Clock::time_point fill_from_{}, fill_to_{};  // a filling: its first piece, and the end of its last one so far
+    uint64_t fill_had_ = 0;                      // held before it
     bool asleep_ = false;                        // the idle rule gave everything back
     int64_t asleep_read_ = 0;                    // read_at_ns_ then
 

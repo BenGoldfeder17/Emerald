@@ -49,7 +49,7 @@ public:
         self_ = nullptr;
         held_ = false;
     }
-    uint64_t bytes() const { return bytes_.load(std::memory_order_relaxed); }
+    uint64_t bytes() const { return bytes_.load(); }
     void add(uint64_t b) { bytes_.fetch_add(b); }
     void sub(uint64_t b) { bytes_.fetch_sub(b); }
 
