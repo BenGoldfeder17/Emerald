@@ -637,7 +637,9 @@ Scenario "deskdive-start-check" {
     Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
     Check "an address written by hand that reaches the same server stays when DeskDive starts" ($code -eq 0 -and (Get-Toml) -match "http://localhost:$StubPort/v1")
     Install @("-SkipModel", "-NonInteractive")
-    Check "and when the installer runs again" ($code -eq 0 -and (Get-Toml) -match "http://localhost:$StubPort/v1")
+    # the test's own server has the port meanwhile, and it is not this folder's: the real engine's doctor says so
+    $portOnly = -not $StubEngine -and $code -eq 1 -and $text -match "port $StubPort on 127\.0\.0\.1 is in use" -and $text -match "found 1 problem"
+    Check "and when the installer runs again" (($code -eq 0 -or $portOnly) -and (Get-Toml) -match "http://localhost:$StubPort/v1")
     [IO.File]::WriteAllText((Join-Path $serveDir "models.json"), '["qwen4-35b-a3b", "Muse-Glimmer-1.5-30B"]')
     Invoke-Script $s @("-CheckOnly", "-WaitSeconds", "1") @("", "")
     Check "start-deskdive matches model aliases case-insensitively" ($code -eq 0)
@@ -756,7 +758,8 @@ Scenario "download-fallback" {
     Check "and leaves no download folder behind" (@(Get-ChildItem -LiteralPath (Join-Path $root "models") -Force).Count -eq 1)
 }
 Scenario "conversion-finished-earlier" {
-    New-SparsePack (Join-Path $root ("models\" + $names["cascade3"] + ".part")) 1181116006
+    New-Item -ItemType Directory -Force (Join-Path $root "models") | Out-Null       # a pack with a real header: the engine refuses one of zeros
+    New-Item -ItemType HardLink -Path (Join-Path $root ("models\" + $names["cascade3"] + ".part")) -Target $c3 | Out-Null
     Install @("-Models", "cascade3", "-NonInteractive")
     Check "a converted pack left as .part is used, not converted again" ($code -eq 0 -and (Test-Pack "cascade3") -and (Get-Requests) -eq "")
 }
