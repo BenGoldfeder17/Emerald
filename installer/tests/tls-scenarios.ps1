@@ -17,7 +17,7 @@ function New-UvStandIn([string]$Trusts = "", [string]$Says = "") {
     if (Test-Path -LiteralPath $script:uvLog) { Remove-Item -LiteralPath $script:uvLog -Force }
     # --version: the installer asks before it runs uv; answered here, so that the stand-in is taken and the log has only the runs.
     # python find: which Pythons there are, asked after a failure; answered by the real uv for the same reason.
-    $l = @("@echo off", "if `"%~1`"==`"--version`" (`"$((Get-Command uv).Source)`" --version & exit /b 0)", "if `"%~1`"==`"python`" `"$((Get-Command uv).Source)`" %* & exit /b", ">>`"$($script:uvLog)`" echo system=%UV_SYSTEM_CERTS% older=%UV_NATIVE_TLS% file=%SSL_CERT_FILE%")
+    $l = @("@echo off", "if `"%~1`"==`"--version`" (`"$((Get-Command uv).Source)`" --version & exit /b 0)", "if not `"%~1`"==`"python`" goto run", "`"$((Get-Command uv).Source)`" %*", "exit /b %errorlevel%", ":run", ">>`"$($script:uvLog)`" echo system=%UV_SYSTEM_CERTS% older=%UV_NATIVE_TLS% file=%SSL_CERT_FILE%")
     if ($Trusts) { $l += "if `"%UV_SYSTEM_CERTS%%SSL_CERT_FILE%`"==`"$Trusts`" set `"SSL_CERT_FILE=$($script:certs)\root.pem`"" }
     if ($Says) { $l += "echo $Says 1>&2", "exit /b 2" } else { $l += "`"$((Get-Command uv).Source)`" %*" }
     [IO.File]::WriteAllText("$d\uv.cmd", ($l -join "`r`n") + "`r`n")
