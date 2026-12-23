@@ -38,6 +38,7 @@ Scenario "video-asked-for" {
     Remove-Item -LiteralPath (Join-Path $script:root "bin\swscale-10.dll") -Force
     Install @("-SkipModel", "-NonInteractive")
     Check "a library that is gone comes back" ($code -eq 0 -and ((Get-FFmpegFiles) -join ",") -eq $script:allSix)
+    if ($StubEngine) { Check "an engine that does not load them is a warning for somebody who asked for video" ((Get-Step 6) -match "warning: video input is off") }
     Use-MiniFFmpeg "two"
     Install @("-SkipModel", "-NonInteractive")
     Check "a newer pinned version replaces them" ($code -eq 0 -and [IO.File]::ReadAllText((Join-Path $script:root "bin\avcodec-63.dll")) -eq "avcodec-63.dll two")

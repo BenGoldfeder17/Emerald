@@ -127,3 +127,18 @@ Scenario "uv-download" {
         Check "the next run finds it there" ($code -eq 0 -and $text -match "already done: uv 0\.13\.8 in" -and $text -notmatch "uv\.zip|uv installed")
     } finally { [IO.File]::WriteAllText($stampFile, $stamp) }
 }
+# A wrong password in HTTPS_PROXY, on a computer that has a Python 3.14 for Arm and no 3.13: each further try signs in again.
+Scenario "uv-refused-by-the-proxy" {
+    $d = New-FakeUv "proxied" "0.13.8 $($script:arm)"; $syncs = Join-Path $d "syncs.txt"
+    [IO.File]::WriteAllText("$d\uv.cmd", (@("@echo off", "if `"%~1`"==`"--version`" (echo uv 0.13.8 $($script:arm)& exit /b 0)",
+        "if `"%~1`"==`"python`" (echo %*| findstr /c:`"cpython-3.14`" >nul && (echo C:\py314\python.exe& exit /b 0) || exit /b 2)",
+        "echo %*>>`"$syncs`"", "`"$env:SystemRoot\System32\curl.exe`" -sS -o nul https://pypi.org/simple/ 1>&2", "exit /b 2") -join "`r`n") + "`r`n")
+    $stampFile = Join-Path $script:root ".emerald\venv.stamp"; $stamp = [IO.File]::ReadAllText($stampFile)
+    With-Proxy "basic" -Name "user" -Password "right" {
+        $e = New-ProxyEnv "user:wrong"; $e.PATH = "$d;$env:PATH"
+        Remove-Item -LiteralPath $stampFile
+        try { Install @("-SkipModel", "-NonInteractive") @() $e } finally { [IO.File]::WriteAllText($stampFile, $stamp) }
+        Check "the run stops with the advice about the password" ($code -eq 1 -and (& $script:adviceShown))
+        Check "uv ran once, so the wrong password was not sent again" (@([IO.File]::ReadAllLines($syncs)).Count -eq 1 -and $text -notmatch "could not get Python")
+    }
+}
