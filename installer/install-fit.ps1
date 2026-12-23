@@ -167,7 +167,7 @@ function Test-MemoryPlans {
         $p = Get-MemoryPlan $e $finalCfg.engine
         if ($p -eq $null -or -not $p.verdict) { continue }
         if ($p.verdict -eq "fits") { Say-Ok "$($m.Alias) fits into the GPU's memory (the engine's own plan of a start)"; continue }
-        if ($p.verdict -ne "no") { Say-Ok "$($m.Alias) starts, with a part of it in RAM when conversations are long (the engine's own plan of a start)"; continue }
+        if ($p.verdict -ne "no") { Say-Ok "$($m.Alias) starts, with a part of it in RAM or on the SSD (the engine's own plan of a start)"; continue }
         $c = @($p.cards)[0]; $inUse = if ($c -ne $null) { ([double]$c.total - [double]$c.free) / 1GB } else { 0 }
         if ($inUse -gt 3) { Say-Warn ("$($m.Alias) would not start now: {0:N1} GB of the GPU's memory is in use by other programs. Close them before you start Emerald." -f $inUse); continue }
         Say-Warn "$($m.Alias) does not fit into the GPU's memory; the end of this run says what to do"
