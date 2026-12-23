@@ -156,6 +156,8 @@ public:
 
     // session_state.cpp: the cells from the model's KV pool, the conversation's state for checkpoints and swaps
     model::Result kv_back(int64_t positions) override;
+    /// Inside another session's read, which nothing can be lent beside (ensure): what the cells lack. 0 at any other time.
+    uint64_t kv_room_wanted(int64_t positions) override;
     uint64_t prompt_room_wanted(int64_t tokens) override;
     void kv_trim(int64_t positions) override;
     std::string kv_pool_line() const override;
@@ -253,6 +255,8 @@ private:
     /// pool or the card is short (nothing changed).
     bool ensure(int64_t positions, bool& refused, std::string& err);
     model::Result ensured(int64_t positions);
+    /// The device bytes a window leaves free inside another session's read (half the reserve).
+    uint64_t aside_floor() const;
     bool take_back(std::string& err);
     int64_t keys_of(int64_t last) const;
     // session_forward.cpp

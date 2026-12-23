@@ -252,7 +252,7 @@ Flow SessionRequest::read_to(int64_t to) {
     bool failed = false;   // a window beside the read failed: its ERR is out
     const auto others_turn = [&](bool idle) {
         const basalt::model::OthersTurn t = turns.take(idle, [&] { return rt_.chunk_window_ready(); },
-                                                       [&] { return rt_.next_batch_window(); });
+                                                       [&] { return rt_.next_chunk_window(); });
         failed = failed || t == basalt::model::OthersTurn::Failed;
         return t;
     };
@@ -263,7 +263,8 @@ Flow SessionRequest::read_to(int64_t to) {
     };
     // the running slots' windows between two parts of the read
     const auto slots_turn = [&] {
-        if (turns.inside && rt_.session().prefill_between_rows() > 0) {   // they had their turns, and the prompt path stays open for the next part
+        // they had their turns, and the prompt path stays open for the next part; a slot that waits for room gets it only here
+        if (turns.inside && rt_.session().prefill_between_rows() > 0 && !rt_.chunk_short()) {
             turns.inside = false;
             return Flow::proceed;
         }

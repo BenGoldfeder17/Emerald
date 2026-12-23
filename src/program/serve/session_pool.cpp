@@ -129,10 +129,10 @@ bool SessionRuntime::reserve_checkpoints() {
 // every slot reaches the whole context while the pool has room. When it is short, idle conversations leave VRAM, the
 // longest idle first: a cached batch slot's, or the solo session's (-1) while no request works in slot 0. None leaves
 // in a window beside a write from a session (write_beside): its park would wait for that write, and the window's
-// slot waits for room instead, as one does for a slot's end.
+// slot waits for room instead, as one does for a slot's end. Nor inside a chunk of a read (next_chunk_window).
 std::vector<std::pair<double, int>> SessionRuntime::pool_idle(int keep, bool solo) const {
     std::vector<std::pair<double, int>> idle;
-    if (disk.writing_here()) return idle;
+    if (disk.writing_here() || in_chunk_) return idle;
     for (int b = 0; b < (int) bs.size(); ++b) {
         const BSlot& sl = bs[(size_t) b];
         if (b != keep && sl.cached && !sl.active && !sl.partial) idle.emplace_back(sl.idle_busy, b);
