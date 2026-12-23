@@ -170,14 +170,17 @@ int resident_plan(Context& context) {
     // --serve: free places in the RAM copy take the evicted experts (no exchange buffers)
     const bool adapt_fast_on = o.serve && o.adapt_every > 0 && o.adapt_swaps > 0;
     // ---- the host buffers serving takes at its peak, before the RAM copy reads the free memory: RAM held for the prompt
-    // path's two PLE row buffers and a layer split's hand-off buffers at the largest chunk a prompt may be read in, and
-    // the solo chain's checkpoints (--prompt-cache, within --checkpoint-pool-mib); the serve start adds the slots'
-    // checkpoints to that pool from the RAM the copy leaves
+    // path's two PLE row buffers at the longest chunk a read takes, a layer split's hand-off buffers at the largest chunk
+    // a prompt may be laid out in, and the solo chain's checkpoints (--prompt-cache, within --checkpoint-pool-mib); the
+    // serve start adds the slots' checkpoints to that pool from the RAM the copy leaves
     {
         const int64_t chunk_max = o.prefill_auto ? auto_ceiling : o.prefill_chunk;
         bool ok = true;
         if (o.serve && chunk_max > 0) {
-            for (int b = 0; ok && b < 2; ++b) ok = basalt::core::host_plan((size_t) chunk_max * (size_t) g.n_embd * sizeof(float));
+            const int64_t read_max = o.prefill_auto_fit ? std::min<int64_t>(chunk_max, kMaxAutoChunk) : chunk_max;
+            const size_t rows_b = context.ple_table != nullptr && context.ple_table->is_open()
+                                      ? basalt::prefill::Prefill::ple_host_need(*context.ple_table, read_max) : 0;
+            for (int b = 0; ok && b < 2; ++b) ok = basalt::core::host_plan(rows_b);
             for (size_t i = 0; ok && i < stages.size(); ++i)   // the main card and every stage but the last hand rows on
                 for (int b = 0; ok && b < 2; ++b)
                     ok = basalt::core::host_plan((size_t) chunk_max * (size_t) (g.hc * g.n_embd) * sizeof(float));

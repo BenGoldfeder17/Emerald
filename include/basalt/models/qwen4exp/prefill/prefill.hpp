@@ -79,6 +79,15 @@ public:
     /// The next runs read their first chunk with at most `tokens` tokens (0: every chunk is `chunk()` long), so the
     /// rows it waits for before layer 1 are few; the chunks after it are `chunk()` long.
     void set_head_chunk(int64_t tokens) { head_chunk_ = tokens; }
+
+    /// The longest chunk a read will ask for, where that is less than the chunk `init` lays out: `init` page-locks the
+    /// n-gram rows' host buffers for this many tokens (0, the default: for the whole chunk).  A run with a longer chunk
+    /// grows them.  Before `init`; kept by `reset`.
+    void set_read_rows(int64_t tokens) { read_rows_ = tokens; }
+    /// The host memory of those two buffers, in bytes.
+    uint64_t ple_host_bytes() const;
+    /// The bytes one of them needs for a chunk of `rows` tokens of `table`, where it lies now.
+    static size_t ple_host_need(const basalt::kernels::PleTable& table, int64_t rows);
     /// The block drafter's taps: when a chunk completes layer l (one of `layers`, slot k), the mean of the streams of its
     /// last min(T, rows) rows goes to taps + r * ld + k * n_embd (r from 0); on_chunk reads them.  Null: none.
     void set_dflash2_taps(float* taps, int64_t ld, int64_t rows, std::vector<int> layers) {
@@ -249,6 +258,7 @@ private:
     kernels::cpu::ExpertPool* cpu_pool_ = nullptr;
     int64_t stage_lb_ = 0, stage_le_ = -1;
     int64_t head_chunk_ = 0;
+    int64_t read_rows_ = 0;
     float* df_taps_ = nullptr;   ///< set_dflash2_taps
     std::vector<float*> df_taps_ring_;
     size_t df_tap_slot_ = 0;

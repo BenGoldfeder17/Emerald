@@ -663,6 +663,7 @@ bool PleTable::host_view(PleHostView& v) const {
     v.mul1_by_sum = cb.v;
     return true;
 }
+uint32_t PleTable::row_bytes() const { return impl_->rb; }
 uint64_t PleTable::rows() const { return impl_->n_rows; }
 int PleTable::head_dim() const { return impl_->hd; }
 uint64_t PleTable::bytes_read() const { return impl_->bytes_read; }
@@ -862,6 +863,20 @@ bool PleTable::gather_rows(const uint32_t* rows, size_t n_tokens, float* out, st
             const size_t i = i0 + j;
             read_row(rows[i], out + i * impl_->hd);
         }
+    }
+    return true;
+}
+
+bool PleTable::gather_packed(const uint32_t* rows, size_t n_tokens, uint8_t* out, std::string& err) {
+    const size_t n = n_tokens * (size_t) PLE_N_HEADS, rb = impl_->rb;
+    impl_->bytes_read += (uint64_t) n * rb;
+    if (impl_->mode == PleIo::Direct) return impl_->reader.collect(impl_->reader.issue(rows, n, out), err);
+    if (impl_->mode == PleIo::Vram || impl_->data == nullptr) { err = "PleTable::gather_packed: no rows in host memory"; return false; }
+    for (size_t i = 0; i < n; ++i) {
+        if (i % 256 == 0 && !impl_->locked && impl_->ram.data() == nullptr)
+            basalt::ngram::prefetch_mapped_rows(impl_->data, impl_->n_rows, impl_->rb, rows + i, std::min<size_t>(256, n - i));
+        if (rows[i] < impl_->n_rows) std::memcpy(out + i * rb, impl_->data + (size_t) rows[i] * rb, rb);
+        else std::memset(out + i * rb, 0, rb);
     }
     return true;
 }

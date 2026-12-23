@@ -37,6 +37,14 @@ void ple_dev_gather(const PleDev& d, const int32_t* tokens, const int32_t* prev2
 /// Decodes `n_rows` explicit row indices (`rows[0..n_rows)`, device-readable) into `out` (`n_rows * d.hd` floats).
 void ple_dev_gather_rows(const PleDev& d, const uint32_t* rows, size_t n_rows, float* out, void* stream);
 
+/// Whether the card decodes `table`'s rows from their stored bytes alone (PleTable::gather_packed): `d` is then what
+/// ple_dev_decode_packed takes.  False for a table in GPU memory (its rows are read there) and for a format that needs
+/// more than the row (EXL3: its head's bias) or has no decode on the card.
+bool ple_dev_packed(const PleTable& table, PleDev& d);
+/// Decodes `n_rows` rows stored one after another at `packed` (d.row_bytes each, 2-byte aligned, device-readable) into
+/// `out` (`n_rows * d.hd` floats): bit for bit what PleTable::gather_rows returns for them.
+void ple_dev_decode_packed(const PleDev& d, const uint8_t* packed, size_t n_rows, float* out, void* stream);
+
 /// Synchronous host fallback for a VRAM-backed table: uploads `h_rows`, decodes on GPU, and copies `h_out` back.
 bool ple_dev_gather_rows_host(const PleDev& d, const uint32_t* h_rows, size_t n_rows, float* h_out, std::string& err);
 

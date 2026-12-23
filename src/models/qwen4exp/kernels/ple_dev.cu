@@ -5,6 +5,7 @@
 
 #include <cuda_runtime.h>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 #include <stdexcept>
 
@@ -97,12 +98,12 @@ __global__ void __launch_bounds__(PLE_HEAD_DIM) ple_dev_gather_kernel(PleDev d, 
     }
 }
 
-// one block per requested row index (strided in x for large counts)
+// one block per requested row index (strided in x for large counts); null `rows`: the rows 0 .. n_rows - 1 in order
 __global__ void __launch_bounds__(PLE_HEAD_DIM) ple_dev_gather_rows_kernel(PleDev d, const uint32_t* __restrict__ rows,
                                                                            size_t n_rows, float* __restrict__ out) {
     __shared__ uint16_t s_w[(PLE_ROW_BYTES_MAX + 1) / 2];
     for (size_t idx = (size_t) blockIdx.x; idx < n_rows; idx += (size_t) gridDim.x) {
-        ple_dev_decode_row(d, rows[idx], s_w, out + idx * (size_t) d.hd);
+        ple_dev_decode_row(d, rows != nullptr ? rows[idx] : (uint32_t) idx, s_w, out + idx * (size_t) d.hd);
         __syncthreads();
     }
 }
@@ -209,6 +210,31 @@ void ple_dev_gather_rows(const PleDev& d, const uint32_t* rows, size_t n_rows, f
     ple_dev_gather_rows_kernel<<<gx, PLE_HEAD_DIM, 0, (cudaStream_t) stream>>>(d, rows, n_rows, out);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) throw std::runtime_error(std::string("ple_dev_gather_rows: ") + cudaGetErrorString(e));
+}
+
+bool ple_dev_packed(const PleTable& table, PleDev& d) {
+    const int fmt = std::strcmp(table.format(), "IQ4_NL") == 0 ? 0 : std::strcmp(table.format(), "Q8_0") == 0 ? 2 : -1;
+    if (fmt < 0 || table.mode() == PleIo::Vram || table.head_dim() > PLE_HEAD_DIM ||
+        table.row_bytes() > (uint32_t) PLE_ROW_BYTES_MAX || (table.row_bytes() & 1) != 0)
+        return false;
+    d = PleDev{};
+    d.row_bytes = table.row_bytes();
+    d.hd = table.head_dim();
+    d.fmt = fmt;
+    return true;
+}
+
+void ple_dev_decode_packed(const PleDev& d, const uint8_t* packed, size_t n_rows, float* out, void* stream) {
+    if (n_rows == 0) return;
+    if (packed == nullptr || ((uintptr_t) packed & 1) != 0 || (d.fmt != 0 && d.fmt != 2) || n_rows > 0xffffffffu)
+        throw std::invalid_argument("ple_dev_decode_packed: no rows, or not a format decoded from its bytes alone");
+    PleDev p = d;
+    p.rows = packed;
+    p.n_rows = n_rows;
+    const unsigned gx = n_rows > 65535u ? 65535u : (unsigned) n_rows;
+    ple_dev_gather_rows_kernel<<<gx, PLE_HEAD_DIM, 0, (cudaStream_t) stream>>>(p, nullptr, n_rows, out);
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) throw std::runtime_error(std::string("ple_dev_decode_packed: ") + cudaGetErrorString(e));
 }
 
 bool ple_dev_gather_rows_host(const PleDev& d, const uint32_t* h_rows, size_t n_rows, float* h_out, std::string& err) {
