@@ -633,9 +633,15 @@ bool PleTable::read_from_copy(const std::string& copy_path, std::string& note, s
     m.copy_path = copy_path;
     char buf[160];
     std::snprintf(buf, sizeof buf, " (%.1f GiB, %s in %.1f s%s)", (double) copy.bytes / 1073741824.0,
-                  copy.made ? "made" : "checked", copy.seconds,
+                  copy.made ? "made" : copy.compared ? "compared with the model file" : "checked", copy.seconds,
                   m.reader.bypasses_cache() ? "" : "; read through the file cache all the same");
     note = "the n-gram table's rows are read from its copy " + copy_path + buf;
+    if (!copy.linked_with.empty()) {
+        std::snprintf(buf, sizeof buf, "%s", copy.freed ? "; the second copy of it is gone from the disk" : "");
+        note += ". It holds the same rows as " + copy.linked_with + ", so the two are one file now" + buf;
+    } else if (copy.shared) {
+        note += ". It is one file with the copy of another model that holds the same table";
+    }
     return true;
 }
 

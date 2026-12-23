@@ -507,6 +507,12 @@ target_include_directories(table_copy_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/i
 basalt_embed_manifest(table_copy_test)
 basalt_cpu_test(NAME table_copy_test COMMAND table_copy_test)
 set_tests_properties(table_copy_test PROPERTIES TIMEOUT 60)
+add_executable(table_copy_shared_test tests/ngram/table_copy_shared_test.cpp src/ngram/table_copy.cpp src/ngram/ple_reader.cpp)
+target_link_libraries(table_copy_shared_test PRIVATE platform warnings Threads::Threads)
+target_include_directories(table_copy_shared_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+basalt_embed_manifest(table_copy_shared_test)
+basalt_cpu_test(NAME table_copy_shared_test COMMAND table_copy_shared_test)
+set_tests_properties(table_copy_shared_test PROPERTIES TIMEOUT 60)
 
 # A stdlib mirror of the serving core's split-pipeline teardown ordering: the real pipe is TU-local and
 # SessionRuntime needs a loaded model plus two cards, so the test re-creates the ownership graph itself.

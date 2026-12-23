@@ -91,7 +91,7 @@ Given on the command line or in a config file ([configuration](../configuration/
 | Setting | What it does here |
 | --- | --- |
 | `--ple-io direct` or `ram` | `direct` (the default) reads the n-gram table's rows from the SSD, so it takes no RAM of its own; `ram` locks the table in RAM at start and reads its rows faster. A rotational disk needs `ram`. |
-| `--ple-file` | Where a table on the SSD is read from. `auto` (the default): on Windows, which reads a file the engine maps only through its file cache, from a copy of the table beside the model (`<model>.ngram`, 10.7 GiB, made at the first start and again when the model file changes), read around the cache; elsewhere from the model file. `off`: the model file. On the RTX Spark laptop, text seen for the first time reads 21–34% faster and is written 4–5% faster than from the model file, with the same output; the first start takes about 5 s more. |
+| `--ple-file` | Where a table on the SSD is read from. `auto` (the default): on Windows, which reads a file the engine maps only through its file cache, from a copy of the table beside the model (`<model>.ngram`, 10.7 GiB, made at the first start and again when the model file changes), read around the cache; elsewhere from the model file. `off`: the model file. On the RTX Spark laptop, text seen for the first time reads 21–34% faster and is written 4–5% faster than from the model file, with the same output; the first start takes about 5 s more. The NVFP4 pack and its abliterated variant hold the same table: in one folder they share one copy, see [the table's copy](#the-tables-copy). |
 | `--kv` | `fp16` (default), `int8` (recommended) or `nvfp4` (7.0 KB a token against int8's 11.8; opt-in, [KV cache](#kv-cache-formats)). `k8v4` and `k8v5` are accepted as on Flash-Next and are not measured on this model. |
 | `--max-context` | Default 8,192, up to 1,048,576. |
 | `--drafter`, `--spec` | `dflash2` (the default) or `mtp`; `--spec` default 8, `0` turns drafting off ([drafting](#drafting)). |
@@ -102,6 +102,17 @@ Given on the command line or in a config file ([configuration](../configuration/
 ```sh
 bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple-io ram --vision dynamic
 ```
+
+### The table's copy
+
+`<model>.ngram` is tied to its model file by size and write time, and a spread of its pages is compared with the model file at every start.
+The published NVFP4 pack and the abliterated variant hold the same table, and models of one folder with the same table share one copy (10.7 GiB instead of 21.5):
+
+- At its first start beside the other model's copy, a model compares every row of that copy with its own table. When all are equal, its `.ngram` becomes another name (a hard link) of
+  the same file. A copy of its own from an earlier version gives way, and its space is free again. One different bit keeps the two apart.
+- `<model>.ngram.same` beside it notes what was compared, so later starts neither compare nor copy again. A model file that changes is compared again, and gets a copy of its own if its table is another one.
+- Explorer shows the full size for both names; the disk holds the bytes once. Either model can be deleted with its `.ngram` while the other one keeps working, even while it runs.
+- A volume without hard links (exFAT) keeps one copy for each model.
 
 ## Memory and cards
 

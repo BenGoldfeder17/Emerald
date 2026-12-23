@@ -259,7 +259,8 @@ int resident_plan(Context& context) {
         (o.ple_file != "auto" || !context.ple_table->reads_bypass_cache())) {
         const std::string copy = o.ple_file == "auto" ? basalt::ngram::table_copy_path(o.model) : o.ple_file;
         basalt::log::info("basalt generate", "checking the n-gram table's copy %s (made once when missing or out of "
-                          "step with the model file: %.1f GiB)", copy.c_str(),
+                          "step with the model file: %.1f GiB; another model's copy is compared with it once, and shared "
+                          "when equal)", copy.c_str(),
                           (double) context.ple_table->table_bytes() / 1073741824.0);
         std::string note;
         if (!context.ple_table->read_from_copy(copy, note, err)) return fatal_start_error(err);
