@@ -198,8 +198,8 @@ void a_take_from_the_margin() {
     loan.want(3 * MiB, LentAsk::Take);
     f.free -= 3 * (int64_t) MiB;
     check("a take may leave less free than a filling does", loan.full());
-    loan.want(MiB, LentAsk::Take);
-    f.free -= (int64_t) MiB;
+    loan.want(2 * MiB, LentAsk::Take);
+    f.free -= 2 * (int64_t) MiB;
     check("down to its own floor", !loan.full() && f.free >= 2 * (int64_t) MiB);
     f.dropped.clear();
     loan.ease();
