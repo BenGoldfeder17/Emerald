@@ -229,10 +229,10 @@ class ServiceCore:
         return row
 
     def _think_close_tag(self) -> str:
-        return (self.dialect.reasoning_close or "").strip() or "</think>"
+        return self.dialect.thinking_end or (self.dialect.reasoning_close or "").strip() or "</think>"
 
     def think_close_id(self) -> int:
-        """The token id that closes a thinking block (`dialect.reasoning_close`, default `</think>`)."""
+        """The token id that closes a thinking block (`dialect.thinking_end` or `reasoning_close`, default `</think>`)."""
         tag = self._think_close_tag()
         ids = self.tok.encode(tag, parse_special=True)
         if not ids:
