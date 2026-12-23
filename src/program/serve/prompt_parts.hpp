@@ -144,23 +144,39 @@ size_t chain_tail_victim(const std::vector<Checkpoint>& checks, size_t most) {
     return kept.size() > most ? kept.back() : checks.size();
 }
 
-/// The tail checkpoint the shared pool drops before any root or turn end: of every chain's the one of the shortest read, the
-/// least recently used of equals, as {chain, index}; {chains.size(), 0} for none. So they take only what the other
-/// checkpoints leave of the pool.
+/// The checkpoint the shared pool gives up first, as {chain, index}; {chains.size(), 0} when only what every chain needs is left
+/// (then conv_cache::pool_victim's rule).  In this order: a tail checkpoint beside a better one of its chain; a turn end past
+/// the root, the anchor and the two latest of its chain (what a batch slot keeps, conv_cache::kSlotCheckpoints), the least
+/// recently used first; the last tail of a chain.  Of tails the one whose read was the shortest goes first, then the least recently
+/// used.  So a document's point outlasts old turns, and never takes the place of a turn a chat goes on from.
 template <class Checkpoint>
-std::pair<size_t, size_t> pool_tail_victim(const std::vector<std::vector<Checkpoint>*>& chains) {
-    std::pair<size_t, size_t> victim{chains.size(), 0};
-    for (size_t c = 0; c < chains.size(); ++c)
-        for (size_t i = 0; i < chains[c]->size(); ++i) {
-            const Checkpoint& k = (*chains[c])[i];
-            if (!periodic_checkpoint(k)) continue;
-            if (victim.first < chains.size()) {
-                const Checkpoint& v = (*chains[victim.first])[victim.second];
-                if (k.read_rows != v.read_rows ? k.read_rows > v.read_rows : k.used >= v.used) continue;
-            }
-            victim = {c, i};
+std::pair<size_t, size_t> pool_spare_victim(const std::vector<std::vector<Checkpoint>*>& chains) {
+    const std::pair<size_t, size_t> none{chains.size(), 0};
+    std::pair<size_t, size_t> extra = none, turn = none, last = none;
+    const auto at = [&](std::pair<size_t, size_t> v) -> const Checkpoint& { return (*chains[v.first])[v.second]; };
+    const auto worse = [](const Checkpoint& a, const Checkpoint& b) {
+        return a.read_rows != b.read_rows ? a.read_rows < b.read_rows : a.used < b.used;
+    };
+    for (size_t c = 0; c < chains.size(); ++c) {
+        const std::vector<Checkpoint>& ch = *chains[c];
+        size_t best = ch.size();
+        std::vector<size_t> turns;
+        for (size_t i = 0; i < ch.size(); ++i) {
+            if (!periodic_checkpoint(ch[i])) turns.push_back(i);
+            else if (best == ch.size() || !worse(ch[i], ch[best])) best = i;
         }
-    return victim;
+        for (size_t i = 0; i < ch.size(); ++i)
+            if (periodic_checkpoint(ch[i]) && i != best && (extra == none || worse(ch[i], at(extra)))) extra = {c, i};
+        if (best < ch.size() && (last == none || worse(ch[best], at(last)))) last = {c, best};
+        std::stable_sort(turns.begin(), turns.end(), [&](size_t a, size_t b) { return ch[a].ids.size() < ch[b].ids.size(); });
+        for (size_t k = 1; k + (basalt::program::conv_cache::kSlotCheckpoints - 1) < turns.size(); ++k) {
+            const Checkpoint& t = ch[turns[k]];
+            if (!t.anchor && t.source != Checkpoint::kRoot && (turn == none || t.used < at(turn).used)) turn = {c, turns[k]};
+        }
+    }
+    // with no tail anywhere the chains keep what they always did
+    if (last == none) return none;
+    return extra != none ? extra : turn != none ? turn : last;
 }
 
 /// The exact edge of the final projected media block, using the same pad run as prefill.

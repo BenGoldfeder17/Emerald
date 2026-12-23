@@ -604,7 +604,7 @@ void Runtime::trim_check_pool() {
         }
         const size_t most = basalt::program::conv_cache::pool_most(o.prompt_cache, o.batch);
         if (held <= most && (check_bytes == 0 || held_bytes <= check_pool * check_bytes)) return;
-        auto [chain, at] = pool_tail_victim(chains);
+        auto [chain, at] = pool_spare_victim(chains);
         if (chain == chains.size()) std::tie(chain, at) = basalt::program::conv_cache::pool_victim(stamps);
         std::vector<ConvCheckpoint>& ch = *chains[chain];
         if (ckd_inflight(ch[at].state_a.data())) {

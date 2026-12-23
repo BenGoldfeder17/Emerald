@@ -274,8 +274,7 @@ struct ConversationCheckpoint {
     /// it once the next user message comes renders that next turn's history the same only up to here.  A slot keeps it
     /// beside its root and latest turn ends.  Not stored by the disk tier.
     bool anchor = false;
-    /// kPeriodic: the fresh tokens its read took before the turn, about what a new chat with the same text saves by it.  Not stored
-    /// by the disk tier (0).
+    /// kPeriodic: the fresh tokens its read took up to it, which a new chat with the same text saves.  Not stored by the disk tier (0).
     int64_t read_rows = 0;
     // Ordinary layer-split checkpoints retain each device's running state.
     // Whole-session parking is currently single-GPU and rejects these parts.

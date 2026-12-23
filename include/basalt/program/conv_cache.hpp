@@ -53,7 +53,7 @@ constexpr size_t kSlotCheckpoints = 3;
 /// The most multiples of --prompt-cache-every a conversation is checkpointed at, its deepest.
 constexpr size_t kInside = 4;
 /// The checkpoints inside a message (ConversationCheckpoint::kPeriodic) a conversation keeps beside those: --prompt-cache-tail's
-/// and --prompt-cache-every's. They have only the places of the pool that the others leave (pool_most does not count them).
+/// and --prompt-cache-every's. pool_most does not count them: what leaves a full pool first is prompt_parts.hpp's pool_spare_victim.
 inline size_t inside_places(int64_t tail, int64_t every) { return (size_t) std::max<int64_t>(tail, 0) + (every > 0 ? kInside : 0); }
 
 /// The most checkpoints the chains can hold together.  `slots` 0: the solo chain alone, `prompt_cache`.  One slot: the

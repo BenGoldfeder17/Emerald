@@ -654,29 +654,36 @@ int run_prompt_parts_test() {
               "of three tails the two longest are kept, the shortest as the root");
         std::vector<Ck> only_tails{ck(2048, Ck::kPeriodic), ck(4096, Ck::kPeriodic)};
         check(slot_checkpoint_victim(only_tails, -1, -1, 2) == 1, "with nothing else left a tail can go");
-        // past the pool the tails go first, whatever was used last: they take only what roots and turn ends leave
+        // past the pool: a second tail, then turns older than a chain needs, then the last tails, never what a chat goes on from
         using basalt::program::serve::chain_tail_victim;
-        using basalt::program::serve::pool_tail_victim;
-        std::vector<Ck> a{ck(2500, Ck::kRoot), ck(6144, Ck::kPeriodic), ck(8418, Ck::kTurnEnd)}, b{ck(8192, Ck::kPeriodic), ck(9000, Ck::kTurnEnd)};
-        a[0].used = 1; a[1].used = 9; a[2].used = 2; b[0].used = 5; b[1].used = 3;
-        check(pool_tail_victim<Ck>({&a, &b}) == std::pair<size_t, size_t>(1, 0), "the least recently used tail of every chain, though turn ends are older");
-        b.erase(b.begin());
-        check(pool_tail_victim<Ck>({&a, &b}) == std::pair<size_t, size_t>(0, 1), "then the next");
+        using basalt::program::serve::pool_spare_victim;
+        using At = std::pair<size_t, size_t>;
+        const auto tail = [&](int n, int64_t rows, uint64_t used) { Ck c = ck(n, Ck::kPeriodic); c.read_rows = rows; c.used = used; return c; };
+        const auto turn = [&](int n, uint64_t used) { Ck c = ck(n, Ck::kTurnEnd); c.used = used; return c; };
+        std::vector<Ck> a{ck(2500, Ck::kRoot), tail(6370, 3870, 9), tail(8162, 5662, 10), turn(8418, 11), turn(8800, 12), turn(9100, 13), turn(9400, 14)};
+        std::vector<Ck> b{tail(2800, 2800, 1), turn(3056, 2)};
+        a[0].used = 3; a[3].anchor = true;
+        check(pool_spare_victim<Ck>({&a, &b}) == At(0, 1), "a document's farther tail goes first");
         a.erase(a.begin() + 1);
-        check(pool_tail_victim<Ck>({&a, &b}).first == 2, "no tail left: the others go by their own rule");
+        check(pool_spare_victim<Ck>({&a, &b}) == At(0, 3), "then a turn end past the root, the anchor and the two latest");
+        a.erase(a.begin() + 3);
+        check(pool_spare_victim<Ck>({&a, &b}) == At(1, 0), "then the tail of the shortest read, though it is its chain's shortest checkpoint");
+        b.erase(b.begin());
+        check(pool_spare_victim<Ck>({&a, &b}) == At(0, 1), "then the last tail");
+        a.erase(a.begin() + 1);
+        check(pool_spare_victim<Ck>({&a, &b}).first == 2, "what the chats go on from is not spare");
+        a.insert(a.begin() + 2, turn(8600, 1));
+        check(pool_spare_victim<Ck>({&a, &b}).first == 2, "without tails the pool goes by its old rule");
         check(chain_tail_victim(three, 2) == 0 && chain_tail_victim(three, 3) == three.size(), "a chain past its count of tails drops the shallowest");
         // a document's tails stay when the chat goes on with shorter messages, beside the latest message's own
         std::vector<Ck> goes_on{ck(2500, Ck::kRoot), ck(8816, Ck::kPeriodic), ck(10608, Ck::kPeriodic), ck(12171, Ck::kPeriodic), ck(12437, Ck::kTurnEnd)}, held_on;
-        goes_on[1].read_rows = goes_on[2].read_rows = 8360; goes_on[3].read_rows = 2100;
+        goes_on[1].read_rows = 6316; goes_on[2].read_rows = 8108; goes_on[3].read_rows = 2100;
         check(chain_tail_victim(goes_on, 2) == 1, "past two tails the document's farther one goes");
         select_slot_checkpoints(goes_on, std::vector<int32_t>(13000, 1), same, held_on, -1, -1, 2);
         check(held_on.size() == 4 && held_on[1].ids.size() == 10608 && held_on[2].ids.size() == 12171, "the document's near tail and the latest one stay");
         held_on.push_back(ck(13800, Ck::kPeriodic));
         held_on.back().read_rows = 2200;
         check(chain_tail_victim(held_on, 2) == 2, "the next message's tail takes the place of the last message's, not the document's");
-        std::vector<Ck> small{ck(3000, Ck::kPeriodic)};
-        small[0].read_rows = 3000; small[0].used = 99;
-        check(pool_tail_victim<Ck>({&held_on, &small}) == std::pair<size_t, size_t>(0, 2), "past the pool the tail of the shortest read goes first");
         using basalt::program::conv_cache::inside_places;
         check(inside_places(2, 0) == 2 && inside_places(2, 8192) == 6 && inside_places(0, 8192) == 4 && inside_places(0, 0) == 0,
               "two tails, and four more places with --prompt-cache-every");
