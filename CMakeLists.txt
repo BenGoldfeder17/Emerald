@@ -21,6 +21,9 @@ include(cmake/target_arch.cmake)
 # as a definition on every compile command: a new version recompiles those sources alone.
 file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/basalt_version.h
      CONTENT "#define BASALT_VERSION \"@PROJECT_VERSION@\"\n" @ONLY)
+include(cmake/emerald_version.cmake)
+file(CONFIGURE OUTPUT ${CMAKE_BINARY_DIR}/generated/emerald_version.h
+     CONTENT "#define EMERALD_VERSION \"@EMERALD_VERSION@\"\n" @ONLY)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

@@ -3,6 +3,7 @@
 #include "bench_nvml.hpp"
 #include "bench_options.hpp"
 #include "bench_phases.hpp"
+#include "emerald_version.h"
 
 namespace {
 
@@ -203,27 +204,18 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
         std::vector<std::pair<std::string, Nvml::Snap>> cards;
         const uint64_t ram_b = basalt::platform::total_physical_memory();
         const double host_ram_gib = (double) ram_b / (double) (1ull << 30);
-        double carveout_total_gib = 0;
-        std::vector<std::string> seen_carveouts;
         for (const std::string& id : basalt::program::split_gpu_ids(info.count("gpus") ? info["gpus"] : "")) {
             Nvml::Snap g;
             if (!nvml.snap_bus(id, g) || g.name.empty()) {
                 gpu_err = "NVML could not read the GPU at " + id;
                 break;
             }
-            // an integrated GPU shares the machine's memory and has no power limit NVML reads: its memory is the
-            // host RAM plus any dedicated carve-out NVML reports (which the OS excludes from total physical memory),
-            // and its power is the submitter's to state, since the SoC's limit is not the GPU's
+            // an integrated GPU shares the machine's memory and has no power limit NVML reads: its memory is its own share
+            // where NVML reports one (Windows leaves it out of the RAM), else the host RAM, and its power is the
+            // submitter's to state, since the SoC's limit is not the GPU's
             const bool integrated = g.vram_gib <= 0 || hw.is_integrated(id);
             if (integrated) {
-                const double carveout_gib = g.vram_gib > 0 ? g.vram_gib : 0.0;
-                g.vram_gib = host_ram_gib + carveout_gib;
-                const std::string norm_id = basalt::program::normalize_bus_id(id);
-                if (carveout_gib > 0 && !norm_id.empty() &&
-                    std::find(seen_carveouts.begin(), seen_carveouts.end(), norm_id) == seen_carveouts.end()) {
-                    seen_carveouts.push_back(norm_id);
-                    carveout_total_gib += carveout_gib;
-                }
+                g.vram_gib = basalt::program::community_gpu_gib(g.vram_gib, host_ram_gib);
                 g.power_enforced_w = o.power_label.empty() ? -1 : std::atof(o.power_label.c_str());
                 g.pcie_gen = g.pcie_width = -1;   // no PCIe link: NVML's answer for one is not a link
                 if (g.power_enforced_w <= 0) {
@@ -268,6 +260,7 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
         crow.date = day;
         crow.commit = BASALT_BENCH_GIT;
         crow.engine_version = BASALT_VERSION;
+        crow.emerald_version = EMERALD_VERSION;
         crow.preset = "community-1";
         crow.model = community_model;
         if (!info.count("kv") || info["kv"].empty()) {
@@ -275,7 +268,7 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
             return 1;
         }
         crow.kv = info["kv"];
-        crow.ram_gib = host_ram_gib + carveout_total_gib;
+        crow.ram_gib = host_ram_gib;
         crow.cpu = hw.cpu;
         crow.ram_gbps = hw.ram_gbps;
         crow.os = basalt::platform::host_os_name();
@@ -344,6 +337,7 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
         JW j;
         j.begin_obj();
         j.key("engine_version"); j.str(BASALT_VERSION);
+        j.key("emerald_version"); j.str(EMERALD_VERSION);
         j.key("commit"); j.str(BASALT_BENCH_GIT);
         j.key("build_type"); j.str(BASALT_BENCH_BUILD_TYPE);
         j.key("cuda_toolkit"); j.str(BASALT_BENCH_CUDA);

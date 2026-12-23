@@ -629,6 +629,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             coprune_counts_ = nullptr;
             err = "verify: route-coprune counter buffer";
             return false;
+        } else if (const int most = basalt::kernels::kRouteCoPruneMax / (int) ss.k; std::max(max_t, solo_rows_) > most) {
+            basalt::log::info("basalt verify", "route-coprune prunes windows of up to %d tokens; wider ones run exact", most);
         }
     }
     basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", max_t,

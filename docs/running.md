@@ -416,7 +416,7 @@ Basalt refuses settings that would leave the machine without memory, and never s
 - `--vram-reserve-mib` below 256 is raised to 256 on Windows and WSL2 (128 on Linux), and the start log says so: less free VRAM makes the driver page GPU memory.
 - The checkpoint pool takes RAM for three checkpoints at the start and grows as conversations need more, up to `--checkpoint-pool-mib`.
   Parked conversations leave it the rest. Without the RAM to grow, the oldest checkpoints give their places to new ones.
-- `--ram-reserve-mib` (default 2048) is the RAM left free for the rest of the system. The engine allocates its host buffers
+- `--ram-reserve-mib` (default 2048; 4096 with an integrated GPU on Windows) is the RAM left free for the rest of the system. The engine allocates its host buffers
   first, or holds their RAM when it page-locks them later; the expert tiers then take the free RAM less the reserve and less
   the driver's tracking of the pages they pin (`RAM floor ...` in the start log). Flash-Next's copy leaves 2 GiB beside the reserve
   for the host memory the engine takes after it reads the free RAM (CUDA graphs, the first request), so the free RAM settles

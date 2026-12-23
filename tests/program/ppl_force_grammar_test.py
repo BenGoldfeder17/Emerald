@@ -93,8 +93,8 @@ def main():
                 raise RuntimeError(f"ppl_force=1 did not draft: {forced_windows} windows, "
                                    f"plain ppl's {plain_windows}; use a base its drafter does not predict")
 
-            # The replay is a timing mode: relaxed drafting and the grammar change nothing it writes.
-            for keys in ("relax=0.01", grammar, f"relax=0.01 {grammar}"):
+            # The replay is a timing mode: the grammar changes nothing it writes.
+            for keys in (grammar,):
                 before = rows(out)
                 got = request(proc, prompt, len(expected), f"ppl=0 ppl_force=1 {keys}")[0]
                 if got != expected:

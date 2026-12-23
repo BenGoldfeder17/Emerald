@@ -58,7 +58,6 @@ protected:
     /// aux=<handle>: a held prompt whose tokens are a second source for prompt lookup
     /// (another spelling of text the conversation holds, or the reply the client expects), indexed at parse.
     std::shared_ptr<const basalt::spec::SuffixDrafter> req_aux{};
-    float req_relax{};
     int req_ppl{};
     int req_ppl_t{};
     int req_ppl_score{};   ///< ppl_score=0: force the same windows without scoring or writing rows (a timing mode)
@@ -204,7 +203,6 @@ protected:
     Flow complete();
     template <class B> Flow decode_loop(B& b);
     virtual bool parse_begin() { return true; }
-    virtual float default_relax() const { return 0.0f; }
     // ---- the end of a request
     virtual Flow complete_begin() { return Flow::proceed; }
     virtual DoneCounts done_counts() { return {}; }

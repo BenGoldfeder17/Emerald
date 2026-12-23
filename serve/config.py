@@ -15,6 +15,7 @@ if __name__ == "__main__":  # basalt-bench runs this file from the caller's work
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from serve import ROOT, flag_table
+from serve.engine import suspend
 from serve.engine.image_source import parse_url_host
 from serve.engine.vision import VIDEO_MAX_TOKENS, VISION_MODES, VISION_USAGE, vision_mode
 from serve.util.config_json import load_config_json
@@ -258,6 +259,18 @@ def settings_view(config: str | None, cli: list[str]) -> dict:
     return view
 
 
+# keys that releases up to 1.2.0 documented and nothing read: a file that has one still starts, with a warning
+REMOVED_SETTINGS = ("relaxed-drafting", "dump-final-r")
+
+
+def removed_settings(path: str) -> list[str]:
+    """One warning per setting in the config file at `path` (one load_config_file() reads) that is no setting any more."""
+    raw = read_config(path)
+    sections = [("engine", raw.get("engine", {})), *((f"models[{i}]", e) for i, e in enumerate(raw["models"]))]
+    return [f"{where}.{key}: no longer a setting (it never did anything); ignored, take it out of the file"
+            for where, section in sections for key in section if config_name(key) in REMOVED_SETTINGS]
+
+
 def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] | None = None) -> ConfigFile:
     """A --config JSON file {"version": 2, "server": {...}, "engine": {...}, "models": [{...}]}. `server` holds what the
     whole server shares; `engine` what applies to every model that takes it; each entry of `models` names one model, and
@@ -300,6 +313,8 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
     for key, value in shared.items():
         try:
             name = config_name(key)
+            if name in REMOVED_SETTINGS:
+                continue
             if name in ENTRY_OPTIONS:
                 raise ValueError(f"engine.{key}: set it in a model entry")
             if name in MODEL_OPTIONS:
@@ -321,6 +336,8 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
         for key, value in entry.items():
             try:
                 name = config_name(key)
+                if name in REMOVED_SETTINGS:
+                    continue
                 if name in ENTRY_OPTIONS or name in MODEL_OPTIONS:
                     entry_model[name] = option_words(where, key, value, known[name], here)
                 elif name in known:
@@ -368,6 +385,22 @@ def limit_problems(a) -> list[tuple[str, str]]:
     if a.totals_file and not Path(a.totals_file).name:
         out.append(("totals-file", f"{a.totals_file!r} names no file"))
     return out
+
+
+def model_cache_refusal(a, models: int) -> str | None:
+    """Why --model-cache-mib (`a`: the parsed options; `models`: how many are served) cannot work, or None."""
+    if a.model_cache_mib < 0:
+        return f"{a.model_cache_mib} must be 0 (off) or more"
+    if not a.model_cache_mib:
+        return None
+    if models < 2:
+        return "parks a model when the router switches to another: it needs two or more models in --config"
+    if a.mock_engine:
+        return "needs the engine, not --mock-engine"
+    if not suspend.available():
+        return ("needs the driver's process suspend, which is Linux only: it parks a model as an engine asleep in RAM "
+                "(idle-sleep uses the same)")
+    return None
 
 
 def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) -> list[tuple]:
@@ -635,9 +668,6 @@ def checked_sampling(req: dict) -> None:
     tcs = req.get("think_close_seq")
     if tcs is not None and not valid_think_close_seq(tcs):
         raise ValueError(f"think_close_seq: expected 1 to 4 comma-separated token ids 0..{THINK_CLOSE_MAX}, not {tcs!r}")
-    rd = req.get("relaxed_drafting")
-    if rd is not None and rd is not False and not (_num(rd) and 0 <= rd <= 1):
-        raise ValueError(f"relaxed_drafting: expected false or a number 0..1, not {rd!r}")
     sf_mode = req.get("script_filter")
     if sf_mode is not None and sf_mode not in ("off", "auto", "ban-cjk", "ban-latin"):
         raise ValueError(f"script_filter: expected 'off', 'auto', 'ban-cjk' or 'ban-latin', not {sf_mode!r}")

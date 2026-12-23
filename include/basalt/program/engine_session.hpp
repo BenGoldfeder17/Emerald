@@ -83,6 +83,9 @@ std::string default_fixtures(const std::string& root, const std::string& built);
 /// name when the engine's --gpu-plan answer for them (`plan_answer`) lists any, else the first word as a change to
 /// the preset.
 std::string community_refusal(const std::vector<std::string>& extra, const std::string& plan_answer);
+/// Why --community writes no row for a run that reads `spill_gib` of experts from the SSD, and what to do instead. `in_use_gib`:
+/// the RAM in use once the engine has ended, the most that closing programs could free (0: unknown). `model`: the pack.
+std::string spill_refusal(double spill_gib, double in_use_gib, const std::string& model);
 
 std::vector<std::string> split(const std::string& s, char sep);
 bool all_digits(const std::string& s);

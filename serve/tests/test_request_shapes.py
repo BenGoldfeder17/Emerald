@@ -258,10 +258,8 @@ class SamplingKeys(unittest.TestCase):
         self.assertFalse([k for k in self.keys(temperature=0) if k.startswith("temperature")])   # 0 is greedy
         self.assertEqual(self.keys(), [])
 
-    def test_relaxed_drafting(self):
-        self.assertIn("relax=0.3", self.keys(temperature=1.0, relaxed_drafting=0.3))
-        self.assertIn("relax=0", self.keys(temperature=1.0, relaxed_drafting=False))
-        self.assertIn("relax=0.0", self.keys(temperature=1.0, relaxed_drafting=0))
+    def test_a_removed_field_is_not_sent(self):
+        self.assertFalse([k for k in self.keys(temperature=1.0, relaxed_drafting=0.3) if k.startswith("relax")])
 
     def test_penalty_window(self):
         self.assertIn("penalty_last_n=64", self.keys(presence_penalty=1.5))
@@ -277,14 +275,14 @@ class SamplingChecked(unittest.TestCase):
         from serve.config import checked_sampling
         good = {"temperature": 0, "top_p": 1, "top_k": 0, "min_p": 1, "presence_penalty": -1.5,
                 "frequency_penalty": 2, "repetition_penalty": 1.1, "penalty_last_n": 4096, "seed": 0,
-                "relaxed_drafting": False}
+                "relaxed_drafting": 1.5}   # a removed field: ignored, as any unknown one
         checked_sampling(good)
         checked_sampling({"top_k": -1, "seed": -7, "top_k_unknown": "x", "temperature": None})
         bad = [("temperature", -0.1), ("temperature", float("nan")), ("temperature", "0.7"), ("top_p", 0),
                ("top_p", 1.5), ("top_k", -2), ("top_k", 2.5), ("top_k", True), ("min_p", 1.5),
                ("repetition_penalty", 0), ("presence_penalty", float("inf")), ("penalty_last_n", 4097),
-               ("penalty_last_n", -1), ("seed", 1.5), ("seed", 2 ** 64), ("relaxed_drafting", 1.5),
-               ("relaxed_drafting", True), ("script_filter", "bogus")]
+               ("penalty_last_n", -1), ("seed", 1.5), ("seed", 2 ** 64),
+               ("script_filter", "bogus")]
         for key, value in bad:
             with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, f"^{key}: expected"):
                 checked_sampling({key: value})

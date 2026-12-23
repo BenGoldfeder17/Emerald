@@ -101,7 +101,7 @@ Given on the command line or in a config file ([configuration](../configuration/
 | `--ple-file` | Where a table on the SSD is read from. `auto` (the default): on Windows, which reads a file the engine maps only through its file cache, from a copy of the table beside the model (`<model>.ngram`, 10.7 GiB, made at the first start and again when the model file changes), read around the cache; elsewhere from the model file. `off`: the model file. On the RTX Spark laptop, text seen for the first time reads 21–34% faster and is written 4–5% faster than from the model file, with the same output; the first start takes about 5 s more. |
 | `--kv` | `fp16` (default), `int8` (recommended) or `nvfp4` (7.0 KB a token against int8's 11.8; opt-in, [KV cache](#kv-cache-formats)). `k8v4` and `k8v5` are accepted as on Flash-Next and are not measured on this model. |
 | `--max-context` | Default 8,192, up to 1,048,576. |
-| `--drafter`, `--spec` | `dflash2` (the default) or `mtp`; `--spec` default 8, `0` turns drafting off ([drafting](#drafting)). |
+| `--drafter`, `--spec` | `dflash2` (the default) or `mtp`; `--spec` default 8 (64 when served with DFlash 2 on an integrated GPU under Windows; at most 32 with `mtp`), `0` turns drafting off ([drafting](#drafting)). |
 | `--max-running` | The most requests that run at once, 1 to 64, default 1 (continuous batching: every slot's cells and state come from the KV pool; the batch windows are sized for N). |
 | `gpu`, `gpu-mode`, `gpu-share` | Cards and what they do together: `peer` and `split` as on Flash-Next, and the server's `pool` (one engine per card). One card by default. |
 | `--vision`, `--video-max-tokens` | Images and video ([images and video](#images-and-video)). |
@@ -163,8 +163,7 @@ and their 1,024 context rows. A drafter whose head scores the whole vocabulary (
 the MTP's whole-head diagnostic modes) refuses the flag. Each draft step reads one head row per listed token, so a
 shorter base tier makes the steps cheaper; tokens it lacks are proposed only from the context rows. Greedy output is
 the same with any list. Exactly sampled output keeps the model's distribution, but a seeded reply can differ, since the
-drafts decide which draws are made. Under `--relaxed-drafting` the list changes which drafts can be kept, so no
-equivalence holds.
+drafts decide which draws are made.
 
 `--mtp-window` limits MTP attention to the last N cells (default 32768, or 0 for every cell). A window shorter than the
 configured context can keep the draft KV in a GPU ring backed by pinned host RAM, independent of the target's
@@ -199,6 +198,10 @@ that the conversations used: each draft's anchor, a prompt's latest 768) instead
 listed tokens' rows on the card: the whole codebooks stay in pinned host memory, read for the other tokens (the same
 values, so the same drafts). It is
 much faster than the MTP on structured output (nearly every draft kept, over 7 tokens a window) and a little slower on prose.
+
+With `--drafter mtp` set `--spec` to 32 at most. A configuration that sets `spec` 64 needs `"spec": 32` beside
+`"drafter": "mtp"`: with 64 the MTP's drafts are not used. On an RTX Spark N1X laptop new text ran at 71 tok/s with 64, 189 with 32
+and 180 with 8, a file rewrite at 683, 564 and 310 tok/s. The text is the same.
 
 ## Looped adapter (experimental)
 

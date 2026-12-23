@@ -123,7 +123,7 @@ its root and latest turn ends while the chat goes on.
 
 A pack converted with `--drafter` carries Meta's DFlash 2 drafter (`dflash.*`, 1.74 GiB):
 five layers that read the target's hidden rows at layers 1, 13, 25, 37 and 49 and draft a block of 16 tokens in one
-pass. `--spec 16` is the default with such a pack (`--spec 0` decodes plainly); a window checks the drafts against the target,
+pass. `--spec 16` is the default with such a pack, 64 when served on an integrated GPU under Windows (`--spec 0` decodes plainly); a window checks the drafts against the target,
 so greedy output is the target's token for token.
 
 ### Wide windows for a request running alone (Emerald)
@@ -246,7 +246,7 @@ Two config files beside `basalt_config.json`, both checked with `basalt config c
 | `prompt-a16` (the 1M file only) | `all` | see below |
 
 Left out because Muse does not take them (the server skips each with a line in the log, so they would only read as if they did
-something): `relaxed-drafting`, `route-coprune`, `route-tail-skip`, `route-prior`, `ple-io`, `embedding-gpu`, `prefill`,
+something): `route-coprune`, `route-tail-skip`, `route-prior`, `ple-io`, `embedding-gpu`, `prefill`,
 `prompt-cache-every`, `loop-adapter`, `drafter`, `short-read`, `kv-disk`, `kv-resident`, and `resident-budget-gib` (a dense model
 has no experts to budget). `drift-guard` is left out too (it changes output). `vision` is left out: add `"vision": "dynamic"` to
 the model entry to read pictures and video (the first one reads the tower's weights, 1.6 GiB, into page-locked RAM).

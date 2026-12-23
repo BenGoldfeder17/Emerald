@@ -56,6 +56,11 @@ int main(int argc, char** argv) {
     check(a->reply_form().answer_header == " to=user<|message|>", "a JSON answer is held from the answer's message on");
     check(a->max_slots() > 1, "slots");
     {
+        program::CommonOptions o;
+        o.spec = a->widest_copy_window(o), o.spec_given = true;
+        check(o.spec == 64 && !a->finish_flags(o).has_value(), "64 is the --spec of its widest copy windows, and it is taken");
+    }
+    {
         program::CommonOptions o;   // no pack: no drafter, so --spec falls back to plain decode
         o.spec = 16, o.spec_given = true;
         check(!a->finish_flags(o).has_value() && o.spec == 0, "--spec 16 without a drafter turns off");

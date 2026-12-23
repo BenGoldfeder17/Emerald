@@ -804,12 +804,6 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             sc = sampling.get("smoothing_curve")
             if _number(sc):
                 keys += f" sm_c={float(sc)!r}"
-        # relaxed_drafting: this request's --relaxed-drafting threshold, 0 or false for exact sampling
-        rd = sampling.get("relaxed_drafting")
-        if rd is False:
-            keys += " relax=0"
-        elif _number(rd):
-            keys += f" relax={float(rd)!r}"
         gram = grammar_key(sampling.get(GRAMMAR_KEY))
         gp = gprompt_key(sampling.get(GPROMPT_KEY)) if gram else ""
         reply = sampling.get(REPLY_KEY)

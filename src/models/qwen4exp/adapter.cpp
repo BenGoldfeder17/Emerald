@@ -93,15 +93,34 @@ public:
     // The verifier includes the extra rows for prompt lookup. A pack's drafter defaults to 8.
     int planned_spec(const program::CommonOptions& o) const override {
         if (o.spec_given) return o.spec >= 2 ? cli::lookup_window(o).value_or(o.spec) : 0;
-        core::ModelFile file;
-        std::string err;
-        if (o.model.empty() || !file.open(o.model, err)) return 0;
-        core::ModelSources srcs;
-        core::model_sources(file, srcs);
-        return !srcs.dflash2.empty() || (!srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty()) ? 8 : 0;
+        const core::ModelSources srcs = sources(o.model);
+        return !srcs.dflash2.empty() || has_mtp(srcs) ? 8 : 0;
+    }
+    // Where DFlash 2 drafts, as run_engine picks it on one card. In a 64-row start no draft of the MTP reaches a window
+    // (32 rows are fine) and new text runs 2.7 times slower than at 8 rows, so there, and with the DMTP, which drafts
+    // behind the MTP, only a given --spec widens.
+    int widest_copy_window(const program::CommonOptions& o) const override {
+        const std::string& asked = static_cast<const Options&>(o).drafter;
+        const core::ModelSources srcs = sources(o.model);
+        const bool dmtp = asked.empty() && !srcs.dmtp.empty() && has_mtp(srcs);
+        const bool dflash2 = !srcs.dflash2.empty() && !dmtp && (asked.empty() || asked == "dflash2");
+        return dflash2 ? basalt::kernels::kVerifySegMaxT : 0;
     }
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
         return qwen4exp::finish_flags(static_cast<Options&>(o));
+    }
+
+private:
+    /// The pack's sections; every range empty when there is no pack to open.
+    static core::ModelSources sources(const std::string& path) {
+        core::ModelFile file;
+        core::ModelSources srcs;
+        std::string err;
+        if (!path.empty() && file.open(path, err)) core::model_sources(file, srcs);
+        return srcs;
+    }
+    static bool has_mtp(const core::ModelSources& s) {
+        return !s.mtp_dense.empty() && !s.mtp_dense_index.empty() && !s.mtp_experts.empty();
     }
 };
 

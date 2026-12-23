@@ -73,7 +73,10 @@ basalt: gpu 0 is integrated: cudaMemGetInfo <free> MiB free of <total> MiB; host
 
 The planner sizes the weights and caches from what is available and keeps the reserve clear of it. Anything the RAM tiers hold
 comes out of the same pool, so `--vram-reserve-mib` and `--ram-reserve-mib` together are the room left for the rest of the system.
-The reserve has no integrated-GPU default: set it to what the OS and anything else on the machine need (a few GiB).
+Under Windows a start chooses three settings itself when they are not given, and logs them (`integrated GPU on Windows: ...`):
+`ram-reserve-mib` 4096, `gpu-wait` `lazy`, and `spec` 64 when it serves a model with 64-token copy windows (Qwen4-35B-A3B with its
+DFlash 2 drafter, Muse Glimmer 1.5). A value you give is kept. On Linux the reserve has no integrated-GPU default: set it to what the OS and anything
+else on the machine need (a few GiB).
 
 Under Windows the GPU has memory of its own: a carve-out sized in the NVIDIA Control Panel, which Windows does not see; a larger
 one holds more experts on the GPU and leaves Windows less RAM. `cudaMemGetInfo` adds a shared segment of Windows' RAM to the
@@ -87,9 +90,11 @@ NVML reads little of an integrated GPU: no power limit or real PCIe link, and on
 carve-out alone). `basalt-bench` detects an integrated GPU from CUDA's `cudaDevAttrIntegrated` via `basalt-device`, falling back
 to the missing NVML memory size when `basalt-device` is absent. `basalt-bench --hardware` shows such a card as `integrated`, and
 an Arm CPU is named by its core types from `/proc/cpuinfo` (`10x Cortex-A725 + 10x Cortex-X925`); Windows names it from the
-registry instead (`NVIDIA RTX Spark N1X, 20 cores`). A `--community` row records the machine's unified memory (host RAM plus any
-carve-out the OS excludes) as both `ram_gib` and the GPU's `vram_gib`, and takes its power from `--power-label W`, which it
-requires on an integrated GPU (the SoC's limit is the system's, not the GPU's) and refuses beside a discrete card.
+registry instead (`NVIDIA RTX Spark N1X, 20 cores`). Under Windows a `--community` row records the GPU's carve-out as its `vram_gib`
+and the RAM left to Windows as `ram_gib`; the two add up to about the installed memory. On Linux, where the GPU has no memory of
+its own, both hold the memory they share. (Emerald 1.2.0 wrote the sum in both fields under Windows.) The row takes its power
+from `--power-label W`, which it requires on an integrated GPU (the SoC's limit is the system's, not the GPU's) and refuses
+beside a discrete card.
 
 ## Quality
 

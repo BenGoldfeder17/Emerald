@@ -121,7 +121,7 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     case Flag::gpu: o.gpu = text; break;
     case Flag::gpu_mode: o.gpu_mode = text; break;
     case Flag::gpu_share: o.gpu_share = text; break;
-    case Flag::gpu_wait: o.gpu_wait = text; break;
+    case Flag::gpu_wait: o.gpu_wait = text; o.gpu_wait_given = true; break;
     case Flag::gpu_plan: o.gpu_plan = true; break;
     case Flag::plan_reclaim_mib: {
         std::string e;
@@ -236,7 +236,7 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     case Flag::conversation_cache_min_tokens: o.conversation_cache_min_tokens = (int) v.number; break;
     case Flag::conversation_idle_seconds: o.conversation_idle_seconds = (int) v.number; break;
     case Flag::conversation_cache_disk_min_tokens: o.conversation_cache_disk_min_tokens = (int) v.number; break;
-    case Flag::ram_reserve_mib: o.ram_reserve_mib = v.number; break;
+    case Flag::ram_reserve_mib: o.ram_reserve_mib = v.number; o.ram_reserve_given = true; break;
     case Flag::checkpoint_pool_mib: o.checkpoint_pool_mib = v.number; break;
     case Flag::conversation_cache_slots: o.conversation_cache_slots = (int) v.number; break;
     case Flag::conversation_cache_eviction:

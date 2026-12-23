@@ -8,7 +8,7 @@ What the `qwen4exp` pack of Qwen4-35B-A3B costs against the BF16 model. Where ea
   the pack's draft vocabulary proposes only the listed and context-row tokens: their scores are the whole head's, so only
   the drafts change, never what verify keeps; the same holds for the MTP drafter and for a list `--draft-vocab` gives
   (under exact verification: greedy text is identical, sampled text keeps its distribution but a seeded reply can
-  differ; `--relaxed-drafting` gives no such guarantee). When a request starts from another slot's checkpoint, DFlash 2 leaves out the draft history that was not copied; a
+  differ). When a request starts from another slot's checkpoint, DFlash 2 leaves out the draft history that was not copied; a
   prompt chunk that commits only its tail moves that floor past the gap. One-slot serving keeps the usual draft window
   for checkpoint resumes and conversation restores.
   A verify window wider than 16 rows (opt-in `--spec`, up to 32) runs the recurrence in the 32-row tree kernel;
@@ -225,6 +225,8 @@ multi-token decode-window pruner (`T > 1`; off during prompts, drafter routing, 
 top `K` core experts, reuses any window core expert across all tokens at zero extra fetch cost, keeps non-core experts whose
 aggregate normalized window weight reaches `W`, preserves the first and last `P` layers unpruned, and L1-renormalizes surviving
 weights per token. Bare `--route-coprune` or `safe` selects `4:0.16:2`; custom thresholds pass `K:W[:P]`.
+It prunes windows of up to 32 tokens (256 routed experts). Wider ones run exact: a copy of a request running
+alone with `--spec` above 32, or several requests in one window.
 
 ### Teacher-forced quality cost (`--route-coprune`)
 

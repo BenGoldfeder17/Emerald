@@ -18,7 +18,7 @@ exists. With a model file in the settings, its own folder is the one reported; `
   "schema": 1,
   "ok": true,
   "python": {"version": "3.12.4", "executable": "/path/to/python"},
-  "driver": {"name": "610.57.04", "cuda": "13.3"},
+  "driver": {"name": "610.57.04", "cuda": "13.3", "min": "580"},
   "gpus": [{"index": 0, "name": "RTX 5090", "arch": "12.0", "vram_mib": 32607}],
   "cuda": {"cublas": {"found": true, "path": "/usr/local/cuda/lib64/libcublas.so.13", "version": "13.6.0"}},
   "ram": {"total_mib": 124113, "available_mib": 89553},
@@ -28,6 +28,8 @@ exists. With a model file in the settings, its own folder is the one reported; `
 ```
 
 - `schema` is the version of this format. `ok` is true when no check has the status `fail`.
+- `driver.min` is the oldest driver release this build supports: `"616.41"` on Windows on Arm, `"580"` elsewhere. When
+  `driver.name` is older, the `driver` check fails, even if CUDA itself works.
 - A value the machine does not give is `null`: `vram_mib` of a card the driver library does not describe, `driver` and
   `gpus` when the checks skip the machine (`--mock-engine`), `disk` when no folder is known.
 - `gpus` lists the cards the process sees (`CUDA_VISIBLE_DEVICES` applies); `index` is the `nvidia-smi` number and `arch` the
@@ -40,7 +42,7 @@ exists. With a model file in the settings, its own folder is the one reported; `
 
 | id | What it looks at | `warn` |
 | --- | --- | --- |
-| `driver` | the NVIDIA driver is present and of a CUDA 13 release | never |
+| `driver` | the NVIDIA driver is present, gives CUDA 13 and is not older than `driver.min` | never |
 | `gpu` | a Blackwell card of this build's compute capability is visible | never |
 | `cublas` | the cuBLAS library loads | never |
 | `video` | FFmpeg 6, 7, 8 or 9 loads for video input | when FFmpeg is not found or fails to load |

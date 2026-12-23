@@ -72,6 +72,7 @@ public:
         if (o.spec_given) return o.spec >= 2 && draft_block(o.model) ? o.spec : 0;
         return draft_block(o.model);
     }
+    int widest_copy_window(const program::CommonOptions&) const override { return kLoneRows; }
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
         if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt museglimmer")) return code;
         const int block = draft_block(o.model);

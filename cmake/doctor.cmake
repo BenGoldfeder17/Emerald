@@ -5,12 +5,22 @@ target_sources(basalt PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/docto
                               ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/config_check.cpp)
 target_link_libraries(basalt PRIVATE cublas_library)
 
+# The least NVIDIA driver release the build runs on (docs/platforms.md), for doctor.hpp. On Windows on Arm the first with
+# CUDA for the RTX Spark; elsewhere data/min-driver.txt, which the release manifest names too.
+if(WIN32 AND BASALT_ARM64)
+  set(BASALT_MIN_DRIVER "616.41")
+else()
+  file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/../data/min-driver.txt BASALT_MIN_DRIVER LIMIT_COUNT 1)
+endif()
+target_compile_definitions(basalt PRIVATE BASALT_MIN_DRIVER="${BASALT_MIN_DRIVER}")
+
 if(BUILD_TESTING)
   # the judgements over a made-up machine: driver versions, card tables
   add_executable(doctor_test ${CMAKE_CURRENT_LIST_DIR}/../tests/program/doctor_test.cpp
                              ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/doctor.cpp)
   target_include_directories(doctor_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli)
   target_link_libraries(doctor_test PRIVATE warnings)
+  target_compile_definitions(doctor_test PRIVATE BASALT_MIN_DRIVER="${BASALT_MIN_DRIVER}")
   basalt_cpu_test(NAME doctor_test COMMAND doctor_test)
   add_executable(platform_cublas_library_test ${CMAKE_CURRENT_LIST_DIR}/../tests/platform/cublas_library_test.cpp)
   target_link_libraries(platform_cublas_library_test PRIVATE cublas_library)

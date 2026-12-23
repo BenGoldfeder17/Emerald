@@ -16,9 +16,21 @@ struct Finding {
     std::string id = {};
 };
 
+/// The oldest NVIDIA driver release this build runs on: BASALT_MIN_DRIVER, which cmake/doctor.cmake sets for the platform
+/// ("616.41" on Windows on Arm). `basalt doctor --json` gives it as driver.min. The installer, which has to know it
+/// before basalt.exe has run, keeps a copy in installer/common.ps1; tools/test_driver_minimum.py holds the two equal.
+constexpr const char* kNeedDriver = BASALT_MIN_DRIVER;
+
+/// Whether driver release `installed` comes before `least`, part by part as numbers ("616.05" is before "616.41").
+/// False when either is no release number: a driver that cannot be compared is not called old.
+bool driver_older_than(const std::string& installed, const std::string& least);
+
 /// The driver's CUDA version (cudaDriverGetVersion's 1000 * major + 10 * minor; 0 with no driver) against `need_major`,
 /// the CUDA major this build's runtime is. `driver_name` is the driver's own version ("610.57.04"), empty when unknown.
-Finding check_driver(int driver_cuda, const std::string& driver_name, int need_major);
+/// `need_release` is the least driver release: a driver below it is a problem even when its CUDA would do, and every
+/// problem names it.
+Finding check_driver(int driver_cuda, const std::string& driver_name, int need_major,
+                     const std::string& need_release = kNeedDriver);
 
 /// The cards the process sees (`known` false when they could not be listed), against this build's compute capability.
 struct DoctorCard {
@@ -34,6 +46,7 @@ struct MachineReport {
     bool queried = true;                ///< false when the checks skip the machine (the mock engine)
     int driver_cuda = 0;                ///< as check_driver reads it
     std::string driver_name;
+    std::string driver_min = kNeedDriver;   ///< the release check_driver compares with
     bool cards_known = false;
     std::vector<DoctorCard> cards;
     bool cublas_loaded = false;
