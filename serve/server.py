@@ -55,6 +55,7 @@ from serve.router import Router  # noqa: E402
 from serve.startup import Registry, Shared  # noqa: E402
 from serve.service_sleep import meminfo_mib  # noqa: E402
 from serve.service import Service  # noqa: E402
+from serve.service_prompt import video_off_text  # noqa: E402
 from serve.engine.progress import load_progress                             # noqa: E402
 from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # noqa: E402
 from serve.util.loglevel import ERR, WARN, LevelReader                     # noqa: E402
@@ -783,6 +784,7 @@ def main() -> int:
             if video and not said_video[0]:
                 said_video[0] = True
                 state, _, why = video.partition(" ")
+                why = why if state == "on" else video_off_text(video)
                 print(tagged("video", f"{state}, {why}" if s.dialect.video_pad else "off, this model reads no video"),
                       flush=True)
         return announce
