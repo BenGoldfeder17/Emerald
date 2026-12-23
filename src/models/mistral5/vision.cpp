@@ -21,7 +21,6 @@ namespace {
 
 constexpr int kTypeF32 = 0, kTypeBF16 = 30;
 constexpr int kCell = 28;                 // pixels a merged cell spans (14-pixel patches, 2x2)
-constexpr int kQueryBlock = 256;          // the attention's query rows a pass
 constexpr uint64_t kCublasWorkspace = 32ull << 20;
 // mistral_common's DATASET_MEAN and DATASET_STD
 constexpr float kMean[3] = {0.48145466f, 0.4578275f, 0.40821073f};
@@ -166,8 +165,7 @@ struct ImageEncoder::Impl {
         r.q = (uint16_t*) take((uint64_t) n * W * 2);
         r.k = (uint16_t*) take((uint64_t) n * W * 2);
         r.v = (uint16_t*) take((uint64_t) n * W * 2);
-        r.big_bytes = std::max<uint64_t>((uint64_t) n * 3 * W * 4, (uint64_t) heads * std::min(n, kQueryBlock) * n * 6);
-        r.big_bytes = std::max<uint64_t>(r.big_bytes, (uint64_t) n * 3 * patch * patch * 4 * 2);
+        r.big_bytes = std::max<uint64_t>((uint64_t) n * 3 * W * 4, (uint64_t) n * 3 * patch * patch * 4 * 2);
         r.big_bytes = std::max<uint64_t>(r.big_bytes, (uint64_t) n * (E + 1024) * 4);
         r.big = take(r.big_bytes);
         r.globals = take(g_bytes);
@@ -384,23 +382,7 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
             v_rms_bf16(r.x, (const float*) (L + m.ls.attn_norm), n, W, m.eps, r.h, s);
             if (!linear(r.h, qkv_w, qkv, n, W, 3 * W, CUDA_R_16BF, CUDA_R_32F, false)) break;
             v_qkv_rope(qkv, n, gx, H, hd, m.theta, r.q, r.k, r.v, s);
-            // attention a block of queries at a time: scores [H][qb][n] fp32, then probabilities BF16 after them
-            for (int q0 = 0; ok && q0 < n; q0 += kQueryBlock) {
-                const int qb = std::min(kQueryBlock, n - q0);
-                float* sc = (float*) r.big;
-                uint16_t* pr = (uint16_t*) (r.big + (uint64_t) H * qb * n * 4);
-                const float scale = 1.f / std::sqrt((float) hd);
-                ok = blas_ok(cublasGemmStridedBatchedEx(blas, CUBLAS_OP_T, CUBLAS_OP_N, n, qb, hd, &scale, r.k, CUDA_R_16BF, W,
-                                                        hd, r.q + (size_t) q0 * W, CUDA_R_16BF, W, hd, &zero, sc, CUDA_R_32F, n,
-                                                        (long long) qb * n, H, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
-                             "the encoder's scores", err);
-                if (!ok) break;
-                v_softmax_bf16(sc, (int64_t) H * qb, n, pr, s);
-                ok = blas_ok(cublasGemmStridedBatchedEx(blas, CUBLAS_OP_N, CUBLAS_OP_N, hd, qb, n, &one, r.v, CUDA_R_16BF, W, hd,
-                                                        pr, CUDA_R_16BF, n, (long long) qb * n, &zero, r.h + (size_t) q0 * W,
-                                                        CUDA_R_16BF, W, hd, H, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
-                             "the encoder's attention", err);
-            }
+            v_attention(r.q, r.k, r.v, n, r.h, s);
             if (!linear(r.h, L + m.ls.out, r.x, n, W, W, CUDA_R_16BF, CUDA_R_32F, true)) break;
             v_rms_bf16(r.x, (const float*) (L + m.ls.ffn_norm), n, W, m.eps, r.h, s);
             // the MLP a chunk of rows at a time: gate|up fp32, then the gated product BF16 after it

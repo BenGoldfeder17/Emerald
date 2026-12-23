@@ -4,6 +4,7 @@
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/vision.hpp"
 
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -51,11 +52,13 @@ int main(int argc, char** argv) {
         const ImagePlan p = plan_image(img.w, img.h, pack.geo.v_image);
         std::vector<float> planar, rows;
         preprocess(img, p, planar);
+        const auto t0 = std::chrono::steady_clock::now();
         if (!enc.run(planar, p, rows, e)) return std::fprintf(stderr, "run: %s\n", e.c_str()), 1;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         const std::string base = std::string(argv[2]) + "/img" + std::to_string(i - 3);
         save_npy(base + ".planar.npy", planar, {3, (size_t) p.h(), (size_t) p.w()});
         save_npy(base + ".rows.npy", rows, {(size_t) p.rows * p.cols, rows.size() / ((size_t) p.rows * p.cols)});
-        std::printf("%s: %dx%d cells %dx%d\n", argv[i], img.w, img.h, p.cols, p.rows);
+        std::printf("%s: %dx%d cells %dx%d in %.0f ms\n", argv[i], img.w, img.h, p.cols, p.rows, ms);
     }
     return 0;
 }

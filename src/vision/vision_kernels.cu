@@ -8,7 +8,7 @@ namespace basalt::vision {
 namespace {
 
 constexpr int E = 1152, H = 16, D = 72, DP = 80;   // the 1152-wide towers: 16 heads of 72, padded to 80
-constexpr int BQ = 64, BK = 64;
+constexpr int BQ = 64;
 
 __device__ __forceinline__ float gelu_tanh(float x) {
     return 0.5f * x * (1.0f + tanhf(0.79788456080286535587989211986876f * x * (1.0f + 0.044715f * x * x)));
@@ -128,7 +128,8 @@ __device__ __forceinline__ uint32_t pack_half2(float lo, float hi) {
 
 // Flash attention, one head and 64 queries a block (4 warps, 16 query rows each), the queries [q_begin, q_end) over all n
 // keys.  QK^T over the HDP (zero-padded) columns in HDP / 16 k-steps; P.V over the HD real columns in HD / 8 n-tiles.
-template <int HD, int HDP>
+// BK keys a step: 64, or 32 where 64 would take more shared memory than a block may declare.
+template <int HD, int HDP, int BK>
 __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q, const __half* __restrict__ K,
                                                     const __half* __restrict__ V, __nv_bfloat16* __restrict__ O, int n,
                                                     int q_begin, int q_end, float scale_log2) {
@@ -170,20 +171,20 @@ __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q,
             *reinterpret_cast<uint4*>(&sV[r * DS + c * 8]) = ok ? *reinterpret_cast<const uint4*>(Vh + (size_t) (k0 + r) * HDP + c * 8) : zero4;
         }
         __syncthreads();
-        float s[8][4];
+        float s[BK / 8][4];
 #pragma unroll
-        for (int i = 0; i < 8; ++i) s[i][0] = s[i][1] = s[i][2] = s[i][3] = 0.f;
+        for (int i = 0; i < BK / 8; ++i) s[i][0] = s[i][1] = s[i][2] = s[i][3] = 0.f;
 #pragma unroll
         for (int kk = 0; kk < KS; ++kk)
 #pragma unroll
-            for (int nt = 0; nt < 8; ++nt) {
+            for (int nt = 0; nt < BK / 8; ++nt) {
                 const uint32_t b0 = *reinterpret_cast<const uint32_t*>(&sK[(nt * 8 + gq) * DS + kk * 16 + tg * 2]);
                 const uint32_t b1 = *reinterpret_cast<const uint32_t*>(&sK[(nt * 8 + gq) * DS + kk * 16 + tg * 2 + 8]);
                 mma16816(s[nt], qa[kk], b0, b1);
             }
         float mx0 = -INFINITY, mx1 = -INFINITY;
 #pragma unroll
-        for (int nt = 0; nt < 8; ++nt)
+        for (int nt = 0; nt < BK / 8; ++nt)
 #pragma unroll
             for (int e = 0; e < 4; ++e) {
                 const int key = k0 + nt * 8 + tg * 2 + (e & 1);
@@ -201,7 +202,7 @@ __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q,
         m1 = mn1;
         float sum0 = 0.f, sum1 = 0.f;
 #pragma unroll
-        for (int nt = 0; nt < 8; ++nt) {
+        for (int nt = 0; nt < BK / 8; ++nt) {
             s[nt][0] = exp2f(s[nt][0] - mn0);
             s[nt][1] = exp2f(s[nt][1] - mn0);
             s[nt][2] = exp2f(s[nt][2] - mn1);
@@ -217,7 +218,7 @@ __global__ void __launch_bounds__(128) attention_k(const __half* __restrict__ Q,
             o[dt][2] *= al1; o[dt][3] *= al1;
         }
 #pragma unroll
-        for (int kt = 0; kt < 4; ++kt) {
+        for (int kt = 0; kt < BK / 16; ++kt) {
             uint32_t a[4];
             a[0] = pack_half2(s[2 * kt][0], s[2 * kt][1]);
             a[1] = pack_half2(s[2 * kt][2], s[2 * kt][3]);
@@ -585,8 +586,9 @@ void launch_qkv_epilogue(const float* g, const float* bias, const float* rope, _
 void launch_attention(const __half* q, const __half* k, const __half* v, __nv_bfloat16* out, int n, int q_begin, int q_end,
                       int head_dim, float scale_log2, cudaStream_t s) {
     const dim3 grid(blocks((size_t) (q_end - q_begin), BQ), H);
-    if (head_dim == 64) attention_k<64, 64><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
-    else attention_k<D, DP><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
+    if (head_dim == 64) attention_k<64, 64, 64><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
+    else if (head_dim == 128) attention_k<128, 128, 32><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
+    else attention_k<D, DP, 64><<<grid, 128, 0, s>>>(q, k, v, out, n, q_begin, q_end, scale_log2);
 }
 void launch_bias_residual(float* x, const float* g, const float* bias, int n, int cols, cudaStream_t s) {
     bias_residual_k<<<blocks((size_t) n * cols, 256), 256, 0, s>>>(x, g, bias, (size_t) n * cols, cols);
