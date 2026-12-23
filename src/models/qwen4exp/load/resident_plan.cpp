@@ -296,6 +296,7 @@ int resident_plan(Context& context) {
             std::string why;
             basalt::ngram::LoanOptions lo;
             lo.keep = (uint64_t) std::max<int64_t>(512, o.vram_reserve_mib) << 20;
+            lo.least = lo.keep / 2;
             if (basalt::kernels::ple_loan_open(*context.ple_table, lo, why))
                 basalt::log::info("basalt generate", "the table is read into GPU memory that is free once the server is ready, and given "
                                   "back as conversations need it");

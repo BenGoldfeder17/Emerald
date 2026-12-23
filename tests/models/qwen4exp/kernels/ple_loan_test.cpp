@@ -138,6 +138,7 @@ void run(const std::string& path) {
     o.slack = 64ull << 20;
     o.calm_s = 0;
     o.keep = free_now(false) - (160ull << 20) - 2 * o.slack - (64ull << 20);   // room for the table and little more
+    o.least = o.keep;
     if (!k::ple_loan_open(table, o, why)) {
         if (table.copy_path().empty() || !table.reads_bypass_cache() || !basalt::core::vmm::supported()) std::printf("SKIP: %s (%s)\n", why.c_str(), note.c_str());
         else check("a loan: " + why, false);

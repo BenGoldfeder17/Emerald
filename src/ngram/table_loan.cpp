@@ -88,7 +88,7 @@ void TableLoan::want(uint64_t bytes, core::LentAsk how) {
     ++takes_;
     if (from_ == bytes_) return;
     const bool refused = how == core::LentAsk::Refused;
-    const int64_t need = (int64_t) (bytes + o_.keep), taken = how == core::LentAsk::Ready ? 0 : (int64_t) bytes;
+    const int64_t need = (int64_t) (bytes + o_.least), taken = how == core::LentAsk::Ready ? 0 : (int64_t) bytes;
     const Clock::time_point t0 = Clock::now();
     if (!refused) {
         if (t0 - room_at_ < kReadingAge && room_ >= need) {
@@ -161,7 +161,15 @@ bool TableLoan::fill_next() {
     return false;
 }
 
-void TableLoan::ease_host() {
+void TableLoan::ease() {
+    if (ops_.free_bytes() < o_.least / 2) {
+        const std::lock_guard<std::mutex> lk(take_mu_);
+        const uint64_t before = bytes_ - from_;
+        give_back(o_.least + o_.slack);
+        if (const uint64_t gave = before - (bytes_ - from_); gave > 0)
+            basalt::log::info("basalt ple", "the n-gram table gave %.2f GiB of GPU memory back: other programs or late allocations took "
+                              "what was left free", gib(gave));
+    }
     const uint64_t left = ops_.host_free();
     if (left >= o_.host_low) return;
     const std::lock_guard<std::mutex> lk(take_mu_);
@@ -183,7 +191,7 @@ void TableLoan::run() {
     uint64_t had = 0;
     for (;;) {
         let_prompts_read();
-        ease_host();
+        ease();
         const Clock::time_point t0 = Clock::now();
         const uint64_t before = held_bytes();
         // Beside requests the first filling goes on, slowly; what conversations took back returns when it is quiet.

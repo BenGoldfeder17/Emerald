@@ -47,7 +47,8 @@ struct LoanOps {
 
 struct LoanOptions {
     uint64_t piece = 64ull << 20;
-    uint64_t keep = 1ull << 30;       ///< stays free on the device beside the loan
+    uint64_t keep = 1ull << 30;       ///< stays free on the device when the loan fills
+    uint64_t least = 512ull << 20;    ///< stays free when someone takes memory: below it pieces go back
     uint64_t slack = 128ull << 20;    ///< given back beyond what a take lacks, so the next small one finds it
     uint64_t host_low = 2ull << 30;   ///< with less than this left on the host, pieces go back until twice that is
     double calm_s = 3.0;              ///< after memory was taken back, nothing is filled for so long
@@ -77,7 +78,7 @@ public:
     /// Writes `rows` to `out` with kNone for each row from `first` on, and returns how many are left to be read elsewhere.
     static size_t below(const uint32_t* rows, size_t n, uint32_t first, uint32_t* out);
 
-    /// Someone takes `bytes` of device memory next: gives back what that and `keep` lack.  Any thread that has no work of
+    /// Someone takes `bytes` of device memory next: gives back what that and `least` lack.  Any thread that has no work of
     /// its own waiting for the host.
     void want(uint64_t bytes, core::LentAsk how);
 
@@ -95,8 +96,9 @@ public:
 
     /// Fills the next piece when the device and the host have room for it.  The thread's step; a test calls it itself.
     bool fill_next();
-    /// Gives back what the host is short of.  The thread's other step.
-    void ease_host();
+    /// Gives back what the host is short of, and what the device is: other programs take memory without a word.  The
+    /// thread's other step.
+    void ease();
 
 private:
     using Clock = std::chrono::steady_clock;

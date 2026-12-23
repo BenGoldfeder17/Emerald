@@ -71,6 +71,7 @@ LoanOptions options() {
     LoanOptions o;
     o.piece = MiB;
     o.keep = 4 * MiB;
+    o.least = 4 * MiB;
     o.slack = MiB;
     o.host_low = 2 * MiB;
     o.calm_s = 0;
@@ -179,12 +180,33 @@ void the_host_is_short() {
     check("a piece that leaves the host its part", loan.fill_next() && loan.fill_next());
     f.host = 4 * (int64_t) MiB;
     check("and none that does not", !loan.fill_next());
-    loan.ease_host();
+    loan.ease();
     check("nothing goes back while the host has enough", f.dropped.empty());
     f.host = MiB;   // under 2: back to 4
     const uint64_t held = loan.held_bytes();
-    loan.ease_host();
+    loan.ease();
     check("pieces go back when it is short", !f.dropped.empty() && loan.held_bytes() < held);
+}
+
+void a_take_from_the_margin() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.least = 2 * MiB;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}   // 6 MiB left
+    loan.want(3 * MiB, LentAsk::Take);
+    f.free -= 3 * (int64_t) MiB;
+    check("a take may leave less free than a filling does", loan.full());
+    loan.want(MiB, LentAsk::Take);
+    f.free -= (int64_t) MiB;
+    check("down to its own floor", !loan.full() && f.free >= 2 * (int64_t) MiB);
+    f.dropped.clear();
+    loan.ease();
+    check("nothing goes back at that", f.dropped.empty());
+    f.free = MiB / 2;
+    loan.ease();
+    check("another program's memory comes out of the table too", !f.dropped.empty() && f.free >= 2 * (int64_t) MiB);
 }
 
 void takes_not_shown_yet() {
@@ -268,6 +290,7 @@ int main() {
     waits_for_a_prompt();
     a_take_during_a_fill();
     the_host_is_short();
+    a_take_from_the_margin();
     takes_not_shown_yet();
     readers_come_first();
     the_rows_left();
