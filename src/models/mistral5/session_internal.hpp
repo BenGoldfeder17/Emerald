@@ -275,6 +275,7 @@ private:
     void moe_route(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring);
     void decode_send(Work& w, const MoeWeights& mw, int rows, bool ring);
     void decode_own(Work& w, const MoeWeights& mw, int rows);
+    void grouped_experts(Work& w, int rows, const unsigned long long* tab, int groups, bool few);
     int chunk_from() const;
     bool spilled() const;   // some of the experts are read from the SSD
     static constexpr int kKept = 5;   // a read's kept states: prompt_plan.hpp's tail_points, then PrefillRequest::keep

@@ -111,11 +111,26 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
-- **Repeatable text:** at temperature 0 a reply repeats, alone or beside three others, while no expert changes its place
-  (checked with `--diag-tier-frozen --diag-tier-ram 0` and `reasoning_budget_tokens: -1`).
-  With experts off the card the default moves them between the card and the CPU as the conversations go, and the two round
-  differently, so the same request asked again can part from its first answer after a few dozen words. How many experts fit on the
-  card is settled at each start, so two starts can differ too: hold the number as well to compare them (`--diag-tier-vram 250`).
+- **Repeatable text:** on an integrated GPU (the RTX Spark N1X) the card computes every expert, wherever it is kept, so an
+  expert that changes its place changes no text. At temperature 0 the same request, read from its start, gives the same text. Checked with
+  `reasoning_budget_tokens: -1`: prompts of up to 1,616 tokens alone, again and beside four others, also after another start with 100 instead of 257 of
+  512 experts a layer on the card; two prompts of 8,400 tokens alone and, after another start, beside three replies being written. Not checked:
+  longer prompts, and a card so short of room that a prompt is read in narrower chunks or in decode windows (the log then says "short for wider" or
+  "reading in decode windows"), which can round differently.
+  What the engine has read before can still matter. A request that goes on from a kept state reads only the rest, in other pieces than a read
+  of the whole, and the pieces round differently:
+  - Another question about a document it already read goes on from a tail checkpoint. `"prompt-cache-tail": 0` in the model's entry prevents this
+    case: each new question then reads its document again, so it takes as long as the first one (table above).
+  - A chat goes on from its kept state. The same history of more than 96 tokens read anew, after a restart or after the state was dropped, can get another
+    answer (1 of 1 did, after 437 characters).
+  - A system prompt of `--prompt-cache-root` tokens or more that was read before for another request: the read goes on from its end, where a
+    first read runs through it.
+
+  `"prompt-cache": 0` in the model's entry reads every prompt from its start, so none of this happens. Every turn of a chat then waits for the whole
+  history: 14 s instead of 3 s for the second turn of one with 1,800 tokens on the N1X laptop.
+
+  On a card with memory of its own the CPU computes the experts in RAM and rounds differently, so there a reply repeats only while
+  no expert changes its place (`--diag-tier-frozen --diag-tier-ram 0`, and `--diag-tier-vram 250` to compare two starts).
 
 ## Memory
 
@@ -129,6 +144,12 @@ If the startup log shows expert homes on the main card and long prompts fall bac
 - **Decode:** the card computes its resident experts from a table of their weights. Rows routed to the CPU pool go
   through mapped memory while the card computes its own. When there is room for copies, experts a conversation keeps
   routing to can replace cached copies of experts it stopped using.
+- **Decode on one memory:** the RTX Spark N1X's GPU reads page-locked Windows RAM itself (130 to 160 GB/s, its own share 230 to 270), so there the card computes
+  every expert. Those in the RAM tier are read where they are. One that only the SSD holds is first copied to a
+  page-locked place. With `--resident-budget-gib 6` there are 160 of them (510 MiB), one for each expert a window of 16 rows can name. They
+  are part of `--resident-budget-gib` and take at most an eighth of it, but never fewer than 64 places. A layer that needs more
+  such experts than there are places asks for the next ones as soon as it has computed the first. The CPU pool computes experts only when
+  Windows does not lock the memory for the places; the log warns then.
 - **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card
   two layers ahead of the products. Those only the pack holds are read around the file cache into 204 MiB of page-locked RAM first,
   neighbours in the file as one read, because Windows runs such reads of a mapped file one at a time (`core::BankReads`): 3.4 to

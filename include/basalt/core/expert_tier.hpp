@@ -367,6 +367,9 @@ public:
     const uint8_t* pinned_blob(int layer, int e) const;
     /// The expert at place `r` of the profile's order of `layer`: the most routed first.
     int ranked(int layer, int r) const;
+    /// The RAM place of (layer, e) at the address the main card's kernels read it by, null when it has none: only a place
+    /// whose RAM the driver itself allocated (host VMM) has one.
+    const uint8_t* ram_on_card(int layer, int e) const;
     /// Read-only mapped pack file view when experts spill to file (null otherwise).
     const uint8_t* file_view() const { return file_.data(); }
     uint64_t file_view_bytes() const { return file_.size(); }

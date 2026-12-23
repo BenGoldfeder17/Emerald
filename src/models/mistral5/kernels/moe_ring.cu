@@ -24,6 +24,7 @@ void check(const char* what) {
 
 constexpr int kRingThreads = 256;
 constexpr int kWarmBlocks = 64;   // a merge's L2-warming blocks
+constexpr int kStagedThreads = 512;
 
 __global__ void __launch_bounds__(kRingThreads) moe_ring_kernel(const int32_t* __restrict__ ids, int rows, int k,
                                                                 const unsigned long long* __restrict__ tab,
@@ -72,7 +73,8 @@ __global__ void __launch_bounds__(kRingThreads) moe_merge_kernel(const int32_t* 
                                                                  const unsigned long long* __restrict__ tab,
                                                                  const float* host_rows, float* __restrict__ out, int width,
                                                                  MoeBell* bell, const uint32_t* seq, int n,
-                                                                 const char* warm, size_t warm_bytes, PeerLink link) {
+                                                                 const char* warm, size_t warm_bytes, PeerLink link,
+                                                                 const unsigned long long* staged) {
     namespace bk = basalt::kernels;
     const int p = blockIdx.x;
     if (p >= n) {   // a warming block: the next weights into L2 while a pair waits on the host
@@ -92,9 +94,45 @@ __global__ void __launch_bounds__(kRingThreads) moe_merge_kernel(const int32_t* 
         taken = peer ? load_flag(link.done) >= load_flag(link.sent) : bk::doorbell_spin(&bell->done, *seq, &bell->abort, 8);
     __syncthreads();
     if (!taken) return;
+    if (staged && !peer && __ldcv(staged + e)) return;   // the card computes it after this kernel (moe_staged)
     const float* src = peer ? link.rows : host_rows;
     float* o = out + (size_t) p * width;
     for (int c = threadIdx.x; c < width; c += kRingThreads) o[c] = __ldcv(src + (size_t) p * width + c);
+}
+
+// One block, a thread an expert. A layer without a pair off the card did not ring: the host's table is another layer's.
+__global__ void __launch_bounds__(kStagedThreads) moe_staged_kernel(const int32_t* __restrict__ ids, int n, int n_expert,
+                                                                    const unsigned long long* __restrict__ tab,
+                                                                    const unsigned long long* staged,
+                                                                    unsigned long long* __restrict__ out) {
+    int off = 0;
+    for (int i = threadIdx.x; i < n; i += kStagedThreads) off |= ids[i] >= 0 && !tab[ids[i]];
+    off = __syncthreads_or(off);
+    for (int e = threadIdx.x; e < n_expert; e += kStagedThreads) out[e] = off && !tab[e] ? __ldcv(staged + e) : 0ull;
+}
+
+// One block. `more` is the answer to this layer's last visit once a pair of it is off the card (it rang then).
+__global__ void __launch_bounds__(kStagedThreads) moe_more_kernel(const int32_t* __restrict__ ids, int n, int n_expert,
+                                                                  const unsigned long long* __restrict__ tab,
+                                                                  const unsigned long long* staged, MoeBell* bell, uint32_t* seq,
+                                                                  uint32_t word, unsigned long long* __restrict__ out) {
+    __shared__ uint32_t go;
+    int off = 0;
+    for (int i = threadIdx.x; i < n; i += kStagedThreads) off |= ids[i] >= 0 && !tab[ids[i]];
+    off = __syncthreads_or(off);
+    if (threadIdx.x == 0) {
+        go = off && bk::doorbell_load_acquire(&bell->more) && !bk::doorbell_load_acquire(&bell->abort);
+        if (go) {
+            uint32_t ticket = *seq + 1;
+            if (!ticket) ticket = 1;
+            *seq = ticket;
+            bk::doorbell_store_relaxed(&bell->ticket, ticket);
+            bk::doorbell_store_release(&bell->ring, word);
+            go = bk::doorbell_spin(&bell->done, ticket, &bell->abort, 8);
+        }
+    }
+    __syncthreads();
+    for (int e = threadIdx.x; e < n_expert; e += kStagedThreads) out[e] = go && !tab[e] ? __ldcv(staged + e) : 0ull;
 }
 
 }  // namespace
@@ -111,15 +149,30 @@ void moe_ring(const int32_t* ids, int rows, int k, const unsigned long long* tab
 
 void moe_merge(const int32_t* ids, int rows, int k, const unsigned long long* tab, const float* host_rows, float* out,
                int width, MoeBell* bell, const uint32_t* seq, void* stream, const void* warm, size_t warm_bytes,
-               const PeerLink& link) {
+               const PeerLink& link, const unsigned long long* staged) {
     if (rows <= 0) return;
     // The return buffer is shared by the layers: wait once on this stream even for a layer without peer picks, so the next
     // layer's copy cannot overwrite it while an earlier one is still in flight.
     if (link.has) peer_wait(link, stream, warm, warm_bytes);
     const int n = rows * k, warmers = warm && warm_bytes ? kWarmBlocks : 0;
     moe_merge_kernel<<<(unsigned) (n + warmers), kRingThreads, 0, (cudaStream_t) stream>>>(
-        ids, tab, host_rows, out, width, bell, seq, n, static_cast<const char*>(warm), warm_bytes, link);
+        ids, tab, host_rows, out, width, bell, seq, n, static_cast<const char*>(warm), warm_bytes, link, staged);
     check("moe_merge");
+}
+
+void moe_staged(const int32_t* ids, int rows, int k, int n_expert, const unsigned long long* tab,
+                const unsigned long long* staged, unsigned long long* out, void* stream) {
+    if (rows <= 0) return;
+    moe_staged_kernel<<<1, kStagedThreads, 0, (cudaStream_t) stream>>>(ids, rows * k, n_expert, tab, staged, out);
+    check("moe_staged");
+}
+
+void moe_more(const int32_t* ids, int rows, int k, int n_expert, int layer, const unsigned long long* tab,
+              const unsigned long long* staged, MoeBell* bell, uint32_t* seq, unsigned long long* out, void* stream) {
+    if (rows <= 0) return;
+    moe_more_kernel<<<1, kStagedThreads, 0, (cudaStream_t) stream>>>(
+        ids, rows * k, n_expert, tab, staged, bell, seq, 5u | (uint32_t) layer << 8 | (uint32_t) rows << 16, out);
+    check("moe_more");
 }
 
 }  // namespace basalt::models::mistral5
