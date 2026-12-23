@@ -105,6 +105,8 @@ void PromptPath::start_files(int chunks) {
         reads_->cancel();
     }
     files_open_ = true;
+    files_t0_ = platform::now_us();
+    files_read0_ = reads_->bytes_read();
     by_use_ = chunks == 1;
     if (by_use_) {
         queue_likely(0);
@@ -120,6 +122,15 @@ void PromptPath::start_files(int chunks) {
         file_waves_[(size_t) l] = reads_->push(blobs);
         if (!blobs.empty() && file_waves_[(size_t) l] == 0) throw std::runtime_error("an expert is larger than a read of the prompt path");
     }
+}
+
+// The pass's last layer has its experts.
+void PromptPath::end_files() {
+    if (files_open_)
+        basalt::log::info("basalt mistral5", "prompt pass: %.1f GiB of experts read from the SSD in %.1f s%s",
+                          (double) (reads_->bytes_read() - files_read0_) / 1073741824.0, (platform::now_us() - files_t0_) / 1e6,
+                          by_use_ ? " (those its rows chose)" : "");
+    files_open_ = false;
 }
 
 // The experts of layer `l` that text chooses most, by the profile: one wave each eight, so that the rest of them can be

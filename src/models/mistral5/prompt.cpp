@@ -656,7 +656,7 @@ void PromptPath::experts(int l, const int32_t* ids, int rows, float* out, cudaSt
         cudaEventRecord(done_[l & 1], st);
         if (l + 2 < g.n_moe) issue(l + 2);
         if (by_use_) queue_likely(l + 1);
-        if (l + 1 == g.n_moe) files_open_ = false;
+        if (l + 1 == g.n_moe) end_files();
     }
 }
 

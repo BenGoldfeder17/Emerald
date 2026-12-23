@@ -19,25 +19,19 @@ int main() {
     using namespace basalt::models::mistral5;
     using Points = std::array<int64_t, 2>;
     const Points none{-1, -1};
-    constexpr int kFrom = window_read_rows(true, true, false);   // experts on the SSD
+    constexpr int kFrom = window_read_rows(true, true);   // experts on the SSD
 
-    // on the RTX Spark N1X a desktop picture of 1024 x 640 (880 rows) took 27 s in windows at first sight and 15 to 16 s in a chunk
-    check(window_read_rows(true, true, false) == 1000 && window_read_rows(true, true, true) == 512,
-          "experts on the SSD: a picture runs as a chunk from fewer rows than text");
-    check(window_read_rows(true, false, true) == window_read_rows(true, false, false) && window_read_rows(false, false, true) == 32,
-          "experts in RAM or on the card: pictures and text alike");
+    // on the RTX Spark N1X a read of 160 rows or more takes less in a chunk, which reads the experts its rows choose, whatever was read before
+    check(kFrom <= 160 && kFrom >= 64, "experts on the SSD: windows for a short turn only");
+    check(window_read_rows(true, false) > kFrom && window_read_rows(false, false) == 32,
+          "a chunk copies every expert in from RAM: windows for longer reads");
 
-    // a read in windows: a stop costs it nothing, and no prompt path is open whose buffers could keep a state on the way
-    check(tail_stop_grid(900, kFrom) == kTailRows && tail_points(900, 0, 2, kFrom) == none,
-          "a document read in windows gets its checkpoints from stops");
-    check(tail_stop_grid(kFrom, kFrom) == kTailRows && tail_points(kFrom, 0, 2, kFrom) == none, "the longest such read too");
-    check(tail_stop_grid(511, kFrom) == 0 && tail_stop_grid(512, kFrom) == kTailRows, "a shorter one is soon read again: no stops");
-    // a read in chunks: a stop would cost another sweep of the experts off the card
-    check(tail_stop_grid(kFrom + 1, kFrom) == 0 && tail_points(kFrom + 1, 0, 2, kFrom) == Points({kFrom + 1 - 256, -1}),
-          "the shortest read in chunks keeps the near point on the way");
+    // every read long enough for a checkpoint near its end keeps it on the way: no read stops for one
+    check(tail_points(511, 0, 2, kFrom) == none, "a short document is soon read again: no checkpoint");
     bool all = true;
-    for (int64_t rows = 512; rows < 9000; ++rows) all = all && (tail_stop_grid(rows, kFrom) > 0 || tail_points(rows, 0, 2, kFrom)[0] > 0);
+    for (int64_t rows = 512; rows < 9000; ++rows) all = all && tail_points(rows, 0, 2, kFrom)[0] == rows - 256;
     check(all, "a document of 512 tokens or more always has a checkpoint near its end");
+    check(tail_points(1001, 0, 2, kFrom) == Points({1001 - 256, -1}), "one of 1,001 tokens: the near point");
     // the far point: a read from it is a sweep too, so it saves only the rows before it, at 30 MiB a parked conversation
     check(tail_points(8402, 0, 2, kFrom) == Points({8146, 6354}), "an 8.4K document: both points");
     check(tail_points(8191, 0, 2, kFrom) == Points({7935, -1}), "a shorter one: the near point only");

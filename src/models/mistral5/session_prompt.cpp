@@ -25,7 +25,7 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
                            std::string& err, const std::array<int64_t, kTailKept>& keep_at) {
     static_assert(kTailKept == PromptPath::kKept, "tail checkpoint slot count mismatch");
     const int E = g_.n_embd;
-    const bool tail = rows <= chunk_from(embeds != nullptr);
+    const bool tail = rows <= chunk_from();
     if (!windows && !tail && !prompt_->begin(stream_, rows, ahead, windows, err)) return false;
     if (windows || tail) {
         rows = std::min(kRows, rows);
@@ -143,9 +143,9 @@ bool Session::prefill_step(const int32_t* tokens, const float* embeds, int& rows
 bool Session::prompt_end(std::string& err) { return prompt_->end(stream_, err); }
 
 // The rows from which a read runs as a chunk rather than windows (prompt_plan.hpp).
-int Session::chunk_from(bool picture) const {
-    static_assert(window_read_rows(false, false, false) == 2 * kRows);
-    return window_read_rows(m_.experts()->off_card(), spilled(), picture);
+int Session::chunk_from() const {
+    static_assert(window_read_rows(false, false) == 2 * kRows);
+    return window_read_rows(m_.experts()->off_card(), spilled());
 }
 
 bool Session::spilled() const { return m_.tier() && m_.tier()->spill().experts > 0; }

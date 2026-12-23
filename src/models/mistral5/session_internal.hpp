@@ -193,9 +193,8 @@ public:
     int prefill_rest_rows() const override { return spilled() ? chunk_from() : 0; }
     int64_t prefill_between_min_rows() const override { return spilled() ? kSweepRows + 1 : 0; }
     int64_t prefill_first_turn_rows() const override { return spilled() ? chunk_from() + 1 : 0; }   // before any sweep
-    /// Tail checkpoints (prompt_plan.hpp): a stop would cost a read in chunks one more sweep of the experts off the card, so such
-    /// a read runs through and keeps the state at two points on its way; a read in windows stops at its points.
-    int tail_checkpoint_grid(int64_t rows) const override { return tail_stop_grid(rows, chunk_from()); }
+    /// Tail checkpoints (prompt_plan.hpp): a stop would cost one more sweep of the experts off the card, so a read runs through
+    /// (tail_checkpoint_grid stays 0) and keeps the state at two points on its way.
     std::vector<int64_t> tail_kept() const override;
     model::Result tail_state(int64_t pos, core::RunningState& st) override;
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
@@ -266,7 +265,7 @@ private:
     void moe_route(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring);
     void decode_send(Work& w, const MoeWeights& mw, int rows, bool ring);
     void decode_own(Work& w, const MoeWeights& mw, int rows);
-    int chunk_from(bool picture = false) const;
+    int chunk_from() const;
     bool spilled() const;   // some of the experts are read from the SSD
     static constexpr int kTailKept = 2;   // prompt_plan.hpp's tail_points
     size_t gs_bytes() const { return gs_floats_ * 4; }

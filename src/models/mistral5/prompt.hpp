@@ -211,6 +211,7 @@ private:
     void free_file_banks();
     void close_files();
     void start_files(int chunks);
+    void end_files();
     void queue_likely(int l);
     void stage_file_waves(int l, int waves, std::vector<char>* only = nullptr);
     void stage_used(int l, const int32_t* ids, int rows, cudaStream_t st);
@@ -224,6 +225,8 @@ private:
     cudaEvent_t ids_ev_ = nullptr;
     bool by_use_ = false;                            // this pass reads the experts its rows choose
     bool files_open_ = false;                        // a pass is under way (or was left before its last layer)
+    double files_t0_ = 0;                            // when it began, and what had been read by then: for its log line
+    uint64_t files_read0_ = 0;
     void flush_copies(cudaMemcpyKind kind, cudaStream_t st);
 };
 
