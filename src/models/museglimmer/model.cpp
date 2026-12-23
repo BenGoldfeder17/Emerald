@@ -389,11 +389,11 @@ model::Result MuseGlimmerModel::plan(const model::LoadRequest& req, core::LoadPl
             return true;
         };
         if (!vis_.stage(vg, fd_, find, err)) return fail("vision: " + err);
-        vision_extra = vision_room(pack_, true, 0);
+        vision_extra = vision_room(pack_, true);
         basalt::log::info("basalt museglimmer", "image encoder: %.2f GiB staged in page-locked RAM, a request's pictures take %.2f GiB "
                           "of the card while they are read, %.2f GiB of it lent by the prompt path's buffers",
                           (double) vis_.weights_bytes() / (double) kGiB, (double) vis_.region_bytes() / (double) kGiB,
-                          (double) (vis_.region_bytes() - vision_extra) / (double) kGiB);
+                          (double) PromptPath::bytes(g) / (double) kGiB);
     }
 
     // the context: what the weights leave, less the card's spare

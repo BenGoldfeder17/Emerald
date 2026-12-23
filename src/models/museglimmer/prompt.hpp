@@ -33,7 +33,7 @@ public:
     bool init(const MuseGlimmerModel& m, std::string& err);
     /// The device bytes init takes for a model of geometry `g`, with room to write `stage_cells` positions of a quantized
     /// layer's keys and values out as fp16 (MuseGlimmerModel::stage_cells; the products' own buffers hold 106,496).
-    static uint64_t bytes(const Geometry& g, int64_t stage_cells);
+    static uint64_t bytes(const Geometry& g, int64_t stage_cells = 0);
     /// One chunk: `rows` (at most kChunk) tokens at positions pos0.. through every layer, their keys and values written to
     /// `caches` ([layer]); no head. Queued on `st`; `tokens` are host memory, staged before the call returns. `paced`: decode
     /// windows run beside it (PrefillRequest::beside): its layers go out a slice at a time against the step budget
