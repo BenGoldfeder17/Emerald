@@ -76,6 +76,7 @@ from serve.engine.flags import flag_int, flag_value
 from serve.engine.errors import SETTINGS_REFUSED_EXIT, EngineDied, EngineSilent, EngineStartError, EngineStuck
 from serve.engine.slots import AdmissionQueue
 from serve.prompt import CLIP_KEY, REPLY_KEY
+from serve.util.awake import display_hold
 from serve.util.loglevel import unstamp
 from serve.util.text import valid_think_close, valid_think_close_seq
 from serve.engine.progress import narrate_start, start_errors, start_failure_hint, start_last_line
@@ -329,8 +330,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                                             daemon=True)
                 narrator.start()
             self.max_context = 0
-            ready_q = self._launch(engine_bin, args, cwd, log, env)
-            failure = self._wait_ready(ready_q, kv_rooms)
+            with display_hold.held():                   # the engine keeps the display on itself once its model is loaded
+                ready_q = self._launch(engine_bin, args, cwd, log, env)
+                failure = self._wait_ready(ready_q, kv_rooms)
         except BaseException:
             self._abort_start(kill=True)
             raise
@@ -841,7 +843,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
     def close(self):
         """End the engine: QUIT, then terminate, then kill, 20 s each; EngineStuck if it still runs."""
         with self.sleep_lock:
-            self._close()
+            if self.proc is None:
+                return
+            with display_hold.held():                   # the engine's own request ends before its GPU memory is free
+                self._close()
 
     def _close(self):
         proc = self.proc
