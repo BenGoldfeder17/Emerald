@@ -88,13 +88,11 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 
   | Document, tokens | First question | Second question |
   | ---: | ---: | ---: |
-  | 612 | 10.5 | 0.6 to 1.0 |
-  | 666 | 7.5 | 0.8 to 0.9 |
-  | 754 | 12.2 | 2.0 to 2.6 |
-  | 1,123 | 13.3 | 3.9 to 5.0 |
-  | 8,433 | 14.7 | 4.9 |
-  | 19,978 | 17.9 | 4.3 |
-  | 50,956 | 38.8 | 4.0 |
+  | 635 | 3.9 | 2.6 |
+  | 980 | 3.9 | 2.5 |
+  | 2,145 | 4.7 | 2.7 |
+  | 9,130 | 7.8 | 3.1 |
+  | 56,575 | 27.2 | 3.3 |
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
