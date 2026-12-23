@@ -92,9 +92,9 @@ public:
     uint64_t held_bytes() const;
     Work& work() { return *w_; }
 
-    /// The running states a read keeps as it passes them (Session::keep_state, Session::keep_row_), for its tail checkpoints: device
-    /// copies in the path's margin, gone with its buffers.
-    static constexpr int kKept = 2;
+    /// The running states a read keeps as it passes them (Session::keep_state, Session::keep_rows_), for the checkpoints inside it (two
+    /// tail checkpoints, then those the server names): device copies in the path's margin, gone with its buffers.
+    static constexpr int kKept = 5;
     struct Kept {
         int64_t pos = -1;       // -1: none
         uint8_t* at = nullptr;

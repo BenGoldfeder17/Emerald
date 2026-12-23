@@ -27,18 +27,24 @@ int main() {
           "a chunk copies every expert in from RAM: windows for longer reads");
 
     // every read long enough for a checkpoint near its end keeps it on the way: no read stops for one
-    check(tail_points(511, 0, 2, kFrom) == none, "a short document is soon read again: no checkpoint");
-    bool all = true;
-    for (int64_t rows = 512; rows < 9000; ++rows) all = all && tail_points(rows, 0, 2, kFrom)[0] == rows - 256;
-    check(all, "a document of 512 tokens or more always has a checkpoint near its end");
-    check(tail_points(1001, 0, 2, kFrom) == Points({1001 - 256, -1}), "one of 1,001 tokens: the near point");
-    // the far point: a read from it is a sweep too, so it saves only the rows before it, at 30 MiB a parked conversation
-    check(tail_points(8402, 0, 2, kFrom) == Points({8146, 6354}), "an 8.4K document: both points");
-    check(tail_points(8191, 0, 2, kFrom) == Points({7935, -1}), "a shorter one: the near point only");
-    check(tail_points(8402, 0, 1, kFrom) == Points({8146, -1}), "one asked: the near one");
+    check(tail_points(255, 0, 2, kFrom) == none, "a short document is soon read again: no checkpoint");
+    bool all = true, windows = true;
+    for (int64_t rows = 256; rows < 9000; ++rows) {
+        const Points at = tail_points(rows, 0, 2, kFrom);
+        all = all && at[0] == rows - 64;
+        windows = windows && rows - at[0] + 32 <= kFrom;
+    }
+    check(all, "a document of 256 tokens or more always has a checkpoint near its end");
+    check(windows, "a short question in the place of another one is read from there in windows, without a pass over the experts");
+    // the second point, for a longer question: 256 rows back, for a long document 2,048
+    check(tail_points(511, 0, 2, kFrom) == Points({447, -1}) && tail_points(512, 0, 2, kFrom) == Points({448, 256}),
+          "from 512 tokens on a second one 256 rows back");
+    check(tail_points(8191, 0, 2, kFrom) == Points({8127, 7935}) && tail_points(8402, 0, 2, kFrom) == Points({8338, 6354}),
+          "2,048 rows back in a document of 8,192 tokens or more");
+    check(tail_points(8402, 0, 1, kFrom) == Points({8338, -1}), "one asked: the near one");
     check(tail_points(8402, 0, 0, kFrom) == none, "none asked");
-    check(tail_points(12402, 4000, 2, kFrom) == Points({12146, 10354}), "behind a cached start: counted from there");
-    check(tail_points(400, 0, 2, 32) == none, "too little before the near point (every expert on the card: chunks from 32 rows)");
+    check(tail_points(12402, 4000, 2, kFrom) == Points({12338, 10354}), "behind a cached start: counted from there");
+    check(tail_points(300, 0, 2, 320) == none, "a document that windows read keeps none (every expert in RAM)");
 
     // a lone read goes in parts of a sweep from where it starts, between which a shorter request may take its turn; a rest that windows
     // read goes with the part before it: never more sweeps than the rows need

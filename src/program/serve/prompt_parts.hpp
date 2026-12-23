@@ -154,6 +154,25 @@ int64_t media_prefix_boundary(const std::vector<ImageKey>& imgs, int64_t floor, 
     return at > floor && at < below ? at : -1;
 }
 
+/// The checkpoints inside a read that the model keeps on its way instead of stopping there (ModelSession::prefill_keep_rows), ascending:
+/// those of `points` between `from` and the turn checkpoint at `turn`, for a read of at least `min_rows` rows (0: none).
+inline std::vector<int64_t> kept_inside(std::vector<int64_t> points, int64_t from, int64_t turn, int64_t min_rows) {
+    if (min_rows <= 0 || turn - from < min_rows) return {};
+    std::sort(points.begin(), points.end());
+    points.erase(std::unique(points.begin(), points.end()), points.end());
+    std::erase_if(points, [&](int64_t p) { return p <= from || p >= turn; });
+    return points;
+}
+
+/// The end of a mixed text and picture part that starts at `at`, of at most `most` rows unless its first pictures (up to
+/// `pictures_end`) take more: before the next picture (`next_picture`, -1: none), at the read's stop when at most `rest` rows would
+/// be left.
+inline int64_t mixed_part_end(int64_t at, int64_t to, int64_t pictures_end, int64_t next_picture, int64_t most, int64_t rest) {
+    int64_t end = std::max(pictures_end, at + most);
+    if (next_picture >= 0 && next_picture < to) return std::min(end, next_picture);
+    return to - end <= rest ? to : end;
+}
+
 /// The oldest non-root checkpoint, leaving retained media boundaries and the chain's anchor (the turn end the next user
 /// turn resumes from, ConversationCheckpoint::anchor) in place while turn ends rotate, and the `tails` longest tail
 /// checkpoints (kept_tails).  With nothing else left, the oldest that is not the root.

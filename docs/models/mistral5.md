@@ -74,9 +74,11 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   The MXFP8 projections are W8A8 products on the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32 values); the experts are grouped by expert on the
   int8 tensor cores against their MXFP4 bytes in place; the DeltaProduct state is kept as the rows go.
 - **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): the running state is also kept shortly before the end of a prompt,
-  so another chat with the same document and another question reads only what follows. A read of 512 rows or more does not stop
-  for it, because a stop costs one more pass over the experts off the card: it keeps the state 256 rows before the prompt's end and,
-  from 8,192 fresh rows, 2,048 rows before it for longer questions. Inside the chunk that holds such a point only the DeltaProduct scan runs in parts, and the read gives the same bits as
+  so another chat with the same document and another question reads only what follows. A read of 256 rows or more does not stop
+  for it, because a stop costs one more pass over the experts off the card: it keeps the state 64 rows before the prompt's end, from
+  where windows read a short question, and a second one for a longer question: 256 rows before the end from 512 fresh rows, 2,048
+  from 8,192. The end of a long system prompt (`--prompt-cache-root`) and a picture's edges are kept the same way, without a stop. Inside
+  the chunk that holds such a point only the DeltaProduct scan runs in parts, and the read gives the same bits as
   without it (checked on whole prompts of 899 to 22,222 tokens). Each point is 30 MiB, in the checkpoint pool and in every copy of
   the conversation in RAM or on disk; where the card has no room for it the read goes on without.
   An answer that goes on from a checkpoint reads the rest in other chunks, or in decode windows, than a whole read did. They round

@@ -191,28 +191,55 @@ Flow SessionRequest::read_to(int64_t to) {
                                      ? (int64_t) rt_.session().prefill_mixed_chunk_rows()
                                      : 16384;
     const bool cap_span = can_yield || blocks_.size() > 64;
+    const int64_t mixed_part = rt_.session().prefill_mixed_part_rows();
     const bool one_part = to - at < rt_.session().prefill_between_min_rows();
     // the states a read keeps on its way (ModelSession::tail_kept) go to the conversation's checkpoints after each part: another
     // slot's window ends them
     const auto save_kept = [&] {
-        if (to != turn_at || runtime_.o.prompt_cache <= 0 || runtime_.o.prompt_cache_tail <= 0) return true;
+        if (to != turn_at || runtime_.o.prompt_cache <= 0) return true;
         for (const int64_t k : rt_.session().tail_kept()) {
-            if (k <= std::max(read_from, root_at) || k >= to) continue;
-            if (!rt_.checkpoint_at(k, ConvCheckpoint::kPeriodic, ids, true)) {
+            const bool named = std::find(keep_at.begin(), keep_at.end(), k) != keep_at.end();   // the root, a picture's edge
+            if (k <= read_from || k >= to || (!named && (runtime_.o.prompt_cache_tail <= 0 || k <= root_at))) continue;
+            const ConvCheckpoint::Source source = !named ? ConvCheckpoint::kPeriodic
+                                                  : k == root_at ? ConvCheckpoint::kRoot : ConvCheckpoint::kTurnEnd;
+            if (!rt_.checkpoint_at(k, source, ids, true)) {
                 std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
                 return false;
             }
-            basalt::log::info("basalt serve", "prompt tail checkpoint at %lld, inside the read (turn at %lld)", (long long) k,
-                              (long long) turn_at);
+            basalt::log::info("basalt serve", "prompt %scheckpoint at %lld, inside the read (turn at %lld)",
+                              !named ? "tail " : k == root_at ? "root " : "picture ", (long long) k, (long long) turn_at);
             mark_first_phase(FirstTokenTiming::Checkpoint);
         }
         return true;
+    };
+    // the running slots' windows between two parts of the read
+    const auto slots_turn = [&](Clock::time_point start) {
+        mark_first_phase(FirstTokenTiming::Other);
+        if (!prompt_decode_windows(start, [&] { return rt_.read_window_ready(); }, [&] { return rt_.next_batch_window(); }))
+            return Flow::error;
+        if (!rt_.drain_split_pipeline()) return Flow::error;
+        mark_first_phase(FirstTokenTiming::Slots);
+        if (runtime_.halted()) { cancelled = true; return Flow::quit; }
+        return Flow::proceed;
+    };
+    // the states the part [at, end) is to keep
+    const auto keep_in = [&](basalt::model::PrefillRequest& pr, int64_t end) {
+        const auto lo = std::upper_bound(keep_at.begin(), keep_at.end(), at);
+        const auto hi = std::upper_bound(lo, keep_at.end(), end);
+        pr.keep = keep_at.data() + (lo - keep_at.begin());
+        pr.n_keep = (int) (hi - lo);
+        if (runtime_.o.prompt_cache > 0 && turn_at > 0) {   // a model that keeps states inside a read (tail_kept)
+            pr.tail_keep = runtime_.o.prompt_cache_tail;
+            pr.tail_turn = turn_at;
+            pr.tail_from = std::max({read_from, root_at, pictures_end});   // never inside a picture
+        }
     };
     while (at < to) {
         const bool has_block_in_span = next_block_ < blocks_.size() && blocks_[next_block_].at < to &&
                                        blocks_[next_block_].at + blocks_[next_block_].n_rows <= to;
         const bool coalesce_mixed = mixed_capable && has_block_in_span &&
-                                    (!cap_span || blocks_[next_block_].at - at < mixed_target);
+                                    (!cap_span || blocks_[next_block_].at - at < mixed_target) &&
+                                    (mixed_part <= 0 || blocks_[next_block_].at - at < mixed_part);
         bool image = !coalesce_mixed && next_block_ < blocks_.size() && blocks_[next_block_].at == at;
         after_image = image;
         basalt::model::Result r;
@@ -239,13 +266,17 @@ Flow SessionRequest::read_to(int64_t to) {
                 const Block& b = blocks_[next_block_];
                 if (b.at >= to || b.at + b.n_rows > to) break;
                 const int64_t b_end = b.at + b.n_rows;
-                if (cap_span && !spans.empty() && b_end - at > mixed_target) break;
+                if ((cap_span && !spans.empty() && b_end - at > mixed_target) ||
+                    (mixed_part > 0 && !spans.empty() && b_end - at > mixed_part)) break;
                 spans.push_back({b.at, b.rows ? b.rows->data() : nullptr, b.n_rows, b.grid});
                 last_img_end = b_end;
                 ++next_block_;
             }
             int64_t end = to;
-            if (cap_span) {
+            if (mixed_part > 0) {
+                end = mixed_part_end(at, to, last_img_end, next_block_ < blocks_.size() ? blocks_[next_block_].at : -1, mixed_part,
+                                     rt_.session().prefill_rest_rows());
+            } else if (cap_span) {
                 if (next_block_ < blocks_.size() && blocks_[next_block_].at < to) {
                     const int64_t next_at = blocks_[next_block_].at;
                     end = next_at - at <= mixed_target + 256
@@ -266,13 +297,18 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.images = spans.data();
             pr.n_images = (int) spans.size();
             pr.others = rt_.batch_running();
+            keep_in(pr, end);
+            const auto start = Clock::now();
             {
                 const basalt::core::trace::Scope cs(basalt::core::trace::Site::prefill_chunk);
                 mark_first_phase(FirstTokenTiming::Other);
                 r = rt_.session().prefill_chunk(pr);
                 mark_first_phase(FirstTokenTiming::Read);
             }
+            if (r.ok() && !runtime_.halted() && !save_kept()) return Flow::error;
             if (!runtime_.halted()) at = end;
+            if (mixed_part > 0 && r.ok() && at < to && !runtime_.halted())
+                if (const Flow flow = slots_turn(start); flow != Flow::proceed) return flow;
         } else if (image) {
             const Block& b = blocks_[next_block_++];
             mark_first_phase(FirstTokenTiming::Other);
@@ -302,11 +338,7 @@ Flow SessionRequest::read_to(int64_t to) {
             pr.total_tokens = (int) (n - 1 - at);
             pr.rows_after = to - end;
             pr.more = end < n - 1;
-            if (runtime_.o.prompt_cache > 0 && turn_at > 0) {   // a model that keeps states inside a read (tail_kept)
-                pr.tail_keep = runtime_.o.prompt_cache_tail;
-                pr.tail_turn = turn_at;
-                pr.tail_from = std::max(read_from, root_at);
-            }
+            keep_in(pr, end);
             if (gs.next_n > 0) {
                 pr.next_tokens = ids32.data() + end;
                 pr.next_n = gs.next_n;
@@ -348,12 +380,7 @@ Flow SessionRequest::read_to(int64_t to) {
                 if (r.ok() && grid > 0 && at < text_end &&
                     (batch_running || rt_.session().prefill_alone_rows() > 0) && yield_admission()) return Flow::quit;
                 if (r.ok() && at < text_end && !beside) {
-                    mark_first_phase(FirstTokenTiming::Other);
-                    if (!prompt_decode_windows(start, [&] { return rt_.read_window_ready(); },
-                                               [&] { return rt_.next_batch_window(); })) return Flow::error;
-                    if (!rt_.drain_split_pipeline()) return Flow::error;
-                    mark_first_phase(FirstTokenTiming::Slots);
-                    if (runtime_.halted()) { cancelled = true; return Flow::quit; }
+                    if (const Flow flow = slots_turn(start); flow != Flow::proceed) return flow;
                     continue;   // the synchronized chunk already reported its progress
                 }
             }

@@ -21,20 +21,20 @@ constexpr int window_read_rows(bool off_card, bool spilled) {
     return spilled ? 96 : 320;
 }
 
-/// The tail checkpoints (--prompt-cache-tail) lie this many rows before the turn checkpoint: the near one, from which a short
-/// question reads few rows, and the far one, from which a longer question still passes over most of a document. A read keeps them as it
+/// The tail checkpoints (--prompt-cache-tail) lie this many rows before the turn checkpoint: the near one, from which windows read a
+/// short question, and a second one for a longer question, the further back the longer the document. A read keeps them as it
 /// passes them (tail_points), never by a stop: every read long enough for one runs in chunks, where a stop would cost one more pass.
-constexpr int kTailRows = 256, kTailFarRows = 2048;
+constexpr int kTailNearRows = 64, kTailRows = 256, kTailFarRows = 2048;
 
 /// The points whose states a read in chunks keeps as it passes them, for a turn checkpoint at `turn` and rows read from `from` on,
-/// `keep` of them at most: the near one, then the far one, from which a read is a pass over the experts too, so only where it saves
-/// many rows (each point adds a running state to every copy of the conversation in RAM and on disk). -1: not kept.
+/// `keep` of them at most: the near one, then the second one, from which a read is a pass over the experts too, so only where it
+/// saves rows enough (each point adds a running state to every copy of the conversation in RAM and on disk). -1: not kept.
 constexpr std::array<int64_t, 2> tail_points(int64_t turn, int64_t from, int keep, int chunk_from) {
     const int64_t rows = turn - from;
     std::array<int64_t, 2> at{-1, -1};
     if (rows <= chunk_from) return at;
-    if (keep > 0 && rows >= 2 * kTailRows) at[0] = turn - kTailRows;
-    if (keep > 1 && rows >= 4 * kTailFarRows) at[1] = turn - kTailFarRows;
+    if (keep > 0 && rows >= 4 * kTailNearRows) at[0] = turn - kTailNearRows;
+    if (keep > 1 && rows >= 2 * kTailRows) at[1] = turn - (rows >= 4 * kTailFarRows ? kTailFarRows : kTailRows);
     return at;
 }
 

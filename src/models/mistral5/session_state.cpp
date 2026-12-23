@@ -162,8 +162,10 @@ void Session::keep_here(int i, int64_t pos) {
 std::vector<int64_t> Session::tail_kept() const {
     std::vector<int64_t> out;
     if (stale_ || prompt_->kept_by != this) return out;
-    for (int i = PromptPath::kKept - 1; i >= 0; --i)   // the pass's start before the point inside it
-        if (const int64_t p = prompt_->kept(i).pos; p > 0 && (out.empty() || p > out.back())) out.push_back(p);
+    for (int i = 0; i < PromptPath::kKept; ++i)
+        if (const int64_t p = prompt_->kept(i).pos; p > 0) out.push_back(p);
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
     return out;
 }
 

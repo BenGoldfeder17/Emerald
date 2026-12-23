@@ -191,6 +191,11 @@ public:
     /// part before it, whose open prompt path keeps the tail checkpoints in it.
     int prefill_alone_rows() const override { return m_.slots() > 1 && spilled() ? kSweepRows : prefill_window_rows(); }
     int prefill_rest_rows() const override { return spilled() ? chunk_from() : 0; }
+    /// A read in chunks passes over the experts off the card once whatever its rows, and once more for every stop: pictures go with the
+    /// text around them, and the states at the checkpoints inside are kept on the way.
+    bool prefill_mixed_images() const override { return true; }
+    int prefill_mixed_part_rows() const override { return spilled() ? kSweepRows : kGridRows; }
+    int64_t prefill_keep_rows() const override { return chunk_from() + 1; }
     int64_t prefill_between_min_rows() const override { return spilled() ? kSweepRows + 1 : 0; }
     int64_t prefill_first_turn_rows() const override { return spilled() ? chunk_from() + 1 : 0; }   // before any sweep
     /// Tail checkpoints (prompt_plan.hpp): a stop would cost one more sweep of the experts off the card, so a read runs through
@@ -267,7 +272,8 @@ private:
     void decode_own(Work& w, const MoeWeights& mw, int rows);
     int chunk_from() const;
     bool spilled() const;   // some of the experts are read from the SSD
-    static constexpr int kTailKept = 2;   // prompt_plan.hpp's tail_points
+    static constexpr int kKept = 5;   // a read's kept states: prompt_plan.hpp's tail_points, then PrefillRequest::keep
+    using Kept = std::array<int64_t, kKept>;
     size_t gs_bytes() const { return gs_floats_ * 4; }
     size_t gconv_bytes() const { return (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4; }
     /// The settled running state into `to`, laid out as running_state()'s regions follow each other.
@@ -275,10 +281,10 @@ private:
     /// The settled state at `pos` into place `i` of PromptPath::kept (nothing when the path is closed or the card is full).
     void keep_here(int i, int64_t pos);
     /// Up to `rows` rows through the prompt path; `rows` comes back as those taken (the path's buffers may hold fewer).
-    /// `ahead`: the rows that follow on the same open path, these included (PromptPath::begin). `keep_at`: the positions whose
-    /// running states the pass keeps as it goes by (tail_points; -1: none).
-    bool prefill_step(const int32_t* tokens, const float* embeds, int& rows, int64_t ahead, int64_t pos0, bool& windows,
-                      std::string& err, const std::array<int64_t, kTailKept>& keep_at = {-1, -1});
+    /// `ahead`: the rows that follow on the same open path, these included (PromptPath::begin). `images`: the picture rows among them.
+    /// `keep_at`: the positions whose running states the pass keeps as it goes by (-1: none).
+    bool prefill_step(const int32_t* tokens, const std::vector<model::PrefillImageSpan>& images, int& rows, int64_t ahead,
+                      int64_t pos0, bool& windows, std::string& err, const Kept& keep_at);
     bool prompt_end(std::string& err);
     void shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out, bool xq = false);
     void glu(Work& w, float* h, int64_t n);
@@ -329,11 +335,11 @@ private:
     uint64_t stage_n_ = 0;
     std::vector<int32_t> hist_;
     bool stale_ = false;
-    // the states inside a prompt chunk that tail checkpoints want (tail_kept): ascending rows keep_rows_[0..keep_n_),
-    // copied into keep_to_[0..keep_n_)
+    // the states inside a prompt chunk that checkpoints want (tail_kept): ascending rows keep_rows_[0..keep_n_), copied into
+    // keep_to_[0..keep_n_)
     int keep_n_ = 0;
-    int keep_rows_[kTailKept] = {};
-    uint8_t* keep_to_[kTailKept] = {};
+    int keep_rows_[kKept] = {};
+    uint8_t* keep_to_[kKept] = {};
     const std::function<bool()>* stop_ = nullptr;   // the read in hand's stop test (prefill_chunk only)
     core::HeadDraws draws_;
     int32_t* d_hist_ = nullptr;

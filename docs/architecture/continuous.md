@@ -172,7 +172,11 @@ A first or last part shorter than `prefill_alone_min_rows` (0 by default) is rea
 Qwen4-35B-A3B compute a chunk of fewer than 2048 rows on another expert path, with other rounding, so a short part would
 change the read's bits. A model whose pass costs the same whatever its rows and starts where its part does (Mistral 5 with experts on the
 SSD) sets `prefill_rest_rows` instead: parts of the grid's size from where the read starts, alone and beside running slots, a rest of at
-most that many rows with the part before it. The two Qwen models only advertise the alone grid on one card when the current residency table and verifier
+most that many rows with the part before it. Such a model also names the fewest rows from which a read stops at no checkpoint
+inside it (`prefill_keep_rows`, Mistral 5): the server lists the end of the system prompt and the last picture's edges
+(`PrefillRequest::keep`), the model keeps the running states there as it passes them, and the server saves them after the part
+(`tail_kept`, `tail_state`). Its pictures are read with the text around them (`prefill_mixed_images`), in parts of at most
+`prefill_mixed_part_rows`. The two Qwen models only advertise the alone grid on one card when the current residency table and verifier
 hold every expert, and the prompt can keep its buffers in its own memory. A partial-residency or loaned read retains its
 one-part behavior.
 
