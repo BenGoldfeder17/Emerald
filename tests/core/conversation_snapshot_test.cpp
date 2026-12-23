@@ -510,7 +510,6 @@ void elastic_backing() {
     ConversationKv again;
     check(!conversation_kv_save(again,f.state,f.g,65,true,err),"save past the backed cells is refused");
     check(arena.map(65,err) && conversation_kv_restore(image,f.state,f.g,65,true,err),"restore once the cells are backed");
-    check(conversation_kv_restore(image,f.state,f.g,3,true,err)==false,"a shorter extent than the image is incompatible");
     f.state.kv_arena=nullptr;
 }
 }
@@ -592,6 +591,23 @@ int main() {
                     check(a.k.read(expected.data(), page*code_block, code_block),"read segmented expected draft page");
                     check(got == expected,"draft ring contains restored pages");
                 }
+            }
+            // the first positions alone, over another conversation: what a save at that extent took
+            for (int64_t cut : {1,4,5,64}) {
+                if (cut>=upto) continue;
+                f.fill(13);
+                ConversationKv want,got;
+                cuda_check(cudaDeviceSynchronize());
+                check(conversation_kv_save(want,f.state,f.g,cut,index,err),"save the first positions of A");
+                f.fill(177);
+                check(conversation_kv_restore(a,f.state,f.g,cut,index,err),"restore the first positions of a longer image");
+                cuda_check(cudaDeviceSynchronize());
+                check(conversation_kv_save(got,f.state,f.g,cut,index,err) && equal(want,got),"the first positions byte-exact");
+                check(!conversation_kv_restore(want,f.state,f.g,upto,index,err) || conversation_kv_bytes(f.state,f.g,cut,index)==a.bytes(),
+                      "a shorter image is refused");
+                f.fill(177);
+                check(conversation_kv_restore(a,f.state,f.g,upto,index,err),"the whole of A after its first positions");
+                cuda_check(cudaDeviceSynchronize());
             }
             auto bad=a; bad.head_dim++;
             check(!conversation_kv_restore(bad,f.state,f.g,upto,index,err),"reject incompatible geometry");

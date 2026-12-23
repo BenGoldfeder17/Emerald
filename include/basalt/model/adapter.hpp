@@ -464,6 +464,9 @@ public:
         if (reused_bytes) *reused_bytes = 0;
         return save_cells(kv, positions);
     }
+    /// The first `positions` cells of `kv` into the session, backed first. `kv` may hold more (a conversation the prompt
+    /// leaves at a checkpoint): a model that takes back only the whole of what save_cells gave answers with an error then.
+    /// Refused when the KV pool has no room for them: the caller keeps `kv`.
     virtual Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) { (void) kv; (void) positions; return {Status::NotImplemented, "this model keeps no cells"}; }
     /// The positional state below `positions` copied device to device from `from`, another session of this model whose
     /// cells below `positions` hold the conversation to continue; copies_cells() says whether the model does.
@@ -583,6 +586,10 @@ public:
     virtual void images_begin(const std::vector<ImageKvHold>& holds) { (void) holds; }
     /// A request's pictures are encoded: the encoder gives its memory back.
     virtual void images_done() {}
+    /// The host RAM the image encoder's weights hold now, and giving it back between requests: the next picture reads them
+    /// again. 0 for a model that keeps them from its start.
+    virtual uint64_t image_weights_held() const { return 0; }
+    virtual void image_weights_release() {}
     /// Feeds `n_rows` embedding rows (from encode_image) at positions pos.. instead of token embeddings; `grid` as
     /// encode_image gave it.
     virtual Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, ImageGrid grid,

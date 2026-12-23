@@ -3,6 +3,7 @@
 
 #include "basalt/platform/file.hpp"
 #include "basalt/prefill/moe_mxfp8.hpp"
+#include "basalt/vision/host_weights.hpp"
 #include "basalt/vision/preprocess.hpp"
 #include "models/museglimmer/vision/kernels.hpp"
 
@@ -41,13 +42,6 @@ bool blas_ok(cublasStatus_t s, const char* what, std::string& err) {
     return false;
 }
 
-float bf16f(uint16_t b) {
-    const uint32_t u = (uint32_t) b << 16;
-    float f;
-    std::memcpy(&f, &u, 4);
-    return f;
-}
-
 }  // namespace
 
 // a layer's slices in the staged image and in a device layer buffer
@@ -62,8 +56,7 @@ struct ImageEncoder::Impl {
     uint64_t g_patch = 0, g_pos = 0, g_pre_w = 0, g_pre_b = 0, g_post_w = 0, g_post_b = 0, g_fc1 = 0, g_fc2 = 0, g_proj = 0,
              g_bytes = 0;
     std::vector<float> up_scale;   // each layer's fc1 tensor scale
-    uint8_t* host = nullptr;       // page-locked: globals, then every layer
-    uint64_t host_bytes = 0;
+    basalt::vision::HostWeights weights;   // part 0 the globals, then every layer
     float inv_freq[24] = {};
 
     basalt::vision::RegionLender lender;
@@ -139,7 +132,6 @@ struct ImageEncoder::Impl {
         }
         if (s) cudaStreamDestroy(s);
         if (cs) cudaStreamDestroy(cs);
-        if (host) cudaFreeHost(host);
     }
     void drop() {
         if (!base) return;
@@ -165,7 +157,8 @@ struct ImageEncoder::Impl {
         }
         region_patches = n;
         const Region r = carve(base, n);
-        return cuda_ok(cudaMemcpyAsync(r.globals, host, g_bytes, cudaMemcpyHostToDevice, s), "the encoder's weights", err) &&
+        const uint8_t* src = weights.part(0, 0, err);
+        return src != nullptr && cuda_ok(cudaMemcpyAsync(r.globals, src, g_bytes, cudaMemcpyHostToDevice, s), "the encoder's weights", err) &&
                cuda_ok(cudaMemcpyAsync(r.inv, inv_freq, sizeof inv_freq, cudaMemcpyHostToDevice, s), "the encoder's tables", err) &&
                cuda_ok(cudaStreamSynchronize(s), "the encoder's weights", err);
     }
@@ -178,7 +171,11 @@ const Geometry& ImageEncoder::geometry() const { return impl_->g; }
 void ImageEncoder::set_lender(basalt::vision::RegionLender lender) {
     if (impl_) impl_->lender = std::move(lender);
 }
-uint64_t ImageEncoder::weights_bytes() const { return impl_ ? impl_->host_bytes : 0; }
+uint64_t ImageEncoder::weights_bytes() const { return impl_ ? impl_->weights.bytes() : 0; }
+uint64_t ImageEncoder::held_bytes() const { return impl_ && impl_->weights.held() ? impl_->weights.bytes() : 0; }
+void ImageEncoder::release_weights() {
+    if (impl_) impl_->weights.release();
+}
 uint64_t ImageEncoder::region_bytes(int cells) const { return impl_ ? vision::region_bytes(impl_->g, cells) : 0; }
 
 void ImageEncoder::release() {
@@ -253,58 +250,51 @@ uint64_t region_bytes(const Geometry& g, int cells) {
     return m.carve(nullptr, cells > 0 ? 4 * cells : g.max_patches()).bytes;
 }
 
-bool ImageEncoder::stage(const Geometry& g, int fd, const TensorFind& find, std::string& err) {
+bool ImageEncoder::stage(const Geometry& g, const std::string& path, int fd, const TensorFind& find, std::string& err) {
     auto m = std::make_unique<Impl>();
     m->g = g;
     const std::vector<Want> globals = lay_out(*m);
     const Slices& ls = m->ls;
     const int W = g.width, F = g.ff;
-    m->host_bytes = m->g_bytes + (uint64_t) g.layers * ls.bytes;
-    if (!cuda_ok(cudaHostAlloc((void**) &m->host, m->host_bytes, cudaHostAllocPortable), "pinning the encoder's weights", err))
-        return false;
-    std::vector<uint16_t> tmp;
-    auto read = [&](const std::string& name, int type, uint64_t bytes, uint8_t* dst, bool widen) {
+    std::vector<uint64_t> part_bytes(1 + (size_t) g.layers, ls.bytes);
+    part_bytes[0] = m->g_bytes;
+    m->weights.plan(path, "basalt museglimmer", std::move(part_bytes));
+    auto want = [&](int part, const std::string& name, int type, uint64_t bytes, uint64_t at, bool widen) {
         int t = 0;
         uint64_t off = 0, n = 0;
         if (!find(name, t, off, n) || t != type || n != bytes) {
             err = name + ": missing or not of the tower's shape";
             return false;
         }
-        uint8_t* into = dst;
-        if (widen) {
-            tmp.resize(bytes / 2);
-            into = (uint8_t*) tmp.data();
-        }
-        if (!platform::pread_all(fd, into, bytes, off)) {
-            err = "reading " + name + " failed";
-            return false;
-        }
-        if (widen) {
-            float* f = (float*) dst;
-            for (size_t i = 0; i < tmp.size(); ++i) f[i] = bf16f(tmp[i]);
-        }
+        m->weights.add(part, {at, off, bytes, widen, {}});
         return true;
     };
+    auto scale = [&](const std::string& name, float& v) {
+        int t = 0;
+        uint64_t off = 0, n = 0;
+        if (find(name, t, off, n) && t == kTypeF32 && n == 4 && platform::pread_all(fd, &v, 4, off)) return true;
+        err = name + ": missing, or it cannot be read";
+        return false;
+    };
     for (const Want& w : globals)
-        if (!read(w.name, w.type, w.bytes, m->host + (*m).*w.at, w.widen)) return false;
+        if (!want(0, w.name, w.type, w.bytes, (*m).*w.at, w.widen)) return false;
     m->up_scale.resize((size_t) g.layers);
     for (int l = 0; l < g.layers; ++l) {
-        uint8_t* b = m->host + m->g_bytes + (uint64_t) l * ls.bytes;
         const std::string p = "v.blk." + std::to_string(l) + ".";
         float s2 = 0.f;
-        if (!read(p + "ln1.weight", kTypeBF16, (uint64_t) W * 2, b + ls.ln1w, true) ||
-            !read(p + "ln1.bias", kTypeBF16, (uint64_t) W * 2, b + ls.ln1b, true) ||
-            !read(p + "ln2.weight", kTypeBF16, (uint64_t) W * 2, b + ls.ln2w, true) ||
-            !read(p + "ln2.bias", kTypeBF16, (uint64_t) W * 2, b + ls.ln2b, true) ||
-            !read(p + "attn_qkv.weight", kTypeMxfp8, mx8_bytes(3 * W, W), b + ls.qkv, false) ||
-            !read(p + "attn_qkv.bias", kTypeBF16, (uint64_t) 3 * W * 2, b + ls.qkv_b, true) ||
-            !read(p + "attn_out.weight", kTypeMxfp8, mx8_bytes(W, W), b + ls.out, false) ||
-            !read(p + "attn_out.bias", kTypeBF16, (uint64_t) W * 2, b + ls.out_b, true) ||
-            !read(p + "ffn_up.weight", kTypeNvfp4, planes_bytes(F, W), b + ls.up, false) ||
-            !read(p + "ffn_up.scale", kTypeF32, 4, (uint8_t*) &s2, false) ||
-            !read(p + "ffn_up.bias", kTypeBF16, (uint64_t) F * 2, b + ls.up_b, true) ||
-            !read(p + "ffn_down.weight", kTypeMxfp8, mx8_bytes(W, F), b + ls.down, false) ||
-            !read(p + "ffn_down.bias", kTypeBF16, (uint64_t) W * 2, b + ls.down_b, true))
+        if (!want(1 + l, p + "ln1.weight", kTypeBF16, (uint64_t) W * 2, ls.ln1w, true) ||
+            !want(1 + l, p + "ln1.bias", kTypeBF16, (uint64_t) W * 2, ls.ln1b, true) ||
+            !want(1 + l, p + "ln2.weight", kTypeBF16, (uint64_t) W * 2, ls.ln2w, true) ||
+            !want(1 + l, p + "ln2.bias", kTypeBF16, (uint64_t) W * 2, ls.ln2b, true) ||
+            !want(1 + l, p + "attn_qkv.weight", kTypeMxfp8, mx8_bytes(3 * W, W), ls.qkv, false) ||
+            !want(1 + l, p + "attn_qkv.bias", kTypeBF16, (uint64_t) 3 * W * 2, ls.qkv_b, true) ||
+            !want(1 + l, p + "attn_out.weight", kTypeMxfp8, mx8_bytes(W, W), ls.out, false) ||
+            !want(1 + l, p + "attn_out.bias", kTypeBF16, (uint64_t) W * 2, ls.out_b, true) ||
+            !want(1 + l, p + "ffn_up.weight", kTypeNvfp4, planes_bytes(F, W), ls.up, false) ||
+            !scale(p + "ffn_up.scale", s2) ||
+            !want(1 + l, p + "ffn_up.bias", kTypeBF16, (uint64_t) F * 2, ls.up_b, true) ||
+            !want(1 + l, p + "ffn_down.weight", kTypeMxfp8, mx8_bytes(W, F), ls.down, false) ||
+            !want(1 + l, p + "ffn_down.bias", kTypeBF16, (uint64_t) W * 2, ls.down_b, true))
             return false;
         if (!std::isfinite(s2) || s2 <= 0.f) {
             err = p + "ffn_up.scale is not a positive number";
@@ -398,6 +388,14 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
         err = "a picture past the encoder's largest";
         return false;
     }
+    if (!m.weights.open(err)) return false;
+    struct CloseWeights {   // (the buffers of weights read as they go; what copies from them has ended, whichever way this ends)
+        Impl& m;
+        ~CloseWeights() {
+            cudaStreamSynchronize(m.cs);
+            m.weights.close();
+        }
+    } close_weights{m};
     if (!m.open(n, err)) return false;
     const Impl::Region r = m.carve(m.base, m.region_patches);
     cudaStream_t s = m.s;
@@ -465,12 +463,15 @@ bool ImageEncoder::run(const Rgb& a, const Rgb* b, int pool, std::vector<float>&
         mx::run(p, s);
     };
 
-    const uint8_t* host_layers = m.host + m.g_bytes;
     auto fetch = [&](int l) {   // layer l into buffer l % 2 on the copy stream, once the layer before it there is done
         const int bi = l & 1;
-        if (l >= 2) cudaStreamWaitEvent(m.cs, m.freed[bi], 0);
-        ok = ok && cuda_ok(cudaMemcpyAsync(r.layer[bi], host_layers + (uint64_t) l * m.ls.bytes, m.ls.bytes, cudaMemcpyHostToDevice,
-                                           m.cs), "streaming a layer", err);
+        if (l >= 2) {
+            // (weights read as they are needed: the host buffer is written again once its last layer has left it)
+            if (!m.weights.held()) cudaEventSynchronize(m.ready[bi]);
+            cudaStreamWaitEvent(m.cs, m.freed[bi], 0);
+        }
+        const uint8_t* src = ok ? m.weights.part(1 + l, bi, err) : nullptr;
+        ok = src != nullptr && cuda_ok(cudaMemcpyAsync(r.layer[bi], src, m.ls.bytes, cudaMemcpyHostToDevice, m.cs), "streaming a layer", err);
         cudaEventRecord(m.ready[bi], m.cs);
     };
     // the copies wait for what the stream queued so far (the region's globals)

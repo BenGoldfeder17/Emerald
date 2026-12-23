@@ -377,6 +377,8 @@ time (it then clears when it reaches the command).
 Basalt refuses settings that would leave the machine without memory, and never shrinks what you asked for:
 
 - `--vram-reserve-mib` below 256 is raised to 256 on Windows and WSL2 (128 on Linux), and the start log says so: less free VRAM makes the driver page GPU memory.
+- The checkpoint pool takes RAM for three checkpoints at the start and grows as conversations need more, up to `--checkpoint-pool-mib`.
+  Parked conversations leave it the rest. Without the RAM to grow, the oldest checkpoints give their places to new ones.
 - `--ram-reserve-mib` (default 2048) is the RAM left free for the rest of the system. The engine allocates its host buffers
   first, or holds their RAM when it page-locks them later; the expert tiers then take the free RAM less the reserve and less
   the driver's tracking of the pages they pin (`RAM floor ...` in the start log). Flash-Next's copy leaves 2 GiB beside the reserve
@@ -386,12 +388,16 @@ Basalt refuses settings that would leave the machine without memory, and never s
   again; other platforms keep the plan's reserve alone. When some experts stay in the file, the
   tiers also leave the OS file cache they are read through a floor: one prompt chunk's file reads and two layers' share of
   those experts, at least 4 GiB, and never more than the RAM the experts are short of. Programs left idle beside a small reserve may be swapped out.
-- While serving, the RAM guard holds the reserve: below it, it parks conversations to disk or drops them. A request waits up to 30 s
+- While serving, the RAM guard holds the reserve: below it, checkpoint blocks and image weights that nothing uses go back first, then it
+  parks conversations to disk or drops them. A request waits up to 30 s
   for RAM to return; when it stays low through a whole wait, the next requests start without waiting until it is back above
   the reserve. A running request stops with an error only when RAM is critical (under 1 GiB free, or half the reserve when smaller,
   or below the reserve under memory pressure: on Linux, tasks stalling on memory per `/proc/pressure/memory`; on Windows,
   which keeps no such reading, below the reserve for 10 s straight). The stop names what grew since the engine was ready:
   other programs, or the engine's own RAM (then lower `--resident-budget-gib`). `--ram-reserve-mib 0` turns the guard off.
+- On Windows the commit charge (RAM plus page file) has a limit too, and GPU memory counts against it. See
+  [Windows limitations](platforms.md#windows-limitations) for what the engine does near it. Let Windows manage the page
+  file's size and leave room on its drive.
 - Experts on the SSD give one warning, the same for every model: `N experts on SSD (X GiB) · free X GiB RAM`. The console
   repeats it and the stats page adds an SSD tier and turns its Experts heading amber.
 - The disk tier keeps its floor a GiB above the reserve.
@@ -419,7 +425,7 @@ last bits of the logits, so a greedy answer can fork after some tokens (`dynamic
 | --- | --- | --- | --- |
 | `off` | none | none | |
 | GPU number | sidecar `bin/basalt-vision` on that card | a slice of its expert cache | GPU encode |
-| `dynamic` | inside the engine, on the main GPU | none at rest (some pinned RAM) | GPU encode |
+| `dynamic` | inside the engine, on the main GPU | none at rest (RAM for its weights, [below](#vision---vision)) | GPU encode |
 | `cpu` | sidecar on the CPU | none | much slower |
 
 `--vision-exe PATH` (config: `"vision-exe"` in a model entry) names the sidecar executable of a GPU-number or `cpu` mode; the
@@ -431,8 +437,13 @@ then go through the split prompt path. Hy4-flash reads images with `dynamic` onl
 prompt. Gemma 4
 reads images with `dynamic` only, from the room it keeps free beside its caches. Mistral 5 Nano reads images with `dynamic` only, from
 the expert copies it lends while a picture is encoded. Muse Glimmer 1.5 30B reads images and video with `dynamic` only: the tower's
-weights stay in page-locked RAM, and a request's pictures take the prompt path's buffers and the room it keeps free beside its caches. Which
+weights go through page-locked RAM, and a request's pictures take the prompt path's buffers and the room it keeps free beside its caches. Which
 images a request may name: [image sources](configuration/image-sources.md). An image may not sit in a system prompt.
+
+Qwen4-35B-A3B, Muse Glimmer 1.5 and Mistral 5 Nano read the encoder's weights (0.8, 1.6 and 3.1 GiB) into RAM at the first picture, not at
+the start, so that picture waits for the SSD once. The start keeps their room free of experts and parked conversations. The weights
+leave RAM again after 10 minutes without a picture, or as soon as the RAM guard finds too little free; the next picture brings them back.
+When their RAM is not free, a picture reads them from the model file a part at a time: that is slower, and it works.
 
 ## Video
 

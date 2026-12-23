@@ -107,7 +107,7 @@ pictures' edges and the turn's end, a read of new text also stops at the last tw
 checkpoint (`--prompt-cache-tail N`, default 2, `0` = off), each with 2,048 or more new tokens before it, so another chat
 with the same document and another question resumes from the deepest one it shares and reads only the rest. The prompt
 path cuts its chunks at multiples of 2,048 anyway, so a read that stops there runs the same arithmetic. The tail
-checkpoints take places in the checkpoint pool, which is held from the start, and a slot keeps its two longest beside
+checkpoints take places in the checkpoint pool, which grows as they need it, and a slot keeps its two longest beside
 its root and latest turn ends while the chat goes on.
 
 ## Drafter
@@ -142,8 +142,8 @@ windows). Each session's logits region holds the wider window's rows (64 x 202,0
 ## Images and video
 
 `--vision dynamic` (the only mode) reads pictures and video with the release's vision tower (a 50-layer ViT: its attention and
-second MLP products MXFP8 as released, the first MLP's NVFP4 codes widened to BF16 on the card), on the main card. The tower's weights stay in page-locked RAM and
-stream in two layers at a time while a request's pictures are encoded, into the prompt path's buffers and the room the
+second MLP products MXFP8 as released, the first MLP's NVFP4 codes widened to BF16 on the card), on the main card. The first picture reads the tower's weights into page-locked RAM
+([when they leave it](../running.md#vision---vision)); they stream in two layers at a time while a request's pictures are encoded, into the prompt path's buffers and the room the
 model keeps free beside its caches, so the tower holds no VRAM between requests. Pictures are sized and cut as Meta's
 processor does (cells of 56 pixels); a video is sampled at 2 frames a second (at most 600), each two-frame group one picture
 with its time in the prompt, each 2 x 2 square of its patches averaged as the release's video compression ratio asks
@@ -225,7 +225,7 @@ Left out because Muse does not take them (the server skips each with a line in t
 something): `relaxed-drafting`, `route-coprune`, `route-tail-skip`, `route-prior`, `ple-io`, `embedding-gpu`, `prefill`,
 `prompt-cache-every`, `loop-adapter`, `drafter`, `short-read`, `kv-disk`, `kv-resident`, and `resident-budget-gib` (a dense model
 has no experts to budget). `drift-guard` is left out too (it changes output). `vision` is left out: add `"vision": "dynamic"` to
-the model entry to read pictures and video (the tower's weights stay in page-locked RAM).
+the model entry to read pictures and video (the first one reads the tower's weights, 1.6 GiB, into page-locked RAM).
 
 **Which one.** Both files keep `int8` K/V cells. The long-context file costs the same GPU memory to start (about 19 GiB after
 load) and reads its prompts A16 (`--prompt-a16 all`), which is closer to the model on answers after long documents (KLD 0.0417

@@ -23,8 +23,23 @@ std::vector<SessionRuntime::CardFacts> SessionRuntime::card_facts() {
     return out;
 }
 
-/// The session's conversation as an image: its running state and its positional state by layer.
+/// The session's conversation as an image: its running state and its positional state by layer.  An image the host has no
+/// memory for is refused as a state the model does not keep is (state_refused): the conversation stays where it is, or is
+/// read again.  (The copies into it have landed whenever something here allocates.)
 bool SessionRuntime::capture(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
+             const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e,
+             basalt::core::ConversationSegmentPool* pool, bool reuse_restored) {
+    bool ok = false;
+    if (basalt::platform::with_host_memory([&] { ok = capture_now(image, ids, imgs, cks, cvec, e, pool, reuse_restored); }))
+        return ok;
+    image = {};
+    basalt::platform::release_free_heap();
+    state_refused = true;
+    e = kHostRefused;
+    return false;
+}
+
+bool SessionRuntime::capture_now(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
              const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e,
              basalt::core::ConversationSegmentPool* pool, bool reuse_restored) {
     const int64_t positions = (int64_t) ids.size();
@@ -369,7 +384,10 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
         (void) disk.put(std::move(image), disk_queue_cap());
     } else {
         const size_t bytes = image.bytes();
-        if (conversations->put(std::move(image), held))
+        bool kept = false;
+        if (!basalt::platform::with_host_memory([&] { kept = conversations->put(std::move(image), held); }))
+            note_state_refused("parking a conversation", kHostRefused);
+        if (kept)
             basalt::log::info("basalt serve", "conversation cache: the outgoing conversation of %zu tokens went to RAM (%.0f MiB) in %.0f ms",
                               live.size(), (double) bytes / 1048576.0,
                               std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
@@ -413,12 +431,7 @@ bool SessionRuntime::park_untiered() {
     }
     const size_t warm_bytes = pool.bytes();
     basalt::core::SavedConversation image;
-    bool captured = false;
-    try {
-        captured = capture(image, live, live_imgs, checks, cvec_cached, err, warm_bytes ? &pool : nullptr);
-    } catch (const std::bad_alloc&) {
-        err = "out of memory";
-    }
+    const bool captured = capture(image, live, live_imgs, checks, cvec_cached, err, warm_bytes ? &pool : nullptr);
     const size_t reused = warm_bytes - pool.bytes();
     pool.clear(/*reclaim_heap=*/false);
     if (!captured) {
@@ -474,9 +487,19 @@ bool SessionRuntime::checkpoint_at(int64_t to, ConvCheckpoint::Source source, co
     if (o.prompt_cache <= 0 || to < 1 || session().running_bytes() == 0) return true;
     ckd_finish();   // the save before this one lands first; one that failed has left the chain
     if (touch_check(to, source)) return true;
-    const std::vector<int32_t> ids(prompt.begin(), prompt.begin() + to);
+    std::vector<int32_t> ids;
+    std::vector<ImgKey> below;
+    // (its place in the chain first: once the save is queued, the bytes it lands in must not go)
+    if (!basalt::platform::with_host_memory([&] {
+            ids.assign(prompt.begin(), prompt.begin() + to);
+            below = imgs_below(req_imgs, to);
+            checks.reserve(checks.size() + 1);
+        })) {
+        note_state_refused("a prompt-cache checkpoint", kHostRefused);
+        return true;
+    }
     ConvCheckpoint c;
-    if (!capture_check(session(), to, source, ids.data(), imgs_below(req_imgs, to), c, kept)) {
+    if (!capture_check(session(), to, source, ids.data(), std::move(below), c, kept)) {
         if (!state_refused) return false;
         note_state_refused("a prompt-cache checkpoint", err);
         err.clear();
@@ -497,11 +520,14 @@ basalt::model::Result SessionRuntime::save_running_now(basalt::core::CheckpointB
     return {};
 }
 
-/// The bytes a running state saved at `pos` holds (0: the model keeps none there): a ring's cells up to the position,
-/// so less than running_bytes(), the most any position holds, until the rings wrap.
-size_t SessionRuntime::running_bytes_at(int64_t pos) {
+/// A state's bytes go by its position (none where the model keeps none): a ring's cells up to it, so less than
+/// running_bytes(), the most any position holds, until the rings wrap.
+basalt::model::Result SessionRuntime::running_state_fits(int64_t pos, size_t saved) {
     basalt::core::RunningState rs;
-    return session().running_state(pos, false, rs).ok() ? rs.bytes() : 0;
+    const basalt::model::Result r = session().running_state(pos, false, rs);
+    if (r.status == basalt::model::Status::Refused) return r;
+    if (saved == (r.ok() ? rs.bytes() : 0)) return {};
+    return {basalt::model::Status::Error, "its running state has another size"};
 }
 
 }  // namespace basalt::program::serve

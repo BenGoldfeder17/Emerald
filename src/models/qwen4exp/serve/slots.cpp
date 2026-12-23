@@ -450,13 +450,15 @@ bool Engine::slot_save_cells(int b, std::vector<basalt::core::ConversationKv>& k
     return true;
 }
 
-bool Engine::slot_restore_cells(int b, const std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e) {
+bool Engine::slot_restore_cells(int b, const std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e,
+                                bool& refused) {
     solo_leave(e);
     if (!pipe_land(e) || !commit_settle(e)) return false;   // as slot_running_state: an open commit writes the indexer's rows
     size_t layers = 0;
     for (size_t k = 0; k <= stages.size(); ++k) layers += (size_t) stage_state(k, b).qsa_alloc;
     if (kv.size() != layers + (draft_cells() ? 1 : 0)) { e = "cells of another layout"; return false; }
     if (const Result r = slot_kv_back(b, positions); !r.ok()) {   // the cells come in where the slot backs them
+        refused = r.status == Status::Refused;
         e = r.message;
         return false;
     }
@@ -538,13 +540,14 @@ bool Engine::slot_cells_source(int b, std::vector<basalt::core::ConversationKvSo
 
 // As slot_restore_cells, each layer's bytes copied in as the read delivers them.
 bool Engine::slot_restore_cells_read(int b, const std::vector<basalt::core::ConversationKv>& shapes,
-                                        basalt::core::ConversationKvRead& kv, int64_t positions, std::string& e) {
+                                        basalt::core::ConversationKvRead& kv, int64_t positions, std::string& e, bool& refused) {
     solo_leave(e);
     if (!pipe_land(e) || !commit_settle(e)) return false;   // as slot_restore_cells
     basalt::core::SessionState& u = slot_state(b);
     const size_t layers = (size_t) u.qsa_alloc + (draft_cells() ? 1 : 0);
     if (shapes.size() != layers || kv.layers() != layers) { e = "cells of another layout"; return false; }
     if (const Result r = slot_kv_back(b, positions); !r.ok()) {
+        refused = r.status == Status::Refused;
         e = r.message;
         return false;
     }

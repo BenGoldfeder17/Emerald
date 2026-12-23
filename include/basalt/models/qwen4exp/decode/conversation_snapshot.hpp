@@ -35,6 +35,7 @@ bool conversation_kv_validate(const ConversationKv& image, const QsaState& state
 bool conversation_kv_validate(const ConversationKv& image, const std::array<uint64_t, 5>& payload,
                               const QsaState& state, const ModelGeometry& g, int64_t upto, bool include_index,
                               std::string& error);
+// The first `upto` positions of an image, which may hold more; the caller mounts the running state taken there.
 bool conversation_kv_restore(const ConversationKv& image, const QsaState& state, const ModelGeometry& g,
                              int64_t upto, bool include_index, std::string& error);
 // The K/V a save would copy, as readers of the state's own buffers (no copy now).  Caller synchronizes the device; the

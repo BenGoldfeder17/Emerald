@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
             bytes = t->bytes;
             return true;
         };
-        if (!enc.stage(g, fd, find, err)) return std::fprintf(stderr, "stage: %s\n", err.c_str()), 1;
+        if (!enc.stage(g, argv[a0], fd, find, err)) return std::fprintf(stderr, "stage: %s\n", err.c_str()), 1;
     }
     for (int i = a0 + 2; i < argc; ++i) {
         const std::string arg = argv[i];

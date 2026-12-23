@@ -29,10 +29,17 @@ public:
     /// [arena, arena + bytes) (at least `arena_bytes(max_tokens)`) and uploads the weights.  `detach` waits for the
     /// stream and forgets the region; the encoder can attach to another region (or this one again) afterwards.
     bool stage(const Mmproj& mp, bool pinned, std::string& err);
+    /// `stage` for the Qwen3-VL tower without its bytes: only where they lie in `file` (the range `mp` was opened on, named
+    /// `area` in the log) is noted, and `attach` reads them, into page-locked RAM where there is room (vision::HostWeights).
+    bool stage_later(const Mmproj& mp, const core::FileRange& file, const char* area, std::string& err);
+    /// The host bytes such weights hold now, and giving them back while the encoder is attached nowhere.
+    size_t held_bytes() const;
+    void release_weights();
     bool create(std::string& err);
     size_t weights_bytes() const;
     size_t arena_bytes(int max_tokens) const;
-    bool attach(void* arena, size_t bytes, int max_tokens, std::string& err);
+    /// With `weights` false the region's weights are zeros: an encode then only loads what the product library needs.
+    bool attach(void* arena, size_t bytes, int max_tokens, std::string& err, bool weights = true);
     void detach();
 
     /// As CpuEncoder::encode (a picture's 768-wide rows or a video group's 1536-wide ones); the taps copy to the host

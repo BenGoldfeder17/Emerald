@@ -134,8 +134,9 @@ export LD_LIBRARY_PATH="$(dirname "$(ls /usr/lib/wsl/drivers/nv_dispi.inf_amd64_
 - WSL2 reports every disk as rotational (`lsblk -d -o NAME,ROTA` shows 1 for SSDs too), so the start-up warning that the n-gram
   table is on a rotational disk appears there whatever the drive is.
 - WSL2 [limits page-locked host memory](https://docs.nvidia.com/cuda/wsl-user-guide/index.html#known-limitations-for-linux-cuda-applications).
-  CUDA can fail to pin memory even with free RAM in the guest. If Qwen4 reports `cannot pin the encoder weights` with
-  dynamic vision, try `--vision cpu`. The CPU encoder is slower but does not need to pin the weights.
+  CUDA can fail to pin memory even with free RAM in the guest. Qwen4, Muse Glimmer 1.5 and Mistral 5 then read a picture's encoder weights
+  from the model file through two small buffers. If a picture fails with `no page-locked RAM for the image encoder's weights`, try
+  `--vision cpu` with Qwen4: the CPU encoder is slower but does not need to pin them.
   If `verify: mapped staging allocation failed` follows a failed `cudaHostRegister`, try reducing `--checkpoint-pool-mib`
   to leave more page-locked memory for staging. The pool must still fit at least two checkpoints.
 
@@ -147,7 +148,19 @@ export LD_LIBRARY_PATH="$(dirname "$(ls /usr/lib/wsl/drivers/nv_dispi.inf_amd64_
   Allocation-backed pins stay in RAM across SLEEP/WAKE; the expert caches can still return their VRAM.
 - The driver charges every GPU allocation and all page-locked RAM to the commit charge (RAM plus page file), so a model
   with experts in RAM can need more commit than it uses RAM. A load that cannot pin its memory says how much commit was
-  free; when that is near zero, a larger page file lets it load.
+  free; when that is near zero, a larger page file lets it load. RAM and commit are judged apart: what the engine puts in
+  RAM is sized to fit both, counting what a page file that Windows manages may still grow by (to three times the RAM, as
+  far as the drive has room). A low commit charge alone stops neither a load nor a request, since the GPU's memory may be
+  what filled it. While serving, the RAM reserve is kept of the RAM only: parked conversations, checkpoints and the image
+  encoder leave 512 MiB of commit and growth together, which matters where the page file is off or has a fixed size.
+  Under 256 MiB parked conversations leave RAM (`commit charge low`). The engine stops a load or a request with
+  `commit charge used up` only when under 64 MiB are left and Windows refuses to commit more.
+- At the start, experts kept in RAM leave the whole RAM reserve of both, because the load's GPU memory still has to fit
+  into the commit charge. With a page file that is off or has a fixed size, fewer experts can go to RAM than its free
+  size suggests, and the others are read from the SSD.
+- Memory that Windows refuses in the middle of the work ends that work, not the engine: a conversation is not parked or not
+  read back from the disk (its prompt is read again), a checkpoint is not kept, a picture's request fails with
+  `out of memory`. A refusal in the reply's own work still ends the engine, with the free commit charge in its log.
 - A layer split's stage or a tier with peer cards whose RAM tier is sized automatically refills file experts around the
   file cache, so the cache does not grow into the RAM reserve between requests (NTFS runs those reads one at a time,
   since the pack is also mapped). A failed direct read falls back to the file cache. With `--resident-budget-gib` the

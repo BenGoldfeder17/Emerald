@@ -110,6 +110,7 @@ protected:
     bool incoming_lent{};   ///< `incoming` is another conversation that shares this prompt's start: it goes back to the cache
     /// The incoming image's K/V while a disk read has left it in its files (see disk_kv_in_files).
     std::unique_ptr<basalt::core::ConversationKvRead> incoming_kv{};
+    bool incoming_cut{};   ///< the session holds only `incoming`'s first in_tokens cells: the KV pool had no room for all
     /// The incoming image goes, with what holds its K/V.
     void drop_incoming() {
         incoming.reset();
@@ -187,6 +188,7 @@ protected:
     /// The prompt, with the ids a held conversation wrote standing for the tokens that spell the same bytes.
     void respell_prompt();
     Flow restore();
+    void read_from_disk();
     Flow parse();
     Flow prepare_prompt();
     virtual Flow prepare_image() = 0;

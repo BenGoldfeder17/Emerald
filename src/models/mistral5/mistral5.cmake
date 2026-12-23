@@ -14,7 +14,7 @@ add_library(model_mistral5 STATIC src/models/mistral5/adapter.cpp src/models/mis
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
 target_link_libraries(model_mistral5 PUBLIC model tokenizer spec engine_session mistral5_kernels expert_tier tiers session_core kernels
-  kernels_cpu prefill_mxfp8 core vision_core cublas_library ${_gpu_runtime_target})
+  kernels_cpu prefill_mxfp8 core vision_core vision_pinned cublas_library ${_gpu_runtime_target})
 
 if(BUILD_TESTING)
   add_executable(mistral5_kernels_parity src/models/mistral5/kernels/kernels_parity.cpp
@@ -38,6 +38,11 @@ if(BUILD_TESTING)
   add_executable(mistral5_vision_test src/models/mistral5/vision_test.cpp)
   target_link_libraries(mistral5_vision_test PRIVATE model_mistral5)
   basalt_cpu_test(NAME mistral5_vision_test COMMAND mistral5_vision_test)
+  # the encoder's weights in RAM against weights read as they are needed (a pack, GPU)
+  add_executable(mistral5_vision_weights_test tests/models/mistral5/vision_weights_test.cpp)
+  target_link_libraries(mistral5_vision_weights_test PRIVATE model_mistral5)
+  basalt_gpu_test(NAME mistral5_vision_weights_test COMMAND mistral5_vision_weights_test)
+  set_tests_properties(mistral5_vision_weights_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
   add_executable(mistral5_vision_parity src/models/mistral5/vision_parity.cpp)
   target_link_libraries(mistral5_vision_parity PRIVATE model_mistral5)
 endif()

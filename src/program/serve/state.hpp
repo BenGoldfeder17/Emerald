@@ -27,6 +27,7 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/process.hpp"
+#include "basalt/platform/refused.hpp"
 #include "basalt/platform/system.hpp"
 #include "basalt/program/conv_cache.hpp"
 #include "basalt/program/grammar/guard.hpp"
@@ -165,6 +166,15 @@ public:
     /// `verdict` gets the check that decided, as capture_admit's.
     bool capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core::Admission* verdict = nullptr);
     uint64_t untiered_park_floor() const;
+    /// The conversations the RAM tier evicted for others go to the disk tier: what every put into the RAM tier is followed
+    /// by, or they are in neither tier and outside its budget. The number the disk tier took.
+    size_t hand_spilled();
+    enum class Kept { No, Ram, Disk };
+    /// An image already in RAM into the RAM tier, or, when that does not take it, into the disk tier; what it evicts goes
+    /// to the disk tier too.
+    Kept keep_image(basalt::core::SavedConversation&& image);
+    /// The free host memory that parks and sheds are judged by; a test sets another reading.
+    std::function<std::optional<basalt::platform::HostMemory>()> host_memory = basalt::core::conversation_host_memory;
     size_t park_recycle_limit(std::optional<size_t> full_segments = std::nullopt);
     size_t park_prefault_segments(int64_t positions);
     void prefault_during_decode(int64_t positions, int slot = 0);
@@ -200,6 +210,13 @@ public:
     /// when it is on and holds no copy of them yet, the others are dropped), the checkpoint blocks kept for reuse are
     /// freed and the heap's free pages return to the OS. The checkpoints stay: a request may already resume from one.
     void shed_if_low();
+    /// With the image encoder's weights in RAM and no picture for kImageWeightsIdle: they go back to the OS. True while
+    /// they are still held, so that the idle loop looks again.
+    bool expire_image_weights();
+    /// How long the image encoder's weights stay in RAM after the last picture.
+    static constexpr double kImageWeightsIdle = 600;
+    std::optional<Clock::time_point> last_picture;
+    uint64_t unused_drop = 0;   ///< the guard's drop that release_unused last answered (shed_if_low)
     /// `CACHE CLEAR`, between requests and windows: the parked conversations leave RAM and the disk tier's conversations
     /// are deleted, none written on the way. What a request holds (its slot, its checkpoints, a conversation it took from
     /// the cache) is not touched, and a conversation dropped here is read again by the turn that would have resumed it.
@@ -336,20 +353,38 @@ public:
     /// Adds a checkpoint to the chain; the least recently used one goes first past --prompt-cache, and past the pool
     /// (check_pool) the least recently used one of every chain.
     void keep_check(ConvCheckpoint&& c);
+    /// A copy of the checkpoint `c` at the end of `chain`; false (and nothing added) when the host has no memory for it.
+    static bool copy_check(const ConvCheckpoint& c, std::vector<ConvCheckpoint>& chain);
     /// Session `s`'s running state at `to` (the conversation `ids[0..to)`, its pictures `imgs`) into `c`: snapshotted on
     /// the device now, it moves to the host while the work goes on (ckd).
     /// `kept`: the state the read kept as it passed `to` (ModelSession::tail_state), not the session's own.
     bool capture_check(basalt::model::ModelSession& s, int64_t to, ConvCheckpoint::Source source, const int32_t* ids,
                        std::vector<ImgKey> imgs, ConvCheckpoint& c, bool kept = false);
-    /// The session's running state was refused (a model that keeps no checkpoint, or none at that position) by the last
-    /// capture_check or conversation capture: the caller goes on without that checkpoint or parked copy instead of
+    /// The last capture_check or conversation capture took nothing: the session's running state was refused (a model that
+    /// keeps no checkpoint, or none at that position), or the host had no memory for the copy. The caller goes on without that checkpoint or parked copy instead of
     /// failing the request, and the conversation is read again when it returns.
     bool state_refused = false;
+    static constexpr const char* kHostRefused = "the host refused an allocation";
     /// Says once per reason that a conversation goes on without its checkpoint or parked copy.
     void note_state_refused(const char* what, const std::string& why);
     /// Past the pool (check_pool x check_bytes, or more checkpoints than the chains hold), the least recently used
     /// checkpoint of every chain goes.
     void trim_check_pool();
+    void trim_check_pool_now();
+    /// Every chain of checkpoints the pool is shared by: the solo session's, the one a request in another slot set aside,
+    /// every slot's.
+    std::vector<std::vector<ConvCheckpoint>*> check_chains();
+    /// The least recently used checkpoint of every chain goes; with `keep_roots` no chain's first one does (false then,
+    /// when there is no other).
+    bool drop_oldest_check(bool keep_roots);
+    /// Before a checkpoint of `bytes` is taken: where the pool would have to grow for it and the RAM is not there, the
+    /// least recently used checkpoints make the room.
+    void check_room(size_t bytes);
+    /// Between requests: a block or two made ahead, so that the next checkpoints do not wait for them.
+    void grow_checks_ahead();
+    /// The checkpoint blocks that no checkpoint uses, all but one, and the image encoder's weights go back to the OS;
+    /// their bytes. Both come back when they are needed.
+    uint64_t release_unused();
     /// Windows run while a conversation's checkpoints are read where they lie (write_beside): no chain is trimmed.
     bool checks_read = false;
     /// The checkpoints of the largest running state every chain holds together: the pool --checkpoint-pool-mib fits
@@ -628,6 +663,7 @@ public:
     bool slot_window_end(int b, SlotWin& w);
     /// Active slot `b`'s request ends with finish `fin` (BDONE); the slot keeps its conversation for the next turn.
     void end_slot(int b, const char* fin);
+    void keep_swapped(int b);
     /// Idle slot `b` keeps no conversation: its bookkeeping goes and its cells go back to the KV pool.
     void drop_slot(int b);
     /// At a request's end (no request works in a slot): an idle slot that keeps no conversation backs no KV. Every slot that

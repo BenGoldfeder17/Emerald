@@ -40,8 +40,11 @@ public:
 
     /// Reads the projector GGUF at `range` in place (a whole file, or the `vision/mmproj` section of a .basalt; mapped
     /// when the file system refuses unbuffered reads), parses the header and checks it is the `projector` type.  False
-    /// with `err` otherwise.
-    bool open(const core::FileRange& range, std::string& err, const char* projector = "qwen3vl_merger");
+    /// with `err` otherwise.  With `map` it is always mapped: for a caller that looks at the header and reads the tensors
+    /// itself later.
+    bool open(const core::FileRange& range, std::string& err, const char* projector = "qwen3vl_merger", bool map = false);
+    /// Where a tensor's bytes lie in the range.
+    uint64_t offset_of(const TensorRef& t) const { return (uint64_t) ((const uint8_t*) t.data - (const uint8_t*) map_); }
 
     /// Drops the file's bytes: tensor pointers are invalid afterwards, hp() stays.  For callers that copied the weights.
     void release();

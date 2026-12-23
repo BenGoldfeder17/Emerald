@@ -524,6 +524,7 @@ void Runtime::end_slot(int b, const char* fin) {
         log_expert_counts(sl.sum_hits + lc.hits, sl.sum_lookups + lc.lookups, sl.sum_offloaded + lc.offloaded);
     }
     const bool was_swapped = sl.swapped;
+    if (was_swapped) keep_swapped(b);
     sl.swapped = false;
     sl.swap.clear();
     sl.swap_state.clear();
@@ -538,6 +539,34 @@ void Runtime::end_slot(int b, const char* fin) {
     sl.grammar_resamples = 0;
     sl.decode_timing.reset();
     sl.first_token_timing.reset();
+}
+
+/// The conversation of a preempted slot that ends without coming back goes to the RAM tier, where its cells are already, or
+/// to the disk tier when the RAM tier does not take it: the next turn continues it instead of reading it again.
+void Runtime::keep_swapped(int b) {
+    BSlot& sl = bs[(size_t) b];
+    const int64_t tokens = (int64_t) sl.ids.size();
+    if (o.prompt_cache <= 0 || !conversations.has_value() || (!conversations->enabled() && !disk.enabled()) || tokens <= 0 ||
+        tokens != sl.p || tokens < o.conversation_cache_min_tokens)
+        return;
+    size_t bytes = 0;
+    Kept kept = Kept::No;
+    if (!basalt::platform::with_host_memory([&] {
+            basalt::core::SavedConversation image;
+            image.live.state_a.assign(sl.swap_state.begin(), sl.swap_state.end());
+            image.live.ids = std::move(sl.ids);
+            image.live.imgs = std::move(sl.imgs);
+            image.kv = std::move(sl.swap);
+            image.checkpoints = std::move(sl.checks);
+            image.cvec = sl.cvec;
+            bytes = image.bytes();
+            kept = keep_image(std::move(image));
+        }))
+        note_state_refused("keeping a preempted conversation", kHostRefused);
+    basalt::log::info("basalt serve", "conversation cache: slot %d's preempted conversation of %lld tokens (%.0f MiB) %s", b,
+                      (long long) tokens, (double) bytes / 1048576.0,
+                      kept == Kept::Ram ? "went to RAM" : kept == Kept::Disk ? "went to disk" : "is dropped: no tier takes it");
+    report_conversations();
 }
 
 void Runtime::drop_slot(int b) {

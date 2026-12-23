@@ -401,6 +401,9 @@ void Session::images_done() {
     e_.vis_kv_holds.clear();
 }
 
+uint64_t Session::image_weights_held() const { return e_.vis_attached_tokens > 0 ? 0 : e_.vis_enc.held_bytes(); }
+void Session::image_weights_release() { e_.vis_enc.release_weights(); }
+
 Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid,
                                    const basalt::model::PrefillCallbacks&) {
     clear_drawn();
