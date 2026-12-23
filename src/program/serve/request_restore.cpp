@@ -517,6 +517,10 @@ Flow Request::restore() {
             runtime_.conversations->recycle_slot(std::move(*incoming),
                 runtime_.park_recycle_limit(runtime_.park_prefault_segments((int64_t) runtime_.live.size())));
     }
+    if (incoming_cut) {   // what the session holds of it
+        runtime_.live.resize((size_t) in_tokens);
+        runtime_.live_imgs = runtime_.imgs_below(runtime_.live_imgs, in_tokens);
+    }
     if (incoming) {
         drop_incoming();   // its running state and checkpoints are in the session now
         const double restore_ms = std::chrono::duration<double, std::milli>(Clock::now() - restore_t0).count();

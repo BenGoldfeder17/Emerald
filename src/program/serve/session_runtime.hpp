@@ -144,7 +144,9 @@ public:
     /// `kept`: from the state the read kept as it passed `to` (ModelSession::tail_kept).
     bool checkpoint_at(int64_t to, ConvCheckpoint::Source source, const std::vector<int64_t>& prompt, bool kept = false);
     basalt::model::Result save_running_now(basalt::core::CheckpointBytes& to, int64_t pos);
-    size_t running_bytes_at(int64_t pos);
+    /// Whether a running state of `saved` bytes, taken at `pos`, is this build's: an error when it is not, Refused when the
+    /// KV pool has no room for the cells the model backs with it.
+    basalt::model::Result running_state_fits(int64_t pos, size_t saved);
     // session_pool.cpp
     basalt::model::Result restore_running_from(const basalt::core::CheckpointBytes& from, int64_t pos);
     bool reserve_checkpoints();
@@ -357,6 +359,7 @@ private:
     Flow slot_bind() override { rt_.set_active(slot_b); return Flow::proceed; }
     void slot_init(BSlot& sl) override;
     bool disk_kv_in_files(bool whole) const override { return !whole && rt_.session().streams_cells(); }
+    basalt::model::Result mount_incoming(int64_t positions, const basalt::core::CheckpointBytes& state);
     Flow restore_image() override;
     void retain_image() override;
     void drop_stale_reuse() override { rt_.conversations->drop_reuse_unless(&rt_.session()); }

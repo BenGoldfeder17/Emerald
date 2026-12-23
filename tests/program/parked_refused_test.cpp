@@ -1,0 +1,258 @@
+// tests/program/parked_refused_test.cpp - a parked conversation comes back while the KV pool has no room for it (CPU only,
+// over a session whose pool refuses past a limit): the request continues from what fits, a copy that could not be mounted
+// stays parked, a damaged one goes, and a preempted request that is stopped leaves its conversation in the RAM tier.
+#include "session_runtime.hpp"
+
+#include "basalt/core/conversation_cache.hpp"
+
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace basalt::program::serve;
+
+namespace {
+
+int g_fail = 0;
+#define CHECK(c)                                                                         \
+    do {                                                                                 \
+        if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_fail; } \
+    } while (0)
+
+constexpr int32_t kEos = 2;
+constexpr size_t kCellBytes = 8;
+
+struct PoolSession final : basalt::model::ModelSession {
+    int64_t room = 1 << 20;        // the positions the pool backs for this session
+    bool state_backs = false;      // running_state asks the pool too, as mistral5's and nemotronh's do
+    std::vector<int64_t> asked;    // the positions of every restore_cells
+    int64_t first_read = -1;       // the position the last request's read began at
+
+    basalt::model::Result back(int64_t positions) const {
+        if (positions <= room) return {};
+        return {basalt::model::Status::Refused, "the caches cannot grow to " + std::to_string(positions) + " positions"};
+    }
+    basalt::model::Result running_state(int64_t pos, bool save, basalt::core::RunningState&) override {
+        return !save && state_backs ? back(pos) : basalt::model::Result{};
+    }
+    size_t cells_bytes(int64_t positions) const override { return (size_t) positions * kCellBytes; }
+    basalt::model::Result save_cells(std::vector<basalt::core::ConversationKv>& kv, int64_t positions) override {
+        kv.resize(1);
+        kv[0].page_size = 1;
+        kv[0].cells = positions;
+        kv[0].k.resize((size_t) positions * kCellBytes);
+        return {};
+    }
+    basalt::model::Result restore_cells(const std::vector<basalt::core::ConversationKv>& kv, int64_t positions) override {
+        asked.push_back(positions);
+        if (kv.size() != 1 || kv[0].cells < positions || kv[0].k.size() < (size_t) positions * kCellBytes)
+            return {basalt::model::Status::Error, "a parked conversation has other cells"};
+        return back(positions);
+    }
+    basalt::model::Result set_logit_bias(const float*) override { return {}; }
+    basalt::model::Result set_history(const int32_t*, int64_t) override { return {}; }
+    basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest& r) override {
+        if (first_read < 0) first_read = r.pos;
+        return {};
+    }
+    basalt::model::Result decode_window(const basalt::model::DecodeRequest& r) override {
+        if (first_read < 0) first_read = r.pos;
+        if (r.next_token) *r.next_token = kEos;
+        return {};
+    }
+};
+
+struct FakeModel final : basalt::model::LoadedModel {
+    basalt::model::ModelDesc d{};
+    FakeModel() {
+        d.n_vocab = 64;
+        d.n_embd = 4;
+    }
+    const basalt::model::ModelDesc& desc() const override { return d; }
+    basalt::model::Result plan(const basalt::model::LoadRequest&, basalt::core::LoadPlan&,
+                               std::vector<std::unique_ptr<basalt::model::ModelSession>>&) override { return {}; }
+    basalt::model::Result attach(const basalt::model::LoadRequest&,
+                                 std::vector<std::unique_ptr<basalt::model::ModelSession>>&) override { return {}; }
+};
+
+struct Harness {
+    basalt::program::CommonOptions opts;
+    basalt::core::ModelFile model_file;
+    std::string err;
+    basalt::model::Started started;
+    PoolSession* sess = nullptr;
+    std::unique_ptr<SessionRuntime> rt;
+
+    Harness() {
+        opts.max_context = 4096;
+        opts.prompt_cache = 4;
+        opts.eos_ids = {kEos};
+        started.model = std::make_unique<FakeModel>();
+        auto s = std::make_unique<PoolSession>();
+        sess = s.get();
+        started.sessions.push_back(std::move(s));
+        rt = std::make_unique<SessionRuntime>(opts, model_file, err, started);
+        rt->policy.emplace(1, 0.03, false, false);
+        rt->conversations = basalt::core::ConversationCache(64 << 20, 4);
+    }
+
+    Flow run(const std::vector<int32_t>& ids) {
+        sess->first_read = -1;
+        rt->admit_slot = rt->solo_slot = -1;   // (as dispatch sets them for a request of its own)
+        rt->line = "GEN 1 ";
+        for (size_t i = 0; i < ids.size(); ++i) rt->line += (i > 0 ? "," : "") + std::to_string(ids[i]);
+        SessionRequest req(*rt);
+        return req.execute();
+    }
+    /// The live tokens of the conversations in the RAM tier.
+    std::vector<size_t> parked() const {
+        std::vector<size_t> out;
+        rt->conversations->each_live_ids(true, [&](const std::vector<int32_t>& ids) { out.push_back(ids.size()); });
+        return out;
+    }
+};
+
+std::vector<int32_t> tokens(int n) {
+    std::vector<int32_t> ids;
+    for (int i = 0; i < n; ++i) ids.push_back(12 + i % 40);
+    return ids;
+}
+
+std::vector<int32_t> then(std::vector<int32_t> ids, std::initializer_list<int32_t> more) {
+    ids.insert(ids.end(), more);
+    return ids;
+}
+
+// a parked conversation of `n` tokens with a turn's checkpoint at each of `turns`
+basalt::core::SavedConversation image_of(int n, std::initializer_list<int> turns) {
+    basalt::core::SavedConversation image;
+    image.live.ids = tokens(n);
+    for (const int t : turns) {
+        ConvCheckpoint c;
+        c.ids = tokens(t);
+        image.checkpoints.push_back(std::move(c));
+    }
+    basalt::core::ConversationKv k;
+    k.page_size = 1;
+    k.cells = n;
+    k.k.resize((size_t) n * kCellBytes);
+    image.kv.push_back(std::move(k));
+    return image;
+}
+
+// The pool takes none of it: the prompt is read, the copy stays, and a later turn continues it.
+void whole_refused(bool state_backs, bool from_slot) {
+    Harness h;
+    h.sess->state_backs = state_backs;
+    if (from_slot) h.rt->bs.resize(1);   // (the tier keeps as many idle slots as the server has)
+    if (from_slot) (void) h.rt->conversations->put_slot(image_of(300, {200}), 4);
+    else CHECK(h.rt->conversations->put(image_of(300, {200})));
+    h.sess->room = 100;
+    const std::vector<int32_t> next = then(tokens(300), {5, 6, 7});
+    CHECK(h.run(next) == Flow::next);
+    CHECK(h.sess->first_read == 0);
+    CHECK(h.parked() == std::vector<size_t>{300});
+    CHECK(h.rt->conversations->slot_size() == (from_slot ? 1u : 0u));
+    h.sess->room = 1 << 20;
+    h.rt->live_ok = false;   // (the session went on to something else)
+    h.rt->live.clear();
+    h.rt->checks.clear();
+    CHECK(h.run(next) == Flow::next);
+    CHECK(h.sess->first_read == 300);
+}
+
+// A copy this build cannot mount is dropped, room or not.
+void damaged() {
+    Harness h;
+    auto image = image_of(300, {});
+    image.live.state_a.resize(16);   // a running state of another layout
+    CHECK(h.rt->conversations->put(std::move(image)));
+    CHECK(h.run(then(tokens(300), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 0 && h.parked().empty() && h.sess->asked.empty());
+    image = image_of(300, {});
+    image.kv[0].cells = 10;
+    CHECK(h.rt->conversations->put(std::move(image)));
+    h.rt->live_ok = false;
+    CHECK(h.run(then(tokens(300), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 0 && h.parked().empty() && h.sess->asked.size() == 1);
+}
+
+// The prompt leaves the conversation at its last turn (the reply's reasoning is gone from the history): the cells up to
+// there fit where the whole conversation does not.
+void last_turn(bool state_backs) {
+    Harness h;
+    h.sess->state_backs = state_backs;
+    CHECK(h.rt->conversations->put(image_of(300, {40, 100})));
+    h.sess->room = 150;
+    CHECK(h.run(then(tokens(100), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 100);
+    CHECK(h.parked().empty());                  // it goes on in the session
+    CHECK(h.rt->live.size() >= 103 && h.rt->live.size() < 110);
+    CHECK(!h.sess->asked.empty() && h.sess->asked.back() == 100);
+}
+
+// The prompt leaves it at an earlier turn: it continues from there, and the other branch stays parked, whole.
+void earlier_turn(bool state_backs) {
+    Harness h;
+    h.sess->state_backs = state_backs;
+    CHECK(h.rt->conversations->put(image_of(300, {40, 100, 250})));
+    h.sess->room = 150;
+    CHECK(h.run(then(tokens(100), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 100);
+    CHECK(h.parked() == std::vector<size_t>{300});
+    h.sess->room = 1 << 20;
+    CHECK(h.run(then(tokens(300), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 300);
+}
+
+// With room the whole conversation comes back, once.
+void with_room() {
+    Harness h;
+    CHECK(h.rt->conversations->put(image_of(300, {40, 100})));
+    CHECK(h.run(then(tokens(100), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 100 && h.parked().empty());
+    CHECK(h.sess->asked == std::vector<int64_t>{300});
+}
+
+// A preempted slot's request is stopped before the pool has room for it again: its conversation goes to the RAM tier.
+void preempted_and_stopped() {
+    Harness h;
+    h.rt->bs.resize(1);
+    auto& sl = h.rt->bs[0];
+    sl.active = true;
+    sl.ids = tokens(300);
+    sl.p = 300;
+    CHECK(h.rt->swap_out(0));
+    CHECK(sl.swapped);
+    h.rt->end_slot(0, "cancel");
+    CHECK(!sl.active && !sl.cached && !sl.swapped && sl.swap.empty());
+    CHECK(h.parked() == std::vector<size_t>{300});
+    CHECK(h.run(then(tokens(300), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 300);
+}
+
+}  // namespace
+
+int main() {
+    const struct { const char* what; std::function<void()> run; } cases[] = {
+        {"no room for a parked conversation", [] { whole_refused(false, false); }},
+        {"no room, the state backs its cells", [] { whole_refused(true, false); }},
+        {"no room for an idle slot's", [] { whole_refused(false, true); }},
+        {"a damaged copy", damaged},
+        {"room up to the last turn", [] { last_turn(false); }},
+        {"room up to the last turn, the state backs its cells", [] { last_turn(true); }},
+        {"room up to an earlier turn", [] { earlier_turn(false); }},
+        {"room up to an earlier turn, the state backs its cells", [] { earlier_turn(true); }},
+        {"room for all of it", with_room},
+        {"a preempted request stopped", preempted_and_stopped},
+    };
+    for (const auto& c : cases) {
+        const int before = g_fail;
+        c.run();
+        std::printf("%s: %s\n", c.what, g_fail == before ? "ok" : "FAILED");
+    }
+    if (g_fail) return 1;
+    std::printf("parked_refused_test: ok\n");
+    return 0;
+}

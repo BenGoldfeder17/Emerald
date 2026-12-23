@@ -520,11 +520,14 @@ basalt::model::Result SessionRuntime::save_running_now(basalt::core::CheckpointB
     return {};
 }
 
-/// The bytes a running state saved at `pos` holds (0: the model keeps none there): a ring's cells up to the position,
-/// so less than running_bytes(), the most any position holds, until the rings wrap.
-size_t SessionRuntime::running_bytes_at(int64_t pos) {
+/// A state's bytes go by its position (none where the model keeps none): a ring's cells up to it, so less than
+/// running_bytes(), the most any position holds, until the rings wrap.
+basalt::model::Result SessionRuntime::running_state_fits(int64_t pos, size_t saved) {
     basalt::core::RunningState rs;
-    return session().running_state(pos, false, rs).ok() ? rs.bytes() : 0;
+    const basalt::model::Result r = session().running_state(pos, false, rs);
+    if (r.status == basalt::model::Status::Refused) return r;
+    if (saved == (r.ok() ? rs.bytes() : 0)) return {};
+    return {basalt::model::Status::Error, "its running state has another size"};
 }
 
 }  // namespace basalt::program::serve

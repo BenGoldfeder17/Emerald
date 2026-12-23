@@ -1,6 +1,7 @@
 // src/program/serve/session_request.cpp - a session server request's decode: a window's drafts, its run, the accepts and
 // the commit, and the request flow's hooks.
 #include "session_runtime.hpp"
+#include "park_mount.hpp"
 
 namespace basalt::program::serve {
 
@@ -260,25 +261,52 @@ void SessionRequest::slot_init(BSlot& sl) {
     sl.sfx->set_aux(req_aux);   // this request's second source, or none
 }
 
+/// The incoming conversation's first `positions` cells, its running state there and its history into the session. Refused:
+/// the KV pool has no room for them, which says nothing about the image; an error: this build cannot mount it.
+basalt::model::Result SessionRequest::mount_incoming(int64_t positions, const basalt::core::CheckpointBytes& state) {
+    // a conversation stored by a build whose running state had another layout is read again, not mounted
+    basalt::model::Result r = rt_.running_state_fits(positions, state.size());
+    for (const ConvCheckpoint& c : incoming->checkpoints)
+        if (r.ok() && (int64_t) c.ids.size() <= positions) r = rt_.running_state_fits((int64_t) c.ids.size(), c.state_a.size());
+    if (r.ok())
+        r = incoming_kv ? rt_.session().restore_cells_read(incoming->kv, *incoming_kv, positions)
+                        : rt_.session().restore_cells(incoming->kv, positions);
+    if (r.ok()) r = rt_.restore_running_from(state, positions);
+    if (r.ok()) r = rt_.session().set_history(incoming->live.ids.data(), positions);
+    return r;
+}
+
+/// The incoming conversation into the session. The pool backed this request's own prompt at its admission, and the
+/// conversation may be longer than that: where the pool has no room for all of it and the prompt leaves it at a checkpoint,
+/// the cells up to there come back alone (incoming_cut). What the pool still refuses goes back to the cache, whole.
 Flow SessionRequest::restore_image() {
     const int64_t positions = (int64_t) incoming->live.ids.size();
     basalt::model::Result r;
     if (!basalt::platform::with_host_memory([&] {
-            // a conversation stored by a build whose running state had another layout is read again, not mounted
-            bool sized = incoming->live.state_a.size() == rt_.running_bytes_at(positions);
-            for (const ConvCheckpoint& c : incoming->checkpoints)
-                sized = sized && c.state_a.size() == rt_.running_bytes_at((int64_t) c.ids.size());
-            r = !sized ? basalt::model::Result{basalt::model::Status::Error, "its running state has another size"}
-                : incoming_kv ? rt_.session().restore_cells_read(incoming->kv, *incoming_kv, positions)
-                              : rt_.session().restore_cells(incoming->kv, positions);
-            if (r.ok()) r = rt_.restore_running_from(incoming->live.state_a, positions);
-            if (r.ok()) r = rt_.session().set_history(incoming->live.ids.data(), positions);
+            r = mount_incoming(positions, incoming->live.state_a);
+            if (r.status != basalt::model::Status::Refused || in_live || incoming_kv) return;
+            for (const ConvCheckpoint& c : incoming->checkpoints) {
+                if ((int64_t) c.ids.size() != in_tokens) continue;
+                if (!mount_incoming(in_tokens, c.state_a).ok()) return;   // (the first refusal stands)
+                basalt::log::info("basalt serve", "conversation cache: no room for all %lld tokens of a parked conversation (%s); "
+                                  "the %lld this prompt continues from came back", (long long) positions, r.message.c_str(),
+                                  (long long) in_tokens);
+                incoming_cut = true;
+                r = {};
+                return;
+            }
         }))
         r = {basalt::model::Status::Error, Runtime::kHostRefused};
     rt_.conversations->limit_reuse(0);   // a restore replaced this session's former positional state
     if (!r.ok()) {
-        basalt::log::warn("basalt serve", "conversation cache: restoring a parked conversation failed (%s); reading the prompt from the start", r.message.c_str());
+        // (one whose K/V a disk read left in its files is in RAM only in part, and its files stay)
+        const bool keep = r.status == basalt::model::Status::Refused && !incoming_kv;
+        if (keep && !basalt::platform::with_host_memory([&] { repark_refused(*rt_.conversations, incoming, rt_.bs.size()); }))
+            r.message += std::string("; ") + Runtime::kHostRefused;
+        basalt::log::warn("basalt serve", "conversation cache: restoring a parked conversation failed (%s); reading the prompt "
+                          "from the start%s", r.message.c_str(), keep ? ", the conversation stays parked" : "");
         drop_incoming();
+        if (keep) rt_.report_conversations();
         runtime_.live.clear();
         runtime_.live_imgs.clear();
         runtime_.checks.clear();
