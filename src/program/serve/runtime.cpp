@@ -275,6 +275,13 @@ void Runtime::start_guard() {
     basalt::platform::HostMemory ready_hm;
     ready_avail = basalt::platform::host_available_memory(ready_hm) ? ready_hm.physical().available
                                                                     : basalt::platform::available_memory();
+    if (ready_hm.physical_available > 0) {   // (Windows) what a refused allocation is judged by later
+        const auto gib = [](uint64_t b) { return (double) b / 1073741824.0; };
+        basalt::log::info("basalt serve", "RAM %.2f GiB free, commit charge %.2f GiB free (RAM plus page file)%s", gib(ready_avail),
+                          gib(ready_hm.commit_available), ready_hm.commit_room > ready_hm.commit_available
+                              ? (", and the page file may grow by up to " + std::to_string((ready_hm.commit_room - ready_hm.commit_available) >> 30) +
+                                 " GiB").c_str() : "");
+    }
     {
         const basalt::platform::ProcessMemory pm = basalt::platform::process_memory();
         ready_footprint = (uint64_t) pm.footprint_mib << 20;
