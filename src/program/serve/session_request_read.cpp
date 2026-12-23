@@ -181,7 +181,7 @@ Flow SessionRequest::read_to(int64_t to) {
         sl.ids.assign(ids32.begin(), ids32.begin() + at);
         sl.cached = true;
         sl.partial = true;
-        sl.partial_from0 = read_from == 0 || resumed_from0;
+        sl.partial_begin = read_began();
         sl.partial_chunk = chunk_rows;
         sl.partial_prompt = ids32;
         sl.partial_imgs = runtime_.req_imgs;
@@ -214,7 +214,7 @@ Flow SessionRequest::read_to(int64_t to) {
     const bool one_part = to - at < rt_.session().prefill_between_min_rows();
     // the states a read keeps on its way (ModelSession::tail_kept) go to the conversation's checkpoints after each part: another
     // slot's window ends them
-    const int64_t fresh_from = std::max<int64_t>({read_from, root_at, 0});   // for ConversationCheckpoint::read_rows
+    const int64_t fresh_from = std::max<int64_t>({read_began(), root_at, 0});   // for ConversationCheckpoint::read_rows
     const auto save_kept = [&] {
         if (to != turn_at || runtime_.o.prompt_cache <= 0) return true;
         for (const int64_t k : rt_.session().tail_kept()) {
@@ -241,7 +241,7 @@ Flow SessionRequest::read_to(int64_t to) {
         if (runtime_.o.prompt_cache > 0 && turn_at > 0) {   // a model that keeps states inside a read (tail_kept)
             pr.tail_keep = runtime_.o.prompt_cache_tail;
             pr.tail_turn = turn_at;
-            pr.tail_from = std::max({read_from, root_at, pictures_end});   // never inside a picture
+            pr.tail_from = std::max({read_began(), root_at, pictures_end});   // never inside a picture
         }
     };
     // The running slots write on inside a chunk too, where the model can stop between its layers. A read that goes in chunks between their
@@ -567,7 +567,7 @@ bool SessionRequest::yield_admission() {
     sb.cvec = runtime_.cvec_cached;
     sb.cached = true;
     sb.partial = true;
-    sb.partial_from0 = read_from == 0 || resumed_from0;
+    sb.partial_begin = read_began();
     sb.partial_prompt = ids32;
     sb.partial_imgs = runtime_.req_imgs;
     for (const ConvCheckpoint& c : runtime_.checks) (void) Runtime::copy_check(c, sb.checks);

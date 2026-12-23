@@ -29,12 +29,13 @@ int g_fail = 0;
         if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_fail; } \
     } while (0)
 
-constexpr int32_t kEos = 2;
+constexpr int32_t kEos = 2, kTurn = 3;
 using Span = std::pair<int64_t, int64_t>;   // from, to
 using Spans = std::vector<Span>;
 
 struct Log {
     Spans parts;                      // the reader's calls
+    std::vector<int64_t> tail_from;   // [call] where the read counts its rows from for the states it keeps before the turn
     std::vector<int> turns;           // [call] how often a turn was offered
     std::vector<int> inside;          // [call] the writer's windows inside it
     std::vector<int> behind;          // [call] ... and after it, up to the next one
@@ -85,6 +86,7 @@ struct FakeSession final : basalt::model::ModelSession {
             return {};
         }
         log.parts.push_back({r.pos, r.pos + r.n_tokens});
+        log.tail_from.push_back(r.tail_from);
         log.turns.push_back(0), log.inside.push_back(0), log.behind.push_back(0);
         log.reading = true;
         for (int i = 0; i < steps; ++i) {
@@ -148,6 +150,7 @@ struct Harness {
         opts.conversation_cache_prefault_mib = 0;
         opts.suffix_draft = 0;
         opts.eos_ids = {kEos};
+        opts.turn_token = kTurn;
         started.model = std::make_unique<FakeModel>();
         auto r = std::make_unique<FakeSession>(log, false);
         reader = r.get();
@@ -169,9 +172,9 @@ struct Harness {
         }
     }
 
-    Flow read(int tokens) {
+    Flow read(int tokens, int turn = -1) {
         std::string ids = "1";
-        for (int i = 1; i < tokens; ++i) ids += "," + std::to_string(30 + i % 7);
+        for (int i = 1; i < tokens; ++i) ids += "," + std::to_string(i == turn ? kTurn : 30 + i % 7);
         rt->admit_slot = 0;
         rt->admit_max_new = 1;
         rt->line = "GEN 1 " + ids;
@@ -259,6 +262,19 @@ int main() {
         h.rt->in_lines = {"BSTOP 1"};
         CHECK(h.read(41) == Flow::next);
         CHECK(!h.rt->bs[1].active && h.log.windows == 0 && h.log.refused == 0);
+    }
+    {   // a read that gave way and goes on keeps the states of the read it was: its rows count from where it first began
+        Harness h(1);
+        h.reader->steps = 1, h.reader->asks = false;
+        h.rt->in_lines = {"BYIELD 0"};
+        CHECK(h.read(49, 46) == Flow::next);
+        CHECK(h.log.parts == Spans({{0, 16}}) && h.rt->bs[0].partial && h.rt->bs[0].ids.size() == 16);
+        h.rt->in_lines = {"BYIELD 0"};   // twice
+        CHECK(h.read(49, 46) == Flow::next);
+        CHECK(h.log.parts == Spans({{0, 16}, {16, 32}}) && h.rt->bs[0].partial && h.rt->bs[0].ids.size() == 32);
+        CHECK(h.read(49, 46) == Flow::next);
+        CHECK(h.log.parts.size() >= 3 && h.log.parts[2].first == 32);
+        for (const int64_t from : h.log.tail_from) CHECK(from == 0);
     }
     for (const int refused : {-1, 0, 1}) {   // a chunk beside the windows: nobody, the reader or the writer is refused an allocation
         Harness h(1);

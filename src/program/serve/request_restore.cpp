@@ -185,8 +185,8 @@ Flow Request::restore() {
     select_view();
 
     solo_moved = false;   // the solo session gave its cells to this request (hold_slot): it holds nothing after
-    own_partial = false;
-    own_partial_from0 = false;   // the slot holds a read that gave way (BYIELD)
+    own_partial = false;   // the slot holds a read that gave way (BYIELD)
+    own_partial_begin = 0;
     own_partial_chunk = 0;
     const auto same_partial = [&](const BSlot& slot) {
         return slot.partial && (slot.partial_prompt.empty() ||
@@ -210,7 +210,7 @@ Flow Request::restore() {
             runtime_.checks = std::move(sb.checks);
             if (!slot_draft_in(slot_b)) runtime_.live_ok = false;
             own_partial = same_partial(sb);
-            own_partial_from0 = sb.partial_from0;
+            own_partial_begin = sb.partial_begin;
             own_partial_chunk = sb.partial_chunk;
         }
         sb.cached = false;
@@ -227,7 +227,7 @@ Flow Request::restore() {
     if (runtime_.slot0_solo() && !in_slot && !runtime_.bs.empty() && runtime_.bs[0].cached && !runtime_.bs[0].active) {
         BSlot& s0 = runtime_.bs[0];
         own_partial = same_partial(s0);
-        own_partial_from0 = s0.partial_from0;
+        own_partial_begin = s0.partial_begin;
         own_partial_chunk = s0.partial_chunk;
         runtime_.live = std::move(s0.ids);
         runtime_.live_imgs = std::move(s0.imgs);
@@ -263,7 +263,7 @@ Flow Request::restore() {
     slot_source = -1;
     slot_tokens = 0;
     resumed_partial = false;
-    resumed_from0 = false;   // a prompt read parked in a slot (BYIELD) that had started at token 0
+    resumed_begin = -1;   // a prompt read parked in a slot (BYIELD): where it had started
     resumed_chunk = 0;    // its chunk, if it was read beside decoding slots: its first part's plan
     slot_ck = nullptr;   // the slot's checkpoint the prompt continues from (else its end)
     // A decoding slot's checkpoints are sources too: the K/V before a checkpoint never changes, so requests that
@@ -388,7 +388,7 @@ Flow Request::restore() {
     // a read that gave way in this slot, the same request again: on with it as if it had not stopped
     if (own_partial && from_live && !incoming && slot_source < 0) {
         resumed_partial = true;
-        resumed_from0 = own_partial_from0;
+        resumed_begin = own_partial_begin;
         resumed_chunk = own_partial_chunk;
     }
     // Reject the entire image before parking/overwriting the outgoing
@@ -439,7 +439,7 @@ Flow Request::restore() {
             // a read that gave way, the same request again (into its own slot): on with it - its segments and
             // checkpoints as if it had not stopped
             if (slot_ck == nullptr && runtime_.bs[(size_t) slot_source].partial && runtime_.admit_slot == slot_source) {
-                resumed_from0 = runtime_.bs[(size_t) slot_source].partial_from0;
+                resumed_begin = runtime_.bs[(size_t) slot_source].partial_begin;
                 resumed_chunk = runtime_.bs[(size_t) slot_source].partial_chunk;
                 for (const ConvCheckpoint& c : runtime_.bs[(size_t) slot_source].checks) (void) Runtime::copy_check(c, runtime_.checks);
                 runtime_.bs[(size_t) slot_source].partial = false;
