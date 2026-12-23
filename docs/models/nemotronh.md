@@ -73,8 +73,13 @@ request:
 | Emerald 1.2.0: 1 copying, 3 writing | 309-315 | 20-21 | 45-46 |
 | Emerald 1.2.0: 2 copying, 1 writing | 228-239 | 15 | 77-78 |
 
-The model's own editing is not exact, with prompt lookup or without. Asked for three one-line edits in each of two files, it
-changed one line too many in the first, and left out two edits and changed a comment in the second.
+The model's own editing is not exact, with prompt lookup or without. Asked for three one-line edits in each of two files, with thinking
+off, it changed one line too many in the first, and left out two edits and changed a comment in the second. NVIDIA's unrounded BF16
+model goes wrong at the same places: given the right file token by token, its likeliest token leaves it once in the first file and three
+times in the second, and the engine's leaves it at the same four places. With thinking on, which is the default, four edit tasks came
+back with every edit that was asked for; two files were exact, and in the other two the model also changed a comment or a help text
+that went with the edit. With thinking off, one of the same four was exact, and two lacked edits. Files with a word renamed
+throughout were not exact either way.
 
 `--gpu-wait lazy` lets the host thread sleep through most of a window: 0.36 to 0.38 CPU cores while decoding instead of 1.08, at the
 same speed.
@@ -88,14 +93,44 @@ the server keeps thinking on for a request that offers tools ([API](../api.md));
 
 ## Quality
 
-Against NVIDIA's BF16 checkpoint (a forward pass over it in FP32), over the whole vocabulary at 1,758 positions of 12 texts of
-at most 161 tokens, decoded on the RTX Spark N1X (16-token windows and one-token decode give the same bits):
+Against NVIDIA's BF16 checkpoint (a forward pass over it in FP32, a layer at a time), over the whole vocabulary, on the RTX Spark N1X with
+`--kv fp16`: each text's first part read by the prompt path, as a request's is, and the rest through 16-token decode windows.
 
-| `--kv` | mean KLD | standard error, over positions / over texts | same top-1 | paired against `fp16` |
-|---|---:|---:|---:|---:|
-| `fp16` | 0.0883 | 0.0059 / 0.022 | 86.8% | |
-| `int8` | 0.0869 | 0.0055 / 0.021 | 86.8% | -0.0014 +- 0.0012 |
-| `fp8` | 0.1019 | 0.0066 / 0.022 | 86.1% | +0.0136 +- 0.0025 |
+| Text | Texts, tokens each | Rows | mean KLD | same top-1 |
+|---|---|---:|---:|---:|
+| Files returned with edits (the right file) | 4 of 4,685-6,046 | 10,498 | 0.0003 | 100.0% |
+| Replies the pack wrote: essay, code, table, JSON | 4 of 343-1,342 | 3,213 | 0.019 | 97.1% |
+| Source code | 2 of 4,096 and 16,384 | 6,142 | 0.069 | 90.7% |
+| Prose and documentation | 3 of 2,048-16,384 | 7,165 | 0.108 | 82.7% |
 
-The texts are few and short: longer contexts were not measured, and the figures do not compare with the
-[quality suite's](../precision/quality-suite.md) of the other models.
+- The loss does not grow with depth: over 16,384 tokens it is as large at the end as at the start, in prose and in code.
+- `--kv int8` is as good as `fp16` on the same rows (-0.0016 +- 0.0013). `fp8` was measured on short texts only: +0.0136 +- 0.0025.
+- 1.2.0 stated 0.088 and 86.8%, from 1,758 positions of 12 texts of at most 161 tokens. Most of those were pieces of plain text, where every
+  model is unsure of the next word. The same measurement gives the same numbers today.
+- The replies were written by the pack itself, which flatters it, and none of this compares with the [quality suite](../precision/quality-suite.md) of the
+  other models, whose replies the BF16 model wrote.
+
+Where the loss comes from, each part rounded alone in the FP32 reference (10,387 rows of six of these texts; the parts do not add up):
+
+| Rounded | mean KLD |
+|---|---:|
+| Everything, as in the pack | 0.044 |
+| Routed experts, NVFP4 | 0.036 |
+| Mamba-2 projections, FP8 | 0.010 |
+| Shared experts, FP8 | 0.005 |
+| Attention projections, FP8 | 0.005 |
+| Output head, FP8 | 0.002 |
+| Activations of the decode windows (int8, BF16), weights unrounded | 0.003 |
+| For comparison: the model run in BF16 throughout instead of FP32 | 0.003 |
+
+- The engine adds nothing of its own: on these rows its decode windows are within 0.009 KLD of the pack's weights computed in FP32 with the
+  same rounding of activations. The user's part of a chat, which no model writes, reacts far more to any rounding: on the 3,103 tokens of
+  an edit request BF16 instead of FP32 already costs 0.065, the pack 0.20 to 0.21 and the engine 0.22.
+- The prompt path rounds the dense products' activations to 8 bits a row. On plain text that adds 0.016 (prose) and 0.004 (code) to the rows after
+  the prompt, on the edits and replies nothing. The same rounding in the FP32 reference gives the same loss, so it is the price of the format.
+- One of the 2,944 experts, number 108 of layer 6, causes 40 to 50% of the loss on plain text that does not start with the chat
+  template. Its error on the first tokens of a text stays with the whole text. Rounded again against the inputs it sees (same format and
+  size), it brings prose, documentation and Python code from 0.078 to 0.042 and from 85.7% to 89.4%, in the FP32 reference (10,240
+  tokens). Chat replies do not change (0.032 and 0.034). The pack still has the old rounding.
+- FP8 instead of NVFP4 for the experts of the first six expert layers (3.2 GiB more) would bring replies and prose in a chat
+  from 0.047 to 0.040.
