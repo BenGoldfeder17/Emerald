@@ -5,8 +5,8 @@ You need: an RTX Spark (N1X) laptop with Windows 11 on Arm, a current NVIDIA
 driver (616.41 or newer), an internet connection, and free disk space for the
 model(s) you pick. The GPU uses a share of the laptop's memory, set in the BIOS or
 the NVIDIA Control Panel. Qwen4 and Cascade-3 start from a share of 12 GB, Mistral 5
-from 16 GB and Muse from 24 GB; below 24 to 32 GB they are slower or get a smaller
-context. The menu says so when a model does not fit yours, and the installer asks
+from 16 GB, Muse from 24 GB and Qwen3.8-27B from 30 GB; below 24 to 35 GB they are
+slower or get a smaller context. The menu says so when a model does not fit yours, and the installer asks
 before it downloads such a model.
 
 1. Unzip the Emerald download somewhere you want to keep it (for example
