@@ -177,7 +177,7 @@ void run(const std::string& path) {
         std::mt19937 rng(5);
         while (!stop) {
             if (rng() % 3 == 0) {
-                table.loan()->want(1, true);
+                table.loan()->want(1, basalt::core::LentAsk::Refused);
                 ++gone;
             } else if (table.loan()->fill_next()) ++came;
         }

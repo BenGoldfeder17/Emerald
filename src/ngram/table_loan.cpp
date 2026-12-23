@@ -81,14 +81,15 @@ void TableLoan::give_back(uint64_t bytes) {
     gave_at_ = Clock::now();
 }
 
-void TableLoan::want(uint64_t bytes, bool refused) {
+void TableLoan::want(uint64_t bytes, core::LentAsk how) {
     const std::lock_guard<std::mutex> lk(take_mu_);
     if (from_ == bytes_) return;
-    const int64_t need = (int64_t) (bytes + o_.keep);
+    const bool refused = how == core::LentAsk::Refused;
+    const int64_t need = (int64_t) (bytes + o_.keep), taken = how == core::LentAsk::Ready ? 0 : (int64_t) bytes;
     const Clock::time_point t0 = Clock::now();
     if (!refused) {
         if (t0 - room_at_ < kReadingAge && room_ >= need) {
-            room_ -= (int64_t) bytes;
+            room_ -= taken;
             return;
         }
         // The driver counts an allocation only once the device has caught up: a reading that is not far above the need is
@@ -100,14 +101,14 @@ void TableLoan::want(uint64_t bytes, bool refused) {
         }
         room_at_ = Clock::now();
         if (room_ >= need) {
-            room_ -= (int64_t) bytes;
+            room_ -= taken;
             return;
         }
     }
     const uint64_t before = bytes_ - from_;
     give_back((refused ? bytes : (uint64_t) (need - room_)) + o_.slack);
     const uint64_t gave = before - (bytes_ - from_);
-    room_ = (refused ? 0 : room_) + (int64_t) gave - (int64_t) bytes;
+    room_ = (refused ? 0 : room_) + (int64_t) gave - taken;
     room_at_ = Clock::now();
     basalt::log::info("basalt ple", "the n-gram table gave %.2f GiB of GPU memory back in %.1f ms: %.2f of its %.2f GiB stay "
                       "there, the rest is read from the SSD", gib(gave),
@@ -154,6 +155,11 @@ void TableLoan::run() {
     Clock::time_point began{};
     uint64_t had = 0;
     for (;;) {
+        {   // a prompt's reads have the SSD to themselves (its chunks compute between them)
+            std::unique_lock<std::mutex> lk(run_mu_);
+            while (!stop_ && fetching_.load() > 0) run_cv_.wait_for(lk, std::chrono::milliseconds(5));
+            if (stop_) return;
+        }
         const Clock::time_point t0 = Clock::now();
         const uint64_t before = held_bytes();
         const bool more = fill_next();
@@ -175,10 +181,10 @@ void TableLoan::run() {
             lk.lock();
             run_cv_.wait_for(lk, kLook, [this] { return stop_; });
         } else {
-            // beside running requests a quarter of the time: the SSD and the memory bus are theirs first
+            // beside running requests half of the time: the SSD and the memory bus are theirs first
             const auto idle = t1.time_since_epoch().count() - read_at_ns_.load(std::memory_order_relaxed);
             if (idle < std::chrono::duration_cast<Clock::duration>(kActive).count())
-                run_cv_.wait_for(lk, std::min<Clock::duration>(3 * (t1 - t0), std::chrono::milliseconds(200)), [this] { return stop_; });
+                run_cv_.wait_for(lk, std::min<Clock::duration>(t1 - t0, std::chrono::milliseconds(100)), [this] { return stop_; });
         }
         if (stop_) return;
     }

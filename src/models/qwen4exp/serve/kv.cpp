@@ -647,6 +647,7 @@ bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_
             return false;
         };
         if (add <= std::max<int64_t>(0, room) && !driver_oom) {
+            if (sd.idx == 0) basalt::core::device_memory_expected((uint64_t) add);
             if (basalt::core::session_kv_map(s, cells, e)) {
                 kv_mapped_at = std::chrono::steady_clock::now();
                 break;

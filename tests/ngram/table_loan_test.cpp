@@ -13,6 +13,7 @@
 #include <vector>
 
 namespace {
+using basalt::core::LentAsk;
 using basalt::ngram::LoanOps;
 using basalt::ngram::LoanOptions;
 using basalt::ngram::TableLoan;
@@ -92,10 +93,10 @@ void leaves_the_margin() {
     TableLoan loan(kRows, kRow, options(), f.ops());
     while (loan.fill_next()) {}
     check("filled down to the margin", f.free >= 6 * (int64_t) MiB && f.free < 7 * (int64_t) MiB && loan.first_row() == row_at(8 * MiB));
-    loan.want(MiB, false);
+    loan.want(MiB, LentAsk::Take);
     check("a take the margin covers takes nothing back", f.dropped.empty());
     f.free -= (int64_t) MiB;
-    loan.want(4 * MiB, false);   // 5.x free, 4 taken, 4 stay: 3 lack, and the slack
+    loan.want(4 * MiB, LentAsk::Take);   // 5.x free, 4 taken, 4 stay: 3 lack, and the slack
     f.free -= 4 * (int64_t) MiB;
     check("a larger one takes the lowest pieces, all that are there", f.dropped == std::vector<uint64_t>({8 * MiB, 9 * MiB, 10 * MiB}));
     check("and the rows are the SSD's again", loan.first_row() == kRows && loan.held_bytes() == 0 && f.lent == 0);
@@ -108,7 +109,7 @@ void gives_in_pieces() {
     while (loan.fill_next()) {}
     check("the whole table with 6 MiB left", loan.full());
     const int settled = f.settled;
-    loan.want(3 * MiB, false);
+    loan.want(3 * MiB, LentAsk::Take);
     f.free -= 3 * (int64_t) MiB;
     check("one MiB short: two pieces go, the first ones", f.dropped == std::vector<uint64_t>({0, MiB}) && loan.first_row() == row_at(2 * MiB));
     check("the device was waited for", f.settled > settled);
@@ -116,8 +117,36 @@ void gives_in_pieces() {
     check("no filling back into the slack", !loan.fill_next());
     f.free += 3 * (int64_t) MiB;
     check("filled again once memory is free", loan.fill_next() && loan.fill_next() && loan.full());
-    loan.want(2 * MiB, true);
+    loan.want(2 * MiB, LentAsk::Refused);
     check("a refused take gives whatever is free", f.dropped.size() == 5 && loan.first_row() == row_at(3 * MiB));
+}
+
+void said_ahead() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    while (loan.fill_next()) {}   // 6 MiB left
+    loan.want(5 * MiB, LentAsk::Ready);
+    const size_t given = f.dropped.size();
+    for (int i = 0; i < 5; ++i) {
+        loan.want(MiB, LentAsk::Take);
+        f.free -= (int64_t) MiB;
+    }
+    check("a take said ahead is given back once, not a part at a time", given > 0 && f.dropped.size() == given && f.free >= 4 * (int64_t) MiB);
+}
+
+void waits_for_a_prompt() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    TableLoan loan(kRows, kRow, options(), f.ops());
+    {
+        const TableLoan::Fetching fetching(loan);
+        loan.start();
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        check("nothing is filled while a prompt reads from the SSD", f.filled.empty());
+    }
+    for (int i = 0; i < 200 && !loan.full(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    check("and it is afterwards", loan.full());
 }
 
 void a_take_during_a_fill() {
@@ -127,7 +156,7 @@ void a_take_during_a_fill() {
     for (int i = 0; i < 3; ++i) loan.fill_next();   // from 8 MiB on
     f.while_filling = [&] {
         f.free = 4 * (int64_t) MiB;
-        loan.want(MiB, false);   // two pieces: 8 and 9
+        loan.want(MiB, LentAsk::Take);   // two pieces: 8 and 9
         f.while_filling = nullptr;
     };
     check("the piece being filled is given back too", !loan.fill_next());
@@ -146,7 +175,7 @@ void readers_come_first() {
     std::atomic<bool> done{false};
     auto hold = loan.reading();
     std::thread taker([&] {
-        loan.want(8 * MiB, false);
+        loan.want(8 * MiB, LentAsk::Take);
         done = true;
     });
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -169,7 +198,7 @@ void the_engines_way() {
     basalt::core::LentMemory& m = basalt::core::LentMemory::get();
     static uint64_t asked = 0;
     int self = 0;
-    m.set_holder([](void*, uint64_t b, bool) { asked += b; }, &self);
+    m.set_holder([](void*, uint64_t b, LentAsk) { asked += b; }, &self);
     basalt::core::device_memory_wanted(7);
     check("nobody is asked while nothing is held", asked == 0);
     m.add(100);
@@ -200,6 +229,8 @@ int main() {
     fills_from_the_end();
     leaves_the_margin();
     gives_in_pieces();
+    said_ahead();
+    waits_for_a_prompt();
     a_take_during_a_fill();
     readers_come_first();
     the_rows_left();

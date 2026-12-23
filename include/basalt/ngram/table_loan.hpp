@@ -15,6 +15,8 @@
 // The device's part is behind LoanOps, so the rules are tested without one (tests/ngram/table_loan_test.cpp).
 #pragma once
 
+#include "basalt/core/lent_memory.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -44,7 +46,7 @@ struct LoanOps {
 struct LoanOptions {
     uint64_t piece = 64ull << 20;
     uint64_t keep = 1ull << 30;       ///< stays free on the device beside the loan
-    uint64_t slack = 256ull << 20;    ///< given back beyond what a take lacks, so the next small one finds it
+    uint64_t slack = 128ull << 20;    ///< given back beyond what a take lacks, so the next small one finds it
     double calm_s = 3.0;              ///< after memory was taken back, nothing is filled for so long
 };
 
@@ -74,7 +76,16 @@ public:
 
     /// Someone takes `bytes` of device memory next: gives back what that and `keep` lack.  Any thread that has no work of
     /// its own waiting for the host.
-    void want(uint64_t bytes, bool refused);
+    void want(uint64_t bytes, core::LentAsk how);
+
+    /// While one lives, a prompt's rows are read from the SSD: the thread fills nothing meanwhile.
+    struct Fetching {
+        TableLoan& loan;
+        explicit Fetching(TableLoan& l) : loan(l) { ++loan.fetching_; }
+        ~Fetching() { --loan.fetching_; }
+        Fetching(const Fetching&) = delete;
+        Fetching& operator=(const Fetching&) = delete;
+    };
 
     /// Fills the next piece when the device has room for it.  The thread's step; a test calls it itself.
     bool fill_next();
@@ -95,6 +106,7 @@ private:
     std::atomic<uint32_t> first_row_;
     std::atomic<uint64_t> held_{0};
     std::atomic<int64_t> read_at_ns_{0};         // the last reader
+    std::atomic<int> fetching_{0};
 
     std::mutex take_mu_;                         // guards what follows: one taker, or the filler between two pieces
     uint64_t from_;                              // held: [from_, bytes_), whole pieces

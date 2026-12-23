@@ -17,11 +17,17 @@
 
 namespace basalt::core {
 
+/// How memory is wanted.
+enum class LentAsk {
+    Take,      ///< it is taken next
+    Ready,     ///< that much is taken soon, in parts that ask again each: one give-back instead of one a part
+    Refused,   ///< the driver just said it has none, whatever it reports as free
+};
+
 class LentMemory {
 public:
-    /// Gives back what is needed for `bytes` more to be taken.  `refused`: the driver just said it has no memory for them,
-    /// whatever it reports as free.  Returns once the memory is the device's again.
-    using Give = void (*)(void* self, uint64_t bytes, bool refused);
+    /// Gives back what is needed for `bytes` more to be taken.  Returns once the memory is the device's again.
+    using Give = void (*)(void* self, uint64_t bytes, LentAsk how);
 
     static LentMemory& get() {
         static LentMemory m;
@@ -43,10 +49,10 @@ public:
     void add(uint64_t b) { bytes_.fetch_add(b); }
     void sub(uint64_t b) { bytes_.fetch_sub(b); }
 
-    void wanted(uint64_t b, bool refused) {
+    void wanted(uint64_t b, LentAsk how) {
         if (bytes() == 0 || own()) return;
         const std::lock_guard<std::mutex> lk(mu_);
-        if (give_ != nullptr) give_(self_, b, refused);
+        if (give_ != nullptr) give_(self_, b, how);
     }
     /// While one lives, this thread's own takes are the holder's and ask nobody.
     struct Own {
@@ -67,6 +73,8 @@ private:
 };
 
 /// `bytes` of device memory are about to be taken on the current device.
-inline void device_memory_wanted(uint64_t bytes) { LentMemory::get().wanted(bytes, false); }
+inline void device_memory_wanted(uint64_t bytes) { LentMemory::get().wanted(bytes, LentAsk::Take); }
+/// They are about to be taken in parts, each of which says so itself.
+inline void device_memory_expected(uint64_t bytes) { LentMemory::get().wanted(bytes, LentAsk::Ready); }
 
 }  // namespace basalt::core

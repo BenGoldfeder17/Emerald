@@ -105,7 +105,7 @@ struct Card {
 struct Loan : ngram::TableLoan {
     Loan(uint64_t n_rows, uint32_t row_bytes, const ngram::LoanOptions& o, std::shared_ptr<Card> c)
         : ngram::TableLoan(n_rows, row_bytes, o, ops(c)), card(std::move(c)) {
-        core::LentMemory::get().set_holder([](void* self, uint64_t bytes, bool refused) { static_cast<Loan*>(self)->want(bytes, refused); }, this);
+        core::LentMemory::get().set_holder([](void* self, uint64_t bytes, core::LentAsk how) { static_cast<Loan*>(self)->want(bytes, how); }, this);
     }
     ~Loan() { core::LentMemory::get().clear_holder(this); }
 

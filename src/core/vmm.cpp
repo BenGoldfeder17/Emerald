@@ -69,7 +69,7 @@ CUresult create_wanted(CUmemGenericAllocationHandle* h, uint64_t bytes, int dev)
     device_memory_wanted(bytes);
     const CUresult r = fns().create(h, (size_t) bytes, &prop, 0);
     if (r != CUDA_ERROR_OUT_OF_MEMORY || LentMemory::get().bytes() == 0) return r;
-    LentMemory::get().wanted(bytes, true);
+    LentMemory::get().wanted(bytes, LentAsk::Refused);
     return fns().create(h, (size_t) bytes, &prop, 0);
 }
 }  // namespace

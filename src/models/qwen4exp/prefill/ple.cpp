@@ -126,6 +126,7 @@ bool Prefill::Run::ple_gather_left(int64_t a, int64_t b, uint32_t first, int buf
     const size_t n = basalt::ngram::TableLoan::below(m.ple_rows[buf].data() + a * H, ids.size(), first, ids.data());
     if (n == 0) return true;
     left += n;
+    const basalt::ngram::TableLoan::Fetching fetching(*ple_loan);
     return ss.ple.table->gather_packed(ids.data(), (size_t) (b - a), m.ple_host[buf] + (size_t) a * H * ple_packed.row_bytes, e);
 }
 
