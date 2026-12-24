@@ -32,7 +32,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="screen-stays-on"></a>The screen stays on while a model is loaded
 - **Affects:** all models, also on battery
-- **What happens:** with the screen off, the driver moves GPU memory away and a running engine stalls, so Emerald asks Windows to keep the screen on. A new configuration unloads the model after 30 minutes without a request, so that the screen can turn off; that it then does was not tested. If you unzip this version over the folder of 1.2.0, the installer keeps your configuration, and the model stays loaded. The next request loads the model again: with Muse the first word then took 7 to 10 seconds, and Qwen4 needed 15.7 seconds to load.
+- **What happens:** with the screen off, the driver moves GPU memory away and a running engine stalls, so Emerald asks Windows to keep the screen on. A new configuration unloads the model after 30 minutes without a request, so that the screen can turn off; that it then does was not tested. If you unzip this version over the folder of 1.2.0, the installer keeps your configuration, and the model stays loaded. The next request loads the model again: with Muse the first word then took 7 to 10 seconds, and Qwen4 needed 11 to 16 seconds to load.
 - **Until then:** to change the time, open Terminal in the Emerald folder, run `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleMinutes 30` with your number of minutes (0 keeps the model loaded), then stop and start Emerald.
 
 ### <a id="qwen4-document-reread"></a>Qwen4 sometimes reads a document again when a new chat asks about it
