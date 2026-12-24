@@ -72,7 +72,7 @@
 .since__foot { display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: var(--s4) var(--s5); margin-top: var(--s5); }
 .since__foot > * { grid-column: 2; max-width: 68ch; }
 
-/* The chart: a table with one bar a cell, all four columns on one scale, 0 to 900 tok/s. The last 40px of a cell are room for the value. */
+/* The chart: a table with one bar a cell, all four columns on one scale, 0 to 1,000 tok/s. The last 40px of a cell are room for the value. */
 .chart { table-layout: fixed; }
 .chart caption { padding-bottom: var(--s5); text-align: left; color: var(--soft); font-size: var(--small); }
 .chart th, .chart td, .chart tbody tr:last-child > * { border: 0; }
@@ -81,7 +81,7 @@
 .chart tbody th { padding-block: 0; vertical-align: middle; line-height: 1.3; }
 .chart td { height: 52px; padding: 0 var(--s5) 0 0; vertical-align: middle; }
 .chart td > span { display: flex; align-items: center; gap: 8px; height: 52px; border-left: 1px solid var(--line); }
-.chart td > span::before { content: ""; flex: none; width: calc((100% - 40px) * var(--v) / 900); height: 20px; background: var(--data); }
+.chart td > span::before { content: ""; flex: none; width: calc((100% - 40px) * var(--v) / 1000); height: 20px; background: var(--data); }
 #all-figures { margin: var(--s8) 0 var(--s4); }
 
 /* Models: one row each */
