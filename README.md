@@ -501,8 +501,8 @@ Figures marked "during development" come from the builds of the single changes, 
 - The GPU computes the experts that lie in Windows' memory, so writing takes about @@M5_CORES@@ CPU cores instead of 12, and an
   expert that changes its place no longer changes the text. A chat that is continued, or a second question about a document, can
   still be worded differently than a read from the start ([details](docs/known-issues.md#mistral5-repeat)).
-- Other replies go on writing while a prompt is read: beside a 62,020-token prompt the longest pause of two replies was 0.8 s,
-  and 10.1 before this change; that prompt's answer began after 44 s instead of 53 (one run each, during development).
+- Other replies go on writing while a prompt is read: beside a 62,020-token prompt the longest pause of two replies was 0.7
+  to 0.8 s, and 10.1 before this change; that prompt's own answer began after 44 to 54 s.
 
 **Qwen4-35B-A3B**
 - A new chat about the same document goes on from a state saved near the end of the first message. This works for messages of

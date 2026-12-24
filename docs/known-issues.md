@@ -52,7 +52,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-pauses"></a>Mistral 5: running replies slow down while another prompt is read
 - **Affects:** Mistral 5 with several requests at once
-- **What happens:** while a prompt is read, the other replies write at a tenth to a third of their speed, with pauses of up to about a second. In a test with 62,000 tokens and two replies, the prompt's own answer began after 44 seconds instead of 29 alone. A new short request waits until a part of up to 32,768 tokens is read, about 20 seconds.
+- **What happens:** while a prompt is read, the other replies write at a tenth to a third of their speed, with pauses of up to about a second. In a test with 62,000 tokens and two replies, the prompt's own answer began after 44 to 54 seconds instead of 29 alone. A new short request waits until a part of up to 32,768 tokens is read, about 20 seconds.
 - **Until then:** send long prompts when nothing else is running, or use Qwen4 for several requests at once.
 
 ### <a id="mistral5-repeat"></a>Mistral 5 can word an answer differently when it has read part of the prompt before

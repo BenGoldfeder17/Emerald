@@ -604,7 +604,7 @@ Scenario "deskdive-model-choice" {
     $t = Get-Toml
     Check "-DeskDiveModel mistral5 is followed, with a longer timeout" ($t -match "(?m)^model = `"Mistral-5-Nano-Preview`"" -and $t -match "(?ms)^\[providers\.emerald\][^\[]*^timeout_secs = 120")
     Check "it sees, with the smaller RAM tier, and is the home model" ((Get-Entry "mistral5").vision -eq "dynamic" -and (Get-Entry "mistral5").'resident-budget-gib' -eq 2 -and (Get-Cfg).server.'home-model' -eq "Mistral-5-Nano-Preview")
-    Check "the text says that Mistral 5 is slow here" ($text -match "still think" -and $text -match "4 to 7 s")
+    Check "the text says that Mistral 5 is slow here" ($text -match "still think" -and $text -match "5 to 8 s")
     Install @("-SkipModel", "-DeskDiveModel", "cascade3", "-NonInteractive")
     Check "a model that cannot see is refused" ($code -ne 0)
 }
