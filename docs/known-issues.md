@@ -42,12 +42,12 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-new-text"></a>Mistral 5 needs some seconds before it answers new text
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** the first word comes after about @@M5_FIRST_620@@ seconds for 600 to 1,000 tokens, @@M5_FIRST_2000@@ for 2,000, @@M5_FIRST_8400@@ for 8,500 and @@M5_FIRST_57000@@ for 57,000, because about half of the model is read from RAM and the SSD. Another question about the same document in a new chat takes @@M5_SECOND@@ seconds when it is short (under 64 tokens), and about 3 when it is longer.
+- **What happens:** the first word comes after about 4.3 seconds for 600 to 1,000 tokens, 4.8 for 2,000, 7.8 for 8,500 and 27.6 for 57,000, because about half of the model is read from RAM and the SSD. Another question about the same document in a new chat takes 1 to 3 seconds when it is short (under 64 tokens), and about 3 when it is longer.
 - **Until then:** ask further questions in the same chat. For prompts that change often, use another model.
 
 ### <a id="mistral5-pictures"></a>Mistral 5 needs some seconds for each picture
 - **Affects:** Mistral 5 with image input or DeskDive
-- **What happens:** a new picture of 1,024 x 640 takes @@M5_PICTURE_SMALL@@ seconds to the first word, one of 1,920 x 1,200 takes @@M5_PICTURE_LARGE@@. The first request after a start, with a long system prompt and a picture, takes @@M5_PICTURE_FIRST@@.
+- **What happens:** a new picture of 1,024 x 640 takes 5.1 to 6.4 seconds to the first word, one of 1,920 x 1,200 takes 6.3 to 6.7. The first request after a start, with a long system prompt and a picture, takes 9.
 - **Until then:** use Qwen4 for pictures and for DeskDive (`-DeskDiveModel qwen4`).
 
 ### <a id="mistral5-pauses"></a>Mistral 5: running replies slow down while another prompt is read
@@ -62,7 +62,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-cpu"></a>Mistral 5 leaves little memory free
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** free Windows memory fell to between 4.6 and 5.4 GiB in our tests, and another large program can make a request wait. While it writes, Mistral 5 uses about @@M5_CORES@@ CPU cores; the other models use less than one.
+- **What happens:** free Windows memory fell to between 4.6 and 5.4 GiB in our tests, and another large program can make a request wait. While it writes, Mistral 5 uses about 3 CPU cores; the other models use less than one.
 - **Until then:** close large programs first, and leave image input off if you do not need it.
 
 ### <a id="cascade3-edits"></a>Cascade-3 does not always return an edited file exactly
@@ -82,12 +82,12 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="muse-long-reads"></a>Muse needs minutes to read very long documents
 - **Affects:** Muse, above all with 1M context
-- **What happens:** a first read of 66,000 tokens takes 27 seconds and one of 190,000 takes 112, or 138 with the 1M setup, which reads more precisely. @@MUSE_900K@@ A follow-up in the same conversation starts after less than a second at 190,000 tokens.
+- **What happens:** a first read of 66,000 tokens takes 27 seconds and one of 190,000 takes 112, or 138 with the 1M setup, which reads more precisely. One of 840,905 tokens took 23 minutes. A follow-up in the same conversation starts after less than a second at 190,000 tokens.
 - **Until then:** use Qwen4 for very long documents: 949,417 tokens in 206 seconds.
 
 ### <a id="long-contexts"></a>Two conversations near 1M tokens fill the GPU memory
 - **Affects:** Qwen4 with the 1M setting on a 64 GB laptop
-- **What happens:** we read two conversations of 949,417 tokens, and both answered at once, together with a third request. GPU memory was full then, so about 3% of the model moved to Windows' memory, where the CPU calculates it. The CPU rounds differently: a reply at temperature 0 had other words than without the two long conversations. @@LONG_MUSE@@
+- **What happens:** we read two conversations of 949,417 tokens, and both answered at once, together with a third request. GPU memory was full then, so about 3% of the model moved to Windows' memory, where the CPU calculates it. The CPU rounds differently: a reply at temperature 0 had other words than without the two long conversations. On Muse two conversations of 840,905 tokens fitted: each took 23 minutes to read, and all replies kept their words.
 - **Until then:** nothing fails, so nothing has to be done. For the same words every time, keep one such conversation at a time.
 
 ### <a id="muse-off"></a>Muse without thinking is weaker on problems with several steps
@@ -102,7 +102,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="one-model"></a>With several models installed, one is loaded at a time
 - **Affects:** servers with more than one model
-- **What happens:** a request for another model waits @@SWAP@@ seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
+- **What happens:** a request for another model waits 7 to 17 seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
 - **Until then:** make the model you use most the home model (`-HomeModel qwen4`) and send requests for one model together.
 
 ### <a id="port-8080"></a>If another program takes Emerald's port after the installation, Emerald does not start
@@ -135,12 +135,12 @@ It may work. We have not seen it.
 
 ### <a id="deskdive"></a>DeskDive controlling a desktop
 - **Affects:** DeskDive with every model
-- **What happens:** its self-check and its connection to Emerald were tested, but no click or keystroke. What each mode asks you to confirm was read in its source; in the mode `standard` it does not ask before a click aimed by position on the screen.@@DESKDIVE_RESULT@@
+- **What happens:** its self-check and its connection to Emerald were tested, but no click or keystroke. What each mode asks you to confirm was read in its source; in the mode `standard` it does not ask before a click aimed by position on the screen.
 - **Until then:** keep the mode the installer sets (`step_confirm`: every action waits for you), and try it first where nothing important is open. Esc twice stops it.
 
 ### <a id="other-laptops"></a>Laptops other than our test laptop
 - **Affects:** N1X laptops with 32, 96 or 128 GB, and other GPU shares
-- **What happens:** all figures of 1.3.0 come from one HP OmniBook X 14 with 64 GB. Smaller GPU shares, down to 12 GB, were only imitated on it. From a share of 48 GB, or 40 GB of RAM beside it, the installer sets more conversations at once and larger caches; these numbers were worked out, not tried.@@OTHER_LAPTOPS_RESULT@@
+- **What happens:** all figures of 1.3.0 come from one HP OmniBook X 14 with 64 GB. Smaller GPU shares, down to 12 GB, were only imitated on it. From a share of 48 GB, or 40 GB of RAM beside it, the installer sets more conversations at once and larger caches; these numbers were worked out, not tried.
 - **Until then:** if a model does not start or Windows runs short of RAM, lower `max-running` or `conversation-cache-mib` in `basalt_config.json`; the installer keeps your changes. Your [benchmark run](https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks) helps.
 
 ### <a id="company-networks"></a>Installing on a company network
@@ -155,4 +155,4 @@ It may work. We have not seen it.
 
 ### <a id="accuracy"></a>Accuracy on very long texts, and of tool calls
 - **Affects:** all models; most of all Cascade-3
-- **What happens:** the published accuracy comes from conversations of up to about 31,000 tokens, Cascade-3's from 13 texts of up to 16,384. Its figures do not compare with those of the other models, which come from a larger test. @@TOOL_CALLS@@
+- **What happens:** the published accuracy comes from conversations of up to about 31,000 tokens, Cascade-3's from 13 texts of up to 16,384. Its figures do not compare with those of the other models, which come from a larger test. We sent 58 requests with tools to each of the six models, once with its usual thinking and once with thinking turned off. Every call was valid, and 55 to 58 of the 58 requests got exactly the right calls. Longer work with many tool calls in a row was not measured.
