@@ -142,7 +142,9 @@ class Doctor(Base):
 
 
 class Moment(unittest.TestCase):
-    """Two checks at the same instant, or a program that is just ending: the port is taken, and nobody has it at the next look."""
+    """Two checks at the same instant, or a program that is just ending: the port is taken, and nobody has it at the next look.
+
+    Only the module's own `time` is replaced: a thread another test left behind (the one that follows a log) sleeps too, and would be counted."""
 
     @contextlib.contextmanager
     def tried_for(self, seconds):
@@ -167,16 +169,16 @@ class Moment(unittest.TestCase):
             self.check(port)
 
     def test_one_that_stays_taken_is_refused_soon(self):
-        with self.tried_for(30) as port, mock.patch.object(ports.time, "sleep") as pause:
+        with self.tried_for(30) as port, mock.patch.object(ports, "time") as clock:
             with self.assertRaises(ports.PortRefused):
                 self.check(port)
-        self.assertEqual(sum(c.args[0] for c in pause.call_args_list), ports.TAKEN_LOOKS * ports.TAKEN_PAUSE)
+        self.assertEqual(sum(c.args[0] for c in clock.sleep.call_args_list), ports.TAKEN_LOOKS * ports.TAKEN_PAUSE)
 
     def test_a_program_that_has_it_is_named_at_once(self):
-        with taken() as port, mock.patch.object(ports.time, "sleep") as pause:
+        with taken() as port, mock.patch.object(ports, "time") as clock:
             with self.assertRaisesRegex(ports.PortRefused, "in use by"):
                 self.check(port)
-        pause.assert_not_called()
+        clock.sleep.assert_not_called()
 
 
 class Holder(unittest.TestCase):
