@@ -17,6 +17,11 @@ Faults with a clear next step.
 - **What happens:** a conversation of that size is too large for the queue that writes to the disk, so it is dropped when another one needs its place. The next question reads all of it again: 241 seconds for 246,000 tokens.
 - **Until then:** keep one long conversation at a time with this model, or use Qwen4 for them.
 
+### <a id="thinking-temperature"></a>`thinking_temperature` also reaches the first words of the answer
+- **Affects:** requests that set `thinking_temperature`, on Muse, Mistral 5 and Qwen3.8-27B; on Cascade-3 only read in the code
+- **What happens:** this setting gives the thinking a temperature of its own. The change to the answer's temperature comes some words late. A one-line answer of Mistral 5 was the same for six seeds at an answer temperature of 2.5, because all of it still had the temperature of the thinking.
+- **Until then:** leave `thinking_temperature` out, or give it the same value as `temperature`.
+
 ## Limits for now
 How this version works. Some of it will get better, some comes with the model or the laptop.
 
