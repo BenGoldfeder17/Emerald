@@ -2,6 +2,7 @@
 #pragma once
 
 #include "basalt/core/model_file.hpp"
+#include "basalt/core/pack_before.hpp"
 #include "basalt/models/nemotronh/kernels.hpp"
 
 #include <cstdint>
@@ -76,6 +77,9 @@ struct Pack {
 
 /// meta.dflash2's shape into g.draft (left empty when the pack has no drafter); false with `err` for one the engine does not run.
 bool read_draft_geometry(const core::Json& meta, const core::ModelFile::Section* sec, Geometry& g, std::string& err);
+
+/// The pack before its drafter joined it (meta.dflash2.base): what names its saved conversations, which know nothing of a drafter.
+core::PackBefore pack_before(const core::ModelFile& file);
 
 /// Opens a Nemotron-H `.basalt` pack and populates `p`.
 bool open_pack(const std::string& path, Pack& p, std::string& err);

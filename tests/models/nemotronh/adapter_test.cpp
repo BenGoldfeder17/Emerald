@@ -4,13 +4,17 @@
 #include "models/nemotronh/meta.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/core/conversation_store.hpp"
 #include "basalt/core/model_file.hpp"
+#include "basalt/platform/system.hpp"
 #include "basalt/program/grammar/tool_form.hpp"
 #include "basalt/program/options.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -68,6 +72,30 @@ int main(int argc, char** argv) {
         const auto p = split_pieces(pt, "camelCase123ABC");
         const std::vector<std::string> want = {"camel", "Case", "1", "2", "3", "ABC"};
         check(p == want, "cased split separates camelCase and every single digit");
+    }
+
+    {   // a pack a drafter joined in place is named as before in the store of saved conversations
+        const std::filesystem::path f = std::filesystem::temp_directory_path() / ("basalt-nemotronh-" + std::to_string((long long) platform::process_id()) + ".bin");
+        const std::string name = f.string();
+        std::vector<uint8_t> x(3000001);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = (uint8_t) (i * 7 + i / 251);
+        const auto put = [&] { std::ofstream(f, std::ios::binary).write((const char*) x.data(), (std::streamsize) x.size()); };
+        put();
+        const uint64_t before = core::conversation_store_hash_file(name, 5);
+        constexpr size_t n = 64 << 10;
+        core::PackBefore was;
+        was.bytes = x.size();
+        was.head.assign(x.begin(), x.begin() + n);
+        const size_t last = (x.size() - n) / 15 * 15;
+        was.tail.assign(x.begin() + last, x.begin() + last + n);
+        std::fill(x.begin(), x.begin() + n, (uint8_t) 1);
+        std::fill(x.begin() + last, x.end(), (uint8_t) 2);
+        x.resize(x.size() + 100000, 3);
+        put();
+        check(core::conversation_store_hash_file(name, 5) != before && core::conversation_store_hash_file(name, 5, &was) == before,
+              "the identity of a pack before a section was added in place");
+        std::error_code gone;
+        std::filesystem::remove(f, gone);
     }
 
     const model::KvFormats kf = a->kv_formats();

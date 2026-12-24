@@ -135,6 +135,40 @@ core::KvFloorShape kv_floor_shape(const Geometry& g, const std::vector<ExpertLay
     return s;
 }
 
+namespace {
+
+// The model's weights on the card, without the experts; the token embedding lies in mapped RAM.
+uint64_t card_weights(const Pack& pack, uint64_t drafter) {
+    uint64_t n = core::cuda_malloc_bytes(drafter);
+    for (const auto& [name, t] : pack.tensors)
+        if (name != "token_embd.weight") n += core::cuda_malloc_bytes(t.bytes);
+    return n;
+}
+
+// The drafter runs only while every expert is on the card (Session::drafts). Where its weights and scratch would push experts
+// off a card with `free_b` bytes free, the start leaves it in the file and the experts keep the room.
+bool drafter_fits(const Pack& pack, const model::LoadRequest& req, KvType kv, int64_t context, uint64_t free_b) {
+    const Geometry& g = pack.geo;
+    if (!g.moe()) return true;
+    const program::VramReserve reserve =
+        program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kNemotronhReserve.mib, 0);
+    const int sessions = std::max(req.sessions, 1);
+    uint64_t experts = 0;
+    for (const ExpertLayer& el : pack.experts) experts += align256(el.blob_bytes) * (uint64_t) g.n_expert;
+    if (req.diag_tier_vram >= 0 && req.diag_tier_vram < g.n_expert) return false;
+    if (req.expert_cache > 0 && req.expert_cache / g.n_moe < g.n_expert) return false;
+    const uint64_t need = card_weights(pack, g.draft.bytes) + shared_bytes(g, sessions) + (uint64_t) reserve.mib * kMiB + kSessionOwn +
+                          session_bytes(g, context, kv) + experts;
+    if (need > free_b) return false;
+    const core::KvFloorShape shape =
+        kv_floor_shape(g, pack.experts, kv, context, sessions, core::vmm::supported() ? core::vmm::granularity() : 0);
+    std::vector<model::KvFloorLaid> laid;
+    (void) model::plan_kv_floor(req.kv_floor, {{shape, free_b - need, UINT64_MAX, 0, shape.plan.conv(context)}}, laid);
+    return laid[0].extra <= free_b - need;
+}
+
+}  // namespace
+
 NemotronHModel::NemotronHModel() = default;
 
 NemotronHModel::~NemotronHModel() {
@@ -307,9 +341,18 @@ model::Result NemotronHModel::plan(const model::LoadRequest& req, core::LoadPlan
     const std::string& path = req.paths.front();
     if (!open_pack(path, pack_, err)) return {model::Status::Error, "nemotronh: " + err};
     flags_ = req;
+    desc_.pack_before = pack_before(pack_.file);
     if (!req.draft) pack_.geo.draft = {};   // --spec 0: the drafter stays in the file
     cudaGetDevice(&device_);
     kv_ = parse_kv(req.kv);
+    if (pack_.geo.draft.layers > 0) {
+        size_t free_now = 0, total = 0;
+        basalt::core::gpu_mem_info(&free_now, &total);
+        if (!drafter_fits(pack_, req, kv_, req.max_context > 0 ? req.max_context : kDefaultContext, free_now)) {
+            pack_.geo.draft = {};
+            basalt::log::info("basalt nemotronh", "the drafter stays in the file: it runs with every expert on the card, and beside it they do not fit");
+        }
+    }
 
     const Geometry& g = pack_.geo;
     desc_.arch = "nemotronh";
@@ -555,14 +598,9 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     c.role = "main";
     c.free = ask.cards[0].free;
     c.total = ask.cards[0].total;
-    for (const auto& [name, t] : pack.tensors) {
-        if (name == "token_embd.weight") {
-            p.host.pinned += t.bytes;
-            continue;
-        }
-        c.weights += core::cuda_malloc_bytes(t.bytes);
-    }
-    c.weights += core::cuda_malloc_bytes(g.draft.bytes);
+    if (g.draft.layers > 0 && !drafter_fits(pack, req, kv, want, c.free)) g.draft = {};
+    if (const TensorRef* embd = pack.find("token_embd.weight")) p.host.pinned += embd->bytes;
+    c.weights = card_weights(pack, g.draft.bytes);
 
     const program::VramReserve reserve =
         program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kNemotronhReserve.mib, 0);

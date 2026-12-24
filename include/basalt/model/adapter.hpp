@@ -9,6 +9,7 @@
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/window_clock.hpp"
 #include "basalt/core/decode_host_timing.hpp"
+#include "basalt/core/pack_before.hpp"
 #include "basalt/core/window_parts.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -67,6 +68,7 @@ struct ModelDesc {
     std::vector<int32_t> expert_gate_up_type;
     std::vector<int32_t> expert_down_type;
     uint64_t state_identity = 0;   ///< immutable model settings that change persisted sequence state
+    core::PackBefore pack_before;  ///< the pack before a section was added that persisted state does not depend on
 };
 
 /// A per-token side table read from storage (a per-layer embedding or an Engram table).

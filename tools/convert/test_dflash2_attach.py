@@ -324,6 +324,22 @@ class IntoNemotronh(unittest.TestCase):
             self.assertIn("dflash2", m.names())
             self.assertEqual(m.read("gguf"), bytes(range(256)) * 20)
 
+    def test_the_pack_before(self):
+        """What the engine names the saved conversations by: the old size, and the old bytes where the new pack has others."""
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            src, d = self.pack(t / "a.basalt"), tiny_drafter(t / "drafter", self.H, self.V)
+            old = src.read_bytes()
+            D.add_dflash2(self.args(into=str(src), drafter=str(d), undo_dir=str(t / "undo")))
+            m = ModelFile(str(src))
+            base = json.loads(m.read("meta"))["dflash2"]["base"]
+            n, last = base["sample"], (len(old) - base["sample"]) // 15
+            kept = m.read("dflash2")[base["offset"]:base["offset"] + 2 * n]
+            self.assertEqual((base["bytes"], kept), (len(old), old[:n] + old[last * 15:last * 15 + n]))
+            new = src.read_bytes()
+            for i in range(1, 15):
+                self.assertEqual(new[last * i:last * i + n], old[last * i:last * i + n])
+
     def test_rolled_back(self):
         """--roll-back gives the pack's own bytes again: after the drafter joined it, and after a stop while it was written."""
         with tempfile.TemporaryDirectory() as t:

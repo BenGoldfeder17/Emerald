@@ -71,6 +71,25 @@ bool read_draft_geometry(const Json& meta, const core::ModelFile::Section* sec, 
     return true;
 }
 
+core::PackBefore pack_before(const core::ModelFile& file) {
+    core::PackBefore was;
+    const Json* d = file.meta().get("dflash2");
+    const Json* b = d ? d->get("base") : nullptr;
+    const auto num = [&](const char* k) -> uint64_t {
+        const Json* j = b ? b->get(k) : nullptr;
+        return j && j->is_number() && j->num() > 0 ? (uint64_t) j->num() : 0;
+    };
+    const uint64_t bytes = num("bytes"), at = num("offset"), n = num("sample");
+    if (bytes == 0 || at == 0 || n == 0 || n > (1u << 20)) return was;
+    std::string err;
+    was.head.resize((size_t) n);
+    was.tail.resize((size_t) n);
+    const core::FileRange r = file.range("dflash2");
+    if (!core::read_range_at(r, at, was.head.data(), n, err) || !core::read_range_at(r, at + n, was.tail.data(), n, err)) return {};
+    was.bytes = bytes;
+    return was;
+}
+
 bool NemotronHModel::load_drafter(core::LoadPlan& reads, int file, std::string& err) {
     const Geometry& g = pack_.geo;
     const DraftGeometry& d = g.draft;

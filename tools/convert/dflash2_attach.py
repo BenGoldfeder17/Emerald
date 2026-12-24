@@ -197,6 +197,26 @@ def add_head(m, meta: dict, tensors: dict, out) -> None:
         tensors["head.weight"]["k"] = padded_k(K)
 
 
+SAMPLE = 64 << 10
+
+
+def add_base(m, rec: dict, out) -> None:
+    """The start and the end of the pack as it was before, which its new header and place of meta replace. The server names saved
+    conversations by a pack's size and 16 samples of its bytes (conversation_store_hash_file); a drafter changes nothing they
+    hold, so with these the engine names them as before and goes on with the ones saved without it."""
+    path = m.path
+    size = Path(path).stat().st_size
+    last = (size - SAMPLE) // 15
+    if size < SAMPLE or last * 14 + SAMPLE > m.section("meta")[0]:   # (the samples between lie in what does not change)
+        return
+    out.write(b"\0" * (-out.tell() % 256))
+    rec["base"] = {"bytes": size, "offset": out.tell(), "sample": SAMPLE}
+    with open(path, "rb") as f:
+        for at in (0, last * 15):
+            f.seek(at)
+            out.write(f.read(SAMPLE))
+
+
 def dflash2_record(path: Path, cfg: dict, hidden: int, vocab: int, n_layers: int, hc_mean: bool = False,
                    full_as_sliding: bool = False) -> dict:
     """meta.dflash2 for the drafter's file and config, checked against the target's widths.  `hc_mean`: it was trained on the
@@ -296,6 +316,8 @@ def add_dflash2(a, source_record=None) -> None:
         write_section(src, rec["tensors"], tmp, pad=meta["gguf_kv"]["general.architecture"] == "nemotronh")
         if "output.scale" in (meta.get("tensors") or {}):   # (nemotronh's: a head of FP8 rows)
             add_head(m, meta, rec["tensors"], tmp)
+        if meta["gguf_kv"]["general.architecture"] == "nemotronh":
+            add_base(m, rec, tmp)
         rec["bytes"] = tmp.tell()
         tmp.close()
         meta["dflash2"] = rec
