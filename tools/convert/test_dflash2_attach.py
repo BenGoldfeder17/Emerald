@@ -17,7 +17,7 @@ import checkpoint_experts as CE  # noqa: E402
 import checkpoint_qwen35 as Q35  # noqa: E402
 import dflash2_attach as D  # noqa: E402
 import model_sections as S  # noqa: E402
-from model_file import ModelFile, ModelWriter  # noqa: E402
+from model_file import ModelFile, ModelWriter, undo_append  # noqa: E402
 
 
 def bf16_rows(rows, cols, seed):
@@ -323,6 +323,22 @@ class IntoNemotronh(unittest.TestCase):
             m = ModelFile(str(src))
             self.assertIn("dflash2", m.names())
             self.assertEqual(m.read("gguf"), bytes(range(256)) * 20)
+
+    def test_rolled_back(self):
+        """--roll-back gives the pack's own bytes again: after the drafter joined it, and after a stop while it was written."""
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            src, d = self.pack(t / "a.basalt"), tiny_drafter(t / "drafter", self.H, self.V)
+            before = src.read_bytes()
+            D.add_dflash2(self.args(into=str(src), drafter=str(d), undo_dir=str(t / "undo")))
+            after = src.read_bytes()
+            undo_append(str(src), str(t / "undo"))
+            self.assertEqual(src.read_bytes(), before)
+            src.write_bytes(before + b"\7" * 5000)   # stopped before the header was replaced
+            undo_append(str(src), str(t / "undo"))
+            self.assertEqual(src.read_bytes(), before)
+            D.add_dflash2(self.args(into=str(src), drafter=str(d), undo_dir=str(t / "undo2")))
+            self.assertEqual(src.read_bytes(), after)   # and the same bytes the second time
 
     def test_refused(self):
         with tempfile.TemporaryDirectory() as t:
