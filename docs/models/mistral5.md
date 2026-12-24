@@ -235,7 +235,7 @@ in 12 conversations whose instructions change, 11 replies followed the change, a
   model always reasons first; `none` asks for `low`.
 - Tool calls: one `[TOOL_CALLS]name[ARGS]{json}` per call, several in one reply; the reply's thinking comes back as
   `reasoning_content` and the calls as `tool_calls`, whole or streamed. `tool_choice` `required` or a named function opens the
-  call for the model; `none` leaves the tools out of the prompt. When the request offers no tools, a call stays in the
+  call for the model; `none` keeps the tools in the prompt and asks for an answer without them ([API](../api.md)). When the request offers no tools, a call stays in the
   thinking or answer as text. In a stream, each call is sent when the next call
   starts or the reply ends. At a normal stop, missing or malformed arguments, including non-finite numbers, fall back
   to answer text. If all calls were rejected and one swallowed a second `[TOOL_CALLS]` and `[ARGS]` control-token

@@ -39,9 +39,28 @@ and `conv_state` (1.7 MiB) alongside the 6 attention layers' cells. `--prompt-ca
 one at the last multiples of 2,048 tokens before the turn checkpoint, so another question about the same document reads only
 from there.
 
+## Drafter
+
+NVIDIA's release has no drafter. Emerald's installer adds one that leventct trained for this model,
+[`leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2`](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2)
+(OpenMDW-1.1, revision `1f5c1ff5`, a download of 1,056,256,072 bytes from its author's page). It becomes the pack's `dflash2` section, its
+matrices in NVFP4. By hand: `python3 tools/convert/convert.py --drafter DIR --into PACK --out COPY`, which leaves `PACK` as it is.
+
+- It drafts up to seven tokens in one pass, and the model checks them. At temperature 0 the reply is the one the model writes alone.
+- It drafts for a request that runs alone. While several run they take no drafts from it; prompt lookup goes on for all.
+- Where plain decoding commits more tokens a millisecond, it rests.
+- A pack without the section runs as before, and `--spec 0` leaves the drafter in the file.
+
+On the RTX Spark N1X, tokens a second at temperature 0:
+
+| | Without (1.2.0) | With the drafter |
+|---|---:|---:|
+| New code | 86 | @@C3_CODE@@ |
+| Essay | 78 | @@C3_ESSAY@@ |
+
 ## Prompt lookup
 
-The pack has no drafter (`--spec` stays 0). Text the conversation already holds is copied in windows, each checked against the
+Text the conversation already holds is copied in windows, each checked against the
 model's own picks: with every expert on the card (the N1X's layout) up to 64 tokens for a request running alone, where the
 repeat it copies is long, and 16 tokens a request while several run, up to 64 in one round. The Mamba-2 state is rolled back to the last accepted token, bit
 for bit what one-token decode leaves, so the output is the same as without it, also where the server ends long reasoning at its

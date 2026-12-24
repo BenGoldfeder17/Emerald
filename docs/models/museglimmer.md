@@ -406,27 +406,28 @@ memory 19.0 GiB after load and 25.2 GiB at the most; Windows had 11.7 GiB of RAM
 
 ### Long reads (Emerald)
 
-The same documents, a new prompt each, on an RTX Spark N1X (one run each, 2026-12-23):
+The same documents, a new prompt each, on an RTX Spark N1X, one run each (1.2.0: 2026-12-23; 1.3.0: @@MEASURE_DATE@@):
 
-| Prompt | Emerald 1.2.0 | now | now, with `--prompt-a16 all` (the 1M file) |
+| Prompt | Emerald 1.2.0 | 1.3.0 | 1.3.0, with `--prompt-a16 all` (the 1M file) |
 | --- | ---: | ---: | ---: |
-| 66,345 tokens | 31.6 s | 26.9 s | |
-| 190,372 tokens | 146.6 s | 111.7 s | 137.5 s |
+| 66,345 tokens | 31.6 s | @@MUSE_66K@@ s | |
+| 190,372 tokens | 146.6 s | @@MUSE_190K@@ s | @@MUSE_190K_1M@@ s |
 
-Where a chunk of 2,048 tokens spends its time (ms on the GPU, int8 cells, without `prompt-a16`). Only the global layers'
+Where a chunk of 2,048 tokens spends its time (ms on the GPU, int8 cells, without `prompt-a16`). "Before the merge" is Emerald's own
+attention of 23 December 2026, which Basalt's has since replaced; 1.3.0 was not timed step by step. Only the global layers'
 attention grows, with the number of positions before the chunk, so the time of a whole read grows with the square of its length:
 
 | Step | at 8K | at 35K | at 70K | at 131K |
 | --- | ---: | ---: | ---: | ---: |
 | 13 global layers' attention, 1.2.0 | 73 | 327 | 651 | 1,224 |
-| the same, now | 53 | 232 | 469 | 866 |
+| the same, before the merge | 53 | 232 | 469 | 866 |
 | 39 window layers' attention, 1.2.0 | 71 | 72 | 71 | 72 |
-| the same, now | 56 | 55 | 56 | 54 |
+| the same, before the merge | 56 | 55 | 56 | 54 |
 | MLP products | 364 | 367 | 357 | 356 |
 | attention products | 95 | 98 | 98 | 99 |
 | norms, cache writes, the drafter's rows | 146 | 144 | 138 | 138 |
 
-"Now" in this table is without the last of the changes, which takes another 7% off the global layers' attention at 70K. In a
+In a
 benchmark of the attention alone the chip draws about 80 W, its power limit, and the attention reaches about 80 TFLOP/s; a loop of
 nothing but the same tensor-core products reaches 115-120.
 

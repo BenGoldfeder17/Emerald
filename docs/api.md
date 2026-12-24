@@ -77,10 +77,14 @@ check that both pages still render.
   answer's ([figures](models/nemotronh.md#chat)). Thinking stays
   off as asked for a request without tools (or with `tool_choice: "none"`), for a forced call (`tool_choice` `required` or a
   named tool) and for a request that ends with the start of the assistant's reply.
+- `tool_choice: "none"` keeps the request's tools in the prompt and ends it with "Do not call tools on this turn. Answer
+  directly.", so that a chat that offers its tools on every turn is not read again. The reply holds no `tool_calls`: a call the model
+  writes anyway is text. Emerald 1.2.0 left the tools out of the prompt.
 - A tool call that the token limit (or the context window) cuts is not sent as answer text and not as a whole call. The reply
   says that the limit ended it (`finish_reason: "length"`, `stop_reason: "max_tokens"`, a Responses status `incomplete`).
   Not streamed, the cut call is left out (the Responses API lists it as an `incomplete` item). Streamed, pieces already sent
-  cannot be taken back: they are a call whose arguments are not complete JSON. Do not run it.
+  cannot be taken back: they are a call whose arguments are not complete JSON. Do not run it. Mistral 5 sends a call only once
+  it is complete, so there a cut call never appears.
 - A `json_schema` response format holds the answer to the schema's form, and the model reads the schema too, so that a field's
   description, unit or format counts. Mistral 5 and Muse Glimmer state it where their templates put it; for Qwen4, Cascade-3
   and Qwen3.8-27B, whose templates have no place for it, the server ends the system message with one line that holds it. It is part of the
