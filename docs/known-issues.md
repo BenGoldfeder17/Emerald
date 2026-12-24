@@ -17,6 +17,11 @@ Faults with a clear next step.
 - **What happens:** this setting gives the thinking a temperature of its own. The change to the answer's temperature comes some words late. A one-line answer of Mistral 5 was the same for six seeds at an answer temperature of 2.5, because all of it still had the temperature of the thinking.
 - **Until then:** leave `thinking_temperature` out, or give it the same value as `temperature`.
 
+### <a id="streamed-arguments"></a>A streamed tool call can end with other arguments than it showed
+- **Affects:** both Qwen4 models and Cascade-3, in programs that take tool calls while they are being written
+- **What happens:** these models write a call between tags. When a model leaves a tag out, the arguments that were already sent can differ from those of the finished call. We saw this only in made-up replies from which one line in ten had been removed; how often a model leaves a tag out was not measured.
+- **Until then:** when a tool changes files or sends something, ask for the reply in one piece (`"stream": false`).
+
 ## Limits for now
 How this version works. Some of it will get better, some comes with the model or the laptop.
 
@@ -27,7 +32,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="screen-stays-on"></a>The screen stays on while a model is loaded
 - **Affects:** all models, also on battery
-- **What happens:** with the screen off, the driver moves GPU memory away and a running engine stalls, so Emerald asks Windows to keep the screen on. A new configuration unloads the model after 30 minutes without a request, so that the screen can turn off; that it then does was not tested. If you unzip this version over the folder of 1.2.0, the installer keeps your configuration, and the model stays loaded. The next request loads the model again: with Muse the first word then took 7 to 10 seconds, and Qwen4 needed 11 to 16 seconds to load.
+- **What happens:** with the screen off, the driver moves GPU memory away and a running engine stalls, so Emerald asks Windows to keep the screen on. A new configuration unloads the model after 30 minutes without a request, so that the screen can turn off; that it then does was not tested. If you unzip this version over the folder of 1.2.0, the installer keeps your configuration, and the model stays loaded. The next request loads the model again: with Muse the first word then took @@MUSE_RELOAD@@ seconds, and Qwen4 needed @@QWEN4_RELOAD@@ seconds to load.
 - **Until then:** to change the time, open Terminal in the Emerald folder, run `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleMinutes 30` with your number of minutes (0 keeps the model loaded), then stop and start Emerald.
 
 ### <a id="qwen4-document-reread"></a>Qwen4 sometimes reads a document again when a new chat asks about it
@@ -42,18 +47,23 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-new-text"></a>Mistral 5 needs some seconds before it answers new text
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** the first word comes after about 4.3 seconds for 600 to 1,000 tokens, 4.8 for 2,000, 7.8 for 8,500 and 27.6 for 57,000, because about half of the model is read from RAM and the SSD. Another question about the same document in a new chat takes 1 to 3 seconds when it is short (under 64 tokens), and about 3 when it is longer.
+- **What happens:** the first word comes after about @@M5_FIRST_620@@ seconds for 600 to 1,000 tokens, @@M5_FIRST_2000@@ for 2,000, @@M5_FIRST_8400@@ for 8,500 and @@M5_FIRST_57000@@ for 57,000, because about half of the model is read from RAM and the SSD. Another question about the same document in a new chat takes @@M5_SECOND@@ seconds when it is short (under 64 tokens), and about 3 when it is longer.
 - **Until then:** ask further questions in the same chat. For prompts that change often, use another model.
 
 ### <a id="mistral5-pictures"></a>Mistral 5 needs some seconds for each picture
 - **Affects:** Mistral 5 with image input or DeskDive
-- **What happens:** a new picture of 1,024 x 640 takes 5.1 to 6.4 seconds to the first word, one of 1,920 x 1,200 takes 6.3 to 6.7. The first request after a start, with a long system prompt and a picture, takes 9.
+- **What happens:** a new picture of 1,024 x 640 takes @@M5_PICTURE_SMALL@@ seconds to the first word, one of 1,920 x 1,200 takes @@M5_PICTURE_LARGE@@. The first request after a start, with a long system prompt and a picture, takes @@M5_PICTURE_FIRST@@.
 - **Until then:** use Qwen4 for pictures and for DeskDive (`-DeskDiveModel qwen4`).
 
 ### <a id="mistral5-pauses"></a>Mistral 5: running replies slow down while another prompt is read
 - **Affects:** Mistral 5 with several requests at once
-- **What happens:** while a prompt is read, the other replies write at a tenth to a third of their speed, with pauses of up to about a second. In a test with 62,000 tokens and two replies, the prompt's own answer began after 44 to 54 seconds instead of 29 alone. A new short request waits until a part of up to 32,768 tokens is read, about 20 seconds.
+- **What happens:** while a prompt is read, the other replies write at a tenth to a third of their speed, with pauses of up to about a second. In a test during development, with 62,000 tokens and two replies, the prompt's own answer began after 44 to 54 seconds instead of 29 alone. A new short request waits until a part of up to 32,768 tokens is read, about 20 seconds.
 - **Until then:** send long prompts when nothing else is running, or use Qwen4 for several requests at once.
+
+### <a id="mistral5-tool-stream"></a>Mistral 5 sends a tool call only when it is complete
+- **Affects:** Mistral 5 in programs that show a tool call while it is being written
+- **What happens:** the server checks the arguments first and then sends the whole call, so a call with faulty arguments is never sent. With 1.2.0 the arguments arrived while the model wrote them. While it writes a long file through a tool, your program now shows nothing new until the file is done.
+- **Until then:** wait, or look at the request in Emerald's console under Requests, which shows the end of the unfinished call. The other models send the arguments as they write them.
 
 ### <a id="mistral5-repeat"></a>Mistral 5 can word an answer differently when it has read part of the prompt before
 - **Affects:** Mistral 5 at temperature 0
@@ -62,7 +72,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-cpu"></a>Mistral 5 leaves little memory free
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** free Windows memory fell to between 4.6 and 5.4 GiB in our tests, and another large program can make a request wait. While it writes, Mistral 5 uses about 3 CPU cores; the other models use less than one.
+- **What happens:** free Windows memory fell to @@M5_RAM_LOW@@ GiB in our tests, and another large program can make a request wait. While it writes, Mistral 5 uses about @@M5_CORES@@ CPU cores; the other models use less than one.
 - **Until then:** close large programs first, and leave image input off if you do not need it.
 
 ### <a id="cascade3-edits"></a>Cascade-3 does not always return an edited file exactly
@@ -77,17 +87,17 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="cascade3-copy"></a>Requests slow each other down while one copies a file
 - **Affects:** Cascade-3 and Qwen4 with several requests at once
-- **What happens:** the requests share the GPU. With Cascade-3, three replies ran at 33 to 35 tokens a second each instead of 44 to 46 while a fourth request returned a file. Replies that are done before the file end sooner than in 1.2.0; longer ones end at the same time, and the file takes about twice as long (16 seconds instead of 7.5 for 2,309 tokens). With Qwen4 the file took 10.5 to 11.3 seconds instead of 7.1 to 7.5.
+- **What happens:** the requests share the GPU. During development, three replies of Cascade-3 ran at 33 to 35 tokens a second each instead of 44 to 46 while a fourth request returned a file. Replies that are done before the file end sooner than in 1.2.0; longer ones end at the same time, and the file takes about twice as long (16 seconds instead of 7.5 for 2,309 tokens). With Qwen4 the file took 10.5 to 11.3 seconds instead of 7.1 to 7.5.
 - **Until then:** send the request for the file alone when it has to be quick.
 
 ### <a id="muse-long-reads"></a>Muse needs minutes to read very long documents
 - **Affects:** Muse, above all with 1M context
-- **What happens:** a first read of 66,000 tokens takes 27 seconds and one of 190,000 takes 112, or 138 with the 1M setup, which reads more precisely. One of 840,905 tokens took 23 minutes. A follow-up in the same conversation starts after less than a second at 190,000 tokens.
-- **Until then:** use Qwen4 for very long documents: 949,417 tokens in 206 seconds.
+- **What happens:** a first read of 66,000 tokens takes @@MUSE_66K@@ seconds and one of 190,000 takes @@MUSE_190K@@, or @@MUSE_190K_1M@@ with the 1M setup, which reads more precisely. @@MUSE_900K@@ A follow-up in the same conversation starts after @@MUSE_190K_NEXT@@ seconds at 190,000 tokens.
+- **Until then:** use Qwen4 for very long documents: 949,417 tokens in @@QWEN4_949K|round@@ seconds.
 
 ### <a id="long-contexts"></a>Two conversations near 1M tokens fill the GPU memory
 - **Affects:** Qwen4 with the 1M setting on a 64 GB laptop
-- **What happens:** we read two conversations of 949,417 tokens, and both answered at once, together with a third request. GPU memory was full then, so about 3% of the model moved to Windows' memory, where the CPU calculates it. The CPU rounds differently: a reply at temperature 0 had other words than without the two long conversations. On Muse two conversations of 840,905 tokens fitted: each took 23 minutes to read, and all replies kept their words.
+- **What happens:** we read two conversations of 949,417 tokens, and both answered at once, together with a third request. GPU memory was full then, so about 3% of the model moved to Windows' memory, where the CPU calculates it. The CPU rounds differently: a reply at temperature 0 had other words than without the two long conversations. @@LONG_MUSE@@
 - **Until then:** nothing fails, so nothing has to be done. For the same words every time, keep one such conversation at a time.
 
 ### <a id="muse-off"></a>Muse without thinking is weaker on problems with several steps
@@ -100,9 +110,34 @@ How this version works. Some of it will get better, some comes with the model or
 - **What happens:** Emerald left it out with version 1.0.0, and it will not come back. The download does not load its file.
 - **Until then:** keep version 0.5.68 in a folder of its own for it, or use Basalt.
 
+### <a id="cascade3-helper"></a>Cascade-3's helper model is one more download, from another author's page
+- **Affects:** Cascade-3
+- **What happens:** a small second model, made by the Hugging Face user leventct, proposes the next words, and Cascade-3 checks them. That makes new text faster and does not change it. The installer fetches it from its author's page (1.06 GB); it is not part of Emerald's download, and Emerald keeps no copy of it elsewhere. If that page is gone, Cascade-3 runs without the helper, as fast as in 1.2.0. The helper works for a request that runs alone, not while several run.
+- **Until then:** nothing has to be done. To add the helper later, run the installer again.
+
+### <a id="changed-replies"></a>Some requests get other replies than with 1.2.0
+- **Affects:** all models: requests with `tool_choice` set to `none`, with documents, or with video
+- **What happens:** with `tool_choice: "none"` the model now still sees the tools, followed by the sentence "Do not call tools on this turn. Answer directly."; a call it writes all the same arrives as text. From PDF, Word and Excel files it now gets more: filled-in form fields, text boxes, tables inside tables, and empty cells in their place. A video gives the picture that was on the screen at each moment, so a recording with uneven frames, as phones and screen recorders make them, gives other pictures.
+- **Until then:** nothing has to be done. If you compare replies with stored ones, store them again. The [release notes](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0) list the other changes.
+
+### <a id="pictures-read-again"></a>Saved chats with pictures are read again once after the update
+- **Affects:** chats with pictures that 1.2.0 saved on the disk
+- **What happens:** 1.3.0 recognizes a picture in another way. A saved chat goes on up to its first picture, and the rest is read again with your next message. This happens once, and once more if you go back to 1.2.0. Chats without pictures go on as they are.
+- **Until then:** nothing has to be done; the first answer in such a chat takes longer.
+
+### <a id="settings-by-hand"></a>Some settings can only be changed in the file
+- **Affects:** people who change settings on Emerald's web page
+- **What happens:** the page can now change `basalt_config.json`, by hand or through its assistant Salty. It cannot change who may use the server (its address, allowed hosts, folders for pictures), which programs it starts, and switches for finding faults, not even with an API key. Without an API key only a browser on this computer that opens the page as `localhost` or `127.0.0.1` can read or change the file. A change takes effect at the next start.
+- **Until then:** open `basalt_config.json` with a text editor for these settings, then stop and start Emerald.
+
+### <a id="open-network"></a>Without an API key, other devices can read Emerald's log and requests
+- **Affects:** people who open Emerald to their network (`"host": "0.0.0.0"`) or put it behind a proxy or a port forward, without an API key
+- **What happens:** everybody who reaches the server can then use the models, and read the log, the recent requests with their texts, and the settings without their secrets. Behind some proxies a visitor even looks like this computer and can change settings. The configuration the installer writes answers only on this computer.
+- **Until then:** start the server with a key when you open it (`bin\basalt.exe serve --config basalt_config.json --api-key-file FILE`, with the key in the first line of the file).
+
 ### <a id="one-model"></a>With several models installed, one is loaded at a time
 - **Affects:** servers with more than one model
-- **What happens:** a request for another model waits 7 to 17 seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
+- **What happens:** a request for another model waits @@SWAP@@ seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
 - **Until then:** make the model you use most the home model (`-HomeModel qwen4`) and send requests for one model together.
 
 ### <a id="port-8080"></a>If another program takes Emerald's port after the installation, Emerald does not start
@@ -155,4 +190,4 @@ It may work. We have not seen it.
 
 ### <a id="accuracy"></a>Accuracy on very long texts, and of tool calls
 - **Affects:** all models; most of all Cascade-3
-- **What happens:** the published accuracy comes from conversations of up to about 31,000 tokens, Cascade-3's from 13 texts of up to 16,384. Its figures do not compare with those of the other models, which come from a larger test. We sent 58 requests with tools to each of the five models, once with its usual thinking and once with thinking turned off. Every call was valid, and 55 to 58 of the 58 requests got exactly the right calls. Longer work with many tool calls in a row was not measured.
+- **What happens:** the published accuracy comes from conversations of up to about 31,000 tokens, Cascade-3's from 13 texts of up to 16,384. Its figures do not compare with those of the other models, which come from a larger test. @@TOOL_CALLS@@
