@@ -111,7 +111,6 @@
                 <option value="muse">Muse Glimmer&nbsp;1.5 30B</option>
                 <option value="mistral5">Mistral&nbsp;5 Nano Preview</option>
                 <option value="cascade3">Cascade-3&nbsp;30B A3B</option>
-                <option value="qwen38">Qwen3.8-27B</option>
                 <option value="old">Qwen4 in Emerald&nbsp;1.0.0</option>
               </select></label>
             <label>Task
@@ -159,7 +158,6 @@ def iso8601_duration_to_seconds(duration: str) -&gt; float:
                 <option value="muse">Muse Glimmer&nbsp;1.5 30B</option>
                 <option value="mistral5">Mistral&nbsp;5 Nano Preview</option>
                 <option value="cascade3">Cascade-3&nbsp;30B A3B</option>
-                <option value="qwen38">Qwen3.8-27B</option>
                 <option value="old">Qwen4 in Emerald&nbsp;1.0.0</option>
               </select></label>
             <label>Task
@@ -206,7 +204,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
   <div class="wrap">
     <div class="head">
       <h2>What is new in 1.3.0</h2>
-      <p>28 of the 55 known issues of 1.2.0 are gone, and most of the others got smaller. You notice it first where you had to wait: these are the seconds until the first word of the answer, on the same laptop.</p>
+      <p>27 of the 55 known issues of 1.2.0 are gone, and most of the others got smaller. You notice it first where you had to wait: these are the seconds until the first word of the answer, on the same laptop.</p>
     </div>
     <!-- --from and --to are the shortest and the longest time in seconds, --max the end of the scale. -->
     <dl class="since" style="--max:16.5">
@@ -221,7 +219,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
         <dd class="is"><span>1.3.0</span><b><i style="--from:0.7;--to:0.7"></i>0.7&nbsp;s</b></dd></div>
     </dl>
     <div class="since__foot">
-      <p>Mistral&nbsp;5 now writes with about 3 CPU cores instead of 12. Qwen3.8-27B is back as the sixth model. The installer checks your driver, your GPU's memory and the page file before it downloads anything.</p>
+      <p>Mistral&nbsp;5 now writes with about 3 CPU cores instead of 12. The installer checks your driver, your GPU's memory and the page file before it downloads anything.</p>
       <p>Some answers change: Muse no longer thinks when thinking is turned off, and models now read the JSON schema they are held to. The <a class="link" href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0">release notes</a> have the details.</p>
       <p>Against 1.0.0, files come back more than twice as fast: that version returned an edited file at 345 to 357&nbsp;tok/s. <a class="link" href="#replay" data-pair="old cpp qwen4 cpp">Play both versions in the replay</a></p>
     </div>
@@ -231,7 +229,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
 <section class="section" id="figures">
   <div class="wrap">
     <div class="head">
-      <h2>Six models on one laptop</h2>
+      <h2>Five models on one laptop</h2>
       <p>An essay and new code are written from nothing. An edited file is mostly text the model has just read, so it comes back several times as fast. Four at once adds up what four requests write at the same time.</p>
     </div>
 
@@ -245,7 +243,6 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
         <tr role="row"><th role="rowheader" scope="row">Muse Glimmer&nbsp;1.5 30B</th><td role="cell" data-task="Essay"><span style="--v:35">35</span></td><td role="cell" data-task="New code"><span style="--v:94">94</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:426">426</span></td><td role="cell" data-task="Four at once"><span style="--v:165">165</span></td></tr>
         <tr role="row"><th role="rowheader" scope="row">Mistral&nbsp;5 Nano Preview</th><td role="cell" data-task="Essay"><span style="--v:54">54</span></td><td role="cell" data-task="New code"><span style="--v:43">43</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:108">108</span></td><td role="cell" data-task="Four at once"><span style="--v:114">114</span></td></tr>
         <tr role="row"><th role="rowheader" scope="row">Cascade-3&nbsp;30B A3B</th><td role="cell" data-task="Essay"><span style="--v:79">79</span></td><td role="cell" data-task="New code"><span style="--v:87">87</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:631">631</span></td><td role="cell" data-task="Four at once"><span style="--v:211">211</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Qwen3.8-27B</th><td role="cell" data-task="Essay"><span style="--v:35">35</span></td><td role="cell" data-task="New code"><span style="--v:86">86</span></td><td role="cell" data-task="Edited C++ file"><span style="--v:186">186</span></td><td role="cell" data-task="Four at once"><span style="--v:166">166</span></td></tr>
       </tbody>
     </table>
 
@@ -263,7 +260,6 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
           <tr data-model="muse"><th scope="row">Muse Glimmer&nbsp;1.5 30B</th><td>35</td><td data-rate="code">94</td><td data-rate="python">419</td><td data-rate="cpp">426</td><td>165</td><td>2.9&nbsp;s</td><td>9&nbsp;s</td><td>19.0</td><td>19.3</td></tr>
           <tr data-model="mistral5"><th scope="row">Mistral&nbsp;5 Nano Preview</th><td>54</td><td data-rate="code">43</td><td data-rate="python">92</td><td data-rate="cpp">108</td><td>114</td><td>8.0&nbsp;s</td><td>15&nbsp;s</td><td>31.7</td><td>59.2</td></tr>
           <tr data-model="cascade3"><th scope="row">Cascade-3&nbsp;30B A3B</th><td>79</td><td data-rate="code">87</td><td data-rate="python">566</td><td data-rate="cpp">631</td><td>211</td><td>1.9&nbsp;s</td><td>7&nbsp;s</td><td>19.8</td><td>19.7</td></tr>
-          <tr data-model="qwen38"><th scope="row">Qwen3.8-27B</th><td>35</td><td data-rate="code">86</td><td data-rate="python">193</td><td data-rate="cpp">186</td><td>166</td><td>2.7&nbsp;s</td><td>9&nbsp;s</td><td>22.4</td><td>21.1</td></tr>
         </tbody>
       </table>
     </div>
@@ -296,7 +292,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
     <ul class="models">
       <li>
         <h3>Qwen4-35B-A3B <small>Qwen, the default</small></h3>
-        <p>Chat, coding and images. It writes code at 232&nbsp;tok/s and returns edited files, like its abliterated variant, the fastest of the six.</p>
+        <p>Chat, coding and images. It writes code at 232&nbsp;tok/s and returns edited files, like its abliterated variant, the fastest of the five.</p>
         <dl><div><dt>Images</dt><dd>Yes</dd></div><div><dt>Context</dt><dd>262K or 1M</dd></div><div><dt>Disk</dt><dd>45.9&nbsp;GB</dd></div></dl>
       </li>
       <li>
@@ -318,11 +314,6 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
         <h3>Cascade-3&nbsp;30B A3B <small>NVIDIA, Nemotron-Labs</small></h3>
         <p>Text only, ready 7&nbsp;s after the start. The installer downloads 63&nbsp;GB and converts it on your laptop in about 8&nbsp;minutes, which takes 85&nbsp;GB of disk meanwhile. Leave thinking on when it edits files, and check the result: in the tests not every file was exact.</p>
         <dl><div><dt>Images</dt><dd>No</dd></div><div><dt>Context</dt><dd>262K</dd></div><div><dt>Disk</dt><dd>19.7&nbsp;GB</dd></div></dl>
-      </li>
-      <li>
-        <h3>Qwen3.8-27B <small>Qwen</small></h3>
-        <p>A dense model, back in this version. It needs the largest share of memory for the GPU: 34.5&nbsp;GB, or 30&nbsp;GB with half the context.</p>
-        <dl><div><dt>Images</dt><dd>Yes</dd></div><div><dt>Context</dt><dd>262K</dd></div><div><dt>Disk</dt><dd>21.1&nbsp;GB</dd></div></dl>
       </li>
     </ul>
     <p class="after"><a class="link" href="models/">Compare the models in detail</a></p>
@@ -349,7 +340,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
             <li><b>Keep</b> Here an edit begins at the 42nd. 41 stay, the model writes its own, 22 go.</li>
             <li><b>Go on</b> After the edit the file matches again, and the next 64 are proposed.</li>
           </ol>
-          <figcaption>A drawn example, one block a token. How many fit depends on the text. Up to 64 are proposed for a request that runs alone; 16 when several run, and always at most 16 with Mistral&nbsp;5 and Qwen3.8-27B.</figcaption>
+          <figcaption>A drawn example, one block a token. How many fit depends on the text. Up to 64 are proposed for a request that runs alone; 16 when several run, and always at most 16 with Mistral&nbsp;5.</figcaption>
         </figure>
       </article>
       <article>
@@ -462,7 +453,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
   folder: C:\Emerald\emerald-v1.3.0-windows-arm64
 
 <span class="hi">Select which tested models to install for Emerald:</span>
-<span class="item">[1] Qwen4-35B-A3B (Standard NVFP4)</span><span class="sub">Size: 34.4&nbsp;GB, plus 11.5&nbsp;GB written at the first start  |  DeskDive: YES</span><span class="sub dim">35B-A3B MoE - fast default chat &amp; coding, image input, 262K ctx or 1M</span><span class="item">[2] Qwen4-35B-A3B Abliterated (SC117 NVFP4)</span><span class="sub dim">...</span><span class="item">[3] Muse Glimmer 1.5 30B (Meta NVFP4)</span><span class="sub dim">...</span><span class="item">[4] Mistral 5 Nano Preview 95B-A7B (MXFP4)</span><span class="sub dim">...</span><span class="item">[5] Nemotron-Labs Cascade-3 30B A3B (NVFP4, local convert)</span><span class="sub dim">...</span><span class="item">[6] Qwen3.8-27B (QUASAR NVFP4)</span><span class="sub dim">...</span>
+<span class="item">[1] Qwen4-35B-A3B (Standard NVFP4)</span><span class="sub">Size: 34.4&nbsp;GB, plus 11.5&nbsp;GB written at the first start  |  DeskDive: YES</span><span class="sub dim">35B-A3B MoE - fast default chat &amp; coding, image input, 262K ctx or 1M</span><span class="item">[2] Qwen4-35B-A3B Abliterated (SC117 NVFP4)</span><span class="sub dim">...</span><span class="item">[3] Muse Glimmer 1.5 30B (Meta NVFP4)</span><span class="sub dim">...</span><span class="item">[4] Mistral 5 Nano Preview 95B-A7B (MXFP4)</span><span class="sub dim">...</span><span class="item">[5] Nemotron-Labs Cascade-3 30B A3B (NVFP4, local convert)</span><span class="sub dim">...</span>
 Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models.
 Models to install [default: 1 (Qwen4-35B-A3B)]: <b>1,3</b><i class="caret"></i></code></pre>
       </figure>
@@ -497,7 +488,7 @@ Models to install [default: 1 (Qwen4-35B-A3B)]: <b>1,3</b><i class="caret"></i><
         <div><dt>OpenAI's API</dt><dd><code>http://127.0.0.1:8080/v1</code></dd></div>
         <div><dt>Anthropic's API</dt><dd><code>http://127.0.0.1:8080</code></dd></div>
         <div><dt>Chat in the browser</dt><dd><code>http://127.0.0.1:8080/</code></dd></div>
-        <div><dt>Model names</dt><dd><code>Qwen4-35B-A3B</code> <code>Qwen4-35B-A3B-abliterated</code> <code>Muse-Glimmer-1.5-30B</code> <code>Mistral-5-Nano-Preview</code> <code>Nemotron-Labs-Cascade-3-30B-A3B</code> <code>Qwen3.8-27B</code></dd></div>
+        <div><dt>Model names</dt><dd><code>Qwen4-35B-A3B</code> <code>Qwen4-35B-A3B-abliterated</code> <code>Muse-Glimmer-1.5-30B</code> <code>Mistral-5-Nano-Preview</code> <code>Nemotron-Labs-Cascade-3-30B-A3B</code></dd></div>
         <div><dt>Thinking</dt><dd>The three examples turn it off, as in the measurements. Leave out <code>reasoning_effort</code> to let the model think first.</dd></div>
       </dl>
       <div class="codes">
@@ -568,7 +559,6 @@ for part in answer:
       <!-- known-issues-top:start -->
 <ul class="ki-top">
   <li><a href="known-issues/#memory-limit">Emerald can still stop when Windows runs out of RAM plus page file</a><p>Windows counts GPU memory against RAM plus page file. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load. A refusal while Emerald saves a conversation or reads a picture no longer stops it, but one in the reply&#x27;s own work still ends the engine, which is then started again. We tested this with simulated refusals only.</p></li>
-  <li><a href="known-issues/#qwen38-27b-conversations">Qwen3.8-27B reads a very long conversation again when it had to leave GPU memory</a><p>A conversation of that size is too large for the queue that writes to the disk, so it is dropped when another one needs its place. The next question reads all of it again: 241 seconds for 246,000 tokens.</p></li>
   <li><a href="known-issues/#thinking-temperature"><code>thinking_temperature</code> also reaches the first words of the answer</a><p>This setting gives the thinking a temperature of its own. The change to the answer&#x27;s temperature comes some words late. A one-line answer of Mistral 5 was the same for six seeds at an answer temperature of 2.5, because all of it still had the temperature of the thinking.</p></li>
 </ul>
 <!-- known-issues-top:end -->
@@ -579,7 +569,7 @@ for part in answer:
       <p>All on the laptop of the measurements.</p>
       <ul class="tests">
         <li><b>Same text as 1.2.0.</b> Qwen4 and Cascade-3 gave it in 9 of 13 requests. The others are held to a JSON schema, which the models now read. Muse and Mistral&nbsp;5 word most replies differently.</li>
-        <li><b>Four at once.</b> At temperature&nbsp;0, four requests gave the text each gives alone, on all six models, also while other programs kept the CPU busy.</li>
+        <li><b>Four at once.</b> At temperature&nbsp;0, four requests gave the text each gives alone, on all five models, also while other programs kept the CPU busy.</li>
         <li><b>Long documents.</b> Three conversations of 193,000&nbsp;tokens answered together with Qwen4 in 6.0&nbsp;s. With the 1M setting it read 949,417&nbsp;tokens in 206&nbsp;s.</li>
         <li><b>The programs and the installer.</b> 2,906 tests of the server, 802 of the tools and 601 checks of the installer, none failed.</li>
       </ul>

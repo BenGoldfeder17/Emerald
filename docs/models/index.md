@@ -4,7 +4,7 @@ A model is one `.basalt` file, mixture-of-experts or dense. The server reads the
 file and picks the chat format, tool syntax and thinking switch. Several models can share one address ([router](../configuration/models.md)).
 [models.json](models.json) lists the same models for programs to read.
 
-**Emerald's download runs five of these models:** Qwen4-35B-A3B (and its abliterated pack), Qwen3.8-27B, Muse Glimmer 1.5,
+**Emerald's download runs four of these models:** Qwen4-35B-A3B (and its abliterated pack), Muse Glimmer 1.5,
 Mistral 5 Nano and Nemotron-Labs Cascade-3. They were tested on an RTX Spark N1X laptop.
 The other models were not tested by Emerald. Qwen3.8-Flash-Next runs on Qwen4's engine, so the download does not refuse its pack.
 The rest are in the source, but not in the download: their packs stop at the start with a line that says so. To try one, build

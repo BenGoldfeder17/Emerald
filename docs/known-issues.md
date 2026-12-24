@@ -12,13 +12,8 @@ Faults with a clear next step.
 - **What happens:** Windows counts GPU memory against RAM plus page file. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load. A refusal while Emerald saves a conversation or reads a picture no longer stops it, but one in the reply's own work still ends the engine, which is then started again. We tested this with simulated refusals only.
 - **Until then:** let Windows manage the size of the page file and keep space free on that drive (it was 52 GB on our laptop). The installer warns when the page file is too small.
 
-### <a id="qwen38-27b-conversations"></a>Qwen3.8-27B reads a very long conversation again when it had to leave GPU memory
-- **Affects:** Qwen3.8-27B with conversations of more than about 115,000 tokens
-- **What happens:** a conversation of that size is too large for the queue that writes to the disk, so it is dropped when another one needs its place. The next question reads all of it again: 241 seconds for 246,000 tokens.
-- **Until then:** keep one long conversation at a time with this model, or use Qwen4 for them.
-
 ### <a id="thinking-temperature"></a>`thinking_temperature` also reaches the first words of the answer
-- **Affects:** requests that set `thinking_temperature`, on Muse, Mistral 5 and Qwen3.8-27B; on Cascade-3 only read in the code
+- **Affects:** requests that set `thinking_temperature`, on Muse and Mistral 5; on Cascade-3 only read in the code
 - **What happens:** this setting gives the thinking a temperature of its own. The change to the answer's temperature comes some words late. A one-line answer of Mistral 5 was the same for six seeds at an answer temperature of 2.5, because all of it still had the temperature of the thinking.
 - **Until then:** leave `thinking_temperature` out, or give it the same value as `temperature`.
 
@@ -100,10 +95,10 @@ How this version works. Some of it will get better, some comes with the model or
 - **What happens:** "off" now really is off. Short questions and tool calls came out as well as before. When the answer may hold only the result, it had 9 of 16 word problems right without thinking, and all 16 with `reasoning_effort` `low`, which is also what the installer sets for requests that do not name a level.
 - **Until then:** ask for `low` or more when a task needs several steps, or let the answer show the steps.
 
-### <a id="qwen38-27b"></a>Qwen3.8-27B needs a large GPU share
-- **Affects:** Qwen3.8-27B on laptops that give the GPU less than 34.5 GB
-- **What happens:** the whole model has to fit in GPU memory. From a share of 30 GB the installer sets 131,072 tokens of context, from 34.5 GB 262,144. With less it does not start, and the installer says so before the download. DeskDive was not tested with this model.
-- **Until then:** give the GPU a larger share in the BIOS or the NVIDIA Control Panel, or take Qwen4.
+### <a id="qwen38-27b"></a>Qwen3.8-27B is not part of Emerald
+- **Affects:** people who used this model with versions 0.1.0 to 0.5.68
+- **What happens:** Emerald left it out with version 1.0.0, and it will not come back. The download does not load its file.
+- **Until then:** keep version 0.5.68 in a folder of its own for it, or use Basalt.
 
 ### <a id="one-model"></a>With several models installed, one is loaded at a time
 - **Affects:** servers with more than one model
@@ -116,7 +111,7 @@ How this version works. Some of it will get better, some comes with the model or
 - **Until then:** close that program, or change `"port"` under `"server"` in `basalt_config.json`. The installer keeps the change.
 
 ### <a id="video"></a>Video input is a separate download
-- **Affects:** both Qwen4 models, Muse and Qwen3.8-27B
+- **Affects:** both Qwen4 models and Muse
 - **What happens:** the installer fetches FFmpeg (57 MB) only when you ask for it with `-WithVideo` or in the advanced settings. We tested MP4 clips of up to 60 seconds and recordings made in a browser (WebM).
 - **Until then:** run the installer again with `-WithVideo`, or send single frames as pictures.
 
@@ -160,4 +155,4 @@ It may work. We have not seen it.
 
 ### <a id="accuracy"></a>Accuracy on very long texts, and of tool calls
 - **Affects:** all models; most of all Cascade-3
-- **What happens:** the published accuracy comes from conversations of up to about 31,000 tokens, Cascade-3's from 13 texts of up to 16,384. Its figures do not compare with those of the other models, which come from a larger test. We sent 58 requests with tools to each of the six models, once with its usual thinking and once with thinking turned off. Every call was valid, and 55 to 58 of the 58 requests got exactly the right calls. Longer work with many tool calls in a row was not measured.
+- **What happens:** the published accuracy comes from conversations of up to about 31,000 tokens, Cascade-3's from 13 texts of up to 16,384. Its figures do not compare with those of the other models, which come from a larger test. We sent 58 requests with tools to each of the five models, once with its usual thinking and once with thinking turned off. Every call was valid, and 55 to 58 of the 58 requests got exactly the right calls. Longer work with many tool calls in a row was not measured.

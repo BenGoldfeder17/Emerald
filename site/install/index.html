@@ -120,7 +120,7 @@ NVIDIA NPU, 621.24, [N/A]</code></pre>
     <dl class="rows">
       <div><dt>The chip</dt><dd><p>The name has to contain <b>RTX Spark N1X</b>. A separate RTX card cannot run Emerald.</p></dd></div>
       <div><dt>The driver</dt><dd><p>The number after the name has to be <b>616.41 or higher</b>. We tested with 621.24. If it is lower, or Terminal does not know the command, install the current NVIDIA driver for your laptop and restart. The installer checks this number before it downloads anything.</p></dd></div>
-      <div><dt>The GPU's memory</dt><dd><p>The last number is the part of the laptop's memory that the GPU can use: 37,376&nbsp;MiB are 36.5&nbsp;GiB. Qwen4 and Cascade-3 start from about 12&nbsp;GB, Mistral&nbsp;5 from 16, Muse from 23.5 and Qwen3.8-27B from 30. They are at their best from 28 (Qwen4), 24 (Cascade-3), 32 (Mistral&nbsp;5), 24.5 (Muse) and 34.5&nbsp;GB (Qwen3.8-27B). The installer tells you when a model does not fit, before it downloads it. The share is set in the laptop's BIOS or in the NVIDIA Control Panel.</p></dd></div>
+      <div><dt>The GPU's memory</dt><dd><p>The last number is the part of the laptop's memory that the GPU can use: 37,376&nbsp;MiB are 36.5&nbsp;GiB. Qwen4 and Cascade-3 start from about 12&nbsp;GB, Mistral&nbsp;5 from 16 and Muse from 23.5. They are at their best from 28 (Qwen4), 24 (Cascade-3), 32 (Mistral&nbsp;5) and 24.5&nbsp;GB (Muse). The installer tells you when a model does not fit, before it downloads it. The share is set in the laptop's BIOS or in the NVIDIA Control Panel.</p></dd></div>
       <div><dt>Windows</dt><dd><p>Open <b>Settings</b>, <b>System</b>, <b>About</b>. The line System type has to say <b class="one">ARM-based processor</b>.</p></dd></div>
     </dl>
     <p>Laptops with 32, 96 or 128&nbsp;GB have <a class="link" href="../known-issues/#other-laptops">not been tested with 1.3.0</a>. The smaller shares above were imitated on our 64&nbsp;GB laptop.</p>
@@ -138,7 +138,6 @@ NVIDIA NPU, 621.24, [N/A]</code></pre>
           <tr><th scope="row">Muse Glimmer&nbsp;1.5 30B</th><td>19.3&nbsp;GB</td><td>19.3&nbsp;GB</td></tr>
           <tr><th scope="row">Mistral&nbsp;5 Nano Preview</th><td>59.2&nbsp;GB</td><td>59.2&nbsp;GB</td></tr>
           <tr><th scope="row">Cascade-3&nbsp;30B A3B<small>takes 85&nbsp;GB while it is converted</small></th><td>63&nbsp;GB</td><td>19.7&nbsp;GB</td></tr>
-          <tr><th scope="row">Qwen3.8-27B</th><td>21.1&nbsp;GB</td><td>21.1&nbsp;GB</td></tr>
         </tbody>
       </table>
     </div>
@@ -188,7 +187,7 @@ NVIDIA NPU, 621.24, [N/A]</code></pre>
         <figure class="screen" aria-label="The model menu of the installer">
           <figcaption><span>Install Emerald.cmd</span></figcaption>
           <pre><code><span class="hi">Select which tested models to install for Emerald:</span>
-<span class="item">[1] Qwen4-35B-A3B (Standard NVFP4)</span><span class="sub">Size: 34.4 GB, plus 11.5 GB written at the first start  |  DeskDive: YES</span><span class="sub dim">35B-A3B MoE - fast default chat &amp; coding, image input, 262K ctx or 1M</span><span class="item">[2] Qwen4-35B-A3B Abliterated (SC117 NVFP4)</span><span class="sub">Size: 34.4 GB (a 4.2 GB download when #1 is installed), plus 11.5 GB at the first start (shared with #1)  |  DeskDive: YES</span><span class="sub dim">35B-A3B MoE abliterated - reduced refusals, otherwise as #1</span><span class="item">[3] Muse Glimmer 1.5 30B (Meta NVFP4)</span><span class="sub dim">...</span><span class="item">[4] Mistral 5 Nano Preview 95B-A7B (MXFP4)</span><span class="sub dim">...</span><span class="item">[5] Nemotron-Labs Cascade-3 30B A3B (NVFP4, local convert)</span><span class="sub dim">...</span><span class="item">[6] Qwen3.8-27B (QUASAR NVFP4)</span><span class="sub dim">...</span>
+<span class="item">[1] Qwen4-35B-A3B (Standard NVFP4)</span><span class="sub">Size: 34.4 GB, plus 11.5 GB written at the first start  |  DeskDive: YES</span><span class="sub dim">35B-A3B MoE - fast default chat &amp; coding, image input, 262K ctx or 1M</span><span class="item">[2] Qwen4-35B-A3B Abliterated (SC117 NVFP4)</span><span class="sub">Size: 34.4 GB (a 4.2 GB download when #1 is installed), plus 11.5 GB at the first start (shared with #1)  |  DeskDive: YES</span><span class="sub dim">35B-A3B MoE abliterated - reduced refusals, otherwise as #1</span><span class="item">[3] Muse Glimmer 1.5 30B (Meta NVFP4)</span><span class="sub dim">...</span><span class="item">[4] Mistral 5 Nano Preview 95B-A7B (MXFP4)</span><span class="sub dim">...</span><span class="item">[5] Nemotron-Labs Cascade-3 30B A3B (NVFP4, local convert)</span><span class="sub dim">...</span>
 Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models.
 Models to install [default: 1 (Qwen4-35B-A3B)]: <b>1</b></code></pre>
         </figure>
@@ -297,7 +296,7 @@ Press any key to continue . . .</code></pre>
         <div>
           <h3>Start Emerald</h3>
           <p>Open the Start Menu, find the folder <b>Emerald</b> and click <b>Start Emerald</b>. A window with text opens. Leave it open: closing it stops Emerald.</p>
-          <p>The model is ready when the line with <code>weights&nbsp; loaded</code> appears. On our laptop that took 11&nbsp;s for Qwen4, 11&nbsp;s for the abliterated one, 15&nbsp;s for Mistral&nbsp;5, 9&nbsp;s for Muse, 9&nbsp;s for Qwen3.8-27B and 7&nbsp;s for Cascade-3.</p>
+          <p>The model is ready when the line with <code>weights&nbsp; loaded</code> appears. On our laptop that took 11&nbsp;s for Qwen4, 11&nbsp;s for the abliterated one, 15&nbsp;s for Mistral&nbsp;5, 9&nbsp;s for Muse and 7&nbsp;s for Cascade-3.</p>
           <p>At its first start, Qwen4 also writes 11.5&nbsp;GB beside its file, a copy of its lookup table. With it, Qwen4 reads new text faster.</p>
         </div>
         <figure class="screen" aria-label="The window of Start Emerald">
@@ -358,7 +357,6 @@ The web UI will be at http://127.0.0.1:8080/ . Close this window or press Ctrl+C
           <tr><th scope="row"><code>Muse-Glimmer-1.5-30B</code></th><td><code>muse</code></td></tr>
           <tr><th scope="row"><code>Mistral-5-Nano-Preview</code></th><td><code>mistral5</code></td></tr>
           <tr><th scope="row"><code>Nemotron-Labs-Cascade-3-30B-A3B</code></th><td><code>cascade3</code></td></tr>
-          <tr><th scope="row"><code>Qwen3.8-27B</code></th><td><code>qwen38-27b</code></td></tr>
         </tbody>
       </table>
     </div>
@@ -460,13 +458,13 @@ Continue? [y/N]:</code></pre>
       <table aria-label="Options of the installer">
         <thead><tr><th scope="col">Option</th><th scope="col">What it does</th></tr></thead>
         <tbody>
-          <tr><th scope="row"><code class="one">-Models</code><small>short names, or all</small></th><td>Installs these models. The <a class="link" href="#programs">short names</a> are <code>qwen4</code>, <code>qwen4-abliterated</code>, <code>muse</code>, <code>mistral5</code>, <code>cascade3</code> and <code>qwen38-27b</code>, with commas between them.</td></tr>
+          <tr><th scope="row"><code class="one">-Models</code><small>short names, or all</small></th><td>Installs these models. The <a class="link" href="#programs">short names</a> are <code>qwen4</code>, <code>qwen4-abliterated</code>, <code>muse</code>, <code>mistral5</code> and <code>cascade3</code>, with commas between them.</td></tr>
           <tr><th scope="row"><code class="one">-RemoveModel</code><small>short names</small></th><td>Stops offering a model. Its file stays in <code>models</code>.</td></tr>
           <tr><th scope="row"><code class="one">-HomeModel</code><small>short name</small></th><td>The model that is loaded at the start.</td></tr>
           <tr><th scope="row"><code class="one">-Context</code><small>262k or 1m</small></th><td>How long a conversation can get, for the two Qwen4 and Muse. At 1M, Qwen4 stores its cache in 4 bits, which is a little less accurate, and gets 32&nbsp;GiB on the disk for it. Muse reads prompts 15 to 30% slower and a little more accurately.</td></tr>
-          <tr><th scope="row"><code class="one">-Vision</code><br><code class="one">-NoVision</code></th><td>Image input on or off. It is on for the two Qwen4 and Qwen3.8-27B, and off for Muse and Mistral&nbsp;5. From the first picture on it takes RAM: 0.9&nbsp;GB with Qwen4, 1.7 with Muse, 3.3 with Mistral&nbsp;5. Cascade-3 reads text only.</td></tr>
+          <tr><th scope="row"><code class="one">-Vision</code><br><code class="one">-NoVision</code></th><td>Image input on or off. It is on for the two Qwen4, and off for Muse and Mistral&nbsp;5. From the first picture on it takes RAM: 0.9&nbsp;GB with Qwen4, 1.7 with Muse, 3.3 with Mistral&nbsp;5. Cascade-3 reads text only.</td></tr>
           <tr><th scope="row"><code class="one">-DiskCacheGiB</code><small>a number</small></th><td>Space for conversations on the disk, for each model. Without it 32 or 16 where all models together take at most an eighth of the free space, else 8; at least 32 with Qwen4 at 1M.</td></tr>
-          <tr><th scope="row"><code class="one">-WithVideo</code></th><td>Video input for the two Qwen4, Muse and Qwen3.8-27B. Downloads FFmpeg's libraries (57&nbsp;MB).</td></tr>
+          <tr><th scope="row"><code class="one">-WithVideo</code></th><td>Video input for the two Qwen4 and Muse. Downloads FFmpeg's libraries (57&nbsp;MB).</td></tr>
           <tr><th scope="row"><code class="one">-IdleMinutes</code><small>a number</small></th><td>Minutes without a request before the home model, or the only one, is unloaded, so that the screen can turn off. 30 in a new configuration; 0 keeps the model loaded.</td></tr>
           <tr><th scope="row"><code class="one">-Port</code><small>a number</small></th><td>The port of the server. Without it 8080, or the next free one.</td></tr>
           <tr><th scope="row"><code class="one">-Source</code><small>a folder</small></th><td>Takes model files from this folder, up to five levels deep, before it downloads.</td></tr>

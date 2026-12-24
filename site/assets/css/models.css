@@ -10,7 +10,7 @@
 .picks + p { padding-top: var(--s5); border-top: 1px solid var(--line); }
 .picks + p > span { display: block; max-width: 76ch; }
 
-/* The comparison: one row for each measurement, so the six models stand beside each other on every screen.
+/* The comparison: one row for each measurement, so the five models stand beside each other on every screen.
    --v is the value. --max is the end of the scale of its group. */
 .compare { table-layout: fixed; }
 .compare caption { padding-bottom: var(--s4); text-align: left; color: var(--soft); font-size: var(--small); }
@@ -29,7 +29,7 @@
 /* Speed at a file that did not come back exactly */
 .bars .inexact > span::before { background: repeating-linear-gradient(135deg, var(--data) 0 3px, transparent 3px 6px); box-shadow: inset 0 0 0 1px var(--data); }
 /* Memory in blocks, two on each other: one block is 2 GB. */
-.room td > span::before { --b: 6px; width: calc(var(--v) / 4 * (var(--b) + 2px)); height: calc(2 * var(--b) + 2px);
+.room td > span::before { --b: 8px; width: calc(var(--v) / 4 * (var(--b) + 2px)); height: calc(2 * var(--b) + 2px);
   background: repeating-linear-gradient(90deg, var(--data) 0 var(--b), transparent var(--b) calc(var(--b) + 2px));
   -webkit-mask: linear-gradient(#000 var(--b), transparent var(--b) calc(var(--b) + 2px), #000 0); mask: linear-gradient(#000 var(--b), transparent var(--b) calc(var(--b) + 2px), #000 0); }
 
@@ -99,7 +99,7 @@
   .compare thead th:nth-child(2), .compare td:nth-child(2) { padding-left: 0; }
   .compare thead th { font-size: var(--small); overflow-wrap: anywhere; }
   .compare td { padding-right: var(--s2); }
-  .room td > span::before { --b: 3px; }
+  .room td > span::before { --b: 4px; }
   .model, .many { grid-template-columns: 1fr; }
   .facts { grid-template-columns: 1fr 1fr; column-gap: var(--s6); }
   .facts .long { grid-column: 1 / -1; }

@@ -1,9 +1,9 @@
 // The filter of the known issues. It reads the items as tools/site_known_issues.py wrote them and keeps no list of its own:
 // a new item finds its place by the words after "Affects". Without this file the page shows every item.
 
-const MODELS = { "Qwen4": /\bQwen4\b/, "Muse": /\bMuse\b/, "Mistral 5": /\bMistral 5\b/, "Cascade-3": /\bCascade-3\b/, "Qwen3.8": /\bQwen3\.8/ };
+const MODELS = { "Qwen4": /\bQwen4\b/, "Muse": /\bMuse\b/, "Mistral 5": /\bMistral 5\b/, "Cascade-3": /\bCascade-3\b/ };
 const EVERY_MODEL = /\b(all|every|any)\b[^,;.]{0,20}\bmodels?\b|^models with\b/i;
-const EXCEPT = /\b(except|but not|other than|but(?= (?:Qwen4|Qwen3|Muse|Mistral|Cascade)))\b[^;.]*/i;
+const EXCEPT = /\b(except|but not|other than|but(?= (?:Qwen4|Muse|Mistral|Cascade)))\b[^;.]*/i;
 const REST = "Everything else";
 
 const list = document.querySelector("[data-list]"), pick = document.querySelector("[data-pick]");
