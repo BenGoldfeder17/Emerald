@@ -101,6 +101,9 @@ Long conversations on Qwen4 (one run):
 | 949,417 tokens with `basalt_config.long-context.json` (1M context, `nvfp4` K/V) | 206.3 s |
 | A second conversation of 949,417 tokens beside it, then questions to both at once | 222.0 s, then 3.1 and 3.3 s to the first word |
 
+The other models, one run each: Cascade-3 read 247,878 tokens in 146 s, Mistral 5 234,642 in 181 s, and Muse, with `basalt_config.muse.long-context.json`,
+840,905 in 23 minutes. Each then answered a question about its text right.
+
 Runs of earlier versions on other laptops are in [`BENCHMARKS.md`](BENCHMARKS.md). In the community preset, unseeded runs on N1X
 laptops span roughly 136 to 164 `conv`, 304 to 319 `struct` and 111 to 127 `prose` tok/s, so a single unseeded `conv` or `prose`
 figure moves by about 10%. Answer quality was not measured independently here. For Qwen4's rounding against BF16 see Basalt's
