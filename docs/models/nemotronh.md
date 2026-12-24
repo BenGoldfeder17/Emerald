@@ -44,7 +44,8 @@ from there.
 NVIDIA's release has no drafter. Emerald's installer adds one that leventct trained for this model,
 [`leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2`](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2)
 (OpenMDW-1.1, revision `1f5c1ff5`, a download of 1,056,256,072 bytes from its author's page). It becomes the pack's `dflash2` section, its
-matrices in NVFP4. By hand: `python3 tools/convert/convert.py --drafter DIR --into PACK --out COPY`, which leaves `PACK` as it is.
+matrices in NVFP4: 0.64 GB more, and about 0.8 GiB more GPU memory. Where the experts would then no longer all fit, the engine leaves the
+drafter in the file and says so. By hand: `python3 tools/convert/convert.py --drafter DIR --into PACK --out COPY`, which leaves `PACK` as it is.
 
 - It drafts up to seven tokens in one pass, and the model checks them. At temperature 0 the reply is the one the model writes alone.
 - It drafts for a request that runs alone. While several run they take no drafts from it; prompt lookup goes on for all.
@@ -55,8 +56,8 @@ On the RTX Spark N1X, tokens a second at temperature 0:
 
 | | Without (1.2.0) | With the drafter |
 |---|---:|---:|
-| New code | 86 | @@C3_CODE@@ |
-| Essay | 78 | @@C3_ESSAY@@ |
+| New code | @@C3_CODE_OLD@@ | @@C3_CODE@@ |
+| Essay | @@C3_ESSAY_OLD@@ | @@C3_ESSAY@@ |
 
 ## Prompt lookup
 

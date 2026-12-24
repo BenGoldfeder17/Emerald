@@ -112,7 +112,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="cascade3-helper"></a>Cascade-3's helper model is one more download, from another author's page
 - **Affects:** Cascade-3
-- **What happens:** a small second model, made by the Hugging Face user leventct, proposes the next words, and Cascade-3 checks them. That makes new text faster and does not change it. The installer fetches it from its author's page (1.06 GB); it is not part of Emerald's download, and Emerald keeps no copy of it elsewhere. If that page is gone, Cascade-3 runs without the helper, as fast as in 1.2.0. The helper works for a request that runs alone, not while several run.
+- **What happens:** a small second model, made by the Hugging Face user leventct, proposes the next words, and Cascade-3 checks them. That makes new text faster and does not change it. The installer fetches it from its author's page (1.06 GB, OpenMDW-1.1 license) and adds it to the model's file; it is not part of Emerald's download, and Emerald keeps no copy of it elsewhere. If that page is gone, Cascade-3 runs without the helper, only slower. The helper works for a request that runs alone, not while several run.
 - **Until then:** nothing has to be done. To add the helper later, run the installer again.
 
 ### <a id="changed-replies"></a>Some requests get other replies than with 1.2.0

@@ -209,7 +209,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
     <!-- --from and --to are the shortest and the longest time in seconds, --max the end of the scale. -->
     <dl class="since" style="--max:16.5">
       <div class="first"><dt>Mistral&nbsp;5 reads a new document<small class="small">About 8,500 tokens.</small></dt>
-        <dd class="was"><span>1.2.0</span><b><i style="--from:14.8;--to:14.8"></i>14.8&nbsp;s</b></dd>
+        <dd class="was"><span>1.2.0</span><b><i style="--from:@@M5_FIRST_8400_OLD|min@@;--to:@@M5_FIRST_8400_OLD|max@@"></i>@@M5_FIRST_8400_OLD@@&nbsp;s</b></dd>
         <dd class="is"><span>1.3.0</span><b><i style="--from:@@M5_FIRST_8400|min@@;--to:@@M5_FIRST_8400|max@@"></i>@@M5_FIRST_8400@@&nbsp;s</b></dd></div>
       <div><dt>Mistral&nbsp;5 looks at a new picture<small class="small">1,024 x 640 pixels.</small></dt>
         <dd class="was"><span>1.2.0</span><b><i style="--from:15.8;--to:16.3"></i>15.8 to 16.3&nbsp;s</b></dd>
@@ -220,7 +220,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
     </dl>
     <div class="since__foot">
       <p>Mistral&nbsp;5 now writes with about @@M5_CORES@@ CPU cores instead of 12. The installer checks your driver, your GPU's memory and the page file before it downloads anything.</p>
-      <p>New text comes faster on three models: new code at @@QWEN4_CODE@@&nbsp;tok/s with Qwen4 (1.2.0: 216), @@M5_CODE@@ with Mistral&nbsp;5 (38) and @@C3_CODE@@ with Cascade-3 (86). A long JSON list with rows of one form comes at @@QWEN4_STRUCT@@&nbsp;tok/s from Qwen4 instead of @@QWEN4_STRUCT_OLD@@: Emerald proposes the next rows, and the model checks them. You can now change the settings on Emerald's own page.</p>
+      <p>New text comes faster on three models: new code at @@QWEN4_CODE@@&nbsp;tok/s with Qwen4 (1.2.0: @@QWEN4_CODE_OLD@@), @@M5_CODE@@ with Mistral&nbsp;5 (@@M5_CODE_OLD@@) and @@C3_CODE@@ with Cascade-3 (@@C3_CODE_OLD@@). A long JSON list with rows of one form comes at @@QWEN4_STRUCT@@&nbsp;tok/s from Qwen4 instead of @@QWEN4_STRUCT_OLD@@: Emerald proposes the next rows, and the model checks them. You can now change the settings on Emerald's own page.</p>
       <p>Some answers change: Muse no longer thinks when thinking is turned off, models now read the JSON schema they are held to, and more of a PDF, Word or Excel file reaches them. The <a class="link" href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0">release notes</a> have the details.</p>
       <p>Against 1.0.0, files come back more than twice as fast: that version returned an edited file at 345 to 357&nbsp;tok/s. <a class="link" href="#replay" data-pair="old cpp qwen4 cpp">Play both versions in the replay</a></p>
     </div>

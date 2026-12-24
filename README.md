@@ -31,8 +31,8 @@ after `0.11.0`). 1.2.0 stood on Basalt `0.10.0`. What is new
   writes with about @@M5_CORES@@ CPU cores instead of 12.
 - **Lists and tables come faster.** Where a reply follows a regular pattern, such as the rows of a long JSON list, Emerald proposes the
   next rows and the model checks many tokens in one pass: @@QWEN4_STRUCT@@ tok/s on Qwen4 instead of @@QWEN4_STRUCT_OLD@@, on a test made for this.
-- **New text comes faster on three models:** new code at @@QWEN4_CODE@@ tok/s on Qwen4 (1.2.0: 216), @@M5_CODE@@ on Mistral 5 (38) and
-  @@C3_CODE@@ on Cascade-3 (86), which now has a small helper model.
+- **New text comes faster on three models:** new code at @@QWEN4_CODE@@ tok/s on Qwen4 (1.2.0: @@QWEN4_CODE_OLD@@), @@M5_CODE@@ on Mistral 5 (@@M5_CODE_OLD@@) and
+  @@C3_CODE@@ on Cascade-3 (@@C3_CODE_OLD@@), which now has a small helper model.
 - **Settings can be changed on Emerald's web page**, by hand or by asking its assistant.
 - **Qwen4 finds a document again** when a new chat asks about it (after a first question of up to about 2,000 tokens), and it leaves
   Windows more memory after a start.
@@ -82,27 +82,26 @@ Temperature 0. Thinking was turned off in the request, on Muse set to `low`; Mis
   That was with thinking off. With thinking on it made all requested edits in four test tasks, but in two of them it still changed a
   comment or a help text: check what it edits.
 
-Against 1.2.0, on the same laptop (1.2.0's figures are from 23 December 2026, the mean of two runs, where nothing else is said):
+Against 1.2.0, on the same laptop, the mean of two runs each where nothing else is said, the runs of 1.2.0 between those of 1.3.0:
 
 | | 1.2.0 | 1.3.0 |
 |---|---:|---:|
-| Qwen4, essay / new code | 94 / 216 tok/s | @@QWEN4_ESSAY@@ / @@QWEN4_CODE@@ tok/s |
-| Qwen4, file rewrite (Python / C++) | 784 / 839 tok/s | @@QWEN4_PY@@ / @@QWEN4_CPP@@ tok/s |
-| Qwen4, four code requests at once | 394 tok/s | @@QWEN4_FOUR@@ tok/s |
-| Muse, essay / new code | 35 / 93 tok/s | @@MUSE_ESSAY@@ / @@MUSE_CODE@@ tok/s |
-| Muse, file rewrite (Python / C++) | 423 / 428 tok/s | @@MUSE_PY@@ / @@MUSE_CPP@@ tok/s |
-| Mistral 5, essay / new code | 46 / 38 tok/s | @@M5_ESSAY@@ / @@M5_CODE@@ tok/s |
-| Mistral 5, file rewrite (Python / C++) | 93 / 113 tok/s | @@M5_PY@@ / @@M5_CPP@@ tok/s |
-| Cascade-3, essay / new code | 78 / 86 tok/s | @@C3_ESSAY@@ / @@C3_CODE@@ tok/s |
-| Cascade-3, file rewrite (Python / C++) | 557 / 641 tok/s | @@C3_PY@@ / @@C3_CPP@@ tok/s |
-| Mistral 5, first word about new text of about 650 tokens | 13.1 s | @@M5_FIRST_620@@ s |
-| Mistral 5, first word about a new document of about 8,500 tokens | 14.8 s | @@M5_FIRST_8400@@ s |
+| Qwen4, essay / new code | @@QWEN4_ESSAY_OLD@@ / @@QWEN4_CODE_OLD@@ tok/s | @@QWEN4_ESSAY@@ / @@QWEN4_CODE@@ tok/s |
+| Qwen4, file rewrite (Python / C++) | @@QWEN4_PY_OLD@@ / @@QWEN4_CPP_OLD@@ tok/s | @@QWEN4_PY@@ / @@QWEN4_CPP@@ tok/s |
+| Muse, essay / new code | @@MUSE_ESSAY_OLD@@ / @@MUSE_CODE_OLD@@ tok/s | @@MUSE_ESSAY@@ / @@MUSE_CODE@@ tok/s |
+| Muse, file rewrite (Python / C++) | @@MUSE_PY_OLD@@ / @@MUSE_CPP_OLD@@ tok/s | @@MUSE_PY@@ / @@MUSE_CPP@@ tok/s |
+| Mistral 5, essay / new code | @@M5_ESSAY_OLD@@ / @@M5_CODE_OLD@@ tok/s | @@M5_ESSAY@@ / @@M5_CODE@@ tok/s |
+| Mistral 5, file rewrite (Python / C++) | @@M5_PY_OLD@@ / @@M5_CPP_OLD@@ tok/s | @@M5_PY@@ / @@M5_CPP@@ tok/s |
+| Cascade-3, essay / new code | @@C3_ESSAY_OLD@@ / @@C3_CODE_OLD@@ tok/s | @@C3_ESSAY@@ / @@C3_CODE@@ tok/s |
+| Cascade-3, file rewrite (Python / C++) | @@C3_PY_OLD@@ / @@C3_CPP_OLD@@ tok/s | @@C3_PY@@ / @@C3_CPP@@ tok/s |
+| Mistral 5, first word about new text of about 650 tokens | @@M5_FIRST_620_OLD@@ s | @@M5_FIRST_620@@ s |
+| Mistral 5, first word about a new document of about 8,500 tokens | @@M5_FIRST_8400_OLD@@ s | @@M5_FIRST_8400@@ s |
 | Mistral 5, first word about a new picture of 1,024 x 640 | 15.8 to 16.3 s | @@M5_PICTURE_SMALL@@ s |
 | Mistral 5, CPU cores while it writes | 12 | @@M5_CORES@@ |
-| Qwen4, second question about a document of about 8,400 tokens, in a new chat | 1.2 s | @@QWEN4_SECOND@@ s |
-| Qwen4, first word about a new document of 8,843 tokens | 1.7 s | @@QWEN4_COLD@@ s |
-| Qwen4, from the start to ready | 22.5 s | @@QWEN4_READY@@ s |
-| Qwen4, free RAM of Windows after the start | 9.4 GiB | @@QWEN4_FREE_RAM@@ GiB |
+| Qwen4, second question about a document of about 8,400 tokens, in a new chat | @@QWEN4_SECOND_OLD@@ s | @@QWEN4_SECOND@@ s |
+| Qwen4, first word about a new document of 8,843 tokens | @@QWEN4_COLD_OLD@@ s | @@QWEN4_COLD@@ s |
+| Qwen4, from the start to ready | @@QWEN4_READY_OLD@@ s | @@QWEN4_READY@@ s |
+| Qwen4, free RAM of Windows after the start | @@QWEN4_FREE_RAM_OLD@@ GiB | @@QWEN4_FREE_RAM@@ GiB |
 | Muse, first word about a new document of 190,372 tokens (one run each) | 146.6 s | @@MUSE_190K@@ s |
 
 Regular text, tok/s: the test `struct` of `basalt-bench`, a long JSON list with rows of one form, at temperature 0 and alone on the machine:
@@ -572,7 +571,7 @@ Figures marked "during development" come from the builds of the single changes, 
 **Cascade-3**
 - A small helper model proposes up to seven tokens at a time, and Cascade-3 checks them, so new text is written faster and stays the same. It works
   for a request that runs alone. The helper is by [leventct](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2); the
-  installer fetches it from there and adds it to the model's file.
+  installer fetches it from there and adds it to the model's file, also to one that is already installed. If that fails, Cascade-3 works without it.
 - While one request returns a file, short replies beside it finish sooner, and the file takes about twice as long
   ([figures](docs/models/nemotronh.md)). The rule holds for the other models too.
 - Accuracy is now measured on texts of up to 16,384 tokens: the same top token as NVIDIA's BF16 model at 100.0% of positions in
@@ -876,7 +875,7 @@ downloads. It shares no code with either project.
   [Meta](https://huggingface.co/meta-models)'s Muse Glimmer 1.5 30B (`jesdga/Muse-Glimmer-1.5-Basalt`);
   [Mistral AI](https://huggingface.co/mistralai)'s Mistral 5 Nano Preview (`jesdga/Mistral-5-Nano-Basalt`); and
   [NVIDIA](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B)'s Nemotron-Labs Cascade-3 30B A3B, with
-  [leventct](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2)'s DFlash 2 drafter as its helper model, each under the licence on its model card.
+  [leventct](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2)'s DFlash 2 drafter as its helper model (both under [OpenMDW-1.1](https://openmdw.ai/license/1-1/)), each under the licence on its model card.
 - **DeskDive** (`v0.4.1`, the optional desktop controller in `bin\deskdive.exe`) is by
   [lymvista](https://github.com/lymvista/DeskDive), under MIT or Apache-2.0. Its licence and the notices of everything linked into
   it are in [THIRD_PARTY_LICENSES.deskdive.txt](THIRD_PARTY_LICENSES.deskdive.txt).
