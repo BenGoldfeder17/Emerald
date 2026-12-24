@@ -89,31 +89,6 @@ class ThinkingTemperatureKeys(unittest.TestCase):
         self.assertNotIn("thinking_temperature", engine.requests[1][1])
         self.assertEqual("".join(e.text for k, e in events if k == "event" and e.kind == "content"), "answer")
 
-    def test_a_model_that_opens_its_block_itself_thinks_at_its_own_temperature(self):
-        # Mistral 5 writes [THINK] first; a reply that does not think takes the answer's temperature after a few tokens
-        from serve.models.mistral5 import Mistral5
-
-        class Tok(ByteTokenizer):
-            SPECIALS = ["[THINK]", "[/THINK]", "</s>"]
-        for first, reasoning in (("[THINK]plan[/THINK]wrong", "plan"), ("answer", "")):
-            tok = Tok()
-            engine = MockEngine(tok, [first, "answer</s>" if reasoning else "nswer</s>"])
-            svc = Service(engine, tok, None, dialect=Mistral5())
-            request = {"temperature": 0.2, "thinking_temperature": 0.9}
-            events = list(svc.run(tok.encode("prompt"), True, None, 256, request, threading.Event()))
-            self.assertEqual([s["temperature"] for _, s in engine.requests], [0.9, 0.2])
-            text = {kind: "".join(e.text for k, e in events if k == "event" and e.kind == kind) for kind in ("reasoning", "content")}
-            self.assertEqual(text, {"reasoning": reasoning, "content": "answer"})
-
-    def test_muse_glimmers_thinking_ends_at_its_end_token(self):
-        from serve.models.museglimmer import OWN_TOKENS, EOM, MuseGlimmer
-
-        class Tok(ByteTokenizer):
-            SPECIALS = list(OWN_TOKENS)
-        tok = Tok()
-        svc = Service(MockEngine(tok, ""), tok, None, dialect=MuseGlimmer())
-        self.assertEqual([svc.think_close_id()], tok.encode(EOM, parse_special=True))
-
     def test_request_and_default_temperature_get_closing_ids(self):
         for defaults, request, expected in (
             ({}, {"thinking_temperature": 0.9}, (0.9, 37, "12,34")),

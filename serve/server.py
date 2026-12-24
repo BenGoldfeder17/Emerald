@@ -20,6 +20,7 @@ import signal
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 if sys.version_info < (3, 12):
@@ -32,12 +33,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable as a script
 from serve import ROOT, service  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
-                          engine_flags_of, grammar_words, home_model_refusal, limit_problems, model_cache_refusal, model_line,
-                          model_settings, more_samplers_on, removed_settings, settings_view,
+                          engine_flags_of, grammar_words, home_model_refusal, limit_problems, model_line, model_settings,
+                          more_samplers_on, settings_view,
                           sampling_defaults_from_config, sampling_items, shared_line, slots_text,
                           start_items, with_spec)
 from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import lifeline  # noqa: E402
+from serve.engine import suspend  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
 from serve.engine.flags import conversation_folder, flag_int, flag_value  # noqa: E402
@@ -46,15 +48,13 @@ from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.engine.vision import (EngineVision, Vision, check_gpu, child_env, engine_args, flag_refused, gpu_card_name,  # noqa: E402
                                  VIDEO_MAX_TOKENS, gpu_text, gpus_in_play, model_plan, vision_card, vision_env, vision_item)
 from serve.models import dialect_for  # noqa: E402
-from serve.ports import check_port  # noqa: E402
-from serve.handler import serve  # noqa: E402
+from serve.handler import Server, serve  # noqa: E402
 from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file, api_key_of,  # noqa: E402
                             exposed_without_key, lan_addresses, origins_of, url_host)
 from serve.router import Router  # noqa: E402
 from serve.startup import Registry, Shared  # noqa: E402
 from serve.service_sleep import meminfo_mib  # noqa: E402
 from serve.service import Service  # noqa: E402
-from serve.service_prompt import video_off_text  # noqa: E402
 from serve.engine.progress import load_progress                             # noqa: E402
 from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # noqa: E402
 from serve.util.loglevel import ERR, WARN, LevelReader                     # noqa: E402
@@ -117,15 +117,25 @@ def open_when_ready(svc, url, now=False, opener=None):
     svc.on_loaded = loaded
 
 
-def check_web_listener(a, cli: list[str]) -> str:
+def check_listener(host: str, port: int, flag: str) -> None:
+    """Probe the same socket the server uses, including its address family and bind options."""
+    if not 0 <= port <= 65535:
+        raise ValueError(f"{flag} {port} must be between 0 and 65535")
+    Server((host, port), BaseHTTPRequestHandler).server_close()
+
+
+def check_web_listener(a) -> str:
     """Check the page's own listener when configured and return its bind address, for both serve and doctor."""
     if a.web_host is not None and a.web_port is None:
         raise ValueError("--web-host needs --web-port N")
     if a.web_port == a.port:
         raise ValueError("--web-port must differ from --port")
     web_host = a.web_host or "127.0.0.1"                # the page stays on this PC unless --web-host says otherwise
-    if a.web_port is not None:                           # fail fast if the web port is taken
-        check_port(a, cli, "web-port", web_host, a.web_port)
+    if a.web_port is not None:
+        try:                                             # fail fast if the web port is taken
+            check_listener(web_host, a.web_port, "--web-port")
+        except OSError:
+            raise ValueError(f"port {a.web_port} is in use (--web-port N)") from None
     return web_host
 
 
@@ -238,11 +248,10 @@ def plan_of(a, file_engine: list[str], cli_engine: list[str]):
     ask. It runs the engine, so the models' plans are asked for at once."""
     if not pack_model(a) or a.mock_engine:
         return None
-    words = ["--serve", *file_engine, *cli_engine]      # as it is started: some of its own choices are for serving only
     try:
         if gpu_text(a.gpu_mode) == "pool":
-            return pool_plans(a.engine_bin, a.model, a.gpu, words)
-        return model_plan(a.engine_bin, a.model, a.gpu, words, a.gpu_mode, a.gpu_share)
+            return pool_plans(a.engine_bin, a.model, a.gpu, file_engine + cli_engine)
+        return model_plan(a.engine_bin, a.model, a.gpu, file_engine + cli_engine, a.gpu_mode, a.gpu_share)
     except ValueError as e:
         return e
 
@@ -565,9 +574,17 @@ RAM_RESERVE_DEFAULT_MIB = 2048
 
 def check_model_cache(a, models: int) -> None:
     """The model cache's setting against the options and the number of models; fail() for one that cannot work."""
-    why = model_cache_refusal(a, models)
-    if why:
-        fail(f"--model-cache-mib {why}")
+    if a.model_cache_mib < 0:
+        fail(f"--model-cache-mib {a.model_cache_mib} must be 0 (off) or more")
+    if not a.model_cache_mib:
+        return
+    if models < 2:
+        fail("--model-cache-mib parks a model when the router switches to another: it needs two or more models in --config")
+    if a.mock_engine:
+        fail("--model-cache-mib needs the engine, not --mock-engine")
+    if not suspend.available():
+        fail("--model-cache-mib needs the driver's process suspend, which is Linux only: it parks a model as an engine "
+             "asleep in RAM (idle-sleep uses the same)")
 
 
 def check_router_limits(a) -> None:
@@ -650,8 +667,6 @@ def main() -> int:
     sys.stdout, sys.stderr = (TeeStream(ColorStream.wrap(sys.stdout), logs, "srv"),
                               TeeStream(ColorStream.wrap(sys.stderr), logs, "srv"))
     print(tagged("legend", LEGEND), flush=True)          # first line, so the key precedes every value
-    for line in removed_settings(a.config) if a.config else []:
-        print(f"[server] warning: --config {a.config}: {line}", flush=True)
     problems = model_file_problems(settings)
     for line in problems:
         print(f"[server] error: {line}", file=sys.stderr)
@@ -706,8 +721,10 @@ def main() -> int:
     except (ValueError, SystemExit) as e:
         fail(str(e).removeprefix("[server] error: "))
     try:                                                # fail fast if the port is taken
-        check_port(a, sys.argv[1:], "port", a.host, a.port)
-        web_host = check_web_listener(a, sys.argv[1:])
+        check_listener(a.host, a.port, "--port")
+        web_host = check_web_listener(a)
+    except OSError:
+        fail(f"port {a.port} is in use (--port N)")
     except ValueError as e:
         fail(str(e))
     split = a.web_port is not None
@@ -766,7 +783,6 @@ def main() -> int:
             if video and not said_video[0]:
                 said_video[0] = True
                 state, _, why = video.partition(" ")
-                why = why if state == "on" else video_off_text(video)
                 print(tagged("video", f"{state}, {why}" if s.dialect.video_pad else "off, this model reads no video"),
                       flush=True)
         return announce

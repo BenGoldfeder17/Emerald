@@ -139,8 +139,6 @@ public:
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
     void images_done() override;
-    uint64_t image_weights_held() const override { return m_.encoder().held_bytes(); }
-    void image_weights_release() override { m_.encoder().release_weights(); }
     model::Result encode_video(const std::string& path, double fps, int max_frames,
                                const std::function<bool(const std::vector<float>& rows, int n)>& group, int& groups,
                                model::ImageGrid& grid, std::vector<double>& times) override;
@@ -202,8 +200,6 @@ public:
     // a prompt's tail checkpoints on the chunk grid (prefill_chunk and prefill_embeddings cut every read there, on one card
     // or a split): the rings at a multiple of kChunk are saved right as the read reaches it
     int tail_checkpoint_grid(int64_t) const override { return kChunk; }
-    // the rings hold a checkpoint's cells while the session runs no more than kChunk rows past it (running_state)
-    int64_t checkpoint_lag_rows() const override { return kChunk; }
     std::vector<CardKv> kv_by_card() const override;
     std::vector<CardKv> kv_unmapped_by_card() const override;
 

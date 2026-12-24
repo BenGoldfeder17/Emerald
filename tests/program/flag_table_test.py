@@ -59,17 +59,12 @@ CASES = [
     ("qwen4exp", ["--ple-io", "direct"], None, 'qwen4exp.ple_file="auto"'),       # the default
     ("gemma4", ["--ple-file", "off"], 2, "unknown argument: --ple-file"),
     ("qwen4exp", ["--embedding-gpu"], None, "embedding_gpu=true"),
-    ("qwen35", ["--embedding-gpu"], None, "embedding_gpu=true"),
     ("-", ["--embedding-gpu"], 2, "unknown argument: --embedding-gpu"),
     ("qwen4exp", ["--loop-adapter", "adapter.safetensors"], None, 'loop.adapter="adapter.safetensors"'),
     ("qwen4exp", ["--loop-passes", "3"], None, "loop.passes=3"),
     ("qwen4exp", ["--loop-passes", "0"], 2, "--loop-passes: expected a pass count of 1 or more"),
     ("gemma4", ["--loop-adapter", "adapter.safetensors"], 2, "unknown argument: --loop-adapter"),
     ("-", ["--gpu-wait", "lazy"], None, 'gpu_wait="lazy"'),
-    ("-", ["--gpu-wait", "auto"], None, "gpu_wait_given=true"),                       # given, though it is the default's value
-    ("-", ["--ram-reserve-mib", "2048"], None, "ram_reserve_given=true"),
-    ("-", [], None, "gpu_wait_given=false"),
-    ("-", [], None, "ram_reserve_given=false"),
     ("-", ["--gpu-wait", "bad"], 2, "--gpu-wait: auto, spin, yield, block or lazy"),
     ("museglimmer", ["--prompt-cache-tail", "0"], None, "prompt_cache_tail=0"),         # a flag of some models
     ("mistral5", ["--prompt-cache-tail", "2"], None, "prompt_cache_tail=2"),
@@ -79,10 +74,7 @@ CASES = [
     ("museglimmer", ["--prompt-a16", "global"], None, "prompt_a16=2"),
     ("mistral5", ["--route-prior"], None, "route.prior=0.0500000007"),
     ("mistral5", ["--route-tail-skip"], None, "route.tail_skip=9"),
-    ("qwen4exp", ["--prompt-cache-tail", "1"], None, "prompt_cache_tail=1"),
-    ("qwen4exp", ["--max-running", "2"], None, "qwen4exp.prompt_cache_every=0"),         # default 0
-    ("qwen4exp", ["--prompt-cache-every", "8192"], None, "qwen4exp.prompt_cache_every=8192"),
-    ("gemma4", ["--prompt-cache-tail", "2"], 2, "unknown argument: --prompt-cache-tail"),
+    ("qwen4exp", ["--prompt-cache-tail", "2"], 2, "unknown argument: --prompt-cache-tail"),
     ("-", ["--max-running", "2"], None, "max_running=2"),                             # a flag of every model but two
     ("ernie55", ["--max-running", "2"], 2, "unknown argument: --max-running"),
     ("-", ["--list-flags"], 2, "unknown argument: --list-flags"),                     # read before the flags, alone

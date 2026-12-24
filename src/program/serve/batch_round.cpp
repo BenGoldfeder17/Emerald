@@ -488,31 +488,6 @@ bool Runtime::batch_round() {
         }
     }
     if (act.empty()) return true;
-    // slots that copy text (wide windows of prompt lookup) sit out the rounds the writing slots are owed (copy_turns.hpp);
-    // --reproducible keeps the rounds free of measured times
-    CopySplit copies;
-    bool copies_wait = false;
-    if (act.size() >= 2 && !any_reading && !o.reproducible && slot_session(act[0]).batch_rows() > 0 &&
-        !slot_session(act[0]).split_pipeline_capable()) {
-        std::vector<double> gain;
-        std::vector<int64_t> windows;
-        std::vector<bool> lookup;
-        for (const int b : act) {
-            BSlot& sl = bs[(size_t) b];
-            const int most = std::min(slot_session(b).max_window(), (int) std::size(sl.sbuf));
-            gain.push_back(sl.gain);
-            windows.push_back(sl.windows);
-            lookup.push_back(sl.sfx && most > 3 && sl.sfx->propose(most - 1, sl.sbuf) >= 3);
-        }
-        copies = CopyTurns::split(gain, windows, lookup);
-        if (!copies.copying.empty()) copies_wait = copy_turns.wait((int) copies.writing.size(), (int) copies.copying.size(), copies.ratio);
-        if (copies_wait) {
-            std::vector<int> writing;
-            for (const int i : copies.writing) writing.push_back(act[(size_t) i]);
-            for (const int i : copies.copying) bs[(size_t) act[(size_t) i]].gap_armed = false;   // a wait by choice is not a judged gap
-            act.swap(writing);
-        }
-    }
     lone_round = act.size() == 1;
     const auto all_act_pipe_ok = [&] {
         return std::all_of(act.begin(), act.end(), [&](int b) { return slot_session(b).split_pipeline_capable(); });
@@ -681,7 +656,6 @@ bool Runtime::batch_round() {
     const bool full_windows = slot_session(act[0]).full_draft_windows(n_act);
     double round_win_ms = 0.0, round_draft_ms = 0.0;
     int round_win_rows = 0;
-    bool round_cold = false;
     const auto group_busy_reading = [&](const std::vector<size_t>& group) {
         for (const size_t i : group)
             if (wins[i].reading) return true;
@@ -722,7 +696,6 @@ bool Runtime::batch_round() {
             tw1 = Clock::now();
             if (have_parts) ss[0]->window_parts(wp1);   // while the window is still owned: the parts are this thread's own
         }
-        round_cold = round_cold || (group.size() == 1 && ss[0]->window_cold());   // (a batch window leaves the flag as it was)
         bool group_busy = false;
         for (const size_t i : group) group_busy = group_busy || !wins[i].reading;
         if (group_busy) decode_busy_s += win_ms / 1000;
@@ -812,15 +785,6 @@ bool Runtime::batch_round() {
     const double round_ms = std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
     if (bandits) spolicy.observe(round_tokens, round_ms);
     if (dcost_on && n_act > 1 && round_draft_ms > 0.0) dcost.observe_draft(round_draft_ms);
-    if (!any_reading) {   // the round's time for the copying slots' turns
-        const int nw = (int) copies.writing.size(), nc = (int) copies.copying.size();
-        const bool looked = std::any_of(wins.begin(), wins.end(), [](const SlotWin& w) { return w.from_sfx && w.T > 1; });
-        if ((nc == 0 || copies_wait) && !looked && !round_cold) copy_turns.observe_plain(n_act, round_ms);
-        if (copies_wait) copy_turns.observe_without(nw, nc);
-        else if (nc > 0 && !round_cold) copy_turns.observe_with(nw, nc, round_ms);
-        if (nc > 0 && copy_turns.rounds() % 256 == 0)
-            basalt::log::info("basalt batch", "copy turns: %s", copy_turns.describe(nw).c_str());
-    }
     return true;
 }
 

@@ -4,8 +4,7 @@
 // each say "these bytes of the file land there", with an optional elementwise conversion on the way.  The Loader moves
 // the bytes: unbuffered reads on a pool of threads, straight into host memory where the destination allows it and
 // through pinned staging with asynchronous copies on per-device streams where it is device memory, so the drive, the
-// bus and the conversion overlap.  Small items of a card that stand side by side in the file (experts, whose slots a
-// profile hands out in its own order) are read together.  Every byte placed adds to the one progress counter and to its part of the total:
+// bus and the conversion overlap.  Every byte placed adds to the one progress counter and to its part of the total:
 // its destination's share, or the part the item names (load_progress.hpp).
 //
 // An item may instead copy bytes the same plan places (a second home of an expert, a stage's image of weights already on
@@ -137,8 +136,6 @@ public:
     /// Whether every byte read so far came around the file cache (a file that would not open that way, or a read that
     /// fell back, says no).
     bool unbuffered() const;
-    /// The file reads the last run made for device memory: whole small items side by side in the file share one.
-    uint64_t device_reads() const;
     /// Whether the loader's live staging buffers are page-locked (false when unallocated or after falling back).
     bool staging_pinned() const;
     /// Fault injection for tests: fail pinned staging allocations (`cudaHostAlloc`) to exercise pageable fallback.

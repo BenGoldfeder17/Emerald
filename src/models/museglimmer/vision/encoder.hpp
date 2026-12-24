@@ -16,8 +16,8 @@ namespace basalt::models::museglimmer::vision {
 /// A pack tensor's type id, absolute file offset and bytes; false when the pack has none of that name.
 using TensorFind = std::function<bool(const std::string& name, int& type, uint64_t& offset, uint64_t& bytes)>;
 
-/// --vision dynamic: the tower's weights (v.*) in page-locked RAM from the first picture on (vision::HostWeights); it holds
-/// no VRAM at rest. A request's pictures open one device region (the tower's global weights, two layers streamed through it, the fc1 weights widened to BF16 for
+/// --vision dynamic: the tower's weights (v.*) staged once in page-locked RAM; it holds no VRAM at rest. A request's pictures
+/// open one device region (the tower's global weights, two layers streamed through it, the fc1 weights widened to BF16 for
 /// the layer in hand, and the work buffers for the largest picture), its room lent by the model (set_lender); `release`
 /// gives the region back and the lender its room. The MXFP8 products run on the FP8 block-scaled tensor cores with the rows
 /// rounded to MXFP8 per 32 values (W8A8, as the release is served), fc1 with BF16 rows (W4A16), the adapter and projection
@@ -29,15 +29,12 @@ public:
     ImageEncoder(const ImageEncoder&) = delete;
     ImageEncoder& operator=(const ImageEncoder&) = delete;
 
-    /// Finds the v.* tensors in the model file `path` (open as `fd`) and promises their RAM; reads only the scales.
-    bool stage(const Geometry& g, const std::string& path, int fd, const TensorFind& find, std::string& err);
+    /// Reads the pack's v.* tensors (from `fd`) into page-locked RAM.
+    bool stage(const Geometry& g, int fd, const TensorFind& find, std::string& err);
     bool staged() const { return impl_ != nullptr; }
     const Geometry& geometry() const;
     void set_lender(basalt::vision::RegionLender lender);
     uint64_t weights_bytes() const;
-    /// The RAM the weights hold now, and giving it back (between pictures).
-    uint64_t held_bytes() const;
-    void release_weights();
     /// The device bytes of the region for a picture of `cells` cells (default the largest picture).
     uint64_t region_bytes(int cells = 0) const;
 

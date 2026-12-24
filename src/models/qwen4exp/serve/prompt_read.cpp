@@ -440,7 +440,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
                 }
                 bool kept = false;
                 if (room) {
-                    kept = basalt::core::take_device_memory(need, [&] { return cudaMalloc(&ptr, (size_t) need) == cudaSuccess; });
+                    kept = cudaMalloc(&ptr, (size_t) need) == cudaSuccess;
                     if (!kept) (void) cudaGetLastError();   // a refused malloc: this code's own error
                 }
                 if (kept) {
@@ -640,7 +640,6 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
     bool ok = lend(b0 - a0, e, split.chunk, split.head);
     bool ran = true;
     if (ok) {
-        if (split.chunk <= 0) rt_.kept_take(a0, b0 - a0);
         if (split.chunk > 0) ok = read_split(a0, b0, split, ran, e);
         else ok = read_part(a0, b0, e);
         if (!ok && !ran) {   // the split could not start: the main card reads the part

@@ -24,14 +24,12 @@
 namespace basalt::program::grammar {
 
 /// GBNF with a `root` rule for the schema (JSON text). Empty with `err` set on bad JSON or an unresolvable $ref.
-/// `header`: text the value follows (ReplyForm::answer_header), "" for none.
-std::string json_schema_to_gbnf(const std::string& schema_json, std::string& err, const std::string& header = "");
+std::string json_schema_to_gbnf(const std::string& schema_json, std::string& err);
 
 struct ToolGrammarOptions {
     size_t max_permute = 6;          ///< required parameters are permuted up to this many; more keep the declared order
     bool multiple_calls = true;      ///< more than one call
     std::string answer_schema;       ///< a JSON schema: the root also takes one JSON value of it instead of calls
-    std::string answer_header;       ///< text that JSON value follows (ReplyForm::answer_header), "" for none
 };
 
 /// `tools_json` is an array of {name, parameters:{properties, required}} (or the OpenAI {type:"function",

@@ -19,13 +19,14 @@ when the defaults raise the penalty with all three of `top_k`, `top_p` and `min_
 | `presence_penalty`, `frequency_penalty` | number | Flat, and count-based, penalties. `0` is off. |
 | `penalty_last_n` | 0..4096 | Window for the penalties (default 64). |
 | `seed` | integer | Fixes the draw for a reproducible sampled reply on Qwen3.8-27B; on Flash-Next the same seeded request repeats run to run for the same session history (the same requests in the same order, one at a time; see [adaptive tier](adaptive.md)). Without one, a request with `top_k` 1 to 64 on a model with a block drafter (Qwen3.8-27B) draws its drafts and keeps them by speculative sampling ([precision](../precision/qwen38-27b.md#sampling-with-drafts)): the same distribution, more drafts kept, but the text then depends on the windows the draft policy picks. |
+| `relaxed_drafting` | [0, 1] or `false` | This request's relaxed-drafting threshold. `false` or `0` forces exact sampling. |
 | `tfs` | [0, 1] | Tail-free sampling (koboldcpp's `sample_tail_free`): cut the list where its normalized second-derivative mass passes `tfs`. `0` or `1` is off. Needs `top_k` 1..64. |
 | `typical` | [0, 1] | Locally typical sampling: keep the smallest set of tokens whose shifted score holds `typical` of the mass. `0` or `1` is off. Needs `top_k` 1..64. |
 | `top_a` | [0, 1] | Keep tokens with p >= `top_a` * p_max². `0` is off. Needs `top_k` 1..64. |
 | `xtc_probability`, `xtc_threshold` | [0, 1], [0, 0.5] | XTC (llama.cpp's): with chance `xtc_probability`, drop the top tokens at or above `xtc_threshold` and keep the tail - an anti-repetition cut drawn from its own random stream, so toggling it does not shift the picks. Needs `top_k` 1..64. |
 | `dynatemp_min`, `dynatemp_max`, `dynatemp_exponent` | numbers >= 0 | Koboldcpp's dynamic temperature: the temperature becomes `min + (max - min) * (the surviving list's normalized entropy)^exponent`. Off while min = max (the default). Needs `top_k` 1..64. |
 | `smoothing_factor`, `smoothing_curve` | >= 0, number | Koboldcpp's smoothing: the divided logits reshape to `-(k*sf*(l-h)²) + (s*sf*(l-h)³) + h`, h their maximum, k = (3-curve)/2, s = (curve-1)/2. `smoothing_factor` 0 is off (the default); curve 1 is the linear-cubic default shape. Needs `top_k` 1..64. |
-| `thinking_temperature` | number >= 0 | The temperature of the reply's thinking block; `temperature` applies from the `</think>` tag on, and a request that sets this without `temperature` answers greedily. `0` is greedy thinking. The tag is read as one added token or as the ordinary tokens that spell it. On Muse Glimmer 1.5, Mistral 5 Nano, Qwen3.8-27B and Cascade-3 the first tokens after the tag can still have the thinking's temperature ([known issue](../known-issues.md#thinking-temperature)). |
+| `thinking_temperature` | number >= 0 | The temperature of the reply's thinking block; `temperature` applies from the `</think>` tag on, and a request that sets this without `temperature` answers greedily. `0` is greedy thinking. The tag is read as one added token or as the ordinary tokens that spell it. |
 | `mirostat` | 0 | Not supported: mirostat's state spans the reply, which the speculative decode windows cannot follow. A request with `mirostat` > 0 is a 400. |
 | `samplers_order` | list | Only the default `rep_pen, top_k, top_a, tfs, typical, top_p, temp` is accepted (the engine's chain is fixed); anything else is a 400. |
 
@@ -92,12 +93,9 @@ them, and decode speed stays within a few percent.
 - **Budget:** `answer-room` keeps output tokens for the answer by limiting the thinking to the cap minus the reserve and minus the
   wrap-up sentence the server writes at the limit, so the answer keeps the whole reserve. A cap too small to hold the wrap-up past the
   reserve closes the thinking with the bare close instead. A smaller budget (the request's, else the entry's
-  `reasoning-budget-tokens`) still wins. Reserved space does not guarantee a complete answer. The thinking ends on the limit's own
-  token, however many tokens the engine writes at a time and whatever runs beside it, so at temperature 0 the reply repeats. One
-  exception: on Qwen3.8-27B and Cascade-3 a thinking that quotes `</think>` as text can go on for up to 128 tokens past the limit.
+  `reasoning-budget-tokens`) still wins. Reserved space does not guarantee a complete answer.
   - `auto` (the default): the reserve is `min(max(512, cap // 4), cap // 2)`. An 8,192-token cap keeps 2,048 for the answer; a
-    700-token cap keeps 350. A cap under 32 tokens is left as it is, except where the request turned thinking off and the model
-    thinks all the same (Mistral 5): there the thinking gets a quarter of it.
+    700-token cap keeps 350. A cap under 32 tokens is left as it is.
   - A whole number `N`: a fixed reserve at any cap, larger or smaller than `auto`'s, so thinking is limited to `cap - N` less the
     wrap-up. `0` reserves nothing. An `N` of the cap or more leaves thinking one token.
   - In a config file the value is `"auto"` or a whole number, written `100` or `"100"`; on the command line, `--answer-room auto` or

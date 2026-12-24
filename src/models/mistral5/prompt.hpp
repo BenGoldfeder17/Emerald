@@ -10,13 +10,10 @@
 #pragma once
 
 #include "models/mistral5/model.hpp"
-#include "models/mistral5/prompt_plan.hpp"
 
 #include <cuda_runtime.h>
 
-#include <array>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -25,10 +22,6 @@
 
 namespace basalt::kernels {
 struct RouterArgs;
-}
-
-namespace basalt::core {
-class BankReads;
 }
 
 namespace basalt::models::mistral5 {
@@ -74,13 +67,7 @@ public:
     /// staging open and the experts' tables are written. Nothing when already begun with buffers that wide and passes of
     /// that many chunks. `ahead`: the rows that follow on the open path, these included; with experts on the SSD its passes
     /// are sized to them. On a memory shortage, restore the tier and set windows for the rest of this read.
-    /// From here to end() no window moves an expert (TierExperts::hold): the path's tables name their places.
     bool begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, std::string& err);
-    /// The device bytes above the tier's floor from which a read of `rows` rows, with experts on the SSD, runs in the fewest passes:
-    /// the buffers, the staging, and the streams of every chunk that can share a reading of them.
-    uint64_t sweep_room(int64_t rows) const;
-    /// What the card had room for when a read last began (Session::sweep_rows).
-    int sweep_rows = kSweepRows;
     /// The rows a chunk of the open buffers takes.
     int chunk_rows() const { return rows_; }
     /// A pass: up to pass_cap() chunks of chunk_rows() rows, each with its own streams and rows (use), run block by
@@ -96,21 +83,13 @@ public:
     /// The room back to the tier (its copies refilled); before a window decodes.
     bool end(cudaStream_t st, std::string& err);
     bool began() const { return began_; }
-    /// Whether the read has stepped aside for windows of other sessions, which leave its buffers and staging open and every expert
-    /// where it is (Session::let_others).
-    bool aside = false;
-    /// Set for a read that steps aside: called once the SSD reads the experts a layer's rows chose, which the card waits for. (No free
-    /// turn: the banks are full after 60 ms, and a window of two replies takes 80.)
-    std::function<void()> meanwhile;
-    /// Whether the pass in hand reads the experts its rows choose, layer by layer.
-    bool reads_by_use() const { return by_use_; }
     /// The device bytes the open buffers and staging hold (0 when not begun): room the prompt already took.
     uint64_t held_bytes() const;
     Work& work() { return *w_; }
 
-    /// The running states a read keeps as it passes them (Session::keep_state, Session::keep_rows_), for the checkpoints inside it (two
-    /// tail checkpoints, then those the server names): device copies in the path's margin, gone with its buffers.
-    static constexpr int kKept = 5;
+    /// The running states a read keeps as it passes them (Session::keep_state, Session::keep_row_), for its tail checkpoints: device
+    /// copies in the path's margin, gone with its buffers.
+    static constexpr int kKept = 2;
     struct Kept {
         int64_t pos = -1;       // -1: none
         uint8_t* at = nullptr;
@@ -125,8 +104,8 @@ public:
 
     /// The chunk's tokens (null: picture rows) and positions pos0.. to the work's io.
     void stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream_t st);
-    /// The first two MoE layers' staging copies, at the start of a pass of `chunks` chunks.
-    void start(int chunks, cudaStream_t st);
+    /// The first two MoE layers' staging copies, at a chunk's start.
+    void start(cudaStream_t st);
     /// y [rows][m.rows] = x [rows][m.K] . m^T on the FP8 tensor cores.
     void mx8(const Mx8& m, const float* x, int rows, float* y, cudaStream_t st);
     /// y [rows][down.rows] = relu2(x . up^T) . down^T (the squared ReLU with the model's soft clamp): H goes from the up
@@ -156,8 +135,6 @@ private:
     bool restore_tier(cudaStream_t st, std::string& err);
     void free_all();
     uint64_t work_bytes(int R) const;
-    /// Whether every expert is where the open path's tables name it.
-    bool experts_in_place() const;
 
     Mistral5Model& m_;
     std::unique_ptr<Work> w_;
@@ -168,7 +145,6 @@ private:
     Kept kept_[kKept];
     bool keep_full_ = false;            // no room for a kept state in this read
     bool began_ = false;
-    std::vector<int32_t> open_res_, open_ram_;   // the tier's tables (residency_table, ram_table) when the path's own were written
     int rows_ = 0;                      // the open buffers' rows
     int chunks_ = 0;                    // the chunks a pass that begin() asked room for (pass_cap(): those it got)
     int fit_ = kMaxChunk;               // the widest buffers the card had room for in this read
@@ -186,16 +162,14 @@ private:
     const void** dn_ptrs_ = nullptr;
     uint8_t* staging_ = nullptr;
     int stage_n_ = 0;
-    int stage_most_ = 0;                // stage_n_ of the last read in chunks
     struct Staged {
-        int k, e;                 // its slot in the layer's half of the staging, the expert
+        int k;
         const uint8_t* host;      // null: homed on a second card (gpu-mode peer), copied in through bounce_
         uint64_t bytes;
         const uint8_t* peer = nullptr;
         int card = -1, bk = -1;   // its second card (ExpertTier::peers) and slot in the bounce
         bool batch = false;       // `host` is page-locked memory: copied in with the layer's others in one batched call
     };
-    uint8_t* staged_at(int b, const Staged& x) const { return staging_ + ((size_t) b * stage_n_ + x.k) * m_.stage_slot(); }
     // A second card's homes have no RAM place: each crosses to page-locked memory on that card's own link, then to the
     // staging on the main card's, as the RAM tier's do (no peer access between the cards; cudaMemcpyPeer through the
     // host runs one leg after the other, slower). Pinned at init for two layers of the most homes a card holds.
@@ -220,33 +194,14 @@ private:
     std::vector<size_t> batch_len_;
     bool batch_ok_[3] = {true, true, true};          // [0 out to the bounce, 1 in to the staging, 2 card to card] the runtime took a batched copy
     std::vector<char> direct_;                       // [second card] its experts go card to card: each card reaches the other
-    // The experts only the pack holds (prompt_files.cpp): read around the file cache into a ring of page-locked banks, ahead of the
-    // copies into the staging. A pass of several chunks takes every one, in the layers' order, read ahead without a pause.
-    // A pass of one chunk takes those its rows choose: the likeliest are read while the card works on the layer before,
-    // the others once the layer's router has run.
-    static constexpr int kFileBanks = 8;   // a bank a wave of reads
-    static constexpr int kFileWave = 8;    // the experts of a bank, the fewer when the RAM is short
-    static constexpr int kLikely = 64;     // the most experts of a layer read before its router has run
-    bool open_files(std::string& err);
-    void free_file_banks();
-    void close_files();
-    void start_files(int chunks);
-    void end_files();
-    void queue_likely(int l);
-    void stage_file_waves(int l, int waves, std::vector<char>* only = nullptr);
-    void stage_used(int l, const int32_t* ids, int rows, cudaStream_t st);
-    std::unique_ptr<core::BankReads> reads_;
-    uint8_t* file_host_ = nullptr;                   // [kFileBanks] banks
-    uint64_t file_bank_bytes_ = 0;
-    std::array<cudaEvent_t, kFileBanks> file_ev_{};  // [bank] its copies into the staging are done
-    std::vector<std::vector<int>> file_of_;          // [moe layer] the experts of ram_ that a bank carries, in the file's order
-    std::vector<int> file_waves_;                    // [moe layer] its waves in the queue
-    int32_t* ids_h_ = nullptr;                       // pinned [kHomeChunk][n_used]: a layer's choices
-    cudaEvent_t ids_ev_ = nullptr;
-    bool by_use_ = false;                            // this pass reads the experts its rows choose
-    bool files_open_ = false;                        // a pass is under way (or was left before its last layer)
-    double files_t0_ = 0;                            // when it began, and what had been read by then: for its log line
-    uint64_t files_read0_ = 0;
+    // Double-buffered pinned host staging for file-backed experts during PromptPath: keeps mapped-file working set
+    // bounded to one wave (~51 MiB) and lets PrefetchVirtualMemory saturate NVMe bandwidth while DMA overlaps.
+    static constexpr int kFileBanks = 2;
+    static constexpr int kFileWave = 32;
+    uint8_t* file_host_ = nullptr;
+    int file_wave_ = 0;
+    cudaEvent_t file_ev_[kFileBanks] = {};
+    int file_bank_ = 0;
     void flush_copies(cudaMemcpyKind kind, cudaStream_t st);
 };
 

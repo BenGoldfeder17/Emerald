@@ -6,7 +6,6 @@
 #include "basalt/model/batch_check.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
-#include "basalt/ngram/table_loan.hpp"
 #include "basalt/models/qwen4exp/loop_hooks.hpp"
 #include "../../../program/serve/session_engine.hpp"
 #include "session.hpp"
@@ -370,7 +369,6 @@ basalt::model::Result Session::prepare() {
         if (std::string e; !e_.hold_pool_floor(e)) return {basalt::model::Status::Error, e};
         e_.init_repro_kv_budget();
         e_.state_kv_ceiling();
-        if (basalt::ngram::TableLoan* loan = e_.ple_table.loan()) loan->start();   // what is free now is free for good, or lent
     }
     return {};
 }

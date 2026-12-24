@@ -3,16 +3,13 @@
 #include "state.hpp"
 #include "layout.hpp"
 #include "stream_copy.hpp"
-#include "kept_rows.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/core/on_device.hpp"
-#include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
-#include "basalt/ngram/table_loan.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
@@ -69,7 +66,8 @@ struct Prefill::Run {
     const bool ple_on = ss.ple.ready() && LB <= 1 && 1 < LE;
     const basalt::kernels::PleDev* resolve_ple_dev() const {
         if (!ple_on || ss.ple.table == nullptr) return nullptr;
-        if ((size_t) (m.T + 2) * sizeof(int32_t) > m.region_bytes) return nullptr;
+        if ((size_t) (m.T + 2) * sizeof(int32_t) > m.region_bytes ||
+            m.ple_emb_host[0] == nullptr || m.ple_emb_host[1] == nullptr) return nullptr;
         const bool is_vram = ss.ple.table->mode() == basalt::kernels::PleIo::Vram;
         if (core::exp_flag("ple_dev", is_vram ? 1 : 0) == 0) return nullptr;
         std::string why;
@@ -78,15 +76,6 @@ struct Prefill::Run {
         return d;
     }
     const basalt::kernels::PleDev* const ple_dev = resolve_ple_dev();
-    // what a chunk's host buffer holds, and with PleFeed::Packed how the card decodes it (ple_buffers)
-    PleFeed ple_feed = PleFeed::Decoded;
-    basalt::kernels::PleDev ple_packed;
-    // with PleFeed::Packed, the rows free GPU memory holds (ple_loan.hpp): the host then gathers the others only
-    basalt::ngram::TableLoan* ple_loan = nullptr;
-    basalt::kernels::PleDev ple_lent;
-    basalt::ngram::TableLoan::Reading ple_hold[2];   // of the chunk whose rows went through that buffer, until it has read them
-    void ple_buffers();
-    bool ple_gather_left(int64_t a, int64_t b, uint32_t first, int buf, std::atomic<size_t>& left, std::string& e);
     // the PLE block batched over the chunk: a BF16 or GGUF-native key (else token by token)
     const bool ple_batch = ple_on &&
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
@@ -110,7 +99,6 @@ struct Prefill::Run::Chunk {
     bool start_stream();
     bool publish_route(int64_t layer);
     bool layer(size_t step);
-    bool others_turn(int64_t layer);
     bool loop_in();
     bool loop_keep(float* dst);   // R's FP32 rows into `dst` (the anchor or M)
     bool lora(int target, const float* x, int64_t ldx, float* y, int64_t ldy);   // false (err set) when it fails
@@ -120,13 +108,6 @@ struct Prefill::Run::Chunk {
     bool moe(int64_t l, const core::LayerView& v);
     bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                        const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done);
-    // the running states kept inside the chunk (kept.cpp): their rows, and each part as its layer passes them
-    bool keep_plan();
-    bool keep_bytes(const KeptRow& k, size_t at, const void* from, size_t bytes);
-    bool keep_gdn(const KeptRow& k, const float* state);
-    bool keep_ple(const KeptRow& k, const float* hist);
-    bool keep_indexer(const KeptRow& k, const core::QsaState& st);
-    void keep_done();
     int finish();
     const uint8_t* remote_blob(int64_t l, int32_t e) { return run.remote_blob(l, e); }
     void copy_ahead(int64_t L);
@@ -157,7 +138,6 @@ struct Prefill::Run::Chunk {
     decltype(Run::cs)& cs = run.cs;
     decltype(Run::ple_on)& ple_on = run.ple_on;
     decltype(Run::ple_dev)& ple_dev = run.ple_dev;
-    decltype(Run::ple_feed)& ple_feed = run.ple_feed;
     decltype(Run::ple_batch)& ple_batch = run.ple_batch;
     decltype(Run::prev0)& prev0 = run.prev0;
     decltype(Run::ple_next_err)& ple_next_err = run.ple_next_err;
@@ -171,8 +151,6 @@ struct Prefill::Run::Chunk {
     int64_t c0;
     const int64_t T, p0;
     bool ple_pending = ple_on;
-    std::vector<KeptRow> kept;
-    core::ConversationStateSizes kept_z;
     cudaEvent_t ple_wait = nullptr;          // the side upload's event the compute stream still has to wait for
     std::vector<core::LoopStep> steps;   // the chunk's layer visits (loop_hooks.hpp): each layer once without the looped adapter
     size_t step_i = 0;
@@ -222,7 +200,6 @@ struct Prefill::Run::Chunk {
                                 m.guess_cap >= T * K
                             ? (m.ring - STAGE) / 2 : 0;
     int64_t guess_for = -1;   // the layer whose routing this layer's half guessed
-    bool home = false;     // every expert of the chunk's layers has a slot (others_turn)
     bool normed = false;   // the previous half's write already normed R for this half (grs, xn16)
 };
 

@@ -25,7 +25,6 @@
 //
 //     build/hc_fp8_mix_ref_parity [--bench] [--reps N] [--dump FILE | --compare FILE]
 #include "../../../../src/models/qwen4exp/kernels/hc_fp8_mix_internal.hpp"
-#include "basalt/core/capture_tries.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
@@ -429,46 +428,6 @@ Out run_chain(const Dev& d, int T, int route, int n, bool graph, uint8_t poison)
     return fetch(d, T, d.Rw);
 }
 
-// The chain's graph, whose first capture something invalidates half-way (here a wait for the capturing stream itself; in the
-// engine it was another thread's wait for the device): the reads' launches fail, the process stays, the second capture is whole.
-Out run_disturbed(const Dev& d, int T, int route, int n, uint8_t poison, int& tries) {
-    clear_outputs(d, poison);
-    HcFusedArgs a = args(d, T, Mode::Parts, true, 0, 0, true);
-    a.xq = d.xq;
-    cudaStream_t st;
-    CK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
-    cudaGraphExec_t e = nullptr;
-    std::string err;
-    tries = 0;
-    const bool ok = core::capture_tries("test", "the reads' chain", nullptr, [&](core::CaptureTry& t) {
-        CK(cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal));
-        const bool first = tries++ == 0;
-        const bool recorded = core::record_captured(t.why, [&](std::string&) {
-            PdlScope ps(true, true);
-            for (int i = 0; i < n; ++i) {
-                if (first && i == 1) (void) cudaStreamSynchronize(st);
-                (void) cudaGetLastError();
-                read_route(a, route, st);
-            }
-            return true;
-        });
-        cudaGraph_t g = nullptr;
-        const cudaError_t ce = cudaStreamEndCapture(st, &g);
-        t.disturbed = ce == cudaErrorStreamCaptureInvalidated;
-        const bool done = recorded && ce == cudaSuccess && cudaGraphInstantiate(&e, g, 0) == cudaSuccess;
-        if (g != nullptr) cudaGraphDestroy(g);
-        (void) cudaGetLastError();
-        if (first && (recorded || !t.disturbed)) tries = 99;   // it was not disturbed: the test tests nothing
-        return done;
-    }, err);
-    if (!ok) { std::printf("the second capture failed: %s\n", err.c_str()); tries = 98; return Out{}; }
-    CK(cudaGraphLaunch(e, st));
-    CK(cudaStreamSynchronize(st));
-    CK(cudaGraphExecDestroy(e));
-    CK(cudaStreamDestroy(st));
-    return fetch(d, T, d.Rw);
-}
-
 // values that differ in bits: R_out, mixed, inject_out, q8_1 bytes
 std::array<size_t, 4> differ(const Out& a, const Out& b, bool inject) {
     std::array<size_t, 4> n{};
@@ -749,14 +708,6 @@ int main_(int argc, char** argv) {
             std::printf("chain T %d %s route: one at a time vs PDL graph, values that differ: R %zu mixed %zu inject %zu "
                         "q8_1 %zu\n", T, kRouteNames[route], n[0], n[1], n[2], n[3]);
             if (n[0] + n[1] + n[2] + n[3] != 0) fail("chain eager vs graph", Mode::Parts, true, T, route);
-        }
-        if (T <= 2) {
-            int tries = 0;
-            const Out again = run_disturbed(d, T, 1, 6, 0x3f, tries);
-            const bool whole = tries == 2 && !again.Rout.empty();
-            const auto n = whole ? differ(eager[1], again, true) : std::array<size_t, 4>{1, 0, 0, 0};
-            std::printf("chain T %d after a capture that was invalidated: %d tries, values that differ: %zu\n", T, tries, n[0] + n[1] + n[2] + n[3]);
-            if (!whole || n[0] + n[1] + n[2] + n[3] != 0) fail("a disturbed capture", Mode::Parts, true, T, 1);
         }
         for (int route = T <= kStreamKernelColumns ? 1 : 3; route <= 3; route += 2) {
             const auto n = differ(eager[route], eager[2], true);

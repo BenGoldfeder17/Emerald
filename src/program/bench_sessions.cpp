@@ -211,13 +211,12 @@ std::optional<int> bench_performance(const Options& o, const std::string& work, 
             const double spill = eng.info.count(k) ? std::atof(eng.info[k].c_str()) / 1073741824.0 : -1.0;
             if (spill != 0.0) {
                 eng.stop();
-                if (spill < 0) {
+                if (spill < 0)
                     basalt::log::warn("basalt-bench", "the engine did not report where the experts live; cannot check for SSD spill");
-                } else {
-                    const uint64_t total = basalt::platform::total_physical_memory(), avail = basalt::platform::available_memory();
-                    const double in_use = total > avail ? (double) (total - avail) / 1073741824.0 : 0.0;
-                    basalt::log::error("basalt-bench", "%s", basalt::program::spill_refusal(spill, in_use, o.model).c_str());
-                }
+                else
+                    basalt::log::error("basalt-bench", "this run would read %.1f GiB of experts from the SSD. Community runs need every "
+                                 "expert in VRAM, the peer GPU or RAM: free roughly %.0f GiB more RAM (close other programs) "
+                                 "and run again. No row was written.", spill, std::ceil(spill));
                 return 1;
             }
         }

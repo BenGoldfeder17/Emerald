@@ -4,7 +4,6 @@
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/vision.hpp"
 
-#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -41,8 +40,9 @@ int main(int argc, char** argv) {
     Pack pack;
     std::string err;
     if (!open_pack(argv[1], pack, err)) return std::fprintf(stderr, "open: %s\n", err.c_str()), 1;
+    const int fd = basalt::platform::open_fd_utf8(argv[1]);
     ImageEncoder enc;
-    if (!enc.stage(pack, argv[1], err)) return std::fprintf(stderr, "stage: %s\n", err.c_str()), 1;
+    if (!enc.stage(pack, fd, err)) return std::fprintf(stderr, "stage: %s\n", err.c_str()), 1;
     for (int i = 3; i < argc; ++i) {
         const std::vector<uint8_t> bytes = slurp(argv[i]);
         basalt::vision::Image img;
@@ -51,13 +51,11 @@ int main(int argc, char** argv) {
         const ImagePlan p = plan_image(img.w, img.h, pack.geo.v_image);
         std::vector<float> planar, rows;
         preprocess(img, p, planar);
-        const auto t0 = std::chrono::steady_clock::now();
         if (!enc.run(planar, p, rows, e)) return std::fprintf(stderr, "run: %s\n", e.c_str()), 1;
-        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         const std::string base = std::string(argv[2]) + "/img" + std::to_string(i - 3);
         save_npy(base + ".planar.npy", planar, {3, (size_t) p.h(), (size_t) p.w()});
         save_npy(base + ".rows.npy", rows, {(size_t) p.rows * p.cols, rows.size() / ((size_t) p.rows * p.cols)});
-        std::printf("%s: %dx%d cells %dx%d in %.0f ms\n", argv[i], img.w, img.h, p.cols, p.rows, ms);
+        std::printf("%s: %dx%d cells %dx%d\n", argv[i], img.w, img.h, p.cols, p.rows);
     }
     return 0;
 }

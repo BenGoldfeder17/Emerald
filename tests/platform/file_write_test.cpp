@@ -1,7 +1,7 @@
 // tests/platform/file_write_test.cpp - the file seam's writes and directory calls: create, write at offsets, flush,
-// read back, list with sizes and write times, replace by rename, touch, link, remove, nested directories and free space,
-// on a directory with a non-ASCII name (the bytes must reach the OS as UTF-8 on both platforms); where files have modes,
-// the new directories and files are owner-only and an existing directory keeps its mode; on Linux the scratch directory
+// read back, list with sizes and write times, replace by rename, touch, remove, nested directories and free space, on a
+// directory with a non-ASCII name (the bytes must reach the OS as UTF-8 on both platforms); where files have modes, the
+// new directories and files are owner-only and an existing directory keeps its mode; on Linux the scratch directory
 // follows $TMPDIR. CPU only.
 #include "basalt/platform/direct_file.hpp"
 #include "basalt/platform/file.hpp"
@@ -127,24 +127,6 @@ int main() {
     check(list_files(dir, files) && files.size() == 1 && find(files, "a.bin") && find(files, "a.bin")->bytes == 100,
           "the replaced file has the moved bytes");
     check(touch_file(a), "a file is touched");
-    {
-        // one file under two names: the numbers say so, and either name goes without the other
-        FileId ia, ib;
-        const std::string c = dir + "/c.link";
-        check(file_id(a, ia) && ia.links == 1 && !file_id(c, ib), "a file with one name");
-        check(hard_link(a, c) && file_id(a, ia) && file_id(c, ib) && ia.same_file(ib) && ib.links == 2,
-              "a hard link is the same file");
-        check(!hard_link(a, c) && !hard_link(dir + "/none", dir + "/d.link"), "no link over a file or to none");
-        check(remove_file(a) && file_size(c, size) && size == 100 && file_id(c, ib) && ib.links == 1,
-              "the bytes stay with the other name");
-        fd = open_write_utf8(a);
-        close_fd(fd);
-        check(file_id(a, ia) && !ia.same_file(ib), "a new file is another one");
-        DirectFile reader;
-        std::string err;
-        check(reader.open(c, err) && hard_link(c, dir + "/d.link"), "a file being read can be linked");
-        check(remove_file(dir + "/d.link") && remove_file(c), "and its names can go meanwhile");
-    }
     check(disk_free_bytes(dir) > 0, "the volume reports free space");
     check(remove_file(a) && !file_size(a, size), "a file is removed");
     check(list_files(dir, files) && files.empty(), "the directory is empty again");

@@ -963,13 +963,11 @@ int run_grammar_schema_test() {
     test_tools();
     test_ernie55_tool_form();
     test_message_per_call_form();
-    test_answer_header_form();
     test_shared_block_tool_form();
     test_text_unions();
     test_bare_type_unions();
     test_union_parameters();
     test_open_parameters();
-    test_empty_properties();
     test_empty_invoke_close();
     test_optional_after_undeclared();
     test_control_escapes();

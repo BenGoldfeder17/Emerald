@@ -6,7 +6,6 @@
 
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/model_file.hpp"
-#include "basalt/program/grammar/reply_form.hpp"
 #include "basalt/program/grammar/tool_form.hpp"
 #include "basalt/program/options.hpp"
 
@@ -53,13 +52,7 @@ int main(int argc, char** argv) {
           "the Atem call form names its trigger and raw-value close");
     check(tf.call_join == "<|eom|><|start|>assistant to=" && tf.call_join_end == "<|message|>",
           "a later call is a message of its own, after <|eom|>");
-    check(a->reply_form().answer_header == " to=user<|message|>", "a JSON answer is held from the answer's message on");
     check(a->max_slots() > 1, "slots");
-    {
-        program::CommonOptions o;
-        o.spec = a->widest_copy_window(o), o.spec_given = true;
-        check(o.spec == 64 && !a->finish_flags(o).has_value(), "64 is the --spec of its widest copy windows, and it is taken");
-    }
     {
         program::CommonOptions o;   // no pack: no drafter, so --spec falls back to plain decode
         o.spec = 16, o.spec_given = true;

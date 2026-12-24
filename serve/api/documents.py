@@ -20,7 +20,6 @@ import zipfile
 from collections import OrderedDict
 from xml.etree import ElementTree
 
-from serve.earlier_turns import refused_document
 from serve.engine.image_source import _WS, ImageRefused, ImageSources, load_image
 
 DOCUMENT_PARTS = ("document", "file", "input_file")
@@ -54,21 +53,15 @@ def has_document(content) -> bool:
     return isinstance(content, list) and any(is_document(p) for p in content)
 
 
-def expand_documents(content: list, keep_refused: bool = False) -> list:
+def expand_documents(content: list) -> list:
     """`content` with each document part replaced by its text and image items, in place. A document beside other
-    parts is set off from them by blank lines, so a tool result's caption and the document text stay apart. One that
-    cannot be read raises, or with `keep_refused` leaves an item that holds its refusal (earlier_turns.settle_documents)."""
+    parts is set off from them by blank lines, so a tool result's caption and the document text stay apart."""
     out = []
     for k, part in enumerate(content):
         if not is_document(part):
             out.append(part)
             continue
-        try:
-            items = [dict(i) for i in _document_items(part)]
-        except ValueError as e:
-            if not keep_refused:
-                raise
-            items = [refused_document(_name_of(part), e)]
+        items = [dict(i) for i in _document_items(part)]
         if items and items[0]["type"] == "text" and k > 0:
             items[0]["text"] = "\n\n" + items[0]["text"]
         if items and items[-1]["type"] == "text" and k < len(content) - 1:
@@ -92,19 +85,10 @@ def _fetch(source: str, name: str) -> bytes:
     try:
         return load_image(source, getattr(_request, "allowed", None) or ImageSources())
     except ImageRefused as e:
-        raise ImageRefused(f"document {name!r}: {e}", f"document {_quoted(name)}: {e.log_line}") from e
+        print(f"[server] error: document {_quoted(name)}: {e.log_line}", flush=True)
+        raise ValueError(f"document {name!r}: {e}") from None
     except ValueError as e:
         raise ValueError(f"document {name!r}: {e}") from None
-
-
-def _name_of(part: dict) -> str:
-    """A document part's name for the note in its place, quoted; "" when it has none."""
-    spec = part.get("file") if part.get("type") == "file" else part
-    source = part.get("source") if isinstance(part.get("source"), dict) else {}
-    spec = spec if isinstance(spec, dict) else {}
-    name = _given(spec.get("filename")) or _given(spec.get("title"))
-    link = _given(spec.get("file_url")) or _given(source.get("url"))
-    return _quoted(name or _url_name(link)) if name or link else ""
 
 
 def _given(value) -> str:

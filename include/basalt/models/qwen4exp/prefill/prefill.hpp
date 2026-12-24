@@ -14,9 +14,7 @@
 #include "basalt/core/expert_source.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
-#include "basalt/models/qwen4exp/prefill/kept_state.hpp"
 #include "basalt/core/weights.hpp"
-#include "basalt/model/others_turn.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -81,15 +79,6 @@ public:
     /// The next runs read their first chunk with at most `tokens` tokens (0: every chunk is `chunk()` long), so the
     /// rows it waits for before layer 1 are few; the chunks after it are `chunk()` long.
     void set_head_chunk(int64_t tokens) { head_chunk_ = tokens; }
-
-    /// The longest chunk a read will ask for, where that is less than the chunk `init` lays out: `init` page-locks the
-    /// n-gram rows' host buffers for this many tokens (0, the default: for the whole chunk).  A run with a longer chunk
-    /// grows them.  Before `init`; kept by `reset`.
-    void set_read_rows(int64_t tokens) { read_rows_ = tokens; }
-    /// The host memory of those two buffers, in bytes.
-    uint64_t ple_host_bytes() const;
-    /// The bytes one of them needs for a chunk of `rows` tokens of `table`, where it lies now.
-    static size_t ple_host_need(const basalt::kernels::PleTable& table, int64_t rows);
     /// The block drafter's taps: when a chunk completes layer l (one of `layers`, slot k), the mean of the streams of its
     /// last min(T, rows) rows goes to taps + r * ld + k * n_embd (r from 0); on_chunk reads them.  Null: none.
     void set_dflash2_taps(float* taps, int64_t ld, int64_t rows, std::vector<int> layers) {
@@ -164,11 +153,6 @@ public:
     /// them find the rows in memory.  Needs `from >= 2`; `to` is cut to what the cache holds.  Cleared by that run.
     void set_ple_warm(const int64_t* tokens, int64_t run_pos0, int64_t from, int64_t to);
 
-    /// The next runs keep the running states at `states` as they pass them (kept_state.hpp), those past `from` only; a stage of
-    /// one card. The chunks, their products and their rows are the ones of a run that keeps none. Empty: none.
-    void keep_states(std::vector<KeptState> states, int64_t from);
-    const std::vector<KeptState>& kept_states() const { return kept_; }
-
     const PrefillStats& stats() const { return stats_; }
 
     /// Starts counting, per (layer, expert), the routed entries of the prompt rows this stage and the stages after it
@@ -224,9 +208,6 @@ public:
 
     /// Checked before every chunk: true stops the prompt early (`run` returns false with err "cancelled").
     std::function<bool()> should_stop;
-    /// Checked between two layers of a chunk, with this path's streams synchronized (one card, no expert streamed): other sessions'
-    /// windows may run on the calling thread. `idle`: the read waits for the SSD. Null: never called.
-    std::function<basalt::model::OthersTurn(bool idle)> others_turn;
     /// Layer split, a first stage with `set_keep_last`: checked at each chunk's end (the position reached) before the
     /// chunk is handed on; true keeps that chunk as the last one and ends the run there.
     std::function<bool(int64_t done)> keep_here;
@@ -268,8 +249,6 @@ private:
     kernels::cpu::ExpertPool* cpu_pool_ = nullptr;
     int64_t stage_lb_ = 0, stage_le_ = -1;
     int64_t head_chunk_ = 0;
-    std::vector<KeptState> kept_;        ///< keep_states
-    int64_t kept_from_ = 0;
     float* df_taps_ = nullptr;   ///< set_dflash2_taps
     std::vector<float*> df_taps_ring_;
     size_t df_tap_slot_ = 0;
@@ -280,7 +259,6 @@ private:
     const float* hand_in_ = nullptr;    ///< the previous stage's rows of the chunk being read (host, pinned)
     bool rows_in_place_ = false;        ///< the next run's rows are in this stage's own buffers (continue_in_place)
     bool keep_last_ = false;            ///< set_keep_last
-    int64_t read_rows_ = 0;             ///< set_read_rows
 
     std::string next_err_;
     std::future<bool> next_run_;

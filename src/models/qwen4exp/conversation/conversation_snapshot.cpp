@@ -371,34 +371,15 @@ bool settle_resident(const QsaState& st, const ModelGeometry& g, int64_t upto, s
 
 bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,
                              int64_t upto, bool index, std::string& error) {
+    if (!conversation_kv_validate(image, st, g, upto, index, error)) return false;
     Layout l{};
-    if (!layout(st, g, upto, index, l, error)) return false;
+    if (!layout(st, g, upto, index, l, error) || !backed(st, l, error)) return false;
     const std::array<const ConversationBuffer*,5> src = {&image.k, &image.v, &image.k_scale, &image.v_scale, &image.pooled};
-    std::array<uint64_t, 5> sizes{};
-    for (size_t i = 0; i < src.size(); ++i) sizes[i] = src[i]->size();
-    ConversationKv shape;   // the image's, cut at `upto` when it holds more: whole pages, and the indexer's rows up to there
-    shape.format = image.format;
-    shape.cells = image.cells;
-    shape.heads = image.heads;
-    shape.head_dim = image.head_dim;
-    shape.page_size = image.page_size;
-    shape.pooled_rows = image.pooled_rows;
-    shape.idx_dim = image.idx_dim;
-    if (upto > 0 && image.cells >= l.cells && image.pooled_rows >= l.pooled_rows) {
-        for (size_t i = 0; i < sizes.size(); ++i) {
-            const uint64_t have = (uint64_t) (i == 4 ? image.pooled_rows : image.cells);
-            const uint64_t want = (uint64_t) (i == 4 ? l.pooled_rows : l.cells);
-            if (have != want && have > 0 && sizes[i] % have == 0) sizes[i] = sizes[i] / have * want;
-        }
-        shape.cells = l.cells;
-        shape.pooled_rows = l.pooled_rows;
-    }
-    if (!conversation_kv_validate(shape, sizes, st, g, upto, index, error) || !backed(st, l, error)) return false;
     const auto dst = pools(st);
     for (size_t i = 0; i < src.size(); ++i) {
         size_t page = 0, stride = 0;
-        page_span(st, l, sizes[i], i, page, stride);
-        if (!src[i]->visit(0, sizes[i], [&](const uint8_t* p, size_t n, size_t at) {
+        page_span(st, l, src[i]->size(), i, page, stride);
+        if (!src[i]->visit(0, src[i]->size(), [&](const uint8_t* p, size_t n, size_t at) {
                 return paged_transfer(true, dst[i], page, stride, const_cast<uint8_t*>(p), n, at, error);
             })) return false;
     }

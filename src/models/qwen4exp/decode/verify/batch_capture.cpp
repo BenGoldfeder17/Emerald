@@ -24,34 +24,40 @@ bool Verifier::capture_batch(int R, std::string& err) {
     size_t free_before = 0, total_b = 0;
     cudaDeviceSynchronize();
     basalt::core::gpu_mem_info(&free_before, &total_b);
-    const auto once = [&](CaptureTry& t) {
-        for (;;) {
-            if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
-                t.why = "verify: begin batch capture failed";
-                return false;
-            }
-            batch_rec_ = true;
-            pdl_rec_ = t.pdl;
-            std::string rerr;
-            const bool ok = record_captured(rerr, [&](std::string& e) { return record_window(R, cs_, e); });
-            batch_rec_ = false;
-            pdl_rec_ = false;
-            cudaGraph_t graph = nullptr;
-            const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
-            if (!ok || ce != cudaSuccess) {
-                if (graph) cudaGraphDestroy(graph);
-                t.disturbed = ce == cudaErrorStreamCaptureInvalidated;
-                t.why = !ok ? rerr : std::string("verify: end batch capture: ") + cudaGetErrorString(ce);
-                (void) cudaGetLastError();
-                return false;
-            }
-            if (instantiate_batch(ex, graph, t.why, true)) return true;
-            (void) cudaGetLastError();
-            // out of device memory: a row count that has not run lately gives its graphs up, then this one is captured again
-            if (t.why.find("out of memory") == std::string::npos || !evict_batch_graph(R)) return false;
-        }
+    const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
+    // a window that does not capture or instantiate with programmatic dependent launch is captured again without it
+    auto retry_plain = [&](const std::string& why) {
+        basalt::log::warn("basalt verify", "the %d-row batch window failed with programmatic dependent launch (%s): "
+                             "capturing it without", R, why.c_str());
+        (void) cudaGetLastError();
+        pdl_off_ = true;
+        ex = nullptr;
+        return capture_batch(R, err);
     };
-    if (!capture_with_pdl("the " + std::to_string(R) + "-row batch window", once, err)) return false;
+    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+        err = "verify: begin batch capture failed";
+        return false;
+    }
+    batch_rec_ = true;
+    pdl_rec_ = pdl_try;
+    std::string rerr;
+    const bool ok = record_window(R, cs_, rerr);
+    batch_rec_ = false;
+    pdl_rec_ = false;
+    cudaGraph_t graph = nullptr;
+    const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
+    if (!ok || ce != cudaSuccess) {
+        if (graph) cudaGraphDestroy(graph);
+        if (pdl_try) return retry_plain(!ok ? rerr : cudaGetErrorString(ce));
+        err = !ok ? rerr : std::string("verify: end batch capture: ") + cudaGetErrorString(ce);
+        return false;
+    }
+    if (!instantiate_batch(ex, graph, err, true)) {
+        // out of device memory: a row count that has not run lately gives its graphs up, then this one is captured again
+        if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); ex = nullptr; return capture_batch(R, err); }
+        if (pdl_try) return retry_plain(err);
+        return false;
+    }
     size_t free_after = 0;
     basalt::core::gpu_mem_info(&free_after, &total_b);
     basalt::log::info("basalt verify", "captured the batch window for %d rows (%.1f MiB)", R,
@@ -84,8 +90,12 @@ bool Verifier::capture_commit_side_batch(int R, std::string& err) {
     const int64_t ID = g.idx_key_dim, MT = max_t_;
     const int64_t CB = 2 + MT;
     const int64_t HS = (int64_t) NG_HIST * ple_hc_dim();
-    const auto record = [&](std::string& err) {
-        bool ok = true;
+    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+        err = "verify: begin batch commit capture failed";
+        return false;
+    }
+    bool ok = true;
+    try {
         copy_i32_from_mapped(commitb_, m_commitb_, (int64_t) slots_.size() * CB, cs_);
         copy_i32_from_mapped((int32_t*) segb_, (const int32_t*) m_segb_, (int64_t) R * kSegRowWords, cs_);
         copy_i32_from_mapped((int32_t*) segf_, (const int32_t*) m_segf_, (int64_t) std::min<int64_t>(R, segf_cap_) * kSegRowWords, cs_);
@@ -111,36 +121,24 @@ bool Verifier::capture_commit_side_batch(int R, std::string& err) {
             if (ok) native_qsa_indexer_commit_seg(qc, s, rope_scaling(), cs_);
         }
         if (ok && ss_->ple.ready() && ple_stage()) ple_hist_scatter(d_ple_slots_, hist_snap_, segb_, HS, R, cs_);
-        return ok;
-    };
-    return capture_batch_part(cex, R, "batch commit", record, err);
-}
-
-// `record`'s launches as the graph `ex` that belongs to the `R`-row batch window
-bool Verifier::capture_batch_part(cudaGraphExec_t& ex, int R, const char* part, const std::function<bool(std::string&)>& record, std::string& err) {
-    const std::string what = std::string("verify ") + part;
-    return capture_tries("basalt verify", "the " + std::to_string(R) + "-row " + part, nullptr, [&](CaptureTry& t) {
-        for (;;) {
-            if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
-                t.why = what + ": begin capture failed";
-                return false;
-            }
-            t.why.clear();
-            const bool ok = record_captured(t.why, record);
-            cudaGraph_t graph = nullptr;
-            const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
-            if (!ok || ce != cudaSuccess) {
-                if (graph) cudaGraphDestroy(graph);
-                t.disturbed = ce == cudaErrorStreamCaptureInvalidated;
-                if (ok) t.why = what + " capture: " + cudaGetErrorString(ce);
-                (void) cudaGetLastError();
-                return false;
-            }
-            if (instantiate_batch(ex, graph, t.why)) return true;
-            (void) cudaGetLastError();
-            if (t.why.find("out of memory") == std::string::npos || !evict_batch_graph(R)) return false;
-        }
-    }, err);
+    } catch (const std::exception& e) {
+        err = std::string("verify batch commit: ") + e.what();
+        ok = false;
+    }
+    cudaGraph_t graph = nullptr;
+    const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
+    if (!ok) {
+        if (graph) cudaGraphDestroy(graph);
+        return false;
+    }
+    if (ce != cudaSuccess) {
+        if (graph) cudaGraphDestroy(graph);
+        err = std::string("verify: batch commit capture: ") + cudaGetErrorString(ce);
+        return false;
+    }
+    if (instantiate_batch(cex, graph, err)) return true;
+    if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); cex = nullptr; return capture_commit_side_batch(R, err); }
+    return false;
 }
 
 // The GDN commit of every segment, one launch, in a graph of its own: the commit stream runs it beside the drafts, and the
@@ -153,6 +151,10 @@ bool Verifier::capture_commit_gdn_batch(int R, std::string& err) {
     const int64_t C = g.ssm_conv_channels, HV = g.ssm_v_heads, MT = max_t_;
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
+    if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+        err = "verify: begin batch GDN commit capture failed";
+        return false;
+    }
     int64_t gdn_index = 0;
     for (int64_t l = 0; l < lb_; ++l) gdn_index += is_qsa_layer(g, l) ? 0 : 1;
     GdnCommitSeg ga;
@@ -164,7 +166,17 @@ bool Verifier::capture_commit_gdn_batch(int R, std::string& err) {
     ga.single_in_place = batch_gdn_in_place(g.n_embd) ? 1 : 0;
     for (int64_t l = lb_; l < le_; ++l) ga.n_layers += is_qsa_layer(g, l) ? 0 : 1;
     ga.n_layers += (int) loop_extra_gdn(g, lp_, lb_, le_);
-    return capture_batch_part(gex, R, "batch GDN commit", [&](std::string&) { gdn_commit_layers_seg(ga, cs_, kCommitSegBlocks); return true; }, err);
+    gdn_commit_layers_seg(ga, cs_, kCommitSegBlocks);
+    cudaGraph_t graph = nullptr;
+    const cudaError_t ce = cudaStreamEndCapture(cs_, &graph);
+    if (ce != cudaSuccess) {
+        if (graph) cudaGraphDestroy(graph);
+        err = std::string("verify: batch GDN commit capture: ") + cudaGetErrorString(ce);
+        return false;
+    }
+    if (instantiate_batch(gex, graph, err)) return true;
+    if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); gex = nullptr; return capture_commit_gdn_batch(R, err); }
+    return false;
 }
 
 bool Verifier::evict_batch_graph(int keep) {

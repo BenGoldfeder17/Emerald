@@ -8,7 +8,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <string>
 #include <system_error>
@@ -308,21 +307,6 @@ bool sync_fd(int fd) {
     return h != INVALID_HANDLE_VALUE && FlushFileBuffers(h) != 0;
 }
 
-bool file_id(int fd, FileId& out) {
-    if (fd < 0) return false;
-    const HANDLE h = reinterpret_cast<HANDLE>(_get_osfhandle(fd));
-    FILE_ID_INFO id{};
-    FILE_STANDARD_INFO st{};
-    if (h == INVALID_HANDLE_VALUE || !GetFileInformationByHandleEx(h, FileIdInfo, &id, sizeof id) ||
-        !GetFileInformationByHandleEx(h, FileStandardInfo, &st, sizeof st))
-        return false;
-    static_assert(sizeof id.FileId == sizeof out.number, "a file's number has 128 bits");
-    out.volume = id.VolumeSerialNumber;
-    std::memcpy(out.number, &id.FileId, sizeof out.number);
-    out.links = st.NumberOfLinks;
-    return true;
-}
-
 namespace {
 std::filesystem::path fs_path(const std::string& utf8) { return std::filesystem::path(to_wide_path(utf8)); }
 std::string fs_name(const std::filesystem::path& p) { return to_utf8(p.filename().wstring().c_str()); }
@@ -539,16 +523,6 @@ bool make_dirs(const std::string& path) {
     return std::filesystem::is_directory(fs_path(path), ec);
 }
 
-bool file_id(int fd, FileId& out) {
-    struct stat st{};
-    if (fd < 0 || ::fstat(fd, &st) != 0) return false;
-    out.volume = (uint64_t) st.st_dev;
-    out.number[0] = (uint64_t) st.st_ino;
-    out.number[1] = 0;
-    out.links = (uint64_t) st.st_nlink;
-    return true;
-}
-
 #endif
 
 bool list_files(const std::string& dir, std::vector<DirFile>& out) {
@@ -575,19 +549,6 @@ bool list_files(const std::string& dir, std::vector<DirFile>& out) {
 bool rename_replace(const std::string& from, const std::string& to) {
     std::error_code ec;
     std::filesystem::rename(fs_path(from), fs_path(to), ec);
-    return !ec;
-}
-
-bool file_id(const std::string& path, FileId& out) {
-    const int fd = open_fd_utf8(path);
-    const bool ok = file_id(fd, out);
-    close_fd(fd);
-    return ok;
-}
-
-bool hard_link(const std::string& existing, const std::string& name) {
-    std::error_code ec;
-    std::filesystem::create_hard_link(fs_path(existing), fs_path(name), ec);
     return !ec;
 }
 

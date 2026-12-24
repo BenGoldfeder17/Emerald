@@ -20,7 +20,6 @@ from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from serve.api.documents import expand_documents, has_document
-from serve.earlier_turns import LATE, REFUSED, refusal_of, settle_documents
 from serve.output_parser import CodeTracker, JsonPrefix, OutputParser, ends_in_a_quote  # noqa: F401
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START,  # noqa: F401
                               THINK_END, THINK_QUOTE_WINDOW, Event, ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS,
@@ -229,14 +228,9 @@ def _parts_of(content):
     elif content is not None and not isinstance(content, (str, list)):
         raise ValueError("content must be a string, list, or object")
     if has_document(content):
-        content = expand_documents(content, keep_refused=True)
-        if any(refusal_of(part) for part in content):
-            return _items_of(content)                 # settle_documents says what becomes of it, once every turn is known
-    return _items_of(content) if _has_image(content) else _text_of(content)
-
-
-def _items_of(content: list) -> list[dict]:
-    """The text, image and video items of a list of parts."""
+        content = expand_documents(content)
+    if not _has_image(content):
+        return _text_of(content)
     items = []
     for part in content:
         if not isinstance(part, dict):
@@ -249,13 +243,8 @@ def _items_of(content: list) -> list[dict]:
             text = part.get("text")
             if text is not None and not isinstance(text, str):
                 raise ValueError("content text must be a string")
-            items.append({**({REFUSED: part[REFUSED]} if refusal_of(part) else {}), "type": "text", "text": text or ""})
+            items.append({"type": "text", "text": text or ""})
     return items
-
-
-def text_or_items(items: list[dict]):
-    """A message's items as its content: their text when none is a picture or a video."""
-    return items if _has_image(items) else _text_of(items)
 
 
 def images_of(messages: list[dict]) -> list[str]:
@@ -340,17 +329,15 @@ def _can_single_pass(items: tuple[tuple[str, str], ...]) -> bool:
     if any(ch in tag_chars for m in marks for ch in m):
         return False
     # Check whether any tag is a proper substring of another tag.
-    tag_set = {t: k for k, t in enumerate(tags)}
+    tag_set = set(tags)
     lens = sorted({len(t) for t in tags})
-    for k, t in enumerate(tags):
+    for t in tags:
         lt = len(t)
         for l in lens:
             if l >= lt:
                 break
             for p in range(lt - l + 1):
-                # a tag that begins a longer one ("<|") is fine after it: the pattern takes the longer one at a place,
-                # as replacing the longer one first does
-                if t[p:p + l] in tag_set and (p or tag_set[t[p:p + l]] < k):
+                if t[p:p + l] in tag_set:
                     return False
     # Check whether a non-empty proper suffix of one tag equals a proper prefix of a different tag.
     prefixes: dict[str, int] = {}
@@ -550,31 +537,6 @@ def mark_think_literals(messages: list[dict], tools: list[dict] | None, tags: di
     return out, _mark_deep_with(tools, tags, pat, prefix, single_pass), True
 
 
-def mark_format(response_format, tags: dict[str, str]):
-    """(response_format, changed) with the literal tags in its schema's strings swapped for `tags`' marks, for a template
-    that writes the schema into the prompt."""
-    if not _has_tag(response_format, tags):
-        return response_format, False
-    return _mark_deep(response_format, tags), True
-
-
-def joined_text_parts(messages: list[dict]) -> list[dict]:
-    """Each message's neighbouring text parts as one, for a template that writes them with nothing between: a marker
-    split over two parts is then seen as the one text the tokenizer reads."""
-    out = []
-    for m in messages:
-        if isinstance(m.get("content"), list):
-            parts = []
-            for item in m["content"]:
-                if parts and item.get("type") == "text" == parts[-1].get("type"):
-                    parts[-1] = {**parts[-1], "text": parts[-1]["text"] + item["text"]}
-                else:
-                    parts.append(item)
-            m = {**m, "content": parts}
-        out.append(m)
-    return out
-
-
 _THINK_MARK_RE = _LITERAL_UNMARK[1]
 
 
@@ -598,37 +560,10 @@ def unmark_think_literals(prompt: str, tags: dict[str, str] = LITERAL_TAGS) -> t
     return "".join(out), spans
 
 
-def place_late_system(messages: list[dict], keep: bool) -> list[dict]:
-    """System messages after the first keep their role where the model's template takes a system turn anywhere (`keep`,
-    Dialect.late_system). Else, and for one that holds pictures, they become user messages in place: merging them into
-    the first would change the prompt start and lose the cache. LATE marks them: they are not the question."""
-    return [{**m, "role": "user", LATE: True} if m.get("role") == "system" and i > 0 and not (keep and isinstance(m.get("content"), str))
-            else m for i, m in enumerate(messages)]
-
-
-SCHEMA_LINE = "In your final response to the user's latest message the output must adhere to the following json schema: "
-
-
-def with_schema(messages: list[dict], response_format) -> list[dict]:
-    """The conversation with a json_schema response format's schema at the end of its system message (a new one when there is
-    none), for a model whose template has no place for it: the grammar holds the answer's form, but only the prompt says what a
-    field's description, unit or format asks for. The words are those Muse Glimmer's own template uses."""
-    if not response_format:
-        return messages
-    line = SCHEMA_LINE + json.dumps(response_format["json_schema"]["schema"], ensure_ascii=False)
-    first = messages[0] if messages and messages[0].get("role") == "system" else None
-    if first is None:
-        return [{"role": "system", "content": line}, *messages]
-    content = first.get("content")
-    if not content:
-        content = line
-    elif isinstance(content, list):
-        content = [*content, {"type": "text", "text": "\n\n" + line}]
-    elif isinstance(content, TextParts):
-        content = TextParts([*content.parts, "\n\n" + line])
-    else:
-        content += "\n\n" + line
-    return [dict(first, content=content), *messages[1:]]
+def _late_system_to_user(messages: list[dict]) -> list[dict]:
+    """Turn system messages after the first into user messages in place; the template allows system only first,
+    and merging would change the prompt start and lose the cache."""
+    return [dict(m, role="user") if m.get("role") == "system" and i > 0 else m for i, m in enumerate(messages)]
 
 
 def _object_list(value, name: str) -> list[dict]:
@@ -756,9 +691,8 @@ def _checked_tool_call(call: dict, label: str = "each tool call") -> dict:
     return {**call, "function": {"name": name, "arguments": args}}
 
 
-def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
-    """OpenAI Chat Completions -> (template messages, template tools, template kwargs). `late_system`: the template takes
-    a system turn after the first message (place_late_system)."""
+def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
+    """OpenAI Chat Completions -> (template messages, template tools, template kwargs)."""
     messages = []
     for m in _object_list(req.get("messages"), "messages"):
         role = m.get("role")
@@ -823,7 +757,7 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
     if kwargs.get("enable_thinking") is False:
         kwargs = {"enable_thinking": False}
     kwargs.update(preserve_kwargs(template_kw.get("preserve_reasoning")))
-    return settle_documents(place_late_system(messages, late_system), text_or_items), tools, kwargs
+    return _late_system_to_user(messages), tools, kwargs
 
 
 BILLING_HEADER = "x-anthropic-billing-header:"
@@ -853,27 +787,19 @@ def pin_billing_stamp(system: str) -> str:
     return "".join(s)
 
 
-def anthropic_to_messages(req: dict, think_unasked: bool = True,
-                          late_system: bool = False) -> tuple[list[dict], list[dict] | None, dict]:
+def anthropic_to_messages(req: dict, think_unasked: bool = True) -> tuple[list[dict], list[dict] | None, dict]:
     """Anthropic Messages -> (template messages, tools, kwargs). `think_unasked`: a request that asks nothing about
-    thinking gets the template default; False renders it without thinking. `late_system`: as in openai_to_messages."""
+    thinking gets the template default; False renders it without thinking."""
     messages = []
     system = req.get("system")
     if system:
         system = _parts_of(system)
         messages.append({"role": "system", "content": pin_billing_stamp(system) if isinstance(system, str) else system})
-    turns = _object_list(req.get("messages"), "messages")
-    last_user = max((i for i, m in enumerate(turns) if m.get("role") == "user"), default=-1)
-    for i, m in enumerate(turns):
+    for m in _object_list(req.get("messages"), "messages"):
         role = m.get("role")
         if not isinstance(role, str) or not role:
             raise ValueError("each message must have a string role")
         content = m.get("content")
-        if role in ("system", "developer"):
-            role = "system"
-            # one that names an effort and no text says nothing; one for a single turn is over at the next user message
-            if content == "" or (m.get("clear_at") == "next_user_message" and i < last_user):
-                continue
         if isinstance(content, str):
             messages.append({"role": role, "content": content})
             continue
@@ -924,4 +850,4 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True,
         # opt-in thinking: short helper calls that ask for none would otherwise spend their tokens thinking
         kwargs["enable_thinking"] = False
     _order_chat_tool_results(messages)
-    return settle_documents(place_late_system(messages, late_system), text_or_items), tools, kwargs
+    return _late_system_to_user(messages), tools, kwargs

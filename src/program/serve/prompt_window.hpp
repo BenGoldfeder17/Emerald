@@ -1,8 +1,6 @@
 // src/program/serve/prompt_window.hpp - scheduling batch windows between synchronized prompt chunks.
 #pragma once
 
-#include "basalt/model/others_turn.hpp"
-
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
@@ -60,29 +58,22 @@ inline FirstTurn first_turn_before_read(bool resumed, bool yieldable, bool batch
                                                                                                                  : FirstTurn::none;
 }
 
-/// Apply leading stops for active slots; false when a command holds its place before the next window. Lines that change
-/// nothing a window runs are passed over and stay in the queue for dispatch: "TRACE" (its trace_reply is a no-op once a
-/// window's gaps_flush answered it), a held prompt's PFREE, a stop for a slot that is not running (one that ended meanwhile,
-/// or the slot being admitted), and those `pass` names. The server sends PFREE and BSTOP as a request ends, so holding the
-/// windows behind them left the running slots without one for the rest of a long read.
-template <class Slot, class Pass>
-bool apply_leading_stops(std::deque<std::string>& lines, std::vector<Slot>& slots, Pass pass) {
+/// Apply leading stops for active slots. Lines that change nothing a window runs are passed over and stay in the queue
+/// for dispatch: "TRACE" (its trace_reply is a no-op once a window's gaps_flush answered it), a held prompt's PFREE, and
+/// a stop for a slot that is not running (one that ended meanwhile, or the slot being admitted). The server sends PFREE
+/// and BSTOP as a request ends, so holding the windows behind them left the running slots without one for the rest of
+/// a long read. Any other command keeps its place before the next window.
+template <class Slot>
+bool prompt_window_queue(std::deque<std::string>& lines, std::vector<Slot>& slots) {
     for (size_t i = 0; i < lines.size();) {
         const std::string& cmd = lines[i];
-        if (cmd == "TRACE" || cmd.rfind("PFREE ", 0) == 0 || pass(cmd)) { ++i; continue; }   // passed over, not popped
+        if (cmd == "TRACE" || cmd.rfind("PFREE ", 0) == 0) { ++i; continue; }   // passed over, not popped
         if (cmd.rfind("BSTOP ", 0) != 0) return false;
         const int b = std::atoi(cmd.c_str() + 6);
         if (b < 0 || b >= (int) slots.size() || !slots[(size_t) b].active) { ++i; continue; }
         slots[(size_t) b].stop = true;
         lines.erase(lines.begin() + (long) i);
     }
-    return true;
-}
-
-/// The windows outside a read's chunks: none while another command waits, and while a slot runs.
-template <class Slot>
-bool prompt_window_queue(std::deque<std::string>& lines, std::vector<Slot>& slots) {
-    if (!apply_leading_stops(lines, slots, [](const std::string&) { return false; })) return false;
     for (const Slot& s : slots)
         if (s.active) return true;
     return false;
@@ -90,19 +81,16 @@ bool prompt_window_queue(std::deque<std::string>& lines, std::vector<Slot>& slot
 
 /// The windows during a prompt read, beside a chunk or between two, go on whatever waits behind the read: the next
 /// request's command is taken once the read is done either way, so holding the windows for it stalls the running slots
-/// for the rest of the read. The leading stops apply first, also those behind a BYIELD, which waits for the end of the
-/// read's part, and a CACHE CLEAR, which waits for the read's: else a stopped slot wrote on, unread, until then. No
-/// admission passes them while a prompt is read, so a stop cannot reach the slot's next request. True while a slot runs.
+/// for the rest of the read. The leading stops apply first; true while a slot runs.
 template <class Slot>
 bool prompt_read_queue(std::deque<std::string>& lines, std::vector<Slot>& slots) {
-    (void) apply_leading_stops(lines, slots, [](const std::string& cmd) { return cmd.rfind("BYIELD ", 0) == 0 || cmd == "CACHE CLEAR"; });
+    prompt_window_queue(lines, slots);
     for (const Slot& s : slots)
         if (s.active) return true;
     return false;
 }
 
-/// Beside work of another kind on the serving thread, run at least one ready window. Start another while less than half that work's time
-/// has elapsed.
+/// Between two prompt chunks, run at least one ready window. Start another while less than half the chunk time has elapsed.
 template <class Clock, class Ready, class Next>
 bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready ready, Next next) {
     const auto start = Clock::now();
@@ -113,59 +101,6 @@ bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready rea
     } while (Clock::now() - start < budget);
     return true;
 }
-
-/// The running slots' turns beside a read on the serving thread. Between two chunks (`chunk_end`) they get at least one window and more for
-/// half the time the read had since their last turn. A model that stops between a chunk's layers (PrefillRequest::others_turn) gives
-/// them turns there as well (`take`): after each `every` of reading, for 1/`share` of it. The time a turn's last window took past its
-/// share comes off the next ones, so that many short turns cost the read what one long turn did; at most one `every`, since the first
-/// window after a start can take half a second (its kernels load) and the replies would wait for the read to make up for it.
-template <class Clock>
-struct ReadTurns {
-    using Duration = typename Clock::duration;
-    using Turn = basalt::model::OthersTurn;
-    Duration every{};
-    int share = 2;
-    std::chrono::time_point<Clock> since = Clock::now();   ///< the end of the last turn: the read has had the card from here
-    Duration over{};       ///< what the turns took past their share
-    bool inside = false;   ///< a turn ran inside this chunk
-
-    template <class Ready, class Next>
-    Turn take(bool idle, Ready ready, Next next) {
-        const auto start = Clock::now();
-        const Duration budget = (start - since) / share - over;
-        if (!idle && (start - since < every || budget <= Duration::zero())) return Turn::None;
-        if (!ready()) return Turn::None;
-        inside = true;
-        if (idle) {   // the read waits for the SSD: a window costs it nothing
-            if (!next()) return Turn::Failed;
-            since += Clock::now() - start;
-            return Turn::Ran;
-        }
-        return windows(start, budget, ready, next) ? Turn::Ran : Turn::Failed;
-    }
-    /// False when a window failed.
-    template <class Ready, class Next>
-    bool chunk_end(Ready ready, Next next) {
-        if (!inside) over = Duration::zero();
-        const auto start = Clock::now();
-        const bool ok = windows(start, (start - since) / 2 - over, ready, next);
-        if (!inside) over = Duration::zero();
-        inside = false;
-        return ok;
-    }
-
-private:
-    template <class Ready, class Next>
-    bool windows(std::chrono::time_point<Clock> start, Duration budget, Ready ready, Next next) {
-        do {
-            if (!ready()) break;
-            if (!next()) return false;
-        } while (Clock::now() - start < budget);
-        since = Clock::now();
-        over = std::clamp(since - start - budget, Duration::zero(), std::max(every, Duration::zero()));
-        return true;
-    }
-};
 
 /// Chunk grid boundary and optional next-chunk lookahead span for a gridded text read in [at, text_end).
 struct PromptGridSlice {

@@ -29,13 +29,11 @@ The `museglimmer` architecture (code in `src/models/museglimmer`): 52 layers, 6,
 - **Decode:** the projections and the head read their weights once per window of up to 16 rows against bf16 activations;
   the attention splits each row's keys in chunks by its own position on the fp16 tensor cores (the query as two fp16 terms)
   and merges them, so a row's result does not depend on the rows beside it.
-- **Prompt:** chunks of up to 2,048 positions, each ending at a multiple of 2,048 (a chunk of which the prompt fills
-  16 rows or fewer runs as a decode window), so a prompt's rows get the same arithmetic in one call or in parts, wherever
-  the server stops for a checkpoint. Every product runs W4A4 on the FP4 tensor cores: the MLP's activations
-  rounded to NVFP4 with the release's static input scales (the SwiGLU and its rounding in one kernel), the attention
-  projections' (the normed residual, the gated attention) with per-token scales. The attention runs flash style on the
-  fp16 tensor cores; from 4,096 positions on, a chunk of 128 rows or more first writes a quantized layer's cells out as fp16,
-  once for all its rows (the same bits as converting them tile by tile). The chunk does not run the head.
+- **Prompt:** chunks of up to 2,048 positions, each ending at a multiple of 2,048 (a piece of 16 rows or fewer runs as a
+  decode window), so a prompt's rows get the same arithmetic however it is split. Every product runs W4A4 on the FP4
+  tensor cores: the MLP's activations rounded to NVFP4 with the release's static input scales (the SwiGLU and its
+  rounding in one kernel), the attention projections' (the normed residual, the gated attention) with per-token scales.
+  The attention runs flash style on the fp16 tensor cores. The chunk does not run the head.
 - **Prompt precision, measured:** rows whose context was read as a prompt (every 32nd assistant row of the quality
   suite's conversations, 10,151 rows, `--kv int8`), against Meta's BF16 model and against the NVFP4 release
   as vLLM serves it (mean KLD over the top 256 / its p99 / same top-1):
@@ -63,8 +61,7 @@ The `museglimmer` architecture (code in `src/models/museglimmer`): 52 layers, 6,
   | the smoke slice's answers (163-793-token prompts) | 20,894 | 0.0511 | 0.0507 | -0.0004 +- 0.0003 | 93.32 / 93.29% |
 
   Prompt reads take 1.25-1.4 times as long (basalt-bench, four cold runs each): 2K 2,640 -> 1,910 tok/s, 16K 2,780 ->
-  2,090, 64K 2,040 -> 1,640. The cost is the same for every chunk, about 0.28 s, so it weighs less the longer the document: see
-  [long reads](#long-reads-emerald). Greedy answers change from an early near-tie on (9 of 9 prompts differed within the first
+  2,090, 64K 2,040 -> 1,640. Greedy answers change from an early near-tie on (9 of 9 prompts differed within the first
   64 tokens), as with any change to the prompt's arithmetic.
 
 ## Memory
@@ -87,11 +84,6 @@ quantize the rings too. Every reader decodes the cells to fp16 tiles for the sam
 (the same tensor-core kernel), the slots' batch windows, a split's cards, a parked conversation's cells (stored as
 quantized) and a tree window's kept path.
 
-The prompt path writes a layer's cells out as fp16 into the two buffers of its products' outputs. They hold 106,496 positions at no cost, and all
-of the context where the card has room for that with a GiB over: 152 MiB more at 262,144 positions, 920 MiB more at 1,048,576.
-A floor set with `--kv-pool` comes first. Without the room the start keeps its context, its slots and its floor, and chunks past
-106,496 positions read as slowly as in Emerald 1.2.0.
-
 ## Slots
 
 One request runs at a time unless `--max-running N` asks for up to 64 ([running](../running.md#concurrent-requests)). A
@@ -101,8 +93,7 @@ small buffers; the batch windows' scratch is sized for N slots' rows. `--kv-pool
 for every pooled model, and a start whose `--max-context` or floor does not fit is refused with the numbers.
 
 The running slots decode together in batch windows of up to 64 rows, which read the weights once. A request's tokens and
-log probabilities are the same alone and batched, drafted or not, greedy or drawn with a `seed`: a row gives the same bits
-and the same draw in a window of any width (`museglimmer_window_bits`). Below 16 running slots each slot drafts into
+log probabilities are the same alone and batched, drafted or not (greedy). Below 16 running slots each slot drafts into
 its share of the window's rows, and the slots' drafter blocks run together in passes of four; from 16 slots a round takes
 one row a slot without drafts, which is faster there, and those rounds skip the drafter's view of the rows: once fewer
 slots run, a slot's drafter reads its context from its first drafted round on.
@@ -116,14 +107,14 @@ pictures' edges and the turn's end, a read of new text also stops at the last tw
 checkpoint (`--prompt-cache-tail N`, default 2, `0` = off), each with 2,048 or more new tokens before it, so another chat
 with the same document and another question resumes from the deepest one it shares and reads only the rest. The prompt
 path cuts its chunks at multiples of 2,048 anyway, so a read that stops there runs the same arithmetic. The tail
-checkpoints take places in the checkpoint pool, which grows as they need it, and a slot keeps its two longest beside
+checkpoints take places in the checkpoint pool, which is held from the start, and a slot keeps its two longest beside
 its root and latest turn ends while the chat goes on.
 
 ## Drafter
 
 A pack converted with `--drafter` carries Meta's DFlash 2 drafter (`dflash.*`, 1.74 GiB):
 five layers that read the target's hidden rows at layers 1, 13, 25, 37 and 49 and draft a block of 16 tokens in one
-pass. `--spec 16` is the default with such a pack, 64 when served on an integrated GPU under Windows (`--spec 0` decodes plainly); a window checks the drafts against the target,
+pass. `--spec 16` is the default with such a pack (`--spec 0` decodes plainly); a window checks the drafts against the target,
 so greedy output is the target's token for token.
 
 ### Wide windows for a request running alone (Emerald)
@@ -151,8 +142,8 @@ windows). Each session's logits region holds the wider window's rows (64 x 202,0
 ## Images and video
 
 `--vision dynamic` (the only mode) reads pictures and video with the release's vision tower (a 50-layer ViT: its attention and
-second MLP products MXFP8 as released, the first MLP's NVFP4 codes widened to BF16 on the card), on the main card. The first picture reads the tower's weights into page-locked RAM
-([when they leave it](../running.md#vision---vision)); they stream in two layers at a time while a request's pictures are encoded, into the prompt path's buffers and the room the
+second MLP products MXFP8 as released, the first MLP's NVFP4 codes widened to BF16 on the card), on the main card. The tower's weights stay in page-locked RAM and
+stream in two layers at a time while a request's pictures are encoded, into the prompt path's buffers and the room the
 model keeps free beside its caches, so the tower holds no VRAM between requests. Pictures are sized and cut as Meta's
 processor does (cells of 56 pixels); a video is sampled at 2 frames a second (at most 600), each two-frame group one picture
 with its time in the prompt, each 2 x 2 square of its patches averaged as the release's video compression ratio asks
@@ -169,26 +160,12 @@ with fp16 cells), or two 16 GB cards for the pack.
 
 ## Chat
 
-The dialect (`serve/models/museglimmer.py`) renders the checkpoint's template, its `Current date` line included, except
-that `<|`, `<image>` and `<video>` inside a text stay as written (the template puts a space in them). The template's other
-change to your words stays: in the first system message, "reasoning effort" is written as "reasoning strength". A reply's
-framing tokens are read by id, so a reply that writes `<|eom|>` or `<|eot|>` as text keeps it. A reply
+The dialect (`serve/models/museglimmer.py`) renders the checkpoint's template, its `Current date` line included. A reply
 is addressed: `<|start|>assistant to=self<|message|>` holds reasoning, `to=user` the answer, `to=commentary` an update,
 and `to=NAME` a call of tool NAME written as `<atem:function_calls>`, `<atem:invoke name="...">` and
 `<atem:parameter name="...">` blocks; the parser turns them into JSON arguments, a parameter the tool's schema types as
-other than a string read as JSON. The schema of a `json_schema` response format is stated in the system message, as the template
-writes it. Reasoning effort `low`, `medium`, `high` and `xhigh` (8, 32, 256 and 512 in the template); `max`
-is `xhigh`, `none` and `minimal` turn the thinking off ([below](#presets-for-the-rtx-spark-n1x-emerald)), and a number picks the nearest.
-
-A JSON response format holds the answer's message: the model reasons before it as always, with tools offered it may call one
-instead, and an update it writes first is returned with the reasoning, so the content is the JSON value alone. On ten short
-texts with five schemas whose descriptions carry units, formats and codes (N1X, temperature 0, effort `low`), 7 of 50 values were
-as described with the schema enforced and not stated, 38 with it stated and the JSON written at once, and 50 with it stated and
-the model reasoning first (149 tokens a reply in place of 37).
-
-A system message after the first is a system turn in its place, as the template writes it. Of 24 replies (12 conversations whose
-instructions change, before or after the last question; N1X, temperature 0, effort `low`), 19 followed the change as a system turn
-and 16 as a user turn.
+other than a string read as JSON. Reasoning effort `low`, `medium`, `high` and `xhigh` (8, 32, 256 and 512 in the template); `max`
+is `xhigh`, `none` and `minimal` are `low`, and a number picks the nearest.
 
 ## Quality
 
@@ -240,20 +217,19 @@ Two config files beside `basalt_config.json`, both checked with `basalt config c
 | `spec` | 64 | a request running alone verifies long prompt-lookup copies in 64-row windows (rewrites 211-216 -> 433-448 tok/s); 16 rows a request while several run |
 | `gpu-wait` | `lazy` | a decode that spun one core (1.03 cores) uses 0.24-0.27, same speed |
 | `reasoning-effort` | `low` | see below |
-| `idle-unload` | 1800 | the screen stays on while a model is loaded: after 30 minutes without a request it leaves, see [running](../running.md#the-screen-and-an-idle-model-windows-on-arm) |
 | `conversation-cache-mib` / `-disk-mib` | 2048 / 8192 | as `basalt_config.json`; a finished turn's conversation is kept for the next |
 | `vram-reserve-mib`, `ram-reserve-mib` | 1024, 4096 | as `basalt_config.json` |
 | `prompt-a16` (the 1M file only) | `all` | see below |
 
 Left out because Muse does not take them (the server skips each with a line in the log, so they would only read as if they did
-something): `route-coprune`, `route-tail-skip`, `route-prior`, `ple-io`, `embedding-gpu`, `prefill`,
+something): `relaxed-drafting`, `route-coprune`, `route-tail-skip`, `route-prior`, `ple-io`, `embedding-gpu`, `prefill`,
 `prompt-cache-every`, `loop-adapter`, `drafter`, `short-read`, `kv-disk`, `kv-resident`, and `resident-budget-gib` (a dense model
 has no experts to budget). `drift-guard` is left out too (it changes output). `vision` is left out: add `"vision": "dynamic"` to
-the model entry to read pictures and video (the first one reads the tower's weights, 1.6 GiB, into page-locked RAM).
+the model entry to read pictures and video (the tower's weights stay in page-locked RAM).
 
-**Which one.** Both files keep `int8` K/V cells. The long-context file takes up to about 0.8 GiB more GPU memory to start (about 19 GiB
-after load), for the faster reads and only where that is free, and reads its prompts A16 (`--prompt-a16 all`), which is closer to the model on answers after long documents (KLD 0.0417
-against 0.0457, the table under [Arithmetic](#arithmetic)) and slower: a 190,372-token prompt took 137.5 s against 111.7 s without
+**Which one.** Both files keep `int8` K/V cells. The long-context file costs the same GPU memory to start (about 19 GiB after
+load) and reads its prompts A16 (`--prompt-a16 all`), which is closer to the model on answers after long documents (KLD 0.0417
+against 0.0457, the table under [Arithmetic](#arithmetic)) and slower: a 254,107-token prompt took 255 s against 217 s without
 it. Use it when a conversation needs more than 262,144 positions, and the first file otherwise. On a 37.4 GB GPU share about two
 full conversations of 1,048,576 tokens fit beside the model with `int8` (6.9 KiB a position; worked out, not run). For about
 four, or for the faster reads, set `"kv": "nvfp4"` (3.7 KiB a position, Meta's recipe; mean KLD 0.0538 against 0.0493, top-1
@@ -272,52 +248,14 @@ checkable questions (a clock sum, a divisibility sum, a code task run against te
 
 All were right, so on questions this small the higher tiers only cost time (4x the tokens of `low`); the table does not show
 what they buy on hard problems, which this test did not measure. Put `medium` or `high` in the entry (or in the request) for hard
-reasoning and coding.
-
-**Thinking off.** The template has no off switch, so the server ends the prompt past the reasoning: with the header of the
-answer's message or, where tools are offered, with an empty reasoning message. The whole `max_tokens` is then the answer's.
-Measured at temperature 0 against `low` (N1X):
-
-| test | off: right | tokens | `low`: right | tokens |
-| --- | ---: | ---: | ---: | ---: |
-| 36 short questions (facts, sums, sorting, translation) | 36 | 88 | 36 | 2,403 |
-| 37 requests with tools | 37 | 2,799 | 36 | 3,500 |
-| 16 word problems, "only the final number" | 9 | 34 | 16 | 1,292 |
-| the same 16, free to show the steps in the answer | 16 | 1,590 | - | - |
-
-So turn thinking off for quick answers, and ask for `low` where a result needs several steps and the answer must not show them.
+reasoning and coding. Thinking "off" is `low` on Muse (the template has no off switch), and a short `max_tokens` still gets its
+answer.
 
 **A near-1M read** (`basalt_config.muse.long-context.json`, one request of 899,809 tokens of English documents with two notes
-planted at 20% and 80% depth, asked for at the end; one run with Emerald 1.2.0's engine, 2026-12-21): the read took 2,094 s (430 tok/s over the whole read,
+planted at 20% and 80% depth, asked for at the end; one run, 2026-12-21): the read took 2,094 s (430 tok/s over the whole read,
 which slows as the context grows); both notes answered right; the answer decoded at 28 tok/s. A follow-up in the same
 conversation reused 899,807 tokens and began after 1.7 s, decoding at 27 tok/s; an unrelated short request ran at 83 tok/s. GPU
 memory 19.0 GiB after load and 25.2 GiB at the most; Windows had 11.7 GiB of RAM free at the least.
-
-### Long reads (Emerald)
-
-The same documents, a new prompt each, on an RTX Spark N1X (one run each, 2026-12-23):
-
-| Prompt | Emerald 1.2.0 | now | now, with `--prompt-a16 all` (the 1M file) |
-| --- | ---: | ---: | ---: |
-| 66,345 tokens | 31.6 s | 26.9 s | |
-| 190,372 tokens | 146.6 s | 111.7 s | 137.5 s |
-
-Where a chunk of 2,048 tokens spends its time (ms on the GPU, int8 cells, without `prompt-a16`). Only the global layers'
-attention grows, with the number of positions before the chunk, so the time of a whole read grows with the square of its length:
-
-| Step | at 8K | at 35K | at 70K | at 131K |
-| --- | ---: | ---: | ---: | ---: |
-| 13 global layers' attention, 1.2.0 | 73 | 327 | 651 | 1,224 |
-| the same, now | 53 | 232 | 469 | 866 |
-| 39 window layers' attention, 1.2.0 | 71 | 72 | 71 | 72 |
-| the same, now | 56 | 55 | 56 | 54 |
-| MLP products | 364 | 367 | 357 | 356 |
-| attention products | 95 | 98 | 98 | 99 |
-| norms, cache writes, the drafter's rows | 146 | 144 | 138 | 138 |
-
-"Now" in this table is without the last of the changes, which takes another 7% off the global layers' attention at 70K. In a
-benchmark of the attention alone the chip draws about 80 W, its power limit, and the attention reaches about 80 TFLOP/s; a loop of
-nothing but the same tensor-core products reaches 115-120.
 
 ## Not supported
 

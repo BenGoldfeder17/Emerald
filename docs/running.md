@@ -4,7 +4,7 @@ Settings: [configuration](configuration/index.md). Diagnostic flags: `bin/basalt
 
 ## Start-up
 
-The page is up at once and the model loads behind it. The model has finished loading when the top bar says `Ready`. The top bar reads the model name and its state in one line (`· Ready`, `· 42%` while it loads, `· Offline`); choosing a model in the picker loads it, and each model's row there has a power icon to load or unload it and a sleep icon to sleep or wake it; a refused load or unload shows its error in the bar. `/health` and `/metrics`
+The page is up at once and the model loads behind it. The top bar reads the model name and its state in one line (`· Ready`, `· 42%` while it loads, `· Offline`); choosing a model in the picker loads it, and each model's row there has a power icon to load or unload it and a sleep icon to sleep or wake it; a refused load or unload shows its error in the bar. `/health` and `/metrics`
 show the load: `load.percent` and `load.gib`, the GiB placed so far in one figure over every byte the model loads (a card, a second card, RAM, an n-gram table kept in RAM with `ple-io ram`). With [`--health-loading 503`](configuration/index.md), `/health` answers 503 with `progress`, `message` and `Retry-After` while a load runs, for a proxy in front that takes any 200 as ready. A failed start-up load ends the server. Requests wait during a load and get a 503 if it fails.
 
 A start refused for its settings (a KV floor, the context or the slots do not fit) exits with code 78, and the server does not
@@ -80,17 +80,15 @@ the K/V already there. A text turn that omits the previous reply's thinking stil
 keeps the latest turn checkpoint. Sharing only the system prompt does not suffice.
 The session is the first of these headers that is set, then the request body's `session_id`: `x-llm-flow-id`,
 `x-claude-code-session-id`, `x-session-id`, `x-session-affinity`, `x-grok-conv-id`, `x-grok-session-id`. A request with none picks a
-slot by the longest shared prefix, then the one whose conversation costs least to lose: the tokens to read when it comes back (few
-when the conversation cache keeps it), weighed against the time since its last use. A session may hold several slots: a client may send one session id for a
+slot by the longest shared prefix, then the least recently used. A session may hold several slots: a client may send one session id for a
 session and its parallel subagents (Claude Code's `x-claude-code-session-id`, OpenCode's `X-Session-Id` and `x-session-affinity`, which
 name the parent session), and each conversation keeps the slot its K/V is in. A request that continues none of the session's own slots
-takes an unowned one first; with every slot owned, one of the session's own comes before another session's.
+takes an unowned one first; with every slot owned, the session's own least recently used one comes before another session's.
 
 ### Prompts beside decoding slots
 
 A prompt of up to 16,384 tokens is read at once, and the slots wait a few seconds. A longer one is read beside them, on its own thread,
-while the slots keep decoding. A request with little to read, such as a short message in a long chat, goes first at the end of the
-current chunk when it arrives meanwhile.
+while the slots keep decoding. A short request that arrives meanwhile goes first at the end of the current chunk.
 When the card has free memory for the read's buffers, the read keeps them outside the expert cache, which leaves the
 decoding slots' experts where they are, so it does not change their replies. On a card without that room the read
 borrows the cache's last slots, and a reply decoding beside it can then differ by near-ties.
@@ -230,22 +228,8 @@ paths, Kobold, the tokenizer routes, `/metrics`, `/props`, `/slots`. Each answer
 `/health` and `/api/health` answer on both. `--api-key` guards both as on one port: the page loads without it, its data
 needs it. The chat, Salty and the Benchmark call `--port` at the host the browser opened the page by (or at `--host` when
 that is one address other than `--web-host`), and the API port lets the page in through CORS without a `--cors-origin`.
-`--open` opens the page's port. A port in use stops the start ([see below](#a-taken-port)), and so do `--web-port` equal to `--port`
+`--open` opens the page's port. A port in use stops the start, naming its flag, and so do `--web-port` equal to `--port`
 and `--web-host` without `--web-port`.
-
-## A taken port
-
-When another program listens on the server's port, neither the start nor `basalt doctor --config FILE` goes on. The line
-names the program where the system says which it is, and the setting to change: `"port"` (or `"web-port"`) under
-`"server"` in the configuration file, or `--port N` for a server started with options alone, or given its port that way.
-It offers a free number when one is near.
-
-```
-port 8080 on 127.0.0.1 is in use by node.exe (pid 1234): set "port" under "server" in C:\Emerald\basalt_config.json to another number, for example 8081, or stop that program
-```
-
-A server like this one that already runs there is not a stranger: `basalt doctor` passes it as `this server`, and a second
-start says that it already runs.
 
 ## Parked conversations hold their RAM
 
@@ -308,27 +292,6 @@ reloads the pack from storage. In-memory conversations can be lost.
 
 With several models, [`--model-cache-mib`](configuration/models.md#parking-models-in-ram) keeps a model the router switches away from asleep in RAM in the same way, so its next turn wakes it instead of loading it.
 
-### The screen and an idle model (Windows on Arm)
-
-With the screen off, the driver of an RTX Spark laptop moves GPU memory out to RAM and the page file, so Basalt keeps the screen on for
-as long as a model is loaded. `idle-unload` is what lets the screen turn off again: the engine process ends, its GPU memory and its
-request to Windows go with it, and Windows' own timer decides from there. Emerald's presets and new installations unload the home
-model, or the only one, after 1,800 seconds without a request. To change it, run this in the unzipped folder and start Emerald again
-(30 is the number of minutes, 0 keeps the model loaded):
-
-```bat
-powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleMinutes 30
-```
-
-- The next request loads the model and waits for it. A conversation long enough for the disk tier comes back from disk
-  (`conversation-cache-disk-min-tokens`), a shorter one is read again.
-- The server itself keeps the screen on while a model loads, and until 10 s after an engine ended.
-- A request that arrives while the screen is off turns it on before the model loads, so that no model is in GPU memory while the
-  display changes. If it stays off (the lid is closed), the model loads after 10 s all the same, with a warning in the window.
-- With the lid closed Windows stops every program, on mains too. A model whose idle time ran out meanwhile is unloaded 15 s or more
-  after the laptop is back, unless a request arrived.
-- With a [home model](configuration/models.md#a-home-model), it comes back when another model leaves, and then has its own idle time.
-
 ### External GPU ownership: `POST /sleep` and `POST /wake`
 
 Send an empty JSON object (`{}`) to hold every loaded model (a model name sleeps one instead, below), with `Content-Type: application/json` and the configured API key. These controls use
@@ -365,8 +328,6 @@ wake permits loading it again. These routes run no external commands.
 ## Lending VRAM: `POST /v1/vram`
 
 With `--vram-elastic`, `POST /v1/vram` with `{"reserve_mib": N}` resizes the expert cache to keep N MiB free (`null`: the start's reserve).
-On the RTX Spark laptop the part of Qwen4's n-gram table that [free GPU memory holds](models/qwen4-35b-a3b.md#the-n-gram-table-and-reads) goes first, and stays out of the reserve;
-`vram_free_mib` in the answer is what other programs find. The cache shrinks in whole segments (`--vram-segment-mib`), so it can end up to one segment short of N.
 A resize needs a gap between requests. Idle, it applies at once and answers `200` with the new figures. While a request runs it is
 queued and answered `202 {"status": "pending"}`: it applies when the running requests have finished, and requests that arrive meanwhile
 wait for it, so steady traffic cannot hold it off. A later POST replaces a queued one (`"replaced": true`). A malformed body is a
@@ -416,9 +377,7 @@ time (it then clears when it reaches the command).
 Basalt refuses settings that would leave the machine without memory, and never shrinks what you asked for:
 
 - `--vram-reserve-mib` below 256 is raised to 256 on Windows and WSL2 (128 on Linux), and the start log says so: less free VRAM makes the driver page GPU memory.
-- The checkpoint pool takes RAM for three checkpoints at the start and grows as conversations need more, up to `--checkpoint-pool-mib`.
-  Parked conversations leave it the rest. Without the RAM to grow, the oldest checkpoints give their places to new ones.
-- `--ram-reserve-mib` (default 2048; 4096 with an integrated GPU on Windows) is the RAM left free for the rest of the system. The engine allocates its host buffers
+- `--ram-reserve-mib` (default 2048) is the RAM left free for the rest of the system. The engine allocates its host buffers
   first, or holds their RAM when it page-locks them later; the expert tiers then take the free RAM less the reserve and less
   the driver's tracking of the pages they pin (`RAM floor ...` in the start log). Flash-Next's copy leaves 2 GiB beside the reserve
   for the host memory the engine takes after it reads the free RAM (CUDA graphs, the first request), so the free RAM settles
@@ -427,16 +386,12 @@ Basalt refuses settings that would leave the machine without memory, and never s
   again; other platforms keep the plan's reserve alone. When some experts stay in the file, the
   tiers also leave the OS file cache they are read through a floor: one prompt chunk's file reads and two layers' share of
   those experts, at least 4 GiB, and never more than the RAM the experts are short of. Programs left idle beside a small reserve may be swapped out.
-- While serving, the RAM guard holds the reserve: below it, checkpoint blocks and image weights that nothing uses go back first, then it
-  parks conversations to disk or drops them, and their checkpoints' blocks go back too. A request waits up to 30 s
+- While serving, the RAM guard holds the reserve: below it, it parks conversations to disk or drops them. A request waits up to 30 s
   for RAM to return; when it stays low through a whole wait, the next requests start without waiting until it is back above
   the reserve. A running request stops with an error only when RAM is critical (under 1 GiB free, or half the reserve when smaller,
   or below the reserve under memory pressure: on Linux, tasks stalling on memory per `/proc/pressure/memory`; on Windows,
   which keeps no such reading, below the reserve for 10 s straight). The stop names what grew since the engine was ready:
   other programs, or the engine's own RAM (then lower `--resident-budget-gib`). `--ram-reserve-mib 0` turns the guard off.
-- On Windows the commit charge (RAM plus page file) has a limit too, and GPU memory counts against it. See
-  [Windows limitations](platforms.md#windows-limitations) for what the engine does near it. Let Windows manage the page
-  file's size and leave room on its drive.
 - Experts on the SSD give one warning, the same for every model: `N experts on SSD (X GiB) · free X GiB RAM`. The console
   repeats it and the stats page adds an SSD tier and turns its Experts heading amber.
 - The disk tier keeps its floor a GiB above the reserve.
@@ -464,7 +419,7 @@ last bits of the logits, so a greedy answer can fork after some tokens (`dynamic
 | --- | --- | --- | --- |
 | `off` | none | none | |
 | GPU number | sidecar `bin/basalt-vision` on that card | a slice of its expert cache | GPU encode |
-| `dynamic` | inside the engine, on the main GPU | none at rest (RAM for its weights, [below](#vision---vision)) | GPU encode |
+| `dynamic` | inside the engine, on the main GPU | none at rest (some pinned RAM) | GPU encode |
 | `cpu` | sidecar on the CPU | none | much slower |
 
 `--vision-exe PATH` (config: `"vision-exe"` in a model entry) names the sidecar executable of a GPU-number or `cpu` mode; the
@@ -476,13 +431,8 @@ then go through the split prompt path. Hy4-flash reads images with `dynamic` onl
 prompt. Gemma 4
 reads images with `dynamic` only, from the room it keeps free beside its caches. Mistral 5 Nano reads images with `dynamic` only, from
 the expert copies it lends while a picture is encoded. Muse Glimmer 1.5 30B reads images and video with `dynamic` only: the tower's
-weights go through page-locked RAM, and a request's pictures take the prompt path's buffers and the room it keeps free beside its caches. Which
+weights stay in page-locked RAM, and a request's pictures take the prompt path's buffers and the room it keeps free beside its caches. Which
 images a request may name: [image sources](configuration/image-sources.md). An image may not sit in a system prompt.
-
-Qwen4-35B-A3B, Muse Glimmer 1.5 and Mistral 5 Nano read the encoder's weights (0.8, 1.6 and 3.1 GiB) into RAM at the first picture, not at
-the start, so that picture waits for the SSD once. The start keeps their room free of experts and parked conversations. The weights
-leave RAM again after 10 minutes without a picture, or as soon as the RAM guard finds too little free; the next picture brings them back.
-When their RAM is not free, a picture reads them from the model file a part at a time: that is slower, and it works.
 
 ## Video
 
@@ -500,16 +450,12 @@ and `max_frames` (4 to 768). All frames are scaled to one size so the whole vide
 video budget, 12,288 image tokens for Qwen4-35B-A3B, else 8192), and each pair of frames is read as one picture with its time in the prompt.
 Muse Glimmer reads video as Meta's vLLM port does: 2 frames a second (at most 600), each frame scaled to at most 256 cells of
 56 pixels, and each 2 x 2 square of a frame pair's patches averaged (the release's video compression ratio of 4), so a pair is
-at most 256 tokens; `video-max-tokens` does not apply to it. A clip that a phone stored lying down is turned upright as
-the file asks, by quarter turns and mirrored where it says so, and so is a JPEG with an orientation tag. Audio is not read.
+at most 256 tokens; `video-max-tokens` does not apply to it. Audio and rotation metadata are not read: a
+phone's portrait clip arrives sideways.
 
-Decoding uses FFmpeg 6, 7, 8 or 9 from the machine; `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -WithVideo` adds it ([platforms](platforms.md#ffmpeg-for-video)). At start the server prints
+Decoding uses FFmpeg 6, 7, 8 or 9 from the machine ([platforms](platforms.md#ffmpeg-for-video)). At start the server prints
 `video  on, FFmpeg 8 (...)`, or `video  off` with the reason, and then a video is refused with that reason. A video may be 1 GiB, in a container that holds the whole video (MP4/MOV,
 Matroska/WebM, AVI, MPEG-PS/TS, Ogg, FLV, WMV, MXF, raw H.264/HEVC/AV1 and similar); playlists, manifests and scripts are refused.
-
-On the N1X with FFmpeg 9.1, a clip of 60 seconds (1920x1080, 24 frames a second) took 11,977 tokens and about 5 s to the first word
-with Qwen4-35B-A3B, and 15,775 tokens and about 48 s with Muse Glimmer 1.5; a second question about it began after 2 and 6 s. The
-free RAM of Windows went down by up to 2.0 and 1.5 GiB meanwhile.
 
 Qwen3.8-Flash-Next's frames decode on the encoder's GPU with NVDEC (H.264, HEVC, AV1, VP9 and the older codecs FFmpeg's NVDEC takes); a stream NVDEC
 refuses decodes on the CPU, with the same pixels. Qwen3.8-27B's frames always decode on the CPU. With `dynamic` the expert cache lends NVDEC the memory for the decode when no

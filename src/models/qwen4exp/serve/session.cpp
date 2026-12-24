@@ -677,12 +677,6 @@ Result Session::running_state(int64_t pos, bool save, basalt::core::RunningState
     return {};
 }
 
-Result Session::tail_state(int64_t pos, basalt::core::RunningState& s) {
-    std::string err;
-    if (!e_.slot_kept_state(b_, pos, s, err)) return {Status::Error, err};
-    return {};
-}
-
 Result Session::running_restored(int64_t pos, const uint8_t* head) {
     clear_drawn();
     std::string err;
@@ -746,8 +740,7 @@ Result Session::save_reusing_cells(std::vector<basalt::core::ConversationKv>& kv
 Result Session::restore_cells(const std::vector<basalt::core::ConversationKv>& kv, int64_t positions) {
     clear_drawn();
     std::string err;
-    bool refused = false;
-    if (!e_.slot_restore_cells(b_, kv, positions, err, refused)) return {refused ? Status::Refused : Status::Error, err};
+    if (!e_.slot_restore_cells(b_, kv, positions, err)) return {Status::Error, err};
     return {};
 }
 
@@ -819,8 +812,7 @@ Result Session::restore_cells_read(const std::vector<basalt::core::ConversationK
     clear_drawn();
     std::string err;
     if (!streams_cells()) return {Status::NotImplemented, "a layer split's cells are copied"};
-    bool refused = false;
-    if (!e_.slot_restore_cells_read(b_, shapes, kv, positions, err, refused)) return {refused ? Status::Refused : Status::Error, err};
+    if (!e_.slot_restore_cells_read(b_, shapes, kv, positions, err)) return {Status::Error, err};
     return {};
 }
 
@@ -835,8 +827,8 @@ Result Session::set_history(const int32_t* tokens, int64_t n) {
 // While other slots decode, a prompt reads in chunks on the serving thread and their windows run between the chunks (as
 // deepseek41's past its grid), each chunk's loan going back before them (read_pause). The prompt path lends the expert
 // cache's tail and the CPU pool the windows use, so a chunk never reads beside them on another thread. A read of two
-// chunks or less stays one part (prefill_between_min_rows). Inside a chunk the windows run between its layers
-// (read_turns.cpp), so its length is not the stall. With a layer split or a K/V format whose windows run solo (turns), read_pause returns
+// chunks or less stays one part (prefill_between_min_rows): its stall is about a split read's longest anyway (measured:
+// 1.3 s against ~1.8 s for 16K). With a layer split or a K/V format whose windows run solo (turns), read_pause returns
 // every stage's loan and commit_settle/solo_leave settle the windows between chunks.
 // With one non-exclusive peer card whose start left the prompt split off, chunks of kBetweenRowsPeer read on CUDA0 (as
 // every read there does) and the windows run between them. With the split on, a read stays one part across the cards:

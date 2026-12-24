@@ -156,8 +156,6 @@ public:
 
     // session_state.cpp: the cells from the model's KV pool, the conversation's state for checkpoints and swaps
     model::Result kv_back(int64_t positions) override;
-    /// Inside another session's read, which nothing can be lent beside (ensure): what the cells lack. 0 at any other time.
-    uint64_t kv_room_wanted(int64_t positions) override;
     uint64_t prompt_room_wanted(int64_t tokens) override;
     void kv_trim(int64_t positions) override;
     std::string kv_pool_line() const override;
@@ -183,34 +181,25 @@ public:
 
     // session_prompt.cpp
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
-    /// With other slots: a read's chunks on the grid, each read on the serving thread between their rounds, or with their rounds
-    /// inside it (let_others); never beside them on a thread of its own: they share the stream and the expert tier.
+    /// With other slots: a read's chunks on the grid, each read on the serving thread between their rounds (never beside
+    /// them: the prompt path lends the expert tier the windows read, and gives it back before the next round).
     int prefill_window_rows() const override { return m_.slots() > 1 ? kGridRows : 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
-    /// With experts on the SSD the cut decides how often a read sweeps them: it goes in parts of a sweep, as many rows as one pass
-    /// takes with the room the card has (sweep_rows), and a shorter request may take its turn between two. The parts and their chunks then start where the read does, not on the grid, and round
-    /// otherwise; a rest that windows read (chunk_from) goes with the part before it, whose open prompt path keeps the tail
-    /// checkpoints in it.
-    int prefill_alone_rows() const override { return m_.slots() > 1 && spilled() ? sweep_rows() : prefill_window_rows(); }
+    /// With experts on the SSD the cut decides how often a read sweeps them. With no other slot running it goes in parts of a sweep
+    /// (a shorter request may take its turn between two), beside other slots a read of up to a sweep is one part. The parts and their
+    /// chunks then start where the read does, not on the grid, and round otherwise; a rest that windows read (chunk_from) goes with the
+    /// part before it, whose open prompt path keeps the tail checkpoints in it.
+    int prefill_alone_rows() const override { return m_.slots() > 1 && spilled() ? kSweepRows : prefill_window_rows(); }
     int prefill_rest_rows() const override { return spilled() ? chunk_from() : 0; }
-    /// A read in chunks passes over the experts off the card once whatever its rows, and once more for every stop: pictures go with the
-    /// text around them, and the states at the checkpoints inside are kept on the way.
-    bool prefill_mixed_images() const override { return true; }
-    int prefill_mixed_part_rows() const override { return spilled() ? sweep_rows() : kGridRows; }
-    int64_t prefill_keep_rows() const override { return chunk_from() + 1; }
-    /// Beside running slots the parts are the same where their windows can run inside a pass. Where they cannot, they wait for a read
-    /// of up to a sweep.
-    int prefill_between_rows() const override { return spilled() && steps_aside() ? sweep_rows() : 0; }
-    int64_t prefill_between_min_rows() const override { return spilled() && !steps_aside() ? kSweepRows + 1 : 0; }
+    int64_t prefill_between_min_rows() const override { return spilled() ? kSweepRows + 1 : 0; }
     int64_t prefill_first_turn_rows() const override { return spilled() ? chunk_from() + 1 : 0; }   // before any sweep
-    /// Tail checkpoints (prompt_plan.hpp): a stop would cost one more sweep of the experts off the card, so a read runs through
-    /// (tail_checkpoint_grid stays 0) and keeps the state at two points on its way.
+    /// Tail checkpoints (prompt_plan.hpp): a stop would cost a read in chunks one more sweep of the experts off the card, so such
+    /// a read runs through and keeps the state at two points on its way; a read in windows stops at its points.
+    int tail_checkpoint_grid(int64_t rows) const override { return tail_stop_grid(rows, chunk_from()); }
     std::vector<int64_t> tail_kept() const override;
     model::Result tail_state(int64_t pos, core::RunningState& st) override;
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
-    uint64_t image_weights_held() const override { return m_.encoder().held_bytes(); }
-    void image_weights_release() override { m_.encoder().release(); }
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid,
                                      const model::PrefillCallbacks&) override;
 
@@ -255,8 +244,6 @@ private:
     /// pool or the card is short (nothing changed).
     bool ensure(int64_t positions, bool& refused, std::string& err);
     model::Result ensured(int64_t positions);
-    /// The device bytes a window leaves free inside another session's read (half the reserve).
-    uint64_t aside_floor() const;
     bool take_back(std::string& err);
     int64_t keys_of(int64_t last) const;
     // session_forward.cpp
@@ -279,11 +266,9 @@ private:
     void moe_route(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring);
     void decode_send(Work& w, const MoeWeights& mw, int rows, bool ring);
     void decode_own(Work& w, const MoeWeights& mw, int rows);
-    void grouped_experts(Work& w, int rows, const unsigned long long* tab, int groups, bool few);
-    int chunk_from() const;
+    int chunk_from(bool picture = false) const;
     bool spilled() const;   // some of the experts are read from the SSD
-    static constexpr int kKept = 5;   // a read's kept states: prompt_plan.hpp's tail_points, then PrefillRequest::keep
-    using Kept = std::array<int64_t, kKept>;
+    static constexpr int kTailKept = 2;   // prompt_plan.hpp's tail_points
     size_t gs_bytes() const { return gs_floats_ * 4; }
     size_t gconv_bytes() const { return (size_t) g_.gdp_layers() * (g_.gdp.conv - 1) * g_.gdp.conv_cols() * 4; }
     /// The settled running state into `to`, laid out as running_state()'s regions follow each other.
@@ -291,19 +276,11 @@ private:
     /// The settled state at `pos` into place `i` of PromptPath::kept (nothing when the path is closed or the card is full).
     void keep_here(int i, int64_t pos);
     /// Up to `rows` rows through the prompt path; `rows` comes back as those taken (the path's buffers may hold fewer).
-    /// `ahead`: the rows that follow on the same open path, these included (PromptPath::begin). `images`: the picture rows among them.
-    /// `keep_at`: the positions whose running states the pass keeps as it goes by (-1: none).
-    bool prefill_step(const int32_t* tokens, const std::vector<model::PrefillImageSpan>& images, int& rows, int64_t ahead,
-                      int64_t pos0, bool& windows, std::string& err, const Kept& keep_at);
+    /// `ahead`: the rows that follow on the same open path, these included (PromptPath::begin). `keep_at`: the positions whose
+    /// running states the pass keeps as it goes by (tail_points; -1: none).
+    bool prefill_step(const int32_t* tokens, const float* embeds, int& rows, int64_t ahead, int64_t pos0, bool& windows,
+                      std::string& err, const std::array<int64_t, kTailKept>& keep_at = {-1, -1});
     bool prompt_end(std::string& err);
-    /// Between two pieces of the read in hand: the windows of the sessions that write (PrefillRequest::others_turn). False: a window
-    /// failed, end the read.
-    bool let_others();
-    /// Whether a pass lets them: the card keeps homes a pass does not borrow (a tier of copies alone lends every one, and leaves a window
-    /// nothing on the card), and it is the only card (never run with a second one, whose link the pass's copies take).
-    bool steps_aside() const;
-    /// The rows of a sweep: kSweepRows, or the fewer the card has room to hold through one.
-    int sweep_rows() const;
     void shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out, bool xq = false);
     void glu(Work& w, float* h, int64_t n);
     const int32_t* draw(const model::DecodeRequest& r, int t0, int rows, cudaStream_t st, std::string& err);
@@ -353,14 +330,12 @@ private:
     uint64_t stage_n_ = 0;
     std::vector<int32_t> hist_;
     bool stale_ = false;
-    // the states inside a prompt chunk that checkpoints want (tail_kept): ascending rows keep_rows_[0..keep_n_), copied into
-    // keep_to_[0..keep_n_)
+    // the states inside a prompt chunk that tail checkpoints want (tail_kept): ascending rows keep_rows_[0..keep_n_),
+    // copied into keep_to_[0..keep_n_)
     int keep_n_ = 0;
-    int keep_rows_[kKept] = {};
-    uint8_t* keep_to_[kKept] = {};
+    int keep_rows_[kTailKept] = {};
+    uint8_t* keep_to_[kTailKept] = {};
     const std::function<bool()>* stop_ = nullptr;   // the read in hand's stop test (prefill_chunk only)
-    const std::function<model::OthersTurn(bool)>* turn_ = nullptr;   // ... and the other sessions' windows inside it (let_others)
-    bool cut_ = false;                              // one of those windows failed
     core::HeadDraws draws_;
     int32_t* d_hist_ = nullptr;
     size_t d_hist_len_ = 0;

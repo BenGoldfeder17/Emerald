@@ -46,10 +46,7 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
         bool short_pool = false;
         std::string e;
         const uint64_t prompt_room = m_.prompt_room();   // read again each attempt: ending the prompt frees its buffers
-        // inside another session's read a window needs a page or two while the read's buffers fill the card: half the reserve is
-        // enough room beside them, and nothing may be lent for more
-        const uint64_t floor = prompt_->aside ? aside_floor() : tier->free_floor() + prompt_room;
-        if (pk_.back(positions, pool, stream_, short_pool, e, floor)) break;
+        if (pk_.back(positions, pool, stream_, short_pool, e, tier->free_floor() + prompt_room)) break;
         bool pool_short = false;
         {
             const std::lock_guard<std::mutex> lk(pool.mu);
@@ -60,7 +57,7 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
             err = "the caches cannot grow to " + std::to_string(positions) + " positions: " + e;
             return false;
         }
-        if (tier->frozen() || prompt_->aside || attempt == 3) {
+        if (tier->frozen() || attempt == 3) {
             if (lent && !take_back(err)) return false;
             refused = true;
             size_t fr = 0, tot = 0;
@@ -106,26 +103,6 @@ model::Result Session::ensured(int64_t positions) {
 }
 
 model::Result Session::kv_back(int64_t positions) { return ensured(positions); }
-
-uint64_t Session::aside_floor() const { return m_.tier()->free_floor() / 2; }
-
-uint64_t Session::kv_room_wanted(int64_t positions) {
-    if (!prompt_->aside || positions <= backed_) return 0;
-    const uint64_t need = pk_.growth(positions);
-    if (need == 0) return 0;
-    core::SharedKvPool& pool = m_.kv_pool();
-    {
-        const std::lock_guard<std::mutex> lk(pool.mu);
-        if (need > pool.pool.free()) return need - pool.pool.free();
-    }
-    size_t free_b = 0, total_b = 0;
-    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
-        (void) cudaGetLastError();
-        return 0;   // (ensure says what is wrong)
-    }
-    const uint64_t want = need + aside_floor();
-    return want > free_b ? want - free_b : 0;
-}
 
 void Session::kv_trim(int64_t positions) {
     positions = std::max<int64_t>(positions, 0);
@@ -185,10 +162,8 @@ void Session::keep_here(int i, int64_t pos) {
 std::vector<int64_t> Session::tail_kept() const {
     std::vector<int64_t> out;
     if (stale_ || prompt_->kept_by != this) return out;
-    for (int i = 0; i < PromptPath::kKept; ++i)
-        if (const int64_t p = prompt_->kept(i).pos; p > 0) out.push_back(p);
-    std::sort(out.begin(), out.end());
-    out.erase(std::unique(out.begin(), out.end()), out.end());
+    for (int i = PromptPath::kKept - 1; i >= 0; --i)   // the pass's start before the point inside it
+        if (const int64_t p = prompt_->kept(i).pos; p > 0 && (out.empty() || p > out.back())) out.push_back(p);
     return out;
 }
 
@@ -236,7 +211,7 @@ model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t
 
 model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) {
     if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
-    if (kv.size() != 1 || kv[0].format != kCellFormat || kv[0].cells < positions || kv[0].head_dim != cs_ ||
+    if (kv.size() != 1 || kv[0].format != kCellFormat || kv[0].cells != positions || kv[0].head_dim != cs_ ||
         kv[0].k.size() < (size_t) positions * (size_t) cs_)
         return {model::Status::Error, "mistral5: a parked conversation has other cells"};
     if (model::Result r = ensured(std::max<int64_t>(positions, 1)); !r.ok()) return r;

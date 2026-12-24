@@ -4,14 +4,12 @@
 """
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from serve.tests.support import built_program
-
-ENGINE = built_program("basalt", "BASALT_BIN").resolve()
+ROOT = Path(__file__).resolve().parent.parent
+ENGINE = Path(os.environ.get("BASALT_BIN", ROOT / "bin" / "basalt")).resolve()
 
 
 @unittest.skipUnless(ENGINE.is_file(), "build bin/basalt first")
@@ -23,36 +21,21 @@ class ServeLauncher(unittest.TestCase):
         (d / "m.basalt").write_text("")
         (d / "c.json").write_text("{}")
         self.out = d / "argv.txt"
-        self.stub = self.recorder()
-
-    def recorder(self) -> Path:
-        """A stand-in for Python that writes the arguments it is started with to self.out, one per line."""
-        if os.name != "nt":
-            stub = self.dir / "python"
-            stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.out}"\n')
-            stub.chmod(0o755)
-            return stub
-        # Windows starts no script by its first line, but it starts a .cmd file
-        (self.dir / "record.py").write_text(
-            "import sys\nfrom pathlib import Path\n"
-            "Path(__file__).with_name('argv.txt').write_text('\\n'.join(sys.argv[1:]), encoding='utf-8')\n", encoding="utf-8")
-        stub = self.dir / "python.cmd"
-        stub.write_text(f'@"{sys.executable}" "%~dp0record.py" %*\n', encoding="oem")
-        return stub
+        stub = d / "python"                            # records its arguments, one per line
+        stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.out}"\n')
+        stub.chmod(0o755)
+        self.stub = stub
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def served(self, *args: str) -> list[str]:
-        # with the mock engine the launcher does not ask for a GPU, its driver or cuBLAS first
-        r = subprocess.run([str(ENGINE), "serve", *args, "--mock-engine", "--python", str(self.stub)],
-                           capture_output=True, text=True, cwd=self.dir)
+        r = subprocess.run([str(ENGINE), "serve", *args, "--python", str(self.stub)], capture_output=True, text=True, cwd=self.dir)
         self.assertEqual(r.returncode, 0, r.stderr)
-        argv = self.out.read_text(encoding="utf-8").splitlines()
+        argv = self.out.read_text().splitlines()
         self.assertEqual(argv[:2], ["-m", "serve.server"])
         self.assertEqual(argv[2], "--engine-bin")
-        self.assertEqual(argv[-1], "--mock-engine")
-        return argv[4:-1]
+        return argv[4:]
 
     def test_option_values_pass_through(self):
         self.assertEqual(self.served("--config", "c.json", "--parallel", "4"), ["--config", str(self.dir / "c.json"), "--parallel", "4"])

@@ -72,10 +72,6 @@ int main() {
         check(shortage.check == AdmitCheck::Short && shortage.available == 8000 * MiB &&
               conversation_refusal(shortage) == "host free 8000 MiB < required 10588 MiB (need 6492 MiB + floor 4096 MiB)",
               "short of need plus floor names the free RAM and the required");
-        Admission commit = shortage;
-        commit.commit = true;
-        check(conversation_refusal(commit) == "commit charge (RAM plus page file) free 8000 MiB < required 10588 MiB (need "
-                                              "6492 MiB + floor 4096 MiB)", "short of commit charge names that, not the RAM");
         check((bool) conversation_admission(true, 4096 * MiB, 10588 * MiB, 6492 * MiB, 4096 * MiB), "exactly enough admits");
         check(!none.may_admit_after_reclaim(UINT64_MAX), "unknown telemetry cannot justify shedding");
         check(!guard.may_admit_after_reclaim(1196 * MiB - 1) && guard.may_admit_after_reclaim(1196 * MiB),
@@ -87,40 +83,6 @@ int main() {
               "an optional capture cannot justify evictions when all eligible bytes together are still short");
         const Admission overflow = conversation_admission(true, 0, UINT64_MAX - 1, UINT64_MAX, 1);
         check(!overflow.may_admit_after_reclaim(UINT64_MAX), "a shedding estimate cannot overflow the memory bound");
-    }
-    {   // the RAM and the commit charge (Windows) are judged apart, each against a floor of its own
-        using basalt::platform::HostMemory;
-        using basalt::platform::commit_limited_memory;
-        constexpr uint64_t MiB = 1ull << 20, GiB = 1ull << 30, keep = 4 * GiB, park = 132 * MiB;
-        const auto judge = [](const HostMemory& m, uint64_t need, uint64_t promised = 0, bool guard_ok = true) {
-            return host_admission(guard_ok, keep, m, need, keep, promised);
-        };
-        // a page file of a fixed size and a loaded model: 9 GiB of RAM free, 3 GiB of commit charge
-        const HostMemory fixed = commit_limited_memory(9 * GiB, 3 * GiB);
-        check((bool) judge(fixed, park), "3 GiB of commit charge beside 9 GiB of RAM: a park is admitted, as by the RAM alone");
-        check((bool) judge(fixed, 3 * GiB - 512 * MiB) && !judge(fixed, 3 * GiB - 512 * MiB + 1),
-              "... up to the commit charge's own reserve of 512 MiB");
-        const Admission over = judge(fixed, 2800 * MiB);
-        check(over.commit && over.check == AdmitCheck::Short && conversation_refusal(over) ==
-              "commit charge (RAM plus page file) free 3072 MiB < required 3312 MiB (need 2800 MiB + floor 512 MiB)",
-              "... and past it the refusal says so");
-        check((bool) judge(fixed, park, 2 * GiB) && !judge(fixed, park, 2 * GiB + 512 * MiB), "what is promised counts there too");
-        const HostMemory ram = commit_limited_memory(4 * GiB, 40 * GiB);
-        const Admission low = judge(ram, park);
-        check(!low && !low.commit && low.available == 4 * GiB && low.floor == keep, "the RAM keeps the whole reserve");
-        const Admission both = judge(commit_limited_memory(4 * GiB, 512 * MiB), 1 * GiB);
-        check(!both && both.available == 4 * GiB, "both short by the same: the RAM is named");
-        const Admission commit_shorter = judge(commit_limited_memory(4 * GiB, 100 * MiB), 1 * GiB);
-        check(commit_shorter.commit && !commit_shorter.may_admit_after_reclaim(1 * GiB + 411 * MiB) &&
-              commit_shorter.may_admit_after_reclaim(1 * GiB + 412 * MiB), "both short: the one with more missing");
-        const Admission guard = judge(fixed, 0, 0, false);
-        check(guard.check == AdmitCheck::BelowGuard && !guard.commit && guard.available == 9 * GiB, "the guard refuses for the RAM");
-        const Admission room = judge(fixed, 0);
-        check(room && room.commit && room.available - room.floor == 3 * GiB - 512 * MiB, "admitted: the figures of the one with less to spare");
-        HostMemory plain;   // no commit limit (Linux)
-        plain.available = plain.pinnable = 5 * GiB;
-        check((bool) judge(plain, GiB) && !judge(plain, GiB + 1) && !judge(plain, GiB + 1).commit, "without a commit limit the RAM alone");
-        check(host_admission(true, keep, {}, 0, 0).check == AdmitCheck::NoTelemetry, "no reading: refused");
     }
     {   // one episode per closed stretch of admission; the total survives it
         RefusalEpisodes e;

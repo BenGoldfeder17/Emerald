@@ -6,8 +6,6 @@ name: Sync benchmarks from Discussions
 on:
   discussion:
     types: [created, edited, deleted, transferred, labeled, unlabeled, category_changed]
-  discussion_comment:   # a reply that holds a community row has a line of its own
-    types: [created, edited, deleted]
   workflow_dispatch:
 
 concurrency:

@@ -1,7 +1,6 @@
 // src/models/qwen4exp/serve/memory.cpp - memory operations for the persistent engine.
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
-#include "basalt/ngram/table_loan.hpp"
 #include "engine.hpp"
 
 #include "basalt/core/host_plan.hpp"
@@ -133,11 +132,6 @@ bool Engine::vram_command(const std::string& cmd, std::string& e, bool for_sleep
     }
     const auto t0 = Clock::now();
     size_t free_b = 0, total_b = 0;
-    // The n-gram table gives its part before an expert leaves the card, and fills nothing into the reserve.  What it still
-    // holds then counts as free here: the experts that come back have the memory before it.
-    basalt::ngram::TableLoan* const table = ple_table.loan();
-    const uint64_t margin_before = table != nullptr ? table->margin() : 0;
-    if (table != nullptr) table->set_margin((uint64_t) reserve << 20);
     basalt::core::gpu_mem_info(&free_b, &total_b);
     const int64_t want_free = (int64_t) reserve << 20, mapped = xcache.mapped_bytes();
     const int64_t before = xcache.slots();
@@ -167,11 +161,7 @@ bool Engine::vram_command(const std::string& cmd, std::string& e, bool for_sleep
             keep = floor_b;
             note = " (the cache keeps its smallest size: the prompt path's buffers)";
         }
-        if (!home_given_up(xcache.slots_after_shrink(keep), e)) {
-            e = "VRAM: " + e + " (nothing changed)";
-            if (table != nullptr) table->set_margin(margin_before);
-            return false;
-        }
+        if (!home_given_up(xcache.slots_after_shrink(keep), e)) { e = "VRAM: " + e + " (nothing changed)"; return false; }
         // the homes are committed by now: whatever the shrink left or took is followed from the cache itself
         const bool shrunk = xcache.shrink(keep, e);
         const int64_t live = xcache.slots();
@@ -283,9 +273,7 @@ bool Engine::vram_command(const std::string& cmd, std::string& e, bool for_sleep
     }
     release_quota_homes();
     relend();
-    // what other programs find: without the table's part, and once the driver counts what was taken and given
-    (void) cudaDeviceSynchronize();
-    basalt::core::gpu_mem_info_unlent(&free_b, &total_b);
+    basalt::core::gpu_mem_info(&free_b, &total_b);
     // a SLEEP asks for all the cache can give: the reserve it passes for that is no figure to print
     const std::string asked = for_sleep && !bare ? std::string("VRAM given back for the sleep")
                                                  : "VRAM " + std::to_string(reserve) + " MiB kept free";

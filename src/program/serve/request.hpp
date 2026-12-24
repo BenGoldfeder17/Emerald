@@ -23,7 +23,6 @@ protected:
     int32_t req_think_close{-1};          // think_close=N: the `</think>` token id (<0 disables the phase)
     int32_t req_think_close_seq[4]{-1, -1, -1, -1};   // think_close_seq=a,b,c: the tag spelled as ordinary tokens
     int32_t req_think_close_seq_n{0};
-    ThinkCap think_cap{};                 // think_cap=...: the thinking tokens this run may still write
     float req_top_p{};
     int req_top_k{};
     unsigned long long req_seed{};
@@ -58,6 +57,7 @@ protected:
     /// aux=<handle>: a held prompt whose tokens are a second source for prompt lookup
     /// (another spelling of text the conversation holds, or the reply the client expects), indexed at parse.
     std::shared_ptr<const basalt::spec::SuffixDrafter> req_aux{};
+    float req_relax{};
     int req_ppl{};
     int req_ppl_t{};
     int req_ppl_score{};   ///< ppl_score=0: force the same windows without scoring or writing rows (a timing mode)
@@ -93,14 +93,14 @@ protected:
     SoloBook solo_book{};
     bool solo_moved{};
     bool own_partial{};
-    int64_t own_partial_begin{};
+    bool own_partial_from0{};
     int64_t own_partial_chunk{};
     int64_t resume{};
     bool from_live{};
     int slot_source{};
     int64_t slot_tokens{};
     bool resumed_partial{};
-    int64_t resumed_begin{-1};   ///< of a read that gave way and goes on: the token it had started at (-1: a read of its own)
+    bool resumed_from0{};
     int64_t resumed_chunk{};
     const ConvCheckpoint* slot_ck{};
     const std::vector<ConvCheckpoint>* slot_chain{};   ///< the chain slot_ck (or the slot's root) comes from
@@ -110,7 +110,6 @@ protected:
     bool incoming_lent{};   ///< `incoming` is another conversation that shares this prompt's start: it goes back to the cache
     /// The incoming image's K/V while a disk read has left it in its files (see disk_kv_in_files).
     std::unique_ptr<basalt::core::ConversationKvRead> incoming_kv{};
-    bool incoming_cut{};   ///< the session holds only `incoming`'s first in_tokens cells: the KV pool had no room for all
     /// The incoming image goes, with what holds its K/V.
     void drop_incoming() {
         incoming.reset();
@@ -122,8 +121,6 @@ protected:
     bool from_disk{};
     Clock::time_point restore_t0{};
     int64_t read_from{};
-    /// Where this prompt's read began, also before it gave way: what a read keeps goes by the rows from here.
-    int64_t read_began() const { return resumed_begin >= 0 ? std::min(resumed_begin, read_from) : read_from; }
 
     // per-request sampling (greedy when temperature is absent)
     basalt::kernels::SamplerParams req_sp{};
@@ -169,12 +166,6 @@ protected:
     /// The tail checkpoints before the turn's (--prompt-cache-tail, prompt_parts.hpp tail_boundaries), shortest first.
     std::vector<int64_t> tail_at{};
     bool tail_part(int64_t to) const { return std::find(tail_at.begin(), tail_at.end(), to) != tail_at.end(); }
-    /// Those of the root and the picture's edges that the model keeps inside the read, which does not stop there (kept_inside).
-    std::vector<int64_t> keep_at{};
-    /// Where the prompt's last picture ends (0: none).
-    int64_t pictures_end{};
-    /// The model's fewest rows for that (ModelSession::prefill_keep_rows; 0: it stops at every checkpoint).
-    virtual int64_t keep_rows() const { return 0; }
     /// Whether the read stops at `to` with a conversation checkpoint: the root, either edge of the last picture, a tail
     /// checkpoint, the turn.
     bool part_checkpoint(int64_t to) const {
@@ -196,7 +187,6 @@ protected:
     /// The prompt, with the ids a held conversation wrote standing for the tokens that spell the same bytes.
     void respell_prompt();
     Flow restore();
-    void read_from_disk();
     Flow parse();
     Flow prepare_prompt();
     virtual Flow prepare_image() = 0;
@@ -211,6 +201,7 @@ protected:
     Flow complete();
     template <class B> Flow decode_loop(B& b);
     virtual bool parse_begin() { return true; }
+    virtual float default_relax() const { return 0.0f; }
     // ---- the end of a request
     virtual Flow complete_begin() { return Flow::proceed; }
     virtual DoneCounts done_counts() { return {}; }

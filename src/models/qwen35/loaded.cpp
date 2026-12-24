@@ -253,28 +253,14 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
         if (!req.gpus.cards.empty()) main_dev = req.gpus.cards[0].device;
         else (void) cudaGetDevice(&main_dev);
         const core::OnDevice on(main_dev);
-        if (req.embedding_gpu) {
+        auto alloc_embd = [&](uint64_t b) -> void* {
             void* p = nullptr;
-            if (cudaMalloc(&p, embd_bytes) != cudaSuccess) {
-                (void) cudaGetLastError();
-                err = "out of device memory for the token embedding (--embedding-gpu)";
-                return false;
-            }
+            if (cudaMalloc(&p, b) != cudaSuccess) return nullptr;
             embd_dev_ = p;
-            embd_it.dev = p;
-            embd_it.device = main_dev;
-            embd.dev = p;
-            embd.device = main_dev;
-        } else {
-            auto alloc_embd = [&](uint64_t b) -> void* {
-                void* p = nullptr;
-                if (cudaMalloc(&p, b) != cudaSuccess) return nullptr;
-                embd_dev_ = p;
-                return p;
-            };
-            if (!core::alloc_mapped_or_vram(embd_bytes, embd_it, "basalt qwen35", "the token embedding", alloc_embd, embd, err))
-                return false;
-        }
+            return p;
+        };
+        if (!core::alloc_mapped_or_vram(embd_bytes, embd_it, "basalt qwen35", "the token embedding", alloc_embd, embd, err))
+            return false;
     }
     embd_ = embd.host;
     embd_dev_id_ = embd.device;
@@ -383,7 +369,7 @@ bool Loaded::plan_load(const model::LoadRequest& req, core::LoadPlan& reads, std
     basalt::core::gpu_mem_info(&free_b, &total_b);
     basalt::log::info("basalt qwen35", "%zu tensors, %.2f GiB on the GPU, %.2f GiB of embedding in %s; "
                       "%.2f GiB free", n_tensors_, (double) dev_bytes_ / 1073741824.0, (double) embd_bytes / 1073741824.0,
-                      embd_ ? "page-locked RAM" : (req.embedding_gpu ? "VRAM (--embedding-gpu)" : "VRAM"), (double) free_b / 1073741824.0);
+                      embd_ ? "page-locked RAM" : "VRAM", (double) free_b / 1073741824.0);
     if (split_at_ > 0 && !many)
         basalt::log::info("basalt qwen35", "layer split: %.2f GiB of layers %d-%d on CUDA%d", (double) peer_bytes_ / 1073741824.0, split_at_,
                           g.n_layers - 1, req.gpus.cards[1].device);

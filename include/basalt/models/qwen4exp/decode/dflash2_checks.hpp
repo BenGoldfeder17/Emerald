@@ -66,10 +66,4 @@ inline bool dflash2_shapes_fit(int64_t n_embd, int64_t layers, int64_t n_head, i
     return values <= UINT64_MAX / 9 && values * 9 / 16 <= section_bytes;
 }
 
-/// Whether the selector's whole codebooks (`bytes`) move from locked RAM to a card with `free_b` bytes free: `keep` of them
-/// stay free (the reserve, the late allocations, a prompt chunk's buffers).
-inline bool dflash2_codebooks_fit(uint64_t free_b, uint64_t bytes, uint64_t keep) {
-    return bytes > 0 && free_b >= bytes && free_b - bytes >= keep;
-}
-
 }  // namespace basalt::core

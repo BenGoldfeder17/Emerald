@@ -139,14 +139,8 @@ void Runtime::report_conversations(long long restored, double restored_ms) {
 bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admission* verdict) {
     uint64_t guard_floor = 0;
     const bool guard_ok = basalt::platform::ram_guard_level(nullptr, &guard_floor) == basalt::platform::RamLevel::Ok;
-    // (what checkpoints and the image encoder may still take stays free)
-    const auto judge = [&] {
-        return basalt::core::host_admission(guard_ok, guard_floor, host_memory(), need, floor, basalt::platform::promised_ram());
-    };
-    basalt::core::Admission a = judge();
-    // Device memory that is lent only while nobody wants it is charged to RAM plus page file too: it goes before a
-    // conversation is refused or another one dropped.
-    if (!a && a.commit && basalt::core::lent_memory_covers(a.need + a.floor, a.available)) a = judge();
+    const basalt::core::Admission a = basalt::core::conversation_admission(
+        guard_ok, guard_floor, basalt::core::conversation_available_memory(), need, floor);
     if (verdict) *verdict = a;
     return (bool) a;
 }
@@ -186,33 +180,6 @@ bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core
         basalt::log::info("basalt serve", "conversation cache: RAM admission short, shed %zu parked conversation%s (%zu handed to the disk tier) and retried (need %zu MiB plus %llu MiB floor)",
                           shed, shed == 1 ? "" : "s", handed, (size_t) (need >> 20), (unsigned long long) o.conversation_cache_min_free_mib);
     return capture_admit(need, floor, verdict);
-}
-
-size_t Runtime::hand_spilled() {
-    size_t handed = 0;
-    for (auto& sc : conversations->take_spilled())
-        if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec) &&
-            disk.put(std::move(sc), disk_queue_cap()))
-            ++handed;
-    return handed;
-}
-
-Runtime::Kept Runtime::keep_image(basalt::core::SavedConversation&& image) {
-    Kept kept = Kept::No;
-    if (image.from_slot) {
-        conversations->put_slot(std::move(image), std::max<size_t>(bs.size(), 1));   // (what it refuses is spilled)
-        kept = Kept::Ram;
-    } else if (conversations->put(std::move(image))) {
-        kept = Kept::Ram;
-    } else if (disk.enabled()) {   // (an image the RAM tier refuses is left as it was)
-        const uint64_t bytes = image.bytes();
-        const bool long_enough = (int64_t) image.live.ids.size() >= disk_min_floor();
-        if (long_enough && (disk_has(image.live.ids, image.live.imgs, image.checkpoints, image.cvec) ||
-                            (disk.fits(bytes, disk_queue_cap()) && disk.put(std::move(image), disk_queue_cap()))))
-            kept = Kept::Disk;
-    }
-    hand_spilled();
-    return kept;
 }
 
 uint64_t Runtime::untiered_park_floor() const {
@@ -287,13 +254,8 @@ bool Runtime::halted() {
     std::lock_guard<std::mutex> lock(ram_stop_mu);
     if (!ram_stop_reason.empty()) return true;
     uint64_t avail = 0, floor = 0;
-    bool commit = false;
     basalt::platform::MemoryStalls stalls;
-    if (basalt::platform::ram_guard_level(&avail, &floor, &stalls, &commit) != basalt::platform::RamLevel::Critical) return false;
-    if (commit) {
-        ram_stop_reason = basalt::platform::commit_exhausted_message(": request stopped");
-        return true;
-    }
+    if (basalt::platform::ram_guard_level(&avail, &floor, &stalls) != basalt::platform::RamLevel::Critical) return false;
     const basalt::platform::ProcessMemory pm = basalt::platform::process_memory();
     const uint64_t footprint = (uint64_t) pm.footprint_mib << 20;
     const uint64_t cache = (uint64_t) pm.file_cache_mib << 20;
@@ -464,10 +426,7 @@ int Runtime::init_protocol() {
             }
             std::vector<int32_t> tids;
             std::string terr;
-            bool encoded = false;
-            if (!basalt::platform::with_host_memory([&] { encoded = text_tokenizer.encode(payload, sp, spans, cuts, tids, terr); }))
-                terr = kHostRefused;
-            if (!encoded) { line_out = "ERR_GENT tokenizer: " + terr; return true; }
+            if (!text_tokenizer.encode(payload, sp, spans, cuts, tids, terr)) { line_out = "ERR_GENT tokenizer: " + terr; return true; }
             if (tids.empty()) { line_out = "ERR_GENT empty prompt"; return true; }
             if (tk[0] == "PROMPT") {
                 const size_t n = tids.size();
@@ -573,7 +532,6 @@ int Runtime::announce() {
         std::printf("INFO eos_ids=%s\n", ends.c_str());
     }
     if (text_tokenizer_note.empty()) std::printf("INFO text_prompt=1\n");
-    std::printf("INFO think_cap=1\n");   // think_cap= on a GEN line is honoured (think_cap.hpp)
     {   // the build's commit, and the processors that share each L3 cache (the console's load per CCD)
         std::string l3;
         for (const std::vector<int>& g : basalt::platform::cpu_l3_groups()) {

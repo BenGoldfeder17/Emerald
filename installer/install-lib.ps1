@@ -1,26 +1,6 @@
 # install-lib.ps1 - functions of install.ps1 (dot-sourced by it, after common.ps1; ASCII only, Windows PowerShell 5.1).
 # They read install.ps1's variables: $root, $modelsDir, $ps, $served (the models of the new config), $generated (the config
 # the installer wrote last), $deskDiveItem, $q4 and $q4Path (the standard Qwen4 and its place in models\), $Source.
-. (Join-Path $PSScriptRoot "proxy.ps1")      # how the downloads get through a proxy
-. (Join-Path $PSScriptRoot "video.ps1")      # FFmpeg's libraries for video input
-
-# -CheckModelOnHub: whether what the installer downloads is still there with the expected size. Returns the exit code.
-function Test-Hub {
-    $want = @($script:ModelCatalog | Where-Object { $_.Kind -eq "pack" } | ForEach-Object { @{ Name = $_.Key; Url = "https://huggingface.co/$($_.Repo)/resolve/$($_.Revision)/$($_.FileName)"; Size = $_.Size } })
-    $want += @{ Name = "FFmpeg (-WithVideo)"; Url = $script:FFmpeg.Url; Size = $script:FFmpeg.Size }
-    $bad = 0
-    foreach ($w in $want) {
-        Say-Do "checking $($w.Url)"
-        try {
-            $req = [Net.HttpWebRequest]::Create($w.Url)
-            $req.Method = "HEAD"; $req.UserAgent = "emerald-installer"; $req.AllowAutoRedirect = $true; if ((Get-ProxyRoute) -ne $null) { $req.Proxy = $script:ProxyRoute }
-            $resp = $req.GetResponse(); $len = $resp.ContentLength; $resp.Close()
-        } catch { Say-Fail "$($w.Name): $($_.Exception.Message)"; $bad++; continue }
-        if ($len -eq $w.Size) { Say-Ok ("{0}: {1} bytes matches" -f $w.Name, $len) }
-        else { Say-Fail ("{0}: expected {1}, the server reported {2}" -f $w.Name, $w.Size, $len); $bad++ }
-    }
-    return [int]($bad -gt 0)
-}
 
 # ---------------------------------------------------------------- models and their entries
 function Get-ModelByFile([string]$PathText) {
@@ -157,7 +137,6 @@ function Invoke-NativeCheck([string]$ExePath, [string[]]$ArgList, [switch]$Repor
     try { $lines = @(& $ExePath @ArgList 2>&1 | ForEach-Object { "$_" }); $rc = $LASTEXITCODE }
     catch { $lines = @($_.Exception.Message) }
     finally { $ErrorActionPreference = $old }
-    $script:nativeLines = $lines
     foreach ($l in $lines) { Write-Host "  $l" }
     if ($ReportEmpty -and $lines.Count -eq 0) { Write-Host "  (no output: the config has no problems)" }
     return $rc
@@ -183,56 +162,6 @@ function Test-DeltaBase($Model) {
     return $false
 }
 
-# The uv on PATH when it serves as well as the pinned one, else $null: the pinned version or a newer one, built for Arm.
-# An older uv for Arm (0.8.0) or an x64 one builds an x64 Python environment. Only the version line of `uv --version` is
-# asked for, which also works through a shim; uv names the processor it was built for there. A newer one sets $script:UvHint,
-# for a failure.
-function Find-PathUv([string]$Pinned) {
-    $cmd = Get-Command uv -ErrorAction SilentlyContinue
-    if ($cmd -eq $null) { return $null }
-    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    $said = ""
-    try { $said = "$(& $cmd.Source --version 2>$null)" } catch { } finally { $ErrorActionPreference = $old }
-    if ($said -notmatch '^uv (\d+\.\d+\.\d+)') { Say-Warn "the uv on PATH ($($cmd.Source)) did not say its version; it is not used"; return $null }
-    $v = [version]$Matches[1]
-    if ($v -lt [version]$Pinned) { Say-Warn "the uv on PATH ($($cmd.Source)) is not used: $v is older than the tested $Pinned"; return $null }
-    if ($said -notmatch 'aarch64-pc-windows') { Say-Warn "the uv on PATH ($($cmd.Source)) is not used: $v is not a build for Arm"; return $null }
-    Say-Ok "using uv from PATH: $($cmd.Source)"
-    if ($v -gt [version]$Pinned) {
-        Say "note" "uv $v is newer than the tested $Pinned. If building the Python environment fails, use the installer's own: $(Get-InstallCommand "-ForceDownloadUv")"
-        $script:UvHint = " The uv on PATH is newer than the tested one. To use the installer's own: $(Get-InstallCommand "-ForceDownloadUv")"
-    }
-    return $cmd.Source
-}
-# The Python that uv is asked for: the version Emerald is tested with, for Arm. Without the request uv takes the first one that fits
-# pyproject.toml, on a computer whose only Python is for x64 that one, and it leaves an environment for x64 as it is. uv downloads
-# this Python (about 20 MB) when the computer has none.
-$script:UvPython = "cpython-3.13-windows-aarch64"
-$script:OtherPythons = "cpython-3.14-windows-aarch64", "cpython-3.12-windows-aarch64"
-# After a failure: when the computer has no Python 3.13 for Arm and uv could not download it (UV_PYTHON_DOWNLOADS=never, a network
-# that blocks it), once more with another one for Arm that is there and fits pyproject.toml. Without one the failure stands.
-function Invoke-UvWithOtherPython([string]$Uv, [string[]]$Arguments) {
-    $failed = $LASTEXITCODE; $other = $null
-    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    try {
-        foreach ($p in @($script:UvPython) + $script:OtherPythons) {
-            $at = "$(& $Uv python find --system --no-project --no-python-downloads $p 2>$null)".Trim()
-            if ($LASTEXITCODE -eq 0 -and $at) { $other = $p; break }
-        }
-    } finally { $ErrorActionPreference = $old }
-    $global:LASTEXITCODE = $failed
-    if ($other -eq $null -or $other -eq $script:UvPython) { return }
-    Say "note" "uv could not get Python 3.13 for Arm, the one Emerald is tested with. Going on with the one on this computer: $at"
-    Invoke-Uv $Uv @($Arguments | ForEach-Object { if ($_ -eq $script:UvPython) { $other } else { $_ } })
-}
-# What an environment is: "win-arm64 3.13", "win-amd64 3.13" (x64, emulated); "" when there is none or it does not run.
-function Get-VenvKind([string]$Python) {
-    if (-not (Test-Path -LiteralPath $Python)) { return "" }
-    $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    try { return "$(& $Python -I -c 'import sysconfig; print(sysconfig.get_platform(), sysconfig.get_python_version())' 2>$null)".Trim() } catch { return "" } finally { $ErrorActionPreference = $old }
-}
-function Test-Running([string]$Exe) { try { [IO.File]::Open($Exe, "Open", "ReadWrite", "None").Close(); return $false } catch { return $true } }
-
 # ---------------------------------------------------------------- basalt_config.json
 # The three-way rule of the header, for one group of settings: $Now is the file's, $Was what the installer generated last
 # ($null: no record), $New what it generates now, $Forced the settings this run was told to set, $Held those you have under
@@ -256,61 +185,31 @@ function Merge-Settings($Now, $Was, $New, [string[]]$Forced = @(), [string[]]$He
 # file has a number of your own.
 function Get-VisionKeys($Item) {
     $m = $Item.Model; $b = if ($Item.Now -ne $null) { $Item.Now["resident-budget-gib"] } else { $null }
-    if ($m.ResidentBudget -ne $m.VisionBudget -and ($b -eq $null -or $b -in (Get-ExpertRamGiB $m $false), (Get-ExpertRamGiB $m $true))) { return @("vision", "resident-budget-gib") }
+    if ($m.ResidentBudget -ne $m.VisionBudget -and ($b -eq $null -or $b -in $m.ResidentBudget, $m.VisionBudget)) { return @("vision", "resident-budget-gib") }
     return @("vision")
 }
 function New-Entry($Item, [bool]$IsHome) {
     $m = $Item.Model
-    $x = if ($Item.Context -eq "1m") { Get-LongContext $m } else { @{ MaxContext = (Get-Context262 $m); Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = [ordered]@{} } }
+    $x = if ($Item.Context -eq "1m") { $script:LongContext[$m.Key] } else { @{ MaxContext = $m.MaxContext; Kv = $m.Kv; Spec = $m.Spec; EmbeddingGpu = $m.EmbeddingGpu; Extra = [ordered]@{} } }
     $sees = $Item.Vision -or $Item -eq $deskDiveItem
     $e = [ordered]@{
         model            = "models/" + $m.FileName
         alias            = $m.Alias
-        gpu              = (Get-GpuNumber)
+        gpu              = "0"
         "max-context"    = $x.MaxContext
         kv               = $x.Kv
         "fit-max-tokens" = $true
-        "max-running"    = (Get-MaxRunning $m)
+        "max-running"    = 4
     }
     if ($x.Spec -gt 0) { $e["spec"] = $x.Spec }
     if ($x.EmbeddingGpu) { $e["embedding-gpu"] = $true }
     foreach ($k in $x.Extra.Keys) { $e[$k] = $x.Extra[$k] }
     if ($m.ReasoningEffort) { $e["reasoning-effort"] = $m.ReasoningEffort }
     if ($sees) { $e["vision"] = "dynamic" }
-    $budget = Get-ExpertRamGiB $m $sees
+    $budget = if ($sees) { $m.VisionBudget } else { $m.ResidentBudget }
     if ($budget -gt 0) { $e["resident-budget-gib"] = $budget }
     if ($served.Count -gt 1 -and -not $IsHome) { $e["idle-unload"] = 60 }
-    elseif ($idle.Minutes -gt 0) { $e["idle-unload"] = $idle.Minutes * 60 }
     return $e
-}
-# The screen stays on for as long as a model is loaded, so an idle home model is unloaded after this many minutes, 0 for never.
-# A new config gets -IdleMinutes' 30; an existing one stays without until the switch or the question says so. Saved: what the
-# next run finds, "" while nothing was chosen. Given: said in this run, so it wins over what is in the file.
-function Get-IdleChoice([bool]$Given) {
-    $said = if (-not $Given -and -not $ResetConfig -and $state -ne $null) { [string]$state.idleMinutes } else { "" }
-    if ($said -ne "") { return @{ Minutes = [int]$said; Saved = [int]$said; Given = $false } }
-    if ($Given -or $ResetConfig -or $current -eq $null -or $firstRun) { return @{ Minutes = $IdleMinutes; Saved = $IdleMinutes; Given = $Given } }
-    return @{ Minutes = 0; Saved = ""; Given = $false }
-}
-function Read-IdleChoice($Idle) {
-    Write-Host "  The screen stays on while a model is loaded. Unloaded after a pause, it is loaded again by the next request."
-    $a = Read-Answer "Minutes without a request before the model is unloaded, 0 for never [default: $($Idle.Minutes)]" `
-        { param($t) if ($t -match '^\d{1,5}$' -and [int]$t -le 10080) { [int]$t } } "Enter a whole number of minutes, 0 to 10080." "$($Idle.Minutes)" `
-        "Unrecognized time '{0}': a whole number of minutes, 0 to 10080. Nothing was changed."
-    if ($null -eq $a) { return }
-    $Idle.Minutes = $a; $Idle.Saved = $a; $Idle.Given = $true
-}
-function Write-IdleNote($Cfg) {     # for the last screen, from what the config says
-    $s = if ($Cfg.models[0].Contains("idle-unload")) { $Cfg.models[0]["idle-unload"] } else { $Cfg.engine["idle-unload"] }
-    Write-Host ""
-    if ([double]$s -gt 0) {
-        Write-Host "After $([Math]::Round([double]$s / 60, 1)) minutes without a request the model is unloaded, so that the screen can turn off. The next request"
-        Write-Host "loads it again and waits for that. To keep it loaded, run this in Terminal, then stop and start Emerald:"
-    } else {
-        Write-Host "The model stays loaded until you stop Emerald, and the screen stays on as long. To have it unloaded after 30 minutes"
-        Write-Host "without a request, run this in Terminal, then stop and start Emerald:"
-    }
-    Write-Host "  $(Get-InstallCommand "-SkipModel -IdleMinutes $(if ([double]$s -gt 0) { 0 } else { 30 })")"
 }
 
 # ---------------------------------------------------------------- DeskDive
@@ -319,18 +218,7 @@ function Write-DeskDiveModes([string]$Indent) {
     Write-Host "${Indent}Mode step_confirm (set for a new DeskDive): it shows every action and waits for you to confirm it."
     Write-Host "${Indent}Mode standard: it asks only before risky keys (Enter, Delete, Alt+F4), typed shell commands, and buttons it"
     Write-Host "${Indent}finds by a label such as Send or Delete. A click aimed by position on the screen is NOT confirmed."
-    Write-Host "${Indent}To change it, set execution_mode in deskdive.toml, or run this in Terminal (standard or step_confirm):"
-    Write-Host "${Indent}$(Get-InstallCommand "-SkipModel -DeskDiveMode standard")"
-}
-# What the question about DeskDive says first.
-function Write-DeskDiveOffer {
-    Write-Host "Optional: DeskDive v0.4.1, a desktop controller (native Rust; command line, window and MCP server)" -ForegroundColor Cyan
-    Write-Host "  The model looks at your screen, moves the mouse and types."
-    Write-Host "  Moving the mouse or pressing a key pauses it; Esc twice stops it."
-    Write-DeskDiveModes "  "
-    Write-Host "  It needs a model that can see: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano."
-    Write-Host "  Mistral 5 still thinks briefly before every step and needs 5 to 8 s to read each screenshot."
-    Write-Host "  Cascade-3 is text-only and does not work."
+    Write-Host "${Indent}To change it: install.ps1 -DeskDiveMode standard (or step_confirm), or execution_mode in deskdive.toml."
 }
 # The text of a new deskdive.toml.
 function New-DeskDiveToml([string]$Endpoint, [string]$Model, [string]$Mode, [bool]$Slow) {
@@ -344,7 +232,7 @@ function New-DeskDiveToml([string]$Endpoint, [string]$Model, [string]$Mode, [boo
         "endpoint = `"$Endpoint`""
         "# a model of basalt_config.json that can see (not Cascade-3)"
         "model = `"$Model`""
-        "# Qwen4 and Muse then answer without thinking; Mistral 5 still thinks briefly before every step"
+        "# Qwen4 then answers without thinking; Muse and Mistral 5 still think briefly before every step"
         "thinking = false"
     )
     if ($Slow) { $lines += "timeout_secs = 120" }

@@ -31,7 +31,6 @@ Flow Request::parse() {
     req_think_close = -1;
     req_think_close_seq[0] = req_think_close_seq[1] = req_think_close_seq[2] = req_think_close_seq[3] = -1;
     req_think_close_seq_n = 0;
-    think_cap = ThinkCap{};
     req_top_p = 1.0f;
     req_top_k = 0;    // absent: no top-k limit (the whole vocabulary)
     req_seed = 0;
@@ -58,6 +57,7 @@ Flow Request::parse() {
     req_reply = -1;         // reply=N: the ids past the first N are the reply this request continues, the server's close tokens included
     req_gprompt = -1;       // gprompt=N: the first N ids are the prompt, the rest tokens the request has already generated
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
+    req_relax = default_relax();   // relax=P: this request's --relaxed-drafting (0 = exact)
     // ppl=K [ppl_t=T]: quality gate (basalt/program/ppl_gate.hpp) - chunk K of --ppl-base, the rest of
     // the chunk teacher-forced through verify windows of T tokens, every token committed; ppl_score=0 forces
     // the same tokens through the same windows without scoring or writing rows (a timing mode); ppl_force=1
@@ -117,12 +117,6 @@ Flow Request::parse() {
                     if (*c == 44) ++c;
                 }
             }
-            else if (key == "think_cap") {
-                if (!ThinkCap::parse(tok.substr(eq + 1), think_cap)) {
-                    std::printf("ERR think_cap: expected <n>:<0|1>:<ids>[/<ids>]:[<ids>][:<ids>]\n");
-                    return Flow::next;
-                }
-            }
             else if (key == "top_p") req_top_p = fv;
             else if (key == "top_k") req_top_k = std::atoi(tok.c_str() + eq + 1);
             else if (key == "min_p") req_min_p = fv;
@@ -141,6 +135,7 @@ Flow Request::parse() {
             else if (key == "sm_f") req_smooth_factor = fv;
             else if (key == "sm_c") req_smooth_curve = fv;
             else if (key == "seed") { req_seed = std::strtoull(tok.c_str() + eq + 1, nullptr, 10); req_seed_given = true; }
+            else if (key == "relax") req_relax = fv;
             else if (key == "logprobs") req_logprobs = std::atoi(tok.c_str() + eq + 1);
             else if (key == "clip") req_clip = std::atoi(tok.c_str() + eq + 1);
             else if (key == "ppl") req_ppl = std::atoi(tok.c_str() + eq + 1);
@@ -195,6 +190,7 @@ Flow Request::parse() {
         if (req_top_k <= 0 || req_top_k > basalt::kernels::kSamplerNarrowMax)
             bad = "dyna_lo/dyna_hi, sm_f: the dynamic temperature needs top_k 1..64";
     }
+    else if (!(req_relax >= 0.0f && req_relax <= 1.0f)) bad = "relax: 0..1";
     else if (req_logprobs < -1 || req_logprobs > kMaxTopLogprobs) bad = "logprobs: 0 to 20 alternatives";
     if (bad != nullptr) {
         std::printf("ERR sampling %s\n", bad);

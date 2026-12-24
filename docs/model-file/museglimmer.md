@@ -54,7 +54,7 @@ The drafter (`dflash.*`): five non-causal sliding-window layers whose attention 
 convolutions, a projection of the outputs of five of the model's layers, and a low-rank candidate selector. It has no
 embedding or head of its own; it reads the model's.
 
-When the pack holds the drafter the engine runs it (`--spec`, default 16 with a drafter, 64 when served on an integrated GPU under Windows, 0 without a drafter; 0 or 1 turns it
+When the pack holds the drafter the engine runs it (`--spec`, default 16 with a drafter, 0 without; 0 or 1 turns it
 off): each tapped layer's output goes through its block of the projection as the layer ends, in prompt chunks and decode
 windows alike, and a draft is one block of 16 rows (the last token, then 15 mask tokens) scored by the model's head before
 its multiplier and softcap, as the release scores candidates. The model checks every draft, so greedy output is the same

@@ -10,8 +10,7 @@
       "fit-max-tokens": true,
       "max-running": 4,
       "reasoning-effort": "low",
-      "prompt-a16": "all",
-      "idle-unload": 1800
+      "prompt-a16": "all"
     }
   ],
   "engine": {

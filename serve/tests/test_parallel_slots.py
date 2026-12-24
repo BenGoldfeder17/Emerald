@@ -873,8 +873,7 @@ class SlotHint(unittest.TestCase):
         self.assertEqual(e.pick_slot(meet, 150, "s", prefer=0), 1)
         e.slot_held = [100, 4000, 100]                  # a long start shared with an unowned slot ranks above it too
         self.assertEqual(e.pick_slot([1, 1500, 0], 1600, "s", prefer=0), 1)
-        e.slot_held, now = [117, 117, 100], time.time()
-        e.slot_used = [now - 30, now - 20, now - 10]
+        e.slot_held = [117, 117, 100]
         self.assertEqual(e.pick_slot([98, 98, 0], 110, "s", prefer=0), 0)   # a tie goes to the hint
         self.assertEqual(e.pick_slot([1, 0, 0], 150, "s", prefer=0), 0)     # no unowned slot holds a start: it stands in
         self.assertEqual(e.pick_slot([0, 0, 0], 150, "s", prefer=0), 1)     # it covers nothing: the least recently used

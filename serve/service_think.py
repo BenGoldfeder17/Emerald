@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve.engine.think_cap import ThinkCap
 from serve.prompt import CTX_SLACK, overflow_error
 
 
@@ -64,22 +63,6 @@ class ThinkWatch:
 
 class ServiceThink:
     """Service's thinking control inside a run: what a pass settles and how the thinking is closed."""
-
-    def _pass_think_cap(self, parser, may_think: bool) -> ThinkCap | None:
-        """The limit a pass hands the engine, whose number the run fills in once it is settled; None when the engine takes
-        none, or when no thinking can come. A model that opens its thinking itself is counted from there; one whose
-        opening is not known is counted from the pass's start, so a pass may end early and go on."""
-        if not getattr(self.engine, "caps_thinking", False):
-            return None
-        opening = self.dialect.thinking_open
-        if not may_think and not opening:
-            return None
-        end = self._think_close_tag()
-        # a parser that reads the end by its token takes the same characters typed as text for text, and so does the engine
-        spellings = [self.tok.encode(end, parse_special=special) for special in ((True,) if end in self.dialect.marked_controls else (True, False))]
-        return ThinkCap(spellings[:1] if spellings[0] == spellings[-1] else spellings,
-                        self.tok.encode(opening, parse_special=True) if opening else (),
-                        inside=parser.state == "reasoning" or not opening)
 
     def _settle_text_cap(self, ids, thinking, max_new, cap, n_pass0, budget, budget_ready, budget_asked):
         """The engine settles a text prompt's output cap before its first token. It answers with the cap of this pass:

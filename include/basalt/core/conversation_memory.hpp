@@ -1,7 +1,5 @@
 #pragma once
 
-#include "basalt/platform/memory.hpp"
-
 #include <algorithm>
 #include <cstdint>
 #include <istream>
@@ -12,9 +10,7 @@
 namespace basalt::core {
 
 // Available RAM in bytes, capped by any visible Linux cgroup memory limit (matching platform::available_memory()).
-// Unknown telemetry is deliberately distinct from a measured zero. On Windows the free commit charge (RAM plus page file)
-// bounds it too; conversation_host_memory gives the whole reading, the two apart.
-std::optional<platform::HostMemory> conversation_host_memory();
+// Unknown telemetry is deliberately distinct from a measured zero.
 std::optional<uint64_t> conversation_available_memory();
 std::optional<uint64_t> conversation_mem_available(std::istream& meminfo);
 
@@ -32,7 +28,6 @@ struct Admission {
     uint64_t need = 0;         // the capture's bytes
     uint64_t floor = 0;        // what stays free after it
     uint64_t guard_floor = 0;  // the RAM guard's floor
-    bool commit = false;       // the commit charge decided: `available` and `floor` are its own
     explicit operator bool() const { return check == AdmitCheck::Admitted; }
 
     /// Optimistic bound for a shedding retry: even if it frees every byte, both floors still apply.
@@ -47,12 +42,6 @@ struct Admission {
 /// The verdict on a capture: no telemetry, the RAM guard below its floor (`guard_ok` false), or less free than need + floor.
 Admission conversation_admission(bool guard_ok, uint64_t guard_floor, std::optional<uint64_t> available,
                                  uint64_t need, uint64_t floor);
-
-/// The verdict on a whole reading: the free RAM keeps `floor`, the commit charge its own small one
-/// (HostMemory::commit_floor), and both what is promised (`promised`, platform::promised_ram) beside it. The limit that
-/// is shorter of what the capture needs decides, and the verdict carries that one's figures.
-Admission host_admission(bool guard_ok, uint64_t guard_floor, const std::optional<platform::HostMemory>& memory,
-                         uint64_t need, uint64_t floor, uint64_t promised = 0);
 
 /// The refused verdict in words, with the number that decided: "host free 1228 MiB < required 8192 MiB (need
 /// 4096 MiB + floor 4096 MiB)".

@@ -114,7 +114,6 @@ public:
     const float* output_norm() const { return output_norm_; }
     KvFmt kv_fmt() const { return kv_; }
     int device() const { return device_; }
-    int fd() const { return fd_; }   ///< the pack, read through the file cache
     const model::LoadRequest& flags() const { return flags_; }
     int drafts() const { return drafts_; }   ///< the MTP's drafts after an anchor (0: no drafting)
     core::ExpertTier* tier() const { return tier_.get(); }
@@ -122,8 +121,6 @@ public:
     /// The experts a prompt stages a layer (0: every expert is on the card) and the bytes of each slot.
     int stage_experts() const { return stage_experts_; }
     uint64_t stage_slot() const { return stage_slot_; }
-    /// The page-locked places through which windows' experts from the file reach the card (ExpertStage); 0 on a card with memory of its own.
-    int stage_places() const { return stage_places_; }
     bool experts_off() const;
     uint64_t weight_bytes() const { return weight_bytes_; }
     ImageEncoder& encoder() const { return vis_; }
@@ -194,7 +191,6 @@ private:
     float* tier_rows_ = nullptr;
     int stage_experts_ = 0;
     uint64_t stage_slot_ = 0;
-    int stage_places_ = 0;
     mutable ImageEncoder vis_;
     int slots_ = 1, batch_rows_ = 0;
     cudaStream_t stream_ = nullptr, side_ = nullptr;

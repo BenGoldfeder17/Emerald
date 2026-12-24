@@ -233,7 +233,7 @@ Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, const Dr
                 return {};
             }
             if (cudaMemcpyAsync(&h_dtree_, st_.dtree, sizeof(kernels::DraftTree), cudaMemcpyDeviceToHost, st_.stream) != cudaSuccess ||
-                core::stream_sync(st_.stream, lazy_draft_) != cudaSuccess)
+                cudaStreamSynchronize(st_.stream) != cudaSuccess)
                 return fail(m_.o.arch + ": the UBTree drafter failed");
             if (h_dtree_.n_nodes < 2 || h_dtree_.n_nodes > kWindow)
                 return fail(m_.o.arch + ": invalid UBTree node count");
@@ -274,7 +274,7 @@ Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, const Dr
         }
         if (cudaMemcpyAsync(ids, st_.dids, (size_t) n * sizeof(int32_t), cudaMemcpyDeviceToHost, st_.stream) != cudaSuccess ||
             cudaMemcpyAsync(conf, st_.dconf, (size_t) n * sizeof(float), cudaMemcpyDeviceToHost, st_.stream) != cudaSuccess ||
-            core::stream_sync(st_.stream, lazy_draft_) != cudaSuccess)
+            cudaStreamSynchronize(st_.stream) != cudaSuccess)
             return fail(m_.o.arch + ": the block drafter failed");
         return {};
     }
@@ -286,7 +286,7 @@ Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, const Dr
         return {};
     }
     if (cudaMemcpyAsync(h, st_.lp, (size_t) n_draft_ * kernels::kLogprobStride * sizeof(float), cudaMemcpyDeviceToHost,
-                        st_.stream) != cudaSuccess || core::stream_sync(st_.stream, lazy_draft_) != cudaSuccess)
+                        st_.stream) != cudaSuccess || cudaStreamSynchronize(st_.stream) != cudaSuccess)
         return fail(m_.o.arch + ": the drafter failed");
     for (int k = 0; k < n; ++k) {
         const float* r = h + (size_t) k * kernels::kLogprobStride;

@@ -407,10 +407,4 @@ void native_ple_postops_batch(const float* key, float* hidden, const float* valu
     history_batch_kernel<<<D / 256, 256, 0, st>>>(history, query_norm, T);
     launch_check();
 }
-
-void native_ple_history(float* history, const float* normalized, int T, void* stream) {
-    if (!stream || T <= 0 || !history || !normalized) throw std::invalid_argument("native PLE history: null input or no rows");
-    history_batch_kernel<<<D / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(history, normalized, T);
-    launch_check();
-}
 } // namespace PLE_NS

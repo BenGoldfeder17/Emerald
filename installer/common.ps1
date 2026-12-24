@@ -3,7 +3,6 @@
 $script:EmeraldRoot = Split-Path -Parent $PSScriptRoot          # the unzipped release folder
 $script:StateDir    = Join-Path $script:EmeraldRoot ".emerald"  # uv, downloads, pid file, install.json, models.verified.json
 $script:PidFile     = Join-Path $script:StateDir "server.pid"
-$script:DefaultPort = 8080        # of a new basalt_config.json, unless another program has it (install-port.ps1)
 $script:StateFile   = Join-Path $script:StateDir "install.json"
 $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 
@@ -11,18 +10,9 @@ $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 #   Hashes         SHA-256 of the pack at the pinned revision (older accepted revisions after it). Empty: no pinned hash
 #                  yet, so only the header can be checked. With a hash, Size must match to the byte as well.
 #   NgramBytes     what the engine writes beside the pack at the first start (<pack>.ngram)
-#   NgramTable     the table in it: the models of one folder that hold the same table share one copy
 #   DeskDive       the model can see, so DeskDive can use it; DeskDiveNote is what the menu says about its speed there
-#   Commit         what its server charged to Windows' commit (RAM plus page file, the GPU's memory included), in MiB:
-#                  measured with 1.2.0 after a start on the 64 GB laptop with a 36.5 GB share, on 23 December 2026.
-#                  Not measured for the abliterated Qwen4, which is laid out as Qwen4 (install-memory.ps1)
-#   Vision         image input on by default; VisionCost is what it takes
+#   Vision         image input on by default; VisionCost is what it takes while no image is read
 #   VisionBudget   resident-budget-gib with image input on, ResidentBudget without (0: the engine's own choice)
-#   Share          the GPU's share of memory in MiB, at 262,144 tokens and four conversations (install-fit.ps1). Least: it
-#                  starts from here on. Good: from here on nothing is missing; Tight says what is below it, and SmallContext
-#                  is the context it gets there. Whole: everything the engine can keep on the card, its reserve included;
-#                  Talk: one full conversation (0: they share one). Measured on the 64 GB laptop with 1.2.0 while a program
-#                  held the rest of the GPU's memory, on 23 December 2026; about 1.2 GB were in use by Windows.
 $script:ModelCatalog = @(
     [ordered]@{
         Key             = "qwen4"
@@ -42,18 +32,14 @@ $script:ModelCatalog = @(
         DeskDive        = $true
         Summary         = "35B-A3B MoE - fast default chat & coding, image input, 262K ctx or 1M"
         NgramBytes      = [int64]11520262144
-        NgramTable      = "Qwen4-35B-A3B"
         EmbeddingGpu    = $true
         Vision          = $true
-        VisionCost      = "0.9 GB of RAM from the first picture on"
+        VisionCost      = "0.9 GB of RAM and about 2 s at the start"
         Kv              = "int8"
         MaxContext      = 262144
         Spec            = 64
         ResidentBudget  = 6
         VisionBudget    = 6
-        Share           = @{ Least = 12288; Good = 28672; Whole = 35130; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly, with 16 GB at a little over half the speed" }
-        Commit          = 27436
-        SavedTalkMiB    = 1051       # RAM or disk a saved conversation of 70,000 tokens takes (engine logs)
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -63,7 +49,7 @@ $script:ModelCatalog = @(
         Alias           = "Qwen4-35B-A3B-abliterated"
         FileName        = "Qwen4-35B-A3B-abliterated-NVFP4.basalt"
         Size            = [int64]34384266513
-        SizeText        = "34.4 GB (a 4.2 GB download when #1 is installed), plus 11.5 GB at the first start (shared with #1)"
+        SizeText        = "34.4 GB (a 4.2 GB download when #1 is installed), plus 11.5 GB at the first start"
         Repo            = "SC117/Qwen4-35B-A3B-abliterated-Basalt"
         Revision        = "d058455920332244d3c82aafba8640d805dbbeef"
         Hashes          = @(
@@ -79,18 +65,14 @@ $script:ModelCatalog = @(
         DeskDive        = $true
         Summary         = "35B-A3B MoE abliterated - reduced refusals, otherwise as #1"
         NgramBytes      = [int64]11520262144
-        NgramTable      = "Qwen4-35B-A3B"
         EmbeddingGpu    = $true
         Vision          = $true
-        VisionCost      = "0.9 GB of RAM from the first picture on"
+        VisionCost      = "0.9 GB of RAM and about 2 s at the start"
         Kv              = "int8"
         MaxContext      = 262144
         Spec            = 64
         ResidentBudget  = 6
         VisionBudget    = 6
-        Share           = @{ Least = 12288; Good = 28672; Whole = 35130; Talk = 3095; Tight = "with less, a part of the model runs from RAM or the SSD, and it answers more slowly, with 16 GB at a little over half the speed" }
-        Commit          = 27436
-        SavedTalkMiB    = 1051
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -112,16 +94,13 @@ $script:ModelCatalog = @(
         NgramBytes      = [int64]0
         EmbeddingGpu    = $false
         Vision          = $false
-        VisionCost      = "1.7 GB of RAM from the first picture on"
-        DeskDiveNote    = "slower than Qwen4"
+        VisionCost      = "1.6 GB of RAM"
+        DeskDiveNote    = "slower: it still thinks before each step"
         Kv              = "int8"
         MaxContext      = 262144
         Spec            = 64
         ResidentBudget  = 0
         VisionBudget    = 0
-        Share           = @{ Least = 24064; Good = 25088; Whole = 21170; Talk = 1958; SmallContext = 131072; Tight = "with less, its context is set to 131,072 tokens instead of 262,144" }
-        Commit          = 22689
-        SavedTalkMiB    = 650
         ReasoningEffort = "low"
     },
     [ordered]@{
@@ -143,16 +122,13 @@ $script:ModelCatalog = @(
         NgramBytes      = [int64]0
         EmbeddingGpu    = $false
         Vision          = $false
-        VisionCost      = "3.3 GB of RAM from the first picture on; its experts in RAM get 2 GiB instead of 6"
-        DeskDiveNote    = "slower: 5 to 8 s to read each screenshot, and it still thinks before each step"
+        VisionCost      = "3.1 GB of RAM; its experts in RAM then get 2 GiB instead of 6"
+        DeskDiveNote    = "slow: 15 to 19 s to read each screenshot, and it still thinks before each step"
         Kv              = "fp8"
         MaxContext      = 262144
         Spec            = 0
         ResidentBudget  = 6
         VisionBudget    = 2
-        Share           = @{ Least = 16384; Good = 32768; Whole = 0; Talk = 0; Tight = "with less, more of its experts come from the SSD, and it is slow: 14 tokens a second with 24 GB, 5 with 16 GB" }
-        Commit          = 34564
-        SavedTalkMiB    = 550
         ReasoningEffort = $null
     },
     [ordered]@{
@@ -182,9 +158,6 @@ $script:ModelCatalog = @(
         Spec            = 0
         ResidentBudget  = 0
         VisionBudget    = 0
-        Share           = @{ Least = 12288; Good = 24576; Whole = 19930; Talk = 1747; Tight = "with less, a part of the model runs from RAM, and it answers a little more slowly" }
-        Commit          = 21954
-        SavedTalkMiB    = 430
         ReasoningEffort = $null
     }
 )
@@ -192,14 +165,13 @@ $script:ModelCatalog = @(
 # What -Context 1m changes in a model's entry; a model that is not here has no 1M setting. The one place to edit when a
 # new measurement at 1M arrives. Spec 0 leaves the key out (the engine's own window), DiskCacheGiB is the least the
 # conversation cache on disk gets, and Extra goes into the entry as it is. As basalt_config.long-context.json and
-# basalt_config.muse.long-context.json have it. LeastShare is Share.Least at 1M; LargeKv the cache's format where the GPU's
-# share holds two whole conversations of 1M beside the model (Get-LongContext).
+# basalt_config.muse.long-context.json have it.
 $script:LongContext = @{
-    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 16384; LargeKv = "int8"
+    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32
                              Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
-    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 16384; LargeKv = "int8"
+    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32
                              Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
-    "muse"              = @{ MaxContext = 1048576; Kv = "int8"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 8; LeastShare = 30720
+    "muse"              = @{ MaxContext = 1048576; Kv = "int8"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 8
                              Extra = [ordered]@{ "prompt-a16" = "all" } }
 }
 $script:DefaultDiskGiB = 8                       # the conversation cache on disk, per model, at 262K
@@ -213,7 +185,7 @@ $script:TableFloorBytes = [int64](4GB)         # the engine writes <pack>.ngram 
 
 # The model that is loaded at the start and answers when a request names no model: the first of these that is installed.
 $script:HomeOrder = @("qwen4", "qwen4-abliterated", "muse", "cascade3", "mistral5")
-# The model DeskDive uses, by how fast and how well it answers a step. The last one thinks briefly before every step.
+# The model DeskDive uses, by how fast and how well it answers a step. The last two think briefly before every step.
 $script:DeskDiveOrder = @("qwen4", "qwen4-abliterated", "muse", "mistral5")
 
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
@@ -224,53 +196,6 @@ function Say-Do([string]$Msg)   { Say "do  " $Msg }
 function Say-Warn([string]$Msg) { Write-Host ("[WARN] {0}" -f $Msg) -ForegroundColor Yellow }
 function Say-Fail([string]$Msg) { Write-Host ("[FAIL] {0}" -f $Msg) -ForegroundColor Red }
 function Say-Dry([string]$Msg)  { Say "dry " ("would: " + $Msg) }
-
-# Yes and no as typed, in common languages; $null when an answer is not understood. Left out on purpose: "ne" and "nai"
-# (no in one language, yes in another, in Latin letters) and single letters that are no initial of yes or no here.
-function ConvertTo-YesNo([string]$Answer) {
-    $t = $Answer.Trim().ToLowerInvariant() -replace '[.!\u3002\uff01]+$', ''
-    if ($t -in "ne", "nai") { return $null }
-    if ($t -match '^(y.*|j|ja|oui|si|s\u00ed|s\u00ec|sim|tak|ano|evet|\u0434\u0430|\u03bd\u03b1\u03b9|\u306f\u3044|\u662f|\u662f\u7684|\u597d|\ub124|\uc608)$') { return $true }
-    if ($t -match '^(n.*|hayir|hay\u0131r|\u043d\u0435\u0442|\u03cc\u03c7\u03b9|\u03bf\u03c7\u03b9|\u3044\u3044\u3048|\u5426|\u4e0d|\u4e0d\u662f|\uc544\ub2c8\uc624|\uc544\ub2c8\uc694)$') { return $false }
-    return $null
-}
-$script:YesNoHint = "Answer y (yes) or n (no), or press Enter for the default."
-
-# One question, asked again while the answer is not understood, three times at most. $Parse turns an answer into a value,
-# $null when it cannot. Returns $null for "take the default": Enter, three wrong answers, or no more input (a script).
-# With $Refusal, input that ends after a wrong answer stops the run, so a script's wrong value is not passed over; with
-# -Strict too, three wrong answers do (a default that downloads 34 GB is no guess to make). "quit" stops at any question:
-# all of them come before the first change.
-function Read-Answer([string]$Prompt, [scriptblock]$Parse, [string]$Hint, [string]$Default, [string]$Refusal = "", [switch]$Strict) {
-    $wrong = ""
-    foreach ($try in 1..3) {
-        $a = Read-Host $Prompt
-        if ($null -eq $a) {
-            if ($wrong -and $Refusal) { Say-Fail ($Refusal -f $wrong); exit 1 }
-            return $null
-        }
-        $a = $a.Trim()
-        if (-not $a) { return $null }
-        $value = & $Parse $a
-        if ($null -ne $value) { return $value }
-        if ($a -in "quit", "q", "exit", "cancel") { Write-Host "Stopped. Nothing was changed."; exit 1 }
-        $wrong = $a
-        Write-Host "  '$a' is not an answer the installer understands. $Hint"
-    }
-    if ($Strict) { Say-Fail ($Refusal -f $wrong); exit 1 }
-    Say-Warn "Taking the default: $Default"
-    return $null
-}
-function Read-YesNo([string]$Prompt, [bool]$Default) {
-    $a = Read-Answer $Prompt { param($t) ConvertTo-YesNo $t } $script:YesNoHint $(if ($Default) { "yes" } else { "no" })
-    if ($null -eq $a) { return $Default }
-    return $a
-}
-
-# The command that runs the installer with these options, for every text that tells the user to. Whole, because Windows' default
-# policy refuses a script called by its name, and with the full path, so that it runs from any folder, in PowerShell and in a
-# command prompt.
-function Get-InstallCommand([string]$Options) { return "powershell -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'install.ps1')`" $Options" }
 
 function Get-ModelEntry([string]$Token) {
     $t = $Token.Trim().ToLowerInvariant()
@@ -292,125 +217,6 @@ function Assert-Inside([string]$Path, [string]$Base) {
 }
 
 function Format-GB([double]$Bytes) { return ("{0:N1} GB" -f ($Bytes / 1GB)) }
-
-# ---- this computer. Step 1 of install.ps1 judges what Get-ComputerFacts finds (install-checks.ps1); a new check of the
-# computer gets its fact here and its verdict there.
-$script:MinDriver = "616.41"       # the first NVIDIA driver with CUDA for the RTX Spark laptops (docs\platforms.md)
-$script:DriverUrl = "https://www.nvidia.com/drivers"
-$script:EngineArch = "12.1"        # the compute capability this build is for: the N1X's own GPU
-$script:OwnGpuName = 'N1X|RTX Spark'
-
-# The folders that OneDrive keeps in step with the cloud: what the OneDrive program says in its variables and in the
-# registry, with the libraries of a company's SharePoint it synchronizes.
-function Get-SyncedFolders {
-    $found = @($env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial)
-    foreach ($a in @(Get-ChildItem -LiteralPath "HKCU:\Software\Microsoft\OneDrive\Accounts" -ErrorAction SilentlyContinue)) {
-        $found += [string]$a.GetValue("UserFolder")
-        foreach ($t in @(Get-ChildItem -LiteralPath (Join-Path $a.PSPath "Tenants") -ErrorAction SilentlyContinue)) { $found += @($t.GetValueNames()) }
-    }
-    return @($found | Where-Object { $_ -match '^[A-Za-z]:\\[^\\]' } | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Unique)
-}
-
-# Smart App Control: 0 off, 1 on, 2 evaluation; $null on a Windows that does not have it.
-function Get-SmartAppControl {
-    try { return [int](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -ErrorAction Stop).VerifiedAndReputablePolicyState }
-    catch { return $null }
-}
-
-# Whether Windows refused to run a program because of a rule about what may run: Code is the error of the start (4551 and
-# 4556 to 4559: application control, Smart App Control's too; 1260: Group Policy; 577: signature), Exit the exit code of a
-# program that was ended for a file it loads (0xC0E90002, 0xC0000428).
-function Test-Refused($Code, $Exit) { return ($Code -in 4551, 4556, 4557, 4558, 4559, 1260, 577) -or ($Exit -in -1058471934, -1073740760) }
-
-# What a refusal means and what can be done. Nothing here goes round a rule.
-function Get-RefusalAdvice($SmartAppControl) {
-    $who = if ($SmartAppControl -eq 1) { "Smart App Control is on: it" } else { "A policy of this computer (often a company's) or Smart App Control" }
-    return "$who does not let it run, and Emerald's programs are not signed. On a computer of your organisation, ask the IT department to allow them. On your own: Windows Security > App & browser control > Smart App Control shows whether that is on; turning it off lets Emerald run and lowers the protection for every program (there is no exception for one program)."
-}
-
-# `basalt.exe doctor --json`, which says the same as without --json. Exit is $null when Windows did not start the program,
-# and Code is then Windows' error number; Lines is what it printed when that was no report. Report is $null then, else the JSON object; Checks its list of
-# {id, status, message}.
-function Get-DoctorReport([string[]]$ArgList) {
-    $ErrorActionPreference = "Continue"
-    $exe = Join-Path $script:EmeraldRoot "bin\basalt.exe"
-    $r = @{ Exit = $null; Code = $null; Lines = @(); Report = $null; Checks = @() }
-    try { $all = @(& $exe doctor --json @ArgList 2>&1); $r.Exit = $LASTEXITCODE }
-    catch {
-        for ($x = $_.Exception; $x -ne $null; $x = $x.InnerException) { if ($x -is [ComponentModel.Win32Exception]) { $r.Code = $x.NativeErrorCode } }
-        $r.Lines = @($_.Exception.Message); return $r
-    }
-    $text = @($all | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] }) -join "`n"
-    try { $j = $text | ConvertFrom-Json; if ($j -ne $null -and $j.checks -ne $null) { $r.Report = $j; $r.Checks = @($j.checks) } } catch { }
-    if ($r.Report -eq $null) { $r.Lines = @($all | ForEach-Object { "$_" }) }
-    return $r
-}
-
-# What this computer is, as far as it can be read; nothing is judged and nothing is changed.
-#   Arch      ARM64, AMD64 ...: the machine's own (PROCESSOR_ARCHITECTURE and OSArchitecture say x64 under an x64 terminal)
-#   Smi       nvidia-smi was found
-#   Driver    the NVIDIA driver's version, "" when nothing names one
-#   Gpus      the GPUs with memory of their own or a share: Index (nvidia-smi's number), Name, MemoryMiB, Arch (the compute
-#             capability by the engine's word, "" without it)
-#   RamBytes  what Windows sees, without the GPU's share
-#   PageFile  the page files (Get-PageFileFacts); $null when Windows did not tell
-#   Synced    the folders OneDrive synchronizes (Get-SyncedFolders)
-#   SmartAppControl  its state (Get-SmartAppControl)
-#   CacheFreeBytes  free on the drive of the conversation cache, the user profile's
-#   Engine    what bin\basalt.exe says about driver and GPU (Get-DoctorReport); $null when it cannot run on this Windows
-function Get-ComputerFacts {
-    $ErrorActionPreference = "Continue"
-    $f = @{ Arch = ""; Smi = $false; Driver = ""; Gpus = @(); RamBytes = [int64]0; PageFile = $null; Engine = $null; Synced = @(); SmartAppControl = $null; CacheFreeBytes = $null }
-    $f.Synced = @(Get-SyncedFolders); $f.SmartAppControl = Get-SmartAppControl
-    try { $f.Arch = [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch { }
-    if (-not $f.Arch) { $f.Arch = [string]$env:PROCESSOR_ARCHITECTURE }
-    $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
-    if ($smi -ne $null) {
-        $f.Smi = $true
-        foreach ($r in @(& $smi.Source --query-gpu=index,name,driver_version,memory.total --format=csv,noheader,nounits 2>$null)) {
-            if ("$r" -notmatch '^\s*(\d+),\s*(.+),\s*([^,]+?),\s*([^,]+?)\s*$') { continue }
-            $n = $Matches[1]; $name = $Matches[2]; $version = $Matches[3]; $mem = $Matches[4]
-            if (-not $f.Driver -and $version -match '^\d') { $f.Driver = $version }
-            if ($mem -match '^\d+$') { $f.Gpus += @{ Index = [int]$n; Name = $name; MemoryMiB = [int64]$mem; Arch = "" } }     # the NPU is listed without
-        }
-    }
-    try { $f.RamBytes = [int64](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory } catch { }
-    $f.PageFile = Get-PageFileFacts
-    try { $f.CacheFreeBytes = (New-Object IO.DriveInfo $env:USERPROFILE.Substring(0, 1)).AvailableFreeSpace } catch { }      # where .cache\basalt is
-    if ($f.Arch -match "ARM64") {
-        # An interpreter that does not exist: Python comes in step 3, and without it the answer is the machine's part alone.
-        $f.Engine = Get-DoctorReport @("--python", (Join-Path $script:StateDir "no-python-yet.exe"))
-        if ($f.Engine.Report -ne $null) {     # it asks the driver itself, so it can know what nvidia-smi does not
-            if (-not $f.Driver -and $f.Engine.Report.driver -ne $null) { $f.Driver = [string]$f.Engine.Report.driver.name }
-            $own = @($f.Engine.Report.gpus | Where-Object { $_ -ne $null -and $_.index -ne $null })
-            if ($f.Gpus.Count -eq 0) { foreach ($g in $own) { if ($g.vram_mib) { $f.Gpus += @{ Index = [int]$g.index; Name = [string]$g.name; MemoryMiB = [int64]$g.vram_mib; Arch = "" } } } }
-            foreach ($g in $f.Gpus) { foreach ($o in $own) { if ([int]$o.index -eq $g.Index) { $g.Arch = [string]$o.arch } } }
-        }
-    }
-    return $f
-}
-
-# The page files: Auto, "Windows manages the size for all drives", and one item for each file (none: it is turned off) with
-# its Drive ("C:"), MaxMiB (0: Windows chooses), NowMiB (allocated), and the drive's FreeBytes and DriveBytes.
-function Get-PageFileFacts {
-    try {
-        $auto = [bool](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).AutomaticManagedPagefile
-        $now = @{}; foreach ($u in @(Get-CimInstance Win32_PageFileUsage -ErrorAction Stop)) { $now[[string]$u.Name] = [int64]$u.AllocatedBaseSize }
-        $set = @{}; if (-not $auto) { foreach ($s in @(Get-CimInstance Win32_PageFileSetting -ErrorAction Stop)) { $set[[string]$s.Name] = [int64]$s.MaximumSize } }
-        $files = @(foreach ($n in @($(if ($auto) { $now.Keys } else { $set.Keys }))) {
-            $d = New-Object IO.DriveInfo ([string]$n).Substring(0, 1)
-            @{ Drive = ([string]$n).Substring(0, 2); MaxMiB = [int64]$set[$n]; NowMiB = [int64]$now[$n]; FreeBytes = $d.AvailableFreeSpace; DriveBytes = $d.TotalSize }
-        })
-        return @{ Auto = $auto; Files = $files }
-    } catch { return $null }
-}
-
-# -1, 0 or 1 as driver version $A is older than, equal to or newer than $B; $null when one of them is no version.
-function Compare-DriverVersion([string]$A, [string]$B) {
-    $x = $null; $y = $null
-    if (-not [version]::TryParse($A.Trim(), [ref]$x) -or -not [version]::TryParse($B, [ref]$y)) { return $null }
-    return $x.CompareTo($y)
-}
 
 # Verified-model stamp store (.emerald\models.verified.json) so a corrupt pack left on disk is never trusted on re-run.
 function Get-VerifiedStore {
@@ -494,8 +300,6 @@ function Test-BasaltMagic([string]$FilePath) {
 
 # Resumable download: writes <Dest>.part, continues with an HTTP Range request after a cut-off, retries, then renames.
 # -KeepPart leaves the .part name, for a file that only gets its own name once its hash is right.
-# A proxy (proxy.ps1) that refuses the sign-in ends it at once: asking again does not help, and may lock the user's account.
-# So does a certificate that Windows does not trust.
 # -HashOut (optional hashtable): when starting from byte 0, computes SHA-256 in flight and stores it under "sha256".
 function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [switch]$KeepPart, [hashtable]$HashOut = $null) {
     $part = $Dest + ".part"
@@ -506,10 +310,8 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
         $have0 = (Get-Item -LiteralPath $part).Length
         if ($ExpectedSize -gt 0 -and $have0 -gt $ExpectedSize) { Remove-Item -LiteralPath $part -Force; $have0 = 0 }
     }
-    $attempt = 0; $refused = 0; $last = ""; $best = $have0; $sha = $null; $hashed = [int64]0
+    $attempt = 0; $refused = 0; $best = $have0; $sha = $null; $hashed = [int64]0
     if ($HashOut -ne $null -and $have0 -eq 0) { $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider }
-    $route = Get-ProxyRoute; $by = Get-ProxyName $Url
-    if ($by) { Say-Do "through the proxy $by" }
     try {
         while ($true) {
             $have = [int64]0
@@ -521,14 +323,13 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
             }
             if ($sha -ne $null -and $have -ne $hashed) { $sha.Dispose(); $sha = $null }
             $attempt++
-            if ($attempt -gt 8) { throw "download failed after 8 attempts$(if ($by) { ", through the proxy $by" }): $Url ($last)" }
+            if ($attempt -gt 8) { throw "download failed after 8 attempts: $Url" }
             $resp = $null; $fs = $null; $in = $null; $ok = $false
             try {
                 $req = [Net.HttpWebRequest]::Create($Url)
                 $req.UserAgent = "emerald-installer"
                 $req.Timeout = 60000
                 $req.ReadWriteTimeout = 60000
-                if ($route -ne $null) { $req.Proxy = $route }
                 if ($have -gt 0) { $req.AddRange([int64]$have) }
                 $resp = $req.GetResponse(); $refused = 0
                 $mode = [IO.FileMode]::Create
@@ -557,10 +358,8 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
                 }
                 $ok = $true
             } catch [Net.WebException] {
-                $r = $_.Exception.Response; $last = $_.Exception.Message
+                $r = $_.Exception.Response
                 $code = if ($r -ne $null) { [int]$r.StatusCode } else { 0 }
-                if ($code -eq 407) { $script:ProxyRefused = $true; throw (Get-ProxyAdvice $Url) }
-                if ($_.Exception.Status -eq [Net.WebExceptionStatus]::TrustFailure) { $script:CertRefused = $true; throw (Get-CertificateAdvice $Url) }
                 if ($code -eq 403) { $refused++ }      # a proxy or a signed address that ran out may answer one of these: asked once more
                 if ($code -in 401, 404, 410 -or $refused -ge 2) { throw "download refused (HTTP $code): $Url" }
                 if ($code -eq 416) {
@@ -571,7 +370,6 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
                     }
                 } else { Say-Warn ("download interrupted ({0}); retrying" -f $_.Exception.Message); Start-Sleep -Seconds 3 }
             } catch [IO.IOException] {
-                $last = $_.Exception.Message
                 Say-Warn ("download interrupted ({0}); retrying" -f $_.Exception.Message); Start-Sleep -Seconds 3
             } finally {
                 if ($in -ne $null) { $in.Close() }
@@ -670,7 +468,7 @@ function Resolve-ModelPath([string]$ModelValue) {
 # The address clients on this computer reach the server at, from a server dict or config file (default port 8080). A server on
 # "::" answers IPv6 alone on Windows.
 function Format-ServerAddress($Srv) {
-    $hostName = "127.0.0.1"; $port = $script:DefaultPort
+    $hostName = "127.0.0.1"; $port = 8080
     if ($Srv -ne $null) {
         if ($Srv["port"]) { $port = [int]$Srv["port"] }
         $h = [string]$Srv["host"]
@@ -680,101 +478,7 @@ function Format-ServerAddress($Srv) {
     return "http://${hostName}:$port"
 }
 function Get-ServerAddress([string]$ConfigPath) {
-    try { return (Format-ServerAddress (Read-Config $ConfigPath)["server"]) } catch { return "http://127.0.0.1:$($script:DefaultPort)" }
-}
-
-# ---- the port. Whether the server can listen is tried the way it does it (serve/handler.py: its own address, for itself alone).
-function Get-ListenAddress([string]$HostName) {
-    if (-not $HostName) { $HostName = "127.0.0.1" }
-    if ($HostName -eq "0.0.0.0") { return [Net.IPAddress]::Any }
-    if ($HostName -eq "::") { return [Net.IPAddress]::IPv6Any }
-    $a = $null
-    if ([Net.IPAddress]::TryParse($HostName, [ref]$a)) { return $a }
-    try { return @([Net.Dns]::GetHostAddresses($HostName) | Sort-Object { $_.AddressFamily -ne "InterNetwork" })[0] } catch { return $null }
-}
-# $true when something else has the port, or Windows keeps it to itself. A wrong address is not the port's fault: $false.
-function Test-PortTaken([string]$HostName, [int]$Number) {
-    $a = Get-ListenAddress $HostName
-    if ($a -eq $null) { return $false }
-    $l = $null
-    try {
-        $l = New-Object Net.Sockets.TcpListener($a, $Number)
-        $l.ExclusiveAddressUse = $true
-        $l.Start()
-        return $false
-    } catch {
-        $e = $_.Exception.GetBaseException()
-        return ($e -is [Net.Sockets.SocketException] -and [string]$e.SocketErrorCode -in "AddressAlreadyInUse", "AccessDenied")
-    } finally { if ($l -ne $null) { $l.Stop() } }
-}
-# Whether process $Id is this folder's server: the recorded one, or it or a parent of it runs this folder's basalt.exe or
-# Python (the port is held by a child of basalt.exe).
-function Test-OurProcess([int]$Id) {
-    $our = Get-OurServer
-    $mine = (Join-Path $script:EmeraldRoot "bin\basalt.exe"), (Join-Path $script:EmeraldRoot ".venv\Scripts\python.exe")
-    for ($i = 0; $i -lt 5 -and $Id -gt 0; $i++) {
-        if ($our -ne $null -and $Id -eq $our.Id) { return $true }
-        $p = $null; try { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$Id" -ErrorAction Stop } catch { }
-        if ($p -eq $null) { return $false }
-        if ($mine -contains $p.ExecutablePath) { return $true }
-        $Id = [int]$p.ParentProcessId
-    }
-    return $false
-}
-# Who keeps Emerald from this port, in words; $null when nothing does, or it is this folder's own server. -Any: also a program
-# that only shares the port. On Windows one that listens on every address leaves 127.0.0.1 free for Emerald, which then takes
-# that program's place there.
-function Get-PortUser([string]$HostName, [int]$Number, [switch]$Any) {
-    $taken = Test-PortTaken $HostName $Number
-    # Somebody may have it for a moment only: another check like this one, or a program that is just ending.
-    for ($i = 0; $taken -and $i -lt 3; $i++) { Start-Sleep -Milliseconds 200; $taken = Test-PortTaken $HostName $Number }
-    if (-not $taken -and -not $Any) { return $null }
-    # A socket with no peer, not one in the state Listen: Windows build 28000 reports a listener's state as one thing or another.
-    $ids = @()
-    try { $ids = @(Get-NetTCPConnection -LocalPort $Number -ErrorAction Stop | Where-Object { $_.RemotePort -eq 0 -and $_.OwningProcess -gt 0 } | ForEach-Object { [int]$_.OwningProcess } | Select-Object -Unique) } catch { }
-    foreach ($id in $ids) { if (Test-OurProcess $id) { return $null } }
-    if ($ids.Count -eq 0) {
-        if (-not $taken) { return $null }
-        return "another program that Windows does not name (or Windows keeps the port to itself)"
-    }
-    $name = [string](Get-Process -Id $ids[0] -ErrorAction SilentlyContinue).ProcessName
-    $who = if ($name) { "$name (pid $($ids[0]))" } else { "the program with pid $($ids[0])" }
-    try {
-        $at = Format-ServerAddress @{ host = $HostName; port = $Number }
-        if ((Invoke-RestMethod -UseBasicParsing -TimeoutSec 2 "$at/health").service -eq "basalt") { return "another Emerald server, $who" }
-    } catch { }
-    return $who
-}
-# The first of the twenty ports above $Number that can be listened on, leaving out $Not; 0 when none can.
-function Find-FreePort([string]$HostName, [int]$Number, [int]$Not = 0, [switch]$Any) {
-    for ($n = $Number + 1; $n -le [Math]::Min($Number + 20, 65535); $n++) {
-        if ($n -ne $Not -and -not (Test-PortTaken $HostName $n) -and (Get-PortUser $HostName $n -Any:$Any) -eq $null) { return $n }
-    }
-    return 0
-}
-# For start-emerald.ps1 after a start that failed: says so when another program has a port of the configuration, and what to do.
-function Show-PortHelp([string]$ConfigPath) {
-    $srv = $null; try { $srv = (Read-Config $ConfigPath)["server"] } catch { return }
-    $hostName = "127.0.0.1"; $port = $script:DefaultPort
-    if ($srv -ne $null -and $srv["host"]) { $hostName = [string]$srv["host"] }
-    if ($srv -ne $null -and $srv["port"]) { $port = [int]$srv["port"] }
-    $web = 0; if ($srv -ne $null -and $srv["web-port"]) { $web = [int]$srv["web-port"] }
-    $all = @(@{ Key = "port"; Number = $port; Host = $hostName; Other = $web })
-    if ($web) { $all += @{ Key = "web-port"; Number = $web; Host = $(if ($srv["web-host"]) { [string]$srv["web-host"] } else { "127.0.0.1" }); Other = $port } }
-    foreach ($c in $all) {
-        $user = Get-PortUser $c.Host $c.Number
-        if ($user -eq $null) { continue }
-        $free = Find-FreePort $c.Host $c.Number $c.Other
-        $to = if ($free) { $free } else { "another number" }
-        Write-Host ""
-        Write-Host "Emerald did not start: port $($c.Number) is used by $user." -ForegroundColor Yellow
-        Write-Host "Do one of these, then click 'Start Emerald' again:"
-        Write-Host "  - Close that program."
-        Write-Host "  - Or open $ConfigPath in Notepad, and under `"server`" set `"$($c.Key)`": $to. Save the file."
-        if ($c.Key -eq "port" -and $free -and (Split-Path -Leaf $ConfigPath) -eq "basalt_config.json") {
-            Write-Host "  - Or run this in Terminal: $(Get-InstallCommand "-SkipModel -Port $free")"
-        }
-    }
+    try { return (Format-ServerAddress (Read-Config $ConfigPath)["server"]) } catch { return "http://127.0.0.1:8080" }
 }
 
 # ---- deskdive.toml: one key of one [section], in place; everything else in the file stays as it is.

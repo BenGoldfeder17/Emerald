@@ -1,7 +1,6 @@
 // src/models/qwen4exp/decode/dflash2.cpp - the DFlash2 drafter's runtime: bind, commit, draft and take.
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 
-#include "basalt/core/capture_tries.hpp"
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -574,13 +573,17 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
                 return false;
             } else if (cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
                 kernels::pdl_count() = 0;
-                const bool emitted = record_captured(err, [&](std::string& e) { return emit_solo_draft(sess, pos, true, s, e); });
+                const bool emitted = emit_solo_draft(sess, pos, true, s, err);
                 const long pdl_n = kernels::pdl_count();
                 cudaGraph_t graph = nullptr;
                 const cudaError_t ce = cudaStreamEndCapture(s, &graph);
+                if (!emitted) {
+                    if (graph != nullptr) cudaGraphDestroy(graph);
+                    return false;
+                }
                 cudaGraphExec_t exec = nullptr;
                 size_t nnodes = 0;
-                if (emitted && ce == cudaSuccess && graph != nullptr) {
+                if (ce == cudaSuccess && graph != nullptr) {
                     (void) cudaGraphGetNodes(graph, nullptr, &nnodes);
                     const cudaError_t ie = cudaGraphInstantiateWithFlags(&exec, graph, 0);
                     cudaGraphDestroy(graph);
@@ -598,13 +601,9 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
                         (void) cudaGetLastError();
                         if (exec != nullptr) cudaGraphExecDestroy(exec);
                     }
-                } else {   // nothing ran: this draft is launched call by call, and a later one captures again
+                } else {
                     if (graph != nullptr) cudaGraphDestroy(graph);
-                    basalt::log::warn("basalt dflash2", "the solo draft was not captured (%s): launched without a graph",
-                                      emitted ? cudaGetErrorString(ce) : err.c_str());
                     (void) cudaGetLastError();
-                    err.clear();
-                    sg->tried = ++sg->failed >= 3;
                 }
             } else {
                 (void) cudaGetLastError();
@@ -859,13 +858,17 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
                 return false;
             } else if (cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
                 kernels::pdl_count() = 0;
-                const bool emitted = record_captured(err, [&](std::string& e) { return emit_draft_pass(sess, pos, count, out0, true, s, e); });
+                const bool emitted = emit_draft_pass(sess, pos, count, out0, true, s, err);
                 const long pdl_n = kernels::pdl_count();
                 cudaGraph_t graph = nullptr;
                 const cudaError_t ce = cudaStreamEndCapture(s, &graph);
+                if (!emitted) {
+                    if (graph != nullptr) cudaGraphDestroy(graph);
+                    return false;
+                }
                 cudaGraphExec_t exec = nullptr;
                 size_t nnodes = 0;
-                if (emitted && ce == cudaSuccess && graph != nullptr) {
+                if (ce == cudaSuccess && graph != nullptr) {
                     (void) cudaGraphGetNodes(graph, nullptr, &nnodes);
                     const cudaError_t ie = cudaGraphInstantiateWithFlags(&exec, graph, 0);
                     cudaGraphDestroy(graph);
@@ -883,13 +886,9 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
                         (void) cudaGetLastError();
                         if (exec != nullptr) cudaGraphExecDestroy(exec);
                     }
-                } else {   // nothing ran: this draft is launched call by call, and a later one captures again
+                } else {
                     if (graph != nullptr) cudaGraphDestroy(graph);
-                    basalt::log::warn("basalt dflash2", "the batch draft was not captured (%s): launched without a graph",
-                                      emitted ? cudaGetErrorString(ce) : err.c_str());
                     (void) cudaGetLastError();
-                    err.clear();
-                    bg->tried = ++bg->failed >= 3;
                 }
             } else {
                 (void) cudaGetLastError();

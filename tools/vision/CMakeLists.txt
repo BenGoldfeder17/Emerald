@@ -47,7 +47,6 @@ add_library(vision_core STATIC
   ${VISION_ROOT}/src/vision/video.cpp
   ${VISION_ROOT}/src/vision/mrope_positions.cpp
   ${VISION_ROOT}/src/vision/mmproj.cpp
-  ${VISION_ROOT}/src/vision/host_weights.cpp
   ${VISION_ROOT}/src/vision/cpu_pool.cpp
   ${VISION_ROOT}/src/vision/encoder_cpu.cpp
   ${VISION_ROOT}/src/vision/gemm_cpu.cpp
@@ -77,10 +76,6 @@ if(NOT BASALT_ARM64)
 endif()
 target_link_libraries(vision_core PUBLIC model_file platform Threads::Threads)
 
-# page-locked memory for an encoder's weights (basalt/vision/host_weights.hpp): the CUDA runtime alone
-add_library(vision_pinned STATIC ${VISION_ROOT}/src/vision/pinned_memory.cpp)
-target_link_libraries(vision_pinned PUBLIC vision_core CUDA::cudart_static)
-
 # device side
 add_library(vision_cuda STATIC
   ${VISION_ROOT}/src/vision/encoder_cuda.cu
@@ -91,7 +86,7 @@ target_include_directories(vision_cuda PUBLIC ${VISION_ROOT}/include ${VISION_RO
 if(NOT TARGET cublas_library)
   include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/cublas.cmake)
 endif()
-target_link_libraries(vision_cuda PUBLIC vision_core vision_pinned CUDA::cudart_static cublas_library)
+target_link_libraries(vision_cuda PUBLIC vision_core CUDA::cudart_static cublas_library)
 if(PEER_ADA)
   target_compile_options(vision_cuda PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--generate-code=arch=compute_89,code=sm_89>)
 endif()
@@ -114,9 +109,6 @@ if(BUILD_TESTING)
   target_link_libraries(vision_cuda_parity PRIVATE vision_cuda)
   # the parity program is outside src/vision and needs the private kernel header
   target_include_directories(vision_cuda_parity PRIVATE ${VISION_ROOT}/src/vision)
-  # Qwen4's tower with its weights staged at the start against weights read at the first picture (a pack, GPU)
-  add_executable(later_weights_test ${VISION_ROOT}/tests/vision/later_weights_test.cpp)
-  target_link_libraries(later_weights_test PRIVATE vision_cuda)
   # Hy4-flash's tower on random weights (the position table against torch, CUDA against the CPU encoder)
   add_executable(hy4_encoder_parity ${VISION_ROOT}/tests/vision/hy4_encoder_parity.cpp)
   target_link_libraries(hy4_encoder_parity PRIVATE vision_cuda)

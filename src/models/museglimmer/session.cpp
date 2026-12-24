@@ -58,7 +58,7 @@ void lay_own(int32_t*& pick, float*& lp, DraftState* ds, const Geometry& g, A&& 
 
 }  // namespace
 
-uint64_t attach_bytes(const Pack& pack, int64_t stage_cells, int sessions) {
+uint64_t attach_bytes(const Pack& pack, int64_t, KvType, int sessions) {
     const Geometry& g = pack.geo;
     uint64_t sum = 0;
     alignas(16) static uint8_t mark[16];
@@ -71,7 +71,7 @@ uint64_t attach_bytes(const Pack& pack, int64_t stage_cells, int sessions) {
         lay_shared(s, g, std::max(window_rows(sessions), lone_rows()), sessions > 1, count);
         if (sessions > 1) lay_shared(s, g, kRows, false, count);   // the side scratch
     }
-    sum += core::cuda_malloc_bytes(PromptPath::bytes(g, stage_cells));
+    sum += core::cuda_malloc_bytes(PromptPath::bytes(g));
     int32_t* pick = nullptr;
     float* lp = nullptr;
     DraftState ds;
@@ -88,7 +88,7 @@ uint64_t later_card_bytes(const Geometry& g, int sessions) {
     };
     Shared s;
     lay_shared(s, g, window_rows(sessions), false, count, false);
-    return sum + core::cuda_malloc_bytes(PromptPath::bytes(g, 0));
+    return sum + core::cuda_malloc_bytes(PromptPath::bytes(g));
 }
 
 bool Shared::init(const MuseGlimmerModel& m, int rows, bool main, std::string& err, bool head) {

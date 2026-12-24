@@ -4,19 +4,12 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from serve.earlier_turns import NOT_READ, NOUN, OMITTED, asked_from, by_policy, left_out
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve.frontend import (EFFORT_TIERS, effort_kwargs, images_of, joined_text_parts, mark_format, mark_think_literals,
-                            media_of, text_or_items, unmark_think_literals, with_schema)
-from serve.models import OFF_LEAD
+from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
-from serve.engine.image_source import VIDEO as VIDEO_KIND, ImageRefused
+from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
-
-
-# what an earlier picture that cannot be read becomes in the prompt
-OMITTED_IMAGE = OMITTED["image"]
 
 
 def continued_reply(messages, thinking: bool) -> tuple[list, str]:
@@ -37,12 +30,6 @@ def continued_reply(messages, thinking: bool) -> tuple[list, str]:
     if not isinstance(content, str):
         return messages, ""
     return list(messages[:-1]), str(content)
-
-
-def video_off_text(state: str | None) -> str:
-    """The encoder's "off <reason>" for people: with no FFmpeg on the machine, also where to get it."""
-    why = (state or "off its encoder has not said whether it reads video")[4:].strip()
-    return why + (". To add them, run this in the Emerald folder: powershell -ExecutionPolicy Bypass -File installer\\install.ps1 -WithVideo" if why.startswith("no FFmpeg libraries found") else "")
 
 
 class ServicePrompt:
@@ -133,24 +120,14 @@ class ServicePrompt:
         A reply the request has begun (continued_reply) follows the reply's header as plain text, tokenized afresh from
         its start as the model's own reply would be: the model goes on writing it."""
         messages, lead = continued_reply(messages, self.thinking_on(kwargs))
-        opening = kwargs.get(OFF_LEAD, ("",))[0]
-        kwargs = {k: v for k, v in kwargs.items() if k != OFF_LEAD}
-        if self.dialect.states_schema:
-            messages = with_schema(messages, kwargs.get("response_format"))
-        if self.dialect.joins_text_parts:
-            messages = joined_text_parts(messages)
         segmented = getattr(self.template, "render_spans", None)
         if segmented is not None:
             prompt, plain, cuts = segmented(messages, tools=tools, **self.template_args(kwargs))
         else:
             marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
-            if kwargs.get("response_format"):
-                marked_format, hit = mark_format(kwargs["response_format"], self.literals)
-                kwargs, changed = {**kwargs, "response_format": marked_format}, changed or hit
             prompt = self.render_prompt(marked, marked_tools, kwargs)
             prompt, plain = unmark_think_literals(prompt, self.literals) if changed else (prompt, [])
             cuts = []
-        prompt += opening
         if not lead:
             return prompt, plain, cuts
         start = len(prompt)
@@ -161,9 +138,8 @@ class ServicePrompt:
         its own `none` level (Inkling 2): there the level turns thinking down and the model still opens a short block,
         so banning the block as well changes the reply (a call turn opens as text and ends, #980). When a forced tool
         call is already prefilled onto the prompt with thinking off, the reply starts inside that call, not thinking.
-        Where the prompt's end keeps the model from thinking (`Dialect.off_lead`), the dialect says whether it still may."""
-        if not force and OFF_LEAD in kwargs:
-            return kwargs[OFF_LEAD][1]
+        A template with no off switch at all (`off_still_thinks`, Muse Glimmer) thinks at its lowest level: the reply is a
+        thinking one, so a short cap keeps its answer's room instead of going to the reasoning whole."""
         if kwargs.get("enable_thinking", True) is not False:
             return True
         if force:
@@ -184,27 +160,16 @@ class ServicePrompt:
             return kwargs
         return {**kwargs, **effort_kwargs(self.reasoning_effort)}
 
-    def request_kwargs(self, messages, tools, kwargs: dict, force=None, max_new=None) -> dict:
+    def request_kwargs(self, messages, tools, kwargs: dict, force=None) -> dict:
         """The template kwargs one request renders with: `thinking_kwargs`, and thinking kept on for a request that offers
         tools to a model that makes their results up without it (`tools_need_thinking`, Cascade-3), whatever turned it off:
         the request's switch, its effort or the server's default. Two requests keep it off: a forced call (`force`), whose
         opening is written for the model, and one that ends with a begun reply, which only a prompt without thinking can
-        go on with (`continued_reply`). A model that would think all the same gets what ends its prompt instead
-        (`Dialect.off_lead`), which may depend on the request's token limit `max_new`."""
-        if OFF_LEAD in kwargs:                          # settled when the request was prepared
-            return kwargs
+        go on with (`continued_reply`)."""
         kwargs = self.thinking_kwargs(kwargs)
-        if force or kwargs.get("enable_thinking", True) is not False:
+        if (not tools or force or not self.dialect.tools_need_thinking or kwargs.get("enable_thinking", True) is not False
+                or continued_reply(messages, False)[1]):
             return kwargs
-        begun = bool(continued_reply(messages, False)[1])
-        kept = bool(tools and not begun and self.dialect.tools_need_thinking)
-        lead = self.dialect.off_lead(tools, begun, max_new)
-        if lead is not None:
-            kwargs = {**kwargs, OFF_LEAD: lead}
-        if not kept:
-            return kwargs
-        if lead is not None:                            # it follows the prompt that opens the thinking
-            return {k: v for k, v in kwargs.items() if k != "enable_thinking"}
         if not self._tools_thinking_noted:
             self._tools_thinking_noted = True
             print(f"[server] {self.model}: a request with tools asked for no thinking; thinking stays on for such requests "
@@ -258,39 +223,30 @@ class ServicePrompt:
         return bool(state) and state.startswith("on")
 
     def _check_videos(self, items) -> None:
-        """Refuse, before anything is read, a request whose videos cannot reach the prompt."""
-        why = self._no_video() or next(filter(None, (self._video_refusal(item, item["role"]) for item in items)), None)
-        if why:
-            _refuse_images(why)
-
-    def _no_video(self) -> str | None:
-        """Why this server reads no video for the loaded model; None when it does. The encoder process says itself whether it
-        found FFmpeg."""
+        """Refuse, before anything is read, a request whose videos cannot reach the prompt; the sampling a part asks
+        for must be in range."""
         if self.vision is None:
-            return "this server was started without image input (--vision), so it cannot read videos"
+            _refuse_images("this server was started without image input (--vision), so it cannot read videos")
         if not self.dialect.video_pad:
-            return "this model reads no video"
-        if getattr(self.vision, "in_engine", False):   # the engine's encoder says whether it reads video
-            with self.fifo:
-                self.ensure_loaded()
-        state = getattr(self.vision, "video_state", lambda: None)()
-        return None if (state or "").startswith("on") else "this server cannot read video: " + video_off_text(state)
+            _refuse_images("this model reads no video")
+        for item in items:
+            if item["role"] == "system":
+                _refuse_images("a system prompt cannot hold a video")
+            if item["role"] == "tool":
+                _refuse_images("a tool result cannot hold a video")
+            if not item.get("source"):
+                _refuse_images(VIDEO_KIND.usage)
+            fps, frames = item.get("fps"), item.get("max_frames")
+            if fps is not None and (isinstance(fps, bool) or not isinstance(fps, (int, float)) or not 0 < fps <= 60):
+                _refuse_images(f"a video's fps must be a number above 0 and at most 60, not {fps!r}")
+            if frames is not None and (isinstance(frames, bool) or not isinstance(frames, int) or not 4 <= frames <= 768):
+                _refuse_images(f"a video's max_frames must be a whole number from 4 to 768, not {frames!r}")
 
-    @staticmethod
-    def _video_refusal(item, role) -> str | None:
-        """What is wrong with a video part before it is read: its place, its source, the sampling it asks for."""
-        if role == "system":
-            return "a system prompt cannot hold a video"
-        if role == "tool":
-            return "a tool result cannot hold a video"
-        if not item.get("source"):
-            return VIDEO_KIND.usage
-        fps, frames = item.get("fps"), item.get("max_frames")
-        if fps is not None and (isinstance(fps, bool) or not isinstance(fps, (int, float)) or not 0 < fps <= 60):
-            return f"a video's fps must be a number above 0 and at most 60, not {fps!r}"
-        if frames is not None and (isinstance(frames, bool) or not isinstance(frames, int) or not 4 <= frames <= 768):
-            return f"a video's max_frames must be a whole number from 4 to 768, not {frames!r}"
-        return None
+    def _video_state_check(self) -> None:
+        """Refuse the video when the encoder process reads none (no FFmpeg found); the reason is its own."""
+        state = getattr(self.vision, "video_state", lambda: None)() or "off its encoder has not said whether it reads video"
+        if not state.startswith("on"):
+            _refuse_images("this server cannot read video: " + state[4:].strip())
 
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
@@ -299,11 +255,8 @@ class ServicePrompt:
         connection may name as an image; without one, the remote policy."""
         self.embeddings.path = None
         off = self.thinking_kwargs(kwargs).get("enable_thinking", True) is False
-        kwargs = self.request_kwargs(messages, tools, kwargs, force, max_new)
-        # a reply that may think although the request turned it off: answer_reserve reads it, and budget_request, except for
-        # a model whose `none` is a level that thinks
-        self.request_ctx.off_thinks = off and self.thinking_on(kwargs, force)
-        self.request_ctx.thinking_kept = self.request_ctx.off_thinks and not self.dialect.none_effort
+        kwargs = self.request_kwargs(messages, tools, kwargs, force)
+        self.request_ctx.thinking_kept = off and kwargs.get("enable_thinking", True) is not False       # budget_request reads it
         try:
             return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
         except BaseException:
@@ -339,28 +292,28 @@ class ServicePrompt:
             _refuse_images("this server was started without image input (--vision), so it cannot read images")
         if images_of(m for m in messages if m.get("role") == "system"):
             _refuse_images("a system prompt cannot hold an image")
+        if not all(images):
+            _refuse_images(IMAGE_USAGE)
 
     def count_media_tokens(self, messages, tools, kwargs, force, image_access, media):
         """Count even an over-context prompt. No generation will consume the embeddings."""
         self.embeddings.path = None
         try:
-            messages = self._without_unplaced(messages, media)
             kwargs = self.request_kwargs(messages, tools, kwargs, force)
-            return len(self._prompt_ids(messages, tools, kwargs, force, image_access, media_of(messages)))
+            return len(self._prompt_ids(messages, tools, kwargs, force, image_access, media))
         finally:
             if self.embeddings.path:
                 Path(self.embeddings.path).unlink(missing_ok=True)
                 self.embeddings.path = None
 
     def _prepare(self, messages, tools, kwargs, max_new, force, image_access):
-        messages = self._without_unplaced(messages, media_of(messages))
         media = media_of(messages)
         if not media and getattr(self.engine, "takes_text", False):
             return self._prepare_text(messages, tools, kwargs, max_new, force)
         ids = self._prompt_ids(messages, tools, kwargs, force, image_access, media)
         return self._fit(ids, kwargs, max_new, force=force)
 
-    def _prompt_ids(self, messages, tools, kwargs, force, image_access, media, retry=True):
+    def _prompt_ids(self, messages, tools, kwargs, force, image_access, media):
         images = [item["source"] for item in media if item["type"] == "image"]
         videos = [item for item in media if item["type"] == "video"]
         if images:
@@ -369,17 +322,7 @@ class ServicePrompt:
             self._check_videos(videos)
         results, spliced = [], None
         if media:
-            try:
-                results, ms = self._encode_media(media, images, videos, image_access)
-            except ValueError as e:                     # a refused image or video: the client gets the 400
-                kept = self._without_unreadable(messages, image_access) if retry else None
-                if kept is None:
-                    print(f"[server] error: {e.log_line if isinstance(e, ImageRefused) else e}", flush=True)
-                    raise
-                return self._prompt_ids(kept, tools, kwargs, force, image_access, media_of(kept), retry=False)
-            tokens = sum(r for r in results if isinstance(r, int))
-            print(f"[server] images={len(images)} videos={len(videos)} image_tokens={tokens} "
-                  f"vision_mode={self.vision.mode} media_ms={ms:.1f}", flush=True)
+            results = self._encode_media(media, images, videos, image_access)
             # each video's marker becomes its groups' text before the prompt is tokenized
             spliced = [self.dialect.video_text(r.times, r.rows) for r in results if not isinstance(r, int)] if videos else None
         ids = self.encode_prompt(messages, tools, kwargs, spliced, force)
@@ -520,96 +463,32 @@ class ServicePrompt:
                 print(line, flush=True)
         return now
 
-    def _without_unplaced(self, messages, media) -> list:
-        """The conversation with a note for each earlier picture and video that cannot reach the prompt whatever its bytes
-        are: a chat that goes on with a model or a server without image input, or without video. The turn being asked keeps
-        its refusal, and so does a system prompt. A message left without media is its text, as if it had never held any."""
-        if not media:
-            return messages
-        first_asked = asked_from(messages)
-        off: dict[str, str | None] = {}
-        out = list(messages)
-        for i, m in enumerate(messages[:first_asked]):
-            content = m.get("content")
-            if m.get("role") == "system" or not isinstance(content, list):
-                continue
-            parts = list(content)
-            for n, item in enumerate(parts):
-                kind = item.get("type")
-                if kind not in NOT_READ:
-                    continue
-                if kind not in off:
-                    off[kind] = self._no_video() if kind == "video" else (
-                        None if self.vision is not None else "this server was started without image input (--vision)")
-                why = off[kind] or (self._video_refusal(item, m.get("role")) if kind == "video" else None)
-                if why:
-                    left_out(m.get("role"), NOUN[kind], why)
-                    parts[n] = {"type": "text", "text": (NOT_READ if off[kind] else OMITTED)[kind]}
-            if parts != content:
-                out[i] = {**m, "content": text_or_items(parts)}
-        return out
-
-    def _without_unreadable(self, messages, image_access) -> list | None:
-        """The conversation with each earlier picture and video that cannot be read on its own replaced by a note; None when
-        there is none. Clients resend the whole conversation every turn, so one picture that no longer reads (a file
-        gone, a link expired, a format another server took) would fail every later request. What the turn being asked
-        holds (earlier_turns.asked_from) keeps the refusal, as does a source the server's policy refuses in any turn. The
-        note is the same every turn, so a reused prompt prefix stays valid."""
-        refusal_of: dict[str, ValueError | None] = {}
-        out, any_out = list(messages), False
-        for i, m in enumerate(messages[:asked_from(messages)]):
-            content = m.get("content")
-            if not isinstance(content, list):
-                continue
-            parts = list(content)
-            for n, item in enumerate(parts):
-                if not isinstance(item, dict) or item.get("type") not in OMITTED:
-                    continue
-                kind = item["type"]
-                # a client may send any JSON as a source; a video is read with the sampling its part asks for
-                key = repr(sorted(item.items(), key=lambda kv: kv[0]))
-                if key not in refusal_of:
-                    refusal_of[key] = self._unreadable(item, image_access)
-                e = refusal_of[key]
-                if e is None:
-                    continue
-                if by_policy(e):
-                    return None
-                left_out(m.get("role"), NOUN[kind], e)
-                parts[n] = {"type": "text", "text": OMITTED[kind]}
-                out[i] = {**m, "content": parts}
-                any_out = True
-        return out if any_out else None
-
-    def _unreadable(self, item, image_access) -> ValueError | None:
-        """The refusal one picture or video gets when read and encoded alone; None when it reads (its rows are then cached)."""
-        video = item["type"] == "video"
-        try:
-            self._encode_media([item], [] if video else [item["source"]], [item] if video else [], image_access)
-        except ValueError as e:
-            return e
-        finally:
-            if self.embeddings.path:
-                Path(self.embeddings.path).unlink(missing_ok=True)
-                self.embeddings.path = None
-        return None
-
-    def _encode_media(self, media, images, videos, image_access) -> tuple[list, float]:
+    def _encode_media(self, media, images, videos, image_access) -> list:
         """The request's images and videos read and encoded into one embeddings file in prompt order
-        (self.embeddings.path); per item its result (an image's token count, a video's VideoRows), and the ms the
-        encode took. A refusal is raised for the caller to log."""
-        # before the fifo: a slow source must not hold the turn
-        read = iter(self.vision.read(images, image_access)) if images else iter(())
-        datas, video_bytes = [], 0
-        for item in media:
-            if item["type"] == "image":
-                datas.append(next(read))
-            else:
-                data = self.vision.read_video(item["source"], image_access)
-                video_bytes += len(data)
-                if video_bytes > VIDEO_REQUEST_BYTES:
-                    raise ValueError(f"the request's videos are larger than {VIDEO_REQUEST_BYTES >> 20} MiB")
-                datas.append(data)
+        (self.embeddings.path); per item its result: an image's token count, a video's VideoRows."""
+        if videos and getattr(self.vision, "in_engine", False):   # the engine's encoder says whether it reads video
+            with self.fifo:
+                self.ensure_loaded()
+        if videos:
+            self._video_state_check()
+        try:                                            # before the fifo: a slow source must not hold the turn
+            read = iter(self.vision.read(images, image_access)) if images else iter(())
+            datas, video_bytes = [], 0
+            for item in media:
+                if item["type"] == "image":
+                    datas.append(next(read))
+                else:
+                    data = self.vision.read_video(item["source"], image_access)
+                    video_bytes += len(data)
+                    if video_bytes > VIDEO_REQUEST_BYTES:
+                        raise ValueError(f"the request's videos are larger than {VIDEO_REQUEST_BYTES >> 20} MiB")
+                    datas.append(data)
+        except ImageRefused as e:
+            print(f"[server] error: {e.log_line}", flush=True)
+            raise
+        except ValueError as e:
+            print(f"[server] error: {e}", flush=True)
+            raise
         held = sum(len(d) for d in {id(d): d for d in datas}.values())
         with self.images_lock:
             if self.images_waiting + held > IMAGE_WAITING_BYTES:
@@ -620,16 +499,23 @@ class ServicePrompt:
             with self.fifo:
                 if getattr(self.vision, "in_engine", False) or self._vision_down():
                     self.ensure_loaded()
-                started = time.monotonic()
-                if not videos:
-                    self.embeddings.path, results = self.vision.encode(datas)
-                else:
-                    jobs = [(item["type"], data, None if item["type"] == "image" else
-                             {"max_tokens": self.video_max_tokens, **{k: item[k] for k in ("fps", "max_frames") if k in item}})
-                            for item, data in zip(media, datas)]
-                    self.embeddings.path, results = self.vision.encode_media(jobs)
-                ms = (time.monotonic() - started) * 1000
+                try:
+                    started = time.monotonic()
+                    if not videos:
+                        self.embeddings.path, results = self.vision.encode(datas)
+                    else:
+                        jobs = [(item["type"], data, None if item["type"] == "image" else
+                                 {"max_tokens": self.video_max_tokens, **{k: item[k] for k in ("fps", "max_frames") if k in item}})
+                                for item, data in zip(media, datas)]
+                        self.embeddings.path, results = self.vision.encode_media(jobs)
+                    ms = (time.monotonic() - started) * 1000
+                except ValueError as e:                 # a refused image or video: the client gets the 400, the log says why
+                    print(f"[server] error: {e}", flush=True)
+                    raise
         finally:
             with self.images_lock:
                 self.images_waiting -= held
-        return results, ms
+        tokens = sum(r for r in results if isinstance(r, int))
+        print(f"[server] images={len(images)} videos={len(videos)} image_tokens={tokens} "
+              f"vision_mode={self.vision.mode} media_ms={ms:.1f}", flush=True)
+        return results

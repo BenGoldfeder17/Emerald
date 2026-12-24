@@ -111,11 +111,6 @@ public:
     /// the flags alone: the start sizes its expert cache beside it, and --gpu-plan counts it.
     static uint64_t bind_bytes(const Dflash2Config& c, const FileRange& vocab, int64_t n_embd, int sessions, const NativeHead::Form& head,
                                int64_t n_vocab);
-    /// The pinned host memory the selector's whole codebooks take (0: none, they are on the card).
-    size_t host_codebook_bytes() const { return pred_host_ != nullptr ? 2 * book_bytes_ : 0; }
-    /// Moves them to the card and frees that memory; the rows are the same, so the drafts are.  Before the first draft and
-    /// the first captured graph.  False, with nothing changed, when there is nothing to move or no device memory for it.
-    bool codebooks_to_card();
     /// A request's prompt: its latest tokens the list lacks take context rows (with a draft vocabulary).
     void note_prompt(const int32_t* ids, int64_t n);
     bool on() const { return w_ != nullptr; }
@@ -231,12 +226,10 @@ private:
     uint8_t* w_ = nullptr;   // the section's bytes on the device
     Mat fc_, sel_h_;
     const uint16_t *pred_ = nullptr, *succ_ = nullptr;   // the selector's codebooks on the device, or their listed rows
-    // with a draft vocabulary: token id's row of pred_ / succ_ (-1: read from the whole tables, in mapped host memory or,
-    // after codebooks_to_card, on the card)
+    // with a draft vocabulary: token id's row of pred_ / succ_ (-1: read from the whole tables in mapped host memory)
     const int32_t* col_of_ = nullptr;
     const uint16_t *pred_all_ = nullptr, *succ_all_ = nullptr;   // the whole tables' device view
-    void *pred_host_ = nullptr, *succ_host_ = nullptr;           // pinned; null once on the card
-    size_t book_bytes_ = 0;                                      // one of them, while it is there
+    void *pred_host_ = nullptr, *succ_host_ = nullptr;           // pinned
     bool map_selector_codebooks(const uint16_t* pred, const uint16_t* succ, size_t bytes);
     bool shortlist_selector(const uint16_t* pred, const uint16_t* succ, const std::vector<int32_t>& listed,
                             std::string& err);
@@ -319,7 +312,6 @@ private:
         int sess = -1;
         cudaGraphExec_t exec = nullptr;
         bool tried = false;
-        int failed = 0;   // captures of it that failed: the third is the last
     };
     std::vector<SoloGraph> solo_graphs_;
     // per-slot-set CUDA graph capture for draft_batch (--exp df_batch_graph=1, default on)
@@ -329,7 +321,6 @@ private:
         std::vector<int> key;   // [out0, sess[0..count-1]]
         cudaGraphExec_t exec = nullptr;
         bool tried = false;
-        int failed = 0;   // captures of it that failed: the third is the last
     };
     std::vector<BatchGraph> batch_graphs_;
     LazyWait lazy_draft_{};

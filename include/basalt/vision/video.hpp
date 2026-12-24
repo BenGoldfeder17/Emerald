@@ -52,19 +52,9 @@ std::vector<double> group_times(const std::vector<int64_t>& indices, double src_
 /// itself.
 void patchify_video(const std::vector<uint8_t>& frames, int n, Size canvas, const Geometry& g, std::vector<float>& out);
 
-/// How a stored frame is turned to be shown: its axes swapped, then the picture mirrored left to right, top to bottom.
-struct Turn {
-    bool swap = false, flip_x = false, flip_y = false;
-};
-
-/// The turn a file's display matrix asks for ({a, b, u, c, d, v, x, y, w}: a pixel at (x, y) is shown at (a x + c y,
-/// b x + d y)). A phone stores an upright clip lying down and says so there. An angle between quarter turns takes the nearest.
-Turn display_turn(const int32_t matrix[9]);
-
 struct Video {
     Size canvas;                       ///< every sampled frame's size after the resize
-    int src_w = 0, src_h = 0;          ///< the decoded frames' size, turned as the file asks
-    Turn turn;                         ///< what was done to every frame for that
+    int src_w = 0, src_h = 0;          ///< the decoded frames' size
     int64_t total = 0;                 ///< the source's frame count
     double fps = 0;                    ///< the source's frame rate
     std::vector<int64_t> indices;      ///< the sampled source frames

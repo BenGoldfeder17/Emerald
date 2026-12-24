@@ -73,10 +73,7 @@ basalt: gpu 0 is integrated: cudaMemGetInfo <free> MiB free of <total> MiB; host
 
 The planner sizes the weights and caches from what is available and keeps the reserve clear of it. Anything the RAM tiers hold
 comes out of the same pool, so `--vram-reserve-mib` and `--ram-reserve-mib` together are the room left for the rest of the system.
-Under Windows a start chooses three settings itself when they are not given, and logs them (`integrated GPU on Windows: ...`):
-`ram-reserve-mib` 4096, `gpu-wait` `lazy`, and `spec` 64 when it serves a model with 64-token copy windows (Qwen4-35B-A3B with its
-DFlash 2 drafter, Muse Glimmer 1.5). A value you give is kept. On Linux the reserve has no integrated-GPU default: set it to what the OS and anything
-else on the machine need (a few GiB).
+The reserve has no integrated-GPU default: set it to what the OS and anything else on the machine need (a few GiB).
 
 Under Windows the GPU has memory of its own: a carve-out sized in the NVIDIA Control Panel, which Windows does not see; a larger
 one holds more experts on the GPU and leaves Windows less RAM. `cudaMemGetInfo` adds a shared segment of Windows' RAM to the
@@ -84,75 +81,15 @@ carve-out and leaves out what the virtual memory API maps (the elastic KV, a seg
 figure as at most NVML's, which counts the carve-out alone. The GPU has no DXGI non-local budget: host registrations take what the
 driver grants, as on Linux.
 
-The GPU's kernels read page-locked RAM of Windows in place. Measured on the N1X with Mistral 5's expert kernel (10 to 160 experts of
-3.2 MiB): 245 to 270 GB/s from the carve-out, 215 to 267 from `cudaHostAlloc`, 140 to 159 from host VMM (what the expert tier's RAM
-places are). What the CPU writes there between two kernels of one queued window is what the second kernel reads
-(`mistral5_ram_experts_parity`). [Mistral 5](models/mistral5.md) computes the experts outside the carve-out this way.
-
-### The share on an N1X laptop
-
-The installer compares the GPU's share with what each model needs. The figures were measured with 1.2.0 on a laptop with 64 GB and a
-share of 36.5 GB, while another program held the rest of the GPU's memory. About 1.2 GB of the share were in use by Windows.
-
-| Model | Starts from | Nothing missing from | Between the two |
-| --- | --- | --- | --- |
-| Qwen4-35B-A3B, both variants | 12 GB | 28 GB | A part of the experts runs from RAM or the SSD. A short answer was written at 48 tokens/s with 12 GB, 117 with 16 GB, 191 with 24 GB and 206 with 32 GB |
-| Muse Glimmer 1.5 | 23.5 GB | 24.5 GB | The installer sets 131,072 tokens of context instead of 262,144 |
-| Mistral 5 Nano | 16 GB | 32 GB, an estimate: its published speeds are from 36.5 GB, where about half of its experts are on the GPU | More experts come from the SSD: 5 tokens/s with 16 GB, 14 with 24 GB |
-| Cascade-3 | 12 GB | 24 GB | A part of the experts runs from RAM: 67 tokens/s with 16 GB, 76 with 20 GB, 81 with 24 GB |
-
-These are single runs beside other work, not benchmarks. The least share of Cascade-3 is from the engine's own
-plan of a start (`--gpu-plan`, which says 8.5 GB); it was started here with 16 GB and more. For Mistral 5, 16 GB is the least that was tried.
-
-From a share of 48 GB on, or with more than 40 GB of RAM beside it, the installer writes other settings than on a 64 GB laptop. They are
-worked out from the sizes in the engine's plan and were not tried on such a laptop:
-
-| Setting | 64 GB laptop | Larger |
-| --- | --- | --- |
-| `max-running` | 4 | 8 where eight conversations of 262,144 tokens fit beside the whole model: Muse and Cascade-3 from 48 GB and Qwen4 from 60 GB, each with 24 GB of RAM or more. It takes 0.7 to 1.6 GB of RAM. Mistral 5 stays at 4 |
-| `conversation-cache-mib` | 2048 | 4096 from 40 GB of RAM, 8192 from 56 GB |
-| `resident-budget-gib` (experts in RAM) | 6 | 12 from 40 GB of RAM, 24 from 56 GB |
-| `-Context 1m` for Qwen4 | `nvfp4` K/V, table on the SSD | `int8` K/V, and the engine places the table, from 60 GB |
-
-The context stays at 262,144 tokens unless you ask for 1M. Settings you changed yourself stay. `basalt_config.128gb.json` has the 1M settings
-for Qwen4 as a file of its own.
-
-### The page file
-
-Windows counts the GPU's memory and page-locked RAM against RAM plus page file, and refuses new memory when that is used up,
-although RAM still looks free. The installer's step 1 checks the page file against what the largest of the chosen models needs, and
-warns when it is off, set to a size that is too small, or on a drive too full for it to grow (the installation goes on). What a
-server charged after a start with 1.2.0 on the 64 GB laptop (36.5 GB GPU share), with its conversations not yet counted:
-
-| Model | RAM plus page file |
-| --- | --- |
-| Muse Glimmer 1.5 | 22.2 GiB |
-| Cascade-3 | 21.4 GiB |
-| Qwen4-35B-A3B | 26.8 GiB |
-| Mistral 5 Nano | 33.8 GiB |
-
-The installer adds the conversation cache in RAM (`conversation-cache-mib`, 2048 on this laptop) and 8 GiB for Windows and other
-programs, which is an allowance and not a measurement. The abliterated Qwen4 is counted as Qwen4. On other shares these figures were
-not measured. A page file that Windows manages is the simplest answer.
-
-Qwen4 takes up to 10.7 GiB more for its n-gram table [while nobody else uses that GPU memory](models/qwen4-35b-a3b.md#the-n-gram-table-and-reads).
-It leaves the 8 GiB for the other programs free and gives its part back when less is left, so the page file need not be larger for it.
-Where a page file cannot grow, a program that asks for more than 8 GiB at once can be refused while the model is loaded:
-`"ple-io": "direct"` in the model's entry keeps the table on the SSD.
-
-With several GPUs the installer takes the one of compute capability 12.1, else the one named N1X, and writes its number into `gpu`.
-
 ## Benchmarks
 
 NVML reads little of an integrated GPU: no power limit or real PCIe link, and on Linux no memory size (on Windows it reports the
 carve-out alone). `basalt-bench` detects an integrated GPU from CUDA's `cudaDevAttrIntegrated` via `basalt-device`, falling back
 to the missing NVML memory size when `basalt-device` is absent. `basalt-bench --hardware` shows such a card as `integrated`, and
 an Arm CPU is named by its core types from `/proc/cpuinfo` (`10x Cortex-A725 + 10x Cortex-X925`); Windows names it from the
-registry instead (`NVIDIA RTX Spark N1X, 20 cores`). Under Windows a `--community` row records the GPU's carve-out as its `vram_gib`
-and the RAM left to Windows as `ram_gib`; the two add up to about the installed memory. On Linux, where the GPU has no memory of
-its own, both hold the memory they share. (Emerald 1.2.0 wrote the sum in both fields under Windows.) The row takes its power
-from `--power-label W`, which it requires on an integrated GPU (the SoC's limit is the system's, not the GPU's) and refuses
-beside a discrete card.
+registry instead (`NVIDIA RTX Spark N1X, 20 cores`). A `--community` row records the machine's unified memory (host RAM plus any
+carve-out the OS excludes) as both `ram_gib` and the GPU's `vram_gib`, and takes its power from `--power-label W`, which it
+requires on an integrated GPU (the SoC's limit is the system's, not the GPU's) and refuses beside a discrete card.
 
 ## Quality
 
@@ -164,8 +101,7 @@ experts are not bit-identical to an x86 build. EXL3's NEON path follows the scal
 - Windows on Arm's quality is not measured.
 - Windows on Arm: with the display off (Modern Standby) the driver moves the GPU's memory out to RAM and the page file, and a
   running engine stalls. While serving on an integrated GPU under Windows, Basalt holds a system and display wake request to
-  prevent idle display sleep; closing the lid or sleeping the machine manually still interrupts serving. The request lasts as long
-  as a model is loaded, so the screen can only turn off after [`idle-unload`](running.md#the-screen-and-an-idle-model-windows-on-arm).
+  prevent idle display sleep; closing the lid or sleeping the machine manually still interrupts serving.
 - The GPU kernels are the ones of the discrete card, compiled for 12.1; nothing is tuned for the integrated GPU's memory.
 - Output of the NEON kernels is not bit-identical to the x86 kernels: greedy tokens can differ from an x86 build of the same pack
   when experts run on the CPU.

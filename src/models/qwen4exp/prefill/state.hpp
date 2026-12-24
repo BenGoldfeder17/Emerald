@@ -3,7 +3,6 @@
 #include "common.hpp"
 #include "staging.hpp"
 #include "peer.hpp"
-#include "ple_stage.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -147,18 +146,11 @@ struct Prefill::Impl {
     cudaEvent_t ahead_ev = nullptr;          // where on the compute stream the copies ahead may start
     // PLE
     float* ple_emb = nullptr;
-    // the rows' host buffers (ple_stage.hpp), page-locked and double-buffered: the next chunk's rows are read while this
-    // one runs.  Both hold `ple_host_bytes`; a longer chunk, or a wider feed, grows them (ple_room)
-    uint8_t* ple_host[2] = {};
-    bool ple_pinned[2] = {};
-    std::vector<uint8_t> ple_pageable[2];    // the fallback when no more RAM can be page-locked
-    size_t ple_host_bytes = 0;
-    void ple_room(size_t bytes);             // both buffers hold `bytes`; the streams that read them idle, no gather running
+    std::vector<float> ple_pageable[2];      // the fallback when no more RAM can be pinned
+    float* ple_emb_host[2] = {};             // pinned, double-buffered: the next chunk's rows are read while this
     cudaEvent_t ple_go = nullptr;            // the compute stream's point the side upload of the rows starts after
-    cudaEvent_t ple_copied[2] = {};          // marks that buffer's upload done
+    cudaEvent_t ple_copied[2] = {};          // one runs; the event marks that buffer's upload done
     std::vector<uint32_t> ple_rows[2];
-    uint32_t ple_first[2] = {};              // the first row the card has itself, as the buffer's gather found it
-    size_t ple_left[2] = {};                 // the rows below it: those the buffer holds
     float* ple_norm = nullptr;
     uint8_t* region = nullptr;               // the attention/MoE scratch region (idle while the PLE block runs)
     uint64_t region_bytes = 0;

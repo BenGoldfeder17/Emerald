@@ -48,11 +48,9 @@ void Prefill::release() {
         if (impl_->hand[b]) { cudaFreeHost(impl_->hand[b]); impl_->hand[b] = nullptr; }
         if (impl_->ple_copied[b]) { cudaEventDestroy(impl_->ple_copied[b]); impl_->ple_copied[b] = nullptr; }
         if (impl_->ple_go) { cudaEventDestroy(impl_->ple_go); impl_->ple_go = nullptr; }
-        if (impl_->ple_pinned[b]) cudaFreeHost(impl_->ple_host[b]);
-        impl_->ple_host[b] = nullptr;
-        impl_->ple_pinned[b] = false;
+        if (impl_->ple_emb_host[b] && impl_->ple_pageable[b].empty()) cudaFreeHost(impl_->ple_emb_host[b]);
+        impl_->ple_emb_host[b] = nullptr;
     }
-    impl_->ple_host_bytes = 0;
     if (impl_->copy) { cudaStreamDestroy(impl_->copy); impl_->copy = nullptr; }
     if (impl_->grp_host) { cudaFreeHost(impl_->grp_host); impl_->grp_host = impl_->grp_dev = nullptr; }
     if (impl_->cpu_rows) { cudaFreeHost(impl_->cpu_rows); impl_->cpu_rows = nullptr; impl_->cpu_rows_n = 0; }
@@ -144,14 +142,18 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
             }
         }
     }
-    // the PLE rows' host buffers, for a stage that runs layer 1: what the longest chunk of a read passes through them
-    // (a run makes sure of its own chunks; the table may still be missing here)
-    if (stage_lb_ <= 1 && 1 < stage_le_ && ss.ple.table != nullptr)
-        m.ple_room(ple_host_need(*ss.ple.table, ple_stage_rows(chunk, read_rows_)));
+    // the PLE rows' host buffers, for a stage that runs layer 1
     for (int b = 0; stage_lb_ <= 1 && 1 < stage_le_ && b < 2; ++b) {
+        if (!m.ple_emb_host[b] &&
+            core::host_alloc((void**) &m.ple_emb_host[b], (size_t) T * N * 4, cudaHostAllocDefault) != cudaSuccess) {
+            cudaGetLastError();
+            m.ple_pageable[b].resize(T * N);          // pageable: the upload is staged before it returns
+            m.ple_emb_host[b] = m.ple_pageable[b].data();
+        }
         if (!m.ple_copied[b] && cudaEventCreateWithFlags(&m.ple_copied[b], cudaEventDisableTiming) != cudaSuccess)
             ok = false;
         if (!m.ple_go && cudaEventCreateWithFlags(&m.ple_go, cudaEventDisableTiming) != cudaSuccess) ok = false;
+        m.ple_rows[b].resize(T * basalt::kernels::PLE_N_HEADS);
     }
     if (m.guess_host == nullptr) {   // the routing guess of a chunk below stream_all_min(), outside the loan
         const int64_t rows = std::min<int64_t>(chunk, stream_all_min() - 1) * K;

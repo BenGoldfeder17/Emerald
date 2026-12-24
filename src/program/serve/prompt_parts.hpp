@@ -18,13 +18,6 @@ inline bool fold_turn_prefix(int64_t at, int64_t to, int64_t turn, int64_t limit
     return slots > 1 && another_request && at == 0 && to == turn && to > 0 && to <= limit;
 }
 
-/// Whether a part that would stop at `turn` reads on to the prompt's last token `last` with the checkpoint saved at `turn`
-/// afterwards: the model's running state stays valid at `turn` up to `lag` rows past it, so the rows after it need no part
-/// of their own (a short one runs the prompt path on its own).
-inline bool lag_turn_checkpoint(int64_t to, int64_t turn, int64_t last, int64_t lag) {
-    return to == turn && turn > 0 && turn < last && last - turn <= lag;
-}
-
 /// Forced rows stop exactly at the turn checkpoint, then go on up to the last prompt token.
 inline int folded_prompt_rows(int64_t pos, int64_t pending, int64_t checkpoint, int width) {
     if (checkpoint > pos) pending = std::min(pending, checkpoint - pos);
@@ -126,64 +119,17 @@ bool periodic_checkpoint(const Checkpoint& c) {
     else return false;
 }
 
-/// The `tails` tail checkpoints among checks[i] for i in `on` that a slot keeps beside its root and latest turn ends: the
-/// longest, for the latest message sent again with another end, then those of the longest reads, so a new chat with the same
-/// document finds them after the chat that read it has gone on for turns with shorter messages; of equals the longer.
+/// The `tails` longest tail checkpoints among checks[i] for i in `on`, longest first: a slot keeps them beside its root
+/// and latest turn ends, so a new chat with the same document finds them after the chat that read it has gone on for
+/// turns.
 template <class Checkpoint>
 std::vector<size_t> kept_tails(const std::vector<Checkpoint>& checks, const std::vector<size_t>& on, size_t tails) {
     std::vector<size_t> out;
     for (const size_t i : on)
         if (periodic_checkpoint(checks[i])) out.push_back(i);
     std::stable_sort(out.begin(), out.end(), [&](size_t a, size_t b) { return checks[a].ids.size() > checks[b].ids.size(); });
-    if constexpr (requires(const Checkpoint& c) { c.read_rows; })
-        if (out.size() > 2)
-            std::stable_sort(out.begin() + 1, out.end(), [&](size_t a, size_t b) { return checks[a].read_rows > checks[b].read_rows; });
     if (out.size() > tails) out.resize(tails);
     return out;
-}
-
-/// A tail checkpoint a chain drops once it holds more than the `most` it keeps (kept_tails); checks.size() for none.
-template <class Checkpoint>
-size_t chain_tail_victim(const std::vector<Checkpoint>& checks, size_t most) {
-    std::vector<size_t> every(checks.size());
-    for (size_t i = 0; i < every.size(); ++i) every[i] = i;
-    const std::vector<size_t> kept = kept_tails(checks, every, checks.size());
-    return kept.size() > most ? kept.back() : checks.size();
-}
-
-/// The checkpoint the shared pool gives up first, as {chain, index}; {chains.size(), 0} when only what every chain needs is left
-/// (then conv_cache::pool_victim's rule).  In this order: a tail checkpoint beside a better one of its chain; a turn end past
-/// the root, the anchor and the two latest of its chain (what a batch slot keeps, conv_cache::kSlotCheckpoints), the least
-/// recently used first; the last tail of a chain.  Of tails the one whose read was the shortest goes first, then the least recently
-/// used.  So a document's point outlasts old turns, and never takes the place of a turn a chat goes on from.
-template <class Checkpoint>
-std::pair<size_t, size_t> pool_spare_victim(const std::vector<std::vector<Checkpoint>*>& chains) {
-    const std::pair<size_t, size_t> none{chains.size(), 0};
-    std::pair<size_t, size_t> extra = none, turn = none, last = none;
-    const auto at = [&](std::pair<size_t, size_t> v) -> const Checkpoint& { return (*chains[v.first])[v.second]; };
-    const auto worse = [](const Checkpoint& a, const Checkpoint& b) {
-        return a.read_rows != b.read_rows ? a.read_rows < b.read_rows : a.used < b.used;
-    };
-    for (size_t c = 0; c < chains.size(); ++c) {
-        const std::vector<Checkpoint>& ch = *chains[c];
-        size_t best = ch.size();
-        std::vector<size_t> turns;
-        for (size_t i = 0; i < ch.size(); ++i) {
-            if (!periodic_checkpoint(ch[i])) turns.push_back(i);
-            else if (best == ch.size() || !worse(ch[i], ch[best])) best = i;
-        }
-        for (size_t i = 0; i < ch.size(); ++i)
-            if (periodic_checkpoint(ch[i]) && i != best && (extra == none || worse(ch[i], at(extra)))) extra = {c, i};
-        if (best < ch.size() && (last == none || worse(ch[best], at(last)))) last = {c, best};
-        std::stable_sort(turns.begin(), turns.end(), [&](size_t a, size_t b) { return ch[a].ids.size() < ch[b].ids.size(); });
-        for (size_t k = 1; k + (basalt::program::conv_cache::kSlotCheckpoints - 1) < turns.size(); ++k) {
-            const Checkpoint& t = ch[turns[k]];
-            if (!t.anchor && t.source != Checkpoint::kRoot && (turn == none || t.used < at(turn).used)) turn = {c, turns[k]};
-        }
-    }
-    // with no tail anywhere the chains keep what they always did
-    if (last == none) return none;
-    return extra != none ? extra : turn != none ? turn : last;
 }
 
 /// The exact edge of the final projected media block, using the same pad run as prefill.
@@ -206,25 +152,6 @@ int64_t media_prefix_boundary(const std::vector<ImageKey>& imgs, int64_t floor, 
     if (imgs.size() < 2) return -1;
     const int64_t at = imgs.back().start;
     return at > floor && at < below ? at : -1;
-}
-
-/// The checkpoints inside a read that the model keeps on its way instead of stopping there (ModelSession::prefill_keep_rows), ascending:
-/// those of `points` between `from` and the turn checkpoint at `turn`, for a read of at least `min_rows` rows (0: none).
-inline std::vector<int64_t> kept_inside(std::vector<int64_t> points, int64_t from, int64_t turn, int64_t min_rows) {
-    if (min_rows <= 0 || turn - from < min_rows) return {};
-    std::sort(points.begin(), points.end());
-    points.erase(std::unique(points.begin(), points.end()), points.end());
-    std::erase_if(points, [&](int64_t p) { return p <= from || p >= turn; });
-    return points;
-}
-
-/// The end of a mixed text and picture part that starts at `at`, of at most `most` rows unless its first pictures (up to
-/// `pictures_end`) take more: before the next picture (`next_picture`, -1: none), at the read's stop when at most `rest` rows would
-/// be left.
-inline int64_t mixed_part_end(int64_t at, int64_t to, int64_t pictures_end, int64_t next_picture, int64_t most, int64_t rest) {
-    int64_t end = std::max(pictures_end, at + most);
-    if (next_picture >= 0 && next_picture < to) return std::min(end, next_picture);
-    return to - end <= rest ? to : end;
 }
 
 /// The oldest non-root checkpoint, leaving retained media boundaries and the chain's anchor (the turn end the next user

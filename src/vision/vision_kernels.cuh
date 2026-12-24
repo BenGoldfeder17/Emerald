@@ -2,7 +2,7 @@
 //
 // Activations: x is the fp32 residual stream [n][width]; `act` is bf16, the input of the next product; `g` is the fp32
 // output of a product.  q, k, v are fp16 [16 heads][n][padded head width]: [n][80] with columns 72..79 zero for the
-// 72-wide heads, [n][64] for the 64-wide ones, [n][128] for the 128-wide ones (the Pixtral tower).
+// 72-wide heads, [n][64] for the 64-wide ones.
 #pragma once
 
 #include <cstdint>
@@ -23,7 +23,7 @@ void launch_layernorm(const float* x, const float* w, const float* b, __nv_bfloa
 /// g [n][3456] + bias, rotary on q and k, split into the fp16 head-major q, k, v.
 void launch_qkv_epilogue(const float* g, const float* bias, const float* rope, __half* q, __half* k, __half* v, int n,
                          cudaStream_t s);
-/// Full attention of the queries [q_begin, q_end) over all n tokens, 16 heads of `head_dim` (72, 64 or 128): out
+/// Full attention of the queries [q_begin, q_end) over all n tokens, 16 heads of `head_dim` (72 or 64): out
 /// [q_end - q_begin][16 * head_dim] bf16 (head h at columns h * head_dim).
 void launch_attention(const __half* q, const __half* k, const __half* v, __nv_bfloat16* out, int n, int q_begin, int q_end,
                       int head_dim, float scale_log2, cudaStream_t s);

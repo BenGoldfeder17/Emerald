@@ -4,13 +4,11 @@
 #include "../cli/tokens.hpp"
 #include "batch_plan.hpp"
 #include "console_stats.hpp"
-#include "copy_turns.hpp"
 #include "decode_gaps.hpp"
 #include "first_token_timing.hpp"
 #include "idle_expiry.hpp"
 #include "park_route.hpp"
 #include "stay_awake_sync.hpp"
-#include "think_cap.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/conversation_prefault.hpp"
@@ -29,7 +27,6 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/process.hpp"
-#include "basalt/platform/refused.hpp"
 #include "basalt/platform/system.hpp"
 #include "basalt/program/conv_cache.hpp"
 #include "basalt/program/grammar/guard.hpp"
@@ -168,15 +165,6 @@ public:
     /// `verdict` gets the check that decided, as capture_admit's.
     bool capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core::Admission* verdict = nullptr);
     uint64_t untiered_park_floor() const;
-    /// The conversations the RAM tier evicted for others go to the disk tier: what every put into the RAM tier is followed
-    /// by, or they are in neither tier and outside its budget. The number the disk tier took.
-    size_t hand_spilled();
-    enum class Kept { No, Ram, Disk };
-    /// An image already in RAM into the RAM tier, or, when that does not take it, into the disk tier; what it evicts goes
-    /// to the disk tier too.
-    Kept keep_image(basalt::core::SavedConversation&& image);
-    /// The free host memory that parks and sheds are judged by; a test sets another reading.
-    std::function<std::optional<basalt::platform::HostMemory>()> host_memory = basalt::core::conversation_host_memory;
     size_t park_recycle_limit(std::optional<size_t> full_segments = std::nullopt);
     size_t park_prefault_segments(int64_t positions);
     void prefault_during_decode(int64_t positions, int slot = 0);
@@ -211,17 +199,7 @@ public:
     /// Once per drop below the RAM guard's floor, between steps: the parked conversations leave RAM (to the disk tier
     /// when it is on and holds no copy of them yet, the others are dropped), the checkpoint blocks kept for reuse are
     /// freed and the heap's free pages return to the OS. The checkpoints stay: a request may already resume from one.
-    /// None of that when the RAM is back above its floor by itself or with what shed_unused gave back.
     void shed_if_low();
-    /// While the guard reads low, at every call: what nothing uses goes back to the OS (release_unused; the blocks of a
-    /// conversation on its way to the disk get free only when its writer is done). False when it does not read low.
-    bool shed_unused();
-    /// With the image encoder's weights in RAM and no picture for kImageWeightsIdle: they go back to the OS. True while
-    /// they are still held, so that the idle loop looks again.
-    bool expire_image_weights();
-    /// How long the image encoder's weights stay in RAM after the last picture.
-    static constexpr double kImageWeightsIdle = 600;
-    std::optional<Clock::time_point> last_picture;
     /// `CACHE CLEAR`, between requests and windows: the parked conversations leave RAM and the disk tier's conversations
     /// are deleted, none written on the way. What a request holds (its slot, its checkpoints, a conversation it took from
     /// the cache) is not touched, and a conversation dropped here is read again by the turn that would have resumed it.
@@ -242,8 +220,6 @@ public:
     virtual bool slots_copy_checkpoints() const { return slots_share_cells(); }
     virtual int64_t idle_copy_limit() const { return 0; }
     virtual bool slot_copy_possible(int, int64_t) { return true; }
-    /// Whether some other slot can take slot `b`'s cells below `positions` at little cost (ModelSession::copies_shared_starts).
-    virtual bool checkpoint_copies(int, int64_t) const { return false; }
     virtual bool slot0_solo() const = 0;   // slot 0 of the batch windows is the solo session
     virtual void enc_command(const std::string& cmd) = 0;
     virtual size_t spill_to_disk(bool at_exit, size_t limit) = 0;
@@ -360,40 +336,20 @@ public:
     /// Adds a checkpoint to the chain; the least recently used one goes first past --prompt-cache, and past the pool
     /// (check_pool) the least recently used one of every chain.
     void keep_check(ConvCheckpoint&& c);
-    /// A copy of the checkpoint `c` at the end of `chain`; false (and nothing added) when the host has no memory for it.
-    static bool copy_check(const ConvCheckpoint& c, std::vector<ConvCheckpoint>& chain);
     /// Session `s`'s running state at `to` (the conversation `ids[0..to)`, its pictures `imgs`) into `c`: snapshotted on
     /// the device now, it moves to the host while the work goes on (ckd).
     /// `kept`: the state the read kept as it passed `to` (ModelSession::tail_state), not the session's own.
     bool capture_check(basalt::model::ModelSession& s, int64_t to, ConvCheckpoint::Source source, const int32_t* ids,
                        std::vector<ImgKey> imgs, ConvCheckpoint& c, bool kept = false);
-    /// The last capture_check or conversation capture took nothing: the session's running state was refused (a model that
-    /// keeps no checkpoint, or none at that position), or the host had no memory for the copy. The caller goes on without that checkpoint or parked copy instead of
+    /// The session's running state was refused (a model that keeps no checkpoint, or none at that position) by the last
+    /// capture_check or conversation capture: the caller goes on without that checkpoint or parked copy instead of
     /// failing the request, and the conversation is read again when it returns.
     bool state_refused = false;
-    static constexpr const char* kHostRefused = "the host refused an allocation";
     /// Says once per reason that a conversation goes on without its checkpoint or parked copy.
     void note_state_refused(const char* what, const std::string& why);
     /// Past the pool (check_pool x check_bytes, or more checkpoints than the chains hold), the least recently used
     /// checkpoint of every chain goes.
     void trim_check_pool();
-    void trim_check_pool_now();
-    /// Every chain of checkpoints the pool is shared by: the solo session's, the one a request in another slot set aside,
-    /// every slot's.
-    std::vector<std::vector<ConvCheckpoint>*> check_chains();
-    /// The least recently used checkpoint of every chain goes; with `keep_roots` no chain's first one does (false then,
-    /// when there is no other).
-    bool drop_oldest_check(bool keep_roots);
-    /// Before a checkpoint of `bytes` is taken: where the pool would have to grow for it and the RAM is not there, the
-    /// least recently used checkpoints make the room.
-    void check_room(size_t bytes);
-    /// Between requests: a block or two made ahead, so that the next checkpoints do not wait for them.
-    void grow_checks_ahead();
-    /// The checkpoint blocks that no checkpoint uses, all but one, and the image encoder's weights go back to the OS;
-    /// their bytes. Both come back when they are needed.
-    uint64_t release_unused();
-    /// The checkpoints inside a message a conversation keeps (conv_cache::inside_places).
-    size_t inside_places() const { return basalt::program::conv_cache::inside_places(o.prompt_cache_tail, o.prompt_cache_every); }
     /// Windows run while a conversation's checkpoints are read where they lie (write_beside): no chain is trimmed.
     bool checks_read = false;
     /// The checkpoints of the largest running state every chain holds together: the pool --checkpoint-pool-mib fits
@@ -546,7 +502,6 @@ public:
         int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
         int64_t p = 0;                 ///< its position
         int64_t produced = 0, max_new = 0;
-        ThinkCap think_cap;            ///< the thinking tokens it may still write
         int64_t drawn0 = 0;            ///< the reply's tokens before this run: its draws count on from them
         Clock::time_point t0;
         std::optional<DecodeTiming> decode_timing;
@@ -566,10 +521,10 @@ public:
         // tokens only up to there - the slot's K/V up to it plus this state continue from it
         std::vector<ConvCheckpoint> checks;
         // a prompt read that gave way to a waiting request (BYIELD): `ids` is the part read so far, and the same
-        // request continues from it (the read goes on with the same chunks; `begin`: the token it had started at;
+        // request continues from it (the read goes on with the same chunks; `from0`: it had started at token 0;
         // `chunk`: the chunk of a read beside decoding slots, whose rest is read beside them in it, else 0)
-        bool partial = false;
-        int64_t partial_begin = 0, partial_chunk = 0;
+        bool partial = false, partial_from0 = false;
+        int64_t partial_chunk = 0;
         // A resumable partition belongs to the exact prompt, including the image rows behind its pad tokens.
         std::vector<int32_t> partial_prompt;
         std::vector<ImgKey> partial_imgs;
@@ -588,11 +543,9 @@ public:
         int n_dr = 0;
         int n_dr_own = 0;   ///< the leading drafts of `dr` that are the drafter's own (the rest: lookup rows added to them)
         std::unique_ptr<basalt::spec::SuffixDrafter> sfx;
-        basalt::spec::DraftPolicy::LookupTrust lookup_trust;   ///< what this request's lookup windows earned (each starts anew)
         int32_t sbuf[basalt::spec::DraftPolicy::kMaxT] = {};
         int pen_n = 0;                 ///< the request's penalty window (penalty_last_n; 0: no penalties)
         int64_t windows = 0;   ///< the request's windows in this slot, for BDONE
-        double gain = 0;       ///< a running mean of the tokens they gave (CopyTurns)
         int64_t drafts_accepted = 0, drafts_offered = 0;   ///< the request's draft tokens, for BDONE
         // the request's part before the slot, for the summary line its end prints (as a solo request's): the prompt clause,
         // the decode time, drafts and expert lookups of its first window
@@ -658,15 +611,13 @@ public:
         void operator()(SplitPipe* p) const;
     };
     std::unique_ptr<SplitPipe, SplitPipeDeleter> split_pipe_{};
-    /// The batch windows' draft policy, which the runtime sets up (one for all slots; what lookup is worth is the slot's
-    /// own, BSlot::lookup_trust), and each slot's sampling (slot_set_sampling).
+    /// The batch windows' draft policy, which the runtime sets up, and each slot's sampling (slot_set_sampling).
     std::optional<basalt::spec::DraftPolicy> bpolicy{};
     int64_t gp_rounds_ = 0;
     GroupPolicy gpolicy{};   ///< how a round's windows are cut into groups, from the windows' measured cost
     SpecPolicy spolicy{};    ///< whether a round's slots draft, from the rounds' measured tokens a ms
     int64_t dc_rounds_ = 0;
     DraftCost dcost{};       ///< a round's draft rows priced from the windows' calibrated cost model
-    CopyTurns copy_turns{};  ///< the rounds the slots that copy text sit out while others write
     std::vector<basalt::kernels::SamplerParams> slot_sampling{};
     void slot_window_begin(int b, SlotWin& w, int limit);
     bool slot_window_finish(int b, SlotWin& w);
@@ -677,7 +628,6 @@ public:
     bool slot_window_end(int b, SlotWin& w);
     /// Active slot `b`'s request ends with finish `fin` (BDONE); the slot keeps its conversation for the next turn.
     void end_slot(int b, const char* fin);
-    void keep_swapped(int b);
     /// Idle slot `b` keeps no conversation: its bookkeeping goes and its cells go back to the KV pool.
     void drop_slot(int b);
     /// At a request's end (no request works in a slot): an idle slot that keeps no conversation backs no KV. Every slot that

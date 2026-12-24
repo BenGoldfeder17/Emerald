@@ -34,8 +34,8 @@ ImagePlan plan_image(int w, int h, int image_size);
 /// 0-255 values, then (v / 255 - mean) / std with the CLIP statistics.
 void preprocess(const vision::Image& src, const ImagePlan& p, std::vector<float>& planar);
 
-/// --vision: the encoder's BF16 weights, read into page-locked RAM at the first picture (vision::HostWeights); an encode
-/// streams them through the card a layer at a time and takes its work buffers for the picture, then gives them back.
+/// --vision: the encoder's BF16 weights staged in page-locked RAM once; an encode streams them through the card a layer at
+/// a time and takes its work buffers for the picture, then gives them back.
 class ImageEncoder {
 public:
     ImageEncoder();
@@ -43,15 +43,10 @@ public:
     ImageEncoder(const ImageEncoder&) = delete;
     ImageEncoder& operator=(const ImageEncoder&) = delete;
 
-    /// Finds the pack's v.* tensors in the model file `path` and promises their RAM; reads none of them.
-    bool stage(const Pack& pack, const std::string& path, std::string& err);
+    /// Stages the pack's v.* tensors (read from `fd`).
+    bool stage(const Pack& pack, int fd, std::string& err);
     bool staged() const { return impl_ != nullptr; }
     uint64_t weights_bytes() const;
-    /// The weights into RAM where there is room for them; `run` does it when it was not done before.
-    bool ready(std::string& err);
-    /// The RAM the weights hold now, and giving it back (between pictures).
-    uint64_t held_bytes() const;
-    void release();
     /// The device bytes an encode of the largest picture takes.
     uint64_t region_bytes() const;
 

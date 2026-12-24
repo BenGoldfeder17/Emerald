@@ -134,8 +134,7 @@ Flow Request::complete() {
     bool in_batch = false;
     if (runtime_.admit_slot >= 0) {   // the slots: BADM <slot> <1 = continues in the batch windows | 0 = done>
         bool cont = ram_out ? false : batch_first ? !cancelled && (int64_t) runtime_.live.size() == p
-                            : !cancelled && produced_n == 1 && runtime_.admit_max_new > 1 && !think_cap.reached() &&
-                              std::strcmp(finish, "length") == 0 &&
+                            : !cancelled && produced_n == 1 && runtime_.admit_max_new > 1 && std::strcmp(finish, "length") == 0 &&
                               (int64_t) runtime_.live.size() == p;
         const auto tc0 = Clock::now();
         // the draft layer's cell for the prompt's last token (it pairs with the first generated one), then its K/V
@@ -174,7 +173,6 @@ Flow Request::complete() {
             sl.produced = batch_first ? 0 : 1;
             sl.drawn0 = reply_drawn();
             sl.max_new = runtime_.admit_max_new;
-            sl.think_cap = std::move(think_cap);   // past the tokens the request decoded here
             sl.t0 = Clock::now();
             if (basalt::core::diagnostics().decode_timing) {
                 sl.decode_timing.emplace();
@@ -211,7 +209,7 @@ Flow Request::complete() {
                                     },
                                     sl.checks, runtime_.req_imgs.size() > 1 ? runtime_.req_imgs.back().start : -1,
                                     media_end_boundary(runtime_.req_imgs, ids, runtime_.o.image_pad_id, runtime_.o.video_pad_id),
-                                    runtime_.inside_places());
+                                    (size_t) runtime_.o.prompt_cache_tail);
             basalt::log::info("basalt batch", "slot %d takes %lld tokens (copied in %.1f ms)", runtime_.admit_slot,
                          (long long) runtime_.live.size(), std::chrono::duration<double, std::milli>(Clock::now() - tc0).count());
         }

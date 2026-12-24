@@ -26,7 +26,7 @@ bool Verifier::WindowRecorder::ple_fork() {
             ple_dev_gather(*v_.ple_dev_, v_.tok_, v_.m_pprev_, (int) T, v_.ple_, v_.ple_s_);
         } else {
             wait_flag_ge(v_.m_flag_ + 8, 1, v_.ple_s_);
-            v_.ple_copy_rows(T, v_.ple_s_);
+            copy_from_mapped(v_.ple_, v_.m_ple_, (int64_t) T * N, v_.ple_s_);
         }
         // the value projection on its own branch beside the key's: both stream beside layer 0's experts at once
         cudaEventRecord(v_.ev_ple_val_, v_.ple_s_);

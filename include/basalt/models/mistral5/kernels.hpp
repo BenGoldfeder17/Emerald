@@ -69,14 +69,12 @@ void mtp_concat(const float* e, const float* h, const float* we, const float* wh
 
 /// The hand-off's words (mapped host memory): `ring` is 1 | layer << 8 | rows << 16 once a layer's rows and choices are
 /// out, `ticket` its sequence number; the host sets `done` to the ticket once the rows of the pairs off the card are in;
-/// `abort` (non-zero) releases every wait. With `done` the host says in `more` whether the layer needs experts it had no
-/// place for (ExpertStage); moe_more then rings 5 | layer << 8 | rows << 16 for them.
+/// `abort` (non-zero) releases every wait.
 struct MoeBell {
     alignas(64) uint32_t ring;
     uint32_t ticket;
     alignas(64) uint32_t done;
     uint32_t abort;
-    uint32_t more;
 };
 constexpr int kMoePairs = kRows * 16;   ///< a session window's (row, slot) pairs at most (a batch window's: rows x 16)
 constexpr int kPeerRows = 64;                ///< rows of a window the card-to-card exchange takes (wider windows use the host)
@@ -136,16 +134,7 @@ void moe_ring(const int32_t* ids, int rows, int k, const unsigned long long* tab
 /// `warm`, while some pair waits on the host, more blocks pull `warm_bytes` from `warm` into L2 (the next weights to read).
 void moe_merge(const int32_t* ids, int rows, int k, const unsigned long long* tab, const float* host_rows, float* out,
                int width, MoeBell* bell, const uint32_t* seq, void* stream, const void* warm = nullptr,
-               size_t warm_bytes = 0, const PeerLink& link = PeerLink{}, const unsigned long long* staged = nullptr);
-/// After moe_merge: the experts of this window's layer that the host put in reach of the card, as a table for moe_plan:
-/// `out` [n_expert] (device) takes staged[e] where tab[e] is 0, and 0 for the others and when no pair is off the card.
-void moe_staged(const int32_t* ids, int rows, int k, int n_expert, const unsigned long long* tab,
-                const unsigned long long* staged, unsigned long long* out, void* stream);
-/// Behind the kernels that read moe_staged's experts: when the bell says `more`, rings for the layer's next ones, waits for them and
-/// writes their table to `out` as moe_staged does (all 0 without more). The host overwrites the places, so nothing may still read
-/// them: launched as a plain kernel, which waits for every one before it.
-void moe_more(const int32_t* ids, int rows, int k, int n_expert, int layer, const unsigned long long* tab,
-              const unsigned long long* staged, MoeBell* bell, uint32_t* seq, unsigned long long* out, void* stream);
+               size_t warm_bytes = 0, const PeerLink& link = PeerLink{});
 
 // ---- the gated DeltaProduct ---------------------------------------------------------------------------------------------
 
@@ -289,14 +278,13 @@ void sdsa_attend_rows(const float* q, int64_t ld_q, const int32_t* pos, const in
 void v_patches(const float* planar, int gx, int gy, int patch, float* out, void* stream);
 /// rms(x[r]) * w (eps) rounded to BF16: x [rows][n] fp32, out [rows][n] BF16 (as uint16_t).
 void v_rms_bf16(const float* x, const float* w, int rows, int n, float eps, uint16_t* out, void* stream);
-/// The fused q|k|v product [rows][3 * heads * hd] to FP16 q, k, v [heads][rows][hd], q and k rotated by the 2D rotary
+/// The fused q|k|v product [rows][3 * heads * hd] to BF16 q, k, v [rows][heads * hd], q and k rotated by the 2D rotary
 /// table: a row at grid (y, x) of a grid `gx` wide turns pair i (values 2i, 2i + 1) of a head by y * f(2i) when
 /// i < hd / 4, else by x * f(2(i - hd / 4) + 1), f(m) = theta^(-2m / hd).
 void v_qkv_rope(const float* qkv, int rows, int gx, int heads, int hd, float theta, uint16_t* q, uint16_t* k, uint16_t* v,
                 void* stream);
-/// Attention of every row over all `rows` rows, 16 heads of 128, scale 128^-1/2: q, k, v as v_qkv_rope lays them, out BF16
-/// [rows][16 * 128]. Scores and probabilities stay in the kernel: a picture of 7,700 patches would write 3.8 GB of scores a layer.
-void v_attention(const uint16_t* q, const uint16_t* k, const uint16_t* v, int rows, uint16_t* out, void* stream);
+/// Softmax of each of `rows` rows of n fp32 scores to BF16 probabilities.
+void v_softmax_bf16(const float* s, int64_t rows, int n, uint16_t* p, void* stream);
 /// silu(gu[r][0..f)) * gu[r][f..2f) to BF16 [rows][f].
 void v_swiglu(const float* gu, int rows, int f, uint16_t* out, void* stream);
 /// The 2x2 merge's input: rows [gy * gx][w] (BF16) to [(gy / 2) * (gx / 2)][w * 4], a merged row holding each channel's

@@ -123,8 +123,7 @@ class Start(unittest.TestCase):
             r = subprocess.run([sys.executable, "-m", "serve.server", "--mock-engine", "--port", str(api_port),
                                 "--web-port", str(web_port)], cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 2, r.stderr)
-        self.assertIn(f"port {web_port} on 127.0.0.1 is in use by ", r.stderr)
-        self.assertIn("--web-port N", r.stderr)
+        self.assertIn(f"port {web_port} is in use (--web-port N)", r.stderr)
 
 
 class SplitListeners(unittest.TestCase):

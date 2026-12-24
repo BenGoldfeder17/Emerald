@@ -149,12 +149,9 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
         }
     } else {
         gdp_conv_prep(w.proj, P, b.gdp.conv, cst, rows, s, w.conv, nullptr, ab, lab, b.gdp.a_log, b.gdp.dt_bias, stream_);
-        const auto taps_at = [&](int j) { return (float*) (keep_to_[j] + gs_bytes()) + (size_t) b.state * (s.conv - 1) * cc; };
-        for (int j = 0; j < keep_n_ && keep_rows_[j] < s.conv - 1; ++j)   // so early in the chunk that taps before it stay in the history
-            cudaMemcpyAsync(taps_at(j), cst, (size_t) (s.conv - 1) * cc * 4, cudaMemcpyDeviceToDevice, stream_);
         gdp_conv_commit(w.proj, P, 0, cst, 1, rows, s, stream_);
         gdp_gram(w.conv, ab, lab, rows, s, stream_);
-        if (keep_n_ > 0) {   // checkpoints inside the chunk: split the scan in ascending row order (the same bits)
+        if (keep_n_ > 0) {   // tail checkpoints inside the chunk: split the scan in ascending row order (the same bits)
             const float* prev_st = st;
             int prev_row = 0;
             for (int j = 0; j < keep_n_; ++j) {
@@ -162,7 +159,8 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, bool xq
                 float* const to = (float*) keep_to_[j] + (size_t) b.state * sf;
                 gdp_scan_prompt(w.conv + (size_t) prev_row * cc, ab + (size_t) prev_row * lab, lab, prev_st, to,
                                 k - prev_row, s, w.go + (size_t) prev_row * s.heads * kGdpV, stream_);
-                gdp_conv_commit(w.proj, P, 0, taps_at(j), 1, k, s, stream_);
+                gdp_conv_commit(w.proj, P, 0, (float*) (keep_to_[j] + gs_bytes()) + (size_t) b.state * (s.conv - 1) * cc,
+                                1, k, s, stream_);
                 prev_st = to;
                 prev_row = k;
             }
@@ -286,14 +284,6 @@ void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, flo
                             warm ? (size_t) warm->rows * (size_t) (warm->K / 128) * 132 : 0);
     else if (!prompt_rows(rows) && m_.experts()->off_card() && m_.experts()->peer())
         m_.experts()->merge_peer(mw.layer, rows, w.ids, w.ex_rows, stream_);
-    if (!prompt_rows(rows) && ring)   // the file's experts the merge's visit put in the card's reach
-        if (TierExperts& ex = *m_.experts(); const unsigned long long* tab = ex.staged_tab(mw.layer, rows, w.ids, stream_)) {
-            const int more = ex.more_visits(rows);
-            grouped_experts(w, rows, tab, ex.stage_groups(), true);
-            for (int i = 0; i < more; ++i)
-                grouped_experts(w, rows, ex.more_tab(mw.layer, rows, w.ids, stream_), ex.stage_groups(), true);
-            if (more > 0) ex.end_layer(mw.layer, stream_);
-        }
     latent_combine(w.ex_rows, w.rw, rows, k, LT, mw.lat_norm, g_.rms_eps, w.latn, stream_);
     bf16(mw.lat_up.w, E, LT, w.latn, rows, out, E);
 }
@@ -332,29 +322,15 @@ void Session::decode_send(Work& w, const MoeWeights& mw, int rows, bool ring) {
 }
 
 void Session::decode_own(Work& w, const MoeWeights& mw, int rows) {
-    bk::native_quantize_q8_1(w.lat, w.exq, g_.n_latent, rows, stream_);   // the card's own: after the doorbell, which the CPU waits on
-    grouped_experts(w, rows, m_.experts()->tab(mw.layer), g_.n_expert, false);
-}
-
-// The rows' pairs whose expert has an address in `tab` (at most `groups` distinct ones), from their quantized inputs w.exq.
-// `few`: a visit's table (TierExperts::staged_tab). The kernel before this wrote it and moe_plan reads it ahead of its
-// pdl_wait, so that launch waits; and it holds an expert or two most of the time, so two groups run side by side.
-void Session::grouped_experts(Work& w, int rows, const unsigned long long* tab, int groups, bool few) {
     const int LT = g_.n_latent, k = g_.n_used;
-    const auto plan = [&] {
-        bk::moe_plan(w.ids, rows, k, g_.n_expert, tab, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
-    };
-    if (few) {
-        const bk::PdlScope plain(false);
-        plan();
-    } else {
-        plan();
-    }
+    TierExperts& ex = *m_.experts();
+    bk::native_quantize_q8_1(w.lat, w.exq, LT, rows, stream_);   // the card's own: after the doorbell, which the CPU waits on
+    bk::moe_plan(w.ids, rows, k, g_.n_expert, ex.tab(mw.layer), w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, stream_);
     bk::NativeExpertLayout L = bk::native_expert_layout(39, 39, LT, g_.n_ff_exp);
     bk::native_expert_gateless(L, g_.clamp);
     const int pairs = rows * k;
-    bk::native_expert_grouped(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, groups), pairs, w.exq,
-                              w.ex_scr, w.ex_rows, stream_, few ? 2 : 0);
+    bk::native_expert_grouped(L, w.ex_ptr, w.ex_start, w.ex_ng, w.ex_dst, w.ex_tok, std::min(pairs, g_.n_expert), pairs, w.exq,
+                              w.ex_scr, w.ex_rows, stream_);
 }
 
 // A window's squared ReLU in place, its q8_1 codes in w.xq for the product after it.

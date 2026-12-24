@@ -18,7 +18,6 @@
 #include "basalt/model/prefill_yield.hpp"
 #include "basalt/model/rope_flags.hpp"
 #include "basalt/model/route_flags.hpp"
-#include "basalt/model/others_turn.hpp"
 #include "basalt/program/gpu_select.hpp"
 #include "basalt/program/grammar/reply_form.hpp"
 #include "basalt/program/grammar/tool_form.hpp"
@@ -199,14 +198,6 @@ struct PrefillRequest : PrefillCallbacks {
     int tail_keep = 0;
     int64_t tail_turn = -1;
     int64_t tail_from = 0;
-    /// The positions whose running state the read keeps as it passes them (ModelSession::prefill_keep_rows), ascending, past `pos`:
-    /// the end of the system prompt, a picture's edges. tail_kept names them with the points above once they are kept.
-    const int64_t* keep = nullptr;
-    int n_keep = 0;
-    /// Optional, for a model that can stop between two layers of a chunk: gives the other sessions' decode windows a turn on the
-    /// calling thread when one is due (`idle`: at once, the read has nothing to compute now). The model's own work is done when it
-    /// calls, and nothing it lent is out. After Failed the read ends with an error.
-    std::function<OthersTurn(bool idle)> others_turn;
 };
 
 /// Model-owned per-conversation state (recurrent state, KV, windows).
@@ -233,9 +224,6 @@ public:
     /// The fewest rows of such a chunk that read beside the windows; a shorter chunk is read on the serving thread between
     /// rounds (a model that reads it as decode windows on the windows' scratch).
     virtual int prefill_beside_rows() const { return 1; }
-    /// Above 0: the grid of a read beside running slots in place of prefill_window_rows, for a model whose windows run inside its chunks
-    /// (PrefillRequest::others_turn) and whose prompt path stays open from one part to the next, which a turn between them would close.
-    virtual int prefill_between_rows() const { return 0; }
     /// The fewest rows of a read beside running slots that goes in chunks between their rounds; a shorter read is one
     /// part (it stalls the running slots about as long as a chunk and its windows would). 0: every read follows the grid.
     virtual int64_t prefill_between_min_rows() const { return 0; }
@@ -248,9 +236,6 @@ public:
     virtual bool prefill_mixed_images() const { return false; }
     /// Preferred token span when coalescing mixed text + image blocks (0: engine default).
     virtual int prefill_mixed_chunk_rows() const { return 0; }
-    /// Above 0: the most rows of a mixed call, beside a rest of at most prefill_rest_rows; after such a part the running slots
-    /// take a turn. 0: prefill_mixed_chunk_rows where the read has to be cut, otherwise no bound.
-    virtual int prefill_mixed_part_rows() const { return 0; }
     /// The grid of a prompt's tail checkpoints (--prompt-cache-tail) for a read of `rows` fresh rows before its turn
     /// checkpoint: a read of fresh text also stops at the last
     /// multiples of it before its turn checkpoint and saves the running state there, so another prompt that shares the
@@ -259,11 +244,6 @@ public:
     /// at a multiple takes the same arithmetic as one that runs through it; and only where running_state() can save
     /// at such a point. 0: no tail checkpoints.
     virtual int tail_checkpoint_grid(int64_t rows) const { (void) rows; return 0; }
-    /// Above 0: a read of at least this many rows up to its turn checkpoint does not stop at the checkpoints inside it (the end
-    /// of the system prompt, the last picture's edges): the model keeps the states there on its way (PrefillRequest::keep),
-    /// kMaxKeep positions at most. For a model whose read costs more when it stops. 0: every checkpoint is a stop.
-    virtual int64_t prefill_keep_rows() const { return 0; }
-    static constexpr int kMaxKeep = 3;
     /// The tail checkpoints of a model whose read costs more when it stops: the read runs through and keeps a copy of the
     /// running state at points of its own choice (PrefillRequest::tail_keep). The positions kept by the read in hand,
     /// shortest first, until the state at its end is saved or a window runs. Such a model has no grid for that read.
@@ -399,10 +379,6 @@ public:
     virtual int prompt_fold_window() const { return 1; }
     /// With prompt folding on, how many rows before a fresh turn checkpoint already use the same verify windows.
     virtual int64_t prompt_fold_turn_limit() const { return 0; }
-    /// The most rows a prompt read may run past a checkpoint position before the checkpoint is saved there: the model's
-    /// running state stays valid at that position up to that far behind the read's end (0: no lag). The server reads the
-    /// rows after a turn checkpoint in the same part and saves the checkpoint when the part ends.
-    virtual int64_t checkpoint_lag_rows() const { return 0; }
     /// The most rows a decode window starting at `pos` may hold, so that it ends at a position where the session changes
     /// state between windows (0: no limit). Only drafted windows are shortened; a row gives the same bits in any window.
     virtual int window_limit(int64_t pos) const { (void) pos; return 0; }
@@ -488,16 +464,10 @@ public:
         if (reused_bytes) *reused_bytes = 0;
         return save_cells(kv, positions);
     }
-    /// The first `positions` cells of `kv` into the session, backed first. `kv` may hold more (a conversation the prompt
-    /// leaves at a checkpoint): a model that takes back only the whole of what save_cells gave answers with an error then.
-    /// Refused when the KV pool has no room for them: the caller keeps `kv`.
     virtual Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) { (void) kv; (void) positions; return {Status::NotImplemented, "this model keeps no cells"}; }
     /// The positional state below `positions` copied device to device from `from`, another session of this model whose
     /// cells below `positions` hold the conversation to continue; copies_cells() says whether the model does.
     virtual bool copies_cells() const { return false; }
-    /// Whether two slots may both hold a long start their prompts share. A model whose cells take the room of its experts says no:
-    /// a prompt that shares a document with an idle conversation then takes that conversation's slot.
-    virtual bool copies_shared_starts() const { return false; }
     /// Check source eligibility without changing either session or issuing device work.
     virtual bool can_copy_cells_from(const ModelSession&, int64_t) const { return copies_cells(); }
     virtual Result copy_cells_from(ModelSession& from, int64_t positions) { (void) from; (void) positions; return {Status::NotImplemented, "this model copies no cells"}; }
@@ -613,10 +583,6 @@ public:
     virtual void images_begin(const std::vector<ImageKvHold>& holds) { (void) holds; }
     /// A request's pictures are encoded: the encoder gives its memory back.
     virtual void images_done() {}
-    /// The host RAM the image encoder's weights hold now, and giving it back between requests: the next picture reads them
-    /// again. 0 for a model that keeps them from its start.
-    virtual uint64_t image_weights_held() const { return 0; }
-    virtual void image_weights_release() {}
     /// Feeds `n_rows` embedding rows (from encode_image) at positions pos.. instead of token embeddings; `grid` as
     /// encode_image gave it.
     virtual Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, ImageGrid grid,
@@ -703,10 +669,6 @@ public:
     virtual KvFormats kv_formats() const { return {}; }
     /// The verify window a start with these flags runs (0: plain decode), once finish_flags() has run.
     virtual int planned_spec(const program::CommonOptions& o) const;
-    /// The --spec that gives a request running alone the model's widest windows for copying text the conversation holds
-    /// (prompt lookup) and costs its new text nothing; 0 for a model whose default windows are its widest, or when the
-    /// drafter this start runs writes new text slower with them. A start may choose it (machine_defaults.hpp).
-    virtual int widest_copy_window(const program::CommonOptions&) const { return 0; }
     /// The flags the quality gate starts this model with, space separated.
     virtual const char* quality_flags() const { return ""; }
     /// The widest window the gate scores on this model; 0 takes what the request asks.

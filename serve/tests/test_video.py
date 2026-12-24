@@ -167,9 +167,7 @@ class Refusals(unittest.TestCase):
             self.refused(service(None)[1], user(VIDEO), "without image input")
             self.refused(service(FakeVision(d), DeepSeek41())[1], user(VIDEO), "reads no video")
             self.refused(service(FakeVision(d, state="off no FFmpeg libraries found (tried libavformat.so.62)"))[1],
-                         user(VIDEO), r"cannot read video: no FFmpeg libraries found \(tried libavformat.so.62\)\. .*-WithVideo")
-            self.refused(service(FakeVision(d, state="off FFmpeg's libraries lack av_frame_alloc"))[1],
-                         user(VIDEO), "cannot read video: FFmpeg's libraries lack av_frame_alloc$")
+                         user(VIDEO), "cannot read video: no FFmpeg libraries found")
             self.refused(svc, [{"role": "system", "content": [VIDEO]}, {"role": "user", "content": "hi"}], "system prompt")
             self.refused(svc, [{"role": "user", "content": "hi"}, {"role": "tool", "content": [VIDEO]}], "tool result")
             self.refused(svc, user({"type": "video", "source": ""}), "a video must be")

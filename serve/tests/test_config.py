@@ -43,7 +43,7 @@ from serve.config import (  # noqa: E402
 from serve import flag_table  # noqa: E402
 from serve.engine.flags import flag_value  # noqa: E402
 from serve.security import exposed_without_key  # noqa: E402
-from serve.tests.support import built_program, free_port  # noqa: E402
+from serve.tests.support import free_port  # noqa: E402
 from tools.flags.table import built_in_models  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -804,7 +804,7 @@ class EveryOption(unittest.TestCase):
             check_engine_flags(file_words, known, "config")
 
     def test_the_built_engine_accepts_every_flag(self):
-        engine_bin = built_program("basalt")
+        engine_bin = ROOT / "bin/basalt"
         if not engine_bin.exists():
             self.skipTest("no built bin/basalt")
         listed = engine_flags_of(str(engine_bin)) or set()

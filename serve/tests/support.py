@@ -1,11 +1,6 @@
-"""Test helpers shared by several test files: a stream that reports a terminal, a free TCP port, the built programs, merged
-dialect events."""
+"""Test helpers shared by several test files: a stream that reports a terminal, a free TCP port, merged dialect events."""
 import io
-import os
 import socket
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[2]
 
 
 class Tty(io.StringIO):
@@ -17,15 +12,6 @@ def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
-
-
-def built_program(name, variable=""):
-    """Where the build puts the program `name` (bin/basalt, on Windows bin/basalt.exe), or the path in the environment
-    `variable`, which may leave out the .exe too. The file is there only after a build."""
-    path = Path(os.environ.get(variable) or ROOT / "bin" / name)
-    if os.name == "nt" and path.suffix.lower() != ".exe":
-        path = path.with_name(path.name + ".exe")
-    return path
 
 
 def merged(events):

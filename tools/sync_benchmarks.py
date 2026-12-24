@@ -5,12 +5,7 @@ Reads verified baseline entries from docs/community/emerald-baselines.json, merg
 benchmark threads from GitHub Discussions (matched by the `benchmarks` category slug,
 a `[Benchmark]` title prefix, the `benchmark` label, filled benchmark form fields,
 or an embedded `basalt-bench --community` JSON block), and rewrites the Markdown tables
-between <!-- BENCHMARKS:START --> and <!-- BENCHMARKS:END -->. A reply that holds a
-community row gets a line of its own; in a post with several rows the newest counts,
-and a row's speeds come before the typed ones.
-
-The posts are text from strangers: every cell goes through sanitize_cell, every field is
-clipped before a regular expression sees it, and a post that cannot be read is left out.
+between <!-- BENCHMARKS:START --> and <!-- BENCHMARKS:END -->.
 """
 from __future__ import annotations
 
@@ -36,20 +31,10 @@ query($owner: String!, $name: String!) {
         title
         url
         createdAt
-        lastEditedAt
         body
         author {
           login
-        }
-        comments(last: 50) {
-          nodes {
-            ...post
-            replies(last: 20) {
-              nodes {
-                ...post
-              }
-            }
-          }
+          url
         }
         category {
           slug
@@ -64,33 +49,18 @@ query($owner: String!, $name: String!) {
     }
   }
 }
-fragment post on DiscussionComment {
-  url
-  createdAt
-  lastEditedAt
-  isMinimized
-  body
-  author {
-    login
-  }
-}
 """.strip()
 
-BIDI_CHARS = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")   # and zero-width ones
+BIDI_CHARS = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 MD_IMAGE = re.compile(r"!\[(?:\\.|[^\]])*\]\([^)]*\)")
 MD_LINK = re.compile(r"\[(?:\\.|[^\]])+\]\([^)]*\)")
 BARE_URL = re.compile(r"(?:(?:https?|ftp)://|//\S|www\.|mailto:|xmpp:)\S*", re.IGNORECASE)   # what the page would autolink
 EMAIL_ADDR = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
-JSON_START = re.compile(r'\{\s*"')
-JSON_ON_FENCE_LINE = re.compile(r"```(?:json)?\s*\{", re.IGNORECASE)
-MAX_JSON_PROBES = 200
-MAX_REPLY_ROWS = 20
-FIELD_MAX = 600          # characters of a field that are looked at: the patterns below take quadratic time on a hostile one
-SECTION_HEADING = re.compile(r"^###[ \t]+(\S.*)$", re.MULTILINE)
+FENCED_BLOCK = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+MAX_JSON_PROBES = 20
+SECTION_HEADING = re.compile(r"^###\s+(.+?)\s*$", re.MULTILINE)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-RELEASE_RE = re.compile(r"^v?\d{1,4}\.\d{1,4}(?:\.\d{1,4})?(?:[-+][\w.]{1,12})?$", re.ASCII)
-GITHUB_URL_RE = re.compile(r"^https://github\.com/[\w./#-]+$", re.ASCII)
 LOGIN_RE = re.compile(r"^[A-Za-z0-9-]+(?:\[bot\])?$")
 TITLE_PREFIX_RE = re.compile(r"^\s*(?:\[benchmarks?\]|benchmarks?\s*:)\s*", re.IGNORECASE)
 SEMVER_PREFIX_RE = re.compile(r"^v(\d+\.\d+(?:\.\d+)?)\b")
@@ -98,10 +68,6 @@ PAREN_ASIDE_RE = re.compile(r"\s*\([^()]*\)")
 HARDWARE_CELL_MAX = 72   # "ASUS ProArt P16 H7606, RTX Spark N1X, 128 GB (96 GB GPU share)" is 66
 MODEL_CELL_MAX = 64      # model and "(build)" together
 RESULTS_CELL_MAX = 100
-
-
-def clip(text: str) -> str:
-    return text[:FIELD_MAX]
 
 
 def shorten(s: str, max_len: int) -> str:
@@ -118,7 +84,6 @@ def shorten(s: str, max_len: int) -> str:
 
 def drop_asides_if_long(text: str, max_len: int) -> str:
     """Drops parenthetical asides (pack repo, commit) from a field too long for its cell, so no cut lands inside one."""
-    text = clip(text)
     if len(text.strip()) <= max_len:
         return text
     stripped = PAREN_ASIDE_RE.sub("", text).strip()
@@ -129,7 +94,7 @@ def sanitize_cell(text: str, max_len: int = 85) -> str:
     """Returns plain, single-line cell text with uniform typography and escaped delimiters."""
     if not text:
         return ""
-    s = clip(text).strip()
+    s = text.strip()
     if s.lower() in {"_no response_", "no response", "n/a", "-"}:
         return ""
     s = BIDI_CHARS.sub("", s)
@@ -137,14 +102,11 @@ def sanitize_cell(text: str, max_len: int = 85) -> str:
     s = s.replace("<!--", "").replace("-->", "")
     s = MD_IMAGE.sub("", s)
     s = MD_LINK.sub("", s)
-    # Strip links and addresses, then residual Markdown link/image delimiters and code/bold markers. Taking a marker out can join a
-    # link that was cut in two ("www`.example"), so again until nothing changes; each round only shortens the text. A backslash
-    # would undo the escape of a pipe behind it and open another column.
-    before = None
-    while s != before:
-        before = s
-        s = EMAIL_ADDR.sub("", BARE_URL.sub("", s))
-        s = re.sub(r"[\[\]!@`\\]|\*\*|__|<!--|-->", "", s)
+    s = BARE_URL.sub("", s)
+    s = EMAIL_ADDR.sub("", s)
+    # Strip any residual Markdown link/image delimiters and inline code/bold markers.
+    s = re.sub(r"[\[\]!@]", "", s)
+    s = s.replace("`", "").replace("**", "").replace("__", "")
     # Shorten before HTML-escaping so entities (&amp;, &lt;, &gt;) are never sliced in half and max_len counts visible chars.
     s = shorten(re.sub(r"\s+", " ", s).strip(), max_len)
     s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -152,28 +114,9 @@ def sanitize_cell(text: str, max_len: int = 85) -> str:
     return s
 
 
-def without_json_blocks(text: str) -> str:
-    """The text less its fenced JSON objects."""
-    out: list[str] = []
-    fence: list[str] | None = None    # the lines of the open fence
-    for line in text.splitlines():
-        bare = line.strip()
-        if fence is not None:
-            if bare.startswith("```"):
-                out += [] if "".join(fence[1:2]).lstrip().startswith("{") else [*fence, line]
-                fence = None
-            else:
-                fence.append(line)
-        elif bare.lower() in {"```", "```json"}:
-            fence = [line]
-        elif not JSON_ON_FENCE_LINE.match(bare):
-            out.append(line)
-    return "\n".join(out + (fence or []))
-
-
 def first_meaningful_line(section_body: str) -> str:
-    """Extracts the first non-empty summary paragraph/line from a form section, clipped to FIELD_MAX characters."""
-    cleaned = without_json_blocks(section_body).strip()
+    """Extracts the first non-empty summary paragraph/line from a form section."""
+    cleaned = FENCED_BLOCK.sub("", section_body).strip()
     if not cleaned or cleaned.lower() == "_no response_":
         return ""
     lines: list[str] = []
@@ -185,10 +128,10 @@ def first_meaningful_line(section_body: str) -> str:
             continue
         if line.startswith("|") and "---" in line:
             break
-        lines.append(clip(line))
+        lines.append(line)
         if len(" ".join(lines)) >= 140:
             break
-    return clip(" ".join(lines))
+    return " ".join(lines)
 
 
 def parse_sections(body: str) -> dict[str, str]:
@@ -213,106 +156,78 @@ def pick_section(sections: dict[str, str], candidates: tuple[str, ...]) -> str:
     return ""
 
 
-def _number(val, limit: float = 1e6) -> float | None:
-    """The figure a row's field holds: a number (or its text) above 0 and below the limit; anything else is no figure."""
-    if isinstance(val, bool) or not isinstance(val, (int, float, str)):
-        return None
+def _safe_float(val) -> float | None:
     try:
-        num = float(val[:32] if isinstance(val, str) else val)
-    except (ValueError, OverflowError):
+        num = float(val)
+    except (ValueError, TypeError, OverflowError):
         return None
-    return num if math.isfinite(num) and 0 < num < limit else None
+    return num if math.isfinite(num) else None
 
 
-def _text(val) -> str:
-    """The text a row's field holds, "" for anything but a string."""
-    return clip(val).strip() if isinstance(val, str) else ""
-
-
-def is_community_row(obj) -> bool:
-    return isinstance(obj, dict) and bool(_text(obj.get("model"))) and _number(obj.get("decode_tps")) is not None
-
-
-def community_rows(body: str) -> list[dict]:
-    """Every `basalt-bench --community` JSON object in a post, fenced or not, in its order. Quoted lines ("> ") are not the post's."""
-    text = "\n".join(line for line in (body or "").splitlines() if not line.lstrip().startswith(">"))
-    decoder = json.JSONDecoder()
-    rows: list[dict] = []
-    pos = 0
-    for _ in range(MAX_JSON_PROBES):
-        start = JSON_START.search(text, pos)
-        if start is None:
-            break
+def parse_community_json(body: str) -> dict | None:
+    """Extracts an embedded `basalt-bench --community` JSON object (fenced or unfenced) if present."""
+    text = body or ""
+    for match in FENCED_BLOCK.finditer(text):
         try:
-            obj, pos = decoder.raw_decode(text, start.start())
-        except (ValueError, RecursionError):
-            pos = start.start() + 1
+            obj = json.loads(match.group(1))
+        except (json.JSONDecodeError, ValueError, RecursionError, TypeError):
             continue
-        if is_community_row(obj):
-            rows.append(obj)
-    return rows
-
-
-def row_date(obj: dict, posted: str) -> str:
-    """A row's own date, never past the day it was posted, so that no claimed date pins a row above newer ones; "" without one."""
-    date = _text(obj.get("date"))
-    if not DATE_RE.match(date):
-        return ""
-    return min(date, posted) if DATE_RE.match(posted) else date
-
-
-def newest_row(rows: list[dict], posted: str) -> dict | None:
-    """The row with the latest date; of several from one day the last one in the post."""
-    return max(enumerate(rows), key=lambda x: (row_date(x[1], posted), x[0]))[1] if rows else None
-
-
-def row_figures(obj: dict) -> tuple:
-    """What makes two rows the same run: a row copied into a later reply is not a second one."""
-    gpus = obj.get("gpus") if isinstance(obj.get("gpus"), list) else []
-    return (_text(obj.get("model")), _text(obj.get("date")), *(_number(g.get("vram_gib")) for g in gpus[:8] if isinstance(g, dict)),
-            *(_number(obj.get(k)) for k in ("decode_tps", "decode_conv_tps", "decode_struct_tps", "decode_prose_tps",
-                                            "prefill_16k_tps", "prefill_64k_tps")))
-
-
-def row_release(obj: dict) -> str:
-    """The Emerald release a row names; "" for a row from before that field."""
-    release = _text(obj.get("emerald_version"))
-    return release.removeprefix("v") if RELEASE_RE.match(release) else ""
-
-
-def row_hardware(obj: dict) -> str:
-    """The GPUs of a row with their memory, else the CPU."""
-    ram = _number(obj.get("ram_gib"))
-    parts = []
-    for g in (obj["gpus"] if isinstance(obj.get("gpus"), list) else [])[:2]:
-        name = _text(g.get("name")) if isinstance(g, dict) else ""
-        if not name:
+        if isinstance(obj, dict) and "model" in obj and "decode_tps" in obj:
+            return obj
+    decoder = json.JSONDecoder()
+    pos = 0
+    probes = 0
+    while probes < MAX_JSON_PROBES:
+        idx = text.find("{", pos)
+        if idx < 0:
+            break
+        probes += 1
+        try:
+            obj, end = decoder.raw_decode(text, idx)
+        except (json.JSONDecodeError, ValueError, RecursionError, TypeError):
+            pos = idx + 1
             continue
-        vram = _number(g.get("vram_gib"))
-        # Linux rows of an integrated GPU hold the machine's one memory in both fields, Emerald 1.2.0's Windows rows the sum of
-        # the two parts; such a GPU has no PCIe link. That figure is not the GPU's own.
-        kind = "shared memory" if vram == ram and "pcie" not in g else "GPU"
-        size = f", {vram:.1f}".removesuffix(".0") + f" GiB {kind}" if vram is not None else ""
-        parts.append((PAREN_ASIDE_RE.sub("", name).strip() or name) + size)
-    return " + ".join(parts) or _text(obj.get("cpu")) or "Custom setup"
+        if isinstance(obj, dict) and "model" in obj and "decode_tps" in obj:
+            return obj
+        pos = end
+    return None
 
 
 def summarize_community_json(obj: dict) -> tuple[str, str, str, str, str]:
     """Returns (date, hardware, build, model, results) from a basalt-bench --community JSON dict."""
-    ver = SEMVER_PREFIX_RE.sub(r"\1", _text(obj.get("engine_version")))
-    # engine_version is Basalt's: say so. Rows from before emerald_version name no Emerald release; a typed build field can.
-    build = row_release(obj) or (f"Basalt {ver}" if ver else _text(obj.get("commit"))[:7])
+    date = str(obj.get("date") or "")
+    gpus = obj.get("gpus") if isinstance(obj.get("gpus"), list) else []
+    gpu_parts = []
+    for g in gpus[:2]:
+        if isinstance(g, dict) and g.get("name"):
+            vram = f", {g['vram_gib']} GiB GPU" if g.get("vram_gib") else ""
+            gpu_parts.append(f"{g['name']}{vram}")
+    if gpu_parts:
+        hardware = " + ".join(gpu_parts)
+    elif obj.get("cpu"):
+        hardware = str(obj["cpu"])
+    else:
+        hardware = "Custom setup"
+
+    ver = SEMVER_PREFIX_RE.sub(r"\1", str(obj.get("engine_version") or "").strip())
+    commit = str(obj.get("commit") or "").strip()[:7]
+    # The bench records Basalt's version, not Emerald's: say so, since only a typed build field can name the Emerald release.
+    build = f"Basalt {ver}" if ver else commit
+
+    model = str(obj.get("model") or "Unknown")
 
     # All three decode fixtures of the preset, then both prefills, in the order the bench prints them.
-    decode = [(t, _number(obj.get(f"decode_{t}_tps"))) for t in ("conv", "struct", "prose")]
-    parts = [f"{v:.1f} {t}" for t, v in decode if v is not None]
-    overall = _number(obj.get("decode_tps"))
-    if not parts and overall is not None:
-        parts.append(f"{overall:.1f} decode")
-    p16, p64 = _number(obj.get("prefill_16k_tps")), _number(obj.get("prefill_64k_tps"))
+    parts = [f"{obj[f'decode_{t}_tps']} {t}" for t in ("conv", "struct", "prose") if _safe_float(obj.get(f"decode_{t}_tps")) is not None]
+    if not parts and _safe_float(obj.get("decode_tps")) is not None:
+        parts.append(f"{obj['decode_tps']} decode")
+    p16 = _safe_float(obj.get("prefill_16k_tps"))
     if p16 is not None:
-        parts.append(f"{round(p16):,} prefill" + (f" at 16K, {round(p64):,} at 64K" if p64 is not None else ""))
-    return _text(obj.get("date")), row_hardware(obj), build, _text(obj.get("model")) or "Unknown", ", ".join(parts)
+        p64 = _safe_float(obj.get("prefill_64k_tps"))
+        at_64k = f" at 16K, {round(p64):,} at 64K" if p64 is not None else ""
+        parts.append(f"{round(p16):,} prefill{at_64k}")
+    dec = _safe_float(obj.get("decode_tps"))
+    results = ", ".join(parts) or (f"{dec} decode" if dec is not None else "")
+    return date, hardware, build, model, results
 
 
 def combine_model_and_build(model_raw: str, build_raw: str) -> str:
@@ -331,42 +246,19 @@ def combine_model_and_build(model_raw: str, build_raw: str) -> str:
 
 def strip_trailing_unit(speed_text: str) -> str:
     """Removes redundant 'tok/s' clutter inside cells since the column header specifies (tok/s)."""
-    s = re.sub(r"\s*tok/s\b", "", clip(speed_text), flags=re.IGNORECASE)
+    s = re.sub(r"\s*tok/s\b", "", speed_text, flags=re.IGNORECASE)
     return re.sub(r"\s+", " ", s).strip(" ,;")
 
 
-def author_link(node: dict) -> str:
-    login = str((node.get("author") or {}).get("login") or "ghost").strip()
-    if not LOGIN_RE.match(login):
-        login = "ghost"
-    return f"[@{login}](https://github.com/{login})"
-
-
-def source_link(node: dict, number: int) -> str:
-    url = str(node.get("url") or "").strip()
-    return f"[#{number}]({url if GITHUB_URL_RE.match(url) else f'https://github.com/BenGoldfeder17/Emerald/discussions/{number}'})"
-
-
-def last_day(node: dict) -> str:
-    """The day a post got its present text."""
-    return str(node.get("lastEditedAt") or node.get("createdAt") or "")[:10]
-
-
-def names_same_model(typed: str, model: str) -> bool:
-    """True when the typed model field names the row's model: "jesdga/Qwen4-35B-A3B-Basalt NVFP4" and "Qwen4" do Qwen4-35B-A3B."""
-    a, b = (re.sub(r"[^a-z0-9]", "", clip(x).lower()) for x in (typed, model))
-    return b in a or (len(a) >= 4 and a in b)
-
-
 def parse_discussion_node(node: dict) -> dict | None:
-    """Converts the opening post of a GraphQL Discussion node into a benchmark row dict, or None if it is not a benchmark."""
+    """Converts a GraphQL Discussion node into a benchmark row dict, or None if not a benchmark."""
     if not isinstance(node, dict):
         return None
     number = int(node.get("number") or 0)
-    title = clip(str(node.get("title") or "")).strip()
+    title = str(node.get("title") or "").strip()
     body = str(node.get("body") or "")
+    url = str(node.get("url") or "").strip()
     created_at = str(node.get("createdAt") or "")[:10]
-    posted = last_day(node)
 
     cat = node.get("category") or {}
     cat_slug = str(cat.get("slug") or "").lower()
@@ -374,7 +266,7 @@ def parse_discussion_node(node: dict) -> dict | None:
     labels = {str(x.get("name") or "").lower() for x in labels_nodes if isinstance(x, dict)}
 
     sections = parse_sections(body)
-    comm_json = newest_row(community_rows(body), posted)
+    comm_json = parse_community_json(body)
 
     sec_hardware = pick_section(sections, ("hardware & gpu share", "hardware", "setup", "machine", "device"))
     sec_build = pick_section(sections, ("emerald build", "build", "version", "commit"))
@@ -395,80 +287,47 @@ def parse_discussion_node(node: dict) -> dict | None:
     if not is_benchmark:
         return None
 
-    j_hw = j_res = own_date = ""
+    j_date, j_hw, j_build, j_model, j_res = ("", "", "", "", "")
     if comm_json is not None:
-        # The speeds are the newest row's, so the model and the release must be its own too: the typed fields of an old post may
-        # describe an earlier run. They stay where they agree with the row and say more.
-        _, j_hw, j_build, j_model, j_res = summarize_community_json(comm_json)
-        own_date = row_date(comm_json, posted)
-        same = names_same_model(sec_model, j_model)
-        if not same:
-            sec_model = j_model
-        if not sec_build or not same or (row_release(comm_json) and j_build not in sec_build):
-            sec_build = j_build
+        j_date, j_hw, j_build, j_model, j_res = summarize_community_json(comm_json)
 
     clean_title = TITLE_PREFIX_RE.sub("", title).strip()
     # 72 keeps "machine, chip, memory (GPU share)", the field the form asks for; 100 keeps every figure of the posts so far.
     hardware = sanitize_cell(sec_hardware or j_hw or clean_title or "RTX Spark N1X", max_len=HARDWARE_CELL_MAX)
-    raw_results = j_res or sec_results or first_meaningful_line(body) or clean_title
+    model_col = combine_model_and_build(sec_model or j_model, sec_build or j_build)
+    raw_results = sec_results or j_res or first_meaningful_line(body) or clean_title
+    results = sanitize_cell(strip_trailing_unit(raw_results), max_len=RESULTS_CELL_MAX)
 
-    date = own_date or created_at
-    if not own_date and DATE_RE.match(sec_date.strip()):
-        # Never allow a self-reported date past createdAt to pin a thread above newer runs.
-        date = min(sec_date.strip(), created_at) if DATE_RE.match(created_at) else sec_date.strip()
+    date = created_at
+    for candidate_date in (sec_date.strip(), j_date.strip()):
+        if DATE_RE.match(candidate_date):
+            # Never allow a self-reported date past createdAt to pin a thread above newer runs.
+            date = min(candidate_date, created_at) if DATE_RE.match(created_at) else candidate_date
+            break
+    if not DATE_RE.match(date):
+        date = "1970-01-01"
+
+    author_obj = node.get("author") or {}
+    login = str(author_obj.get("login") or "ghost").strip()
+    if not LOGIN_RE.match(login):
+        login = "ghost"
+    author_md = f"[@{login}](https://github.com/{login})"
+
+    if not url.startswith("https://github.com/"):
+        url = f"https://github.com/BenGoldfeder17/Emerald/discussions/{number}"
+    source_md = f"[#{number}]({url})"
+
     return {
         "id": f"discussion-{number}",
         "discussion_number": number,
-        "date": date if DATE_RE.match(date) else "1970-01-01",
+        "date": date,
         "sort_order": 1000 + number,
-        "author_md": author_link(node),
+        "author_md": author_md,
         "hardware": hardware,
-        "model": combine_model_and_build(sec_model, sec_build),
-        "results": sanitize_cell(strip_trailing_unit(raw_results), max_len=RESULTS_CELL_MAX),
-        "source_markdown": source_link(node, number),
+        "model": model_col,
+        "results": results,
+        "source_markdown": source_md,
     }
-
-
-def parse_replies(node: dict) -> list[dict]:
-    """A line for the newest community row of every reply (and answer to a reply) that holds one. Replies the maintainers hid do
-    not count, nor does a row the discussion already holds. The last MAX_REPLY_ROWS of a discussion are kept."""
-    number = int(node.get("number") or 0)
-    seen = {row_figures(r) for r in community_rows(str(node.get("body") or ""))}
-    posts: list[dict] = []
-    for top in ((node.get("comments") or {}).get("nodes")) or []:
-        if isinstance(top, dict):
-            posts += [top, *(x for x in ((top.get("replies") or {}).get("nodes")) or [] if isinstance(x, dict))]
-    lines: list[dict] = []
-    for post in posts:
-        posted = last_day(post)
-        row = None if post.get("isMinimized") else newest_row(community_rows(str(post.get("body") or "")), posted)
-        if row is None or row_figures(row) in seen:
-            continue
-        seen.add(row_figures(row))
-        _, hardware, build, model, results = summarize_community_json(row)
-        date = row_date(row, posted) or posted
-        lines.append(
-            {
-                "id": f"discussion-{number}-reply-{len(lines) + 1}",
-                "discussion_number": number,
-                "date": date if DATE_RE.match(date) else "1970-01-01",
-                "sort_order": 1000 + number,
-                "author_md": author_link(post),
-                "hardware": sanitize_cell(hardware, max_len=HARDWARE_CELL_MAX),
-                "model": combine_model_and_build(model, build),
-                "results": sanitize_cell(results, max_len=RESULTS_CELL_MAX),
-                "source_markdown": source_link(post, number),
-            }
-        )
-    return lines[-MAX_REPLY_ROWS:]
-
-
-def parse_discussion(node: dict) -> list[dict]:
-    """Every line a discussion gives the table: its opening post's, when that is a benchmark, then its replies'."""
-    if not isinstance(node, dict):
-        return []
-    opening = parse_discussion_node(node)
-    return ([opening] if opening else []) + parse_replies(node)
 
 
 def fetch_discussions_graphql(repo: str, token: str) -> list[dict]:
@@ -579,14 +438,10 @@ def main() -> int:
     live_rows: list[dict] = []
     seen_discussion_numbers: set[int] = set()
     for node in discussion_nodes:
-        try:
-            parsed = parse_discussion(node)
-        except Exception as exc:   # one post must not keep every other out of the table
-            print(f"sync_benchmarks: warning: a discussion was left out: {type(exc).__name__}: {str(exc)[:200]}", file=sys.stderr)
-            continue
-        live_rows += parsed
-        # a baseline entry stands in for an opening post only
-        seen_discussion_numbers.update(r["discussion_number"] for r in parsed if r["id"] == f"discussion-{r['discussion_number']}")
+        parsed = parse_discussion_node(node)
+        if parsed is not None:
+            live_rows.append(parsed)
+            seen_discussion_numbers.add(parsed["discussion_number"])
 
     merged: list[dict] = list(live_rows)
     for row in baseline_rows:

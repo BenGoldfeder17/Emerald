@@ -3,7 +3,6 @@
 
 #include "basalt/log.hpp"
 #include "basalt/platform/file.hpp"
-#include "basalt/platform/refused.hpp"
 #include "basalt/platform/system.hpp"
 
 #include <algorithm>
@@ -543,12 +542,11 @@ Read read_parts(const std::vector<Source>& files, const std::vector<Part>& parts
     while ((int) bufs.size() < n_threads) bufs.push_back(std::make_unique<Aligned>(kPiece));
     for (int t = 0; t < n_threads; ++t)
         if (!bufs[(size_t) t]->p) bufs[(size_t) t] = std::make_unique<Aligned>(kPiece);
-    const char* failure = "";   // (a pointer: a thread that fails has nothing to allocate)
     auto fail = [&](const char* why, size_t file) {   // `file`: at fault, SIZE_MAX when none is
         failed = true;
         if (file != SIZE_MAX) fault = true;
         std::lock_guard<std::mutex> lk(emu);
-        failure = why;
+        error = why;
         bad_file = file;
     };
     auto work = [&](int t) {
@@ -578,22 +576,10 @@ Read read_parts(const std::vector<Source>& files, const std::vector<Part>& parts
             got += len;
         }
     };
-    struct Pool {
-        std::vector<std::thread> threads;
-        ~Pool() { join(); }
-        void join() {
-            for (std::thread& t : threads) t.join();
-            threads.clear();
-        }
-    } pool;
-    // the pieces are taken as they come, so a thread the host does not give leaves its share to the others
-    (void) basalt::platform::with_host_memory([&] {
-        pool.threads.reserve((size_t) n_threads - 1);
-        for (int t = 1; t < n_threads; ++t) pool.threads.emplace_back(work, t);
-    });
+    std::vector<std::thread> pool;
+    for (int t = 1; t < n_threads; ++t) pool.emplace_back(work, t);
     work(0);
-    pool.join();
-    if (failed) error = failure;
+    for (auto& t : pool) t.join();
     bytes_read += got;
     return !failed ? Read::kDone : fault ? Read::kFault : Read::kStopped;
 }

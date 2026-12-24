@@ -2,16 +2,8 @@
 `<think>...</think>` reasoning channel, and Qwen3-Coder XML `<tool_call><function=...><parameter=...>` calls."""
 from __future__ import annotations
 
-from serve.models.qwen import Qwen, Renderer
+from serve.models.qwen import Qwen
 from serve.util.text import IM_END
-
-
-# What stands in the thinking of a request with tools whose limit is too short for a thinking of the model's own. Measured on 67
-# raw prompts (47 need a call, temperature 0), the right tools called or none where none is needed: the model's own thinking 64
-# (2 calls missing, 1 too many; 103 tokens a reply), this text 61 (2 and 4; 37 tokens), `<think></think>` 40 (27 and 0).
-OFF_THOUGHT = ("The user is asking for something. I check my tools first: if one of them does it, I need to call it now, before I say "
-               "anything. If the question needs no tool, I can simply answer it.")
-OWN_THOUGHT_ROOM = 128      # a call takes 15 to 50 tokens and the thinking before it about 60
 
 
 class NemotronH(Qwen):
@@ -32,9 +24,6 @@ class NemotronH(Qwen):
     # a tool and 12 that do not: `<think>` right on all 24; `<think></think>` calls on 3 of 12; with a newline after it (as the
     # template writes past calls) it calls on every prompt that needs a tool and on 11 of the 12 that do not.
     tools_need_thinking = True
-    kept_thinking_closes_bare = True    # cut after 16 tokens: 2 of 29 calls missing with the bare close, 9 with the sentence
-    states_schema = True
-    late_system = True                  # the template writes a system turn wherever the conversation holds one
     caps = {
         "supports_tool_calls": True,
         "supports_parallel_tool_calls": True,
@@ -42,16 +31,6 @@ class NemotronH(Qwen):
         "supports_system_role": True,
         "supports_preserve_reasoning": True,
     }
-
-    def template(self, source):
-        return Renderer(source)
-
-    def off_lead(self, tools, begun, room):
-        """Tools offered and a limit below OWN_THOUGHT_ROOM: a stock thought, already closed, so the whole limit is the call's or
-        the answer's. Without tools the template's own `<think></think>` does it; with more room the model thinks."""
-        if tools and not begun and room and 0 < room < OWN_THOUGHT_ROOM:
-            return OFF_THOUGHT + self.reasoning_close, False
-        return None
 
     def template_kwargs(self, kwargs: dict) -> dict:
         out = dict(kwargs)

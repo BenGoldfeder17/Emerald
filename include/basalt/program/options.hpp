@@ -124,13 +124,11 @@ struct CommonOptions {
     bool stop_eos = false;
     /// --ram-reserve-mib: the RAM left free for the rest of the system (platform::ram_reserve); 0 turns the guard off.
     int64_t ram_reserve_mib = model::flag_default::ram_reserve_mib;
-    bool ram_reserve_given = false;    ///< --ram-reserve-mib on the command line (else machine_defaults.hpp may choose)
     std::vector<int64_t> eos_ids;
     /// --gpu, --gpu-mode, --gpu-share: the cards this run uses, what they do together and their shares (gpu_select.hpp);
     /// empty = GPU 0 alone.  --gpu-plan prints the choice and exits.
     std::string gpu, gpu_mode, gpu_share;
     std::string gpu_wait = "auto";   ///< --gpu-wait: auto|spin|yield|block|lazy
-    bool gpu_wait_given = false;     ///< --gpu-wait on the command line (else machine_defaults.hpp may choose)
     basalt::model::GpuCards gpus;      ///< the cards chosen, main first, with their mode and shares (set by cli::select_gpus)
     bool gpu_plan = false;
     /// --plan-reclaim-mib: memory --gpu-plan counts as free on top of the driver's figure, per card (a running server the
@@ -146,7 +144,7 @@ struct CommonOptions {
     /// Speculative decoding with a verify window of this many tokens (the last accepted token and spec-1 drafts);
     /// 0 = plain decode.  `spec_oracle` drafts from a token file (the expected continuation, for the exactness test).
     int spec = model::flag_default::spec;
-    bool spec_given = false;           ///< --spec on the command line, or chosen for this machine (machine_defaults.hpp)
+    bool spec_given = false;           ///< --spec on the command line
     /// The suffix drafter (prompt lookup): when the text being written repeats an earlier stretch of the context (code
     /// edits, quoted input, tool-call JSON) by at least this many tokens, a window may hold what followed it there instead
     /// of the drafter's drafts, where the draft policy expects it to pay (basalt/spec/draft_policy.hpp).  Read by the models
@@ -232,13 +230,10 @@ struct CommonOptions {
     /// --serve: a prompt read from token 0 is also checkpointed at its first turn boundary - the end of the system
     /// prompt, which every chat of the same client shares - when that is at least N tokens (0 = never)
     int64_t prompt_cache_root = model::flag_default::prompt_cache_root;
-    /// --serve: a read of fresh text also checkpoints at up to N points before its turn checkpoint: it stops at the last
-    /// multiples of the model's tail grid (ModelSession::tail_checkpoint_grid, prompt_parts.hpp tail_boundaries) or keeps their
-    /// states on its way (ModelSession::tail_kept); 0 = none
+    /// --serve: a read of fresh text also stops, with a checkpoint, at the last N multiples of the model's tail grid
+    /// (ModelSession::tail_checkpoint_grid) before its turn checkpoint (prompt_parts.hpp tail_boundaries; 0 = none)
     int prompt_cache_tail = model::flag_default::prompt_cache_tail;
     bool prompt_cache_tail_given = false;
-    /// --serve: a model that keeps states on its way also keeps them at the last multiples of N tokens (0 = none)
-    int64_t prompt_cache_every = model::flag_default::prompt_cache_every;
     /// --serve: the token that opens a chat turn (the pack's own, or --turn-token).  The last one in a prompt is where the chat's
     /// history ends and the new assistant turn begins, which is the checkpoint the next request can reuse.
     int64_t turn_token = model::flag_default::turn_token;

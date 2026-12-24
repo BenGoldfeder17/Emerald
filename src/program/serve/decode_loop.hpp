@@ -49,10 +49,7 @@ Flow Request::decode_loop(B& b) {
     bool armed = false;
     basalt::core::WindowParts wp0{}, wp1{};
     WindowRecord rec;
-    // the tokens the reply may hold after this window, its picks up to row `a` taken: max_new, or the count at which one
-    // of them is the last its thinking may write (think_cap.hpp)
-    const auto reply_max = [&](int a, int e0) { return think_cap.reply_cap(outv.data(), e0, a, produced_n, max_new); };
-    while (!cancelled && produced_n < max_new && !think_cap.reached() && !batch_first) {   // (a batch slot's first token comes from the batch window)
+    while (!cancelled && produced_n < max_new && !batch_first) {   // (a batch slot's first token comes from the batch window)
         Host::mark(-1);
         rec = WindowRecord{};   // this window's record, filled at its end
         int T = 1;
@@ -148,7 +145,7 @@ Flow Request::decode_loop(B& b) {
         }
         int emit_a = a;   // last row whose pick is emitted (< e0 if grammar hits a dead end on row e0)
         if (script_guard.on && ppl == nullptr && runtime_.script_vocab) {
-            const int max_emit = e0 + (int) std::max<int64_t>(0, reply_max(a, e0) - produced_n);
+            const int max_emit = e0 + (int) std::max<int64_t>(0, max_new - produced_n);
             if (!script_guard.check_window(
                     runtime_.script_vocab.get(), outv.data(), e0, emit_a, a, max_emit, eos_ids, req_bias,
                     [&](int miss, const std::vector<float>& bias, int32_t& t) {
@@ -182,7 +179,7 @@ Flow Request::decode_loop(B& b) {
             bool first_scan = true;
             while (scan_from <= a) {
                 // Only scan picks this window would actually emit (stopping at max_new or the first EOS).
-                const ReplyRows pre = reply_rows(outv.data(), e0, a, produced_n, reply_max(a, e0), eos_ids, false);
+                const ReplyRows pre = reply_rows(outv.data(), e0, a, produced_n, max_new, eos_ids, false);
                 const int scan_rows = e0 + pre.emit;
                 if (scan_from >= scan_rows) break;
                 const int miss = gguard->scan(outv.data(), scan_rows, scan_from, first_scan);
@@ -212,10 +209,9 @@ Flow Request::decode_loop(B& b) {
                 outv[(size_t) miss] = gtok;
                 emit_a = a = miss;
                 ++grammar_resamples;
-                const int64_t cap = reply_max(miss, e0);
-                const ReplyRows cur_rr = reply_rows(outv.data(), e0, miss, produced_n, cap, eos_ids, false);
+                const ReplyRows cur_rr = reply_rows(outv.data(), e0, miss, produced_n, max_new, eos_ids, false);
                 if (!cont_ok || miss + 1 >= T || window[(size_t) miss + 1] != gtok || cur_rr.ends ||
-                    produced_n + cur_rr.emit >= cap)
+                    produced_n + cur_rr.emit >= max_new)
                     break;
                 a = miss + 1;
                 while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;
@@ -258,11 +254,10 @@ Flow Request::decode_loop(B& b) {
         Host::mark(-1);
         // the picks this window sends and the rows it keeps: a window that ends the reply keeps no row past its
         // last pick, and that pick is the next token, as at any window's end
-        const int64_t most_n = reply_max(emit_a, e0);
-        const ReplyRows rr = reply_rows(outv.data(), e0, emit_a, produced_n, most_n, eos_ids, ppl != nullptr);
+        const ReplyRows rr = reply_rows(outv.data(), e0, emit_a, produced_n, max_new, eos_ids, ppl != nullptr);
         const int keep = grammar_dead ? std::max(e0 + 1, rr.keep) : rr.keep;
         // the draft launches first; the commit, the adaptive round and the output go in its shadow
-        const bool will_draft = !grammar_dead && !rr.ends && produced_n + rr.emit < most_n;
+        const bool will_draft = !grammar_dead && !rr.ends && produced_n + rr.emit < max_new;
         if constexpr (kSpec) b.note_draft_probs(from_sfx, n_neural);
         b.stamp_before_commit();
         if (!hold && !b.commit(keep, runtime_.err, 2)) {
@@ -285,12 +280,11 @@ Flow Request::decode_loop(B& b) {
             if (!hold) tier.after_commit();
             Host::mark(-1);
             const basalt::core::trace::Scope es(basalt::core::trace::Site::emit, &emit_ms_w);
-            for (int i = e0; i <= emit_a && produced_n < most_n && !eos; ++i) {
+            for (int i = e0; i <= emit_a && produced_n < max_new && !eos; ++i) {
                 if (req_logprobs >= 0 && ppl == nullptr) std::printf("P%s\n", lp_fields[(size_t) i].c_str());
                 std::printf("T %d\n", (int) outv[(size_t) i]);
                 basalt::core::progress_beat();
                 ++produced_n;
-                think_cap.note(outv[(size_t) i]);
                 b.on_token(outv[(size_t) i]);
                 eos = ppl == nullptr &&
                       std::find(eos_ids.begin(), eos_ids.end(), (int64_t) outv[(size_t) i]) != eos_ids.end();
@@ -357,7 +351,7 @@ Flow Request::decode_loop(B& b) {
         if (eos) { finish = "stop"; break; }
         if (grammar_dead) { finish = "error"; break; }
         b.shed_low();
-        if (!think_cap.reached() && runtime_.halted()) { finish = "cancel"; break; }
+        if (runtime_.halted()) { finish = "cancel"; break; }
         x = outv[(size_t) keep - 1];
         p += keep;
         b.stamp_loop_end();

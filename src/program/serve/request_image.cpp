@@ -24,7 +24,6 @@ Flow Request::begin_quality_gate(const std::string& base, const std::string& out
     req_temperature = 0.0f;
     req_think_temperature = -1.0f;
     req_think_close = -1;
-    think_cap = ThinkCap{};
     req_ppl_t = std::clamp(req_ppl_t, 1, most_rows);
     return Flow::proceed;
 }

@@ -16,17 +16,12 @@ ROOT = Path(__file__).resolve().parents[2]
 
 # import the server the way the launcher does, then die of the signal a native crash raises
 CRASH = """
-import faulthandler
 import os
 import signal
-import sys
 
 import serve.server
 
-if sys.platform == "win32":
-    faulthandler._read_null()                 # a real access violation: what a native crash raises on Windows
-else:
-    os.kill(os.getpid(), signal.SIGSEGV)
+os.kill(os.getpid(), signal.SIGSEGV)
 """
 
 
@@ -34,10 +29,6 @@ class CrashTraceback(unittest.TestCase):
     def test_a_segfault_after_the_server_is_imported_dumps_a_python_traceback(self):
         proc = subprocess.run([sys.executable, "-c", CRASH], cwd=ROOT, capture_output=True, text=True,
                               timeout=120)
-        if sys.platform == "win32":
-            self.assertEqual(0xC0000005, proc.returncode, proc.stderr)        # STATUS_ACCESS_VIOLATION
-        else:
-            self.assertEqual(-signal.SIGSEGV, proc.returncode, proc.stderr)
-        self.assertIn("Windows fatal exception: access violation" if sys.platform == "win32"
-                      else "Fatal Python error: Segmentation fault", proc.stderr)
+        self.assertEqual(-signal.SIGSEGV, proc.returncode, proc.stderr)
+        self.assertIn("Fatal Python error: Segmentation fault", proc.stderr)
         self.assertIn("<string>", proc.stderr)   # the Python frame that was running, not only the signal name

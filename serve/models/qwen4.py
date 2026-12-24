@@ -190,8 +190,6 @@ class Qwen4(Qwen):
     reasoning_wrap_up = "\n\nI have thought about this long enough; time to give my answer.</think>"
     effort_turn = ""
     marked_controls = MARKED
-    states_schema = True
-    late_system = True                  # the model's encoder writes a system turn wherever the conversation holds one
     video_max_tokens = 12288    # the video processor's own budget (video_preprocessor_config.json's longest_edge)
 
     def template(self, source):

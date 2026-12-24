@@ -88,8 +88,6 @@ public:
     size_t running_bytes() const override;
     basalt::model::Result running_state(int64_t pos, bool save, basalt::core::RunningState& s) override;
     basalt::model::Result running_restored(int64_t pos, const uint8_t* head) override;
-    std::vector<int64_t> tail_kept() const override { return e_.kept_at(b_); }
-    basalt::model::Result tail_state(int64_t pos, basalt::core::RunningState& s) override;
     size_t cells_bytes(int64_t positions) const override;
     bool reuses_restored_cells() const override { return true; }
     size_t cells_capture_bytes(int64_t positions, const basalt::core::ConversationKvReuse* reuse) const override;
@@ -102,7 +100,6 @@ public:
                                               basalt::core::ConversationKvReuse& reuse, size_t* reused_bytes) override;
     basalt::model::Result restore_cells(const std::vector<basalt::core::ConversationKv>& kv, int64_t positions) override;
     bool copies_cells() const override;
-    bool copies_shared_starts() const override { return true; }
     int64_t idle_copy_limit() const override;
     basalt::model::Result copy_idle_end(basalt::model::ModelSession& from, int64_t positions) override;
     bool can_copy_cells_from(const basalt::model::ModelSession& from, int64_t positions) const override;
@@ -121,8 +118,6 @@ public:
                                        basalt::model::ImageGrid& grid) override;
     basalt::model::Result encode_patches(const std::vector<float>& patches, int w, int h, std::vector<float>& rows) override;
     void images_done() override;
-    uint64_t image_weights_held() const override;
-    void image_weights_release() override;
     basalt::model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid,
                                              const basalt::model::PrefillCallbacks&) override;
 

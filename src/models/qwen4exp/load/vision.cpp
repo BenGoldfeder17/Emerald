@@ -144,10 +144,9 @@ int vision(Context& context) {
         ss.ple.scratch = ple_scratch;
     }
 
-    // ---- --vision: the image encoder's tensors found in the pack, its stream and product handle made, and one full-size
-    // encode run in a temporary region on zeros (the product library loads its kernels on first use), all before the
-    // expert cache is sized: afterwards the encoder holds no VRAM until an ENC borrows cache slots. The first picture reads
-    // the weights into page-locked RAM; their room is held through the start, so everything sized in it leaves them that
+    // ---- --vision: the image encoder's weights staged in pinned host memory, its stream and product handle made,
+    // and one full-size encode run in a temporary region (the product library loads its kernels on first use), all
+    // before the expert cache is sized: afterwards the encoder holds no VRAM until an ENC borrows cache slots
     basalt::vision::CudaEncoder vis_enc;
     const int vis_max_tokens = vision_geometry().max_tokens;
     if (o.vision_in_engine && o.serve) {
@@ -155,15 +154,14 @@ int vision(Context& context) {
         std::string verr;
         basalt::vision::Mmproj mp;
         if (context.srcs->vision.empty()) verr = o.model + " has no vision/mmproj section";
-        if (!verr.empty() || !mp.open(context.srcs->vision, verr, "qwen3vl_merger", true) ||
-            !vis_enc.stage_later(mp, context.srcs->vision, "basalt serve", verr) || !vis_enc.create(verr)) {
+        if (!verr.empty() || !mp.open(context.srcs->vision, verr) || !vis_enc.stage(mp, true, verr) || !vis_enc.create(verr)) {
             basalt::log::error("basalt generate", "the image encoder: %s", verr.c_str());
             return 1;
         }
         mp.release();
         void* tmp = nullptr;
         const size_t tmp_bytes = vis_enc.arena_bytes(vis_max_tokens);
-        if (cudaMalloc(&tmp, tmp_bytes) != cudaSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr, /*weights=*/false)) {
+        if (cudaMalloc(&tmp, tmp_bytes) != cudaSuccess || !vis_enc.attach(tmp, tmp_bytes, vis_max_tokens, verr)) {
             basalt::log::error("basalt generate", "the image encoder warm-up: %s", verr.empty() ? "out of device memory" : verr.c_str());
             return 1;
         }
@@ -180,10 +178,8 @@ int vision(Context& context) {
             basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
             return 1;
         }
-        if (!basalt::core::host_plan(vis_enc.weights_bytes()))
-            return fatal_start_error("the image encoder: no RAM for its weights (" + std::to_string(vis_enc.weights_bytes() >> 20) + " MiB)");
-        basalt::log::info("basalt serve", "image encoder ready: %.0f MiB of RAM kept free for its weights, taken at the first "
-                             "picture; an image borrows up to %.2f GiB of expert-cache slots while it is read (%.1f s)",
+        basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
+                             "to %.2f GiB of expert-cache slots while it is read (%.1f s)",
                      (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0,
                      std::chrono::duration<double>(Clock::now() - t0).count());
     }

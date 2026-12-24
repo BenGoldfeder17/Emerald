@@ -829,11 +829,6 @@ class OutputParser(CodeTracker):
             self._reset_scan()
             return out
         thinks = self.state == "reasoning" or (self.state == "content" and self.think_open)
-        if capped and self.schemas and self.state == "content" and not thinks:
-            # an opener still held for the function's name: the cap cut the call before the parser entered it
-            at = self.buf.rfind(self.call_open)
-            if at >= 0 and FUNC_START.startswith(self.buf[at + len(self.call_open):].lstrip()):
-                self.buf = self.buf[:at].rstrip("\n") if self.trim_newlines else self.buf[:at]
         if thinks and self.buf == self.think_close:     # the output ends on a held tag: the thinking's end
             self.buf, self.state, self.think_open = "", "content", False
         if self.buf:

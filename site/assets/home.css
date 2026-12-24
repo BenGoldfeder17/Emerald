@@ -66,7 +66,7 @@
 .since dt + dd { grid-row: 1; } .since dt { grid-row: 1 / span 2; }
 .since dd > span { color: var(--soft); font-size: var(--small); }
 .since dd > b { display: flex; align-items: center; gap: var(--s3); font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.since i { flex: none; height: 20px; width: max(3px, calc((100% - 200px) * var(--to) / var(--max))); background: linear-gradient(90deg, var(--c) calc(100% * var(--from) / var(--to)), color-mix(in srgb, var(--c) 55%, var(--band)) 0); }
+.since i { flex: none; height: 20px; width: calc((100% - 200px) * var(--to) / 900); background: linear-gradient(90deg, var(--c) calc(100% * var(--from) / var(--to)), color-mix(in srgb, var(--c) 55%, var(--band)) 0); }
 .since .was { --c: var(--quiet); } .since .is { --c: var(--data); }
 .since .first i { height: 40px; } .since .first b { font-size: var(--h3); letter-spacing: -.01em; }
 .since__foot { display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: var(--s4) var(--s5); margin-top: var(--s5); }
@@ -117,7 +117,7 @@
 .times { display: grid; gap: var(--s4); }
 .times div { display: grid; grid-template-columns: 1fr auto; gap: var(--s1) var(--s4); }
 .times dd { font-variant-numeric: tabular-nums; }
-.times div::after { content: ""; grid-column: 1 / -1; height: 20px; width: max(2px, calc(100% * var(--v) / var(--max))); background: var(--data); }
+.times div::after { content: ""; grid-column: 1 / -1; height: 20px; width: calc(100% * var(--v) / 9.8); background: var(--data); }
 .second { display: grid; gap: var(--s4); }
 .second div { display: grid; grid-template-columns: 1fr auto; gap: var(--s1) var(--s4); }
 .second dd:last-child { grid-column: 1 / -1; display: grid; gap: 4px; padding-top: 2px; }
@@ -150,7 +150,7 @@
 .where:has([value=muse]:checked) :is(.gpu i:nth-child(-n+19), .ssd i:nth-child(-n+18)),
 .where:has([value=mistral5]:checked) :is(.gpu i:nth-child(-n+32), .ssd i:nth-child(-n+55)),
 .where:has([value=cascade3]:checked) :is(.gpu i:nth-child(-n+20), .ssd i:nth-child(-n+18)) { --c: var(--data); }
-.where:has([value=qwen4]:checked) :is(.gpu i:nth-child(n+24):nth-child(-n+34), .ssd i:nth-child(n+33):nth-child(-n+43)) { --c: var(--mark); }
+.where:has([value=qwen4]:checked) .ssd i:nth-child(n+33):nth-child(-n+43) { --c: var(--mark); }
 
 /* Install */
 .install { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--s7) var(--s8); align-items: start; }
@@ -274,7 +274,7 @@
   .lane pre { flex: none; height: calc(1.6em * 2); margin: var(--s2) 0 var(--s3); padding: 0 var(--s4); font-size: .75rem; }
   .lane__note { padding-inline: var(--s4); }
   .since dd, .since .first dd { grid-template-columns: 48px minmax(0, 1fr); }
-  .since dd > b { flex-direction: column; align-items: start; gap: 2px; padding-bottom: var(--s1); } .since i { width: max(3px, calc(100% * var(--to) / var(--max))); height: 14px; } .since .first i { height: 28px; }
+  .since dd > b { flex-direction: column; align-items: start; gap: 2px; padding-bottom: var(--s1); } .since i { width: calc(100% * var(--to) / 900); height: 14px; } .since .first i { height: 28px; }
   .models > li { grid-template-columns: 1fr; }
   .pass { grid-template-columns: repeat(16, minmax(0, 1fr)); }
   .second .cells { --b: 11px; } .second .cells i { width: 11px; }

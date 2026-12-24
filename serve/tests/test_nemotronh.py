@@ -97,8 +97,8 @@ class NemotronHDialectTest(unittest.TestCase):
     OFF = "<|im_start|>assistant\n<think></think>"
     ON = "<|im_start|>assistant\n<think>"
 
-    def prompt(self, svc, tools, kwargs, force=None, messages=None, max_new=400):
-        ids, thinking, _ = svc.prepare(messages or self.ASK, tools, kwargs, max_new, force=force)
+    def prompt(self, svc, tools, kwargs, force=None, messages=None):
+        ids, thinking, _ = svc.prepare(messages or self.ASK, tools, kwargs, 64, force=force)
         return svc.tok.decode(ids), thinking
 
     def test_thinking_off_differs_from_on_by_the_closing_tag_alone(self):
@@ -119,23 +119,7 @@ class NemotronHDialectTest(unittest.TestCase):
         self.assertEqual(out.getvalue().count("thinking stays on for such requests"), 1)
         # the count of the prompt is the count of the prompt that is generated from
         self.assertEqual(svc.encode_prompt(self.ASK, self.WEATHER, {"enable_thinking": False}),
-                         svc.prepare(self.ASK, self.WEATHER, {"enable_thinking": False}, 400)[0])
-
-    def test_a_short_limit_leaves_no_room_for_a_thinking_of_its_own(self):
-        """A stock thought, closed, stands in the prompt: the whole limit is the call's or the answer's."""
-        from serve.models.nemotronh import OFF_THOUGHT, OWN_THOUGHT_ROOM
-        svc = make_service()
-        off = {"enable_thinking": False}
-        for cap in (1, 40, OWN_THOUGHT_ROOM - 1):
-            text, thinking = self.prompt(svc, self.WEATHER, off, max_new=cap)
-            self.assertTrue(text.endswith(self.ON + OFF_THOUGHT + "</think>"), text[-60:])
-            self.assertFalse(thinking)
-            self.assertTrue(self.prompt(svc, None, off, max_new=cap)[0].endswith(self.OFF))         # no tools: the template's own
-            self.assertTrue(self.prompt(svc, self.WEATHER, {}, max_new=cap)[0].endswith(self.ON))   # thinking on: as asked
-        for cap in (OWN_THOUGHT_ROOM, None, 0):
-            text, thinking = self.prompt(svc, self.WEATHER, off, max_new=cap)
-            self.assertTrue(text.endswith(self.ON))
-            self.assertTrue(thinking)
+                         svc.prepare(self.ASK, self.WEATHER, {"enable_thinking": False}, 64)[0])
 
     def test_thinking_stays_off_without_tools_for_a_forced_call_and_for_a_begun_reply(self):
         svc = make_service()
@@ -154,9 +138,10 @@ class NemotronHDialectTest(unittest.TestCase):
     def test_no_other_dialect_changes_a_request_that_turns_thinking_off(self):
         from serve.models import Dialect
         from serve.models.mistral5 import Mistral5
+        from serve.models.museglimmer import MuseGlimmer
         from serve.models.qwen import Qwen
         from serve.models.qwen4 import Qwen4
-        for dialect in (Dialect, Qwen, Qwen4, Mistral5):         # Muse ends its prompt past the thinking: test_museglimmer_dialect
+        for dialect in (Dialect, Qwen, Qwen4, MuseGlimmer, Mistral5):
             self.assertFalse(dialect.tools_need_thinking)
             svc = make_service()
             svc.dialect = dialect()
@@ -208,13 +193,6 @@ class KeptThinkingBudget(unittest.TestCase):
         r = self.post("/v1/messages", thinking={"type": "disabled", "budget_tokens": 0},
                       tools=[{"name": "w", "input_schema": {"type": "object"}}])
         self.assertIn("text", [c["type"] for c in r["content"]])
-
-    def test_a_thinking_cut_before_a_call_gets_no_word_about_an_answer(self):
-        """The wrap-up sentence ("time to give my answer") made the model answer in place of calling."""
-        for tools, sentence in ({"tools": self.TOOLS, "enable_thinking": False}, False), ({}, True), ({"tools": self.TOOLS}, True):
-            m = self.post("/v1/chat/completions", **tools)["choices"][0]["message"]
-            self.assertEqual("time to give my answer" in m["reasoning_content"], sentence, tools)
-            self.assertTrue(m["content"], tools)
 
     def test_the_servers_budget_holds_and_a_requests_own_limit_too(self):
         self.svc.reasoning_budget_tokens = 100

@@ -42,14 +42,7 @@ Write-Host "The web UI will be at $url/ . Close this window or press Ctrl+C to s
 # Through .NET, in this window: Start-Process takes a folder with [ ] in its name for a pattern, and forgets the exit code.
 $start = New-Object Diagnostics.ProcessStartInfo $exe, ('serve --config "' + $Config.Replace('"', '\"') + '"')
 $start.WorkingDirectory = $root; $start.UseShellExecute = $false
-try { $p = [Diagnostics.Process]::Start($start) }
-catch {
-    $code = $null; for ($x = $_.Exception; $x -ne $null; $x = $x.InnerException) { if ($x -is [ComponentModel.Win32Exception]) { $code = $x.NativeErrorCode } }
-    $sac = Get-SmartAppControl
-    Write-Host "Cannot start: bin\basalt.exe does not start ($($_.Exception.Message))" -ForegroundColor Red
-    if ((Test-Refused $code $null) -or $sac -eq 1) { Write-Host (Get-RefusalAdvice $sac) }
-    Read-Host "Press Enter to close"; exit 1
-}
+$p = [Diagnostics.Process]::Start($start)
 New-Item -ItemType Directory -Force $script:StateDir | Out-Null
 [IO.File]::WriteAllText($script:PidFile, ("{0}|{1}" -f $p.Id, $p.StartTime.ToFileTimeUtc()))
 try { $p.WaitForExit() } finally {
@@ -59,8 +52,4 @@ try { $p.WaitForExit() } finally {
 $asked = Test-Path -LiteralPath $stopFile
 if ($asked) { Remove-Item -LiteralPath $stopFile -Force }
 if ($asked) { Write-Host "Emerald stopped." } else { Write-Host "Emerald stopped (exit code $($p.ExitCode))." }
-if ($p.ExitCode -ne 0 -and -not $asked) {
-    if (Test-Refused $null $p.ExitCode) { Write-Host (Get-RefusalAdvice (Get-SmartAppControl)) }
-    Show-PortHelp $cfgPath      # common.ps1: says nothing unless another program has the port
-    Read-Host "Press Enter to close"
-}
+if ($p.ExitCode -ne 0 -and -not $asked) { Read-Host "Press Enter to close" }

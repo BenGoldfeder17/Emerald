@@ -7,7 +7,6 @@
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/core/diag.hpp"
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -49,7 +48,6 @@ bool Prefill::Run::execute() {
     // the MMQ row table lives in the borrowed cache slots, which the refill after a prompt overwrites with experts:
     // write it again for every prompt (a layout is reused as long as the chunk and the slots are the same)
     if (m.ids_identity != nullptr) mmq::iota(m.ids_identity, m.T * K, m.cs);
-    if (ple_on) ple_buffers();
     // The PLE rows of a chunk are read from the model file on the host (an SSD read per missed row): the chunk
     // after this one is read on a thread while the GPU runs this one, into the other of two buffers.  The rows
     // depend only on the tokens (the two before a position name its n-grams), so this is the same data.
@@ -77,7 +75,6 @@ bool Prefill::Run::execute() {
         if (!chunk.execute()) return false;
         const int flow = chunk.finish();
         if (flow < 0) return false;
-        chunk.keep_done();
         if (flow > 0) break;
     }
     return finish();
@@ -92,7 +89,6 @@ bool Prefill::Run::finish() {
         err = std::string("prefill: ") + cudaGetErrorString(cudaGetLastError());
         return false;
     }
-    for (basalt::ngram::TableLoan::Reading& hold : ple_hold) hold.end();
     // an expert copy that failed on the copy stream surfaces here, not in the next request
     if (const cudaError_t cst = cudaStreamSynchronize(m.copy); cst != cudaSuccess) {
         err = std::string("prefill: expert copy stream: ") + cudaGetErrorString(cst);
@@ -110,38 +106,10 @@ bool Prefill::Run::finish() {
     return true;
 }
 
-// Before a layer: the other sessions' windows, when they are due. The chunk's state is whole here: its rows and the next half's normed
-// rows lie in buffers of this path, and the layers read the experts where they lie. Before the layer that reads the PLE rows the
-// windows also fill the wait for the SSD.
-bool Prefill::Run::Chunk::others_turn(int64_t l) {
-    if (step_i == 0) {   // an expert out of VRAM would be copied in beside the windows: the chunk reads on alone
-        const size_t lo = (size_t) (LB * g.n_expert), hi = (size_t) (LE * g.n_expert);
-        home = m.host_res != nullptr && m.cache != nullptr && std::all_of(m.host_res + lo, m.host_res + hi, [](int32_t s) { return s >= 0; });
-    }
-    if (!home) return true;
-    const auto turn = [&](bool idle) {
-        if (const cudaError_t st = cudaStreamSynchronize(m.cs); st != cudaSuccess) {
-            err = std::string("prefill: ") + cudaGetErrorString(st);
-            return basalt::model::OthersTurn::Failed;
-        }
-        const basalt::model::OthersTurn t = owner.others_turn(idle);
-        if (t == basalt::model::OthersTurn::Failed) err = "a window beside the prompt read failed";
-        return t;
-    };
-    if (l == std::max<int64_t>(LB, 1) && ple_dev == nullptr && ple_pending)
-        while (ple_next.valid() && ple_next.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-            const basalt::model::OthersTurn t = turn(true);
-            if (t == basalt::model::OthersTurn::Failed) return false;
-            if (t == basalt::model::OthersTurn::None) break;
-        }
-    return turn(false) != basalt::model::OthersTurn::Failed;
-}
-
 bool Prefill::Run::Chunk::execute() {
     core::progress_at("reading the prompt (batched): preparing the chunk from token", p0);
     ++owner.stats_.chunks;
     steps = core::loop_steps(g, ss.loop, LB, LE);
-    if (!keep_plan()) return false;
     if (!inputs()) return false;
     if (!start_stream()) return false;
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;
@@ -154,8 +122,6 @@ bool Prefill::Run::Chunk::execute() {
             return false;
         }
         if (owner.should_stop && owner.should_stop()) { err = "cancelled"; return false; }
-        step_i = k;
-        if (owner.others_turn && !others_turn(l)) return false;
         if (!layer(k)) return false;
         if (c0 == 0) {   // this run's first chunk: c0 is the offset within it, pos0 the absolute one
             static const bool per_layer = [] {

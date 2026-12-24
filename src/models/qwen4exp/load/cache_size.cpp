@@ -458,7 +458,6 @@ int cache_size(Context& context) {
         // it is short of the reserve the cache is reopened smaller.
         int failed = 0;
         int zero_reads = 0;
-        bool page_file_asked = false;
         for (int attempt = 0;; ++attempt) {
             bool ok = false;
             {
@@ -468,28 +467,16 @@ int cache_size(Context& context) {
             }
             if (!ok) {
                 // A device allocation can also be charged to the system commit (RAM + page file), so with a small page
-                // file the cache's one big cudaMalloc fails while the VRAM is free.  Where Windows manages the page file it
-                // is asked for more first: the cache's bytes, committed and given back at once, leave a limit that holds
-                // them.  An auto cache then tries three quarters of the size, a few times, instead of stopping the engine.
-                const uint64_t bytes = (uint64_t) cache_bytes();
-                basalt::platform::HostMemory hm;
-                const bool short_of_commit = basalt::platform::host_available_memory(hm) && hm.commit_available < bytes;
-                if (short_of_commit && !page_file_asked) {
-                    page_file_asked = true;
-                    if (basalt::platform::can_commit(bytes)) {
-                        basalt::log::info("basalt generate", "the page file was made larger for the expert cache: trying it again");
-                        --attempt;   // (this pass has written no slots)
-                        continue;
-                    }
-                }
-                const std::string commit = short_of_commit ? basalt::platform::commit_headroom_note() : "";
+                // file the cache's one big cudaMalloc fails while the VRAM is free.  An auto cache then tries three
+                // quarters of the size, a few times, instead of stopping the engine.
+                char commit[96] = "";
                 if (auto_cache && failed < 8 && shrink_to(cache_bytes() / 4 * 3)) {
                     ++failed;
                     basalt::log::warn("basalt generate", "%s%s; trying a smaller expert cache: %d slots", err.c_str(),
-                                 commit.c_str(), o.expert_cache);
+                                 commit, o.expert_cache);
                     continue;
                 }
-                return fatal_start_error(err + commit);
+                return fatal_start_error(err);
             }
             if (!auto_cache || attempt - failed >= 6) break;
             cudaMemset(xcache.device_slot(0), 0, (size_t) xcache.bytes());

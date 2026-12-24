@@ -5,7 +5,6 @@
 // cosine of 0.9999 (tools/museglimmer_video_pool_check.py's bounds). Needs a pack (argument or BASALT_MUSEGLIMMER_PACK)
 // and a GPU; exits 77 without either. The cases follow PierpaoloPernici's Muse Glimmer vision parity test.
 #include "basalt/platform/file.hpp"
-#include "basalt/platform/memory.hpp"
 #include "models/museglimmer/pack.hpp"
 #include "models/museglimmer/vision/encoder.hpp"
 
@@ -141,22 +140,9 @@ int main(int argc, char** argv) {
         bytes = t->bytes;
         return true;
     };
-    if (!enc.stage(g, path, fd, find, err)) return std::fprintf(stderr, "stage: %s\n", err.c_str()), 1;
+    if (!enc.stage(g, fd, find, err)) return std::fprintf(stderr, "stage: %s\n", err.c_str()), 1;
     group_case(enc, g, 224, 112);   // wider than tall
     group_case(enc, g, 112, 336);   // taller than wide
-    {   // the tower's weights in RAM from the first picture on, or read a part at a time where their RAM is not free
-        const Rgb pic = pattern(224, 224);
-        std::vector<float> whole, parts;
-        const bool a = enc.run(pic, nullptr, 1, whole, err);
-        check(a && enc.held_bytes() == enc.weights_bytes(), "the weights stay in RAM after a picture");
-        enc.release();
-        enc.release_weights();
-        const uint64_t reserve = basalt::platform::ram_reserve();
-        basalt::platform::set_ram_reserve(1ull << 50);
-        const bool b = enc.run(pic, nullptr, 1, parts, err);
-        basalt::platform::set_ram_reserve(reserve);
-        check(a && b && enc.held_bytes() == 0 && whole == parts, "without the RAM for them the rows are the same " + err);
-    }
     enc.release();
     basalt::platform::close_fd(fd);
     std::printf("%s\n", failures ? "FAILED" : "all ok");

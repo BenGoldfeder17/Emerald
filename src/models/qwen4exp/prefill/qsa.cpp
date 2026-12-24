@@ -173,12 +173,9 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     // the chunk's appends in three launches instead of one per token (the same end state:
     // the queries below read it only after the whole chunk is appended).
     try {
-        const auto append = [&](int64_t a, int64_t n) {
-            basalt::kernels::native_qsa_indexer_append_batch(m.idx_raw + a * IDXD, n, p0 + a, 0, (const float*) wikn->data,
-                                                             EPS, ib, s, st.max_cells,
-                                                             basalt::kernels::rope_scaling(), m.cs);
-        };
-        if (!in_pieces(kept, T, append, [&](const KeptRow& k) { return keep_indexer(k, st); })) return false;
+        basalt::kernels::native_qsa_indexer_append_batch(m.idx_raw, T, p0, 0, (const float*) wikn->data,
+                                                         EPS, ib, s, st.max_cells,
+                                                         basalt::kernels::rope_scaling(), m.cs);
     } catch (const std::exception& e) {
         // which state this ran on, so a call that names the wrong one says so: the layer, its QSA ordinal, the
         // session's layer range and cells, and the state's own cells.

@@ -68,8 +68,4 @@ void native_ple_postops_batch(const float* key, float* hidden, const float* valu
     if (ple_wide()) ple_2560::native_ple_postops_batch(key, hidden, value, history, w, query_norm, gate, T, stream);
     else ple_2048::native_ple_postops_batch(key, hidden, value, history, w, query_norm, gate, T, stream);
 }
-void native_ple_history(float* history, const float* normalized, int T, void* stream) {
-    if (ple_wide()) ple_2560::native_ple_history(history, normalized, T, stream);
-    else ple_2048::native_ple_history(history, normalized, T, stream);
-}
 } // namespace basalt::kernels

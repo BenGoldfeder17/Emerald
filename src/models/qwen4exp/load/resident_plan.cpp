@@ -2,12 +2,10 @@
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
-#include "basalt/models/qwen4exp/kernels/ple_loan.hpp"
 #include "basalt/ngram/table_copy.hpp"
 #include "basalt/platform/memory.hpp"
 #include "context.hpp"
 #include "pin_plan.hpp"
-#include "basalt/models/qwen4exp/decode/dflash2_checks.hpp"
 #include "ple_place.hpp"
 #include "peer_keep.hpp"
 
@@ -172,17 +170,14 @@ int resident_plan(Context& context) {
     // --serve: free places in the RAM copy take the evicted experts (no exchange buffers)
     const bool adapt_fast_on = o.serve && o.adapt_every > 0 && o.adapt_swaps > 0;
     // ---- the host buffers serving takes at its peak, before the RAM copy reads the free memory: RAM held for the prompt
-    // path's two PLE row buffers at the longest chunk a read takes, a layer split's hand-off buffers at the largest chunk
-    // a prompt may be laid out in, and the solo chain's checkpoints (--prompt-cache, within --checkpoint-pool-mib); the
-    // serve start adds the slots' checkpoints to that pool from the RAM the copy leaves
+    // path's two PLE row buffers and a layer split's hand-off buffers at the largest chunk a prompt may be read in, and
+    // the solo chain's checkpoints (--prompt-cache, within --checkpoint-pool-mib); the serve start adds the slots'
+    // checkpoints to that pool from the RAM the copy leaves
     {
         const int64_t chunk_max = o.prefill_auto ? auto_ceiling : o.prefill_chunk;
         bool ok = true;
         if (o.serve && chunk_max > 0) {
-            const int64_t read_max = o.prefill_auto_fit ? std::min<int64_t>(chunk_max, kMaxAutoChunk) : chunk_max;
-            const size_t rows_b = context.ple_table != nullptr && context.ple_table->is_open()
-                                      ? basalt::prefill::Prefill::ple_host_need(*context.ple_table, read_max) : 0;
-            for (int b = 0; ok && b < 2; ++b) ok = basalt::core::host_plan(rows_b);
+            for (int b = 0; ok && b < 2; ++b) ok = basalt::core::host_plan((size_t) chunk_max * (size_t) g.n_embd * sizeof(float));
             for (size_t i = 0; ok && i < stages.size(); ++i)   // the main card and every stage but the last hand rows on
                 for (int b = 0; ok && b < 2; ++b)
                     ok = basalt::core::host_plan((size_t) chunk_max * (size_t) (g.hc * g.n_embd) * sizeof(float));
@@ -198,14 +193,9 @@ int resident_plan(Context& context) {
                                          " fits fewer than two checkpoints of this model (" +
                                          std::to_string((bytes + (1u << 20) - 1) >> 20) +
                                          " MiB each): raise it, or turn checkpoints off with --prompt-cache 0");
-            // each session's part, and the one a save fills before the least recently used leaves. With every expert on
-            // the card no RAM copy is sized after this: their RAM is only held for the start's decisions, and the serve
-            // start makes the pool's blocks as checkpoints need them
-            const bool no_copy = stages.empty() && o.peer_devices.empty() && expert_total_bytes > 0 &&
-                                 cache_fill_bytes >= expert_total_bytes;
+            // each session's part, and the one a save fills before the least recently used leaves
             for (size_t i = 0; ok && i < parts.size(); ++i)
-                ok = no_copy ? basalt::core::host_plan((size_t) parts[i] * cb.keep)
-                             : basalt::core::CheckpointBytes::allocator_type::reserve(parts[i], cb.keep, &basalt::core::kCheckpointPin);
+                ok = basalt::core::CheckpointBytes::allocator_type::reserve(parts[i], cb.keep, &basalt::core::kCheckpointPin);
         }
         if (!ok) return fatal_start_error("out of host memory for the prompt path's and the checkpoints' buffers");
     }
@@ -262,20 +252,6 @@ int resident_plan(Context& context) {
             basalt::log::info("basalt generate", "%s%s", ple_vram_auto ? "auto " : "", note.c_str());
         }
     }
-    // The block drafter's whole selector codebooks are in locked RAM beside the listed rows on the card.  That saves a
-    // discrete card's memory; on an integrated GPU with memory of its own RAM is the short side, so they go to the card
-    // where every expert, the table and a prompt chunk leave room for them.
-    if (all_experts_vram && o.serve && context.dflash2 != nullptr && context.dflash2->host_codebook_bytes() > 0 &&
-        basalt::core::current_device_integrated() && !basalt::core::current_device_unified_memory()) {
-        size_t fb = 0, tb = 0;
-        if (basalt::core::gpu_mem_info(&fb, &tb) != cudaSuccess) { (void) cudaGetLastError(); fb = 0; }
-        uint64_t left = (uint64_t) fb;
-        if (ple_vram_pending > 0) left = std::min<uint64_t>(left, fb_before_ple - std::min(fb_before_ple, ple_vram_pending));
-        const uint64_t keep = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + (1536ull << 20) +
-                              basalt::prefill::Prefill::bytes_needed(g, ss, 16384);
-        if (basalt::core::dflash2_codebooks_fit(left, context.dflash2->host_codebook_bytes(), keep))
-            context.dflash2->codebooks_to_card();
-    }
     // --ple-file: a table that stays on the SSD is read from a copy in a file of its own where the model file's reads
     // go through the OS file cache (auto), or always from the copy a path names.
     if (context.ple_table != nullptr && context.ple_table->is_open() &&
@@ -283,25 +259,12 @@ int resident_plan(Context& context) {
         (o.ple_file != "auto" || !context.ple_table->reads_bypass_cache())) {
         const std::string copy = o.ple_file == "auto" ? basalt::ngram::table_copy_path(o.model) : o.ple_file;
         basalt::log::info("basalt generate", "checking the n-gram table's copy %s (made once when missing or out of "
-                          "step with the model file: %.1f GiB; another model's copy is compared with it once, and shared "
-                          "when equal)", copy.c_str(),
+                          "step with the model file: %.1f GiB)", copy.c_str(),
                           (double) context.ple_table->table_bytes() / 1073741824.0);
         std::string note;
         if (!context.ple_table->read_from_copy(copy, note, err)) return fatal_start_error(err);
         if (context.ple_table->copy_path().empty()) basalt::log::warn("basalt generate", "%s", note.c_str());
         else basalt::log::info("basalt generate", "%s", note.c_str());
-        // auto: as much of the table as fits goes to GPU memory all the same, for as long as nothing else wants it there
-        // (ple_loan.hpp).  Free memory reads as before, and conversations, prompts and graphs get theirs first.
-        if (ple_vram_auto && basalt::core::current_device_integrated() && !basalt::core::current_device_unified_memory()) {
-            std::string why;
-            basalt::ngram::LoanOptions lo;
-            lo.keep = (uint64_t) std::max<int64_t>(512, o.vram_reserve_mib) << 20;
-            lo.least = lo.keep / 2;
-            if (basalt::kernels::ple_loan_open(*context.ple_table, lo, why))
-                basalt::log::info("basalt generate", "the table is read into GPU memory that is free once the server is ready, and given "
-                                  "back as conversations need it");
-            else basalt::log::info("basalt generate", "the table is not kept in free GPU memory: %s", why.c_str());
-        }
     }
     // Single-GPU all-resident fast path: when every expert sits in VRAM and free VRAM holds own prompt buffers
     // (at least a 4K-token chunk beyond the reserve and late allocations), prompts run in free VRAM with zero

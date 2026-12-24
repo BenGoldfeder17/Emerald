@@ -401,9 +401,7 @@ class StreamingParity(unittest.TestCase):
             f'<atem:invoke name="ping">\n{mg.INVOKE_END}\n{mg.CALLS_END}{mg.EOM}'
             f"{mg.START}assistant to=user{mg.MESSAGE}Done.{mg.EOT}"
         )
-        for tag in mg.FRAMING:          # as the Detokenizer writes the framing tokens
-            text = text.replace(tag, mg.MARK[tag])
-        markers = (mg.M_START, mg.M_MESSAGE, mg.M_EOM, mg.M_EOT, mg.CALLS, mg.CALLS_END,
+        markers = (mg.START, mg.MESSAGE, mg.EOM, mg.EOT, mg.CALLS, mg.CALLS_END,
                    "<atem:invoke", mg.INVOKE_END, "<atem:parameter", mg.PARAM_END)
         for stream_tools in (True, False):
             res = self.assert_chunk_parity(

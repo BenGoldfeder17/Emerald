@@ -6,7 +6,7 @@ import threading
 import time
 
 from serve.engine.mock import Engine
-from serve.frontend import ChatTemplate
+from serve.frontend import LITERAL_TAGS, ChatTemplate
 from serve.prompt import CTX_SLACK
 from serve.util.logbuf import LogBuffer
 from serve.security import LOOPBACK_NAMES
@@ -28,12 +28,10 @@ EFFORT_TEXT = {"low": "Reasoning effort is set to low. Keep your thinking brief 
 REASONING_CLOSE = "\n</think>\n\n"
 REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
 # Automatic answer room: thinking leaves the answer max(512, cap // 4) tokens, at most half the cap; a cap below
-# ANSWER_ROOM_MIN_CAP is too small to split and is left as it is; where the request had turned the thinking off and the
-# model thinks all the same, the thinking gets a quarter of it.
+# ANSWER_ROOM_MIN_CAP is too small to split and is left as it is.
 GREEDY_DROPS = ("presence_penalty", "frequency_penalty", "repetition_penalty", "penalty_last_n")  # defaults a greedy request skips
 ANSWER_ROOM_MIN_CAP = 32
 ANSWER_RESERVE_MIN = 512
-# An engine without think_cap= (and a close the parser reads otherwise than the engine) is stopped from here, late:
 # tokens a budget wrap that stops the engine softly may keep past the budget: half the room left, at most the rest of a
 # lone request's 64-token window and the one already running; with less than the minimum the wrap stops on the budget
 WRAP_SOFT_MIN, WRAP_SOFT_MAX = 32, 128
@@ -229,10 +227,10 @@ class ServiceCore:
         return row
 
     def _think_close_tag(self) -> str:
-        return self.dialect.thinking_end or (self.dialect.reasoning_close or "").strip() or "</think>"
+        return (self.dialect.reasoning_close or "").strip() or "</think>"
 
     def think_close_id(self) -> int:
-        """The token id that closes a thinking block (`dialect.thinking_end` or `reasoning_close`, default `</think>`)."""
+        """The token id that closes a thinking block (`dialect.reasoning_close`, default `</think>`)."""
         tag = self._think_close_tag()
         ids = self.tok.encode(tag, parse_special=True)
         if not ids:
@@ -263,7 +261,7 @@ class ServiceCore:
                 ids = self.tok.encode(tag, parse_special=True)
                 if len(ids) != 1 or ids == self.tok.encode(tag, parse_special=False):
                     raise ValueError(f"the tokenizer has no control token {tag}, which this model's replies are read by")
-                marks[ids[0]] = self.dialect.control_mark(tag)
+                marks[ids[0]] = LITERAL_TAGS[tag]
             self._marks = marks
         return self._marks
 
@@ -509,15 +507,14 @@ class ServiceCore:
         """The tokens of a thinking reply's cap `max_new` kept for its answer (0: none)."""
         if self.answer_room == "auto":
             if max_new < ANSWER_ROOM_MIN_CAP:
-                return max_new - max(1, max_new // 4) if getattr(self.request_ctx, "off_thinks", False) else 0
+                return 0
             return min(max(ANSWER_RESERVE_MIN, max_new // 4), max_new // 2)
         if self.answer_room > 0:
             return min(self.answer_room, max_new - 1)          # thinking keeps at least one token
         return 0
 
     def wrap_up_text(self) -> str:
-        kept = self.dialect.kept_thinking_closes_bare and getattr(self.request_ctx, "thinking_kept", False)
-        return "" if kept or self.reasoning_wrap_up_mode == "bare" else self.dialect.reasoning_wrap_up
+        return "" if self.reasoning_wrap_up_mode == "bare" else self.dialect.reasoning_wrap_up
 
     def wrap_up_cost(self) -> int:
         """The tokens of the wrap-up the server writes when thinking reaches its budget."""

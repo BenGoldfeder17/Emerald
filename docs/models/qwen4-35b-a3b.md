@@ -68,13 +68,6 @@ close a call, so the same characters written as ordinary text (prose about tool 
 offers no tools (including `tool_choice: "none"`), even a call written with control tokens stays in the reasoning or
 answer as text. With tools enabled, a call written inside the thinking runs when the thinking ends on it.
 If the thinking continues after the call, the call stays in the reasoning as text.
-The encoder has no place for the schema of a `json_schema` response format, so the server ends the system message with it, in
-the words of Muse Glimmer's template. On ten short texts with five schemas whose descriptions carry units, formats and codes
-(N1X, temperature 0), all 50 values were as described, and 10 of 50 with the schema enforced but not stated (thinking off: 49 and 8).
-A system message after the first is a system turn in its place, as the encoder writes it. Of 48 replies (12 conversations whose
-instructions change, before or after the last question, with thinking and without; N1X, temperature 0), 37 followed the change as a
-system turn, 32 as a user turn, and 26 as a system turn that begins with "System message from the operator:". Those that did not
-mostly kept to a first system message that said otherwise.
 Generation stops on both `<|im_end|>` and `<|endoftext|>`. Sampling defaults are
 the checkpoint's `generation_config.json` (temperature
 1.0, top-p 0.95, top-k 20); request fields win.
@@ -86,7 +79,7 @@ For a separate reasoning channel, try `"low"` and validate the answer before par
 ## Images and video
 
 Images need `--vision dynamic` (`basalt serve` starts with vision off): the encoder borrows expert-cache slots for the size of the image it reads, so it holds no
-VRAM between images. The first picture reads its weights (0.8 GiB) into RAM ([when they leave it](../running.md#vision---vision)). If too few expert-cache slots are available, the encoder can first reclaim spare KV backing while preserving resident tokens and active decode windows. The encode still needs enough spare memory to fit. The same mode works on a layer split: the encoder takes its slots from the main card's cache and gives them back before a window reads, and the picture's rows go across both cards. Images take up to 16,384 merged tokens (the processor's `longest_edge`, 16,777,216 pixels), at least 64.
+VRAM between images. If too few expert-cache slots are available, the encoder can first reclaim spare KV backing while preserving resident tokens and active decode windows. The encode still needs enough spare memory to fit. The same mode works on a layer split: the encoder takes its slots from the main card's cache and gives them back before a window reads, and the picture's rows go across both cards. Images take up to 16,384 merged tokens (the processor's `longest_edge`, 16,777,216 pixels), at least 64.
 A video takes up to 12,288 merged tokens over all its frames by default (the video processor's own budget), sampled at 2
 frames a second; `--video-max-tokens` sets another budget, up to 262,144. Qwen's long-video setting (`longest_edge`
 469,762,048, about 224k video tokens) is `--video-max-tokens 229376` with a context to hold it.
@@ -98,10 +91,10 @@ Given on the command line or in a config file ([configuration](../configuration/
 | Setting | What it does here |
 | --- | --- |
 | `--ple-io direct` or `ram` | `direct` (the default) reads the n-gram table's rows from the SSD, so it takes no RAM of its own; `ram` locks the table in RAM at start and reads its rows faster. A rotational disk needs `ram`. |
-| `--ple-file` | Where a table on the SSD is read from. `auto` (the default): on Windows, which reads a file the engine maps only through its file cache, from a copy of the table beside the model (`<model>.ngram`, 10.7 GiB, made at the first start and again when the model file changes), read around the cache; elsewhere from the model file. `off`: the model file. On the RTX Spark laptop, text seen for the first time reads 21–34% faster and is written 4–5% faster than from the model file, with the same output; the first start takes about 5 s more. The NVFP4 pack and its abliterated variant hold the same table: in one folder they share one copy, see [the table's copy](#the-tables-copy). |
+| `--ple-file` | Where a table on the SSD is read from. `auto` (the default): on Windows, which reads a file the engine maps only through its file cache, from a copy of the table beside the model (`<model>.ngram`, 10.7 GiB, made at the first start and again when the model file changes), read around the cache; elsewhere from the model file. `off`: the model file. On the RTX Spark laptop, text seen for the first time reads 21–34% faster and is written 4–5% faster than from the model file, with the same output; the first start takes about 5 s more. |
 | `--kv` | `fp16` (default), `int8` (recommended) or `nvfp4` (7.0 KB a token against int8's 11.8; opt-in, [KV cache](#kv-cache-formats)). `k8v4` and `k8v5` are accepted as on Flash-Next and are not measured on this model. |
 | `--max-context` | Default 8,192, up to 1,048,576. |
-| `--drafter`, `--spec` | `dflash2` (the default) or `mtp`; `--spec` default 8 (64 when served with DFlash 2 on an integrated GPU under Windows), `0` turns drafting off ([drafting](#drafting)). |
+| `--drafter`, `--spec` | `dflash2` (the default) or `mtp`; `--spec` default 8, `0` turns drafting off ([drafting](#drafting)). |
 | `--max-running` | The most requests that run at once, 1 to 64, default 1 (continuous batching: every slot's cells and state come from the KV pool; the batch windows are sized for N). |
 | `gpu`, `gpu-mode`, `gpu-share` | Cards and what they do together: `peer` and `split` as on Flash-Next, and the server's `pool` (one engine per card). One card by default. |
 | `--vision`, `--video-max-tokens` | Images and video ([images and video](#images-and-video)). |
@@ -109,17 +102,6 @@ Given on the command line or in a config file ([configuration](../configuration/
 ```sh
 bin/basalt serve Qwen4-35B-A3B-NVFP4.basalt --kv int8 --max-context 262144 --ple-io ram --vision dynamic
 ```
-
-### The table's copy
-
-`<model>.ngram` is tied to its model file by size and write time, and a spread of its pages is compared with the model file at every start.
-The published NVFP4 pack and the abliterated variant hold the same table, and models of one folder with the same table share one copy (10.7 GiB instead of 21.5):
-
-- At its first start beside the other model's copy, a model compares every row of that copy with its own table. When all are equal, its `.ngram` becomes another name (a hard link) of
-  the same file. A copy of its own from an earlier version gives way, and its space is free again. One different bit keeps the two apart.
-- `<model>.ngram.same` beside it notes what was compared, so later starts neither compare nor copy again. A model file that changes is compared again, and gets a copy of its own if its table is another one.
-- Explorer shows the full size for both names; the disk holds the bytes once. Either model can be deleted with its `.ngram` while the other one keeps working, even while it runs.
-- A volume without hard links (exFAT) keeps one copy for each model.
 
 ## Memory and cards
 
@@ -156,36 +138,9 @@ The index costs eight bytes per slot. Row storage grows in blocks of up to 4096 
 Each group of eight slots evicts its least recently used row. Eviction reuses storage and closing the reader
 releases it. Set the limit to zero to skip caching.
 
-## Reads: the n-gram table and tail checkpoints
-
-- **Free GPU memory holds the table meanwhile** (RTX Spark laptop, `--ple-io auto` with the table on the SSD): once the server
-  is ready, the table is read into the GPU memory nothing else uses, in some seconds and beside the first requests, so new text
-  needs no SSD read. As soon as a conversation, a prompt or a graph takes memory, the table gives it back in pieces of 64 MiB
-  and the rows of those pieces come from the SSD again; when memory is free for a while they return. The table is filled while `--vram-reserve-mib` stays free
-  beside it, and a take may use half of that before the table gives any back. When other programs take 256 MiB or more, the table
-  makes 2 GiB free beside the reserve, or as much as they took if that is more, and takes nothing back for five minutes; it looks twice a second, so what a program takes at once
-  beyond the free memory lands in Windows' RAM first. `POST /v1/vram` ([running](../running.md#lending-vram-post-v1vram)) takes the table's part before any expert's.
-  The engine's log reports free memory as if the table were not there, and the text is the same wherever a row comes from.
-  `nvidia-smi` shows up to 10.7 GiB more in use. Windows counts GPU memory against RAM plus page file: the table leaves 8 GiB of that
-  free for other programs, for which a page file Windows manages can grow, and where it cannot, pieces go back when less than 7 GiB are left.
-  What the engine itself needs of it comes from the table as well. After five minutes without a request the whole table goes back, and it
-  returns with the next request. `--ple-io direct` turns all this off.
-- **RAM for reading prompts:** the rows of the n-gram table pass through two page-locked buffers as the table stores them,
-  72 bytes a row, and are decoded on the card. The buffers hold the longest chunk of a read: 36 MiB in all where chunks
-  are 16,384 tokens, as on one card that holds every expert (2 MiB more where free GPU memory holds the table meanwhile), and
-  0.25 MiB with `--ple-io vram`.
-- **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): a read of 2,048 or more new tokens keeps the running state
-  256 tokens before its turn's end, and from 8,192 new tokens also 2,048 before it, for a longer question. Another chat with the same
-  document then reads only what follows the deepest one it shares. For that the first chat's question after the document may have up
-  to about 2,000 tokens, or about 240 when the message is shorter than 8,192; behind a longer question the document is read again.
-  The read does not stop at these points and gives the same bits as without them; without free memory on the card it keeps none. `--prompt-cache-every N` (off by default) also keeps the states at the last four
-  multiples of N tokens in a long message, for a prompt that changes further up. Each is 63 MiB, in the checkpoint pool
-  and in a copy of the conversation in RAM or on disk. A full pool gives up the farther ones first, then turns older than a chat's
-  last two, then the nearer ones. On one card only.
-
 ## Drafting
 
-On by default (`--spec` default 8, 64 when served with DFlash 2 on an integrated GPU under Windows; `--spec 0` turns it off): with the pack's DFlash 2 block drafter when it has
+On by default (`--spec` default 8; `--spec 0` turns it off): with the pack's DFlash 2 block drafter when it has
 one (below), else with its MTP drafter. Greedy output is bitwise the same
 with drafting on or off. The converter gives the drafter a draft vocabulary (`data/draft-vocab/qwen4-mtp.txt`, the
 `mtp/draft_vocab` section): its draft steps score those tokens' head rows, plus the conversation's own tokens that the list
@@ -201,7 +156,8 @@ and their 1,024 context rows. A drafter whose head scores the whole vocabulary (
 the MTP's whole-head diagnostic modes) refuses the flag. Each draft step reads one head row per listed token, so a
 shorter base tier makes the steps cheaper; tokens it lacks are proposed only from the context rows. Greedy output is
 the same with any list. Exactly sampled output keeps the model's distribution, but a seeded reply can differ, since the
-drafts decide which draws are made.
+drafts decide which draws are made. Under `--relaxed-drafting` the list changes which drafts can be kept, so no
+equivalence holds.
 
 `--mtp-window` limits MTP attention to the last N cells (default 32768, or 0 for every cell). A window shorter than the
 configured context can keep the draft KV in a GPU ring backed by pinned host RAM, independent of the target's
@@ -233,13 +189,9 @@ It reads five target layers, each as the next layer's block input (the hyper-con
 causal block of 7 tokens in one pass, its selector picking the path through the target head's top 16 candidates. With
 the pack's draft vocabulary its head scores the list's base tokens and 1,024 context rows (the tokens the list lacks
 that the conversations used: each draft's anchor, a prompt's latest 768) instead of every row, and its selector holds the
-listed tokens' rows on the card: the whole codebooks stay in 242.5 MiB of pinned host memory, read for the other tokens (the same
-values, so the same drafts). On a laptop GPU with memory of its own they move to the card at the start of the server, when
-every expert is there and it has room. It is
+listed tokens' rows on the card: the whole codebooks stay in pinned host memory, read for the other tokens (the same
+values, so the same drafts). It is
 much faster than the MTP on structured output (nearly every draft kept, over 7 tokens a window) and a little slower on prose.
-
-With `--drafter mtp` a wide `--spec` widens the prompt-lookup windows as it does with DFlash 2. On an RTX Spark N1X laptop with `"spec": 64`
-new text ran at 202 to 209 tok/s and a file rewrite at 847, against 215 to 221 and 815 with DFlash 2 (one run each, with 4 slots). The text is the same.
 
 ## Looped adapter (experimental)
 

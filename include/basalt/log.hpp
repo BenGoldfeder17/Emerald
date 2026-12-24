@@ -14,7 +14,6 @@
 
 #include <cstdarg>
 #include <cstdio>
-#include <new>
 #include <string>
 #include <utility>
 
@@ -74,17 +73,7 @@ inline std::string render(Level level, const char* tag, const char* fmt, ...) {
 }
 
 inline void emit_v(Level level, const char* tag, const char* fmt, std::va_list ap) {
-    std::va_list again;
-    va_copy(again, ap);
-    try {
-        detail::write_all(render_v(level, tag, fmt, ap));
-    } catch (const std::bad_alloc&) {   // no memory for the line: it goes out in pieces, and nothing fails for it
-        std::fprintf(stderr, "%s: %s", tag, level == Level::warning ? "warning: " : level == Level::error ? "error: " : "");
-        std::vfprintf(stderr, fmt, again);
-        std::fputc('\n', stderr);
-        std::fflush(stderr);
-    }
-    va_end(again);
+    detail::write_all(render_v(level, tag, fmt, ap));
 }
 
 inline void info(const char* tag, const char* fmt, ...) BASALT_PRINTF_FORMAT(2, 3);

@@ -346,7 +346,7 @@ if(NOT _iq_python STREQUAL "")
   basalt_cpu_test(NAME convert_tests COMMAND ${_iq_python} -m unittest discover -s tools/convert -p "test_*.py"
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
   # keep OpenBLAS single-threaded so concurrent CTest jobs do not oversubscribe CPU cores
-  set_tests_properties(convert_tests PROPERTIES ENVIRONMENT "OPENBLAS_NUM_THREADS=1" TIMEOUT 600)
+  set_tests_properties(convert_tests PROPERTIES ENVIRONMENT "OPENBLAS_NUM_THREADS=1" TIMEOUT 300)
   # the v1 -> v2 file migration on a tiny file
   basalt_cpu_test(NAME migration_tests COMMAND ${_iq_python} -m unittest discover -s tools/migrations -p "test_*.py"
            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
@@ -735,12 +735,6 @@ basalt_gpu_test(NAME qsa_verify_attn_parity COMMAND qsa_verify_attn_parity 0)
 add_executable(ple_dev_parity tests/models/qwen4exp/kernels/ple_dev_parity.cpp)
 target_include_directories(ple_dev_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(ple_dev_parity PRIVATE model_qwen4exp_kernels model_file ${_gpu_runtime_target})
-# a prompt chunk that keeps running states on its way writes the rows of one that keeps none
-add_executable(kept_state_parity tests/models/qwen4exp/prefill/kept_state_parity.cpp)
-target_include_directories(kept_state_parity PRIVATE src ${_gpu_include_directories})
-target_link_libraries(kept_state_parity PRIVATE model_qwen4exp_kernels kernels ${_gpu_runtime_target})
-basalt_gpu_test(NAME kept_state_parity COMMAND kept_state_parity)
-set_tests_properties(kept_state_parity PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(ple_win_parity tests/models/qwen4exp/kernels/ple_win_parity.cpp)
 target_include_directories(ple_win_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(ple_win_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})

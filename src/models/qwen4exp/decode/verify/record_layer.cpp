@@ -81,7 +81,7 @@ bool Verifier::WindowRecorder::pre(size_t k) {
             } else if (v_.ar_on() || dm) {
                 wait_flag_ge(v_.m_flag_, 1, cs);
             }
-            v_.ple_copy_rows(T, cs);
+            copy_from_mapped(v_.ple_, v_.m_ple_, (int64_t) T * N, cs);
         }
         // the rows' write, post-ops, history advance and snapshots in two launches, the value projection on the side
         // stream beside the key's

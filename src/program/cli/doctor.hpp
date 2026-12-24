@@ -16,21 +16,9 @@ struct Finding {
     std::string id = {};
 };
 
-/// The oldest NVIDIA driver release this build runs on: BASALT_MIN_DRIVER, which cmake/doctor.cmake sets for the platform
-/// ("616.41" on Windows on Arm). `basalt doctor --json` gives it as driver.min. The installer, which has to know it
-/// before basalt.exe has run, keeps a copy in installer/common.ps1; tools/test_driver_minimum.py holds the two equal.
-constexpr const char* kNeedDriver = BASALT_MIN_DRIVER;
-
-/// Whether driver release `installed` comes before `least`, part by part as numbers ("616.05" is before "616.41").
-/// False when either is no release number: a driver that cannot be compared is not called old.
-bool driver_older_than(const std::string& installed, const std::string& least);
-
 /// The driver's CUDA version (cudaDriverGetVersion's 1000 * major + 10 * minor; 0 with no driver) against `need_major`,
 /// the CUDA major this build's runtime is. `driver_name` is the driver's own version ("610.57.04"), empty when unknown.
-/// `need_release` is the least driver release: a driver below it is a problem even when its CUDA would do, and every
-/// problem names it.
-Finding check_driver(int driver_cuda, const std::string& driver_name, int need_major,
-                     const std::string& need_release = kNeedDriver);
+Finding check_driver(int driver_cuda, const std::string& driver_name, int need_major);
 
 /// The cards the process sees (`known` false when they could not be listed), against this build's compute capability.
 struct DoctorCard {
@@ -46,7 +34,6 @@ struct MachineReport {
     bool queried = true;                ///< false when the checks skip the machine (the mock engine)
     int driver_cuda = 0;                ///< as check_driver reads it
     std::string driver_name;
-    std::string driver_min = kNeedDriver;   ///< the release check_driver compares with
     bool cards_known = false;
     std::vector<DoctorCard> cards;
     bool cublas_loaded = false;
@@ -58,11 +45,6 @@ struct MachineReport {
 /// A warning when the RAM this process can get is below `kRamWarnMib`; no problem either way. 0 available = unknown.
 constexpr unsigned long long kRamWarnMib = 8192;
 Finding check_ram(unsigned long long total_mib, unsigned long long available_mib);
-
-/// Video input's FFmpeg libraries: `version` ("FFmpeg 8 (libavformat 62.3.100)") and `path`, empty when they did
-/// not load (`why` then says why). Missing FFmpeg is neither a problem nor a warning: most
-/// installations read no video, and images and text work without it.
-Finding check_video(const std::string& version, const std::string& path, const std::string& why);
 
 /// The report as one JSON object: {"driver", "gpus", "cuda", "ram", "checks"}; see docs/configuration/doctor-json.md.
 std::string machine_json(const MachineReport& r);

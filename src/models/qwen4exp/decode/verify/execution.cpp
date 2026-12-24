@@ -159,15 +159,6 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         }
         ss.ple.table->prefetch_batch(ple_rows, (size_t) T);
     }
-    struct Launched {   // the table may move again after this function, however it ends: the window is launched then, or never
-        basalt::ngram::TableLoan::Reading& hold;
-        ~Launched() { hold.launched(); }
-    } launched{ple_hold_};
-    ple_done_ = do_ple && ple_on_card(ple_rows, T, T);
-    if (ple_done_) {   // no row to wait for: the window finds its flags up instead of waiting for the launch to return
-        if (ar_on()) ar_handoff();
-        else if (ple_side_[ar_off_ ? 1 : 0][T] || lb_ == 1) *(volatile uint32_t*) (h_flag_ + 8) = 1;
-    }
     std::atomic_thread_fence(std::memory_order_seq_cst);
     gm.mark(12);
     const bool tail = tail_on() && T <= dm_rows_;   // the graph launched below runs the device-planned tail, for windows it holds
@@ -256,22 +247,22 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     fl_.early_sample = early_sample;
     fl_.probe = probe;
     if (ar_on()) {
-        if (do_ple && !ple_done_) {
+        if (do_ple) {
             const Clock::time_point tp = Clock::now();
-            if (!ple_fetch(ple_rows, T, T, err)) {
+            if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
                 release_gpu_waits(5000);
                 (void) peer_released();
                 return false;
             }
             ms_host += ms_since(tp);
         }
-        if (!ple_done_) ar_handoff();
+        ar_handoff();
     } else {
     // the side branch of layer 1's PLE projections (and a stage starting at layer 1) waits for the rows alone
     const bool ple_early = (ple_side_[ar_off_ ? 1 : 0][T] || lb_ == 1) && do_ple;
-    if (ple_early && !ple_done_) {
+    if (ple_early) {
         const Clock::time_point tp = Clock::now();
-        if (!ple_fetch(ple_rows, T, T, err)) {
+        if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
             release_gpu_waits(5000);
             (void) peer_released();
             return false;
@@ -376,7 +367,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         // MtpDrafter::draft and Layer 0's attention + router + expert execution!
         if (k == 0 && do_ple && !ple_early) {
             const Clock::time_point tp = Clock::now();
-            if (!ple_fetch(ple_rows, T, T, err)) {
+            if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
                 release_gpu_waits(5000);
                 (void) peer_released();
                 return -1;
@@ -386,7 +377,6 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             ms_host += ms_since(tp);
         }
         *flag = want;
-        ple_hold_.launched();
         if (tail_on() && T <= dm_rows_ && dm_->warm != nullptr && k + 1 < steps) {   // the next step's layer's warm-up
             const int64_t nl = step_layer_[(size_t) k + 1];
             CpuWarm& w = *dm_->warm;
@@ -464,7 +454,6 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
     // outlives the process - which could leave the GPU in a lost state.  The wait itself stays a blocking sync: polling
     // with cudaStreamQuery here would cost decode time (a core calling the driver beside the expert workers).
     const cudaError_t se = basalt::core::stream_sync(cs_, lazy_solo_[(size_t) std::clamp(T, 0, 64)]);
-    if (se == cudaSuccess) ple_hold_.end();
     gm.mark(-1);
     const bool dm_ok = dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;

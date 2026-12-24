@@ -39,7 +39,6 @@ constexpr double kDecay = 0.97;       // lookup counts: older windows fade
 constexpr double kPriorQ[DraftPolicy::kBuckets] = {0.75, 0.88, 0.93, 0.96};
 constexpr double kPriorN = 4.0;
 constexpr int kProbes = 3;       // a lookup window size is tried this often before its guessed cost can veto it
-constexpr double kProbeTrust = 0.95;   // the lookup rate at which that holds even while a narrower lookup window pays
 // Stated chances: the bins' upper edges. A confidence head is best near 1, where long windows are decided, so the bins
 // are finest there. Each bin starts from the stated chance, worth kChancePriorN tested drafts.
 constexpr float kChanceEdge[] = {0.3f, 0.5f, 0.7f, 0.8f, 0.9f, 0.95f, 0.98f, 0.995f};
@@ -98,9 +97,9 @@ double DraftPolicy::best_rate() const {
     return hi;
 }
 
-double DraftPolicy::lookup_rate(int match, const LookupTrust& trust) {
-    const size_t b = (size_t) bucket(match);
-    return (trust.ok[b] + kPriorN * kPriorQ[b]) / (trust.ok[b] + trust.bad[b] + kPriorN);
+double DraftPolicy::lookup_rate(int match) const {
+    const int b = bucket(match);
+    return (ok_[b] + kPriorN * kPriorQ[b]) / (ok_[b] + bad_[b] + kPriorN);
 }
 
 bool DraftPolicy::recent(int t) const { return base_n_[t] > 0 && round_ - seen_[t] <= kStale; }
@@ -143,21 +142,21 @@ double DraftPolicy::mtp_tokens(int t) const {
     return 1.0 + 0.7 * (t - 1);       // before any MTP window of this size: a typical acceptance
 }
 
-DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match, const LookupTrust& trust) const {
+DraftPolicy::Pick DraftPolicy::choose(int t_mtp, int lookup_k, int match) const {
     const int t = std::clamp(t_mtp, 1, max_t_);
     if (lookup_k <= 0) {
         Pick p;
         p.t = t;
         return p;
     }
-    return lookup_over(t, mtp_tokens(t) / cost_ms(t), lookup_k, lookup_rate(match, trust));
+    return lookup_over(t, mtp_tokens(t) / cost_ms(t), lookup_k, match);
 }
 
-DraftPolicy::Pick DraftPolicy::choose_window(const float* chance, int n, int lookup_k, int match, const LookupTrust& trust) const {
+DraftPolicy::Pick DraftPolicy::choose_window(const float* chance, int n, int lookup_k, int match) const {
     Pick p;
     p.t = window(chance, n);
     if (lookup_k <= 0) return p;
-    return lookup_over(p.t, drafter_tokens(chance, p.t) / cost_ms(p.t), lookup_k, lookup_rate(match, trust));
+    return lookup_over(p.t, drafter_tokens(chance, p.t) / cost_ms(p.t), lookup_k, match);
 }
 
 double DraftPolicy::drafter_tokens(const float* chance, int t) const {
@@ -169,10 +168,11 @@ double DraftPolicy::drafter_tokens(const float* chance, int t) const {
     return e;
 }
 
-// `base`: the expected tokens per ms of the window of t the drafter would run; `q`: the chance of each copied token
-DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, double q) const {
+// `base`: the expected tokens per ms of the window of t the drafter would run
+DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, int match) const {
     Pick p;
     p.t = t;
+    const double q = lookup_rate(match);
     double e = 1.0, qi = 1.0, best = 0.0;
     int best_t = 0;
     for (int k = 1; k <= std::min(lookup_k, max_t_ - 1); ++k) {
@@ -181,17 +181,15 @@ DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, dou
         const double r = e / cost_ms(k + 1);
         if (r > best) { best = r; best_t = k + 1; }
     }
-    const int t_full = std::min(lookup_k, max_t_ - 1) + 1;
     if (best_t > 0 && best > base * (1.0 + margin_)) {
-        // the line through the costs of two narrow sizes can put the full one far too high (Qwen4: 15 rows 33.9 ms, 16
-        // rows 38.1, so 240 for 64, which take 66), and a rewrite then stayed in 15 rows: copies that hold try it first
         p.lookup = true;
-        p.t = t_full > best_t && q >= kProbeTrust && unmeasured(t_full) ? t_full : best_t;
+        p.t = best_t;
         return p;
     }
     // a guessed cost can keep the policy from ever measuring a size: the first few times a confident lookup would
     // need a size not measured yet (or not for long), it is tried (verification keeps the output; only the one
     // round's speed is at stake)
+    const int t_full = std::min(lookup_k, max_t_ - 1) + 1;
     if (t_full > p.t && unmeasured(t_full) && q >= 0.85) {
         p.lookup = true;
         p.t = t_full;
@@ -244,7 +242,7 @@ bool DraftPolicy::may_verify(const float* chance, int j, int n) const {
 
 void DraftPolicy::observe_window(const float* chance, int t, int accepted, double round_ms) {
     observe_chances(chance, t, accepted);
-    observe_mtp(t, accepted, round_ms);
+    observe(false, t, accepted, 0, round_ms);
 }
 
 void DraftPolicy::observe_chances(const float* chance, int t, int accepted) {
@@ -277,21 +275,18 @@ void DraftPolicy::observe_cost(int t, double round_ms) {
     }
 }
 
-void DraftPolicy::observe_mtp(int t, int accepted, double round_ms) {
+void DraftPolicy::observe(bool lookup, int t, int accepted, int match, double round_ms) {
     t = std::clamp(t, 1, kMaxT);
     observe_cost(t, round_ms);
-    const double got = accepted + 1.0;
-    mtp_tok_[t] = mtp_n_[t] > 0 ? (1.0 - kTokAlpha) * mtp_tok_[t] + kTokAlpha * got : got;
-    mtp_n_[t] += 1.0;
-}
-
-void DraftPolicy::observe(bool lookup, int t, int accepted, int match, double round_ms, LookupTrust& trust) {
-    if (!lookup) return observe_mtp(t, accepted, round_ms);
-    t = std::clamp(t, 1, kMaxT);
-    observe_cost(t, round_ms);
-    const size_t b = (size_t) bucket(match);
-    trust.ok[b] = kDecay * trust.ok[b] + accepted;
-    trust.bad[b] = kDecay * trust.bad[b] + (accepted < t - 1 ? 1.0 : 0.0);
+    if (lookup) {
+        const int b = bucket(match);
+        ok_[b] = kDecay * ok_[b] + accepted;
+        bad_[b] = kDecay * bad_[b] + (accepted < t - 1 ? 1.0 : 0.0);
+    } else {
+        const double got = accepted + 1.0;
+        mtp_tok_[t] = mtp_n_[t] > 0 ? (1.0 - kTokAlpha) * mtp_tok_[t] + kTokAlpha * got : got;
+        mtp_n_[t] += 1.0;
+    }
 }
 
 bool DraftPolicy::draft_next() {

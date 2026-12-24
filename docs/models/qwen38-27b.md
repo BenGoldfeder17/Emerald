@@ -13,8 +13,8 @@ DFlash 2 block drafter ([z-lab/Qwen3.8-27B-DFlash2](https://huggingface.co/z-lab
 - Output head: QUASAR's BF16 head as FP8 rows (E4M3 codes, an FP32 scale per row), rounded once by the converter.
 - The MTP layer and the block drafter: BF16 projections as Q8_0; at load the block drafter's projections are rounded to
   NVFP4 (drafts only: the target model checks every draft). Vision: the BF16 tower, as stored.
-- The BF16 token embedding stays in page-locked RAM (2.4 GiB), or on the main card with `--embedding-gpu`; everything else
-  sits on the main card (16.0 GiB with the block drafter, 14.0 GiB without a drafter).
+- The BF16 token embedding stays in page-locked RAM (2.4 GiB); everything else sits on the main card (16.0 GiB with
+  the block drafter, 14.0 GiB without a drafter).
 
 Download it from [Hugging Face](https://huggingface.co/jesdga/Qwen3.8-27B-Basalt) (`hf download jesdga/Qwen3.8-27B-Basalt Qwen3.8-27B-QUASAR-NVFP4.basalt --local-dir models`),
 or build the same file yourself: [model file](../model-file/qwen38-27b.md). NVIDIA's NVFP4 checkpoint converts with the
@@ -74,7 +74,7 @@ width from the pack; the GDN and attention kernels are shared with Flash-Next.
 
 ## Drafting
 
-On by default with the published DFlash 2 pack's drafter; `--spec N` caps the window (default 16; more counts as 16), `--spec 0` turns it off. The block
+On by default with the published DFlash 2 pack's drafter; `--spec N` caps the window (default 16, at most 16), `--spec 0` turns it off. The block
 drafter runs its block of 8 rows, and a wider block (up to the window) after windows whose drafts were all taken, and offers
 every draft of the block; the draft policy reads each draft's confidence to pick the window. Without it the MTP layer drafts one
 token per step. `--suffix-draft N` (default 3, `0` = off)

@@ -1,7 +1,6 @@
 #include "gpu.hpp"
 
 #include "basalt/core/card_link.hpp"
-#include "basalt/core/device.hpp"
 #include "basalt/core/gpu_wait.hpp"
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/log.hpp"
@@ -9,7 +8,6 @@
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
 #include "basalt/model/adapter.hpp"
-#include "basalt/program/machine_defaults.hpp"
 #include "basalt/program/options.hpp"
 #include "../generate/session_model.hpp"
 
@@ -49,14 +47,7 @@ std::optional<int> select_gpus(CommonOptions& o, std::vector<GpuCard>& chosen_ca
                            std::to_string(choice.cards.size()) + " GPUs chosen";
             return false;
         }
-        const bool laptop = basalt::core::device_is_integrated(0) && basalt::platform::host_os_name() == "Windows";
-        const std::string chosen = bp::choose_machine_defaults(o, adapter, laptop, choice.cards.size());
-        if (o.gpu_plan) {
-            if (adapter != nullptr) o.plan_spec = adapter->planned_spec(o);
-        } else {
-            if (!chosen.empty())
-                basalt::log::info("basalt", "integrated GPU on Windows: %s, chosen for what was not set (a value given is kept)",
-                                  chosen.c_str());
+        if (!o.gpu_plan) {
             basalt::core::GpuWait wait = basalt::core::GpuWait::Auto;
             (void) basalt::core::parse_gpu_wait(o.gpu_wait, wait);
             basalt::core::set_gpu_wait(wait);

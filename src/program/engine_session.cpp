@@ -366,24 +366,6 @@ std::string community_refusal(const std::vector<std::string>& extra, const std::
            " would make the row incomparable";
 }
 
-std::string spill_refusal(double spill_gib, double in_use_gib, const std::string& model) {
-    const auto gib = [](double v, int decimals) {
-        char b[32];
-        std::snprintf(b, sizeof b, "%.*f GiB", decimals, v);
-        return std::string(b);
-    };
-    std::string s = "this model does not fit into this computer's memory: " + gib(spill_gib, 1) + " of its experts would be read from the "
-                    "SSD. A community row needs all of them in memory, or the rows could not be compared. No row was written.\n";
-    if (in_use_gib > 0 && spill_gib >= in_use_gib)
-        s += "  Windows and the other programs use " + gib(in_use_gib, 1) + " of RAM, so closing them cannot free enough.\n";
-    else
-        s += "  To get a row, close other programs to free at least " + gib(std::ceil(spill_gib), 0) + " of RAM and run again.\n";
-    const std::string pack = model.find(' ') == std::string::npos ? model : "\"" + model + "\"";
-    return s + "  This model can still be measured, without a row:\n    basalt-bench --model " + pack +
-           " -t conv,struct,prose -p 16384 --ram-reserve-mib 4096 --gpu-wait lazy\n"
-           "  Post the table it prints, with your hardware, in a Benchmarks discussion.";
-}
-
 int Engine::reap() {
     // wait for it, up to the time a normal exit needs, then let go whether or not it ended
     const int status = basalt::platform::child_wait(child_.child, 10000);

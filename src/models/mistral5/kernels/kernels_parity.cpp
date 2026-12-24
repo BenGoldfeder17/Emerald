@@ -5,7 +5,7 @@
 //   2. the DeltaProduct: gdp_conv, gdp_prep and gdp_scan (one call against row by row, bitwise),
 //      gdp_gate_norm
 //   3. the sparse MQA: kv_store (FP8, int8) and sdsa_attend over the stored rows; idx_prepare, idx_scores, idx_topk
-//   4. the vision glue: v_qkv_rope, v_unfold2, v_swiglu (v_attention's kernel: tests/vision/cuda_parity.cu)
+//   4. the vision glue: v_qkv_rope, v_softmax_bf16, v_unfold2, v_swiglu
 #include "basalt/models/mistral5/kernels.hpp"
 #include "basalt/kernels/mx_screen.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -13,7 +13,6 @@
 #include "decode_bench.hpp"
 #include "prompt_prefill_bench.hpp"
 
-#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -96,12 +95,6 @@ float bf16(uint16_t b) {
     float f;
     std::memcpy(&f, &u, 4);
     return f;
-}
-
-float fp16(uint16_t h) {
-    __half v;
-    std::memcpy(&v, &h, 2);
-    return __half2float(v);
 }
 
 template <class F>
@@ -819,11 +812,25 @@ void test_vision() {
                 const double f = std::pow((double) theta, -2.0 * m / hd), a = (i < half ? r / gx : r % gx) * f;
                 const double x0 = qkv[(size_t) r * 3 * heads * hd + h * hd + 2 * i], x1 = qkv[(size_t) r * 3 * heads * hd + h * hd + 2 * i + 1];
                 const double y0 = x0 * std::cos(a) - x1 * std::sin(a), y1 = x0 * std::sin(a) + x1 * std::cos(a);
-                const size_t at = ((size_t) h * rows + r) * hd + 2 * i;
-                qerr = std::max({qerr, std::fabs(fp16(q[at]) - y0), std::fabs(fp16(q[at + 1]) - y1)});
-                verr = std::max(verr, (double) std::fabs(fp16(v[at]) - qkv[(size_t) r * 3 * heads * hd + 2 * heads * hd + h * hd + 2 * i]));
+                const size_t at = ((size_t) r * heads + h) * hd + 2 * i;
+                qerr = std::max({qerr, std::fabs(bf16(q[at]) - y0), std::fabs(bf16(q[at + 1]) - y1)});
+                verr = std::max(verr, (double) std::fabs(bf16(v[at]) - qkv[(size_t) r * 3 * heads * hd + 2 * heads * hd + h * hd + 2 * i]));
             }
-    expect(qerr < 2e-3 && verr < 1e-3, "v_qkv_rope");
+    expect(qerr < 0.02 && verr < 0.01, "v_qkv_rope");
+
+    auto s = rnd(5 * 77, -8, 8, 62);
+    float* d_s = dev(s);
+    uint16_t* d_p = zeros<uint16_t>(s.size());
+    v_softmax_bf16(d_s, 5, 77, d_p, nullptr);
+    const auto p = host(d_p, s.size());
+    double perr = 0;
+    for (int r = 0; r < 5; ++r) {
+        double mx = -1e300, sum = 0;
+        for (int i = 0; i < 77; ++i) mx = std::max(mx, (double) s[r * 77 + i]);
+        for (int i = 0; i < 77; ++i) sum += std::exp(s[r * 77 + i] - mx);
+        for (int i = 0; i < 77; ++i) perr = std::max(perr, std::fabs(bf16(p[r * 77 + i]) - std::exp(s[r * 77 + i] - mx) / sum));
+    }
+    expect(perr < 4e-3, "v_softmax_bf16");
 
     // unfold: merged row (y, x) holds, for each channel c, the patches (2y + dy, 2x + dx) at c * 4 + dy * 2 + dx
     const int w = 8;
@@ -855,7 +862,7 @@ void test_vision() {
             herr = std::max(herr, std::fabs(bf16(hh[r * 40 + i]) - ref) / (std::fabs(ref) + 1e-2));
         }
     expect(herr < 8e-3, "v_swiglu");
-    for (void* x : {(void*) d_qkv, (void*) d_q, (void*) d_k, (void*) d_v, (void*) d_x, (void*) d_u,
+    for (void* x : {(void*) d_qkv, (void*) d_q, (void*) d_k, (void*) d_v, (void*) d_s, (void*) d_p, (void*) d_x, (void*) d_u,
                     (void*) d_gu, (void*) d_h})
         cudaFree(x);
 }

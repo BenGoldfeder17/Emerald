@@ -5,12 +5,10 @@ from __future__ import annotations
 import base64
 import contextlib
 import http.client
-import http.server
 import io
 import json
 import shutil
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -22,9 +20,7 @@ from serve.frontend import ChatTemplate, anthropic_to_messages, images_of, mark_
 from serve.handler import serve
 from serve.models import deepseek41_encoding as enc
 from serve.models.deepseek41 import DeepSeek41, DeepseekTemplate
-from serve.models.qwen import Qwen as QwenDialect
 from serve.service import Service
-from serve.service_prompt import OMITTED_IMAGE
 from serve.util.text import ByteTokenizer
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,7 +28,6 @@ PNG = b"\x89PNG\r\n\x1a\n"
 # each picture has its own row count, so a prompt shows which picture took which marker
 ROWS = {PNG + b"A": 2, PNG + b"B": 3, PNG + b"C": 5}
 A, B, C = ("data:image/png;base64," + base64.b64encode(data).decode() for data in ROWS)
-BAD = "data:image/png;base64," + base64.b64encode(PNG + b"BAD").decode()     # bytes the encoder refuses
 MODEL = "basalt"
 POLICY = "refused by server policy"
 NO_VISION = "this server was started without image input (--vision), so it cannot read images"
@@ -44,7 +39,7 @@ class Qwen:
     pad = "<|image_pad|>"
     quoted = "<|vision_start|><|image_pad|><|vision_end|>"
     result_open, result_close = "<tool_response>", "</tool_response>"
-    template = QwenDialect().template((ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8"))
+    template = ChatTemplate.from_file(ROOT / "serve/chat_template.jinja")
     service_args = {}
 
 
@@ -80,15 +75,6 @@ class RecordingVision(Vision):
 
     def alive(self):
         return True
-
-
-class RefusingVision(RecordingVision):
-    """The recording encoder, refusing BAD's bytes as the real encoder refuses a picture it cannot decode."""
-
-    def encode(self, images):
-        if PNG + b"BAD" in images:
-            raise ValueError("the image could not be read: corrupt")
-        return super().encode(images)
 
 
 def text(t):
@@ -158,13 +144,12 @@ CASES = [(dialect, api, path, build) for dialect in DIALECTS for api, (path, bui
 
 class Base(unittest.TestCase):
     def serve(self, dialect, vision=True):
-        """A server over the mock engine; (post, the engine, the recording vision). `vision` may name its class."""
+        """A server over the mock engine; (post, the engine, the recording vision)."""
         d = tempfile.mkdtemp(prefix="tool-images-test-")
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
-        seen = (RecordingVision if vision is True else vision)(d) if vision else None
+        seen = RecordingVision(d) if vision else None
         engine = MockEngine(dialect.tok, "</think>\n\nok", max_context=8192)
         svc = Service(engine, dialect.tok, dialect.template, vision=seen, **dialect.service_args)
-        self.svc = svc
         httpd = serve(svc, host="127.0.0.1", port=0)
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)

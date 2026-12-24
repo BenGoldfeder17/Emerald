@@ -86,10 +86,7 @@ class ImageSources:
 
 
 class ImageRefused(ValueError):
-    """A refused or failed source: the text is for the client, `log_line` for the operator. `gone`: the client's text
-    is the policy's, but the source is one the policy takes that no longer reads."""
-
-    gone = False
+    """A refused or failed source: the text is for the client, `log_line` for the operator."""
 
     def __init__(self, message: str, log_line: str):
         super().__init__(message)
@@ -324,7 +321,6 @@ def _read_allowed_file(source: str, allowed: ImageSources, windows: bool = os.na
     except (OSError, ValueError) as e:
         if e is refused:
             raise
-        refused.gone = isinstance(e, FileNotFoundError)    # raised only for a path inside an allowed directory
         raise refused from None
 
 
@@ -535,11 +531,10 @@ def _read_allowed_url(source: str, allowed: ImageSources, watch: _Watch, kind: K
     except urllib.error.HTTPError as e:                 # with no redirect handler, every 3xx lands here too
         e.close()
         if 300 <= e.code < 400:
-            moved = ImageRefused(f"{POLICY}: the {kind.noun} URL redirected, and redirects are not followed for this "
-                                 f"client; name the final URL's host with --image-url-host on the server. {DATA_WORKS}",
-                                 f"{POLICY}: peer={shown(allowed.peer)} redirect={e.code} host={shown(host)}")
-            moved.gone = True                           # an expired link often answers with a redirect
-            raise moved from None
+            raise ImageRefused(f"{POLICY}: the {kind.noun} URL redirected, and redirects are not followed for this client; "
+                               f"name the final URL's host with --image-url-host on the server. {DATA_WORKS}",
+                               f"{POLICY}: peer={shown(allowed.peer)} redirect={e.code} "
+                               f"host={shown(host)}") from None
         raise _failed(allowed, f"the {kind.noun} URL answered HTTP {e.code}", f"host={shown(host)}") from None
     except (OSError, http.client.HTTPException, ValueError) as e:
         fetch_failed.log_line += f" reason={shown(e)}"

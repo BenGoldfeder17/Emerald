@@ -9,8 +9,7 @@
       "kv": "nvfp4",
       "fit-max-tokens": true,
       "max-running": 4,
-      "embedding-gpu": true,
-      "idle-unload": 1800
+      "embedding-gpu": true
     }
   ],
   "engine": {

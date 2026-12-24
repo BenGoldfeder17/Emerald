@@ -1,7 +1,6 @@
 // src/models/qwen4exp/decode/dmtp.cpp - the DMTP drafter's runtime: bind, mix, commit, draft and capture.
 #include "basalt/models/qwen4exp/decode/dmtp.hpp"
 
-#include "basalt/core/capture_tries.hpp"
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -487,46 +486,42 @@ bool DmtpDrafter::capture(int sess, bool staged, const float* emb, const float* 
         cudaStreamSynchronize(own_);
         mask_x_set_ = true;
     }
-    return capture_tries("basalt dmtp", "the draft's graph", nullptr, [&](CaptureTry& t) {
-        if (cudaStreamBeginCapture(own_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
-            t.why = "dmtp: begin capture";
-            return false;
+    bool ok = cudaStreamBeginCapture(own_, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
+    if (ok) {
+        // the staging is mapped memory the host writes per round: the copies read it at execution
+        dk::copy_i32_from_mapped(tok_, m_meta_, B, own_);
+        dk::copy_i32_from_mapped(pos3_, m_meta_ + 8, B * 3 + 1, own_);
+        if (staged) {
+            dk::copy_i32_from_mapped(tok_ + c_.t1_slot, t1_tok_, 1, own_);   // T1 from the MTP's round
+            dk::copy_i32_from_mapped((int32_t*) t1p_, (const int32_t*) t1_prob_, 1, own_);   // its chance
+            native_embed()->gather_dev(tok_, 2, emb_, own_);
+            cudaMemcpyAsync(emb_ + 2 * n_embd_, mask_x_, (size_t) (B - 2) * (size_t) n_embd_ * 4, cudaMemcpyDeviceToDevice, own_);
         }
-        const bool ok = record_captured(t.why, [&](std::string&) {
-            // the staging is mapped memory the host writes per round: the copies read it at execution
-            dk::copy_i32_from_mapped(tok_, m_meta_, B, own_);
-            dk::copy_i32_from_mapped(pos3_, m_meta_ + 8, B * 3 + 1, own_);
-            if (staged) {
-                dk::copy_i32_from_mapped(tok_ + c_.t1_slot, t1_tok_, 1, own_);   // T1 from the MTP's round
-                dk::copy_i32_from_mapped((int32_t*) t1p_, (const int32_t*) t1_prob_, 1, own_);   // its chance
-                native_embed()->gather_dev(tok_, 2, emb_, own_);
-                cudaMemcpyAsync(emb_ + 2 * n_embd_, mask_x_, (size_t) (B - 2) * (size_t) n_embd_ * 4, cudaMemcpyDeviceToDevice, own_);
-            }
-            block_seq(sess, staged ? emb_ : emb, h_mtp, own_);
-            if (staged && head_ != nullptr) {   // the round's outputs: T1 and its chance first, then the drafts'
-                dk::copy_i32_from_mapped(m_ids_, tok_ + c_.t1_slot, 1, own_);
-                dk::copy_i32_from_mapped(m_ids_ + 1, ids_, Dn, own_);
-                dk::copy_i32_from_mapped((int32_t*) m_conf_, (const int32_t*) t1p_, 1, own_);
-                dk::copy_i32_from_mapped((int32_t*) (m_conf_ + 1), (const int32_t*) conf_, Dn, own_);
-            }
-            return true;
-        });
-        cudaGraph_t graph = nullptr;
-        const cudaError_t ce = cudaStreamEndCapture(own_, &graph);
-        if (!ok || ce != cudaSuccess || cudaGraphInstantiate(&gexec_[(size_t) sess], graph, 0) != cudaSuccess) {
-            if (graph) cudaGraphDestroy(graph);
-            t.disturbed = ce == cudaErrorStreamCaptureInvalidated;
-            if (ok) t.why = std::string("dmtp: draft capture: ") + cudaGetErrorString(ce);
-            (void) cudaGetLastError();
-            gexec_[(size_t) sess] = nullptr;
-            return false;
+        block_seq(sess, staged ? emb_ : emb, h_mtp, own_);
+        if (staged && head_ != nullptr) {   // the round's outputs: T1 and its chance first, then the drafts'
+            dk::copy_i32_from_mapped(m_ids_, tok_ + c_.t1_slot, 1, own_);
+            dk::copy_i32_from_mapped(m_ids_ + 1, ids_, Dn, own_);
+            dk::copy_i32_from_mapped((int32_t*) m_conf_, (const int32_t*) t1p_, 1, own_);
+            dk::copy_i32_from_mapped((int32_t*) (m_conf_ + 1), (const int32_t*) conf_, Dn, own_);
         }
-        cudaGraphDestroy(graph);
-        // an explicit upload: the first launch's implicit one would run mid-round
-        cudaGraphUpload(gexec_[(size_t) sess], own_);
-        cudaStreamSynchronize(own_);
-        return true;
-    }, err);
+    }
+    cudaGraph_t graph = nullptr;
+    const cudaError_t ce = cudaStreamEndCapture(own_, &graph);
+    if (!ok) {
+        if (graph) cudaGraphDestroy(graph);
+        err = "dmtp: begin capture";
+        return false;
+    }
+    if (ce != cudaSuccess || cudaGraphInstantiate(&gexec_[(size_t) sess], graph, 0) != cudaSuccess) {
+        if (graph) cudaGraphDestroy(graph);
+        err = std::string("dmtp: draft capture: ") + cudaGetErrorString(ce);
+        return false;
+    }
+    cudaGraphDestroy(graph);
+    // an explicit upload: the first launch's implicit one would run mid-round
+    cudaGraphUpload(gexec_[(size_t) sess], own_);
+    cudaStreamSynchronize(own_);
+    return true;
 }
 
 bool DmtpDrafter::draft_launch(int sess, const float* emb, const float* h_mtp, int64_t pos, cudaStream_t s, bool staged,

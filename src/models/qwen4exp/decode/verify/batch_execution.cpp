@@ -143,7 +143,6 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     }
     for (int sg = S; sg < segf_cap_; ++sg) { h_segf_[sg] = SegRow{}; h_segf_[sg].j = 1; }   // no segment: its blocks exit
     ple_defer_n_ = 0;
-    ple_done_ = false;
     if (do_ple && ple_dev_ != nullptr) {   // device gather inside the batch graph reads the row ids from m_ple_
         auto* ids = reinterpret_cast<uint32_t*>(h_ple_);
         std::memcpy(ids, ple_rows, (size_t) R * PLE_N_HEADS * sizeof(uint32_t));
@@ -151,12 +150,10 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             std::fill(ids + (size_t) R * PLE_N_HEADS, ids + (size_t) Rb * PLE_N_HEADS, 0u);
     } else {
         if (do_ple && Rb > R) std::fill(h_ple_ + (size_t) R * (size_t) g.n_embd, h_ple_ + (size_t) Rb * (size_t) g.n_embd, 0.0f);
-        if (do_ple && ple_on_card(ple_rows, R, Rb)) {   // no row to gather
-            ple_done_ = true;
-        } else if (do_ple && ar_on() && lb_ == 0) {   // gathered once the graph is launched (run_slot_segs)
+        if (do_ple && ar_on() && lb_ == 0) {   // gathered once the graph is launched (run_slot_segs)
             ple_defer_keys_.assign(ple_rows, ple_rows + (size_t) R * PLE_N_HEADS);
             ple_defer_n_ = (size_t) R;
-        } else if (do_ple && !ple_fetch(ple_rows, R, Rb, err)) return false;
+        } else if (do_ple && !ss_->ple.table->gather_batch(ple_rows, (size_t) R, h_ple_, err)) return false;
     }
     *(volatile uint32_t*) h_seq_ = 0;
     *(volatile uint32_t*) h_flag_ = 0;
@@ -179,10 +176,6 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     const ModelGeometry& g = *g_;
     if (gs_live_ && !gs_move(false, err)) return false;
     gs_split_ = false;
-    struct Launched {   // whichever way this ends: the table may move again after it
-        basalt::ngram::TableLoan::Reading& hold;
-        ~Launched() { hold.launched(); }
-    } launched{ple_hold_};
     if (!stage_batch(rows, lens, S, tokens, pos, err)) return false;
     const int R = last_t_;   // the window's rows
     const bool dm = tail_on() && batch_dm_ && R <= dm_rows_;
@@ -190,7 +183,6 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     order_after_commit();
     set_head_keep(0);   // the slots sample with their own parameters: every row exact
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
-    if (ar_on() && ple_done_) ar_handoff();   // the window finds its flags up instead of waiting for the launch to return
     const Clock::time_point run0 = Clock::now();
     const cudaError_t le = cudaGraphLaunch(exec_bm_[bkey(last_cap_)], cs_);
     if (le != cudaSuccess) {
@@ -205,14 +197,13 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     if (ple_defer_n_ > 0) {   // the GPU runs the window's head while the rows are gathered; the graph waits for the hand-off
         const size_t n = ple_defer_n_;
         ple_defer_n_ = 0;
-        if (!ple_fetch(ple_defer_keys_.data(), (int) n, last_cap_, err)) {
+        if (!ss_->ple.table->gather_batch(ple_defer_keys_.data(), n, h_ple_, err)) {
             ar_handoff();   // the window runs on stale rows and is discarded with the error
             (void) cudaStreamSynchronize(cs_);
             return false;
         }
     }
-    if (ar_on() && !ple_done_) ar_handoff();
-    ple_hold_.launched();
+    if (ar_on()) ar_handoff();
     for (int64_t k = 0; k < steps; ++k) {
         const int64_t l = step_layer_[(size_t) k];
         const uint32_t want = (uint32_t) (k + 1);
@@ -275,7 +266,6 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
     if (tail_sample && !sample_rows(R, err, false)) return false;
     progress_at("verify batch: waiting for the GPU to finish the window", R);
     const cudaError_t se = basalt::core::stream_sync(cs_, lazy_batch_[(size_t) std::clamp(R, 0, 64)]);
-    if (se == cudaSuccess) ple_hold_.end();
     ms_stage_run += ms_since(run0);
     const bool dm_ok = !dm || dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;

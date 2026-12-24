@@ -66,9 +66,9 @@ void dump_common(const CommonOptions& o) {
     put("vram_reserve_given", o.vram_reserve_given); put("grammar", o.grammar); put("script_filter", o.script_filter);
     put("more_samplers", o.more_samplers); put("kv_floor", o.kv_floor); put("embedding_gpu", o.embedding_gpu); put("prompt_a16", o.prompt_a16); put("batch", o.batch);
     put("max_running", o.max_running); put("resident_budget_given", o.resident_budget_given); put("pool_affinity_given", o.pool_affinity_given);
-    put("pool_workers_given", o.pool_workers_given); put("stop_eos", o.stop_eos); put("ram_reserve_mib", o.ram_reserve_mib); put("ram_reserve_given", o.ram_reserve_given);
+    put("pool_workers_given", o.pool_workers_given); put("stop_eos", o.stop_eos); put("ram_reserve_mib", o.ram_reserve_mib);
     put("eos_ids", o.eos_ids); put("gpu", o.gpu); put("gpu_mode", o.gpu_mode);
-    put("gpu_share", o.gpu_share); put("gpu_wait", o.gpu_wait); put("gpu_wait_given", o.gpu_wait_given); put("gpu_plan", o.gpu_plan); put("arch", o.arch);
+    put("gpu_share", o.gpu_share); put("gpu_wait", o.gpu_wait); put("gpu_plan", o.gpu_plan); put("arch", o.arch);
     put("ppl_base", o.ppl_base); put("ppl_out", o.ppl_out); put("spec", o.spec);
     put("spec_given", o.spec_given); put("suffix_draft", o.suffix_draft); put("mtp_max_t", o.mtp_max_t);
     put("reproducible", o.reproducible); put("spec_oracle", o.spec_oracle); put("draft_experts", o.draft_experts);
@@ -111,7 +111,8 @@ void dump_qwen4exp(const basalt::models::qwen4exp::Options& o) {
     put("qwen4exp.gpu_stages", o.gpu_stages); put("qwen4exp.stats", o.stats); put("qwen4exp.vram_elastic", o.vram_elastic);
     put("qwen4exp.vram_segment_mib", o.vram_segment_mib); put("qwen4exp.prefill_chunk", o.prefill_chunk); put("qwen4exp.prefill_auto", o.prefill_auto);
     put("qwen4exp.prefill_given", o.prefill_given); put("qwen4exp.prefill_auto_max", o.prefill_auto_max); put("qwen4exp.prefill_auto_fit", o.prefill_auto_fit);
-    put("qwen4exp.prefill_until", o.prefill_until);
+    put("qwen4exp.prefill_until", o.prefill_until); put("qwen4exp.dump_final_r", o.dump_final_r); put("qwen4exp.relaxed_drafting", o.relaxed_drafting);
+    put("qwen4exp.relax_special_from", o.relax_special_from); put("qwen4exp.relax_call_open", o.relax_call_open); put("qwen4exp.relax_call_close", o.relax_call_close);
     put("qwen4exp.spec_corrupt", o.spec_corrupt); put("qwen4exp.mtp", o.mtp); put("qwen4exp.dflash2", o.dflash2);
     put("qwen4exp.dmtp", o.dmtp); put("qwen4exp.drafter", o.drafter); put("qwen4exp.dmtp_weights", o.dmtp_weights);
     put("qwen4exp.mtp_window", o.mtp_window); put("qwen4exp.pcie_frac", o.pcie_frac); put("qwen4exp.adapt_every", o.adapt_every);

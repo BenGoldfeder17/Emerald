@@ -6,7 +6,6 @@ import http.client
 import importlib
 import json
 import pkgutil
-import re
 import unittest
 from pathlib import Path
 
@@ -262,50 +261,6 @@ class EffortTiers(unittest.TestCase):
     def test_an_aliased_tier_is_still_accepted_at_request_time(self):
         self.assertEqual(Qwen4().effort_level("medium"), "high")
         self.assertEqual(Qwen4().effort_level("max"), "xhigh")
-
-
-class GuidesSayWhatNoneDoes(unittest.TestCase):
-    """docs/models: where a page says that the effort `none` (or `minimal`) is another level, the prompt is that level's; where
-    it is not said, the prompt differs from every level's. A page that calls a switched-off model `low` promises thinking."""
-    COLUMNS = {"Qwen3.8-Flash-Next": "qwen", "DeepSeek-V4.1-Flash": "deepseek41", "Qwen4-35B-A3B": "qwen4", "Hy4-flash": "hy4flash",
-               "Inkling 2 Mini": "inkling2", "ERNIE-5.5-Flash": "ernie55", "Mistral 5 Nano": "mistral5",
-               "Muse Glimmer 1.5": "museglimmer"}
-    SAID = re.compile(r"((?:`(?:none|minimal)`(?: and )?)+) (?:is|are|asks for) `(\w+)`")
-
-    def said(self, text):
-        return {(spelling, level) for names, level in self.SAID.findall(" ".join(text.split()))
-                for spelling in re.findall(r"\w+", names) if spelling != "and"}
-
-    def prompts(self, svc):
-        messages = [{"role": "user", "content": "hi"}]
-        for spelling in ("none", *EFFORT_TIERS):
-            kwargs = svc.request_kwargs(messages, None, svc.thinking_kwargs(effort_kwargs(spelling)))
-            yield spelling, svc.render_text(messages, None, kwargs)[0]
-
-    def check(self, svc, text, where, complete=False):
-        prompts, said = dict(self.prompts(svc)), self.said(text)
-        for spelling, level in said:
-            self.assertEqual(prompts[spelling], prompts[level], f"{where}: `{spelling}` is not `{level}`")
-        if complete and "none" not in {spelling for spelling, _ in said}:
-            self.assertIn("`none`", text, where)
-            self.assertNotIn(prompts["none"], [prompts[t] for t in ("low", "medium", "high", "max")], where)
-
-    def test_the_table_of_models(self):
-        rows = [[c.strip() for c in line.strip("| \n").split(" | ")]
-                for line in (ROOT / "docs/models/index.md").read_text(encoding="utf-8").splitlines() if line.startswith("|")]
-        names = rows[0]
-        efforts = next(r for r in rows if r[0] == "Reasoning effort")[1:]
-        services = dict(dialect_services())
-        self.assertEqual(len(names), len(efforts))
-        for column, name in self.COLUMNS.items():
-            with self.subTest(column):
-                self.check(services[name], efforts[names.index(column)], column, complete=True)
-
-    def test_the_guides(self):
-        services = dict(dialect_services())
-        for page, name in (("museglimmer.md", "museglimmer"), ("mistral5.md", "mistral5")):
-            with self.subTest(page):
-                self.check(services[name], (ROOT / "docs/models" / page).read_text(encoding="utf-8"), page)
 
 
 class Budget(unittest.TestCase):

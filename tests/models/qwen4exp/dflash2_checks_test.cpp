@@ -75,14 +75,6 @@ int main() {
           "ff or the selector's rank past the row limit");
     check(!dflash2_shapes_bounded(2048, 16, 2, 128, 6144, 16, (1 << 13) + 1, 256, 2048), "taps whose fc K passes the K limit");
     check(!dflash2_shapes_bounded(2048, 16, 2, 128, 6144, 16, 5, 0, 2048), "a zero rank");
-
-    // the selector's whole codebooks on the card: only where the rest of the start and a prompt keep their room
-    constexpr uint64_t MiB = 1ull << 20;
-    check(dflash2_codebooks_fit(14338 * MiB, 243 * MiB, 4000 * MiB), "the laptop's shipped start has room for them");
-    check(dflash2_codebooks_fit(4243 * MiB, 243 * MiB, 4000 * MiB) && !dflash2_codebooks_fit(4242 * MiB, 243 * MiB, 4000 * MiB),
-          "exactly the room, and a MiB less");
-    check(!dflash2_codebooks_fit(100 * MiB, 243 * MiB, 0) && !dflash2_codebooks_fit(0, 243 * MiB, 0), "less free than they take");
-    check(!dflash2_codebooks_fit(14338 * MiB, 0, 0), "nothing to move");
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

@@ -3,7 +3,6 @@
 #include "state.hpp"
 
 #include <cstdio>
-#include <new>
 #include <string>
 #include <vector>
 
@@ -28,7 +27,6 @@ struct TestRuntime final : Runtime {
     FakeSession sess{};
     bool activate_on_request = false;
     bool finish_on_window = false;
-    bool refuse_memory = false;
 
     TestRuntime(basalt::program::CommonOptions& opts, basalt::core::ModelFile& mf,
                 std::string& err_s, const int64_t& nv,
@@ -44,7 +42,6 @@ struct TestRuntime final : Runtime {
     bool vram_command(const std::string&, std::string&, bool, std::string*) override { return true; }
     void sleep_command(bool, std::string&, std::string&) override {}
     Flow run_request() override {
-        if (refuse_memory) throw std::bad_alloc();
         if (activate_on_request && !bs.empty()) bs[0].active = true;
         return Flow::next;
     }
@@ -97,13 +94,6 @@ void test_between_requests_dispatch() {
     CHECK(rt.dispatch() == Flow::next);
     CHECK(!rt.bs[0].active);
     CHECK(rt.sess.between_calls == 2);
-
-    // A request that the host refuses memory for in its own work ends the serve loop with an error, not the process.
-    rt.refuse_memory = true;
-    rt.finish_on_window = false;
-    rt.in_lines.push_back("GEN 1 1,2");
-    CHECK(rt.run_requests() == 1);
-    rt.refuse_memory = false;
 
     // 6. QUIT does not fire between_requests (at_exit saves on exit).
     rt.in_lines.push_back("QUIT");

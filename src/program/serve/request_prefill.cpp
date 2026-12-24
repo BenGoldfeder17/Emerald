@@ -68,7 +68,7 @@ Flow Request::read_prompt() {
     // the retention policy pins (conv_cache.hpp), so the next new chat reads only what comes after it.  Only
     // for a system prompt of --prompt-cache-root tokens or more: a small one is cheaper to read again than the
     // extra part costs.
-    root_at = runtime_.o.prompt_cache > 0 && read_began() == 0
+    root_at = runtime_.o.prompt_cache > 0 && (read_from == 0 || resumed_from0)
                   ? root_boundary(ids, turn_at, runtime_.o.turn_token, runtime_.o.reply_role_token, runtime_.o.prompt_cache_root,
                                   runtime_.o.system_role_token)
                   : -1;
@@ -77,31 +77,26 @@ Flow Request::read_prompt() {
     // ends where the question begins.
     media_at = -1;
     media_prefix_at = -1;
-    pictures_end = 0;
     const auto is_pad = [&](int64_t id) {
         return id == runtime_.o.image_pad_id || (runtime_.o.video_pad_id >= 0 && id == runtime_.o.video_pad_id);
     };
     if (runtime_.o.prompt_cache > 0 && !runtime_.req_imgs.empty()) {
         int64_t end = runtime_.req_imgs.back().start;
         while (end < n && is_pad(ids[(size_t) end])) ++end;
-        pictures_end = end;
         const int64_t last = turn_at > 0 ? turn_at : n - 1;
         media_prefix_at = media_prefix_boundary(runtime_.req_imgs, std::max(resume, root_at), last);
         // exactly where the picture's rows end: a model that reads a picture as one block of rows can stop a read only
         // at a picture's edge
         if (end > std::max(resume, root_at) && end < last) media_at = end;
     }
-    // A model whose read costs more when it stops keeps the states there on its way
-    keep_at = turn_at > 0 ? kept_inside({root_at, media_prefix_at, media_at}, read_from, turn_at, keep_rows()) : std::vector<int64_t>{};
     // A long read of fresh text also stops at the last grid points of the model's prompt chunk before the turn checkpoint
     // (--prompt-cache-tail): a new chat with the same document and another question parts inside the turn, before the
     // turn checkpoint, and resumes from the deepest of them it reaches.
     tail_at.clear();
-    if (const int64_t from = std::max<int64_t>({read_began(), root_at, 0});
+    if (const int64_t from = std::max<int64_t>({read_from, root_at, 0});
         runtime_.o.prompt_cache > 0 && runtime_.o.prompt_cache_tail > 0 && turn_at > 0)
         tail_at = tail_boundaries(from, turn_at, tail_grid(turn_at - from), runtime_.o.prompt_cache_tail,
                                   [&](int64_t g) { return is_pad(ids[(size_t) g - 1]) && is_pad(ids[(size_t) g]); });
-    std::erase_if(tail_at, [&](int64_t p) { return p <= read_from; });   // (kept before the read gave way)
     if (!tail_at.empty())
         basalt::log::info("basalt serve", "prompt tail checkpoints at %lld%s (turn at %lld)", (long long) tail_at.front(),
                           tail_at.size() > 1 ? (" .. " + std::to_string((long long) tail_at.back())).c_str() : "",
@@ -115,7 +110,6 @@ Flow Request::read_prompt() {
     prompt_parts_begin();
     // the stops in the order the read reaches them (the tail checkpoints may fall on either side of a picture's)
     std::vector<int64_t> stops{root_at, media_prefix_at, media_at, turn_at, n - 1};
-    std::erase_if(stops, [&](int64_t s) { return std::find(keep_at.begin(), keep_at.end(), s) != keep_at.end(); });
     stops.insert(stops.end(), tail_at.begin(), tail_at.end());
     std::stable_sort(stops.begin(), stops.end());
     for (const int64_t to : stops) {

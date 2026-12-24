@@ -1,11 +1,11 @@
 // tests/models/museglimmer/draft_test.cpp - the DFlash 2 drafter on a pack against a float32 reference of the same
 // weights, after "The capital of France is" and its pick (Paris). A block drafted in a shared pass (draft_batch, two
 // sessions on the same prompt) offers the path through its candidates: the reference's 15 draft ids exactly, their
-// confidences within what rounding moves them (kMaxDiff, kMeanDiff), and the same block for both sessions bit for bit. A
-// block drafted alone (draft_begin) offers the candidates' best-first tree for a solo window instead: 15 nodes marked by
-// the chance 2, the first the path's first draft, and the same tree when drafted again. Needs a Muse Glimmer pack with its
-// drafter (argument or BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77 without either. The oracle follows PierpaoloPernici's
-// community port (its reference's first draft after this anchor).
+// confidences within 0.018, and the same block for both sessions bit for bit. A block drafted alone (draft_begin) offers
+// the candidates' best-first tree for a solo window instead: 15 nodes marked by the chance 2, the first the path's first
+// draft, and the same tree when drafted again. Needs a Muse Glimmer pack with its drafter (argument or
+// BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77 without either. The oracle follows PierpaoloPernici's community port (its
+// reference's first draft after this anchor).
 #include "models/museglimmer/adapter.hpp"
 
 #include "basalt/program/options.hpp"
@@ -23,15 +23,6 @@
 using namespace basalt;
 
 namespace {
-
-// How far rounding alone moves the confidences from the reference's. The activations are bf16, and the order a product's
-// sums are added in follows from the card's SM count (window_gemm.hpp, plan_device), so every card rounds in its own way.
-// The same kernels planned for 14 counts from 10 to 188 SMs came within 0.0069 to 0.0231 (the last row, which rounding
-// moves most) and 0.0029 to 0.0061 on the mean; a double-precision forward of the pack, its activations rounded to bf16
-// and its sums disturbed in their last bits, within 0.0301 and 0.0058. Mistakes put into that forward show in the mean
-// where one row does not tell them from rounding: bf16 cut instead of rounded 0.011, 32 of 6656 inputs of a tap lost 0.025,
-// 128 of 19968 of an MLP's lost 0.0082.
-constexpr double kMaxDiff = 0.05, kMeanDiff = 0.008;
 
 int g_failures = 0;
 void check(bool ok, const std::string& what) {
@@ -98,19 +89,15 @@ int main(int argc, char** argv) {
     for (int k = 0; k < 2; ++k) need(ss[k]->draft_end(ids[k], conf[k], 15, n[k], {}), "draft_end");
     check(n[0] == 15, "the shared pass offers 15 drafts");
     bool ids_ok = n[0] == 15;
-    double max_d = 0, sum_d = 0;
+    double max_d = 0;
     for (int i = 0; i < n[0]; ++i) {
         ids_ok = ids_ok && ids[0][i] == want_ids[i];
-        const double d = std::fabs(conf[0][i] - want_conf[i]);
-        max_d = std::max(max_d, d);
-        sum_d += d;
+        max_d = std::max(max_d, (double) std::fabs(conf[0][i] - want_conf[i]));
         std::printf("  %2d: %6d %.4f  (reference %6d %.4f)\n", i, ids[0][i], conf[0][i], want_ids[i], want_conf[i]);
     }
     check(ids_ok, "the path's draft ids are the reference's");
-    const double mean_d = sum_d / std::max(1, n[0]);
-    std::printf("confidences: abs difference max %.4g, mean %.4g\n", max_d, mean_d);
-    check(max_d < kMaxDiff, "each of the path's confidences is within 0.05 of the reference's");
-    check(mean_d < kMeanDiff, "the path's confidences are within 0.008 of the reference's on the mean");
+    std::printf("confidences: max abs difference %.4g\n", max_d);
+    check(max_d < 0.018, "the path's confidences are within 0.018 of the reference's");
     check(n[1] == n[0] && std::memcmp(ids[0], ids[1], sizeof ids[0]) == 0 && std::memcmp(conf[0], conf[1], sizeof conf[0]) == 0,
           "both sessions' paths are the same bit for bit");
     // the tree: one session's block alone, twice

@@ -161,61 +161,6 @@ void uploads(const std::string& clip) {
     fs::remove_all(dir, ec);
 }
 
-// The clip with the matrix {a, b, c, d} of a phone's track header in place of its own: a pixel stored at (x, y) is shown at
-// (a x + c y, b x + d y), moved back into the picture. Every quarter turn, alone and mirrored, comes out as a player shows it.
-void turned_clips(const std::string& clip) {
-    std::ifstream in(clip, std::ios::binary);
-    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const size_t head = bytes.find("tkhd");
-    Video flat;
-    std::string err;
-    const bool ready = head != std::string::npos && head + 80 <= bytes.size() && bytes[head + 4] == 0 && read_video(clip, VideoOptions{}, flat, err);
-    check(ready, "the clip has a track header to turn" + (err.empty() ? "" : ": " + err));
-    if (!ready) return;
-    struct Turned { const char* what; int a, b, c, d; };
-    const Turned cases[] = {
-        {"upright phone clip (a quarter turn to the right)", 0, 1, -1, 0}, {"half a turn", -1, 0, 0, -1},
-        {"a quarter turn to the left", 0, -1, 1, 0}, {"mirrored left to right", -1, 0, 0, 1}, {"mirrored top to bottom", 1, 0, 0, -1},
-        {"mirrored along one diagonal", 0, 1, 1, 0}, {"mirrored along the other", 0, -1, -1, 0}, {"as stored", 1, 0, 0, 1},
-    };
-    std::error_code ec;
-    const std::filesystem::path file = std::filesystem::temp_directory_path(ec) /
-        ("basalt_video_turn_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".mp4");
-    const int w = flat.canvas.w, h = flat.canvas.h;
-    const size_t frame = (size_t) w * h * 3;
-    for (const Turned& t : cases) {
-        std::string changed = bytes;
-        const int m[4] = {t.a, t.b, t.c, t.d};
-        const size_t at[4] = {0, 4, 12, 16};   // a, b, (u), c, d in 16.16, big-endian, 44 bytes past the box's name
-        for (int i = 0; i < 4; ++i) {
-            const uint32_t v = (uint32_t) (m[i] * 65536);
-            for (int k = 0; k < 4; ++k) changed[head + 44 + at[i] + (size_t) k] = (char) (v >> (24 - 8 * k));
-        }
-        std::ofstream(file, std::ios::binary) << changed;
-        for (const bool source_size : {false, true}) {
-            VideoOptions o;
-            o.source_size = source_size;
-            Video v;
-            err.clear();
-            const bool read = read_video(file.string(), o, v, err);
-            const Size want = t.a != 0 ? Size{w, h} : Size{h, w};
-            bool same = read && v.canvas.w == want.w && v.canvas.h == want.h && v.src_w == want.w && v.src_h == want.h &&
-                        v.indices == flat.indices && v.frames.size() == flat.frames.size();
-            for (size_t f = 0; same && f < v.indices.size(); ++f)
-                for (int y = 0; same && y < h; ++y)
-                    for (int x = 0; same && x < w; ++x) {
-                        const int X = t.a * x + t.c * y + (t.a < 0 ? w - 1 : t.c < 0 ? h - 1 : 0);
-                        const int Y = t.b * x + t.d * y + (t.b < 0 ? w - 1 : t.d < 0 ? h - 1 : 0);
-                        for (int c = 0; c < 3; ++c)
-                            same = same && v.frames[f * frame + ((size_t) Y * want.w + X) * 3 + c] == flat.frames[f * frame + ((size_t) y * w + x) * 3 + c];
-                    }
-            check(same, std::string(t.what) + (source_size ? ", at its own size" : "") + " (" + std::to_string(v.canvas.w) + "x" +
-                            std::to_string(v.canvas.h) + ")" + (err.empty() ? "" : ": " + err));
-        }
-    }
-    std::filesystem::remove(file, ec);
-}
-
 void fixture(const std::string& clip) {
     std::string why;
     if (ffmpeg(why) == nullptr) {
@@ -233,38 +178,14 @@ void fixture(const std::string& clip) {
     long long got[3] = {0, 0, 0};
     for (size_t i = 0; i < v.frames.size(); ++i) got[i % 3] += v.frames[i];
     const long long px = (long long) v.frames.size() / 3;
-    // swscale's Arm conversion to RGB rounds where x86's cuts off: measured with FFmpeg 8.1 and 9.1, a channel's mean is up
-    // to 0.32 of a step above the reference, which was decoded on x86 (the exact conversion is 0.51 above it)
-#if defined(_M_ARM64) || defined(__aarch64__)
-    const long long most = px * 2 / 5;
-#else
-    const long long most = px / 50;
-#endif
     bool close = true;
-    for (int c = 0; c < 3; ++c) close &= std::llabs(got[c] - want[c]) <= most;
+    for (int c = 0; c < 3; ++c) close &= std::llabs(got[c] - want[c]) <= px / 50;
     check(close, "the decoded pixels are the reference's (channel sums " + std::to_string(got[0]) + "," +
                      std::to_string(got[1]) + "," + std::to_string(got[2]) + ")");
     Video bad;
     check(!read_video(clip + ".missing", VideoOptions{}, bad, err) && !err.empty(), "a missing file is refused with a reason");
     check(read_video(clip, VideoOptions{}, v, err) && v.groups() == 3 && err.empty(), "the clip decodes after a refusal left its reason");
     uploads(clip);
-    turned_clips(clip);
-    // Two 3 s browser recordings beside it: no frame count and no frame rate, and in the second no length either. Their
-    // frames are counted and the rate is what their times say.
-    for (const char* name : {"recording.webm", "recording_slices.webm"}) {
-        const std::string rec = clip.substr(0, clip.find_last_of("/\\") + 1) + name;
-        err.clear();
-        const bool decoded = read_video(rec, VideoOptions{}, v, err);
-        check(decoded, std::string(name) + " decodes" + (err.empty() ? "" : ": " + err));
-        if (!decoded) continue;
-        const std::vector<double> t = group_times(v.indices, v.fps);
-        check(v.total > 60 && v.total < 110 && v.fps > 20 && v.fps < 35, std::string(name) + ": " + std::to_string(v.total) + " frames at " + std::to_string(v.fps));
-        check(v.groups() == 3 && v.indices.back() == v.total - 1 && t.back() > 2.5 && t.back() < 3.3, std::string(name) + ": sampled to its end");
-        VideoOptions two;
-        two.max_seconds = 2;
-        const bool refused = !read_video(rec, two, bad, err);
-        check(refused && err.find("the limit is 2 s") != std::string::npos, std::string(name) + " is refused past the length limit: " + err);
-    }
 }
 
 // Parity with a reference dump: sampling and canvas exact, pixels within one uint8 step after normalisation.

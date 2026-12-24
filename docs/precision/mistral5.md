@@ -35,11 +35,9 @@ Nothing is rounded twice: every MXFP8 tensor comes from the BF16 checkpoint in o
   a fixed order per row, so a row's bits do not depend on the rows beside it. Greedy output is the same with drafting on or off
   and at any window width when the experts sit in the same places. A start with `--spec 0` loads no drafter, so its expert cache
   holds a different number of experts per layer than a drafting start, and the card and the CPU can round an expert differently.
-- **Vision:** the encoder runs its BF16 weights with BF16 activations (FP16 inside the attention) and FP32 accumulation. Against a float32 reference of the
+- **Vision:** the encoder runs its BF16 weights with BF16 activations and FP32 accumulation. Against a float32 reference of the
   same tower on the CPU, the rows' cosine averages 0.993 to 0.9999 over a picture (relative L2 error 0.01 to 0.13, growing with
   the number of patches); the same tower run in BF16 in torch lands about twice as far from the float32 rows as the engine does.
-  Queries, keys, values and probabilities of the attention are FP16: on two pictures of printed text (851 and 1,925 rows) that lowers
-  the relative L2 error from 0.156 to 0.105 and from 0.136 to 0.113 against BF16 ones.
   Single rows of small norm sit lower than the mean. The answers to pictures are in [vision](../models/mistral5.md#vision).
 
 ## Quality against the reference

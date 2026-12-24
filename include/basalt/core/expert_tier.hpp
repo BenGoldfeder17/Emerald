@@ -262,8 +262,6 @@ public:
     bool partial_lend() const { return !live_.empty(); }
     /// Whether the tier currently holds extra slots beside the base arena that shrink() can temporarily release.
     bool has_ext() const { return ext_per_layer_ > 0; }
-    /// Device bytes of the slots beside the homes, which shrink() gives back.
-    uint64_t ext_bytes() const { return ext_per_layer_ > 0 ? (uint64_t) ext_.bytes() : 0; }
     /// Leaves `bytes` device bytes free above the floor by giving up the fewest slots: the ones beside the base arena,
     /// then each layer's last base slots in proportion to its share (the arena's tail holds every layer's last ones).
     /// First the most recently used experts of each layer move into the slots it keeps. False, with nothing given up,
@@ -365,11 +363,6 @@ public:
     const uint8_t* host_blob(int layer, int e) const;
     /// The pinned RAM bytes of (layer, e) when it is page-locked in host RAM (even if also resident on main VRAM), else null.
     const uint8_t* pinned_blob(int layer, int e) const;
-    /// The expert at place `r` of the profile's order of `layer`: the most routed first.
-    int ranked(int layer, int r) const;
-    /// The RAM place of (layer, e) at the address the main card's kernels read it by, null when it has none: only a place
-    /// whose RAM the driver itself allocated (host VMM) has one.
-    const uint8_t* ram_on_card(int layer, int e) const;
     /// Read-only mapped pack file view when experts spill to file (null otherwise).
     const uint8_t* file_view() const { return file_.data(); }
     uint64_t file_view_bytes() const { return file_.size(); }
@@ -510,6 +503,7 @@ private:
     std::string peer_main() const override;
     float* peer_rows_ = nullptr;            ///< the mapped rows the second cards share with the CPU pool, while open() runs
     int main_homes_ = 0;                    ///< the homes the main card can hold, while open() runs
+    int ranked(int layer, int r) const;
     bool load_rank(std::string& err);
     /// `n` copies in each layer, or with `base_shares` each layer's base arena share (base_n).
     bool seed_copies(int64_t n, bool base_shares = false);

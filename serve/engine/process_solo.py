@@ -9,7 +9,6 @@ from serve.engine.errors import EngineDied, EngineError
 from serve.prompt import PromptText
 from serve.engine.process_control import ProgressDeadline, _WAKE, _attach_wake
 from serve.engine.process_lines import request_err
-from serve.engine.think_cap import THINK_CAP_KEY
 
 
 class EngineSolo:
@@ -47,12 +46,9 @@ class EngineSolo:
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
         text = ids if isinstance(ids, PromptText) else None
-        tcap = (sampling or {}).get(THINK_CAP_KEY)       # the thinking tokens this run may write
         if text is not None and (embeddings or not self.info.get("text_prompt")):
             ids, max_new = text.resolve(int(max_new), self.max_context)    # this engine takes ids
             text = None
-            if tcap is not None and tcap.left is None:
-                yield None                                # the count is known: the server settles the thinking's limit
         if getattr(self, "batch", 0):
             yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings, session, stop_soon,
                                              pin_session=pin_session, stamps=stamps)
@@ -60,28 +56,14 @@ class EngineSolo:
         self.progress = None
         self._reset_read()
         self.prefill_tok_s_mean = None
-        handle = None
-        if text is not None and tcap is not None and tcap.left is None:
-            # the thinking's limit follows from the cap the prompt's length leaves: the engine counts the prompt first, and
-            # the server settles the limit (at this yield) before the run starts
-            handle, n = self._hold_prompt(text, None)
-            try:
-                max_new = text.settle(n, int(max_new), self.max_context)
-                yield None
-            except BaseException:                         # refused, or the client went away: nothing will name it
-                if self.alive():
-                    self._send(f"PFREE {handle}")
-                raise
-        keys = self.sampling_keys(sampling or {}) + (tcap.key() if tcap is not None else "")
-        if handle is not None:
-            payload = f"GEN {int(max_new)}{keys}{' clip=1' if text.clip else ''} #{handle}\nPFREE {handle}\n"
-        elif text is not None:
+        if text is not None:
             body = text.text
             clip = " clip=1" if text.clip else ""
-            payload = (f"GENT {int(max_new)}{keys}{clip} "
+            payload = (f"GENT {int(max_new)}{self.sampling_keys(sampling or {})}{clip} "
                        f"{len(body.encode('utf-8'))}{text.header_words()}\n{body}")
         else:
-            head = f"GENI {int(max_new)}{keys} {embeddings}" if embeddings else f"GEN {int(max_new)}{keys}"
+            head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {})} {embeddings}" if embeddings else \
+                f"GEN {int(max_new)}{self.sampling_keys(sampling or {})}"
             payload = f"{head} {','.join(str(int(t)) for t in ids)}\n"
         # A generator can be resumed or closed after restart. Keep both directions on its original child.
         proc, wlock, lines = run.proc, run.wlock, run.lines
@@ -149,10 +131,7 @@ class EngineSolo:
                     clock.token()
                     if cancel.is_set():
                         return
-                    t = int(line[2:])
-                    if tcap is not None:
-                        tcap.note(t)
-                    yield logprob_token(t, lp)
+                    yield logprob_token(int(line[2:]), lp)
                     lp = None
                 elif line.startswith("PT ") and text is not None:   # the engine tokenized the text
                     f = line.split()

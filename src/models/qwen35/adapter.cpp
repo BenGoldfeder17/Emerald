@@ -36,7 +36,7 @@ public:
 
     // the pack's drafter runs in windows of up to 16 unless --spec says otherwise (0 or 1: plain decode)
     int planned_spec(const program::CommonOptions& o) const override {
-        if (o.spec_given) return o.spec >= 2 ? std::min(o.spec, spec_limit(o)) : 0;
+        if (o.spec_given) return o.spec >= 2 ? o.spec : 0;
         return has_drafter(o.model) ? default_spec() : 0;
     }
 
@@ -54,15 +54,18 @@ public:
                                (long long) o.kv_resident);
             return 2;
         }
-        const int most = spec_limit(o);
-        if (o.spec_given && o.spec < 0) {
-            basalt::log::error("basalt qwen35", "--spec %d: 0 (off) to %d", o.spec, most);
-            return 2;
+        int spec_limit = 16;
+        if (o.spec_given && o.spec > 16 && !moe_) {
+            core::ModelFile file;
+            std::string err;
+            if (file.open(o.model, err) && file.load_meta(err)) {
+                const core::Json* tensors = file.meta().get("tensors");
+                if (tensors && tensors->get("dflash.selector.unary_scale")) spec_limit = 32;
+            }
         }
-        // a config shared with models whose lookup windows are wider sets a wider one (Emerald's: 64)
-        if (o.spec_given && o.spec > most) {
-            basalt::log::info("basalt qwen35", "--spec %d: this model's windows hold %d rows, so %d it is", o.spec, most, most);
-            o.spec = most;
+        if (o.spec_given && (o.spec < 0 || o.spec > spec_limit)) {
+            basalt::log::error("basalt qwen35", "--spec %d: 0 (off) to %d", o.spec, spec_limit);
+            return 2;
         }
         if (!o.spec_given) o.spec = has_drafter(o.model) ? default_spec() : 0;
         if (o.spec >= 2 && !has_drafter(o.model)) {
@@ -74,15 +77,6 @@ public:
 
 private:
     static constexpr int kMaxRunning = 64;
-    // the most rows of a window: 16, or the 32 nodes of a UBTree drafter's tree
-    int spec_limit(const program::CommonOptions& o) const {
-        if (!o.spec_given || o.spec <= 16 || moe_ || o.model.empty()) return 16;
-        core::ModelFile file;
-        std::string err;
-        if (!file.open(o.model, err) || !file.load_meta(err)) return 16;
-        const core::Json* tensors = file.meta().get("tensors");
-        return tensors && tensors->get("dflash.selector.unary_scale") ? 32 : 16;
-    }
     // a routed-expert layer reads a different expert set for each row of a window, so its best window is shorter
     int default_spec() const { return moe_ ? 8 : 16; }
     static bool has_drafter(const std::string& path) {

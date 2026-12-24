@@ -153,33 +153,6 @@ bool Dflash2Drafter::map_selector_codebooks(const uint16_t* pred, const uint16_t
     succ_host_ = succ_host;
     pred_all_ = static_cast<const uint16_t*>(pred_device);
     succ_all_ = static_cast<const uint16_t*>(succ_device);
-    book_bytes_ = bytes;
-    return true;
-}
-
-bool Dflash2Drafter::codebooks_to_card() {
-    if (pred_host_ == nullptr || succ_host_ == nullptr || !parts_.empty() || !solo_graphs_.empty() || !batch_graphs_.empty())
-        return false;
-    bool ok = true;
-    const size_t held = allocs_.size();
-    uint16_t* const p = static_cast<uint16_t*>(dev(book_bytes_, ok));
-    uint16_t* const s = ok ? static_cast<uint16_t*>(dev(book_bytes_, ok)) : nullptr;
-    ok = ok && cudaMemcpy(p, pred_host_, book_bytes_, cudaMemcpyHostToDevice) == cudaSuccess &&
-         cudaMemcpy(s, succ_host_, book_bytes_, cudaMemcpyHostToDevice) == cudaSuccess &&
-         cudaDeviceSynchronize() == cudaSuccess;   // nothing reads the host tables any more
-    if (!ok) {   // they stay where they are
-        (void) cudaGetLastError();
-        for (; allocs_.size() > held; allocs_.pop_back()) cudaFree(allocs_.back());
-        return false;
-    }
-    pred_all_ = p;
-    succ_all_ = s;
-    cudaFreeHost(pred_host_);
-    cudaFreeHost(succ_host_);
-    pred_host_ = succ_host_ = nullptr;
-    basalt::log::info("basalt dflash2", "the selector's whole codebooks moved to the card: %.1f MiB of pinned host memory "
-                      "given back", (double) (2 * book_bytes_) / 1048576.0);
-    book_bytes_ = 0;
     return true;
 }
 

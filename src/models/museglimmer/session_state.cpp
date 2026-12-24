@@ -122,7 +122,7 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
         if (g_.swa[(size_t) l]) continue;
         const LayerShape s = g_.shape(l);
         const size_t run = (size_t) positions * cell_bytes();
-        if (i >= kv.size() || kv[i].format != cell_format() || kv[i].cells < positions || kv[i].heads != s.n_kv ||
+        if (i >= kv.size() || kv[i].format != cell_format() || kv[i].cells != positions || kv[i].heads != s.n_kv ||
             kv[i].head_dim != s.hd || kv[i].k.size() < run || kv[i].v.size() < run)
             return {model::Status::Error, "museglimmer: a parked conversation has other caches"};
         const int64_t cs = caches_[(size_t) l].cs;

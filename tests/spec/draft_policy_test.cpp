@@ -24,12 +24,6 @@
 // A round of several slots (own_window_ms):
 //  17. its time is all the slots' and teaches no window's cost, or a wide window looks as cheap as one row;
 //  18. nor does it age what lone windows taught.
-// Several requests (LookupTrust):
-//  19. a request starts with the same trust in lookup whatever the one before it copied, and learns its own: failing copies
-//      after a rewrite cost what they cost alone, and a rewrite after failing copies takes wide windows at once;
-//  20. a rewrite whose narrow windows pay does not stay in them: the wide window, whose cost is only guessed from the narrow
-//      ones, is tried;
-//  21. requests at once do not teach each other, and what they measure of the machine is for all of them.
 #include "basalt/spec/draft_policy.hpp"
 
 #include <cmath>
@@ -44,15 +38,6 @@ void check(bool ok, const char* what) {
     std::printf("  %-66s %s\n", what, ok ? "ok" : "FAIL");
     if (!ok) ++g_fail;
 }
-// a policy with one request: its trust goes along
-struct OneRequest : DraftPolicy {
-    using DraftPolicy::DraftPolicy;
-    LookupTrust trust;
-    Pick choose(int t_mtp, int k, int match) const { return DraftPolicy::choose(t_mtp, k, match, trust); }
-    Pick choose_window(const float* c, int n, int k, int match) const { return DraftPolicy::choose_window(c, n, k, match, trust); }
-    void observe(bool lookup, int t, int a, int match, double ms) { DraftPolicy::observe(lookup, t, a, match, ms, trust); }
-    double lookup_rate(int match) const { return DraftPolicy::lookup_rate(match, trust); }
-};
 double cost(int t) { return 19.0 + 10.5 * (t - 1); }   // ms per round, measured shape
 double ds_cost(int t) { return 13.0 + 3.6 * (t - 1); }  // DeepSeek's round: verify + commit + draft
 // rounds of a drafter whose drafts are each accepted with chance `q` (a fixed-seed draw), stating `stated`; returns the
@@ -74,42 +59,18 @@ int run(DraftPolicy& p, float stated, float q, int rounds, double (*c)(int)) {
         if (seen[t] > seen[best]) best = t;
     return best;
 }
-// `rounds` windows of a reply beside a drafter that states 0.8 for each of 4 drafts and holds it, with a lookup of 63 tokens
-// behind a match of `match` in each: a file being copied (all of them right) or new code (`right` of them). Returns the
-// rows its lookup windows ran.
-double wide_cost(int t) { return 20.0 + 0.7 * (t - 1); }   // Qwen4 on the N1X, about
-int reply(DraftPolicy& p, DraftPolicy::LookupTrust& trust, int rounds, int match, int right) {
-    const float ch[4] = {0.8f, 0.8f, 0.8f, 0.8f};
-    int rows = 0;
-    for (int i = 0; i < rounds; ++i) {
-        const DraftPolicy::Pick k = p.choose_window(ch, 4, 63, match, trust);
-        if (k.lookup) {
-            p.observe(true, k.t, std::min(right, k.t - 1), match, wide_cost(k.t), trust);
-            rows += k.t;
-        } else {
-            p.observe_window(ch, k.t, k.t - 1, wide_cost(k.t));
-        }
-    }
-    return rows;
-}
-// a server that has measured its windows
-DraftPolicy measured() {
-    DraftPolicy p(DraftPolicy::kMaxT, 0.03, true, 0.0);
-    for (int i = 0; i < 40; ++i) p.observe_cost(1 + i % 8, wide_cost(1 + i % 8)), p.observe_cost(64, wide_cost(64));
-    return p;
-}
 }  // namespace
 
 int run_draft_policy_test() {
     std::printf("draft_policy_test\n");
     {
-        OneRequest p(6);
+        DraftPolicy p(6);
         for (int i = 0; i < 50; ++i) p.observe(false, 4, 2, 0, cost(4));   // MTP windows of 4: 3 tokens each
         const DraftPolicy::Pick k = p.choose(4, 0, 0);
         check(!k.lookup && k.t == 4, "no proposal: the MTP window");
     }
     {
-        OneRequest p(6);
+        DraftPolicy p(6);
         for (int i = 0; i < 50; ++i) p.observe(false, 4, 2, 0, cost(4));
         for (int t = 2; t <= 6; ++t) p.observe(false, t, 0, 0, cost(t));
         for (int i = 0; i < 40; ++i) p.observe(true, 6, 0, 4, cost(6));      // short matches, all rejected
@@ -123,14 +84,14 @@ int run_draft_policy_test() {
         check(p.choose(4, 20, 30).t <= 6, "never beyond the window cap");
     }
     {
-        OneRequest p(8);
+        DraftPolicy p(8);
         for (int i = 0; i < 50; ++i) p.observe(false, 3, 2, 0, cost(3));      // a very good MTP: 3 of 3 tokens
         for (int t = 2; t <= 8; ++t) p.observe(false, t, t - 1, 0, cost(t));
         for (int i = 0; i < 40; ++i) p.observe(true, 4, 2, 8, cost(4));       // lookup at q ~ 0.67
         check(!p.choose(3, 7, 8).lookup, "a mediocre lookup does not replace a strong MTP window");
     }
     {
-        OneRequest p(6);
+        DraftPolicy p(6);
         for (int i = 0; i < 50; ++i) p.observe(false, 4, 3, 0, cost(4));      // a near-perfect MTP, only size 4 seen
         const DraftPolicy::Pick k = p.choose(4, 5, 40);
         check(k.lookup && k.t == 6, "an unmeasured size is probed for a confident lookup");
@@ -183,7 +144,7 @@ int run_draft_policy_test() {
         check(p.window(ch, 0) == 1, "drafter: no drafts, one row");
     }
     {
-        OneRequest p(DraftPolicy::kMaxT);
+        DraftPolicy p(DraftPolicy::kMaxT);
         const float ch[DraftPolicy::kMaxT - 1] = {0.9f, 0.9f, 0.9f, 0.9f, 0.9f, 0.9f, 0.9f};
         for (int i = 0; i < 200; ++i) {
             const int t = 1 + i % DraftPolicy::kMaxT;
@@ -251,7 +212,7 @@ int run_draft_policy_test() {
         check(!p.may_verify(none, 0, 0) && !p.may_verify(none, 5, 5), "may_verify: no draft past the drafts or the cap");
     }
     {   // an untimed policy ignores round times: the same outcomes give the same picks whatever the clock said
-        OneRequest fast(8, 0.03, false), slow(8, 0.03, false);
+        DraftPolicy fast(8, 0.03, false), slow(8, 0.03, false);
         std::mt19937 rng(7);
         std::uniform_int_distribution<int> acc(0, 5);
         bool same = true;
@@ -344,7 +305,7 @@ int run_draft_policy_test() {
     // 17. Cascade-3 on an RTX Spark N1X: 12.9 ms for a row alone, 39.9 ms for 16; a round of 16 + 1 + 1 + 1 rows takes 44 ms
     {
         using basalt::spec::own_window_ms;
-        OneRequest p(DraftPolicy::kMaxT, 0.03, true, 0.0);
+        DraftPolicy p(DraftPolicy::kMaxT, 0.03, true, 0.0);
         for (int i = 0; i < 8; ++i) {
             p.observe(false, 1, 0, 0, own_window_ms(true, false, 12.9, 0.0));
             p.observe(true, 16, 15, 30, own_window_ms(true, false, 42.9, 3.0));
@@ -361,65 +322,14 @@ int run_draft_policy_test() {
     }
     // 18. costs far from the prior shape (64 rows at 6.9 times one row, where it says 9.8) stay known through 25 rounds of four slots
     {
-        OneRequest p(DraftPolicy::kMaxT, 0.03, true, 0.0);
+        DraftPolicy p(DraftPolicy::kMaxT, 0.03, true, 0.0);
         for (int i = 0; i < 12; ++i) p.observe_cost(1, 12.9), p.observe_cost(16, 39.9), p.observe_cost(64, 88.5);
         const double one = p.cost_ms(1), some = p.cost_ms(16), wide = p.cost_ms(64);
         for (int i = 0; i < 100; ++i) p.observe(false, 1, 0, 0, 0.0);
         check(p.cost_ms(1) == one && p.cost_ms(16) == some && p.cost_ms(64) == wide, "rounds that teach no cost leave the learned ones");
-        OneRequest untimed(DraftPolicy::kMaxT, 0.03, false, 0.0);
+        DraftPolicy untimed(DraftPolicy::kMaxT, 0.03, false, 0.0);
         untimed.observe(false, 1, 0, 0, 0.0);
         check(untimed.cost_ms(1) > 0.0, "an untimed policy goes on with the prior shape");
-    }
-    // 19. a returned file, then new code whose lookups have one token right, and the other way round
-    for (const int match : {8, 16, 32}) {
-        DraftPolicy alone = measured(), after = measured();
-        DraftPolicy::LookupTrust a, file, code;
-        const int rows_alone = reply(alone, a, 40, match, 1);
-        const int copied = reply(after, file, 60, match, 63);
-        const int rows_after = reply(after, code, 40, match, 1);
-        std::printf("  (match %d: failing copies ran %d rows alone, %d after a rewrite)\n", match, rows_alone, rows_after);
-        check(copied > 60 * 60, "a rewrite takes wide windows");
-        check(rows_after <= rows_alone + 8, "failing copies after a rewrite cost what they cost alone");
-        DraftPolicy first = measured();
-        DraftPolicy::LookupTrust next, only;
-        const int file_alone = reply(first, only, 20, match, 63), file_after = reply(after, next, 20, match, 63);
-        std::printf("  (match %d: 20 windows of a rewrite ran %d rows alone, %d after failing copies)\n", match, file_alone, file_after);
-        check(file_after >= file_alone - 8, "a rewrite after failing copies is as wide as alone");
-    }
-    // 20. measured on Qwen4: 15 rows 33.9 ms, 16 rows 38.1, 64 rows 66.4. The line through the first two guesses 240 ms for 64
-    {
-        const auto ms = [](int t) { return t <= 8 ? 15.0 + 1.1 * t : t < 16 ? 28.1 + (t - 9) : 38.1 + 0.59 * (t - 16); };
-        DraftPolicy p(DraftPolicy::kMaxT, 0.03, true, 0.0);
-        for (int i = 0; i < 80; ++i) p.observe_cost(1 + i % 16, ms(1 + i % 16));
-        const float ch[7] = {0.95f, 0.9f, 0.9f, 0.9f, 0.8f, 0.8f, 0.8f};
-        DraftPolicy::LookupTrust file, poor;
-        int windows = 0, tokens = 0;
-        for (; tokens < 2300; ++windows) {
-            const DraftPolicy::Pick k = p.choose_window(ch, 7, 63, 40, file);
-            if (k.lookup) p.observe(true, k.t, k.t - 1, 40, ms(k.t), file);
-            else p.observe_window(ch, k.t, 4, ms(k.t));
-            tokens += k.lookup ? k.t : 5;
-        }
-        std::printf("  (2,300 copied tokens in %d windows)\n", windows);
-        check(windows < 50, "a rewrite does not stay in the narrow windows that pay");
-        for (int i = 0; i < 80; ++i) p.observe_cost(1 + i % 16, ms(1 + i % 16));   // the wide size's cost is old again
-        for (int i = 0; i < 6; ++i) p.observe(true, 16, 3, 40, 0.0, poor);
-        check(p.choose_window(ch, 7, 63, 40, poor).t <= 16, "a copy that breaks often tries no wide window");
-    }
-    {   // 21. a rewrite and new code in turns, as two slots write them
-        DraftPolicy p = measured(), q = measured();
-        DraftPolicy::LookupTrust file, code, alone;
-        int rows = 0, wide = 0;
-        for (int i = 0; i < 40; ++i) {
-            wide += reply(p, file, 1, 32, 63);
-            rows += reply(p, code, 1, 32, 1);
-        }
-        check(rows <= reply(q, alone, 40, 32, 1) + 8, "at once: the rewrite does not lengthen the new code's failing copies");
-        check(wide > 40 * 60, "at once: the new code does not narrow the rewrite's windows");
-        check(DraftPolicy::lookup_rate(32, code) < 0.9 && DraftPolicy::lookup_rate(32, file) > 0.99, "at once: each learns its own rate");
-        const double before = p.cost_ms(40);
-        for (int i = 0; i < 20; ++i) p.observe(true, 40, 39, 32, 2.0 * wide_cost(40), file);
-        check(p.cost_ms(40) > 1.2 * before, "what one request measures of the machine is for all of them");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;

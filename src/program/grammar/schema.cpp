@@ -1,7 +1,6 @@
 // src/program/grammar/schema.cpp - see schema.hpp. The JSON-schema conversion is a port of llama.cpp's
 // json-schema-to-grammar (schema_convert.cpp, json_schema.cpp); this file adds the tool-call and request grammars.
 #include "basalt/program/grammar/schema.hpp"
-#include "basalt/program/grammar/reply_form.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -64,16 +63,11 @@ const JsonValue* deref(const JsonValue* root, const JsonValue* s) {
 
 }  // namespace
 
-std::string json_schema_to_gbnf(const std::string& schema_json, std::string& err, const std::string& header) {
+std::string json_schema_to_gbnf(const std::string& schema_json, std::string& err) {
     JsonValue schema;
     if (!read_json(schema_json, schema, err)) return "";
     try {
-        const SchemaDocument doc = build_schema_document(schema);
-        if (header.empty()) return schema_document_to_gbnf(doc);
-        SchemaConverter c;
-        c.add_rule("root", literal(header) + " " + c.add_schema("answer", *doc.root));
-        c.check_errors();
-        return c.format_grammar();
+        return schema_document_to_gbnf(build_schema_document(schema));
     } catch (const std::invalid_argument& e) {
         err = std::string("schema: ") + e.what();
     } catch (const std::runtime_error& e) {
@@ -554,7 +548,7 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
             const JsonValue* schema = params && params->is(Type::Object) ? params : &any;
             std::string args;
             try {
-                SchemaDocument d = build_schema_document(*schema, nullptr, true);
+                SchemaDocument d = build_schema_document(*schema);
                 if (form.sorted_args && d.root->kind == SchemaNode::Object) {
                     std::stable_sort(d.root->properties.begin(), d.root->properties.end(),
                                      [](const SchemaProperty& a, const SchemaProperty& b) { return a.name < b.name; });
@@ -863,7 +857,7 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
         if (!read_json(opt.answer_schema, answer, err)) return "";
         try {
             SchemaDocument d = build_schema_document(answer);
-            root = "(" + root + ") | " + (opt.answer_header.empty() ? "" : literal(opt.answer_header) + " ") + c.add_schema("answer", *d.root);
+            root = "(" + root + ") | " + c.add_schema("answer", *d.root);
         } catch (const std::exception& e) {
             err = std::string("schema: ") + e.what();
             return "";
@@ -912,8 +906,6 @@ RequestGrammar grammar_from_request(const std::string& grammar_json, std::string
         return out;
     }
     if (kind->s == "json_object" || kind->s == "json_schema") {
-        // a chat reply's answer follows its header; a raw completion ("think": false) is the value from its first token
-        const std::string header = out.think ? reply_form().answer_header : "";
         std::string schema = R"({"type":"object"})";
         if (kind->s == "json_schema") {
             const JsonValue* sch = req.get("schema");
@@ -931,15 +923,10 @@ RequestGrammar grammar_from_request(const std::string& grammar_json, std::string
             collect_names(*tools, out.call_names);
             ToolGrammarOptions opt;
             opt.answer_schema = schema;
-            opt.answer_header = header;
             opt.multiple_calls = parallel_calls(req);
             gbnf = tool_call_gbnf(tools->dump(), opt, err);
         } else {
-            gbnf = json_schema_to_gbnf(schema, err, header);
-        }
-        if (!header.empty()) {   // the grammar starts at the answer's header or a call
-            out.triggers.words = out.call_names.empty() ? std::vector{header} : std::vector{header, tool_form().trigger};
-            out.triggers.once = true;
+            gbnf = json_schema_to_gbnf(schema, err);
         }
     } else if (kind->s == "gbnf") {
         // a grammar written out: the raw-completion API's request field, held from the first generated token

@@ -40,9 +40,6 @@ from model_file import TENSOR_ALIGN, Stream  # noqa: E402
 ARCH = "nemotronh"
 TYPE_ID = {"F32": 0, "BF16": 30, "NVFP4": 40, "F8_E4M3": 44}
 NVFP4 = 40
-# What the pack records as meta.checkpoint.dir, whatever the checkpoint's folder is called: it is the folder of
-# installer/cascade3-fetch.py, whose conversion's SHA-256 the installer pins.
-RECORDED_DIR = ".cascade3-bf16"
 PAD = 128
 ROWS_PER_JOB = 4096
 EXPERTS_PER_JOB = 8
@@ -561,7 +558,7 @@ def build(a, Job, fingerprint, die) -> None:
                 "license": {"name": kv.get("general.license.name") or kv.get("general.license", "")},
                 "hf_config": ck.config,
                 "checkpoint": {
-                    "dir": RECORDED_DIR,
+                    "dir": pathlib.Path(a.checkpoint).name,
                     "config_sha256": hashlib.sha256((ck.dir / "config.json").read_bytes()).hexdigest(),
                     "experts": (f"NVFP4 gateless uncapped relu2 rounded once from BF16 "
                                 f"(padded {plan.ff_exp_raw} -> {plan.ff_exp_pad}): "

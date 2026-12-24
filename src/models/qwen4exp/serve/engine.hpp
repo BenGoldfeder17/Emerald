@@ -288,12 +288,12 @@ private:
     std::vector<basalt::core::SessionState> rviews{};
     std::vector<std::vector<basalt::core::SessionState>> sviews{};   ///< a layer split's later stages' views of a slot's state, per stage and slot
     basalt::core::SessionState* rsp{};
-    // the states the read in hand keeps on its way (kept.cpp): their points, the slot read and the memory they lie in
-    std::vector<int64_t> kept_wanted_{};
-    int64_t kept_from_{};
-    int kept_slot_{-1};
-    void* kept_mem_{};
-    size_t kept_bytes_{};
+    // A layer split's mid-prompt checkpoints: when the last stage reports a chunk, the earlier ones already read
+    // the next, so each stage saves its own part when it reaches a checkpoint position (the same rule as the main card's:
+    // every `prompt_cache_every` tokens from where the request resumed), and the last stage puts them together.
+    std::mutex part_mu{};
+    std::map<int64_t, std::vector<ConvCheckpoint>> part_at{};   // position -> one part per stage
+    std::vector<int64_t> part_next{};
     bool all_experts_resident{};
     // --expert-profile-save: what the adaptive tier learned, kept across restarts (opt-in; off: `heat` stays empty
     // and nothing below runs).  It needs the adaptive tier's counts and the residency table.
@@ -733,8 +733,6 @@ private:
     basalt::model::Result slot_kv_back(int b, int64_t positions);
     void slot_kv_trim(int b, int64_t positions);
     void trims_due_apply();
-    bool chunk_can_wait() const;   ///< read_turns.cpp: other slots' windows can run inside the chunk being read
-    basalt::model::OthersTurn chunk_turn(int b, bool own_table, const basalt::model::PrefillRequest& r, bool idle);
     void room_take();
     uint64_t slot_room_wanted(int b, int64_t positions);
     uint64_t read_room_wanted(int64_t tokens);   ///< prompt_read.cpp: what a read of `tokens` lacks for buffers of its own
@@ -747,24 +745,15 @@ private:
     size_t running_bytes(int b);
     bool slot_running_state(int b, int64_t pos, bool save, basalt::core::RunningState& s, std::string& e);
     bool slot_running_restored(int b, int64_t pos, const uint8_t* head, std::string& e);
-    void running_head(int b, int64_t pos, const int32_t* ple_prev, std::vector<uint8_t>& head) const;
-    // the states a read keeps on its way for the tail checkpoints (kept.cpp)
-    void kept_plan(int b, const basalt::model::PrefillRequest& r);
-    void kept_take(int64_t a, int64_t n);
-    void kept_drop();
-    std::vector<int64_t> kept_at(int b) const;
-    bool slot_kept_state(int b, int64_t pos, basalt::core::RunningState& s, std::string& e);
     size_t slot_cells_bytes(int b, int64_t positions, size_t* full_segments = nullptr, std::vector<size_t>* segments = nullptr);
     bool slot_save_cells(int b, std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e,
                          basalt::core::ConversationSegmentPool* pool,
                          basalt::core::ConversationKvReuse* reuse = nullptr, size_t* reused_bytes = nullptr);
-    /// `refused`: the pool has no room for the cells (else `e` is an error of the image or the card).
-    bool slot_restore_cells(int b, const std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e,
-                            bool& refused);
+    bool slot_restore_cells(int b, const std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e);
     bool slot_copy_cells(int from, int to, int64_t positions, std::string& e);
     bool slot_cells_source(int b, std::vector<basalt::core::ConversationKvSource>& kv, int64_t positions, std::string& e);
     bool slot_restore_cells_read(int b, const std::vector<basalt::core::ConversationKv>& shapes,
-                                 basalt::core::ConversationKvRead& kv, int64_t positions, std::string& e, bool& refused);
+                                 basalt::core::ConversationKvRead& kv, int64_t positions, std::string& e);
     void slot_set_history(int b, const int32_t* tokens, int64_t n);
     /// `self`: the slot's session (a short part is read through its windows: solo when the slot runs alone, else a one-segment batch window); null: the prompt path only
     int64_t slot_read(int b, const basalt::model::PrefillRequest& r, std::string& e, Session* self = nullptr);
@@ -792,7 +781,6 @@ private:
     /// per slot: the positions a trim refused while a prompt's loan was out keeps (-1: none); applied once the loan is
     /// back, dropped when the slot backs cells again
     std::vector<int64_t> trim_due_;
-    bool chunk_open_ = false;   ///< windows run inside a prompt chunk: the expert cache keeps its slots and trims wait, as with a loan out
     bool give_back_due_ = false;   ///< chain B's give-back waits for round_begin (a window of it was not kept)
     Clock::time_point last_window_end_{};
     double bt_gap{}, bt_up{};

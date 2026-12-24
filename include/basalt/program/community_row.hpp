@@ -24,7 +24,6 @@ struct CommunityTest {
 
 struct CommunityRow {
     std::string submitter, date, commit, engine_version, preset, model, os, quant, kv, notes;   // notes is omitted when empty
-    std::string emerald_version;   ///< the Emerald release (engine_version is Basalt's); omitted when empty
     // model: the adapter's model_name; kv: the KV cache format the engine reported ("int8", "fp16")
     std::vector<CommunityGpu> gpus;
     std::string cpu;           ///< "AMD Ryzen 9 9950X, 16 cores"; omitted when empty
@@ -40,10 +39,6 @@ inline constexpr const char* kCommunityTestNames[3] = {"conv", "struct", "prose"
 /// The cpu field from the OS's processor string and physical core count: trademark marks, the clock, "N-Core
 /// Processor" and the like are dropped, then ", N cores" is added. Empty when the name is empty.
 std::string cpu_label(const std::string& raw_name, int physical_cores);
-
-/// The vram_gib of an integrated GPU: the share of the machine's memory that is its own, where NVML reports one (`nvml_gib`
-/// > 0, under Windows; the system's RAM leaves it out), else the RAM it shares with the system (`host_ram_gib`).
-double community_gpu_gib(double nvml_gib, double host_ram_gib);
 
 /// A JSON string literal, quoted the way json.dumps(ensure_ascii=False) does.
 std::string json_quote(const std::string& s);

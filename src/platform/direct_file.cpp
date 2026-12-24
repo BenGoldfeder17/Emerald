@@ -226,13 +226,11 @@ bool DirectFile::open(const std::string& path, std::string& err, int workers, bo
     // a file mapped elsewhere: while a file has a mapped view or cached reads, NTFS completes its unbuffered reads one
     // at a time, and its cached reads still run side by side.
     // RANDOM_ACCESS: no read-ahead. OVERLAPPED: many reads in flight, completed through the port below.
-    // SHARE_DELETE: a name of the file may go while it is read, such as the one of a deleted model that shares its
-    // n-gram table's copy with the model that runs (ngram::prepare_table_copy); the reads go on.
     const DWORD buffering = mapped_elsewhere ? 0 : FILE_FLAG_NO_BUFFERING;
     impl_->no_buffering = buffering != 0;
     impl_->writable = false;
-    impl_->file = CreateFileW(to_wide_path(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                              OPEN_EXISTING, buffering | FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS, nullptr);
+    impl_->file = CreateFileW(to_wide_path(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              buffering | FILE_FLAG_OVERLAPPED | FILE_FLAG_RANDOM_ACCESS, nullptr);
     if (impl_->file == INVALID_HANDLE_VALUE) {
         impl_->no_buffering = false;
         err = "DirectFile: cannot open " + path + " (" + os_error_text((uint32_t) GetLastError()) + ")";

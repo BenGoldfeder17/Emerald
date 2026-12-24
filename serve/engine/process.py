@@ -24,9 +24,6 @@ Protocol (one line each):
     afresh at each `cut` byte offset, an encoder's segment boundary) and answers like a GEN, with
     `PT <n> <max_new>` before the first PP line. `clip=1` cuts max_new to the room the context leaves after the prompt.
     A held prompt or an id continuation also carries `clip=1` when its cap can follow a longer spelling in the cache.
-    `think_cap=<n>:<0|1>:<ids>[/<ids>]:[<ids>][:<ids>]` (INFO think_cap=1; on every GEN form): the run also ends, as at max_new,
-    once its thinking holds n tokens; it goes on to max_new when the thinking closes before that (engine/think_cap.py).
-    A text whose limit follows from the settled cap is held first (PROMPT) and named by its handle.
     The slot and batch forms are SGENT and BGENT; the server uses only GENT.
   * held prompts (--batch): `PROMPT <nbytes> [plain=a:b,...] [cut=c,...]` + text (the engine tokenizes) or `PROMPTI [img] <ids>` ->
     `PROMPT <handle> <n>` at once, even while a request runs (or `PROMPT ERR <why>`). `PMATCH <handle>` -> `PMATCH
@@ -62,7 +59,6 @@ import json
 import math
 import os
 import queue
-import shutil
 import signal
 import subprocess
 import threading
@@ -78,10 +74,8 @@ from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines  # noqa: F
 from serve.engine.process_run import EngineRun, FATAL_PREFIXES  # noqa: F401
 from serve.engine.flags import flag_int, flag_value
 from serve.engine.errors import SETTINGS_REFUSED_EXIT, EngineDied, EngineSilent, EngineStartError, EngineStuck
-from serve.engine.slots import AdmissionQueue, LineWaiter
-from serve.engine.read_book import ReadBook
+from serve.engine.slots import AdmissionQueue
 from serve.prompt import CLIP_KEY, REPLY_KEY
-from serve.util.awake import display_hold, display_on_first
 from serve.util.loglevel import unstamp
 from serve.util.text import valid_think_close, valid_think_close_seq
 from serve.engine.progress import narrate_start, start_errors, start_failure_hint, start_last_line
@@ -96,19 +90,6 @@ from serve.engine.process_slots import EngineSlots
 from serve.engine.process_batch import EngineBatch
 from serve.engine.process_batch import SLOT_MARGIN  # noqa: F401
 from serve.engine.process_solo import EngineSolo
-
-
-def _launch_error_path(engine_bin, cwd, env=None) -> str:
-    """Path to report when OSError has no filename (Windows CreateProcess): missing cwd if the binary exists, else engine_bin."""
-    fallback = os.fsdecode(engine_bin) if isinstance(engine_bin, (str, bytes, os.PathLike)) else str(engine_bin)
-    try:
-        if cwd and not os.path.isdir(cwd):
-            search_path = next((v for k, v in env.items() if k.upper() == "PATH"), "") if env is not None else None
-            if os.path.isfile(engine_bin) or shutil.which(engine_bin, path=search_path):
-                return os.fsdecode(cwd)
-    except (OSError, ValueError, TypeError):
-        return fallback
-    return fallback
 
 
 # A running request whose engine prints nothing for this long is out of step: the engine is ended and the request
@@ -145,11 +126,6 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
     takes_text = True                    # generate() accepts a PromptText (sent as GENT when the engine can tokenize)
     stderr_sink = None                   # callable(line): engine stderr when there is no log file
     quit_s = QUIT_S
-
-    @property
-    def caps_thinking(self) -> bool:
-        """Whether the engine ends a run on the last token its thinking may write (the think_cap= key)."""
-        return bool((self.info or {}).get("think_cap"))
 
     @cached_property
     def _run(self) -> EngineRun:
@@ -301,11 +277,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.starting = self.loading = False
         self.waiting = 0                            # requests waiting for ctl
         self.admitting = 0
-        self.wait_lens: list[LineWaiter] = []       # ... in order of arrival, with what each still has to read
+        self.wait_lens: list[list[int]] = []        # their prompt lengths
         self.ctl_epoch = 0                          # times ctl was taken
         self.ctl = threading.Lock()                 # one admission or solo request at a time
         self.admission = AdmissionQueue()           # requests waiting for a free slot
-        self.read_book = ReadBook(args)             # what the slots and the conversation cache hold, as the server knows it
         self.prompt_lock = threading.Lock()         # one held prompt asked at a time: its answers come in order
         self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
         self.cache_lock = threading.Lock()          # one CACHE CLEAR at a time, across a restart
@@ -354,10 +329,8 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                                             daemon=True)
                 narrator.start()
             self.max_context = 0
-            with display_hold.held():                   # the engine keeps the display on itself once its model is loaded
-                display_on_first()
-                ready_q = self._launch(engine_bin, args, cwd, log, env)
-                failure = self._wait_ready(ready_q, kv_rooms)
+            ready_q = self._launch(engine_bin, args, cwd, log, env)
+            failure = self._wait_ready(ready_q, kv_rooms)
         except BaseException:
             self._abort_start(kill=True)
             raise
@@ -394,8 +367,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             with self.slot_cv:
                 self.proc = proc
         except OSError as e:                            # missing or not executable: nothing started, so this is a start error
-            detail = f"{e}: {_launch_error_path(engine_bin, cwd, env)!r}" if e.filename is None else str(e)
-            raise EngineStartError(f"the engine could not be started: {detail}", log) from e
+            raise EngineStartError(f"the engine could not be started: {e}", log) from e
         frame_pipes(proc, sink is not None or bool(stamped))
         if stamped:
             sink = stamped_writer(self.log)
@@ -476,7 +448,6 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.slot_used = [0.0] * self.batch
         self.slot_epoch = [0] * self.batch
         self.slot_cancelled = [False] * self.batch
-        self.read_book = ReadBook(args)
         # session identity (a load-balancer header) -> the slots its conversations run in, one owner per slot: a
         # conversation stays in the slot where its K/V sits, so its next turn continues it instead of being admitted
         # wherever and copied in.  A session may hold several slots: parallel agents of one session (a subagent
@@ -804,6 +775,12 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             sc = sampling.get("smoothing_curve")
             if _number(sc):
                 keys += f" sm_c={float(sc)!r}"
+        # relaxed_drafting: this request's --relaxed-drafting threshold, 0 or false for exact sampling
+        rd = sampling.get("relaxed_drafting")
+        if rd is False:
+            keys += " relax=0"
+        elif _number(rd):
+            keys += f" relax={float(rd)!r}"
         gram = grammar_key(sampling.get(GRAMMAR_KEY))
         gp = gprompt_key(sampling.get(GPROMPT_KEY)) if gram else ""
         reply = sampling.get(REPLY_KEY)
@@ -864,10 +841,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
     def close(self):
         """End the engine: QUIT, then terminate, then kill, 20 s each; EngineStuck if it still runs."""
         with self.sleep_lock:
-            if self.proc is None:
-                return
-            with display_hold.held():                   # the engine's own request ends before its GPU memory is free
-                self._close()
+            self._close()
 
     def _close(self):
         proc = self.proc

@@ -192,7 +192,7 @@ Verifier::~Verifier() {
     }
     if (arena_) cudaFree(arena_);
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
-                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, h_ple_sel_};
+                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_};
     for (void* h : hosts)
         if (h) cudaFreeHost(h);
 }
@@ -629,8 +629,6 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             coprune_counts_ = nullptr;
             err = "verify: route-coprune counter buffer";
             return false;
-        } else if (const int most = basalt::kernels::kRouteCoPruneMax / (int) ss.k; std::max(max_t, solo_rows_) > most) {
-            basalt::log::info("basalt verify", "route-coprune prunes windows of up to %d tokens; wider ones run exact", most);
         }
     }
     basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", max_t,

@@ -10,7 +10,6 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/program/host_rates.hpp"
 #include "basalt_version.h"
-#include "emerald_version.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -30,7 +29,7 @@ void check(bool ok, const std::string& what, const std::string& got = "") {
 
 CommunityRow plain_row() {
     CommunityRow r;
-    r.submitter = "tester"; r.date = "2026-10-24"; r.commit = "abc1234"; r.engine_version = BASALT_VERSION; r.emerald_version = EMERALD_VERSION; r.preset = "community-1";
+    r.submitter = "tester"; r.date = "2026-10-24"; r.commit = "abc1234"; r.engine_version = BASALT_VERSION; r.preset = "community-1";
     r.model = "Qwen3.8-Flash-Next"; r.kv = "int8";
     r.gpus = {{"RTX 5090", 32, 400, "5.0 x16", 55.3, 2910, 14001}, {"RTX 5060 Ti", 16, 180, "5.0 x8", 27.9, 2572, 14001}};
     r.cpu = "Test CPU 9, 16 cores";
@@ -126,7 +125,6 @@ int main(int argc, char** argv) {
 
     const std::string one =
         "{\n  \"submitter\": \"tester\",\n  \"date\": \"2026-10-24\",\n  \"commit\": \"abc1234\",\n  \"engine_version\": \"" BASALT_VERSION "\",\n"
-        "  \"emerald_version\": \"" EMERALD_VERSION "\",\n"
         "  \"preset\": \"community-1\",\n  \"model\": \"Qwen3.8-Flash-Next\",\n  \"gpus\": [\n    {\n      \"name\": \"RTX 5090\",\n"
         "      \"vram_gib\": 32,\n      \"power_w\": 400,\n      \"pcie\": \"5.0 x16\",\n      \"h2d_gbps\": 55.3,\n      \"sm_mhz\": 2910,\n      \"mem_mhz\": 14001\n    },\n    {\n      \"name\": \"RTX 5060 Ti\",\n"
         "      \"vram_gib\": 16,\n      \"power_w\": 180,\n      \"pcie\": \"5.0 x8\",\n      \"h2d_gbps\": 27.9,\n      \"sm_mhz\": 2572,\n      \"mem_mhz\": 14001\n    }\n  ],\n  \"ram_gib\": 64,\n"
@@ -147,15 +145,6 @@ int main(int argc, char** argv) {
                   row.find("\"mem_mhz\": 14001") != std::string::npos && row.find("\"sm_mhz\": 2572") != std::string::npos,
               "unobserved GPU clocks omitted independently", row);
         check(community_run_id(r) == community_run_id(plain_row()), "the id ignores clock figures");
-    }
-
-    {   // the memory fields of an integrated GPU's row: its own share and what is left to the system, never the sum of both
-        check(community_gpu_gib(96, 30) == 96 && community_gpu_gib(36.5, 26) == 36.5, "a GPU with a share of its own records that share");
-        check(community_gpu_gib(-1, 119) == 119 && community_gpu_gib(0, 119) == 119, "a GPU without one records the memory it shares");
-        CommunityRow r = plain_row();
-        r.emerald_version.clear();
-        check(community_row_text(r).find("emerald_version") == std::string::npos, "a row without an Emerald version leaves the key out");
-        check(community_run_id(r) == community_run_id(plain_row()), "the id ignores the Emerald version");
     }
 
     check(sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" &&

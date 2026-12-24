@@ -6,11 +6,10 @@
 namespace basalt::models::museglimmer {
 
 // A prompt read in pieces of the canonical grid (each ends at the next multiple of kChunk of the absolute position): a
-// chunk of which the whole prompt reaches past the first decode window of rows runs the prompt path, one it ends within
-// them decode windows, so a prompt's rows take the same arithmetic in one call or in calls cut anywhere (the server's
-// checkpoints), as long as the caller says what follows its rows (total_tokens, rows_after). A piece read beside batch
-// windows (r.beside, on a worker thread) runs on the prompt path's stream, paced, or (a decode window's rows) on the side
-// scratch launched direct: it shares no scratch, stream or graph with the windows.
+// piece of more rows than a decode window runs the prompt path, a shorter one decode windows, so a prompt's rows take
+// the same arithmetic in one call or one call a piece. A piece read beside batch windows (r.beside, on a worker thread)
+// runs on the prompt path's stream, paced, or (a decode window's rows) on the side scratch launched direct: it shares
+// no scratch, stream or graph with the windows.
 model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     std::optional<core::OnDevice> on;
     if (r.beside) on.emplace(m_.device());
@@ -22,15 +21,12 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     std::string err;
     const cudaStream_t ps = r.beside ? sh_->prompt.beside_stream() : stream_;
     if (r.beside) cudaStreamSynchronize(stream_);   // after the session's own work
-    // where the prompt ends, the rows later calls read included
-    const int64_t prompt_end = r.pos + std::max<int64_t>(r.total_tokens, r.n_tokens + std::max<int64_t>(r.rows_after, 0));
     int windows = 0;
     for (int t0 = 0; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
         const int64_t at = r.pos + t0;
-        const int64_t chunk_end = (at / kChunk + 1) * kChunk;
-        const int n = (int) std::min<int64_t>(r.n_tokens - t0, chunk_end - at);
-        if ((std::min(prompt_end, chunk_end) - 1) % kChunk >= kRows) {   // the prompt path
+        const int n = (int) std::min<int64_t>(r.n_tokens - t0, (at / kChunk + 1) * kChunk - at);
+        if (n > kRows) {   // the prompt path
             try {
                 if (m_.cut().split()) split_prompt(r.tokens + t0, nullptr, n, at);
                 else sh_->prompt.chunk(r.tokens + t0, n, at, caches_, ps, r.beside);

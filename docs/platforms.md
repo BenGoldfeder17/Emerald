@@ -29,7 +29,7 @@ They hold no CUDA libraries and no Python environment. Needs:
 - An NVIDIA driver of the R580 branch or newer. The x64 and Linux Arm64 archives are built with CUDA 13.0.2, whose Linux minimum is
   580.95.05; NVIDIA publishes no Windows minimum since 13.0, so use a current driver there. The `windows-arm64` archive is built
   with CUDA 13.5.0 and needs a Windows-on-Arm driver of the R616 branch or newer (616.41 is what CUDA 13.4 names), the first with
-  CUDA support for RTX Spark devices. There `basalt doctor` and `basalt serve` refuse an older driver.
+  CUDA support for RTX Spark devices.
   On Linux, 615 builds before 615.71.09 make every reply loop endlessly: if output loops or looks garbled,
   update the driver before anything else.
 - cuBLAS 13 (`libcublas.so.13` and `libcublasLt.so.13`; `cublas64_13.dll` and `cublasLt64_13.dll` on Windows), where the
@@ -57,12 +57,8 @@ They hold no CUDA libraries and no Python environment. Needs:
 ```sh
 cd basalt-vX.Y.Z-linux-x64                   # tar xzf the archive first; on Windows unzip it
 uv sync
-bin/basalt doctor                            # the driver, the GPU, cuBLAS, FFmpeg and the Python packages, one line per problem
+bin/basalt doctor                            # the driver, the GPU, cuBLAS and the Python packages, one line per problem
 ```
-
-On Windows on Arm run `uv sync --python cpython-3.13-windows-aarch64`. Plain `uv sync` takes a Python for x64 when it
-finds no other, and Windows then emulates the server. Emerald's installer asks for the Arm one itself; where uv cannot
-download it, the installer takes a Python 3.14 or 3.12 for Arm that is on the computer.
 
 Then follow the README's quick start from the model download on: `bin/basalt serve --config basalt_config.json`. `bin/basalt-bench` starts the `basalt` beside it and
 reads the archive's `data/bench`.
@@ -117,11 +113,6 @@ Video input loads FFmpeg's shared libraries at run time (libavformat, libavcodec
 the release archives do not include them). Linux: the distribution's runtime packages (`libavformat62` and its siblings on Ubuntu 26.04, `libavformat60`
 on 24.04), found by the system loader. Windows: a shared FFmpeg build (`avformat-62.dll` for 8, `avformat-63.dll` for 9, and the rest, from gyan.dev or BtbN) beside
 `basalt.exe` or in a `PATH` directory; the current directory is never searched. Without them video is off and the server says why.
-On Windows on Arm the installer fetches them: `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -WithVideo` in Emerald's folder, or "y" to its question about video. It downloads
-BtbN's LGPL build of FFmpeg 9.1 (57 MB), checks it against a pinned SHA-256 and puts `avformat-63.dll`, `avcodec-63.dll`,
-`avutil-61.dll`, `swscale-10.dll`, `swresample-7.dll` and the licence into `bin`; the uninstaller removes them. By hand: the
-`winarm64-lgpl-shared` archive from [BtbN's releases](https://github.com/BtbN/FFmpeg-Builds/releases), the same files beside `basalt.exe`.
-`basalt doctor` prints `video input: <release> from <path>` when they load, or `video input is off` with the reason when they do not.
 GPU decoding needs an FFmpeg build with NVDEC (the distribution packages and the gyan.dev and BtbN builds have it); without it
 frames decode on the CPU.
 
@@ -143,9 +134,8 @@ export LD_LIBRARY_PATH="$(dirname "$(ls /usr/lib/wsl/drivers/nv_dispi.inf_amd64_
 - WSL2 reports every disk as rotational (`lsblk -d -o NAME,ROTA` shows 1 for SSDs too), so the start-up warning that the n-gram
   table is on a rotational disk appears there whatever the drive is.
 - WSL2 [limits page-locked host memory](https://docs.nvidia.com/cuda/wsl-user-guide/index.html#known-limitations-for-linux-cuda-applications).
-  CUDA can fail to pin memory even with free RAM in the guest. Qwen4, Muse Glimmer 1.5 and Mistral 5 then read a picture's encoder weights
-  from the model file through two small buffers. If a picture fails with `no page-locked RAM for the image encoder's weights`, try
-  `--vision cpu` with Qwen4: the CPU encoder is slower but does not need to pin them.
+  CUDA can fail to pin memory even with free RAM in the guest. If Qwen4 reports `cannot pin the encoder weights` with
+  dynamic vision, try `--vision cpu`. The CPU encoder is slower but does not need to pin the weights.
   If `verify: mapped staging allocation failed` follows a failed `cudaHostRegister`, try reducing `--checkpoint-pool-mib`
   to leave more page-locked memory for staging. The pool must still fit at least two checkpoints.
 
@@ -157,19 +147,7 @@ export LD_LIBRARY_PATH="$(dirname "$(ls /usr/lib/wsl/drivers/nv_dispi.inf_amd64_
   Allocation-backed pins stay in RAM across SLEEP/WAKE; the expert caches can still return their VRAM.
 - The driver charges every GPU allocation and all page-locked RAM to the commit charge (RAM plus page file), so a model
   with experts in RAM can need more commit than it uses RAM. A load that cannot pin its memory says how much commit was
-  free; when that is near zero, a larger page file lets it load. RAM and commit are judged apart: what the engine puts in
-  RAM is sized to fit both, counting what a page file that Windows manages may still grow by (to three times the RAM, as
-  far as the drive has room). A low commit charge alone stops neither a load nor a request, since the GPU's memory may be
-  what filled it. While serving, the RAM reserve is kept of the RAM only: parked conversations, checkpoints and the image
-  encoder leave 512 MiB of commit and growth together, which matters where the page file is off or has a fixed size.
-  Under 256 MiB parked conversations leave RAM (`commit charge low`). The engine stops a load or a request with
-  `commit charge used up` only when under 64 MiB are left and Windows refuses to commit more.
-- At the start, experts kept in RAM leave the whole RAM reserve of both, because the load's GPU memory still has to fit
-  into the commit charge. With a page file that is off or has a fixed size, fewer experts can go to RAM than its free
-  size suggests, and the others are read from the SSD.
-- Memory that Windows refuses in the middle of the work ends that work, not the engine: a conversation is not parked or not
-  read back from the disk (its prompt is read again), a checkpoint is not kept, a picture's request fails with
-  `out of memory`. A refusal in the reply's own work still ends the engine, with the free commit charge in its log.
+  free; when that is near zero, a larger page file lets it load.
 - A layer split's stage or a tier with peer cards whose RAM tier is sized automatically refills file experts around the
   file cache, so the cache does not grow into the RAM reserve between requests (NTFS runs those reads one at a time,
   since the pack is also mapped). A failed direct read falls back to the file cache. With `--resident-budget-gib` the

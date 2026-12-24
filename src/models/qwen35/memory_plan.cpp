@@ -24,9 +24,6 @@ static void plan_split_memory(const model::MemoryAsk& ask, const GgufFile& gg, c
     const int reserve_mib = vram_reserve(ask.req).mib;
     std::vector<uint64_t> free;
     for (const model::CardRoom& r : ask.cards) free.push_back(r.free);
-    const TensorInfo* te = gg.find("token_embd.weight");
-    const uint64_t embd_gpu = ask.req.embedding_gpu && te ? core::cuda_malloc_bytes(tensor_payload_bytes(*te)) : 0;
-    if (embd_gpu > 0 && !free.empty()) free[0] = free[0] > embd_gpu ? free[0] - embd_gpu : 0;
     const model::SplitSpec spec = plan_pack(gg, g, o, bd, free, reserve_mib);
     const uint64_t slots = (uint64_t) std::max(o.sessions, 1);
     model::SplitKv kv;
@@ -44,8 +41,7 @@ static void plan_split_memory(const model::MemoryAsk& ask, const GgufFile& gg, c
         m.workspace = std::min(scratch, m.weights);
         m.weights -= m.workspace;
     }
-    if (embd_gpu > 0 && !p.cards.empty()) p.cards[0].weights += embd_gpu;
-    else if (te) p.host.pinned += tensor_payload_bytes(*te);
+    if (const TensorInfo* te = gg.find("token_embd.weight")) p.host.pinned += tensor_payload_bytes(*te);
     p.host.available = ask.host_available;
 }
 
@@ -144,10 +140,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
                                  : core::cuda_malloc_bytes(dense::q8_planes_bytes((int) t.type, rows, cols));
         }
     }
-    if (const TensorInfo* te = gg.find("token_embd.weight")) {
-        if (req.embedding_gpu) c.weights += core::cuda_malloc_bytes(tensor_payload_bytes(*te));
-        else p.host.pinned += tensor_payload_bytes(*te);   // mapped host memory
-    }
+    if (const TensorInfo* te = gg.find("token_embd.weight")) p.host.pinned += tensor_payload_bytes(*te);   // mapped host memory
     const uint64_t full_s = dense::session_bytes(g, o.max_context, mtp, o.kv_format(), o.kv_resident);
     c.workspace = dense::start_scratch_bytes(g, o, bd);
     const uint64_t reserve = c.reserve;

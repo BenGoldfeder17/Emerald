@@ -282,20 +282,6 @@ class NemotronHConvertTest(unittest.TestCase):
             for n in ("blk.0.ssm_a", "output.scale", "blk.0.mamba_in.scale"):        # worked out, not copied
                 self.assertNotIn(n, copied)
 
-    def test_the_folder_s_name_does_not_change_the_pack(self):
-        """The installer pins the SHA-256 of the pack it makes from its folder .cascade3-bf16; the same checkpoint in a
-        folder of any other name has to give the same bytes."""
-        with tempfile.TemporaryDirectory() as tmp:
-            packs = {}
-            for name in (".cascade3-bf16", "Nemotron-Labs-Cascade-3-30B-A3B"):
-                ck_dir = Path(tmp) / name
-                ck_dir.mkdir()
-                make_synthetic_checkpoint(ck_dir, pattern="ME*-", ff_exp=120)
-                out = Path(tmp) / f"{len(packs)}.basalt"
-                packs[name] = self._pack(ck_dir, out, True)
-                self.assertEqual(json.loads(ModelFile(str(out)).read("meta"))["checkpoint"]["dir"], ".cascade3-bf16")
-            self.assertEqual(*packs.values())
-
     def test_non_finite_values_are_refused(self):
         for src, dt, bits in (("backbone.embeddings.weight", "<u2", 0x7FC0), ("backbone.embeddings.weight", "<u2", 0xFF80),
                               ("backbone.layers.0.mixer.in_proj.weight", "<u2", 0x7F81),

@@ -45,9 +45,6 @@ on a text document, more than 64 MiB, a media type
 other than PDF or text, text that is not UTF-8, a URL or path the image rules refuse. The server keeps no files: a `file_id` or a
 `file` source is refused with the field to send instead. Citations are not produced.
 
-In an earlier turn of the conversation the document becomes a note instead
-([earlier pictures, videos and documents](image-sources.md)), so that the chat goes on.
-
 ## Example
 
 ```sh

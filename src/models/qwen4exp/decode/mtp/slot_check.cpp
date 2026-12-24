@@ -214,7 +214,7 @@ bool MtpDrafter::slot_check(const SlotDraft* s0, int n, std::string& err, int mo
             said = true;
         }
         chain = chain || mr > 1 || nd[(size_t) i] > 1;
-        const size_t w = (size_t) std::min(max_t_ - 1, kMtpChainMax);
+        const size_t w = (size_t) (max_t_ - 1);
         d_drafts += cn[i] != nr || nd[(size_t) i] != mr || std::memcmp(c[i].drafts, s[i].drafts, w * 4) != 0;
         d_probs += s[i].probs && std::memcmp(c[i].probs, s[i].probs, w * 4) != 0;
         state = state && lim_c[i] == lim_r[i] && tier_c[i] == tier_r[i];

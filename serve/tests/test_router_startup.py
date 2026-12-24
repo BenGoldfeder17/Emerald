@@ -65,9 +65,7 @@ class Startup(unittest.TestCase):
             # port 0: the start's port probe never meets a server already running on the box
             args = ["server", "--config", str(conf), "--engine-bin", str(eng), "--lazy", "--port", "0", *argv]
             tok = {"vocab.json": b"{}", "merges.txt": b"", "token_type.json": b"[]"}
-            # Later converter tests fork pool workers that must not inherit the server's SIGTERM handler.
             with mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr", err), mock.patch.object(sys, "stdout", sys.stdout), \
-                    mock.patch.object(server, "signal"), \
                     mock.patch("serve.engine.modelfile.model_config", side_effect=lambda spec, binary: {
                         "args": [], "engine_bin": str(eng), "log": None, "tokenizer": tok, "model_name": spec.alias or Path(spec.path).name}), \
                     mock.patch.object(server, "model_plan", side_effect=plan or (lambda *a: {"devices": "0", "cards": [{"smi": 0}]})) as p, \
@@ -91,8 +89,8 @@ class Startup(unittest.TestCase):
         self.assertEqual(calls[0].args[2], "all")
         self.assertEqual(calls[0].args[4:], ("peer", None))                      # the mode and the shares go with the cards
         self.assertEqual((calls[1].args[2], calls[1].args[4:]), ("0,1", ("split", "3,1")))
-        self.assertEqual(calls[0].args[3], ["--serve", "--pool-workers", "8", "--kv", "int8", "--max-context", "262144"])
-        self.assertEqual(calls[1].args[3], ["--serve", "--pool-workers", "8", "--max-context", "1048576"])
+        self.assertEqual(calls[0].args[3], ["--pool-workers", "8", "--kv", "int8", "--max-context", "262144"])
+        self.assertEqual(calls[1].args[3], ["--pool-workers", "8", "--max-context", "1048576"])
 
     def test_a_flag_an_entry_refuses_leaves_that_model_out_and_the_others_serve(self):
         def plan(engine_bin, path, gpu, words, mode=None, share=None):
@@ -167,8 +165,8 @@ class Startup(unittest.TestCase):
         code, _, calls, _ = self.run_main({"engine": {"kv": "int8"}, "models": [{"model": "a.basalt"}, {"model": "b.basalt"}]}, plan,
                                        refused=lambda bin_, path, group: path.endswith("b.basalt") and group[0] == "--kv")
         self.assertEqual(code, 0)
-        self.assertEqual(calls[0].args[3], ["--serve", "--kv", "int8"])
-        self.assertEqual(calls[1].args[3], ["--serve"])
+        self.assertEqual(calls[0].args[3], ["--kv", "int8"])
+        self.assertEqual(calls[1].args[3], [])
 
     def test_a_context_past_the_maximum_stops_the_start(self):
         def plan(engine_bin, path, gpu, words, mode=None, share=None):
@@ -182,8 +180,8 @@ class Startup(unittest.TestCase):
                                         "models": [{"model": "a.basalt"}, {"model": "b.basalt"}]},
                                        refused=lambda bin_, path, group: path.endswith("b.basalt") and group[0] == "--spec")
         self.assertEqual(code, 0)
-        self.assertEqual(calls[0].args[3], ["--serve", "--spec", "7"])
-        self.assertEqual(calls[1].args[3], ["--serve"])
+        self.assertEqual(calls[0].args[3], ["--spec", "7"])
+        self.assertEqual(calls[1].args[3], [])
 
     def test_a_flag_no_model_has_stops_the_start(self):
         code, err, _, reg = self.run_main({"engine": {"spc": 7}, "models": [{"model": "a.basalt"}]})

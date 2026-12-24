@@ -59,8 +59,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         k = std::min(k, lone_lookup_room(s, most, w.match) - 1);
         const bool allow_override = lone_round && w.match >= basalt::spec::SuffixDrafter::LONG_ORDER && (is_tree || sl.n_dr == 0 || sl.dprob[0] < 0.85f);
         if (k > 0 && (sl.n_dr == 0 || sl.sbuf[0] == sl.dr[0] || allow_override)) {
-            const basalt::spec::DraftPolicy::Pick pk = own > 0 || is_tree ? bpolicy->choose(w.T, k, w.match, sl.lookup_trust)
-                                                           : bpolicy->choose_window(sl.dprob, std::min(sl.n_dr, most - 1), k, w.match, sl.lookup_trust);
+            const basalt::spec::DraftPolicy::Pick pk = own > 0 || is_tree ? bpolicy->choose(w.T, k, w.match)
+                                                           : bpolicy->choose_window(sl.dprob, std::min(sl.n_dr, most - 1), k, w.match);
             if (pk.lookup) {
                 w.T = s.window_rows_fit(std::min(pk.t, most));
                 w.from_sfx = true;
@@ -84,7 +84,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         if (allow_extend) {
             double joint = 1.0;
             for (; max_extend_kept < n_in; ++max_extend_kept) {
-                joint *= w.from_sfx ? bpolicy->lookup_rate(w.match, sl.lookup_trust) : bpolicy->chance_rate(w.chance[max_extend_kept]);
+                joint *= w.from_sfx ? bpolicy->lookup_rate(w.match) : bpolicy->chance_rate(w.chance[max_extend_kept]);
                 if (joint < 0.60) break;
             }
         }
@@ -186,10 +186,8 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     else while (a < T - 1 && win_[(size_t) a + 1] == out_[(size_t) a]) ++a;
     const int64_t ctx = slot_context(b);
     int emit_a = a;   // last row whose pick is emitted (-1 if grammar hits a dead end on row 0)
-    // the tokens the reply may hold with this window's picks taken: max_new, or where its thinking ends (think_cap.hpp)
-    const auto reply_max = [&] { return sl.think_cap.reply_cap(out_.data(), 0, a, sl.produced, sl.max_new); };
     if (sl.script_guard.on && script_vocab) {
-        const int max_emit = (int) std::min<int64_t>(std::max<int64_t>(0, reply_max() - sl.produced),
+        const int max_emit = (int) std::min<int64_t>(std::max<int64_t>(0, sl.max_new - sl.produced),
                                                      std::max<int64_t>(1, ctx - sl.p - 1));
         std::string why;
         if (!sl.script_guard.check_window(
@@ -225,12 +223,11 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         while (scan_from <= a) {
             // Only scan picks this window would actually emit (stop at EOS, cancel, max_new, or context limit).
             int scan_rows = scan_from;
-            const int64_t cap = reply_max();
             for (int i = scan_from; i <= a; ++i) {
                 ++scan_rows;
                 const int32_t y = out_[(size_t) i];
                 const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
-                if (eos || sl.stop || sl.produced + scan_rows >= cap || sl.p + scan_rows + 2 > ctx) break;
+                if (eos || sl.stop || sl.produced + scan_rows >= sl.max_new || sl.p + scan_rows + 2 > ctx) break;
             }
             // the first pick the grammar refuses is drawn again under its mask, and the window ends there; with no token
             // allowed at all the slot ends after the valid picks before it, as an error
@@ -267,7 +264,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
             // same prefix, KV state, penalty history, and RNG counter; keep accepting and scanning them in this pass.
             const bool y_eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
             if (!cont_ok || miss + 1 >= T || win_[(size_t) miss + 1] != y || y_eos || sl.stop ||
-                sl.produced + (miss + 1) >= reply_max() || sl.p + (miss + 1) + 2 > ctx)
+                sl.produced + (miss + 1) >= sl.max_new || sl.p + (miss + 1) + 2 > ctx)
                 break;
             a = miss + 1;
             while (a < T - 1 && win_[(size_t) a + 1] == out_[(size_t) a]) ++a;
@@ -293,18 +290,16 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
                                         logprob_fields(lp_rows.data() + (size_t) i * basalt::kernels::kLogprobStride, y, sl.lp_top) + "\n");
         sl.ids.push_back(i == 0 ? win_[0] : (w.tree_acc >= 0 ? out_[(size_t) i - 1] : win_[(size_t) i]));
         ++sl.produced;
-        sl.think_cap.note(y);
         ++sl.p;
         sl.x = y;
         if (sl.sfx) sl.sfx->append(y);
         line += " " + std::to_string(y);
         const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
-        fin = eos ? "stop" : sl.stop ? "cancel" : sl.produced >= sl.max_new || sl.think_cap.reached() || sl.p + 2 > ctx ? "length" : nullptr;
+        fin = eos ? "stop" : sl.stop ? "cancel" : sl.produced >= sl.max_new || sl.p + 2 > ctx ? "length" : nullptr;
     }
     if (grammar_dead && fin == nullptr) fin = "error";
     const int emitted = (int) (sl.produced - sent0);
     w.kept = emitted;
-    sl.gain = sl.windows <= 1 ? emitted : sl.gain + CopyTurns::kGain * (emitted - sl.gain);
     if (w.kept == 0) {
         // Grammar dead-ended on row 0: commit row 0 (the previously emitted token) without emitting the forbidden pick.
         sl.ids.push_back(win_[0]);
@@ -330,7 +325,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         // a request whose grammar is on never skips: refine_drafts may prune every lookup proposal, and the launch is
         // what leaves the neural drafts behind them
         const bool grammar_window = sl.guard != nullptr && sl.guard->on();
-        if (sl.sfx->replaces_launch(m, k, next_room, bpolicy->lookup_rate(m, sl.lookup_trust) >= 0.90, grammar_window)) {
+        if (sl.sfx->replaces_launch(m, k, next_room, bpolicy->lookup_rate(m) >= 0.90, grammar_window)) {
             w.want = 0;
             w.sfx_skip = m;
             w.sfx_skip_k = k;
@@ -442,7 +437,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
                 int ext = sl.sfx->propose_after(sl.dr, (size_t) sl.n_dr, max_n - sl.n_dr, sl.dr + sl.n_dr, &tail_match);
                 ext = std::min(ext, lone_lookup_room(s, max_n + 1, tail_match) - 1 - sl.n_dr);   // a short match: a segment's width
                 if (ext > 0 && tail_match >= 6) {
-                    const float q = (float) bpolicy->lookup_rate(tail_match, sl.lookup_trust);
+                    const float q = (float) bpolicy->lookup_rate(tail_match);
                     for (int j = 0; j < ext; ++j) sl.dprob[sl.n_dr + j] = q;
                     sl.n_dr += ext;
                 }
@@ -460,7 +455,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             const double ms = basalt::spec::own_window_ms(w.solo, s.window_cold(), std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count(),
                                                           s.window_capture_ms());
             if (!w.from_grammar) {
-                if (w.from_sfx) bpolicy->observe(true, T, a, w.match, ms, sl.lookup_trust);
+                if (w.from_sfx) bpolicy->observe(true, T, a, w.match, ms);
                 else bpolicy->observe_window(w.chance, T, a, ms);
             } else {
                 bpolicy->observe_cost(T, ms);
@@ -529,7 +524,6 @@ void Runtime::end_slot(int b, const char* fin) {
         log_expert_counts(sl.sum_hits + lc.hits, sl.sum_lookups + lc.lookups, sl.sum_offloaded + lc.offloaded);
     }
     const bool was_swapped = sl.swapped;
-    if (was_swapped) keep_swapped(b);
     sl.swapped = false;
     sl.swap.clear();
     sl.swap_state.clear();
@@ -544,34 +538,6 @@ void Runtime::end_slot(int b, const char* fin) {
     sl.grammar_resamples = 0;
     sl.decode_timing.reset();
     sl.first_token_timing.reset();
-}
-
-/// The conversation of a preempted slot that ends without coming back goes to the RAM tier, where its cells are already, or
-/// to the disk tier when the RAM tier does not take it: the next turn continues it instead of reading it again.
-void Runtime::keep_swapped(int b) {
-    BSlot& sl = bs[(size_t) b];
-    const int64_t tokens = (int64_t) sl.ids.size();
-    if (o.prompt_cache <= 0 || !conversations.has_value() || (!conversations->enabled() && !disk.enabled()) || tokens <= 0 ||
-        tokens != sl.p || tokens < o.conversation_cache_min_tokens)
-        return;
-    size_t bytes = 0;
-    Kept kept = Kept::No;
-    if (!basalt::platform::with_host_memory([&] {
-            basalt::core::SavedConversation image;
-            image.live.state_a.assign(sl.swap_state.begin(), sl.swap_state.end());
-            image.live.ids = std::move(sl.ids);
-            image.live.imgs = std::move(sl.imgs);
-            image.kv = std::move(sl.swap);
-            image.checkpoints = std::move(sl.checks);
-            image.cvec = sl.cvec;
-            bytes = image.bytes();
-            kept = keep_image(std::move(image));
-        }))
-        note_state_refused("keeping a preempted conversation", kHostRefused);
-    basalt::log::info("basalt serve", "conversation cache: slot %d's preempted conversation of %lld tokens (%.0f MiB) %s", b,
-                      (long long) tokens, (double) bytes / 1048576.0,
-                      kept == Kept::Ram ? "went to RAM" : kept == Kept::Disk ? "went to disk" : "is dropped: no tier takes it");
-    report_conversations();
 }
 
 void Runtime::drop_slot(int b) {
