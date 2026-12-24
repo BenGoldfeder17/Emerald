@@ -710,4 +710,18 @@ inline int pick_victim(const int32_t* idx, const uint64_t* stamp, int n_expert, 
     return best;
 }
 
+/// The RAM place a refill takes where the card's copies stand alone (ExpertTierSpec::lone_copies): an expert the card holds
+/// too (`card[e] >= 0`, its slot) keeps nothing by its place, so one of those gives it up first, the one used last (the
+/// longest from losing its slot); without any, pick_victim's.
+inline int pick_ram_place(const int32_t* idx, const uint64_t* stamp, const int32_t* card, int n_expert, const int* busy, int n_busy) {
+    int best = -1;
+    for (int e = 0; e < n_expert; ++e) {
+        if (idx[e] < 0 || card[e] < 0) continue;
+        bool skip = false;
+        for (int i = 0; i < n_busy; ++i) skip = skip || busy[i] == e;
+        if (!skip && (best < 0 || stamp[e] > stamp[best])) best = e;
+    }
+    return best >= 0 ? best : pick_victim(idx, stamp, n_expert, busy, n_busy);
+}
+
 }  // namespace basalt::core::policy

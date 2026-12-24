@@ -136,6 +136,12 @@ struct ExpertTierSpec {
     /// from RAM. False: only the experts no card homes are in RAM, and the copy slots past them stay empty. Needs
     /// per-expert layers; such a tier opens no extra slots beside the prompt workspaces (they could not be filled).
     bool lead_copies = false;
+    /// With homes on the main card and experts in the file: an expert with a copy beside the homes needs no RAM place, so a
+    /// refill takes those places first (core::policy::pick_ram_place), and a promotion that replaces a copy without one
+    /// sends it back to RAM as it does a home. Card and RAM then hold different experts, and fewer are read from the file.
+    /// For a model whose card computes the RAM tier's experts in place: there a second copy saves next to nothing. False:
+    /// every copy keeps its RAM place, the way the first models ran them.
+    bool lone_copies = false;
     /// Bytes of each segment the base arena of copies is mapped in, so a prompt or the caches can borrow part of it
     /// (ExpertTier::lend) and the rest keep their experts; 0: one allocation, which only lend_all gives up.
     uint64_t lend_segment = 0;

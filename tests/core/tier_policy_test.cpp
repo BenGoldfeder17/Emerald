@@ -178,6 +178,19 @@ int main() {
     int32_t none[3] = {-1, -1, -1};
     CHECK(pick_victim(none, st, 3, nullptr, 0) == -1);
 
+    // copies that stand alone: an expert with a slot on the card gives its RAM place up before any other, the last used first
+    {
+        const int32_t in_ram[6] = {0, -1, 2, 3, -1, 5}, card[6] = {-1, 9, 7, 8, -1, -1};
+        CHECK(pick_ram_place(in_ram, st, card, 6, nullptr, 0) == 2);   // 2 and 3 have a copy, used together: the lowest id
+        const uint64_t later[6] = {50, 1, 20, 21, 0, 90};
+        CHECK(pick_ram_place(in_ram, later, card, 6, nullptr, 0) == 3);
+        const int in_use[2] = {2, 3};   // the lookup uses both: the least recently used of the others
+        CHECK(pick_ram_place(in_ram, st, card, 6, in_use, 2) == 0);
+        const int32_t no_card[6] = {-1, -1, -1, -1, -1, -1};
+        CHECK(pick_ram_place(in_ram, st, no_card, 6, nullptr, 0) == pick_victim(in_ram, st, 6, nullptr, 0));
+        CHECK(pick_ram_place(none, st, card, 3, nullptr, 0) == -1);
+    }
+
     // swap-slot accounting on a model of one layer: a spare slot, a victim and a candidate per swap; the slot set
     // stays a permutation and exactly one expert changes sides each time
     const int n = 8, cover = 5;

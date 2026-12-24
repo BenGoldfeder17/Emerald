@@ -681,6 +681,7 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
         s.profile_layers = g.n_moe + 1;
         s.profile_layer_lo = 0;
     }
+    s.lone_copies = stage_places_ > 0;   // the card computes the RAM tier's experts where they lie
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
     s.sparse_down = true;
     // The final layer is the drafter. Its weights keep the pack layout.
