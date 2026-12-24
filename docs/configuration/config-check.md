@@ -34,6 +34,7 @@ no error: it names the settings under `engine` that a model leaves out because i
 ## What it checks
 
 - The structure: the file reads, it is a v2 config, `server` and `engine` are objects and `models` lists at least one `{"model": FILE}`.
+- [Adapter entries](adapters.md): `base` names a model entry with that alias, and nothing in the entry belongs to the engine.
 - Every key under `server`, `engine` and in a model entry: a key in the wrong section, a key that is not a server option, a value of the
   wrong kind. Every such error in the file is listed, not only the first.
 - The values, as the command-line parser reads them. This runs only when the keys above are all right.

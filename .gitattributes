@@ -7,3 +7,6 @@ docs/community/runs/**/*.json text eol=lf
 data/flags.toml text eol=lf
 # cmd.exe reads batch files most reliably with CRLF, whatever the checkout setting
 installer/*.cmd text eol=crlf
+# shell scripts are read by bash and the allowlists are read line by line, so they stay LF on every checkout
+*.sh text eol=lf
+tools/*.allow text eol=lf

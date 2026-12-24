@@ -1,28 +1,17 @@
 // src/program/serve/protocol.cpp - protocol operations for the persistent engine.
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/program/flag_rules.hpp"
 #include "basalt/protocol.hpp"
 #include "state.hpp"
 #include "basalt_git.h"
 #include "basalt_version.h"
 #include "basalt/platform/cpu.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/platform/system.hpp"
 
 namespace basalt::program::serve {
 
 // ---- what the watchdog prints before it stops a stalled engine
-struct MemSample {
-    unsigned long long faults = 0, rss_mib = 0, avail_mib = 0, commit_mib = 0;   // faults: hard
-};
-MemSample mem_sample() {
-    const basalt::platform::ProcessMemory p = basalt::platform::process_memory();
-    MemSample m;
-    m.faults = p.faults;
-    m.rss_mib = p.rss_mib;
-    m.avail_mib = p.avail_mib;
-    m.commit_mib = p.commit_mib;
-    return m;
-}
-
 // the stage the watchdog names: "<where> <detail>", and the prompt chunk a batched read is in
 std::string stage_text() {
     const basalt::core::Progress& p = basalt::core::progress();
@@ -58,11 +47,8 @@ void stall_report(std::FILE* f, uint64_t layers_during) {
         if (auto fn = basalt::core::diag_pool_fn().load()) fn(f);
         if (auto fn = basalt::core::diag_verify_fn().load()) fn(f);
         disk_wait_threads(f);
-        const MemSample m = mem_sample();
-        std::fprintf(f, "  memory: %llu MiB resident, %llu MiB %s, %llu MiB RAM available; %llu %s\n", m.rss_mib,
-                     m.commit_mib,
-                     "in swap", m.avail_mib, m.faults, "major page faults so far"
-        );
+        const auto m = basalt::platform::process_memory();
+        std::fputs(m.stall_line().c_str(), f);
         std::fflush(f);
     }
 }
@@ -130,18 +116,23 @@ void Runtime::report_conversations(long long restored, double restored_ms) {
         disk_figures = &df;
     }
     basalt::protocol::emit_text(basalt::protocol::conversation_line(conversations->size(), conversations->bytes(),
-                                                                    conversations->evictions(), parking_refusals.total(),
+                                                                    conversations->retained_bytes(),
+                                                                    conversations->evictions(), conversations->dropped(),
+                                                                    parking_refusals.total(),
                                                                     restored, restored_ms, disk_figures,
                                                                     (long long) (conversations->locked_bytes() >> 20),
                                                                     (long long) (conversations->lock_skipped_bytes() >> 20), &park_figures));
 }
 
-bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admission* verdict) {
-    uint64_t guard_floor = 0;
-    const bool guard_ok = basalt::platform::ram_guard_level(nullptr, &guard_floor) == basalt::platform::RamLevel::Ok;
+bool Runtime::capture_admit(uint64_t need, basalt::core::ConversationFloor floor, basalt::core::Admission* verdict) {
+    uint64_t guard_avail = 0, sample_guard_floor = 0;
+    const bool guard_ok =
+        basalt::platform::ram_guard_level(&guard_avail, &sample_guard_floor) == basalt::platform::RamLevel::Ok;
+    uint64_t eff_guard_floor = sample_guard_floor;
+    if (eff_guard_floor == 0) (void) basalt::platform::ram_guard_level(nullptr, &eff_guard_floor);
     // (what checkpoints and the image encoder may still take stays free)
     const auto judge = [&] {
-        return basalt::core::host_admission(guard_ok, guard_floor, host_memory(), need, floor, basalt::platform::promised_ram());
+        return basalt::core::host_admission(guard_ok, eff_guard_floor, host_memory(), need, floor, basalt::platform::promised_ram());
     };
     basalt::core::Admission a = judge();
     // Device memory that is lent only while nobody wants it is charged to RAM plus page file too: it goes before a
@@ -151,7 +142,7 @@ bool Runtime::capture_admit(uint64_t need, uint64_t floor, basalt::core::Admissi
     return (bool) a;
 }
 
-bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core::Admission* verdict) {
+bool Runtime::capture_admit_shedding(uint64_t need, basalt::core::ConversationFloor floor, basalt::core::Admission* verdict) {
     basalt::core::Admission why;
     if (capture_admit(need, floor, &why)) return true;
     if (!conversations || why.check == basalt::core::AdmitCheck::NoTelemetry) {
@@ -177,21 +168,18 @@ bool Runtime::capture_admit_shedding(uint64_t need, uint64_t floor, basalt::core
         [&] {
             // spilling keeps an evicted park in RAM until the disk tier takes it, and only the RAM guard drains that
             // queue otherwise: this gate hands the parks over itself, or the shed frees nothing
-            for (auto& sc : conversations->take_spilled())
-                if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec) &&
-                    disk.put(std::move(sc), disk_queue_cap()))
-                    ++handed;
+            handed += hand_spilled();
         });
     if (shed)
         basalt::log::info("basalt serve", "conversation cache: RAM admission short, shed %zu parked conversation%s (%zu handed to the disk tier) and retried (need %zu MiB plus %llu MiB floor)",
-                          shed, shed == 1 ? "" : "s", handed, (size_t) (need >> 20), (unsigned long long) o.conversation_cache_min_free_mib);
+                          shed, shed == 1 ? "" : "s", handed, (size_t) (need >> 20), (unsigned long long) (why.floor >> 20));
     return capture_admit(need, floor, verdict);
 }
 
 size_t Runtime::hand_spilled() {
     size_t handed = 0;
     for (auto& sc : conversations->take_spilled())
-        if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec) &&
+        if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.adapter) &&
             disk.put(std::move(sc), disk_queue_cap()))
             ++handed;
     return handed;
@@ -207,7 +195,7 @@ Runtime::Kept Runtime::keep_image(basalt::core::SavedConversation&& image) {
     } else if (disk.enabled()) {   // (an image the RAM tier refuses is left as it was)
         const uint64_t bytes = image.bytes();
         const bool long_enough = (int64_t) image.live.ids.size() >= disk_min_floor();
-        if (long_enough && (disk_has(image.live.ids, image.live.imgs, image.checkpoints, image.cvec) ||
+        if (long_enough && (disk_has(image.live.ids, image.live.imgs, image.checkpoints, image.adapter) ||
                             (disk.fits(bytes, disk_queue_cap()) && disk.put(std::move(image), disk_queue_cap()))))
             kept = Kept::Disk;
     }
@@ -215,8 +203,15 @@ Runtime::Kept Runtime::keep_image(basalt::core::SavedConversation&& image) {
     return kept;
 }
 
-uint64_t Runtime::untiered_park_floor() const {
-    return std::max<uint64_t>((uint64_t) o.conversation_cache_min_free_mib << 20, basalt::platform::ram_reserve());
+basalt::core::ConversationFloor Runtime::untiered_park_floor() const {
+    return basalt::core::ConversationFloor::combine(
+        basalt::core::ConversationFloor::exact((uint64_t) o.conversation_cache_min_free_mib << 20),
+        basalt::core::ConversationFloor::from_reserve(basalt::platform::ram_reserve()));
+}
+
+basalt::core::ConversationFloor Runtime::guard_park_floor() const {
+    return basalt::core::ConversationFloor::from_reserve(
+        std::max<uint64_t>(guard_floor, basalt::platform::ram_reserve()));
 }
 
 size_t Runtime::park_recycle_limit(std::optional<size_t> full_segments) {
@@ -246,8 +241,8 @@ void Runtime::parking_admitted() {
                           (unsigned long long) parking_refusals.total());
 }
 
-bool Runtime::admit_parking(uint64_t need, uint64_t floor, const char* what, size_t tokens, uint64_t snapshot_bytes,
-                            bool shed) {
+bool Runtime::admit_parking(uint64_t need, basalt::core::ConversationFloor floor, const char* what, size_t tokens,
+                            uint64_t snapshot_bytes, bool shed) {
     basalt::core::Admission a;
     if ((shed ? capture_admit_shedding(need, floor, &a) : capture_admit(need, floor, &a))) {
         parking_admitted();
@@ -287,9 +282,9 @@ bool Runtime::halted() {
     std::lock_guard<std::mutex> lock(ram_stop_mu);
     if (!ram_stop_reason.empty()) return true;
     uint64_t avail = 0, floor = 0;
-    bool commit = false;
+    bool cgroup = false, commit = false;
     basalt::platform::MemoryStalls stalls;
-    if (basalt::platform::ram_guard_level(&avail, &floor, &stalls, &commit) != basalt::platform::RamLevel::Critical) return false;
+    if (basalt::platform::ram_guard_level(&avail, &floor, &stalls, &cgroup, &commit) != basalt::platform::RamLevel::Critical) return false;
     if (commit) {
         ram_stop_reason = basalt::platform::commit_exhausted_message(": request stopped");
         return true;
@@ -303,7 +298,8 @@ bool Runtime::halted() {
     const uint64_t priv_grew = ready_footprint > 0 && footprint > ready_footprint ? footprint - ready_footprint : 0;
     const uint64_t rss_grew = ready_rss > 0 && rss > ready_rss ? rss - ready_rss : 0;
     const uint64_t own = std::max(priv_grew, rss_grew) + (cache > ready_file_cache ? cache - ready_file_cache : 0);
-    const uint64_t drop = ready_avail > avail ? ready_avail - avail : 0;
+    const uint64_t ready_base = cgroup ? ready_cgroup_avail : ready_avail;
+    const uint64_t drop = ready_base > avail ? ready_base - avail : 0;
     ram_stop_reason = basalt::platform::ram_stop_message(avail, floor, basalt::platform::ram_hard_floor(floor),
                                                          stalls, drop > own ? drop - own : 0, own);
     return true;
@@ -503,6 +499,16 @@ int Runtime::init_protocol() {
                 take_prompt_ids(l);
                 continue;
             }
+            if (l.rfind("PHEAD ", 0) == 0) {
+                prompt_heads(l);
+                continue;
+            }
+            // (with slots a part read may wait for this prompt, whatever the main loop does; without, the line that runs the
+            // prompt may still be queued ahead of this one, so it keeps its place)
+            if (l.rfind("PFREE ", 0) == 0 && o.batch > 0) {
+                prompt_free_input(l);
+                continue;
+            }
             if (l.rfind("GENT ", 0) == 0 || l.rfind("SGENT ", 0) == 0 || l.rfind("BGENT ", 0) == 0 ||
                 l.rfind("PROMPT ", 0) == 0) {
                 const bool prompt = l.rfind("PROMPT ", 0) == 0;
@@ -560,8 +566,8 @@ void Runtime::note_free_vram() {
     if (free_mib >= floor) {
         basalt::log::info("basalt serve", "%lld MiB of VRAM free with everything loaded", (long long) free_mib);
     } else {
-        basalt::log::warn("basalt", "requests may stall with %lld MiB of VRAM free after loading (below the %d MiB floor). "
-                                    "With --expert-cache auto, try raising --vram-reserve-mib", (long long) free_mib, floor);
+        basalt::log::warn("basalt", "requests may stall with %lld MiB of VRAM free after loading (below the %d MiB floor). %s",
+                          (long long) free_mib, floor, low_vram_advice(o.batch).c_str());
     }
 }
 

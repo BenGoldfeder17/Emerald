@@ -171,7 +171,7 @@ void PromptPath::stage_file_waves(int l, int waves, std::vector<char>* only) {
                 if (!(*only)[(size_t) x.id]) continue;
                 (*only)[(size_t) x.id] = 0;
             }
-            batch_dst_.push_back(staged_at(l & 1, ram_[(size_t) l][(size_t) x.id]));
+            batch_dst_.push_back(staged_at(l % banks_, ram_[(size_t) l][(size_t) x.id]));
             batch_src_.push_back(x.at);
             batch_len_.push_back(x.bytes);
         }
@@ -202,7 +202,7 @@ void PromptPath::stage_used(int l, const int32_t* ids, int rows, cudaStream_t st
     if (!blobs.empty() && waves == 0) throw std::runtime_error("an expert is larger than a read of the prompt path");
     if (waves > 0 && meanwhile) meanwhile();
     stage_file_waves(l, waves);
-    cudaEventRecord(copied_[l & 1], copy_);
+    cudaEventRecord(copied_[l % banks_], copy_);
 }
 
 }  // namespace basalt::models::mistral5

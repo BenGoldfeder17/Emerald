@@ -11,11 +11,31 @@
 
 namespace basalt::core {
 
+/// Host and cgroup free-RAM floors for conversation admission: explicit cache floors apply to both domains, while
+/// --ram-reserve-mib caps its cgroup share.
+struct ConversationFloor {
+    uint64_t host = 0;
+    uint64_t cgroup = 0;
+
+    static ConversationFloor exact(uint64_t bytes) { return {bytes, bytes}; }
+    static ConversationFloor from_reserve(uint64_t reserve, uint64_t extra = 0) {
+        auto sat_add = [](uint64_t a, uint64_t b) { return a > ~uint64_t{0} - b ? ~uint64_t{0} : a + b; };
+        return {sat_add(reserve, extra), sat_add(platform::cgroup_ram_reserve(reserve), extra)};
+    }
+    static ConversationFloor combine(ConversationFloor a, ConversationFloor b) {
+        return {std::max(a.host, b.host), std::max(a.cgroup, b.cgroup)};
+    }
+};
+
 // Available RAM in bytes, capped by any visible Linux cgroup memory limit (matching platform::available_memory()).
 // Unknown telemetry is deliberately distinct from a measured zero. On Windows the free commit charge (RAM plus page file)
 // bounds it too; conversation_host_memory gives the whole reading, the two apart.
 std::optional<platform::HostMemory> conversation_host_memory();
 std::optional<uint64_t> conversation_available_memory();
+inline platform::RamGuardReading conversation_memory_reading(const platform::HostMemory& m, ConversationFloor floor) {
+    return platform::ram_guard_reading_for(m, floor.host, floor.cgroup);
+}
+std::optional<platform::RamGuardReading> conversation_memory_reading(ConversationFloor floor);
 std::optional<uint64_t> conversation_mem_available(std::istream& meminfo);
 
 inline bool conversation_memory_admit(std::optional<uint64_t> available,
@@ -48,11 +68,15 @@ struct Admission {
 Admission conversation_admission(bool guard_ok, uint64_t guard_floor, std::optional<uint64_t> available,
                                  uint64_t need, uint64_t floor);
 
-/// The verdict on a whole reading: the free RAM keeps `floor`, the commit charge its own small one
-/// (HostMemory::commit_floor), and both what is promised (`promised`, platform::promised_ram) beside it. The limit that
-/// is shorter of what the capture needs decides, and the verdict carries that one's figures.
+/// The verdict on a whole reading: the free RAM keeps `floor` (the host's or the cgroup's, whichever binds), the commit
+/// charge its own small one (HostMemory::commit_floor), and both what is promised (`promised`, platform::promised_ram)
+/// beside it. The limit that is shorter of what the capture needs decides, and the verdict carries that one's figures.
 Admission host_admission(bool guard_ok, uint64_t guard_floor, const std::optional<platform::HostMemory>& memory,
-                         uint64_t need, uint64_t floor, uint64_t promised = 0);
+                         uint64_t need, ConversationFloor floor, uint64_t promised = 0);
+inline Admission host_admission(bool guard_ok, uint64_t guard_floor, const std::optional<platform::HostMemory>& memory,
+                                uint64_t need, uint64_t floor, uint64_t promised = 0) {
+    return host_admission(guard_ok, guard_floor, memory, need, ConversationFloor::exact(floor), promised);
+}
 
 /// The refused verdict in words, with the number that decided: "host free 1228 MiB < required 8192 MiB (need
 /// 4096 MiB + floor 4096 MiB)".

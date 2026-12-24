@@ -90,6 +90,7 @@ MachineReport machine_report() {
         r.findings.push_back(check_video(f != nullptr ? f->version : "", f != nullptr ? f->path : "", why));
     }
     add_ram(r);
+    if (Finding w = check_wsl(basalt::platform::host_os_name()); !w.text.empty()) r.findings.push_back(w);
     return r;
 }
 

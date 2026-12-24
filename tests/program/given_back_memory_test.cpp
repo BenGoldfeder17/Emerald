@@ -17,6 +17,7 @@ using namespace basalt::program::serve;
 
 namespace {
 
+using Floor = basalt::core::ConversationFloor;
 using Alloc = basalt::core::CheckpointBytes::allocator_type;
 constexpr size_t kBlock = size_t(4) << 20;
 
@@ -112,13 +113,13 @@ void parks_leave_the_promise() {
     Harness h;
     Alloc::set_growth({});
     static const int owner = 0;
-    CHECK(h.rt->capture_admit(1 << 20, 0));
+    CHECK(h.rt->capture_admit(1 << 20, Floor::exact(0)));
     basalt::platform::promise_ram(&owner, 1ull << 50);
     basalt::core::Admission why;
-    CHECK(!h.rt->capture_admit(1 << 20, 0, &why) && why.check == basalt::core::AdmitCheck::Short);
+    CHECK(!h.rt->capture_admit(1 << 20, Floor::exact(0), &why) && why.check == basalt::core::AdmitCheck::Short);
     CHECK(h.rt->park_recycle_limit() == 0);
     basalt::platform::promise_ram(&owner, 0);
-    CHECK(h.rt->capture_admit(1 << 20, 0));
+    CHECK(h.rt->capture_admit(1 << 20, Floor::exact(0)));
 }
 
 // A page file that cannot grow and a loaded model: little commit charge is left while RAM is free. Parks go on, up to the
@@ -130,13 +131,13 @@ void little_commit_charge() {
     Alloc::set_growth({});
     h.rt->host_memory = [] { return std::optional(commit_limited_memory(9 * kGiB, 3 * kGiB)); };
     basalt::core::Admission why;
-    CHECK(h.rt->capture_admit(132 << 20, 4 * kGiB, &why));
-    CHECK(!h.rt->capture_admit(3 * kGiB, 4 * kGiB, &why) && why.commit);
+    CHECK(h.rt->capture_admit(132 << 20, Floor::exact(4 * kGiB), &why));
+    CHECK(!h.rt->capture_admit(3 * kGiB, Floor::exact(4 * kGiB), &why) && why.commit);
     CHECK(h.rt->park_recycle_limit() == 2 * kGiB + kGiB / 2);
     h.rt->host_memory = [] { return std::optional(commit_limited_memory(9 * kGiB, 600 << 20)); };
-    CHECK(!h.rt->capture_admit(132 << 20, 4 * kGiB, &why) && why.commit && why.available == (600 << 20));
+    CHECK(!h.rt->capture_admit(132 << 20, Floor::exact(4 * kGiB), &why) && why.commit && why.available == (600 << 20));
     h.rt->host_memory = [] { return std::optional(commit_limited_memory(4 * kGiB, 40 * kGiB)); };
-    CHECK(!h.rt->capture_admit(132 << 20, 4 * kGiB, &why) && !why.commit);
+    CHECK(!h.rt->capture_admit(132 << 20, Floor::exact(4 * kGiB), &why) && !why.commit);
 }
 
 // Device memory lent until somebody wants it (the n-gram table's part) is charged to the commit charge too: a park that lacks
@@ -151,7 +152,7 @@ void lent_memory_goes_first() {
     static int asked = 0;
     h.rt->host_memory = [] { return std::optional(commit_limited_memory(20 * kGiB, charge)); };
     const uint64_t conversation = 3 * kGiB;
-    CHECK(!h.rt->capture_admit(conversation, 4 * kGiB));
+    CHECK(!h.rt->capture_admit(conversation, Floor::exact(4 * kGiB)));
     int holder = 0;
     LentMemory::get().set_holder([](void*, uint64_t bytes, basalt::core::LentAsk how) {
         ++asked;
@@ -160,10 +161,10 @@ void lent_memory_goes_first() {
         charge = bytes;
     }, &holder);
     LentMemory::get().add(5 * kGiB);
-    CHECK(h.rt->capture_admit(1 * kGiB, 4 * kGiB) && asked == 0);   // it fits beside the lent memory
-    CHECK(h.rt->capture_admit(conversation, 4 * kGiB) && asked == 1);
+    CHECK(h.rt->capture_admit(1 * kGiB, Floor::exact(4 * kGiB)) && asked == 0);   // it fits beside the lent memory
+    CHECK(h.rt->capture_admit(conversation, Floor::exact(4 * kGiB)) && asked == 1);
     CHECK(charge == conversation + kGiB / 2 && LentMemory::get().bytes() == 3 * kGiB + kGiB / 2);
-    CHECK(!h.rt->capture_admit(12 * kGiB, 4 * kGiB) && asked == 1);   // all of it would not be enough: none goes
+    CHECK(!h.rt->capture_admit(12 * kGiB, Floor::exact(4 * kGiB)) && asked == 1);   // all of it would not be enough: none goes
     LentMemory::get().clear_holder(&holder);
     LentMemory::get().sub(LentMemory::get().bytes());
 }

@@ -118,11 +118,12 @@ int resident_plan(Context& context) {
             if (basalt::kernels::cpu::stq_pair_supported(lf.gu_type)) { stq_dequant = true; break; }
     }
     const bool experts_in_vram = cache_fill_bytes >= expert_total_bytes;
-    const int64_t kMaxAutoChunk = o.gpus.cards.size() <= 1 && experts_in_vram
-                                      ? (stq_dequant ? 32768 : 16384)
-                                      : ex_lay.max_blob > (3u << 19) ? 65536 : (stq_dequant ? 32768 : 16384);
+    const int64_t kMaxAutoChunk = max_auto_prefill_chunk(o.gpus.cards.size(), experts_in_vram, stq_dequant, ex_lay.max_blob);
+    const bool integrated = basalt::core::current_device_unified_memory();   // one pool with the host's RAM
+    const bool skip_uma_resident = integrated && experts_in_vram && stages.empty() && !o.resident_budget_given;
     int64_t auto_ceiling = std::max<int64_t>(8192, std::min<int64_t>(o.prefill_auto_max, o.max_context));
     if (o.prefill_auto_fit && !o.resident_cpu_experts) auto_ceiling = 8192;
+    if (integrated && o.prefill_auto_fit && auto_ceiling > kMaxAutoChunk) auto_ceiling = kMaxAutoChunk;
     // The peer tiers' fill (gpu-mode peer, the shared driver over TierPeers): 0, or the start's exit code.  With
     // --peer-exclusive it is done before the RAM complement, which then leaves the peers' experts out, so they are read
     // from the file here and held only on the peers.
@@ -191,6 +192,15 @@ int resident_plan(Context& context) {
             uint64_t bytes = 0;   // a checkpoint: every stage's part
             std::vector<uint64_t> parts;
             checkpoint_parts(g, ss, stages, bytes, parts);
+            if (context.tp != nullptr && context.tp->active) {
+                bytes += basalt::core::conversation_checkpoint_bytes(context.tp->ss, g);
+                basalt::core::ConversationStateSizes z;
+                std::string ze;
+                const bool known = basalt::core::conversation_session_sizes(g, context.tp->ss, z, ze);
+                parts.push_back(known && z.gdn >= basalt::core::CheckpointBytes::allocator_type::kMinBytes
+                                    ? (uint64_t) z.gdn
+                                    : 0);
+            }
             const CheckpointBlocks cb = checkpoint_blocks(bytes, parts, (uint64_t) o.checkpoint_pool_mib << 20,
                                                           o.prompt_cache, 0);
             if (cb.pool == 0)
@@ -214,11 +224,12 @@ int resident_plan(Context& context) {
     // slots from experts; loaded in the start's one pass with zero host RAM footprint.
     uint64_t ple_vram_pending = 0;
     uint64_t fb_before_ple = 0;
-    const bool all_experts_vram = stages.empty() && o.peer_devices.empty() && expert_total_bytes > 0 &&
+    const bool tp_on = context.tp != nullptr && context.tp->active;
+    const bool all_experts_vram = !tp_on && stages.empty() && o.peer_devices.empty() && expert_total_bytes > 0 &&
                                   cache_fill_bytes >= expert_total_bytes;
     const bool ple_vram_explicit = o.ple_io == "vram";
     const bool ple_vram_auto = (!o.ple_io_given || o.ple_io == "auto") && o.serve && o.ple_delay_us <= 0 && all_experts_vram;
-    if ((ple_vram_explicit || ple_vram_auto) && context.ple_table != nullptr && context.ple_table->is_open()) {
+    if (!tp_on && (ple_vram_explicit || ple_vram_auto) && context.ple_table != nullptr && context.ple_table->is_open()) {
         size_t fb0 = 0, tb0 = 0;
         if (basalt::core::gpu_mem_info(&fb0, &tb0) == cudaSuccess) fb_before_ple = (uint64_t) fb0;
         else (void) cudaGetLastError();
@@ -331,7 +342,7 @@ int resident_plan(Context& context) {
     // the GPU cache's last slots are lent to the prompt path (and the elastic KV): their experts are kept in RAM too
     int64_t lend_from = -1;
     int64_t lend_chunk = o.prefill_chunk;
-    if (!all_resident_own_prompt && o.prefill_chunk > 0 && d_res != nullptr && xcache.slots() > 0) {
+    if (!all_resident_own_prompt && !tp_on && o.prefill_chunk > 0 && d_res != nullptr && xcache.slots() > 0) {
         int64_t chunk = o.prefill_chunk;
         const int64_t k = serve_loans::plan_lend(chunk, xcache, g, ss, o.prefill_auto, auto_ceiling,
                                                 (int) auto_lend_pct);
@@ -390,16 +401,26 @@ int resident_plan(Context& context) {
         in.ram_total = basalt::platform::total_physical_memory();
         // the RAM copy is sized from the total RAM (a container's cap lowers it), not the free reading: the page
         // cache the load drops is not free RAM.  A pinned copy is sized from what may be pinned instead.
-        uint64_t base_ram = o.resident_pin ? basalt::platform::pinnable_memory() : in.ram_total;
-        if (base_ram == 0) base_ram = basalt::platform::available_memory();
-        if (basalt::platform::HostMemory hm; basalt::platform::host_available_memory(hm))
-            if (hm.cgroup_limit < base_ram) base_ram = hm.cgroup_limit;
-        in.ram_available = base_ram > 0 ? base_ram : basalt::platform::available_memory();
+        basalt::platform::HostMemory hm;
+        const bool have_hm = basalt::platform::host_available_memory(hm);
+        basalt::platform::HostMemory plan_hm = hm;
+        if (o.resident_pin) {
+            uint64_t base_ram = have_hm ? hm.pinnable : basalt::platform::pinnable_memory();
+            if (base_ram == 0) base_ram = basalt::platform::available_memory();
+            in.ram_available = base_ram;
+            if (have_hm && hm.commit_short()) in.ram_physical = hm.physical().pinnable;
+        } else {
+            const uint64_t host_tot = in.ram_total > 0 ? in.ram_total
+                                                       : (have_hm ? hm.host_available : basalt::platform::available_memory());
+            plan_hm = hm.capacity(host_tot);
+            in.ram_available = plan_hm.available > 0 ? plan_hm.available : basalt::platform::available_memory();
+        }
         in.peer = o.peer_devices.size() == 1 && o.resident_cpu_experts;   // peer-exclusive: one tier card
         in.serve = o.serve;
         in.worker_cores = (int) topo.worker_cores.size();
         in.p_cores = topo.p_cores;
         in.e_cores = topo.e_cores;
+        in.cpus = basalt::kernels::cpu::auto_pool_cpus(topo.cpus);
         in.hybrid = topo.is_hybrid;
         in.cpu_quota = cpu::cgroup_cpu_quota();
         const uint64_t lent_bytes =
@@ -414,22 +435,27 @@ int resident_plan(Context& context) {
         const uint64_t spares_full = adapt_fast_on ? (uint64_t) o.adapt_swaps * kSatBoost * blob : 0;
         const uint64_t spares_excl =
             adapt_fast_on ? (uint64_t) (o.adapt_swaps * kSatBoost + std::max(o.peer_adapt_swaps, o.adapt_swaps)) * blob : 0;
-        // the lent slots' copies and the spares are kept as far as RAM allows: they do not decide whether the complement fits
-        in.extra_full = lent_bytes + spares_full;
-        in.extra_peer_excl = lent_bytes + spares_excl;
-        in.floor_bytes = in.ram_available - basalt::core::ram_tier_room(
-            in.ram_available,
-            std::max(o.resident_headroom, basalt::core::plan_reserve(basalt::platform::ram_reserve())) +
-                basalt::core::pin_tracking_bytes(basalt::core::host_plan_bytes()),
-            o.resident_pin);
+        // the lent slots' copies and the spares are kept as far as RAM allows: they do not decide whether the complement fits;
+        // on an integrated GPU that already holds every expert in VRAM, duplicate copies and swap spares are omitted
+        in.extra_full = skip_uma_resident ? 0 : lent_bytes + spares_full;
+        in.extra_peer_excl = skip_uma_resident ? 0 : lent_bytes + spares_excl;
+        const uint64_t ram_res = basalt::platform::ram_reserve();
+        const uint64_t headroom =
+            std::max(o.resident_headroom, basalt::core::plan_reserve(ram_res)) +
+            basalt::core::pin_tracking_bytes(basalt::core::host_plan_bytes());
+        const uint64_t extra = headroom > ram_res ? headroom - ram_res : 0;
+        const uint64_t room = have_hm
+            ? basalt::core::ram_tier_room(plan_hm, ram_res, o.resident_pin, extra)
+            : basalt::core::ram_tier_room(in.ram_available, headroom, o.resident_pin);
+        in.floor_bytes = in.ram_available > room ? in.ram_available - room : in.ram_available;
         bp::AutoGiven& gv = in.given;
         if (!(in.peer && in.serve) || o.peer_exclusive_given) {   // not applicable, or given
             gv.peer_exclusive = true;
             gv.peer_exclusive_value = o.peer_exclusive;
         }
-        if (!o.resident_cpu_experts || o.resident_budget_given) {
+        if (!o.resident_cpu_experts || skip_uma_resident || o.resident_budget_given) {
             gv.resident = true;
-            gv.resident_gb = (double) o.resident_budget / 1073741824.0;
+            gv.resident_gb = skip_uma_resident ? 0.0 : (double) o.resident_budget / 1073741824.0;
         }
         if (o.pool_affinity_given) {
             gv.pool_affinity = true;

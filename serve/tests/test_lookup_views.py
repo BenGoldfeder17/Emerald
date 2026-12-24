@@ -117,13 +117,13 @@ class HandOff(unittest.TestCase):
         e.gen = 1
         e.max_context = 4096
         self.held, self.sent, self.runs = [], [], []
-        def hold(ids, emb):
+        def hold(ids, emb, expected_gen=None):
             self.held.append(ids)
-            return len(self.held), 7
+            return len(self.held), 7, e.gen
         e._hold_prompt = hold
-        e._send = self.sent.append
+        e._send = lambda text, target=None: self.sent.append(text)
         def run(ids, held, n, max_new, sampling, *rest, **kw):
-            self.runs.append(sampling)
+            self.runs.append(dict(held))
             yield 5
         e._generate_batched = run
         return e
@@ -137,7 +137,7 @@ class HandOff(unittest.TestCase):
         self.assertIs(self.held[0], prompt)
         self.assertEqual(self.held[1].text, FILE)
         self.assertEqual(self.held[1].header_words(), f" plain=0:{len(FILE.encode())}")   # all of it text: no control tokens
-        self.assertEqual(self.runs[0]["_lookup_aux"], 2)
+        self.assertEqual((self.runs[0]["aux"], self.runs[0]["aux_gen"]), (2, 1))
         self.assertEqual(self.sent, ["PFREE 1", "PFREE 2"])
         self.assertEqual(e.lookup_source()[0], 7)                        # what the response's timings report
 
@@ -146,14 +146,14 @@ class HandOff(unittest.TestCase):
         list(e.generate_batched(PromptText(ByteTokenizer(), "hello"), 4, {"_lookup_views": ""}, threading.Event()))
         list(e.generate_batched([1, 2, 3], 4, {"_lookup_views": FILE}, threading.Event()))   # ids: no tokenizer at hand
         self.assertEqual(len(self.held), 2)
-        self.assertNotIn("_lookup_aux", self.runs[0])
-        self.assertNotIn("_lookup_aux", self.runs[1])
+        self.assertNotIn("aux", self.runs[0])
+        self.assertNotIn("aux", self.runs[1])
         self.assertEqual(e.lookup_source(), (0, 0.0))
 
     def test_a_refused_second_prompt_leaves_the_request_as_it_was(self):
         e = self.engine()
         first = e._hold_prompt
-        def hold(ids, emb):
+        def hold(ids, emb, expected_gen=None):
             if self.held:
                 raise ValueError("the engine refused it")
             return first(ids, emb)
@@ -161,8 +161,18 @@ class HandOff(unittest.TestCase):
         out = [t for t in e.generate_batched(PromptText(ByteTokenizer(), "hello"), 4, {"_lookup_views": FILE}, threading.Event())
                if t is not None]
         self.assertEqual(out, [5])
-        self.assertNotIn("_lookup_aux", self.runs[0])
+        self.assertNotIn("aux", self.runs[0])
         self.assertEqual(self.sent, ["PFREE 1"])
+        self.assertEqual(e.prompt_permits, {})
+
+    def test_the_second_source_takes_no_place_a_prompt_needs(self):
+        # the engine keeps 64 + 4 a slot of held prompts and drops the oldest past that
+        e = self.engine()
+        e.prompt_permits = {object(): 1 for _ in range(63)}
+        list(e.generate_batched(PromptText(ByteTokenizer(), "hello"), 4, {"_lookup_views": FILE}, threading.Event()))
+        self.assertEqual(len(self.held), 1)
+        self.assertNotIn("aux", self.runs[0])
+        self.assertEqual(len(e.prompt_permits), 63)
 
 
 if __name__ == "__main__":

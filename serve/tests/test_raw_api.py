@@ -10,8 +10,8 @@ from pathlib import Path
 from serve.api.grammar import GBNF_MAX_GROUP_DEPTH, gbnf_group_depth
 from serve.config import PENALTY_WINDOW_MAX
 from serve.engine.mock import MockEngine
-from serve.frontend import ChatTemplate
 from serve.handler import serve
+from serve.models.qwen import Qwen
 from serve.service import Service
 from serve.tests.test_lifecycle import ResidentEngine
 from serve.util.text import ByteTokenizer
@@ -32,7 +32,7 @@ class RawApi(unittest.TestCase):
         self.tok = tok
         self.engine = ResidentEngine(tok)
         self.engine.reply = MockEngine(tok, SCRIPT, max_context=4096)
-        template = ChatTemplate.from_file(ROOT / "serve/chat_template.jinja")
+        template = Qwen().template((ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8"))
         self.svc = Service(self.engine, tok, template, **self.FLAGS)
         self.httpd = serve(self.svc, port=0)
         self.port = self.httpd.server_address[1]

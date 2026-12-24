@@ -68,7 +68,7 @@ class Cascade:
 
 class Mistral:
     """Opens its thinking itself, whatever the prompt says."""
-    tok = Tok(["<s>", "</s>", "[INST]", "[/INST]", "[THINK]", "[/THINK]", "[SYSTEM_PROMPT]", "[/SYSTEM_PROMPT]"])
+    tok = Tok(["<s>", "</s>", "[INST]", "[/INST]", "[THINK]", "[/THINK]", "[TOOL_CALLS]", "[ARGS]", "[SYSTEM_PROMPT]", "[/SYSTEM_PROMPT]"])
     dialect = Mistral5
     fixture = None
 

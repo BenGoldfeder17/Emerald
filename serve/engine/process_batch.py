@@ -4,6 +4,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
+from functools import cached_property
 
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
@@ -21,8 +22,11 @@ class EngineBatch:
     def lookup_source(self) -> tuple[int, float]:
         """(tokens, ms): the second lookup source this thread's last request run handed the engine, and how long the
         engine took to tokenize it; (0, 0.0) when it had none."""
-        tl = self.__dict__.setdefault("_auxtl", threading.local())
-        return getattr(tl, "tokens", 0), getattr(tl, "ms", 0.0)
+        return getattr(self._auxtl, "tokens", 0), getattr(self._auxtl, "ms", 0.0)
+
+    @cached_property
+    def _auxtl(self) -> threading.local:
+        return self.__dict__.setdefault("_auxtl", threading.local())    # as ProcessEngine._tl
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
                          pin_session=False, stamps=None):
@@ -32,41 +36,58 @@ class EngineBatch:
         goes to the engine once, as a text it tokenizes or as ids, and every run of the request names it by handle."""
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
-        self.progress = None
         self._reset_read()
         self._reset_windows()
-        handle, n = self._hold_prompt(ids, embeddings)
-        held = {"handle": handle, "gen": self.gen, "aux": None, "aux_gen": None}
-        # Prompt lookup's second source (serve/api/lookup_views.py): text the engine tokenizes and indexes, never reads.
-        # Held like a prompt and named on the request's lines as aux=<handle>; an engine restart loses it (the
-        # request then runs without it and never passes or frees a stale handle on the new engine).
-        views = (sampling or {}).get("_lookup_views")
-        seen = self.__dict__.setdefault("_auxtl", threading.local())
-        seen.tokens, seen.ms = 0, 0.0
-        if views and isinstance(ids, PromptText):
-            t0 = time.monotonic()
-            try:
-                aux, aux_n = self._hold_prompt(PromptText(ids.tok, views, plain=[(0, len(views))]), None)
-                held["aux"], held["aux_gen"] = aux, self.gen
-                sampling = {**sampling, "_lookup_aux": aux}
-                seen.tokens, seen.ms = int(aux_n), (time.monotonic() - t0) * 1000.0
-            except Exception:       # no second source: the request runs as before
-                held["aux"], held["aux_gen"] = None, None
+        self._auxtl.tokens, self._auxtl.ms = 0, 0.0
+        permit = yield from self._reserve_prompt(cancel)
+        if permit is None:
+            return
+        held = None
+        aux = None
         try:
+            held, n = self._begin_prefix(ids, embeddings, sampling, session, pin_session,
+                                         expected_gen=self.prompt_permits[permit])
+            held["permit"] = permit
+            views = (sampling or {}).get("_lookup_views")
+            if views and isinstance(ids, PromptText):
+                aux = self._hold_lookup_source(ids, views, held["gen"])
+                if aux is not None:             # named on the request's lines as aux=<handle>, while its engine lives
+                    held.update(aux=aux["handle"], aux_gen=aux["gen"])
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
                 max_new = ids.settle(n, int(max_new), self.max_context)
                 yield None
+            if not (yield from self._wait_prefix(held.get("flight"), cancel)):
+                return
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session, stamps=stamps)
         finally:
-            if self.alive():
-                try:
-                    if held["gen"] == self.gen:
-                        self._send(f"PFREE {held['handle']}")       # the engine drops the held prompt
-                    if held.get("aux") is not None and held.get("aux_gen") == self.gen:
-                        self._send(f"PFREE {held['aux']}")
-                except EngineDied:
-                    pass
+            try:
+                if held is not None:
+                    self._prefix_release(held)
+                    self._free_prompt(held)
+            finally:
+                self._release_prompt(permit)
+                if aux is not None:
+                    self._free_prompt(aux)
+                    self._release_prompt(aux["permit"])
+
+    def _hold_lookup_source(self, ids, views: str, born: int) -> dict | None:
+        """Prompt lookup's second source (serve/api/lookup_views.py), held on engine `born` like a prompt: text the engine
+        tokenizes and indexes, never reads. It takes one of the engine's bounded places for held prompts (_reserve_prompt);
+        None when no place is free, or the engine refused it: the request runs without it."""
+        permit = object()
+        with self.slot_cv:
+            if self.prompt_waiters or len(self.prompt_permits) >= 64 + 4 * self.batch:
+                return None
+            self.prompt_permits[permit] = born
+        t0 = time.monotonic()
+        try:
+            handle, n, gen = self._hold_prompt(PromptText(ids.tok, views, plain=[(0, len(views))]), None, expected_gen=born)
+        except Exception:
+            self._release_prompt(permit)
+            return None
+        self._auxtl.tokens, self._auxtl.ms = int(n), (time.monotonic() - t0) * 1000.0
+        return {"handle": handle, "gen": gen, "permit": permit}
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, stamps=None):
@@ -88,12 +109,10 @@ class EngineBatch:
 
         def attach(match: bool = True) -> None:       # the control lines are held: the prompt on this engine, and what its slots cover of it
             nonlocal handle, meet, epoch, turns, tight
-            if held["gen"] != self.gen:             # the engine restarted while this request waited: hold it again
-                handle, _ = self._hold_prompt(ids, embeddings)
-                held.update(handle=handle, gen=self.gen)
-                if held.get("aux_gen") != self.gen:
-                    held["aux"], held["aux_gen"] = None, None
-                meet, epoch, turns, tight = [], [], set(), set()
+            if held["gen"] != self.gen or getattr(self, "starting", False):
+                raise EngineDied("the engine restarted before this request reached its slot")
+            if handle != held["handle"]:
+                handle, meet, epoch, turns, tight = held["handle"], [], [], set(), set()
             if match and (not meet or epoch != self.slot_epoch):
                 snap = list(self.slot_epoch)
                 self.meet_tight = set()
@@ -103,11 +122,7 @@ class EngineBatch:
 
         def gen_keys() -> str:      # a run that continues after tokens were generated tells the grammar where the prompt ends
             k = keys
-            aux_h = held.get("aux")
-            if aux_h is None and "aux_gen" not in held and (sampling or {}).get("_lookup_aux") is not None:
-                aux_h = int(sampling["_lookup_aux"])
-            elif aux_h is not None and held.get("aux_gen") != self.gen:
-                aux_h = None
+            aux_h = held.get("aux") if held.get("aux_gen") == self.gen else None    # (none once held afresh on a restarted engine)
             if tcap is not None:      # what this run may still think, before the grammar's keys
                 k += tcap.key()
             if aux_h is not None:     # prompt lookup's second source, only while bound to this engine generation
@@ -141,6 +156,8 @@ class EngineBatch:
             meet[slot], epoch[slot] = self.slot_held[slot], self.slot_epoch[slot]
 
         def to_read() -> int:       # what is still to be read of this request: its place among the waiting ones
+            if held["gen"] != self.gen:             # restarted: the slots hold nothing of it
+                return size()
             left = self.read_book.to_read(ids, size(), self.slot_held, self.slot_busy, self.conversation)
             hint = self.slot_hint(stamps)       # where this request's last pass ended
             covered = max(meets() + [0 if hint is None else self.slot_held[hint]], default=0)
@@ -151,6 +168,9 @@ class EngineBatch:
             at = pp.get("read", pp.get("cache"))
             return todo if at is None else max(1, int(pp.get("total") or size()) - int(at))
 
+        def token(t):
+            self._prefix_ready(held)
+            pending.append(t)
         def sync_resume(base_out: int) -> None:
             nonlocal cap_limit, eff_prompt, eff_cap_seen, resume_synced
             if resume_synced:
@@ -173,14 +193,39 @@ class EngineBatch:
                     self.last["effective_cap"] = cap_limit
                 if eff_prompt is not None:
                     self.last["effective_prompt"] = eff_prompt
-        todo = to_read()
-        ok = yield from self._take_control(cancel, todo)
-        if not ok:
-            return
-        holding, born = True, self.gen                  # born: engine generation holding the control lines
+
+        holding, born = False, self.gen
         slot, slot_gen, reserved, reserved_gen = None, None, None, None
         solo_slot, run0, admit0, run_size, ctl_epoch = None, 0, 0, 0, 0
         phase = "none"            # solo -> admit -> slot; "none" once the engine is done with it
+        ticket, place = None, None
+
+        def restarted():
+            nonlocal slot, slot_gen, reserved, reserved_gen, ticket, meet, epoch, turns, tight, phase
+            with self.slot_cv:
+                for owned, generation in ((slot, slot_gen), (reserved, reserved_gen)):
+                    if owned is not None and generation == self.gen:
+                        self.slot_busy[owned] = False
+                slot, slot_gen, reserved, reserved_gen = None, None, None, None
+                if ticket is not None:
+                    self.admission.leave(ticket)
+                    ticket = None
+                if place is not None:
+                    self.admission.room_leave(place)
+                meet, epoch, turns, tight, phase = [], [], set(), set(), "none"
+                self._yielded = None
+                self.slot_cv.notify_all()
+
+        def take_control(after_epoch=None):
+            return (yield from self._take_prefix_control(cancel, to_read(), held, ids, embeddings, sampling,
+                                                         session, pin_session, after_epoch=after_epoch,
+                                                         on_restart=restarted))
+
+        todo = to_read()
+        ok = yield from take_control()
+        if not ok:
+            return
+        holding, born = True, self.gen                  # born: engine generation holding the control lines
         stop_sent = False
         place = self.admission.arrive()   # this request's place in the line for KV room
         yields, solo_again = 0, 0
@@ -192,7 +237,7 @@ class EngineBatch:
             attach()
             while True:   # loops when a request alone in a slot returns to solo
                 if not holding:
-                    ok = yield from self._take_control(cancel, to_read())
+                    ok = yield from take_control()
                     if not ok:
                         return
                     holding, born = True, self.gen
@@ -205,7 +250,9 @@ class EngineBatch:
                     # batch of one.
                     any_slot = bool(self.info.get("solo_any_slot"))
                     # a continuous engine runs every request in a slot (a lone one's window is the solo window)
-                    alone = not any(self.slot_busy) and self.waiting == 0 and (any_slot or not self.info.get("slot0_solo")) \
+                    alone = not any(self.slot_busy) and self.waiting == 0 and getattr(self, "prefix_waiting", 0) == 0 \
+                        and getattr(self, "prompt_waiting", 0) == 0 \
+                        and (any_slot or not self.info.get("slot0_solo")) \
                         and not self.info.get("continuous")
                     if alone and left > 1 and any_slot:
                         solo_meets = meets()
@@ -224,7 +271,7 @@ class EngineBatch:
                             f"SGEN {solo_slot} {left}{gen_keys()}"
                     else:
                         head = f"GENI {left}{gen_keys()} {embeddings}" if embeddings else f"GEN {left}{gen_keys()}"
-                    self._reset_read()
+                    self._start_read()
                     resume_synced = False
                     todo = to_read()
                     self._send(f"{head} {ref()}")
@@ -240,8 +287,9 @@ class EngineBatch:
                     self._ctl_erred = False
                     def others():       # a request waiting moves this one into a slot, if one can ever hold it
                         with self.slot_cv:
-                            return self.waiting > 0
-                    for x in self._control(cancel, pending.append, stop_when=others, stop_soon=stop_soon,
+                            return (self.waiting > 0 or getattr(self, "prefix_waiting", 0) > 0
+                                    or getattr(self, "prompt_waiting", 0) > 0)
+                    for x in self._control(cancel, token, stop_when=others, stop_soon=stop_soon,
                                            prompt_len=size()):
                         if pending:
                             sync_resume(run0)
@@ -307,6 +355,14 @@ class EngineBatch:
                             refresh = quiet = False
                             with self.slot_cv:
                                 while True:
+                                    if held["gen"] != self.gen or getattr(self, "starting", False):
+                                        if ticket is not None:
+                                            self.admission.leave(ticket)
+                                            ticket = None
+                                        self.admission.room_leave(place)
+                                        refresh = True
+                                        self.slot_cv.notify_all()
+                                        break
                                     if any(not self.slot_busy[b] and self.slot_held[b] > 0
                                            and (b >= len(epoch) or epoch[b] != self.slot_epoch[b])
                                            for b in self.slot_order):
@@ -353,15 +409,18 @@ class EngineBatch:
                                 yield None
                                 continue
                             if refresh:
+                                if holding and (held["gen"] != self.gen or getattr(self, "starting", False)):
+                                    self._release_control()
+                                    holding = False
                                 if not holding:
-                                    ok = yield from self._take_control(cancel, to_read())
+                                    ok = yield from take_control()
                                     if not ok:
                                         return
                                     holding, born = True, self.gen
                                 attach()
                                 continue
                         if not holding:                         # waited for the slot: take the control lines again
-                            ok = yield from self._take_control(cancel, to_read())
+                            ok = yield from take_control()
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -379,7 +438,7 @@ class EngineBatch:
                             holding = False
                             with self.slot_cv:
                                 ctl_epoch = self.ctl_epoch
-                            ok = yield from self._take_control(cancel, to_read(), after_epoch=ctl_epoch)
+                            ok = yield from take_control(after_epoch=ctl_epoch)
                             if not ok:
                                 return
                             holding, born = True, self.gen
@@ -400,10 +459,14 @@ class EngineBatch:
                         while not self.slot_q[slot].empty():
                             self.slot_q[slot].get_nowait()
                         with self.slot_cv:              # another request waits to be admitted: the engine waits for it
-                            more = " more=1" if self.waiting > 0 else ""   # before its next round (BGEN more=1)
+                            # A peer handing its prompt to the engine has not joined _take_control yet.
+                            # Include it in the first admission without delaying a lone request.
+                            incoming = (not out and self.info.get("continuous") and self.batch > 1
+                                        and self.prompt_lock.locked() and sum(self.slot_busy) == 1)
+                            more = " more=1" if self.waiting or incoming else ""
                         head = (f"BGENI {slot} {left}{gen_keys()}{more} {embeddings}" if embeddings
                                 else f"BGEN {slot} {left}{gen_keys()}{more}")
-                        self._reset_read()
+                        self._start_read()
                         resume_synced = False
                         admit0 = len(out)
                         todo = to_read()
@@ -425,7 +488,7 @@ class EngineBatch:
                                     self._shorter_waiting(reading_left())):
                                 self._send(f"BYIELD {slot}")
                                 asked = True
-                        for x in self._control(cancel, pending.append, idle=ask_yield, prompt_len=size()):
+                        for x in self._control(cancel, token, idle=ask_yield, prompt_len=size()):
                             if pending:
                                 sync_resume(admit0)
                             while pending:
@@ -436,6 +499,7 @@ class EngineBatch:
                                 ask_yield()
                                 yield None
                         if self._ctl_result and self._ctl_result[0] == "wait":
+                            self._prefix_release(held)
                             # no KV room for it now: the slot goes back and the request asks again once a slot ends
                             self._reset_read()
                             phase = "none"
@@ -462,10 +526,12 @@ class EngineBatch:
                                 return
                             if held["gen"] == self.gen:
                                 # the engine holds a bounded number of prompts and newer requests' may have pushed this
-                                # one out while it waited: it is held again before the request asks again
-                                self._send(f"PFREE {handle}")
-                                handle, _ = self._hold_prompt(ids, embeddings)
-                                held["handle"] = handle
+                                # one out while it waited: it is held again before the request asks again, and before
+                                # the old handle goes, so a read of it that gave way waits for the new one
+                                old_held = dict(held)
+                                handle, _, generation = self._hold_prompt(ids, embeddings, expected_gen=held["gen"])
+                                held.update(handle=handle, gen=generation)
+                                self._free_prompt(old_held)
                             continue
                         cont = bool(self._ctl_result and self._ctl_result[1])
                         yielded_here = (not cont and self._yielded is not None and self._yielded[0] == slot
@@ -531,6 +597,7 @@ class EngineBatch:
                         slot_lp.append(logprob_line(line.split()[2:]))
                         continue
                     if line.startswith("BT "):
+                        self._prefix_ready(held)
                         f = line.split()
                         tokens = f[2:]
                         received += len(tokens)   # the consumer can close partway through this window
@@ -560,7 +627,7 @@ class EngineBatch:
                         self._hold(slot, size() + received - 1 if received else 0, cancelled=cancel.is_set())
                         note(slot)
                         self.stamp_slot(stamps, slot)       # this request's next pass looks for its conversation here
-                        again = (going_solo and f[3:4] == ["cancel"] and not cancel.is_set() and len(out) < cap_limit
+                        again = (going_solo and f[3] == "cancel" and not cancel.is_set() and len(out) < cap_limit
                                  and not thought_out()
                                  and not (out and out[-1] in self.eos_ids())
                                  and not (stop_soon is not None and stop_soon.is_set()))
@@ -580,6 +647,10 @@ class EngineBatch:
                             break
                         return
         finally:
+            # A closed stream can leave _control suspended. Clear before giving up control,
+            # never from a decoding slot while another request could be reading.
+            if phase in ("solo", "admit"):
+                self._end_read()
             # consumer left early or errored: keep engine and server in step
             try:
                 if phase in ("solo", "admit") and (self.gen != born or not self.alive()):

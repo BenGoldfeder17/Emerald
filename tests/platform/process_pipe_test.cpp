@@ -29,6 +29,8 @@ void check(bool ok, const std::string& what) {
     failures |= !ok;
 }
 
+constexpr int kNotStarted = 3;   // `--exec` ends with this when exec_replacing returns with ENOENT
+
 int child_echo() {
     // the protocol is newline-framed bytes: no text-mode translation may touch it
     basalt::platform::set_stdio_binary();
@@ -51,8 +53,12 @@ std::string read_line(int fd) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc > 2 && std::strcmp(argv[1], "--exec") == 0)
-        return basalt::platform::exec_replacing(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 2 && std::strcmp(argv[1], "--exec") == 0) {
+        const int rc = basalt::platform::exec_replacing(std::vector<std::string>(argv + 2, argv + argc));
+        return rc == -1 && errno == ENOENT ? kNotStarted : 1;
+    }
+    if (argc > 2 && std::strcmp(argv[1], "--exit") == 0)
+        basalt::platform::hard_exit((int) std::strtoul(argv[2], nullptr, 0));
     if (argc > 1 && std::strcmp(argv[1], "--echo") == 0) return child_echo();
     if (argc > 1 && std::strcmp(argv[1], "--both") == 0) {
         std::fputs("to stdout\n", stdout);
@@ -197,6 +203,13 @@ int main(int argc, char** argv) {
     check(lit.has_value() && *lit == tricky, "capture_output passes shell metacharacters literally");
     const auto missing = capture_output({temp_dir() + "/basalt_no_such_program_xyz"}, false);
     check(!missing.has_value(), "capture_output returns nullopt for missing program");
+
+    // The launcher ends as the child does, also for a code that is negative as an int: a crash on Windows, or -1 itself.
+    for (const char* code : {"7", "0xC0000005", "0xFFFFFFFF"})
+        check(spawn_and_wait({self, "--exec", self, "--exit", code}) == spawn_and_wait({self, "--exit", code}),
+              std::string("exec_replacing ends with the child's code ") + code);
+    check(spawn_and_wait({self, "--exec", temp_dir() + "/basalt_no_such_program"}) == kNotStarted,
+          "exec_replacing returns for a missing program");
 
     const std::string crash_log = temp_dir() + "/basalt_process_crash_test.err";
     PipedChild crashed;

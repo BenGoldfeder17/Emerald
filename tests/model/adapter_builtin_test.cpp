@@ -99,6 +99,9 @@ int main(int argc, char** argv) {
     expect("qwen35moe", true);
 #else
     expect("qwen35moe", false);
+    const std::string omitted = model::unavailable_architecture("qwen35moe");
+    check(omitted.find("deprecated") != std::string::npos && omitted.find("Qwen4-35B-A3B") != std::string::npos,
+          "the omitted deprecated model names its successor");
 #endif
 #ifdef BASALT_MODEL_HY4FLASH
     expect("hy4flash", true);
@@ -240,6 +243,9 @@ int main(int argc, char** argv) {
         o->spec = 6;
         o->suffix_draft = 0;
         check(q->planned_spec(*o) == 6, "qwen4exp keeps --spec without prompt lookup");
+        o->spec = 200;
+        check(q->planned_spec(*o) == 64, "qwen4exp caps a wider --spec without prompt lookup too");
+        o->spec = 6;
         o->suffix_draft = 3;
         o->mtp_max_t = 4;
         check(q->planned_spec(*o) == 6, "qwen4exp keeps --spec with a separate MTP cap");
@@ -373,8 +379,8 @@ int main(int argc, char** argv) {
     }
     if (const model::ModelAdapter* mt = model::find_adapter("mistral5")) {
         const program::GpuModes gm = mt->gpu_modes();
-        check(gm.peer == 6 && gm.split == 0 && gm.tensor == 0,
-              "mistral5 peer takes the main card and five peers, no split");
+        check(gm.peer == 6 && gm.split == 0 && gm.tensor == 2,
+              "mistral5 peer takes the main card and five peers, tensor takes two cards, no split");
     }
     if (const model::ModelAdapter* k = model::find_adapter("inkling2")) {
         namespace gr = program::grammar;
@@ -410,6 +416,8 @@ int main(int argc, char** argv) {
         {"ernie55", {"fp8", "fp16"}, {}},
         {"gemma4", {"fp16", "fp8"}, {}},
         {"glm5next", {}, {}},
+        {"mistral5", {"fp8", "int8"}, {}},
+        {"museglimmer", {"fp16", "fp8", "int8", "nvfp4"}, {}},
     };
     const auto names_of = [](const model::KvFormats& f, bool experimental_only) {
         std::vector<std::string> out;

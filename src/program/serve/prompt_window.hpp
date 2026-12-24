@@ -62,9 +62,9 @@ inline FirstTurn first_turn_before_read(bool resumed, bool yieldable, bool batch
 
 /// Apply leading stops for active slots; false when a command holds its place before the next window. Lines that change
 /// nothing a window runs are passed over and stay in the queue for dispatch: "TRACE" (its trace_reply is a no-op once a
-/// window's gaps_flush answered it), a held prompt's PFREE, a stop for a slot that is not running (one that ended meanwhile,
-/// or the slot being admitted), and those `pass` names. The server sends PFREE and BSTOP as a request ends, so holding the
-/// windows behind them left the running slots without one for the rest of a long read.
+/// window's gaps_flush answered it), a held prompt's PFREE (which reaches this queue only on an engine without slots), a
+/// stop for a slot that is not running (one that ended meanwhile, or the slot being admitted), and those `pass` names. These
+/// lines do not hold the running slots behind a long read.
 template <class Slot, class Pass>
 bool apply_leading_stops(std::deque<std::string>& lines, std::vector<Slot>& slots, Pass pass) {
     for (size_t i = 0; i < lines.size();) {
@@ -83,8 +83,9 @@ bool apply_leading_stops(std::deque<std::string>& lines, std::vector<Slot>& slot
 template <class Slot>
 bool prompt_window_queue(std::deque<std::string>& lines, std::vector<Slot>& slots) {
     if (!apply_leading_stops(lines, slots, [](const std::string&) { return false; })) return false;
+    // A swapped-out slot cannot decode until KV room returns; only a pending BSTOP still needs a round to cancel it.
     for (const Slot& s : slots)
-        if (s.active) return true;
+        if (s.active && (!s.swapped || s.stop)) return true;
     return false;
 }
 
@@ -97,8 +98,18 @@ template <class Slot>
 bool prompt_read_queue(std::deque<std::string>& lines, std::vector<Slot>& slots) {
     (void) apply_leading_stops(lines, slots, [](const std::string& cmd) { return cmd.rfind("BYIELD ", 0) == 0 || cmd == "CACHE CLEAR"; });
     for (const Slot& s : slots)
-        if (s.active) return true;
+        if (s.active && (!s.swapped || s.stop)) return true;
     return false;
+}
+
+/// The sampler counter of a window whose first `forced` rows are prompt rows: the sampler adds the row, so row `forced`
+/// draws index `drawn`.
+inline uint64_t window_counter(uint64_t drawn, int forced) { return drawn - (uint64_t) forced; }
+
+/// A prompt's tail past its turn checkpoint, `at` == `turn_at`, read whole by the first decode window: it ends the
+/// prompt (`to` == `n` - 1, past `at`) and fits in `rows`.
+inline bool tail_in_first_window(int64_t at, int64_t turn_at, int64_t to, int64_t n, int64_t rows) {
+    return turn_at > 0 && at == turn_at && to == n - 1 && to > at && n - at <= rows;
 }
 
 /// Beside work of another kind on the serving thread, run at least one ready window. Start another while less than half that work's time

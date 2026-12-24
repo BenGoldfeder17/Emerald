@@ -46,10 +46,15 @@ public:
         f.param_mid_value = "\">";
         f.param_close = "</atem:parameter>\n";
         f.text_end = "</atem:parameter>";
+        f.text_never = {"</atemp", "</atemi", "</atemf"};   // </atemparameter> and the like: the closing tag without its colon
         f.trigger = "<atem:function_calls>";
+        f.trigger_pattern = "<\\|message\\|>\\n?(<atem:function_calls>)";
         // several calls are messages of one reply: <|eom|>, then the next to the tool (the last ends on <|eot|>)
+        f.call_head = " to=";
         f.call_join = "<|eom|><|start|>assistant to=";
         f.call_join_end = "<|message|>";
+        f.call_start = "<atem";   // a tag that breaks off here (<atem<|message|>, <ateminvoke) never reaches the trigger
+        f.call_note = " constrain=";
         return f;
     }
     // The reply's messages: " to=self<|message|>" the thinking, " to=user<|message|>" the answer, to=NAME a call.
@@ -67,20 +72,32 @@ public:
     bool pooled_slots(const program::CommonOptions&) const override { return true; }
     // --kv: the attention caches
     model::KvFormats kv_formats() const override { return {{"fp16"}, {"fp8"}, {"int8"}, {"nvfp4"}}; }
+    bool kv_resident_host() const override { return true; }
+    bool kv_resident_auto() const override { return true; }
     // the pack's DFlash 2 drafter runs in windows of its block (16) unless --spec says otherwise (0 or 1: plain decode)
     int planned_spec(const program::CommonOptions& o) const override {
         if (o.spec_given) return o.spec >= 2 && draft_block(o.model) ? o.spec : 0;
         return draft_block(o.model);
     }
-    int widest_copy_window(const program::CommonOptions&) const override { return kLoneRows; }
+    int widest_copy_window(const program::CommonOptions&) const override { return kLookupRows; }
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
         if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt museglimmer")) return code;
+        // A cut inside a chunk's first window can switch those rows from prompt to decode arithmetic.
+        if (o.prompt_cache_every % kChunk != 0) {
+            basalt::log::error("basalt museglimmer", "--prompt-cache-every must be a multiple of %d tokens", kChunk);
+            return 2;
+        }
+        if (o.kv_resident > 0) {
+            basalt::log::error("basalt museglimmer", "--kv-resident %lld: museglimmer supports 0, host, or auto",
+                               (long long) o.kv_resident);
+            return 2;
+        }
         const int block = draft_block(o.model);
         // above kRows (the drafter's block and a slot's share of a batch window): a request that runs alone verifies prompt
-        // lookup's long copies in windows of up to --spec rows (kLoneRows)
-        if (o.spec_given && (o.spec < 0 || o.spec > kLoneRows)) {
+        // lookup's long copies in windows of up to --spec rows (kLookupRows)
+        if (o.spec_given && (o.spec < 0 || o.spec > kLookupRows)) {
             basalt::log::error("basalt museglimmer", "--spec %d: 0 (off) to %d (%d and above: wider windows for prompt lookup "
-                               "when a request runs alone)", o.spec, kLoneRows, kRows + 1);
+                               "when a request runs alone)", o.spec, kLookupRows, kRows + 1);
             return 2;
         }
         if (!o.spec_given) o.spec = block;

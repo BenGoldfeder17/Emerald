@@ -78,7 +78,7 @@ class RestartRaces(unittest.TestCase):
         e._send = sent.append
         e.alive = lambda: True
         e.eos_ids = lambda: set()
-        e._hold_prompt = lambda ids, emb: (1, len(ids))
+        e._hold_prompt = lambda ids, emb, expected_gen=None: (1, len(ids), e.gen)
         e._meet = lambda handle, born: ([0, 0], set())
 
         calls = [0]
@@ -156,7 +156,7 @@ class RestartRaces(unittest.TestCase):
         e._send = sent.append
         e.alive = lambda: True
         e.eos_ids = lambda: set()
-        e._hold_prompt = lambda ids, emb: (1, len(ids))
+        e._hold_prompt = lambda ids, emb, expected_gen=None: (1, len(ids), e.gen)
 
         def fake_meet(handle, born):
             meet_calls[0] += 1
@@ -840,12 +840,12 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
             e.ctl_epoch = 0
             e._yielded = None
             sent = []
-            e._send = sent.append
+            e._send = lambda text, target=None: sent.append(text)
             e.alive = lambda: True
             e.eos_ids = lambda: set()
 
-            handles = [(1, 10), (7, 20), (10, 10)]  # main on gen 1, aux on gen 1, re-held main on gen 2
-            e._hold_prompt = lambda ids, emb: handles.pop(0)
+            handles = [(1, 10, 1), (7, 20, 1), (10, 10, 2)]  # main on gen 1, aux on gen 1, re-held main on gen 2
+            e._hold_prompt = lambda ids, emb, expected_gen=None: handles.pop(0)
             e._meet = lambda handle, born: ([0, 0], set())
 
             def fake_take_control(cancel, prompt_size, after_epoch=None):
@@ -857,7 +857,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
                 return True
 
             def fake_control(cancel, on_tok, **kw):
-                e._ctl_result = ("badm", False, False)
+                e._ctl_result = ("badm", False)
                 if False:
                     yield None
 

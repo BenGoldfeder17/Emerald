@@ -116,6 +116,10 @@ public:
     void note_candidates(const int32_t* ids, int n);
     /// At most this many drafts per round (below max_t - 1): a window longer than the MTP's comes from elsewhere.
     void set_max_drafts(int k) { max_drafts_ = k; }
+    /// The auto-sized cache narrowed the verify window below the width this was loaded with: the drafter's row
+    /// buffers, and the drafts `draft` fills, follow the window's rows. Set before the first round (the start's
+    /// narrowing happens in load/cache_size.cpp, before the decode stage captures anything).
+    void narrow_rows(int rows) { if (rows >= 1 && rows < max_t_) max_t_ = rows; }
     /// With one draft a round, its forward also copies the draft row's pre-head hidden (the row that proposed T1)
     /// into the buffer `draft_hidden` reads; set before `prewarm`, so the copy is in the captured graphs.
     void set_capture_hidden(bool on) { capture_h_ = on; }
@@ -367,6 +371,7 @@ public:
     /// the rows one prefill group takes (prefill_cur splits a call into groups of this many rows)
     int prefill_group() const { return (int) std::min<int64_t>(max_t_, basalt::kernels::kVerifySegMaxT); }
     int device() const { return device_; }
+    const ModelGeometry* geometry() const { return g_; }
     bool idle(std::string& err) {
         if (dead_) { err = kDeadMsg; return false; }
         const OnDevice on_device(device_);

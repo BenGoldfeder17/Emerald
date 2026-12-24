@@ -12,6 +12,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -132,6 +133,7 @@ struct ImageEncoder::Impl {
     // the global tensors' offsets in `globals`
     uint64_t g_patch = 0, g_ln_pre = 0, g_pre_proj = 0, g_merger = 0, g_ad_in = 0, g_ad_out = 0, g_bytes = 0;
     vision::HostWeights weights;   // part 0 the globals, then every layer's slices
+    bool promised = true;          // their RAM is kept free while no picture holds it (unpromise)
     int max_patches() const {
         const int side = (image - 1) / kCell + 1;
         return side * side * 4;
@@ -178,7 +180,14 @@ ImageEncoder::~ImageEncoder() = default;
 uint64_t ImageEncoder::weights_bytes() const { return impl_ ? impl_->weights.bytes() : 0; }
 uint64_t ImageEncoder::held_bytes() const { return impl_ && impl_->weights.held() ? impl_->weights.bytes() : 0; }
 void ImageEncoder::release() {
-    if (impl_) impl_->weights.release();
+    if (!impl_) return;
+    impl_->weights.release();
+    if (!impl_->promised) platform::promise_ram(&impl_->weights, 0);   // (a release promises the block's RAM again)
+}
+void ImageEncoder::unpromise() {
+    if (!impl_) return;
+    impl_->promised = false;
+    platform::promise_ram(&impl_->weights, 0);
 }
 bool ImageEncoder::ready(std::string& err) {
     if (impl_) return impl_->weights.hold(err);
@@ -187,6 +196,8 @@ bool ImageEncoder::ready(std::string& err) {
 }
 
 uint64_t ImageEncoder::region_bytes() const { return impl_ ? impl_->carve(nullptr, impl_->max_patches()).bytes : 0; }
+
+uint64_t ImageEncoder::staged_bytes(const Geometry& g) { return staged_bytes_ring(g); }
 
 bool ImageEncoder::stage(const Pack& pack, const std::string& path, std::string& err) {
     const Geometry& g = pack.geo;
@@ -270,7 +281,7 @@ bool ImageEncoder::stage(const Pack& pack, const std::string& path, std::string&
 }
 
 bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, const float* end, std::vector<float>& rows,
-                          int& n_rows, std::string& err) {
+                          int& n_rows, int& w, int& h, std::string& err) {
     if (!impl_) {
         err = "no image encoder";
         return false;
@@ -292,6 +303,8 @@ bool ImageEncoder::encode(const uint8_t* data, size_t bytes, const float* brk, c
     std::vector<float> cells;
     if (!run(planar, p, cells, err)) return false;
     const int E = impl_->E;
+    w = p.w();
+    h = p.h();
     n_rows = p.block_rows();
     rows.resize((size_t) n_rows * E);
     float* o = rows.data();
@@ -370,7 +383,10 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
         }
         for (int l = 0; ok && l < m.layers; ++l) {
             const int b = l & 1;
-            cudaStreamWaitEvent(s, ready[b], 0);
+            if (!cuda_ok(cudaStreamWaitEvent(s, ready[b], 0), "waiting for an encoder layer transfer", err)) {
+                ok = false;
+                break;
+            }
             const uint8_t* L = r.layer[b];
             const uint16_t* qkv_w = (const uint16_t*) (L + m.ls.qkv);
             float* qkv = (float*) r.big;
@@ -390,7 +406,10 @@ bool ImageEncoder::run(const std::vector<float>& planar, const ImagePlan& p, std
                 v_swiglu(gu, rc, F, act, s);
                 if (!linear(act, L + m.ls.down, r.x + (size_t) r0 * W, rc, F, W, CUDA_R_16BF, CUDA_R_32F, true)) break;
             }
-            cudaEventRecord(freed[b], s);
+            if (ok && !cuda_ok(cudaEventRecord(freed[b], s), "recording encoder layer completion", err)) {
+                ok = false;
+                break;
+            }
             if (ok && l + 2 < m.layers) fetch(l + 2);
         }
         if (ok) {

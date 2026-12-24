@@ -36,12 +36,23 @@
 namespace basalt::program::serve {
 
 constexpr int32_t kEmbeddingsMagic = 0x31455653;
+constexpr int32_t kMediaMagic = 0x31495653;
+
+/// What a request's embeddings file has ahead of a picture's record or a video's `parts` records: its identity, which
+/// stands for the rows in the conversation's picture keys. With `rows` > 0 no records follow: each part is `rows` rows
+/// that a conversation held here has read (rows_needed names the media it does not).
+struct MediaHead {
+    int32_t magic = 0, parts = 0, rows = 0, zero = 0;
+    uint64_t id = 0;
+};
 
 class SessionRuntime;
 
-/// A picture's (or a video group's) embedding rows, placed at prompt position `at`, and its grid.
+/// A picture's (or a video group's) embedding rows, placed at prompt position `at`, and its grid. No rows: the request
+/// named the picture only (MediaHead); `item` is its place among the request's pictures and videos.
 struct Block {
     int64_t at = 0;
+    int item = 0;
     std::shared_ptr<const std::vector<float>> rows;
     uint64_t hash = 0;
     int n_rows = 0;
@@ -79,6 +90,19 @@ public:
     int sched_running_ = -1, sched_swapped_ = -1;
     int64_t preempted_total_ = 0, sched_preemptions_ = 0;   // preemptions since the start; as the last INFO line said
     std::string sched_which_;                                // the preempted slots the last INFO line named
+    Clock::time_point swapped_room_since_{};                 // every active slot swapped with no room: grace before `room`
+    /// A request reads its prompt while this lives. Preempted slots wait for the read's end, which may give them its room, however long
+    /// it takes: none ends with `room` meanwhile (next_batch_window), and a grace that ran before does not go on after it.
+    struct InRead {
+        SessionRuntime& rt;
+        explicit InRead(SessionRuntime& r) : rt(r) {
+            rt.in_read_ = true;
+            rt.swapped_room_since_ = {};
+        }
+        InRead(const InRead&) = delete;
+        InRead& operator=(const InRead&) = delete;
+        ~InRead() { rt.in_read_ = false; }
+    };
     bool slot_ready(int b) override { return (size_t) b >= pool_ready_.size() || pool_ready_[(size_t) b]; }
     bool lone_wide_room(int b);   ///< session_swap.cpp
     basalt::model::ModelSession& slot_session(int b) override { return *sessions_[(size_t) b]; }
@@ -102,6 +126,9 @@ public:
     int64_t kv_ceiling_sent_ = -1;
     void kv_ceiling_note() override;
     bool slot_logit_bias() override { return sessions_[0]->slot_logit_bias(); }
+    uint64_t adapter_id(const std::string& name, bool& known) override { return sessions_[0]->adapter_id(name, known); }
+    bool adapter_decode_only(uint64_t id) const override { return sessions_[0]->adapter_decode_only(id); }
+    bool restore_slot_checkpoint(int b, const ConvCheckpoint& c) override;
     LookupCounts lookup_counts() override;
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override {
         return sessions_[0]->expert_map(total, homes, routed);
@@ -112,14 +139,14 @@ public:
     // session_write.cpp
     std::vector<CardFacts> card_facts() override;
     bool capture(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                 const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e,
+                 const std::vector<ConvCheckpoint>& cks, uint64_t adapter, std::string& e,
                  basalt::core::ConversationSegmentPool* pool = nullptr, bool reuse_restored = false);
     bool capture_now(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                     const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e,
+                     const std::vector<ConvCheckpoint>& cks, uint64_t adapter, std::string& e,
                      basalt::core::ConversationSegmentPool* pool, bool reuse_restored);
     bool slot_park_fits(size_t bytes, std::vector<ConvCheckpoint>& cks, bool merge_solo, size_t warm_credit = 0);
     bool write_from_session(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                            const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e, bool* failed = nullptr);
+                            const std::vector<ConvCheckpoint>& cks, uint64_t adapter, std::string& e, bool* failed = nullptr);
     bool writes_beside(const basalt::core::ConversationSource& src) const;
     /// Writing between the slots' windows (write_beside): the most the write goes on before they run.
     static constexpr std::chrono::milliseconds kBesideWriteGap{100};
@@ -131,21 +158,27 @@ public:
     /// `refused_before`, when asked for, says whether the write was refused before it began - nothing written, no
     /// admission spent - which is what lets a park ask the route it did not take (park_asks_other_route).
     bool write_streamed(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                        const std::vector<ConvCheckpoint>& cks, bool cvec, uint64_t floor, const char* what, std::string& e,
+                        const std::vector<ConvCheckpoint>& cks, uint64_t adapter, basalt::core::ConversationFloor floor,
+                        const char* what, std::string& e,
                         bool say = true, bool* failed = nullptr, bool* refused_before = nullptr);
     bool park_current(size_t held, int64_t kept) override;
-    bool park_untiered();
+    bool park_untiered(bool handoff);
     bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) override;
+    bool copy_through_ram(int b, const ConvCheckpoint& at, std::string& e);
     bool copy_to_slot(int b, const std::vector<int32_t>&, std::string& e) override;
     bool slots_share_cells() const override { return false; }
     int64_t idle_copy_limit() const override { return sessions_[0]->idle_copy_limit(); }
-    bool slots_copy_checkpoints() const override { return sessions_[0]->copies_cells(); }
-    bool slot_copy_possible(int b, int64_t positions) override {
-        return !bs[(size_t) b].swapped && session().can_copy_cells_from(*sessions_[(size_t) b], positions);
+    bool slots_copy_checkpoints() const override {
+        return sessions_[0]->copies_cells() || (conversations && conversations->enabled());
     }
+    bool slots_share_prefixes() const override {
+        return slots_copy_checkpoints() && sessions_[0]->shares_prompt_prefixes();
+    }
+    bool slot_copy_possible(int b, int64_t positions) override;
     bool checkpoint_copies(int b, int64_t positions) const override {
-        return bs.size() > 1 && !bs[(size_t) b].swapped && sessions_[b == 0 ? 1 : 0]->copies_shared_starts() &&
-               sessions_[b == 0 ? 1 : 0]->can_copy_cells_from(*sessions_[(size_t) b], positions);
+        if (b < 0 || (size_t) b >= bs.size() || bs.size() <= 1 || bs[(size_t) b].swapped || positions <= 0) return false;
+        const basalt::model::ModelSession& other = *sessions_[b == 0 ? 1 : 0];
+        return other.copies_shared_starts() && other.can_copy_cells_from(*sessions_[(size_t) b], positions);
     }
     int64_t slot_context(int) const override { return o.max_context; }
     bool slot0_solo() const override { return o.batch > 0; }
@@ -167,7 +200,10 @@ public:
         return b >= 0 ? bs[(size_t) b].park_noted == bs[(size_t) b].idle_busy : solo_park_noted == solo_idle_busy;
     }
     bool pool_park(int b, bool yield, bool* failed = nullptr);
-    basalt::model::Result pool_back(int b, int64_t positions, bool solo);
+    bool pool_trim_partials(int b);
+    bool release_partials(int b);
+    basalt::model::Result pool_admit(int b, int64_t positions);
+    basalt::model::Result pool_back(int b, int64_t positions, bool solo, bool force_yield = false);
     bool pool_yield(int b, int64_t positions, bool solo, bool& failed);
     bool expire_idle_conversations() override;
     bool pool_yield_read(int b, int64_t tokens);
@@ -201,12 +237,14 @@ private:
 
     std::optional<basalt::program::grammar::PackVocab> vocab_;
     std::vector<uint8_t> pool_ready_;   // per slot: whether it runs in this round (0: it waits for the KV pool)
+    Clock::time_point room_beat_{};     // when the last bounded `WAIT` heartbeat went out while no slot could run
     basalt::model::LoadedModel& model_;
     std::vector<std::unique_ptr<basalt::model::ModelSession>> sessions_;
     int active_ = 0;
     bool in_window_ = false;   ///< next_batch_window runs: a write from a session in it holds every slot (no window nests)
     bool in_chunk_ = false;    ///< ... inside a chunk of another session's read (next_chunk_window)
     bool chunk_short_ = false;
+    bool in_read_ = false;     ///< a request reads its prompt (InRead)
 };
 
 class SessionRequest final : public Request {
@@ -234,6 +272,7 @@ public:
     void decode_state_begin();
     void decode_stats_begin();
     int max_window() const { return rt_.session().max_window(); }
+    int max_lookup_window() const { return rt_.session().max_lookup_window(); }
     int max_verify_window() const { return std::max({1, rt_.session().max_window(), rt_.session().max_verify_window()}); }
     int draft_window();
     int64_t most_rows() const;
@@ -244,7 +283,7 @@ public:
     int grammar_extend_limit(int n_in, bool from_sfx, int sfx_match) const;
     // Sessions returning copy_drafts() == false are pruning-only under grammars by design (no forced appends).
     bool can_grammar_draft() const { return rt_.session().copy_drafts(); }
-    void note_grammar_draft(bool pruned, bool added);
+    void note_grammar_draft(bool pruned, bool added, int copied_kept);
     bool can_continue_after_redraw(bool greedy) const { return tree_acc_ < 0 && (!own_drafts_ || greedy); }
     int before_window(int T, int64_t at);
     int32_t* history_stage();
@@ -274,13 +313,14 @@ public:
     void count_round() {}
     // The next window's drafts start before this window's tokens go out, which run in their shadow.
     template <class After>
-    bool draft_next(int T, int a, int e0, int, bool, bool, bool grammar_window, bool will_draft, After& after_launch) {
+    bool draft_next(int T, int a, int e0, bool series, bool grammar_window, bool will_draft, bool seed_slot, After& after_launch) {
         n_draft_ = 0;
         n_own_ = 0;
         hybrid_drafts_ = false;
         drafter_before_ = drafter_after_;
         drafter_after_ = false;
-        if (!will_draft || max_window() < 2 || ppl != nullptr) return true;
+        if (max_window() < 2 || ppl != nullptr) return true;
+        if (!will_draft && !(seed_slot && rt_.session().draft_on_admission())) return true;
         if (!rt_.policy->draft_next()) return true;   // drafting does not pay now: a plain round
         // Skip launching the GPU drafter when prompt lookup already has a long high-confidence exact match at the new tail.
         // (the token test is the window's own room up to the drafter's fill cap: a lookup proposal never holds more
@@ -297,9 +337,24 @@ public:
                 return true;
             }
         }
-        const int n = drafts_ahead(T, max_window());
         bool hooked = false;
-        const std::function<void()> hook = [&] { hooked = true; after_launch(); };
+        const std::function<void()> hook = [&] {
+            if (!hooked) after_launch();
+            hooked = true;
+        };
+        if (seed_slot) hook();   // emit the first token before starting the slot's drafts
+        // Append the accepted tokens before looking for the next series, as the slot path already does.
+        if (series && rt_.sfx && !grammar_window && e0 == 0 && a + 1 == T && (T == max_window() || rt_.session().skip_draft_for_series(T))) {
+            hook();
+            const int64_t pos = p + T;
+            if (runtime_.series_continues(rt_.session(), *rt_.sfx, rt_.policy->lookup_rate(basalt::spec::DraftPolicy::kSeries, lookup_trust_),
+                                          produced_n, T, max_window(), pos,
+                                          std::min<int64_t>(runtime_.o.max_context - pos, max_new - produced_n), sbuf_.data())) {
+                if (draft_log_ != nullptr) std::fprintf(draft_log_, "K %d %d %d\n", basalt::spec::DraftPolicy::kSeries, T - 1, max_window());
+                return true;
+            }
+        }
+        const int n = drafts_ahead(T - e0, max_window());   // forced prompt rows are not drafts the window used
         rt_.session().set_draft_launch_hook(&hook);
         const basalt::model::Result dr = rt_.session().draft_begin(outv[(size_t) a], p + a + 1, n);
         rt_.session().set_draft_launch_hook(nullptr);
@@ -309,7 +364,7 @@ public:
             runtime_.err = dr.message;
             return false;
         }
-        if (!hooked) after_launch();
+        hook();
         // room for every draft the session makes (a block drafter may make more than asked, the policy picks); a draft
         // no window can hold need not be made, but a lookup proposal is matched against the first
         const auto need = [this](const float* c, int j, int m) { return (j == 0 && rt_.sfx) || rt_.policy->may_verify(c, j, m); };
@@ -355,12 +410,18 @@ public:
 private:
     Flow prepare_image() override;
     void place_images(std::string& bad);
+    void shift_media(int64_t delta) override {
+        for (Block& b : blocks_) b.at += delta;
+    }
+    int64_t held_tokens();
+    std::string rows_needed(int64_t from) const;
     Flow admit_room() override;
     Flow decode() override;
     Flow complete_begin() override;
     Flow make_room() override;
     bool release_room() override;
-    void set_cvec() override { rt_.session().set_control_vector(want_cvec); }
+    void set_adapter(uint64_t id) override { rt_.session().set_adapter(id); }
+    bool capture_neutral_snap(int64_t to, ConvCheckpoint& out) override;
     bool checkpoint_mount(const ConvCheckpoint& c) override;
     Flow set_sampling() override;
     Flow read_to(int64_t to) override;
@@ -381,6 +442,7 @@ private:
     bool turn_checkpoint_at_last_token() const override { return true; }
     int64_t keep_rows() const override { return rt_.session().prefill_keep_rows(); }
     int64_t tail_grid(int64_t rows) const override { return rt_.session().tail_checkpoint_grid(rows); }
+    int64_t prompt_checkpoint_rows() const override { return rt_.check_pool > 0 ? rt_.session().prompt_checkpoint_rows() : 0; }
     DoneCounts done_counts() override;
     void report_request(const DoneCounts& dc) override { report_expert_counts(dc); }
     void progress_line(const char* tag, int64_t at_pos);
@@ -393,8 +455,13 @@ private:
     std::vector<Block> blocks_;
     std::vector<int32_t> history_;
     uint64_t draws_ = 0;
+    int forced_ = 0;   // the window's forced prompt rows before its emitted row
     bool own_drafts_ = false;
     basalt::spec::DraftPolicy::LookupTrust lookup_trust_;   // what this request's copied drafts are worth
+    basalt::spec::SeriesWatch series_watch_;   // the series its last window did not take
+    int copied_kept_ = 0;   // the copied drafts a grammar left in front of the window it changed
+    int drawn_lead_ = 0;    // DecodeRequest::drawn_lead of the window
+    int copied_ = 1;   // the last copied window's source (CopiedDrafts::source)
     bool hybrid_drafts_ = false;   // the window's drafts are the drafter's (fill_drafts), not a lookup proposal
     bool drafter_before_ = false, drafter_after_ = false;   // the drafter ran before this round's window, after it
     std::vector<int32_t> drafts_, sbuf_;

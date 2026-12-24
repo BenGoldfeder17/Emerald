@@ -153,8 +153,21 @@ class ConfigCheck(unittest.TestCase):
         self.assertIn("totals-file", errors["models[1]"])
         self.assertEqual(self.packs({**doc, "server": {"totals-file": "none"}})[0], {})
 
+    def test_a_control_vector_flag_of_1_3_0_names_what_took_its_place(self):
+        for key, value in (("control-vector", "v.gguf"), ("control-vector-layer-range", [1, 4]), ("cvec_mode", "add")):
+            for where, doc in (("engine", {"engine": {key: value}, "models": [{"model": "m"}]}),
+                               ("models[0]", {"models": [{"model": "m", key: value}]})):
+                with self.subTest(doc=doc):
+                    doc["version"] = 2
+                    self.assertEqual(self.check(doc), [])
+                    (note,) = config_check._problems_and_models(self.write(doc))[1]
+                    self.assertEqual(note["path"], f"{where}.{key}")
+                    self.assertIn('the "adapter" of a model entry', note["message"])
+        with self.assertRaisesRegex(ValueError, "--cvec-mode is no longer a setting"):
+            config.check_engine_flags(["--cvec-mode", "add"], None, "command line")
+
     def test_a_name_without_letters_or_digits_names_no_totals_file(self):
-        doc = {"version": 2, "models": [{"model": self.pack("m"), "alias": "\u6a21\u578b"}, {"model": self.pack("n"), "alias": "b"}]}
+        doc = {"version": 2, "models": [{"model": self.pack("m"), "alias": "!!!"}, {"model": self.pack("n"), "alias": "b"}]}
         errors = self.check(doc)
         self.assertEqual([e["path"] for e in errors], ["models[0].alias"])
         self.assertIn("no letters or digits", errors[0]["message"])

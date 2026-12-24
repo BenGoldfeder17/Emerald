@@ -57,7 +57,6 @@ Flow Request::parse() {
     req_aux.reset();
     req_reply = -1;         // reply=N: the ids past the first N are the reply this request continues, the server's close tokens included
     req_gprompt = -1;       // gprompt=N: the first N ids are the prompt, the rest tokens the request has already generated
-    req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
     // ppl=K [ppl_t=T]: quality gate (basalt/program/ppl_gate.hpp) - chunk K of --ppl-base, the rest of
     // the chunk teacher-forced through verify windows of T tokens, every token committed; ppl_score=0 forces
     // the same tokens through the same windows without scoring or writing rows (a timing mode); ppl_force=1
@@ -72,6 +71,7 @@ Flow Request::parse() {
     req_score_top = 20;
     req_logprobs = -1;   // logprobs=K (0..20): each sent pick's log probability and the row's K likeliest tokens
     req_clip = 0;   // clip=1: the cap follows the room left after tokenizing or respelling the prompt
+    std::string adapter_name;   // adapter=NAME: the adapter this request runs with
     auto req_script_filter = runtime_.o.script_filter;
     if (endp != nullptr) {   // GENI takes the same keys (image requests were always greedy); its
                              // embedding file path is the first token without an =
@@ -104,7 +104,7 @@ Flow Request::parse() {
                                                                     std::max(1, runtime_.o.suffix_draft), 64);
             }
             else if (key == "gprompt") req_gprompt = std::atoll(tok.c_str() + eq + 1);
-            else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "adapter") adapter_name = tok.substr(eq + 1);
             else if (key == "temperature") req_temperature = fv;
             else if (key == "think_temp") req_think_temperature = fv;
             else if (key == "think_close") req_think_close = std::atoi(tok.c_str() + eq + 1);
@@ -152,6 +152,13 @@ Flow Request::parse() {
             // unknown keys are skipped: the ids start at the first token without '='
         }
     }
+
+    bool known = true;
+    req_adapter = runtime_.adapter_id(adapter_name, known);
+    if (!known) { std::printf("ERR adapter: no adapter has the name '%s'\n", adapter_name.c_str()); return Flow::next; }
+    req_decode_only = runtime_.adapter_decode_only(req_adapter);
+    decode_adapter_on = false;
+    neutral_snap.reset();
 
     // a sampling value out of range is refused, never changed (the server refuses it first: config.checked_sampling)
     const char* bad = nullptr;
@@ -217,6 +224,7 @@ Flow Request::parse() {
     }
 
     ids_ok = false;
+    held_handle = 0;
     from_text = false;   // the ids came from a GENT request's text
     if (endp != nullptr) {
         while (*endp == ' ') ++endp;
@@ -233,7 +241,8 @@ Flow Request::parse() {
         } else if (*endp == '#') {   // a prompt held by handle, then the ids this request adds after it
             char* after = nullptr;
             std::lock_guard<std::mutex> lk(runtime_.gent_mu);
-            const auto it = runtime_.prompts.find(std::strtoull(endp + 1, &after, 10));
+            held_handle = std::strtoull(endp + 1, &after, 10);
+            const auto it = runtime_.prompts.find(held_handle);
             if (it == runtime_.prompts.end()) {
                 pe = "the held prompt is gone";
             } else {

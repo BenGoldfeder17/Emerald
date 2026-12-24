@@ -1,8 +1,8 @@
 """Documents in message content: Anthropic `document` blocks, Chat Completions `file` parts and Responses `input_file`
 parts become the text and image items every API's content is made of. A PDF gives its text layer page by page; a page
-with little or no text gives its main embedded image (a scan, a slide's picture) to the vision encoder too. Plain-text documents
-give their text. Reading the same bytes again is a cache hit, so a document resent on every turn of a conversation
-renders the same prompt and costs no second parse."""
+with little or no text gives its main embedded image (a scan, a slide's picture) to the vision encoder too, and what a form's
+fields are filled in with follows their page. Plain-text documents give their text. Reading the same bytes again is a cache
+hit, so a document resent on every turn of a conversation renders the same prompt and costs no second parse."""
 from __future__ import annotations
 
 import base64
@@ -29,7 +29,11 @@ MAX_PAGES = 600                     # pages read from one PDF
 MIN_SCAN_PIXELS = 64 * 64           # a smaller image on a page without text is decoration, not the page
 SPARSE_TEXT = 200                   # a page with less text is read with its main image too (a stamped scan, a slide)
 MIN_PICTURE_PIXELS = 512 * 512      # the main image of a page that has some text must be this large
+MAX_PAGE_FIELDS = 4096              # annotations looked at on one page for its form fields
+MAX_PDF_CHARS = 64 << 20            # characters of text from one PDF, its pages and form fields together (as an Office file's)
+MAX_PDF_SECONDS = 300               # the time one PDF may take, looked at after each page and at each form field
 _CACHE_ENTRIES = 32
+_CACHE_CHARS = 128 << 20            # text and images the cache keeps, the newest document whatever its size
 
 _cache: OrderedDict[str, tuple] = OrderedDict()
 _cache_lock = threading.Lock()
@@ -242,7 +246,8 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
                 hit = _read_pdf(data, name, want)
             with _cache_lock:
                 _cache[key] = hit
-                while len(_cache) > _CACHE_ENTRIES:
+                while len(_cache) > _CACHE_ENTRIES or (
+                        len(_cache) > 1 and sum(_chars(kept) for kept in _cache.values()) > _CACHE_CHARS):
                     _cache.popitem(last=False)
         pages, read, items = hit
         return _framed(name, pages, read, context, items)
@@ -287,7 +292,7 @@ def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
     if len(chosen) > MAX_PAGES:
         raise ValueError(f"document {name!r}: {len(chosen)} pages; at most {MAX_PAGES} are read per document "
                          "(name the ones to read with \"pages\")")
-    items, text, scans, chars = [], [], 0, 0
+    items, text, scans, chars, filled, room = [], [], 0, 0, 0, _Room(MAX_PDF_CHARS)
     for k in chosen:
         try:
             page = reader.pages[k]
@@ -295,20 +300,210 @@ def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
         except Exception as e:  # noqa: BLE001
             raise ValueError(f"document {name!r}: page {k + 1} could not be read: {e}") from None
         chars += len(body)
+        try:
+            room.take(len(body))
+            fields = _filled_fields(page, room)
+        except _NoRoom as e:
+            raise ValueError(f"document {name!r}: {e} at page {k + 1} (name fewer pages with \"pages\")") from None
+        filled += len(fields)
+        form = f"[page {k + 1}: filled form fields]\n" + "\n".join(fields) + "\n" if fields else ""
         image = None if len(body) >= SPARSE_TEXT else _scan_of(page, MIN_PICTURE_PIXELS if body else MIN_SCAN_PIXELS)
         if image is None:
-            text.append(f"[page {k + 1}]\n{body}\n" if body else f"[page {k + 1}: no text]\n")
+            text.append((f"[page {k + 1}]\n{body}\n" if body else f"[page {k + 1}: no text]\n") + form)
             continue
         scans += 1
         text.append(f"[page {k + 1}, with its image]\n{body}\n" if body else f"[page {k + 1}: scanned, as an image]\n")
         items.append(_text_item("\n".join(text)))
         items.append({"type": "image_url", "image_url": image})
-        text = []
+        text = [form] if form else []
     if text:
         items.append(_text_item("\n".join(text)))
     print(f"[server] document: {_quoted(name)} {n} pages" + (f", read {read}" if read else "") +
-          f", {scans} as images, {chars} chars of text, {time.monotonic() - t0:.2f}s", flush=True)
+          f", {scans} as images, {chars} chars of text" + (f", {filled} filled form fields" if filled else "") +
+          f", {time.monotonic() - t0:.2f}s", flush=True)
     return n, read, tuple(items)
+
+
+# ------------------------------------------------------------------------------------------------ the fields of a PDF form
+def _entry(node, key: str, inherited: bool = False):
+    """A dictionary's entry, or the nearest parent's when `inherited`; None when there is none or it cannot be read."""
+    try:
+        value = node.get_inherited(key) if inherited else node[key] if key in node else None
+    except Exception:  # noqa: BLE001  a reference that does not resolve, a cycle of parents
+        return None
+    return None if type(value).__name__ == "NullObject" else value
+
+
+class _NoRoom(Exception):
+    """A PDF is over MAX_PDF_CHARS or MAX_PDF_SECONDS, in words."""
+
+
+class _Room:
+    """The characters and the time still allowed for a PDF. Any number of fields can name one stream or one list of options,
+    so the size of the file does not bound their text: each read counts, and `EACH` more, so that reading empty ones ends
+    too. A stream is decoded once, and one that cannot be decoded counts `BROKEN`, as it can cost as much as a long one."""
+    EACH, BROKEN = 16, 1 << 20
+
+    def __init__(self, left: int):
+        self.left, self.ends = left, time.monotonic() + MAX_PDF_SECONDS
+        self.shown: dict[int, tuple] = {}       # a list of options by its id: (the list, its export values' shown texts)
+        self.streams: dict[int, tuple] = {}     # a stream by its id: (the stream, its text)
+
+    def take(self, chars: int) -> None:
+        self.left -= chars
+        if self.left < 0:
+            raise _NoRoom(f"its text is larger than {MAX_PDF_CHARS >> 20} MiB")
+        if time.monotonic() > self.ends:
+            raise _NoRoom(f"it takes longer than {MAX_PDF_SECONDS} s to read, so reading stopped")
+
+
+def _pdf_text(value, room: _Room) -> str:
+    """A text string, a name without its slash, or a text stream, as text. Its length is taken off `room`."""
+    text = _decoded(value, room)
+    room.take(len(text) + room.EACH)
+    return text
+
+
+def _decoded(value, room: _Room) -> str:
+    if callable(getattr(value, "get_data", None)):
+        if id(value) not in room.streams:
+            try:
+                data = value.get_data()
+            except Exception:  # noqa: BLE001  a filter pypdf cannot decode
+                room.take(room.BROKEN)
+                data = b""
+            room.take(len(data) // 4)                   # not turned into text only to be refused (at most 4 bytes a character)
+            room.streams[id(value)] = (value, _decoded(data, room))
+        return room.streams[id(value)][1]
+    if isinstance(value, bytes):                        # text pypdf did not decode
+        code = "utf-16" if value[:2] in (b"\xfe\xff", b"\xff\xfe") else "utf-8-sig" if value[:3] == b"\xef\xbb\xbf" else "latin-1"
+        return value.decode(code, "replace")
+    if isinstance(value, str):
+        return value[1:] if type(value).__name__ == "NameObject" and value.startswith("/") else str(value)
+    return str(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else ""
+
+
+def _field_of(widget):
+    """The form field a widget shows: the widget itself, or the parent that names it."""
+    node = widget
+    for _ in range(32):
+        if _entry(node, "/T") is not None:
+            return node
+        node = _entry(node, "/Parent")
+        if not isinstance(node, dict):
+            return None
+    return None
+
+
+def _field_name(field, room: _Room) -> str:
+    """A field's label: its tooltip, the name a form gives a reader, else its own name under its parents'."""
+    label = _pdf_text(_entry(field, "/TU"), room).strip()
+    if label:
+        return label
+    parts, node = [], field
+    for _ in range(32):
+        if not isinstance(node, dict):
+            break
+        part = _pdf_text(_entry(node, "/T"), room)
+        if part:
+            parts.append(part)
+        node = _entry(node, "/Parent")
+    return ".".join(reversed(parts))
+
+
+def _options(options, room: _Room) -> dict[str, str]:
+    """An option's export value -> the text the list shows. Fields may share the list: it is read once."""
+    if not isinstance(options, list):
+        return {}
+    if id(options) not in room.shown:
+        shown = {}
+        for option in options:
+            option = option.get_object()
+            if isinstance(option, list) and len(option) == 2:
+                shown[_pdf_text(option[0].get_object(), room)] = _pdf_text(option[1].get_object(), room)
+        room.shown[id(options)] = (options, shown)
+    return room.shown[id(options)][1]
+
+
+def _field_value(field, widget, room: _Room) -> str:
+    """A form field's value as a reader of the page sees it; "" for one left empty and for a push button."""
+    kind, value = _entry(field, "/FT", True), _entry(field, "/V", True)
+    flags = _entry(field, "/Ff", True)
+    flags = int(flags) if isinstance(flags, (int, float)) else 0
+    if kind == "/Btn":
+        state = _pdf_text(value if value is not None else _entry(widget, "/AS"), room)
+        if state in ("", "Off") or flags & 0x10000:     # a push button
+            return ""
+        if not flags & 0x8000:                          # a check box
+            return "checked" if state.lower() in ("yes", "on", "1", "true", "x", "checked") else f"checked ({state})"
+        options = _entry(field, "/Opt", True)           # a radio group: the option chosen, which may be a place in this list
+        if state.isdigit() and isinstance(options, list) and int(state) < len(options):
+            return _pdf_text(options[int(state)].get_object(), room)
+        return state
+    if kind == "/Sig":
+        if not isinstance(value, dict):
+            return ""
+        signer = _pdf_text(_entry(value, "/Name"), room).strip()
+        when = re.match(r"D:(\d{4})(\d\d)(\d\d)", _pdf_text(_entry(value, "/M"), room))
+        return "signed" + (f" by {signer}" if signer else "") + (" on " + "-".join(when.groups()) if when else "")
+    if kind == "/Ch":
+        shown, texts = _options(_entry(field, "/Opt", True), room), []
+        for v in value if isinstance(value, list) else [value]:
+            chosen = _pdf_text(v.get_object() if isinstance(value, list) else v, room)
+            if chosen:
+                texts.append(shown.get(chosen, chosen))
+                room.take(len(texts[-1]))
+        return ", ".join(texts)
+    text = _clean(_pdf_text(value, room))
+    return "(hidden)" if text and flags & 0x2000 else text   # a password field shows dots
+
+
+def _place(widget) -> tuple[float, float, float]:
+    """Where a widget sits on its page: (its top edge, its left edge, its height); zeros when it does not say."""
+    try:
+        x0, y0, x1, y1 = (float(v.get_object()) for v in _entry(widget, "/Rect"))
+    except (TypeError, ValueError):
+        return 0.0, 0.0, 0.0
+    return max(y0, y1), min(x0, x1), abs(y1 - y0)
+
+
+def _reading_order(placed: list) -> list[str]:
+    """Lines placed on a page as (top, left, height, line), in the order they are read: rows from the top of the page, a
+    row from its left. A line is in a row when its top is within half the height of the row's first."""
+    placed.sort(key=lambda p: -p[0])
+    out, row = [], []
+    for item in placed:
+        if row and row[0][0] - item[0] > max(row[0][2], 4.0) / 2:
+            out += [p[3] for p in sorted(row, key=lambda p: p[1])]
+            row = []
+        row.append(item)
+    return out + [p[3] for p in sorted(row, key=lambda p: p[1])]
+
+
+def _filled_fields(page, room: _Room) -> list[str]:
+    """The filled form fields of a page, a `name: value` line each in reading order. A viewer draws them over the page, so
+    its text layer has none of them. A field shown several times is read once; an empty one, a hidden one and a push
+    button are left out. _NoRoom once the document's text is over its limit."""
+    annots = _entry(page, "/Annots")
+    placed, seen = [], set()
+    for ref in (annots if isinstance(annots, list) else [])[:MAX_PAGE_FIELDS]:
+        try:
+            room.take(1)
+            widget = ref.get_object()
+            if not isinstance(widget, dict) or _entry(widget, "/Subtype") != "/Widget":
+                continue
+            field, flags = _field_of(widget), _entry(widget, "/F")
+            if field is None or id(field) in seen or (isinstance(flags, int) and flags & 0x22):   # hidden, or not on screen
+                continue
+            value = _field_value(field, widget, room)
+            if value:
+                seen.add(id(field))
+                placed.append((*_place(widget), f"{_field_name(field, room)}: {value}"))
+        except _NoRoom:
+            raise
+        except Exception:  # noqa: BLE001  a damaged field is left out; the page still reads
+            continue
+    return _reading_order(placed)
 
 
 def _page_list(want, n: int, name: str) -> tuple[list[int], str | None]:
@@ -341,17 +536,44 @@ def _page_list(want, n: int, name: str) -> tuple[list[int], str | None]:
     return pages, ",".join(runs)
 
 
+def _drawn_images(page) -> list:
+    """The keys pypdf gives the images a page draws: those in its content, inside a form it draws and written into the
+    content itself. The page's resources may name more: jsPDF and FPDF keep one dictionary for the whole file."""
+    from pypdf.generic import ContentStream
+    keys, forms = [k for k in page.images.keys() if k[0] == "~"], set()
+
+    def walk(holder, content, path: tuple) -> None:
+        resources = holder["/Resources"] if "/Resources" in holder else {}
+        named = resources["/XObject"] if "/XObject" in resources else {}
+        if not named:                                  # nothing to draw by name: the content need not be parsed
+            return
+        for name in dict.fromkeys(str(args[0]) for args, operator in content.operations if operator == b"Do" and args):
+            drawn = named[name] if name in named else {}
+            kind = drawn["/Subtype"] if "/Subtype" in drawn else None
+            if kind == "/Image":
+                keys.append((*path, name))
+            elif kind == "/Form" and id(drawn) not in forms:   # once: a form may draw itself
+                forms.add(id(drawn))
+                walk(drawn, ContentStream(drawn, page.pdf), (*path, name))
+
+    content = page.get_contents()
+    if content is not None:
+        walk(page, content, ())
+    return keys
+
+
 def _scan_of(page, min_pixels: int) -> str | None:
-    """The largest embedded image of a page as a data: URL, or None when it has fewer than `min_pixels`."""
+    """The largest image a page draws as a data: URL, or None when it has fewer than `min_pixels`."""
     try:
-        images = list(page.images)
-    except Exception:  # noqa: BLE001  an image filter pypdf cannot decode
+        keys = _drawn_images(page)
+    except Exception:  # noqa: BLE001  content or resources pypdf cannot read
         return None
     best, size = None, 0
-    for img in images:
+    for key in keys:
         try:
+            img = page.images[key]
             pil = img.image
-        except Exception:  # noqa: BLE001
+        except Exception:  # noqa: BLE001  an image filter pypdf cannot decode
             continue
         if pil is None:
             continue
@@ -378,6 +600,7 @@ _A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 _S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _PR = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 
 
 def _archive(data: bytes) -> zipfile.ZipFile:
@@ -422,7 +645,7 @@ def _read_office(data: bytes, name: str, kind: str) -> tuple[str, str]:
                 return body, f'slides="{len(slides)}"'
             sheets = _targets(part, "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/", f"{_PR}Relationship",
                               "sheets")
-            shared = [_text_of_node(si, f"{_S}t") for si in part("xl/sharedStrings.xml").iter(f"{_S}si")] \
+            shared = [_text_of_node(si, f"{_S}t") for si in part("xl/sharedStrings.xml").findall(f"{_S}si")] \
                 if "xl/sharedStrings.xml" in names else []
             room, texts = [MAX_OFFICE_BYTES], []   # characters of cell text still allowed, over all sheets
             for title, path in sheets:
@@ -486,40 +709,87 @@ def _text_of_node(node, tag: str) -> str:
 
 
 def _paragraphs(root, p_tag: str, t_tag: str) -> str:
-    return "\n".join(line for line in (_text_of_node(p, t_tag) for p in root.iter(p_tag)) if line.strip())
+    """The paragraphs' text, a line each. A text belongs to the innermost paragraph around it: read for each paragraph it is
+    in, a file of paragraphs inside each other would give its text many times over."""
+    found, todo = [], [(root, None)]
+    while todo:
+        node, words = todo.pop()
+        if node.tag == p_tag:
+            words = []
+            found.append(words)
+        elif node.tag == t_tag and words is not None:
+            words.append(node.text or "")
+        todo += [(child, words) for child in reversed(node)]
+    return "\n".join(line for line in map("".join, found) if line.strip())
 
 
 def _docx(root) -> str:
-    def para(p) -> str:
-        out = []
-        for node in p.iter():
-            if node.tag == f"{_W}t":
-                out.append(node.text or "")
-            elif node.tag == f"{_W}tab":
+    """The body's paragraphs and tables in order, a content control's in its place."""
+    around = (f"{_W}sdt", f"{_W}sdtContent", f"{_W}customXml")          # what may stand around blocks, rows and cells
+    unread = (f"{_MC}Fallback", f"{_W}del", f"{_W}moveFrom")            # a text box again for old readers, and what a change took away
+
+    def inside(node, tag: str):
+        """The children of `node` named `tag`, those in content controls included."""
+        for child in node:
+            if child.tag == tag:
+                yield child
+            elif child.tag in around:
+                yield from inside(child, tag)
+
+    def words(node, out: list[str]) -> None:
+        for child in node:
+            if child.tag == f"{_W}t":
+                out.append(child.text or "")
+            elif child.tag == f"{_W}tab":
                 out.append("\t")
-            elif node.tag in (f"{_W}br", f"{_W}cr"):
+            elif child.tag in (f"{_W}br", f"{_W}cr"):
                 out.append("\n")
-        return "".join(out)
+            elif child.tag == f"{_W}p":              # a text box's, anchored in the paragraph: lines of their own
+                if out and not out[-1].endswith("\n"):
+                    out.append("\n")
+                words(child, out)
+                out.append("\n")
+            elif child.tag not in unread:
+                words(child, out)
+
+    def lines(node, in_cell: bool = False) -> list[str]:
+        """A line for each paragraph and table row. A table in a cell is one line without ` | `: its cells are not the row's."""
+        found = []
+        for child in node:
+            if child.tag == f"{_W}p":
+                out = []
+                words(child, out)
+                found.append("".join(out))
+            elif child.tag == f"{_W}tbl":
+                rows = [[" ".join(lines(cell, True)).strip() for cell in inside(row, f"{_W}tc")] for row in inside(child, f"{_W}tr")]
+                found += ["; ".join(" ".join(row) for row in rows)] if in_cell else [" | ".join(row) for row in rows]
+            elif child.tag in around:
+                found += lines(child, in_cell)
+        return found
 
     body = root.find(f"{_W}body")
-    lines = []
-    for block in (body if body is not None else []):
-        if block.tag == f"{_W}p":
-            lines.append(para(block))
-        elif block.tag == f"{_W}tbl":
-            for row in block.iter(f"{_W}tr"):
-                lines.append(" | ".join(" ".join(para(p) for p in cell.iter(f"{_W}p")).strip()
-                                        for cell in row.iter(f"{_W}tc")))
-    return _clean("\n".join(lines))
+    return _clean("\n".join(lines(body) if body is not None else []))
+
+
+def _column(ref: str | None) -> int:
+    """The column a cell reference names, counted from 0 ("C7" is 2); -1 when it names none a sheet has."""
+    m = re.match(r"([A-Z]{1,3})[0-9]", ref or "")
+    n = 0
+    for letter in m.group(1) if m else "":
+        n = n * 26 + ord(letter) - 64
+    return n - 1 if n <= 16384 else -1
 
 
 def _sheet(root, shared: list[str], room: list[int]) -> str:
-    """A sheet's rows as text. `room[0]` is the characters of cell text still allowed in the whole file: a cell that
-    names a shared string is as long as the string, so the size of the file does not bound it."""
+    """A sheet's rows as text, each value in its column: a sheet stores no blank cell, so a value is put where its cell
+    says, with empty places before it and none after the row's last one. `room[0]` is the characters of cell text still
+    allowed in the whole file: a cell that names a shared string is as long as the string, so the size of the file does
+    not bound it."""
     rows = []
     for row in root.iter(f"{_S}row"):
-        cells = []
-        for c in row.iter(f"{_S}c"):
+        cells, at = [], -1
+        for c in row.findall(f"{_S}c"):
+            at = max(at + 1, _column(c.get("r")))
             kind, v = c.get("t"), c.find(f"{_S}v")
             if kind == "s" and v is not None and (v.text or "").isdigit() and int(v.text) < len(shared):
                 cell = shared[int(v.text)]
@@ -529,11 +799,14 @@ def _sheet(root, shared: list[str], room: list[int]) -> str:
                 cell = "TRUE" if v.text == "1" else "FALSE"
             else:
                 cell = (v.text or "") if v is not None else ""
-            room[0] -= len(cell) + 3
+            if not cell:
+                continue
+            blank = at - len(cells)
+            room[0] -= len(cell) + 3 * (blank + 1)
             if room[0] < 0:
                 raise ValueError(f"the text of an Office file is larger than {MAX_OFFICE_BYTES >> 20} MiB")
-            cells.append(cell)
-        if any(cells):
+            cells += [""] * blank + [cell]
+        if cells:
             rows.append(" | ".join(cells))
     return "\n".join(rows)
 
@@ -576,6 +849,11 @@ def _framed(name: str, pages: int, read: str | None, context: str | None, items:
     else:
         items.append(_text_item("</document>"))
     return tuple(items)
+
+
+def _chars(read: tuple) -> int:
+    """The characters a PDF's cached items hold, images as the data: URLs they are."""
+    return sum(len(item["text"] if item["type"] == "text" else item["image_url"]) for item in read[2])
 
 
 def _text_item(text: str) -> dict:

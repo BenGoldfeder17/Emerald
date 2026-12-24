@@ -34,6 +34,7 @@ struct FakeSession final : basalt::model::ModelSession {
     std::vector<int64_t> asked;           // the positions a read was asked to keep
     std::vector<int64_t> kept, saved;     // the checkpoints saved from a kept state, and from the session's own
     std::vector<int64_t> now;             // what the last read kept
+    std::vector<int64_t> own;             // points of its own choice, kept as a read passes them (Qwen4's tail checkpoints)
 
     bool prefill_mixed_images() const override { return true; }
     int prefill_mixed_part_rows() const override { return part_rows; }
@@ -53,6 +54,8 @@ struct FakeSession final : basalt::model::ModelSession {
         now.clear();
         for (int i = 0; i < r.n_keep; ++i)
             if (r.keep[i] <= r.pos + r.n_tokens) now.push_back(r.keep[i]);
+        for (const int64_t p : own)
+            if (p > r.pos && p <= r.pos + r.n_tokens) now.push_back(p);
         return {};
     }
     std::vector<int64_t> tail_kept() const override { return now; }
@@ -194,6 +197,22 @@ int main() {
         Harness g(8, 24, 4);
         CHECK(g.run(dir, 0, {12, 12}, 14) == Flow::next);
         CHECK(g.s->calls == Spans({{0, 33}, {33, 59}}));
+    }
+    {   // the read stops where a waiting prompt parts from it: a tail point before that stop is saved at its end, since the next
+        // part's read drops what this one kept
+        Harness h(0);
+        h.opts.batch = 2;
+        h.opts.max_context = 4096;
+        h.s->own = {2200, 2500};
+        std::vector<int32_t> other(2300, 32);   // the prompt below up to 2300 tokens, then other text
+        std::fill(other.begin(), other.begin() + 20, 30);
+        other[0] = 1;
+        other[20] = kUser;
+        other.insert(other.end(), 40, 33);
+        (void) h.rt->hold_prompt({other, false});
+        CHECK(h.run(dir, 0, {}, 2600) == Flow::next);
+        CHECK(h.s->calls == Spans({{0, 20}, {20, 2300}, {2300, 2621}}));
+        CHECK(h.s->kept == At({2200, 2500}) && h.s->saved == At({20, 2300, 2621}));
     }
 
     if (g_fail) {

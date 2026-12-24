@@ -5,9 +5,10 @@ Basalt is a local inference engine for NVIDIA Blackwell GPUs. Every rule below e
 ## Scope
 
 - **CUDA on Blackwell only: sm_120, and sm_121 on the integrated Blackwell of an Arm64 machine.** No ROCm/HIP, no AMD, no Intel/SYCL/oneAPI, no Apple/Metal, no CPU-only main path (a CPU fallback is fine where the GPU path is the default, like the experts held in RAM or `--vision cpu`). The main card is this build's Blackwell, sm_120 or sm_121 on Arm64, and split and tensor need every card the same; an older NVIDIA card (Ada, Ampere, Hopper and earlier) is accepted only in a role that computes no model layers, which is the peer card holding experts or the `--vision` sidecar encoder. Each of those roles is a build option off by default that adds its own cubins and leaves the Blackwell path unchanged (`-DPEER_ADA=ON` is the shipped example). No compatibility layers or `#if` branches for anything else, and pull requests adding a non-CUDA backend will be closed.
-- **Linux and Windows, x64 and Arm64, are all supported.** CI compiles and CPU-tests every one on each pull request. Windows-only issues get a `windows` label, Arm64 ones (the NEON kernels, an integrated GPU's memory) are tested on the machine: a DGX Spark (GB10) or an RTX Spark laptop (N1X).
+- **Linux and Windows, x64 and Arm64, are all supported.** Emerald itself is built and tested on Windows on Arm only. Windows-only issues get a `windows` label, Arm64 ones (the NEON kernels, an integrated GPU's memory) are tested on the machine: a DGX Spark (GB10) or an RTX Spark laptop (N1X).
 - **Engine code is platform-neutral.** No OS or compiler names and no raw OS calls outside the platform layer; a missing seam is added there with a Linux and a Windows body. See [platforms](docs/platforms.md).
 - **Engine log lines carry their level.** A line to stderr goes through `include/basalt/log.hpp` (`basalt::log::info`, `warn` or `error`), which writes `basalt <area>: [warning: |error: ]<text>`; the server and the terminal read the level from that marker and never from the words. A warning is a fallback or a lost function, an error is a failure or a refusal, everything else is info. `tools/check_stderr_logging.sh` fails when engine code names stderr anywhere else. Lines are terse facts (what was decided, its value, at most the flag to change it), and the text of lines the server parses does not change.
+- **Kernel stack frames are ratcheted.** `tools/check_spills.py` fails when a kernel's stack frame (`cuobjdump --dump-resource-usage` STACK) grows past `tools/spill_baseline.txt`. A change that grows a frame regenerates the baseline in the same commit (`python tools/check_spills.py build --update`; entries for kernels the build did not inspect are preserved, and a build covering only some of the baseline's recorded architectures only raises allowances, never lowers them), so the growth is visible in review; `STACK` includes deliberate local arrays, so this bounds growth, not presence.
 - **No run scripts are shipped.** Running, serving, benchmarking and converting go through Basalt's own executables, never a shell, `.bat` or PowerShell wrapper. Repository checks under `tools/` may be scripts.
 - **One fast path.** No per-user tuning flags or alternative kernels selected at run time. A change that wins replaces the old path; a change that doesn't win isn't merged. A/B and diagnostic flags are off by default and are not documented as settings. User-facing settings are limited to model, context, multi-GPU and serving options.
 - **No shims and no dead code.** A removed or renamed flag, option, field or code path is simply gone: no alias, no fallback, no "was retired" message. The normal unknown-flag error covers it. Code nothing uses is deleted in its own commit.
@@ -32,6 +33,7 @@ Basalt is a local inference engine for NVIDIA Blackwell GPUs. Every rule below e
    - Changed numerics (new reduction order, precision, quantization): run the [quality suite](docs/precision/quality-suite.md) against the model's BF16 reference through the decode path, in its paired mode against the previous build. Report mean KLD, top-1 agreement and the PPL ratio with their error bars. Large changes need the full set, not just the smoke slice. The `docs/precision/` page that covers the change is updated in the same change, with fresh numbers where it quotes them.
    - The bar: a default path is lossless only when mean KLD and top-1 are the same or better than the previous build's (within the suite's paired error bar). A change that costs quality is opt-in (a flag, as `--kv fp8` is) and its precision page states the measured cost.
    - Activation precision: decode never runs 4-bit activations (W4A4); a change that does is not accepted. Prefill may run W4A4. MoE decode experts run 8-bit (q8_1) or 16-bit activations; a new NVFP4 model uses the 16-bit tensor-core tiles where an ABBA shows they are at least as fast, and keeps q8_1 where they are not.
+   - Quantize once. Weights go to their kernel format straight from the BF16 (or float) checkpoint, either stored that way in the pack or converted from stored BF16 at load. Converting an already quantized format into another one (for example Q8_0 to int8 rows) adds a second rounding and is not accepted.
 4. **Benchmark hygiene:**
    - Every performance number states the GPU power limit it was measured at.
    - A/B comparisons alternate the two builds in the same session (ABBA), with the expert tiers pinned to the same placement in both. Numbers taken in different sessions drift and aren't comparable.
@@ -53,6 +55,7 @@ Basalt is a local inference engine for NVIDIA Blackwell GPUs. Every rule below e
 - Ported or adapted work keeps its original authors as `Co-Authored-By` lines.
 - Never amend or force-push shared branches; add new commits.
 - Before opening a PR, search open PRs and issues for the same change. If one already covers it, contribute there or coordinate before opening another.
+- **No CI builds or tests here.** Emerald's workflows publish the website and sync the benchmark tables: build and run the tests yourself.
 - No notes, scratch files or generated reports in the repo.
 - Docs: no file over 300 lines; split a longer topic into a folder of files; keep docs short, stateless and free of duplication. Web UI text uses proper casing ("Basalt") and no em dashes.
 - **An agent-written PR uses the template, in full.** An AI agent that writes a PR description reads `.github/PULL_REQUEST_TEMPLATE.md` and fills every section in order. Write "n/a" and the reason in a section the change does not touch; do not delete it and do not replace the template with a summary of your own.
@@ -66,11 +69,10 @@ Basalt is a local inference engine for NVIDIA Blackwell GPUs. Every rule below e
   1. Run `basalt-bench --community --model PACK --submitter YourName`. It writes the row to its own file under `docs/community/runs/` ([building](docs/building.md)).
   2. Review the file. After a hand edit, format and check it with `python3 tools/check_benchmarks.py --fix docs/community`.
   3. Commit the new or changed file.
-  4. Open a pull request; the `community` workflow runs the same check.
+  4. Open a pull request.
   5. Once merged, the row appears on the [runs page](https://basaltllm.com/community/).
-- Any Blackwell (sm_120) machine with spare hours helps; bigger setups help most: 96 GB+ VRAM (single large cards or multi-GPU), quad- or octa-channel DDR5.
-- A few hours of remote access to a machine speeds up development.
-- Or sponsor the project through GitHub Sponsors (the repository's Sponsor button): it pays for tokens for agentic development and for time on different hardware to test on.
+- Any Blackwell (sm_120) machine with spare hours helps, also with a few hours of remote access. Bigger setups help most: 96 GB+ VRAM (single large cards or multi-GPU), quad- or octa-channel DDR5.
+- If you like Basalt, you can also leave a tip on [GitHub Sponsors](https://github.com/sponsors/jesdga95), [Ko-fi](https://ko-fi.com/jesdga) or [PayPal](https://paypal.me/jesdga). It helps with tokens and hardware to test on.
 
 ## License
 

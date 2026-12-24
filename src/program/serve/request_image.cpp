@@ -53,6 +53,19 @@ Flow Request::prepare_prompt() {
     bad = false;
     for (int64_t t : ids) bad = bad || t < 0 || t >= runtime_.n_vocab;
     if (bad) { std::printf("ERR a token id is outside the vocabulary\n"); return Flow::next; }
+    // An empty idle batch slot on a model that copies slot checkpoints defers KV backing until restore() checks for a
+    // live slot prefix, so COW prefix sharing maps shared granules first without allocating and unmapping private VRAM.
+    // Not while the solo session keeps a conversation that slot 0 does not name: in restore() its book is set aside, and the pool
+    // could no longer move it out to make the room.
+    const int b = runtime_.solo_slot >= 0 ? runtime_.solo_slot : runtime_.admit_slot >= 0 ? runtime_.admit_slot : 0;
+    const bool defer_admit = runtime_.admit_slot > 0 && runtime_.slots_copy_checkpoints() &&
+                             (size_t) b < runtime_.bs.size() && !runtime_.bs[(size_t) b].cached &&
+                             !runtime_.bs[(size_t) b].active && !runtime_.solo_keeps_idle();
+    if (defer_admit) {
+        room_admitted_ = false;
+        return Flow::proceed;
+    }
+    room_admitted_ = true;
     return admit_room();
 }
 

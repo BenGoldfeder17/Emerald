@@ -232,6 +232,46 @@ void restore_from_ram() {
     CHECK(h.sess->restores == 1 && h.sess->first_read == 0 && h.sess->decode_calls == 1);
 }
 
+// A start shared by way of the RAM tier: without memory for the image the copy is given up, and the caller reads the prompt.
+// What had to leave the RAM tier for the image is in the disk tier then, not between the two.
+void shared_start(const std::string& dir) {
+    Harness h;
+    h.started.sessions.clear();   // (moved into the runtime: a new pair for a server of two slots)
+    h.started.sessions.push_back(std::make_unique<FakeSession>());
+    auto two = std::make_unique<FakeSession>();
+    FakeSession* source = two.get();
+    h.started.sessions.push_back(std::move(two));
+    h.rt = std::make_unique<SessionRuntime>(h.opts, h.model_file, h.err, h.started);
+    h.rt->conversations = basalt::core::ConversationCache(64 << 20, 4);
+    h.rt->host_memory = [] { return std::optional(basalt::platform::commit_limited_memory(20ull << 30, 40ull << 30)); };
+    h.rt->bs.resize(2);
+    h.rt->bs[1].active = true;
+    h.rt->bs[1].ids.assign(300, 5);
+    ConvCheckpoint c;
+    c.ids.assign(100, 5);
+    c.state_a.resize(kStateBytes);
+    h.rt->bs[1].checks.push_back(std::move(c));
+    std::string why;
+    source->refuse_save = true;                         // the cells
+    CHECK(!h.rt->copy_from_slot(1, &h.rt->bs[1].checks[0], why) && why == Runtime::kHostRefused);
+    source->refuse_save = false;
+    g_refuse = kStateBytes;                             // the running state
+    CHECK(!h.rt->copy_from_slot(1, &h.rt->bs[1].checks[0], why) && why == Runtime::kHostRefused);
+    CHECK(g_refuse == 0 && h.rt->conversations->size() == 0);
+    CHECK(h.rt->bs[1].active && h.rt->bs[1].checks.size() == 1 && h.rt->bs[1].checks[0].state_a.size() == kStateBytes);
+    g_refuse = 0;
+    const std::vector<int32_t> other(300, 9);
+    h.rt->conversations = basalt::core::ConversationCache(250000, 4);   // room for one of the two
+    h.rt->conversations->set_spill(true);
+    h.opts.conversation_cache_disk_min_tokens = 1;
+    CHECK(h.rt->disk.open(dir, 77, 1ull << 30, why));
+    CHECK(h.rt->conversations->put(image_of(other)));
+    source->refuse_save = true;
+    CHECK(!h.rt->copy_from_slot(1, &h.rt->bs[1].checks[0], why) && why == Runtime::kHostRefused);
+    CHECK(h.rt->conversations->size() == 0 && h.rt->conversations->take_spilled().empty());
+    CHECK(h.rt->disk.holds(other, {}, 0));
+}
+
 // The same from the disk tier, whose read is refused its memory: the files stay for a later request.
 void restore_from_disk(const std::string& dir) {
     Harness h;
@@ -304,7 +344,7 @@ int main() {
     std::filesystem::create_directories(dir);
     const struct { const char* what; std::function<void()> run; } cases[] = {
         {"a park", park}, {"an idle park", idle_park}, {"a checkpoint", checkpoint}, {"a preemption", preempt},
-        {"a restore from RAM", restore_from_ram},
+        {"a restore from RAM", restore_from_ram}, {"a shared start", [&] { shared_start((dir / "shared").string()); }},
         {"a restore from disk", [&] { restore_from_disk((dir / "store").string()); }},
         {"a picture", [&] { picture(dir); }},
     };

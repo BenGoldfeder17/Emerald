@@ -424,6 +424,101 @@ class Policy(Base):
                     self.assertEqual((vision.got, engine.requests), ([], []))
 
 
+class History(Base):
+    """Clients resend the whole conversation: an earlier picture that no longer reads becomes a note, not a 400 on every
+    later turn; a picture in the turn being asked keeps its refusal."""
+
+    def post_logged(self, post, path, body, headers=None):
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            status, raw = post(path, body, headers)
+        return status, raw, log.getvalue()
+
+    def assertLeftOut(self, dialect, engine, log, *pieces):
+        self.assertIn(OMITTED_IMAGE, self.view(dialect, engine.requests[-1][0]))
+        self.assertInOrder(self.view(dialect, engine.requests[-1][0]), *pieces)
+        self.assertEqual(sum("was left out of the prompt" in line and line.startswith("[server] warning: ")
+                             for line in log.splitlines()), 1, log)
+        self.assertNotIn("[server] error: ", log)
+
+    def test_an_earlier_picture_the_encoder_refuses_becomes_a_note(self):
+        for dialect, api, path, build in CASES:
+            with self.subTest(dialect=dialect.name, api=api):
+                post, engine, vision = self.serve(dialect, RefusingVision)
+                body = build({"a": [text("RA"), image(BAD)]}, user=[text("NEXT"), image(B)])
+                status, raw, log = self.post_logged(post, path, body)
+                self.assertEqual(status, 200, raw)
+                self.assertLeftOut(dialect, engine, log, "RA", OMITTED_IMAGE, "NEXT", "[3]")
+                self.assertIn("the image could not be read: corrupt", log)
+                self.assertEqual(vision.got[-1], PNG + b"B")
+
+    def test_an_earlier_picture_whose_file_is_gone_becomes_a_note(self):
+        with tempfile.TemporaryDirectory() as d:
+            gone = str(Path(d) / "gone.png")
+            for dialect, api, path, build in CASES:
+                with self.subTest(dialect=dialect.name, api=api):
+                    post, engine, _ = self.serve(dialect)
+                    status, raw, log = self.post_logged(post, path, build({"a": [image(gone)]}, user=[text("NEXT")]))
+                    self.assertEqual(status, 200, raw)
+                    self.assertLeftOut(dialect, engine, log, OMITTED_IMAGE, "NEXT")
+                    self.assertNotIn(gone, log)                       # the log does not name a local source
+
+    def test_a_picture_the_model_replied_after_becomes_a_note(self):
+        calls = [{"id": cid, "type": "function", "function": {"name": "read", "arguments": "{}"}} for cid in "ab"]
+        body = {"model": MODEL, "max_tokens": 2, "messages": [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": "", "tool_calls": calls[:1]},
+            {"role": "tool", "tool_call_id": "a", "content": [openai_part(text("RA")), openai_part(image(BAD))]},
+            {"role": "assistant", "content": "", "tool_calls": calls[1:]},
+            {"role": "tool", "tool_call_id": "b", "content": [openai_part(text("RB")), openai_part(image(A))]}]}
+        for dialect in DIALECTS:
+            with self.subTest(dialect=dialect.name):
+                post, engine, _ = self.serve(dialect, RefusingVision)
+                status, raw, log = self.post_logged(post, "/v1/chat/completions", body)
+                self.assertEqual(status, 200, raw)
+                self.assertLeftOut(dialect, engine, log, "RA", OMITTED_IMAGE, "RB", "[2]")
+
+    def test_a_picture_in_the_turn_being_asked_keeps_its_refusal(self):
+        for dialect, api, path, build in CASES:
+            for name, body in (("result", build({"a": [text("RA"), image(BAD)]})),
+                               ("user", build({"a": [text("RA"), image(A)]}, user=[text("NEXT"), image(BAD)]))):
+                with self.subTest(dialect=dialect.name, api=api, picture=name):
+                    post, engine, _ = self.serve(dialect, RefusingVision)
+                    status, raw, log = self.post_logged(post, path, body)
+                    self.assertEqual(status, 400, raw)
+                    self.assertIn("the image could not be read: corrupt", raw)
+                    self.assertEqual([line for line in log.splitlines() if line.startswith("[server] error: ")],
+                                     ["[server] error: the image could not be read: corrupt"], log)
+                    self.assertNotIn("was left out", log)
+                    self.assertEqual(engine.requests, [])
+
+    def test_a_policy_refusal_holds_in_an_earlier_turn(self):
+        with tempfile.TemporaryDirectory() as d:
+            secret = Path(d) / "secret.png"
+            secret.write_bytes(PNG + b"A")
+            for dialect, api, path, build in CASES:
+                with self.subTest(dialect=dialect.name, api=api):
+                    post, engine, _ = self.serve(dialect)
+                    status, raw, log = self.post_logged(post, path, build({"a": [image(str(secret))]}, user=[text("NEXT")]),
+                                                        Policy.REMOTE)
+                    self.assertEqual(status, 400, raw)
+                    self.assertIn(POLICY, raw)
+                    self.assertNotIn("was left out", log)
+                    self.assertEqual(engine.requests, [])
+
+    def test_the_note_keeps_the_prompt_prefix(self):
+        first = openai_request({"a": [text("RA"), image(BAD)]}, user=[text("NEXT")])
+        later = {**first, "messages": first["messages"] + [{"role": "assistant", "content": "SEEN"},
+                                                           {"role": "user", "content": "MORE"}]}
+        for dialect in DIALECTS:
+            with self.subTest(dialect=dialect.name):
+                post, engine, _ = self.serve(dialect, RefusingVision)
+                self.assertEqual(post("/v1/chat/completions", first)[0], 200)
+                self.assertEqual(post("/v1/chat/completions", later)[0], 200)
+                one, longer = (self.view(dialect, ids) for ids, _ in engine.requests[-2:])
+                self.assertTrue(longer.startswith(one[:one.index("NEXT")]), (one, longer))
+
+
 class LiteralMarkers(Base):
     def rows(self, dialect, ids):
         pad = dialect.tok.encode(dialect.pad, parse_special=True)[0]

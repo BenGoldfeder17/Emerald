@@ -30,57 +30,71 @@ class Mistral5Model;
 ///
 /// The tables follow the placement a window late: a window's choices go through the tier's lookups and promotions once
 /// the next window is launched (issue_copies, on the host while that window runs), the promotions' copies go out behind
-/// each layer's experts in that window (after the layer's recorded event) and land before the one after it, so no copy
+/// the last merge in each group of layers and land before the one after it, so no copy
 /// sits between two windows and a window never reads a slot being written. A prompt settles every copy first
 /// (prompt_begin).
 class TierExperts {
 public:
     ~TierExperts();
     /// `rows`: mapped host rows [m.window_rows() * n_used][n_latent] the host's pairs land in.
-    static std::unique_ptr<TierExperts> make(const Mistral5Model& m, core::ExpertTier& tier, float* rows, std::string& err);
+    static std::unique_ptr<TierExperts> make(const Mistral5Model& m, core::ExpertTier& tier, float* rows, bool automatic, std::string& err);
+
+    /// Decode-only copies. Their source tier still accounts for the permanent homes.
+    uint64_t copy_bytes() const;
+    void report_copies(int64_t& slots, uint64_t& bytes) const;
+    int64_t copy_hits() const;
+    void new_request();
 
     /// Some expert is (or may be) off the card: windows hand those pairs off and prompts stage them.
     bool off_card() const;
+    /// Every expert of every layer in the current tables has an address on the main card (or in RAM the card reads): no window
+    /// needs the doorbell.
+    bool all_on_card() const;
+    /// Whether step 0 of solo MTP drafting should wait on RAM experts through the doorbell. Never where the card reads the RAM tier
+    /// itself: a draft then has those experts in every step, and would only wait for the SSD.
+    bool draft_ram_step0() const;
     /// Layer l's device table: n_expert blob addresses on the card, 0 off it.
     const unsigned long long* tab(int l) const;
 
+    /// The off-card tier's choice log doubles as the window router's output, rows * k IDs per layer.
+    int32_t* choices(int l, int rows) const;
+
     /// Before a window: the copies the one before carried land and the tables are written again (on `stream`) when the
-    /// placement moved. The doorbell's thread spins from here.
-    bool begin_window(cudaStream_t stream, std::string& err);
-    /// Before an MTP draft pass: layer 28 never reads RAM/file experts and `learn()` never modifies it, so avoid
-    /// stalling on layers 0..27 refills/promotions unless layer 28's own residency changed (e.g. shrink/reclaim).
-    bool begin_mtp(cudaStream_t stream, std::string& err);
+    /// placement moved. A draft (`draft`) can run while the copies and the refills of the main layers finish, as long as its own
+    /// layer has kept its places: the lookups never change that one, only a loan or a give-back does. The doorbell's
+    /// thread spins from here.
+    bool begin_window(cudaStream_t stream, std::string& err, bool draft = false);
     /// After begin_window, when a second card can be reached card to card: has its chain for a window of `rows` rows queued
     /// (by a thread of its own, the launches may wait on the card), so the window's second-card pairs skip the host. Rows
-    /// beyond kPeerRows, or no such card, leave the window on the doorbell.
+    /// beyond PeerDirect::rows(), or no such card, leave the window on the doorbell.
     bool launch_peers(int rows, std::string& err);
     /// After layer l's router and latent projection (before the card's own experts): the choices and `x` (the latent rows)
     /// to the second card that holds layer l's experts, when the window runs card to card.
     void peer_send(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream);
     /// After layer l's router: the rows and choices of the pairs off the card to the host (`x` the experts' latent input
-    /// rows); and the window's choices into the log.
-    void ring(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream);
+    /// rows). The router has already written the choices into this layer's log.
+    void ring(int l, int rows, const float* x, cudaStream_t stream);
     /// A drafter's layer (no log, no CPU pool): only the pairs of the experts a second card holds go through the doorbell,
     /// and merge_peer lays their rows in; the rows of the others off the cards are left as they were (zeroed).
     bool peer() const;
     void ring_peer(int l, int rows, const float* x, const int32_t* ids, cudaStream_t stream);
     void merge_peer(int l, int rows, const int32_t* ids, float* out, cudaStream_t stream);
-    /// After the card's own pairs: the host's rows of layer l into `out` (row r * k + slot); then the layer's event (end_layer's
-    /// where the layer may visit the host again). While
+    /// After the card's own pairs: the host's rows of layer l into `out` (row r * k + slot); then the event if l ends a group
+    /// (end_layer's where the layer may visit the host again). While
     /// it waits on the host, `warm_bytes` at `warm` (the next weights the window reads) come into L2.
-    void merge(int l, int rows, const int32_t* ids, float* out, cudaStream_t stream, const void* warm = nullptr,
+    void merge(int l, int rows, float* out, cudaStream_t stream, const void* warm = nullptr,
                size_t warm_bytes = 0);
     /// After merge: the experts of layer l its visit copied for the card (ExpertStage), as a table for moe_plan; null when
     /// no visit copies any. At most `stage_groups()` of them. A window of so many pairs that a layer could need more of them has
     /// `more_visits(rows)` further visits: each time the kernels over the last table are launched, more_tab asks for the next
     /// ones and is their table (empty when the layer needed no more), and after the last one's kernels end_layer.
-    const unsigned long long* staged_tab(int l, int rows, const int32_t* ids, cudaStream_t stream);
+    const unsigned long long* staged_tab(int l, int rows, cudaStream_t stream);
     int stage_groups() const;
     int more_visits(int rows) const;
-    const unsigned long long* more_tab(int l, int rows, const int32_t* ids, cudaStream_t stream);
+    const unsigned long long* more_tab(int l, int rows, cudaStream_t stream);
     void end_layer(int l, cudaStream_t stream);
     /// Once the window is launched: the window before's choices through the tier's lookups and promotions, then each
-    /// layer's queued copies go out behind its event.
+    /// layer's queued copies go out behind its group's event.
     void issue_copies();
     /// At the window's end (before its sync): the choices' log to the host, for the next window's issue_copies.
     void end_window(int rows, cudaStream_t stream);
@@ -94,6 +108,8 @@ public:
     /// that run meanwhile, other sessions' inside a pass and the read's own behind one, read the experts where they are, and their choices
     /// move none.
     void hold(bool on);
+    /// Park the doorbell thread while asleep (no periodic wakeups) and unpark it on wake.
+    void set_parked(bool parked);
     /// Whether the doorbell's thread hit an error: the bell is aborted for good.
     bool failed(std::string& err) const;
 

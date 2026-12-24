@@ -91,9 +91,12 @@ void discrete_card() {
     check("... and critical under the hard floor", guard_level(critical, 0) == RamLevel::Critical);
 }
 
-void no_floor() {
-    check("a floor of 0 stops no load and no request",
-          load_stop(commit_limited_memory(gib(0.1), 0), 0, refuses) == LoadStop::None &&
+void reserve_floor() {
+    check("the load keeps 1 GiB free at the default reserve and above",
+          load_ram_floor(kDefaultRamReserveBytes) == kRamHardFloor && load_ram_floor(gib(24.0)) == kRamHardFloor);
+    check("... a smaller reserve itself", load_ram_floor(512 * kMiB) == 512 * kMiB);
+    check("--ram-reserve-mib 0 stops no load and no request",
+          load_ram_floor(0) == 0 && load_stop(commit_limited_memory(gib(0.1), 0), 0, refuses) == LoadStop::None &&
               !guard_reading(commit_limited_memory(gib(0.1), 0), 0, refuses).commit);
 }
 
@@ -109,6 +112,8 @@ void two_reserves() {
     HostMemory plain;
     plain.available = gib(5.0);
     plain.pinnable = gib(4.5);
+    check("... a plan, whose GPU memory is still to be charged, keeps the whole reserve of the commit charge",
+          ram_usable(fixed, gib(4.0)) == 0 && ram_usable(fixed, gib(2.0)) == gib(1.0) && ram_usable(fixed.physical(), gib(4.0)) == gib(5.0));
     check("without a commit limit: the RAM, less what cannot be pinned", plain.room(gib(4.0), false) == gib(1.0) &&
                                                                              plain.room(gib(4.0), true) == gib(0.5));
     check("parks leave RAM for want of commit under 256 MiB, not under the RAM's reserve",
@@ -121,16 +126,19 @@ void two_reserves() {
 // Without a commit limit (Linux) a reading is judged as it is: the cgroup's room included.
 void no_commit_limit() {
     HostMemory m;
-    m.cgroup_limit = gib(3.0);
+    m.host_available = gib(20.0);
+    m.host_pinnable = gib(18.0);
+    m.cgroup_available = m.cgroup_limit = gib(3.0);
     m.available = m.pinnable = gib(3.0);
     const HostMemory p = m.physical();
     check("no commit limit: the reading stays whole", p.available == m.available && p.pinnable == m.pinnable &&
-          p.cgroup_limit == m.cgroup_limit && !m.commit_short());
+          p.host_available == m.host_available && p.host_pinnable == m.host_pinnable &&
+          p.cgroup_available == m.cgroup_available && !m.commit_short());
     check("... the load runs in 3 GiB of cgroup room", load_stop(m, kRamHardFloor, refuses) == LoadStop::None);
-    m.available = gib(0.5);
+    m.available = m.cgroup_available = gib(0.5);
     check("... and stops for the RAM at 0.5 GiB", load_stop(m, kRamHardFloor, refuses) == LoadStop::Ram);
-    const RamGuardReading a = guard_reading(m, gib(2.0), refuses);
-    check("... the guard reads what it read", a.available == gib(0.5) && a.floor == gib(2.0) && !a.commit);
+    const RamGuardReading a = guard_reading(m, gib(2.0), refuses), b = ram_guard_reading(m, gib(2.0));
+    check("... the guard reads what it read", a.available == b.available && a.floor == b.floor && a.cgroup && !a.commit);
     check("this machine commits 64 MiB", can_commit(kCommitFloor));
 }
 
@@ -201,7 +209,7 @@ int commit_cases() {
     exhaustion();
     discrete_card();
     two_reserves();
-    no_floor();
+    reserve_floor();
     no_commit_limit();
     page_file();
     ahead();

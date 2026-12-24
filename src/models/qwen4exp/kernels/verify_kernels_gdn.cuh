@@ -369,7 +369,8 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_layers_dyn_kernel(GdnCommi
     const uint32_t e = ctl->w[kCtlWords * 8];
     const int set = (int) (e & 1u);
     if (blockIdx.x == 0 && threadIdx.x == 0 && threadIdx.y == 0) st_release(ctl_word(ctl, set, 3), e);
-    commit_drain<MAXT>(a, min(*a.n_keep, kVerifySegMaxT), conv_blocks, ctl_word(ctl, set, 0), ctl_word(ctl, set, 1));
+    // MAXT is this item's ceiling: the host sized the graph's rows to the kept rows it can drain
+    commit_drain<MAXT>(a, min(*a.n_keep, MAXT), conv_blocks, ctl_word(ctl, set, 0), ctl_word(ctl, set, 1));
 }
 
 // The first node of a window: when the newest epoch has not been finished by a finisher yet, claims what the commit
@@ -388,7 +389,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_finish_kernel(GdnCommitLay
     if (e == s_f) return;
     const int set = (int) (e & 1u);
     spin_until_eq(ctl_word(ctl, set, 2), e, abort, 1);
-    const int n = min(__ldcg(a.n_keep), kVerifySegMaxT);
+    const int n = min(__ldcg(a.n_keep), MAXT);   // as above: MAXT bounds the rows this grid's commit holds
     commit_drain<MAXT>(a, n, conv_blocks, ctl_word(ctl, set, 0), ctl_word(ctl, set, 1));
     const int total = commit_total(a, conv_blocks);
     spin_until_eq(ctl_word(ctl, set, 1), (uint32_t) total, abort, 2);
@@ -415,7 +416,7 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
     uint32_t* const claim = ctl->w + (size_t) kCtlWords * 10;
     __shared__ int s_i;
     const bool lead = threadIdx.x == 0 && threadIdx.y == 0;
-    const int n = min(__ldcg(a.n_keep), kVerifySegMaxT);
+    const int n = min(__ldcg(a.n_keep), MAXT);   // as above: MAXT bounds the rows this grid's commit holds
     for (;;) {
         if (lead) {
             const int c = (int) min(__ldcg(claim), (uint32_t) total);
@@ -495,11 +496,12 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
 // layer by layer) of every segment's first row are dealt out in one sequence, so the blocks stay few however many segments
 // the window has and leave the rest of the device to the work that runs beside the commit.  A block takes every
 // gridDim.x-th item of that sequence and loads its next item while the current one runs.
+template <int MAXT>
 struct SegCommitItem {
     int r = 0, i = 0, n = 0;
     bool state = false;
     GdnCommitLayers a;
-    CommitPre<kSegMaxT> p;   // a segment keeps at most kSegMaxT rows
+    CommitPre<MAXT> p;   // a segment keeps at most kSegMaxT rows; an eight-row window keeps half the rows
 };
 
 __device__ __forceinline__ GdnCommitLayers seg_commit_args(const GdnCommitSeg& s, const SegRow& r) {
@@ -526,17 +528,19 @@ __device__ __forceinline__ void seg_commit_settle(const GdnCommitSeg& s, int per
     }
 }
 
-__device__ __forceinline__ void seg_commit_load(const GdnCommitSeg& s, int per_layer, int per_state, SegCommitItem& it) {
+template <int MAXT>
+__device__ __forceinline__ void seg_commit_load(const GdnCommitSeg& s, int per_layer, int per_state, SegCommitItem<MAXT>& it) {
     const SegRow row = s.rows[it.r];
     it.a = seg_commit_args(s, row);
-    it.n = min(row.n_keep, kVerifySegMaxT);
+    it.n = min(row.n_keep, MAXT);
     it.state = it.i % per_layer < per_state;
     if (it.state) commit_pre_load(it.a, per_layer, it.n, it.i, it.p);
 }
 
+template <int MAXT>
 __global__ void __launch_bounds__(32 * RG) gdn_commit_layers_seg_kernel(GdnCommitSeg s, int conv_blocks) {
     const int per_state = s.h_v * (S / 32), per_layer = per_state + conv_blocks, per_row = per_layer * s.n_layers;
-    SegCommitItem cur, nxt;
+    SegCommitItem<MAXT> cur, nxt;
     cur.r = 0;
     cur.i = (int) blockIdx.x;
     seg_commit_settle(s, per_state, per_layer, per_row, cur.r, cur.i);

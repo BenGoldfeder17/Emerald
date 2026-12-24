@@ -9,8 +9,10 @@
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/process.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -89,7 +91,7 @@ struct Harness {
     PoolSession* sess = nullptr;
     std::unique_ptr<SessionRuntime> rt;
 
-    Harness() {
+    explicit Harness(int slots = 1) {
         opts.max_context = 4096;
         opts.prompt_cache = 4;
         opts.eos_ids = {kEos};
@@ -97,6 +99,7 @@ struct Harness {
         auto s = std::make_unique<PoolSession>();
         sess = s.get();
         started.sessions.push_back(std::move(s));
+        for (int i = 1; i < slots; ++i) started.sessions.push_back(std::make_unique<PoolSession>());
         rt = std::make_unique<SessionRuntime>(opts, model_file, err, started);
         rt->policy.emplace(1, 0.03, false, false);
         rt->conversations = basalt::core::ConversationCache(64 << 20, 4);
@@ -113,7 +116,7 @@ struct Harness {
     /// The live tokens of the conversations in the RAM tier.
     std::vector<size_t> parked() const {
         std::vector<size_t> out;
-        rt->conversations->each_live_ids(true, [&](const std::vector<int32_t>& ids) { out.push_back(ids.size()); });
+        rt->conversations->each_live_ids(0, [&](const std::vector<int32_t>& ids) { out.push_back(ids.size()); });
         return out;
     }
 };
@@ -273,7 +276,7 @@ struct TierHarness : Harness {
         std::error_code ec;
         std::filesystem::remove_all(dir, ec);
     }
-    bool on_disk(const std::vector<int32_t>& ids) { return rt->disk.holds(ids, {}, true); }   // (true: without a control vector, the default)
+    bool on_disk(const std::vector<int32_t>& ids) { return rt->disk.holds(ids, {}, 0); }   // (0: no adapter)
 };
 
 // What the stopped request's conversation evicts from the RAM tier goes to the disk tier, and comes back from there.
@@ -322,6 +325,85 @@ void refused_beside_outgoing() {
     CHECK(h.sess->first_read > 0 && h.sess->first_read <= (int64_t) live);
 }
 
+ConvCheckpoint mark(std::vector<int32_t> ids, ConvCheckpoint::Source source) {
+    ConvCheckpoint c;
+    c.source = source;
+    c.read_rows = source == ConvCheckpoint::kPeriodic ? (int64_t) ids.size() : 0;
+    c.ids = std::move(ids);
+    return c;
+}
+
+bool holds_mark(const std::vector<ConvCheckpoint>& checks, size_t at, ConvCheckpoint::Source source) {
+    return std::any_of(checks.begin(), checks.end(), [&](const ConvCheckpoint& c) { return c.ids.size() == at && c.source == source; });
+}
+
+// A chat that read a document gives its session up to another request: its tail checkpoint goes along to the RAM tier, also when
+// another conversation has to leave for it, or to the disk tier, and a new chat with the document resumes there.
+void document_leaves(Harness& h) {
+    CHECK(h.run(others(200)) == Flow::next);
+    h.rt->checks = {mark(others(150), ConvCheckpoint::kPeriodic), mark(others(180), ConvCheckpoint::kTurnEnd)};
+    CHECK(h.run(std::vector<int32_t>(50, 60)) == Flow::next);
+    h.rt->disk.flush();
+    CHECK(h.run(then(others(150), {60, 61})) == Flow::next);
+    CHECK(h.sess->first_read == 150);
+}
+void document_to_full_ram() {
+    Harness h;
+    h.rt->conversations = basalt::core::ConversationCache(9000, 4);
+    CHECK(h.rt->conversations->put(image_of(600, {})));   // leaves too little room for the next one beside it
+    document_leaves(h);
+}
+void document_to_disk() {
+    TierHarness h(0);
+    document_leaves(h);
+}
+
+// The RAM tier could never hold it with its tail checkpoints, and there is no disk tier: it goes without them.
+void document_too_large() {
+    Harness h;
+    h.rt->conversations = basalt::core::ConversationCache(4300, 4);
+    CHECK(h.run(others(200)) == Flow::next);
+    h.rt->checks = {mark(others(180), ConvCheckpoint::kTurnEnd), mark(others(185), ConvCheckpoint::kPeriodic),
+                    mark(others(190), ConvCheckpoint::kPeriodic)};
+    CHECK(h.run(std::vector<int32_t>(50, 60)) == Flow::next);
+    CHECK(h.parked().size() == 1);
+    CHECK(h.run(then(others(180), {60, 61})) == Flow::next);
+    CHECK(h.sess->first_read == 180);
+}
+
+// On a server of several slots a chat that goes on takes its parked copy whole: the tail checkpoint is in its chain again and no
+// second copy stays. One that only shares the start is lent it: the copy stays whole, and the points up to there come along. So
+// is one that goes on while another request waits with the same start.
+void document_comes_back() {
+    const auto parked_document = [] {
+        auto image = image_of(300, {});
+        image.checkpoints = {mark(tokens(40), ConvCheckpoint::kRoot), mark(tokens(60), ConvCheckpoint::kPeriodic),
+                             mark(tokens(80), ConvCheckpoint::kPeriodic), mark(tokens(100), ConvCheckpoint::kTurnEnd)};
+        return image;
+    };
+    Harness h(4);
+    h.rt->bs.resize(4);
+    (void) h.rt->conversations->put_slot(parked_document(), 4);
+    CHECK(h.run(then(tokens(100), {5, 6, 7})) == Flow::next);
+    CHECK(h.sess->first_read == 100 && h.parked().empty());
+    CHECK(holds_mark(h.rt->checks, 60, ConvCheckpoint::kPeriodic) && holds_mark(h.rt->checks, 80, ConvCheckpoint::kPeriodic));
+    Harness g(4);
+    g.rt->bs.resize(4);
+    (void) g.rt->conversations->put_slot(parked_document(), 4);
+    CHECK(g.run(then(tokens(80), {5, 6, 7})) == Flow::next);
+    CHECK(g.sess->first_read == 80 && g.parked() == std::vector<size_t>{300});
+    CHECK(holds_mark(g.rt->checks, 60, ConvCheckpoint::kPeriodic) && holds_mark(g.rt->checks, 80, ConvCheckpoint::kPeriodic));
+    Harness w(4);
+    w.rt->bs.resize(4);
+    (void) w.rt->conversations->put_slot(parked_document(), 4);
+    Runtime::HeldPrompt waiting;
+    waiting.ids = then(tokens(100), {8, 9});
+    (void) w.rt->hold_prompt(std::move(waiting));
+    CHECK(w.run(then(tokens(100), {5, 6, 7})) == Flow::next);
+    CHECK(w.sess->first_read == 100 && w.parked() == std::vector<size_t>{300});
+    CHECK(holds_mark(w.rt->checks, 60, ConvCheckpoint::kPeriodic) && holds_mark(w.rt->checks, 80, ConvCheckpoint::kPeriodic));
+}
+
 }  // namespace
 
 int main() {
@@ -345,6 +427,10 @@ int main() {
         {"... no RAM tier", [] { stopped_too_big(0); }},
         {"... no tier for it", stopped_no_tier},
         {"a refused copy and the outgoing conversation", refused_beside_outgoing},
+        {"a document's tail checkpoint into a full RAM tier", document_to_full_ram},
+        {"... to the disk tier", document_to_disk},
+        {"... too large for the RAM tier", document_too_large},
+        {"... back on a server of several slots", document_comes_back},
     };
     for (const auto& c : cases) {
         const int before = g_fail;

@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
+from serve.api.grammar import tool_grammar_enabled
 from serve.earlier_turns import NOT_READ, NOUN, OMITTED, asked_from, by_policy, left_out
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve.frontend import (EFFORT_TIERS, effort_kwargs, images_of, joined_text_parts, mark_format, mark_think_literals,
-                            media_of, text_or_items, unmark_think_literals, with_schema)
+from serve.frontend import (EFFORT_TIERS, ToolsWithDeferred, effort_kwargs, forced_call, images_of, joined_text_parts,
+                            mark_format, mark_think_literals, media_of, text_or_items, unmark_think_literals, with_schema)
 from serve.models import OFF_LEAD
 from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
 from serve.engine.image_source import VIDEO as VIDEO_KIND, ImageRefused
-from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES
+from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, _unlink_quietly
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
 
 
@@ -45,14 +47,33 @@ def video_off_text(state: str | None) -> str:
     return why + (". To add them, run this in the Emerald folder: powershell -ExecutionPolicy Bypass -File installer\\install.ps1 -WithVideo" if why.startswith("no FFmpeg libraries found") else "")
 
 
+@dataclass(frozen=True)
+class _DisabledTools:
+    """Declarations kept in the prompt prefix on a turn that cannot call them."""
+    declarations: list[dict]
+
+
 class ServicePrompt:
     """Service's prompt work: render and encode a request, place its media, fit it, note it and report progress."""
+
+    def chat_tools(self, choice, tools, raw_tools=None):
+        """Resolve tool choice once for prompt rendering, reply parsing and the forced opening."""
+        def opening(name):
+            if name and not (self.grammar_engine and tool_grammar_enabled(self.grammar, raw_tools)):
+                return self.dialect.unguarded_opening(name, tools)
+            return self.dialect.forced_opening(name)
+
+        offered, force = forced_call(choice, tools, opening)
+        prompt_tools = _DisabledTools(tools) if tools and offered is None else tools
+        return prompt_tools, offered, force
 
     def template_args(self, kwargs) -> dict:
         """The request's template kwargs as the model's template takes them."""
         kwargs = self.minimal_off(kwargs)
         if kwargs.get("reasoning_effort") not in (None, ""):
             kwargs = dict(kwargs, reasoning_effort=self.dialect.effort_level(kwargs["reasoning_effort"]))
+        if self.terse and self.dialect.terse_block and "terse" not in kwargs:
+            kwargs = dict(kwargs, terse=True)              # the server's terse default; a request's own value wins
         return self.dialect.template_kwargs(kwargs)
 
     def effort_tiers(self) -> tuple[list[str], str | None]:
@@ -135,6 +156,15 @@ class ServicePrompt:
         messages, lead = continued_reply(messages, self.thinking_on(kwargs))
         opening = kwargs.get(OFF_LEAD, ("",))[0]
         kwargs = {k: v for k, v in kwargs.items() if k != OFF_LEAD}
+        disabled = isinstance(tools, _DisabledTools)
+        if disabled:
+            tools = tools.declarations
+        if isinstance(tools, ToolsWithDeferred):
+            tools = tools.eager
+        if disabled and tools:
+            # State the restriction after the shared history, before any assistant prefill.
+            role = "system" if self.dialect.late_system else "user"
+            messages = [*messages, {"role": role, "content": "Do not call tools on this turn. Answer directly."}]
         if self.dialect.states_schema:
             messages = with_schema(messages, kwargs.get("response_format"))
         if self.dialect.joins_text_parts:
@@ -193,6 +223,8 @@ class ServicePrompt:
         (`Dialect.off_lead`), which may depend on the request's token limit `max_new`."""
         if OFF_LEAD in kwargs:                          # settled when the request was prepared
             return kwargs
+        if isinstance(tools, _DisabledTools):           # in the prompt, but none is offered
+            tools = None
         kwargs = self.thinking_kwargs(kwargs)
         if force or kwargs.get("enable_thinking", True) is not False:
             return kwargs
@@ -281,8 +313,6 @@ class ServicePrompt:
         """What is wrong with a video part before it is read: its place, its source, the sampling it asks for."""
         if role == "system":
             return "a system prompt cannot hold a video"
-        if role == "tool":
-            return "a tool result cannot hold a video"
         if not item.get("source"):
             return VIDEO_KIND.usage
         fps, frames = item.get("fps"), item.get("max_frames")
@@ -307,10 +337,15 @@ class ServicePrompt:
         try:
             return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
         except BaseException:
-            if self.embeddings.path:
-                Path(self.embeddings.path).unlink(missing_ok=True)
-                self.embeddings.path = None
+            self.drop_embeddings()
             raise
+
+    def drop_embeddings(self) -> None:
+        """Remove the file of rows this thread's request was given for its images, if it is still there. A run removes it
+        at its end; a request whose client left before the run began (a stream's first event) ends here."""
+        path, self.embeddings.path = getattr(self.embeddings, "path", None), None
+        if path:
+            _unlink_quietly(Path(path))
 
     def _prepare_text(self, messages, tools, kwargs, max_new, force):
         """The text path: the engine tokenizes, so the server sends the rendered prompt as it is and settles the
@@ -348,9 +383,7 @@ class ServicePrompt:
             kwargs = self.request_kwargs(messages, tools, kwargs, force)
             return len(self._prompt_ids(messages, tools, kwargs, force, image_access, media_of(messages)))
         finally:
-            if self.embeddings.path:
-                Path(self.embeddings.path).unlink(missing_ok=True)
-                self.embeddings.path = None
+            self.drop_embeddings()
 
     def _prepare(self, messages, tools, kwargs, max_new, force, image_access):
         messages = self._without_unplaced(messages, media_of(messages))
@@ -471,20 +504,22 @@ class ServicePrompt:
     def live_line(self, now: float) -> str | None:
         """One line for every request that is generating; None when none is."""
         with self.status_lock:
-            reqs = [st for st, _ in self.live_reqs.values()] or ([self.status] if self.status.get("busy") else [])
+            reqs = list(self.live_reqs.values()) or ([(self.status, list(self.rate))] if self.status.get("busy") else [])
             rows = []
-            for st in sorted(reqs, key=lambda x: x.get("started") or 0):
+            for st, rate in sorted(reqs, key=lambda x: x[0].get("started") or 0):
                 if not st.get("busy") or st.get("first_token") is None:
                     continue
                 slot = self._slot_of(st)
-                rows.append((-1 if slot is None else slot, dict(st)))
+                rows.append((-1 if slot is None else slot, dict(st), list(rate)))
         if not rows:
             return None
         parts = []
         total: float | None = 0.0
-        for slot, st in sorted(rows, key=lambda r: r[0]):
+        for slot, st, rate in sorted(rows, key=lambda r: r[0]):
             seen = now - st["first_token"]
-            rate = st["generated"] / seen if seen >= LIVE_MIN_S else None   # too soon after the first token for a rate
+            # the same last-RATE_WINDOW_S definition as the header's live.tok_s, not the mean since the
+            # first token: too soon after the first token for a rate, until LIVE_MIN_S has passed
+            rate = self._rate_of(st, rate, now) if seen >= LIVE_MIN_S else None
             # A partial sum would understate throughput while another slot warms up.
             total = total + rate if total is not None and rate is not None else None
             parts.append(f"{slot_tag(None if slot < 0 else slot)} tg={st['generated']}/{st.get('max_tokens')}"
@@ -589,15 +624,21 @@ class ServicePrompt:
         except ValueError as e:
             return e
         finally:
-            if self.embeddings.path:
-                Path(self.embeddings.path).unlink(missing_ok=True)
-                self.embeddings.path = None
+            self.drop_embeddings()
         return None
 
     def _encode_media(self, media, images, videos, image_access) -> tuple[list, float]:
         """The request's images and videos read and encoded into one embeddings file in prompt order
         (self.embeddings.path); per item its result (an image's token count, a video's VideoRows), and the ms the
         encode took. A refusal is raised for the caller to log."""
+        from serve import service
+        if service.DEBUG and images:
+            from serve.engine.vision_debug import reporting
+            with reporting(len(images)):
+                return self._encode_items(media, images, videos, image_access)
+        return self._encode_items(media, images, videos, image_access)
+
+    def _encode_items(self, media, images, videos, image_access):
         # before the fifo: a slow source must not hold the turn
         read = iter(self.vision.read(images, image_access)) if images else iter(())
         datas, video_bytes = [], 0

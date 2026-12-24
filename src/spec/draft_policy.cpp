@@ -34,9 +34,10 @@ constexpr double kBasePrior = 3.0;
 constexpr long kStale = 64;
 constexpr double kTokAlpha = 0.05;    // EMA weight of a new MTP window outcome
 constexpr double kDecay = 0.97;       // lookup counts: older windows fade
+constexpr double kSeriesBreak = 0.5;
 // Before a bucket has data: the longer the match, the likelier its continuation (llama.cpp's lookup decoding gates
 // on the same thing); worth 4 observations, so a few real windows override it
-constexpr double kPriorQ[DraftPolicy::kBuckets] = {0.75, 0.88, 0.93, 0.96};
+constexpr double kPriorQ[DraftPolicy::kBuckets] = {0.75, 0.88, 0.93, 0.96, 0.98};   // (the last: a series, three equal blocks behind it)
 constexpr double kPriorN = 4.0;
 constexpr int kProbes = 3;       // a lookup window size is tried this often before its guessed cost can veto it
 constexpr double kProbeTrust = 0.95;   // the lookup rate at which that holds even while a narrower lookup window pays
@@ -58,8 +59,8 @@ constexpr double kPlainSure = 1.5;
 
 }  // namespace
 
-DraftPolicy::DraftPolicy(int max_t, double margin, bool timed, double off_card_share)
-    : max_t_(std::clamp(max_t, 1, kMaxT)), margin_(margin), timed_(timed) {
+DraftPolicy::DraftPolicy(int max_t, double margin, bool timed, double off_card_share, bool stabilize_width)
+    : max_t_(std::clamp(max_t, 1, kMaxT)), margin_(margin), timed_(timed), stabilize_width_(timed && stabilize_width) {
     const double w = std::clamp(off_card_share * 2.5, 0.0, 1.0);
     shape_[0] = 0.0;
     shape_[1] = 1.0;
@@ -70,7 +71,7 @@ DraftPolicy::DraftPolicy(int max_t, double margin, bool timed, double off_card_s
 }
 
 int DraftPolicy::bucket(int match) {
-    return match < 6 ? 0 : match < 12 ? 1 : match < 24 ? 2 : 3;
+    return match == kSeries ? 4 : match < 6 ? 0 : match < 12 ? 1 : match < 24 ? 2 : 3;
 }
 
 // measured fewer than kProbes times since it was new, or not for a long while
@@ -123,7 +124,7 @@ double DraftPolicy::base_from(int t, bool lately) const {
     for (int u = 1; u <= kMaxT; ++u) {
         if (u == t || base_n_[u] <= 0 || (lately && !recent(u))) continue;
         if (u < t) { below = lo; lo = u; }
-        else if (hi == 0) hi = u;
+        else { hi = u; break; }
     }
     if (lo > 0 && hi > 0) return base_[lo] + (base_[hi] - base_[lo]) * (double) (t - lo) / (double) (hi - lo);
     if (lo > 0 && below > 0)
@@ -173,13 +174,13 @@ double DraftPolicy::drafter_tokens(const float* chance, int t) const {
 DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, double q) const {
     Pick p;
     p.t = t;
-    double e = 1.0, qi = 1.0, best = 0.0;
+    double e = 1.0, qi = 1.0, best = 0.0, full = 0.0;
     int best_t = 0;
     for (int k = 1; k <= std::min(lookup_k, max_t_ - 1); ++k) {
         qi *= q;
         e += qi;
-        const double r = e / cost_ms(k + 1);
-        if (r > best) { best = r; best_t = k + 1; }
+        full = e / cost_ms(k + 1);
+        if (full > best) { best = full; best_t = k + 1; }
     }
     const int t_full = std::min(lookup_k, max_t_ - 1) + 1;
     if (best_t > 0 && best > base * (1.0 + margin_)) {
@@ -187,6 +188,7 @@ DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, dou
         // rows 38.1, so 240 for 64, which take 66), and a rewrite then stayed in 15 rows: copies that hold try it first
         p.lookup = true;
         p.t = t_full > best_t && q >= kProbeTrust && unmeasured(t_full) ? t_full : best_t;
+        p.rate = best;
         return p;
     }
     // a guessed cost can keep the policy from ever measuring a size: the first few times a confident lookup would
@@ -195,18 +197,27 @@ DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, dou
     if (t_full > p.t && unmeasured(t_full) && q >= 0.85) {
         p.lookup = true;
         p.t = t_full;
+        p.rate = full;
     }
     return p;
 }
 
+// One-window hysteresis on a timed three-draft chain. Tiny rate differences are below the noise of
+// recent measurements, so prefer the last measured width within 1.5%. Apply the same factor to the
+// early-stop bound, but keep lookup comparisons and reported timing estimates unbiased.
+double DraftPolicy::neural_rate(int t, double expected) const {
+    const double rate = expected / cost_ms(t);
+    return stabilize_width_ && t <= 4 && round_ >= 8 && seen_[t] == round_ ? rate * 1.015 : rate;
+}
+
 int DraftPolicy::window(const float* chance, int n) const {
     const int most = std::clamp(n + 1, 1, max_t_);
-    double e = 1.0, all = 1.0, best = 1.0 / cost_ms(1);
+    double e = 1.0, all = 1.0, best = neural_rate(1, 1.0);
     int best_t = 1;
     for (int t = 2; t <= most; ++t) {
         all *= chance_rate(chance[t - 2]);
         e += all;
-        const double r = e / cost_ms(t);
+        const double r = neural_rate(t, e);
         if (r > best) { best = r; best_t = t; }
     }
     // as for lookup windows: a size whose cost is only guessed (or old) is tried a few times when its drafts are
@@ -224,12 +235,12 @@ int DraftPolicy::window(const float* chance, int n) const {
 bool DraftPolicy::may_verify(const float* chance, int j, int n) const {
     const int most = std::clamp(n + 1, 1, max_t_);
     if (j < 0 || j + 2 > most) return false;
-    double e = 1.0, all = 1.0, best = 1.0 / cost_ms(1);
+    double e = 1.0, all = 1.0, best = neural_rate(1, 1.0);
     int best_t = 1;
     for (int t = 2; t <= j + 1; ++t) {
         all *= chance_rate(chance[t - 2]);
         e += all;
-        const double r = e / cost_ms(t);
+        const double r = neural_rate(t, e);
         if (r > best) { best = r; best_t = t; }
     }
     const double hi = best_rate();
@@ -237,7 +248,7 @@ bool DraftPolicy::may_verify(const float* chance, int j, int n) const {
     for (int t = j + 2; t <= most; ++t) {
         all *= t == j + 2 ? chance_rate(chance[j]) : hi;
         e += all;
-        if (e / cost_ms(t) > best) return true;
+        if (neural_rate(t, e) > best) return true;
     }
     return best_t == j + 1 && unmeasured(j + 2) && joint >= kProbeChance;
 }
@@ -287,11 +298,27 @@ void DraftPolicy::observe_mtp(int t, int accepted, double round_ms) {
 
 void DraftPolicy::observe(bool lookup, int t, int accepted, int match, double round_ms, LookupTrust& trust) {
     if (!lookup) return observe_mtp(t, accepted, round_ms);
-    t = std::clamp(t, 1, kMaxT);
-    observe_cost(t, round_ms);
+    if (t <= kMaxT) observe_cost(t, round_ms);   // a longer series says nothing about the cost at kMaxT
+    observe_copied(match, std::max(t, 1) - 1, accepted, trust);
+}
+
+void DraftPolicy::observe_copied(int match, int seen, int right, LookupTrust& trust) {
+    if (match == kSeries) return observe_series(seen, right, trust);
     const size_t b = (size_t) bucket(match);
-    trust.ok[b] = kDecay * trust.ok[b] + accepted;
-    trust.bad[b] = kDecay * trust.bad[b] + (accepted < t - 1 ? 1.0 : 0.0);
+    trust.ok[b] = kDecay * trust.ok[b] + right;
+    trust.bad[b] = kDecay * trust.bad[b] + (right < seen ? 1.0 : 0.0);
+}
+
+bool DraftPolicy::series_held(const LookupTrust& trust) {
+    return trust.ok[(size_t) bucket(kSeries)] >= 8.0 && lookup_rate(kSeries, trust) >= 0.90;
+}
+
+void DraftPolicy::observe_series(int seen, int right, LookupTrust& trust) {
+    const size_t b = (size_t) bucket(kSeries);
+    const bool broke = right < seen;
+    // a series that breaks has left its layout: what it earned there says less about the next one
+    trust.ok[b] = (broke ? kSeriesBreak : kDecay) * trust.ok[b] + right;
+    trust.bad[b] = kDecay * trust.bad[b] + (broke ? 1.0 : 0.0);
 }
 
 bool DraftPolicy::draft_next() {

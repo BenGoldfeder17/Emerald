@@ -28,6 +28,8 @@ public:
     /// `attach` places the weights and the work buffers for `max_tokens` merged tokens in the device region
     /// [arena, arena + bytes) (at least `arena_bytes(max_tokens)`) and uploads the weights.  `detach` waits for the
     /// stream and forgets the region; the encoder can attach to another region (or this one again) afterwards.
+    /// When `pinned` is requested and the driver refuses page-locked memory, `stage` logs a warning and falls back to
+    /// pageable host memory.
     bool stage(const Mmproj& mp, bool pinned, std::string& err);
     /// `stage` for the Qwen3-VL tower without its bytes: only where they lie in `file` (the range `mp` was opened on, named
     /// `area` in the log) is noted, and `attach` reads them, into page-locked RAM where there is room (vision::HostWeights).
@@ -37,6 +39,10 @@ public:
     void release_weights();
     bool create(std::string& err);
     size_t weights_bytes() const;
+    /// Whether the staged weight image is page-locked (false when the driver refused pinning and the image is pageable).
+    bool weights_pinned() const;
+    /// Test hook: makes the next `stage` with `pinned` see the driver refuse page-locked memory.
+    void set_fail_pinned_weights(bool fail);
     size_t arena_bytes(int max_tokens) const;
     /// With `weights` false the region's weights are zeros: an encode then only loads what the product library needs.
     bool attach(void* arena, size_t bytes, int max_tokens, std::string& err, bool weights = true);

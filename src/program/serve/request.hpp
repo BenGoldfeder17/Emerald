@@ -8,7 +8,7 @@ namespace basalt::program::serve {
 class Request {
 public:
     explicit Request(Runtime& runtime) : runtime_(runtime) {}
-    virtual ~Request() = default;
+    virtual ~Request();
     Flow execute();
 
 protected:
@@ -54,7 +54,10 @@ protected:
     /// that continues in a new run (a batch slot, the solo path again) draws what it would have drawn without the move.
     int64_t reply_drawn() const { return req_reply > 0 && req_reply < n ? n - req_reply : 0; }
     std::string req_grammar_text{};   // grammar=<compact ASCII JSON, spaces as \u0020>: the request's grammar (--grammar on)
-    int req_cvec{};
+    uint64_t req_adapter{};        ///< the adapter it runs with (ModelSession::adapter_id)
+    bool req_decode_only{};        ///< adapter applies only during decode (prompts run neutrally on base)
+    bool decode_adapter_on{};      ///< true while req_adapter is active on the session for decode
+    std::optional<ConvCheckpoint> neutral_snap{};   ///< neutral prompt snapshot at n - 1 for decode-only restore
     /// aux=<handle>: a held prompt whose tokens are a second source for prompt lookup
     /// (another spelling of text the conversation holds, or the reply the client expects), indexed at parse.
     std::shared_ptr<const basalt::spec::SuffixDrafter> req_aux{};
@@ -72,6 +75,7 @@ protected:
     std::string pe{};
     bool ids_ok{};
     bool from_text{};
+    uint64_t held_handle{};   ///< the held prompt the ids start with (`#<handle>`; 0: none)
     int64_t n{};
     std::unique_ptr<basalt::program::grammar::Guard> gguard{};
     basalt::program::ScriptGuard script_guard{};
@@ -82,7 +86,7 @@ protected:
     bool bad{};
     std::vector<int32_t> ids32{};
     Clock::time_point r0{};
-    bool want_cvec{};
+    uint64_t want_adapter{};
     int slot_b{};
     bool in_slot{};
     bool slot_swapped{};
@@ -107,7 +111,11 @@ protected:
     int own_slot{};
     basalt::core::ConversationCache::Match parked{};
     std::optional<basalt::core::SavedConversation> incoming{};
-    bool incoming_lent{};   ///< `incoming` is another conversation that shares this prompt's start: it goes back to the cache
+    bool incoming_lent{};   ///< the incoming RAM image goes back to the cache, whatever becomes of this request
+    bool incoming_start_only{};   ///< the prompt shares only a start with it: it is another conversation's
+    /// The matched conversation out of the RAM tier, on loan where the server has several slots or it is another one's.
+    void take_parked(const basalt::core::ConversationCache::Match& match);
+    void return_incoming();
     /// The incoming image's K/V while a disk read has left it in its files (see disk_kv_in_files).
     std::unique_ptr<basalt::core::ConversationKvRead> incoming_kv{};
     bool incoming_cut{};   ///< the session holds only `incoming`'s first in_tokens cells: the KV pool had no room for all
@@ -120,6 +128,7 @@ protected:
     bool in_live{};
     basalt::core::ConversationStore::Match on_disk{};
     bool from_disk{};
+    bool room_admitted_{true};
     Clock::time_point restore_t0{};
     int64_t read_from{};
     /// Where this prompt's read began, also before it gave way: what a read keeps goes by the rows from here.
@@ -164,21 +173,41 @@ protected:
     /// not continue the conversation it found token for token (it resumed from a checkpoint, or read from the start).
     bool turn_anchor{};
     int64_t root_at{};
+    int64_t document_at{-1};
     int64_t media_at{};
     int64_t media_prefix_at{};
     /// The tail checkpoints before the turn's (--prompt-cache-tail, prompt_parts.hpp tail_boundaries), shortest first.
     std::vector<int64_t> tail_at{};
     bool tail_part(int64_t to) const { return std::find(tail_at.begin(), tail_at.end(), to) != tail_at.end(); }
-    /// Those of the root and the picture's edges that the model keeps inside the read, which does not stop there (kept_inside).
+    /// The checkpoints that the model keeps inside the read, which does not stop there (kept_inside): the root, the picture's
+    /// edges, starts that waiting prompts share.
     std::vector<int64_t> keep_at{};
     /// Where the prompt's last picture ends (0: none).
     int64_t pictures_end{};
     /// The model's fewest rows for that (ModelSession::prefill_keep_rows; 0: it stops at every checkpoint).
     virtual int64_t keep_rows() const { return 0; }
-    /// Whether the read stops at `to` with a conversation checkpoint: the root, either edge of the last picture, a tail
-    /// checkpoint, the turn.
+    /// The starts that other held prompts share (Runtime::shared_prompt_cuts), ascending.
+    std::vector<int64_t> shared_at;
+    bool shares_start{};   ///< there is one, also where the read keeps its state on its way (keep_at)
+    /// The read's stops inside its long text parts (stride_stops), ascending.
+    std::vector<int64_t> stride_at{};
+    /// The part being read, between two stops that are no strides.
+    int64_t part_from{};
+    int64_t part_end{};
+    bool stride_checkpoint(int64_t to) const { return std::binary_search(stride_at.begin(), stride_at.end(), to); }
+    /// A checkpoint of the conversation's own: the turn, the root, a document's question, either edge of the last picture.
+    bool named_checkpoint(int64_t to) const {
+        return to == turn_at || to == root_at || to == document_at || to == media_at || to == media_prefix_at;
+    }
+    /// Whether the read stops at `to` to save a conversation checkpoint.
     bool part_checkpoint(int64_t to) const {
-        return to == turn_at || to == root_at || to == media_at || to == media_prefix_at || tail_part(to);
+        return named_checkpoint(to) || tail_part(to) || stride_checkpoint(to) ||
+               std::binary_search(shared_at.begin(), shared_at.end(), to);
+    }
+    /// Whose checkpoint one at `to` is: the root's, a turn end's (the turn, a document's question, a picture's edge), or, where
+    /// none of these is, one inside a message.
+    ConvCheckpoint::Source checkpoint_source(int64_t to) const {
+        return to == root_at ? ConvCheckpoint::kRoot : named_checkpoint(to) ? ConvCheckpoint::kTurnEnd : ConvCheckpoint::kPeriodic;
     }
     int64_t at{};
     int64_t fold_p0{};
@@ -195,6 +224,8 @@ protected:
     bool starts_with(const std::vector<int32_t>& pre, const std::vector<ImgKey>& pre_imgs);
     /// The prompt, with the ids a held conversation wrote standing for the tokens that spell the same bytes.
     void respell_prompt();
+    /// Shifts model-specific media placement entries after respell_prompt() resizes the text before the first image.
+    virtual void shift_media(int64_t) {}
     Flow restore();
     void read_from_disk();
     Flow parse();
@@ -235,11 +266,17 @@ protected:
     virtual bool turn_checkpoint_at_last_token() const { return false; }
     /// The model's tail checkpoint grid for a read of `rows` rows before the turn (ModelSession::tail_checkpoint_grid; 0: none).
     virtual int64_t tail_grid(int64_t rows) const { (void) rows; return 0; }
+    /// The spacing of the checkpoints inside a long prompt part (ModelSession::prompt_checkpoint_rows); 0: none.
+    virtual int64_t prompt_checkpoint_rows() const { return 0; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.
-    /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent).
-    virtual bool cvec_wanted() const { return req_cvec != 0; }
-    /// Switch the loaded vector to `want_cvec` before the prompt is read.
-    virtual void set_cvec() {}
+    /// The adapter this request's prompt and caches key to, 0 when it runs on base or is decode-only.
+    virtual uint64_t adapter_wanted() const { return req_decode_only ? 0 : req_adapter; }
+    /// Tell the session which adapter to run with.
+    virtual void set_adapter(uint64_t id) { (void) id; }
+    /// Snapshot the neutral running state at `to` before enabling a decode-only adapter.
+    virtual bool capture_neutral_snap(int64_t to, ConvCheckpoint& out) { (void) to; (void) out; return false; }
+    /// Restores `neutral_snap` (or falls back to an earlier neutral checkpoint / clears live) and resets adapter to 0.
+    void restore_decode_only_neutral();
     virtual void select_view() {}
     virtual bool slot_draft_in(int) { return true; }
     virtual void drop_stale_reuse() {}

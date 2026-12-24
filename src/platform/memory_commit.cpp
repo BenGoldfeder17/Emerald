@@ -124,9 +124,7 @@ bool can_commit(uint64_t bytes) {
 
 uint64_t free_commit() {
 #if defined(_WIN32)
-    MEMORYSTATUSEX ms{};
-    ms.dwLength = sizeof ms;
-    return GlobalMemoryStatusEx(&ms) ? (uint64_t) ms.ullAvailPageFile : 0;
+    return available_commit().value_or(0);
 #else
     return ~uint64_t{0};
 #endif

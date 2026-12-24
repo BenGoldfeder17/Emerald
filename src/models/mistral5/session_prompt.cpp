@@ -6,15 +6,27 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/platform/refused.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/pass_plan.hpp"
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
 #include <cstring>
+#include <stdexcept>
 
 namespace basalt::models::mistral5 {
 
 namespace {
 constexpr int kStopEvery = 4;   // blocks between looks for a stop inside a pass
+
+struct LiveTick {
+    const model::PrefillCallbacks* callbacks;
+    int rows;
+};
+
+void CUDART_CB report_live(void* arg) {
+    const auto& tick = *static_cast<const LiveTick*>(arg);
+    tick.callbacks->live(tick.rows);
+}
 }
 
 // Up to `rows` rows at pos0 through the prompt path (tokens, picture rows in the places of `images`), as many as a pass of
@@ -23,7 +35,8 @@ constexpr int kStopEvery = 4;   // blocks between looks for a stop inside a pass
 // that hold them: only the DeltaProduct scans part there (Session::gdp), every product runs over the chunk's rows as it
 // would without it, so the read's bits are the same and no expert is copied in again.
 bool Session::prefill_step(const int32_t* tokens, const std::vector<model::PrefillImageSpan>& images, int& rows, int64_t ahead,
-                           int64_t pos0, bool& windows, std::string& err, const Kept& keep_at) {
+                           int64_t pos0, bool& windows, std::string& err, const Kept& keep_at,
+                           const model::PrefillCallbacks& callbacks, int base) {
     static_assert(kKept == PromptPath::kKept && kKept == 2 + kMaxKeep, "kept state count mismatch");
     const int E = g_.n_embd;
     const bool tail = rows <= chunk_from();
@@ -50,11 +63,12 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
     // a pass of S chunks of R rows, run block by block so that each layer's staged experts serve every chunk of it; a
     // chunk's rows, states and caches go as they would one chunk after the other
     const int R = prompt_->chunk_rows();
-    // (where the card had no room for all of them, the passes the rest takes are of one size: a lone last chunk would cost a whole
-    // reading of the experts too)
-    const int chunks = (rows + R - 1) / R, passes = (chunks + prompt_->pass_cap() - 1) / prompt_->pass_cap();
-    int S = std::max(1, (chunks + passes - 1) / passes);
-    if (S > 1 && rows - (S - 1) * R <= kRows) --S;   // a window-sized tail uses the window kernels
+    int S = pass_chunks(rows, R, prompt_->pass_cap(), prompt_->tail_stream_rows(), kRows);   // (a window-sized tail uses the window kernels)
+    if (spilled()) {   // where the card had no room for all of them, the passes the rest takes are of one size: a lone last chunk would
+                       // cost a whole reading of the experts too
+        const int chunks = (rows + R - 1) / R, passes = (chunks + prompt_->pass_cap() - 1) / prompt_->pass_cap();
+        S = pass_chunks(rows, R, std::max(1, (chunks + passes - 1) / passes), 0, kRows);
+    }
     rows = std::min(rows, S * R);
     Work& w = prompt_->work();
     const auto n_of = [&](int s) { return std::min(R, rows - s * R); };
@@ -98,8 +112,32 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
             }
         }
         prompt_->start(S, stream_);
+        // The next block starts after every chunk of the previous block. Count it once,
+        // when the stream gets there, rather than when the host enqueues the work.
+        const size_t blocks = m_.blocks().size();
+        std::vector<LiveTick> ticks(callbacks.live ? blocks : 0);
+        struct Drain {
+            cudaStream_t stream;
+            bool queued = false;
+            ~Drain() { if (queued) cudaStreamSynchronize(stream); }
+        } drain{stream_};   // the callbacks borrow ticks, including on an error path
+        const auto progress = [&](size_t bi) {
+            if (ticks.empty() || !bi || bi % kStopEvery) return;
+            ticks[bi] = {&callbacks, base + (int) ((int64_t) rows * bi / blocks)};
+            if (cudaLaunchHostFunc(stream_, report_live, &ticks[bi]) != cudaSuccess)
+                throw std::runtime_error("cannot enqueue prompt progress");
+            drain.queued = true;
+        };
+        // One chunk goes through the blocks in one call, except where the pass is long enough to be stopped, or to let other
+        // sessions' windows in: with experts on the SSD.
+        const bool whole = S == 1 && !turn_ && !spilled();
+        if (whole) {
+            keep_in(0);
+            body(w, rows, 0, keys_of(pos0 + rows - 1), false, -1, 0, pos0 + rows, progress);
+        }
         bool stopped = false;
-        for (int bi = 0; bi < (int) m_.blocks().size(); ++bi) {
+        for (int bi = 0; !whole && bi < (int) m_.blocks().size(); ++bi) {
+            progress((size_t) bi);
             // The host runs well ahead of the card, so a stop is looked for every few blocks after the card has caught up
             // (it is idle for the time the next launches take). A stopped pass leaves the session stale, as a stop between
             // passes does: nothing continues from it.
@@ -114,7 +152,7 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
                 prompt_->use(s);
                 prompt_->hold(s + 1 < S);
                 keep_in(s);
-                body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi);
+                body(w, n_of(s), 0, keys_of(at(s) + n_of(s) - 1), false, bi, 0, at(s) + n_of(s));
                 // (a pass that reads its experts by use has let them write while the SSD read, and does so again a layer on)
                 if (cut_ || (!prompt_->reads_by_use() && !let_others())) {
                     stopped = true;
@@ -136,8 +174,10 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
             const int n = n_of(s);
             const int64_t p0 = at(s);
             const int32_t* tk = tokens + (size_t) s * R;
-            const StreamRead read{m_.readout(), m_.output_norm(), w.hn, nullptr};
-            stream_step(w.streams, nullptr, nullptr, nullptr, nullptr, g_.max_forget, &read, 1, g_.rms_eps, n, E, stream_);
+            if (!whole) {
+                const StreamRead read{m_.readout(), m_.output_norm(), w.hn, nullptr};
+                stream_step(w.streams, nullptr, nullptr, nullptr, nullptr, g_.max_forget, &read, 1, g_.rms_eps, n, E, stream_);
+            }
             for (const Point& p : points) {
                 if (s != p.chunk) continue;
                 if (m_.mtp())
@@ -167,7 +207,10 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
 }
 
 // The prompt path's room back to the tier, before windows decode; not for the windows inside a read (let_others).
-bool Session::prompt_end(std::string& err) { return prompt_->aside || prompt_->end(stream_, err); }
+bool Session::prompt_end(std::string& err) {
+    if (m_.tp2()) return tp_prompt_->end(err);
+    return prompt_->aside || prompt_->end(stream_, err);
+}
 
 bool Session::steps_aside() const {
     const core::ExpertTier* t = m_.tier();
@@ -192,7 +235,7 @@ bool Session::let_others() {
 // The rows from which a read runs as a chunk rather than windows (prompt_plan.hpp).
 int Session::chunk_from() const {
     static_assert(window_read_rows(false, false) == 2 * kRows);
-    return window_read_rows(m_.experts()->off_card(), spilled());
+    return window_read_rows(m_.experts_off(), spilled());
 }
 
 bool Session::spilled() const { return m_.tier() && m_.tier()->spill().experts > 0; }
@@ -219,6 +262,7 @@ int Session::sweep_rows() const {
 // With experts on the SSD also what a read of several chunks lacks to run them all in one pass: an idle conversation holds 200 MiB
 // and more, and with three of them a read of 62,000 rows took four readings of the experts where two do.
 uint64_t Session::prompt_room_wanted(int64_t tokens) {
+    if (m_.tp2()) return 0;   // the tensor pair's prompt borrows from its expert store as it begins
     if (tokens <= chunk_from() || prompt_->began()) return 0;
     size_t free_b = 0, total_b = 0;
     if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
@@ -240,6 +284,12 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     if (model::Result b = ensured(r.pos + r.n_tokens); !b.ok()) return b;
     std::string err;
     stale_ = true;   // until the rows are in (an error or an exception leaves it set)
+    cells_valid_ = std::min(cells_valid_, r.pos);
+    if (m_.tp2()) {
+        if (r.n_images > 0) return {model::Status::NotImplemented, "mistral5: --gpu-mode tensor reads no picture rows"};
+        if (!prefill_tp2(r, err)) return {model::Status::Error, "mistral5: " + err};
+        return {};
+    }
     struct CallScope {
         const std::function<bool()>*& stop;
         const std::function<model::OthersTurn(bool)>*& turn;
@@ -280,6 +330,10 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     };
     // the rows up to the read's next stop, which its parts take on one open path (beside other slots their windows close it)
     const int64_t ahead = r.others || r.rows_after < 0 ? 0 : r.n_tokens + r.rows_after;
+    // a short last piece past the window tail rides in the read's last pass as one more chunk (PromptPath::ride); with experts on the
+    // SSD the pass's own chunks are short, and take it
+    const int last = r.n_tokens % PromptPath::kMaxChunk;
+    prompt_->ride(!spilled() && r.n_tokens > last && last > chunk_from() && last <= PromptPath::kTailRides ? last : 0);
     for (int t0 = 0; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
         const int64_t at = r.pos + t0;
@@ -289,20 +343,31 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         // Keep a short final read on the same window kernels as a single-chunk pass.
         const int tail = left % PromptPath::kMaxChunk;
         const int bulk = left > tail && tail <= chunk_from() ? left - tail : left;
-        const int chunks = (bulk + PromptPath::kMaxChunk - 1) / PromptPath::kMaxChunk;
+        // the short last piece rides in the last pass, so it is not spread as a chunk of its own
+        const int rem = bulk % PromptPath::kMaxChunk;
+        const int ride = bulk > rem && rem > 0 && rem <= prompt_->tail_ride() ? rem : 0;
+        const int chunks = (bulk - ride + PromptPath::kMaxChunk - 1) / PromptPath::kMaxChunk;
         const int passes_left = (chunks + prompt_->pass_limit() - 1) / prompt_->pass_limit();
         // with experts on the SSD all that is left: a pass takes what its chunks hold, a sweep's rows, and windows a short rest
-        int n = spilled() ? left : std::min(bulk, (chunks + passes_left - 1) / passes_left * PromptPath::kMaxChunk);
+        int n = spilled() ? left : std::min(bulk, (chunks + passes_left - 1) / passes_left * PromptPath::kMaxChunk + (passes_left == 1 ? ride : 0));
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
         if (t0 > 0 && !let_others()) break;
         const bool as_windows = windows || n <= chunk_from();
         if (as_windows && t0 > 0) keep_edge(at);
-        if (!prefill_step(ids.data() + t0, images, n, ahead - t0, at, windows, err, keep_at))
+        if (!prefill_step(ids.data() + t0, images, n, ahead - t0, at, windows, err, keep_at, r, t0))
             return {model::Status::Error, "mistral5: " + err};
         if (n == 0) break;   // a stop inside the pass: its rows are not in
         hist_.insert(hist_.end(), ids.begin() + t0, ids.begin() + t0 + n);
         t0 += n;
         done = t0;
+        // A full pass has settled the recurrent state and left the last row for the next MTP input.
+        // Windows still owe rows, and the final boundary already has the caller's own checkpoint.
+        if (r.checkpoint && !windows && n > kRows && t0 < r.n_tokens && win_rows_ == 0 &&
+            win_pos_ == r.pos + t0 && (!m_.mtp() || mtp_next_ == win_pos_ - 1)) {
+            core::RunningState st;
+            running_view(st);
+            if (!r.checkpoint(win_pos_, st, err)) return {model::Status::Error, "mistral5: " + err};
+        }
         if (r.progress && (n > kRows || t0 % (64 * kRows) == 0 || t0 == r.n_tokens)) {
             cudaStreamSynchronize(stream_);
             r.progress(t0);
@@ -314,7 +379,10 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     }
     head_rows_ = 0;
     if (core::stream_sync(stream_, lazy_prompt_, 5000.0) != cudaSuccess) return {model::Status::Error, "mistral5: the prompt failed"};
-    if (done == r.n_tokens) stale_ = false;
+    if (done == r.n_tokens) {
+        stale_ = false;
+        cells_valid_ = r.pos + done;
+    }
     return {};
 }
 
@@ -341,42 +409,59 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
             std::memcpy(o + i, &u, 4);
         }
     }
-    // the encoder's buffers: what the card has free above the tier's floor, else slots the tier lends for the encode
-    // and maps again after it (idea from #3055 by fortun8te)
+    // the encoder's buffers: what the card has free above the tier's floor, else slots the tier lends (copies) or
+    // grown ext slots it shrinks (homes) for the encode and restores after it (idea from #3055 by fortun8te)
     std::string err;
     core::ExpertTier* tier = m_.tier();
     const uint64_t room = enc.region_bytes();
     size_t free_b = 0, total_b = 0;
     if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) (void) cudaGetLastError();
-    const bool lend = tier && free_b < tier->free_floor() + room;
     if (!enc.ready(err)) return {model::Status::Error, "mistral5: " + err};   // the weights are read before slots are lent
-    if (lend) {
+    // During an external loan the reserved bytes may already be in use. Pay for the
+    // encoder from the remaining copies and return only the segments it closed.
+    const int64_t boundary = tier && m_.vram_loan() ? tier->mapped_base() : -1;
+    const bool borrow = tier && (boundary >= 0 || free_b < tier->free_floor() + room);
+    if (borrow) {
         if (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) ||
             cudaStreamSynchronize(stream_) != cudaSuccess)
             return {model::Status::Error, "mistral5: " + (err.empty() ? std::string("the session stream failed") : err)};
         tier->settle();
-        if (!tier->lend(room))
+        if (tier->partial_lend()) {
+            if (!(boundary >= 0 ? tier->lend_bytes(room) : tier->lend(room)))
+                return {model::Status::Error, "mistral5: no room on the card for the image encoder (" + std::to_string(room >> 20) +
+                                                  " MiB)"};
+        } else if (tier->main_card_homes() > 0) {
+            tier->shrink();
+        } else {
+            tier->lend_all();
+        }
+        tier->settle();
+        const auto status = core::gpu_mem_info(&free_b, &total_b);
+        const uint64_t required = room + (boundary >= 0 ? 0 : tier->free_floor());
+        if (status != cudaSuccess || free_b < required) {
+            if (status != cudaSuccess) (void) cudaGetLastError();
+            if (!prompt_->restore_tier(stream_, err, boundary)) return {model::Status::Error, "mistral5: " + err};
+            if (status != cudaSuccess) return {model::Status::Error, "mistral5: cannot query free memory for the image encoder"};
             return {model::Status::Error, "mistral5: no room on the card for the image encoder (" + std::to_string(room >> 20) +
-                                              " MiB)"};
+                                              " MiB, " + std::to_string(free_b >> 20) + " MiB free)"};
+        }
     }
+    grid = {};
     bool encoded = false;   // (the slots come back whichever way the encode ends)
-    if (!platform::with_host_memory([&] { encoded = enc.encode(data, bytes, brk.data(), end.data(), rows, n_rows, err); }))
+    if (!platform::with_host_memory([&] { encoded = enc.encode(data, bytes, brk.data(), end.data(), rows, n_rows, grid.w, grid.h, err); }))
         err = "the host refused an allocation for the picture";
-    if (lend) {
+    if (borrow) {
         std::string rerr;
-        if (!tier->reclaim(rerr, true)) return {model::Status::Error, "mistral5: " + rerr};
-        tier->grow();
-        if (!m_.experts()->prompt_begin(stream_, rerr) || cudaStreamSynchronize(stream_) != cudaSuccess)
-            return {model::Status::Error, "mistral5: " + rerr};
+        if (!prompt_->restore_tier(stream_, rerr, boundary)) return {model::Status::Error, "mistral5: " + rerr};
     }
     if (!encoded) return {model::Status::Error, "mistral5: " + err};
-    grid = {};
     return {};
 }
 
 // A picture's rows read by themselves (the server reads them with the text around them: prefill_mixed_images).
 model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid,
                                           const model::PrefillCallbacks& cb) {
+    if (m_.tp2()) return {model::Status::NotImplemented, "mistral5: --gpu-mode tensor reads no picture rows"};
     if (n_rows < 1) return {model::Status::Error, "mistral5: a picture of no rows"};
     const std::vector<int32_t> ids((size_t) n_rows, g_.img_token);
     const model::PrefillImageSpan span{pos, rows, n_rows, grid};

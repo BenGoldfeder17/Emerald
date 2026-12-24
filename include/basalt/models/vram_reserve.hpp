@@ -53,7 +53,7 @@ inline constexpr VramReserveDefault kInkling2Reserve = {
 
 inline constexpr VramReserveDefault kMuseglimmerReserve = {
     "museglimmer", 1024, 1024,
-    "the card's spare: the graphs and scratch allocated after the plan",
+    "the card's spare: the graphs and scratch allocated after the plan, and the vision modules' load",
     "1 GiB on Gemma 4, Inkling-2-Mini, Muse Glimmer 1.5 and Cascade-3"};
 
 inline constexpr VramReserveDefault kNemotronhReserve = {

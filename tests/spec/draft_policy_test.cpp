@@ -29,7 +29,8 @@
 //      after a rewrite cost what they cost alone, and a rewrite after failing copies takes wide windows at once;
 //  20. a rewrite whose narrow windows pay does not stay in them: the wide window, whose cost is only guessed from the narrow
 //      ones, is tried;
-//  21. requests at once do not teach each other, and what they measure of the machine is for all of them.
+//  21. requests at once do not teach each other, and what they measure of the machine is for all of them;
+//  22. a series (kSeries) has a class of its own: it takes the wide window at once, and gives it up when it breaks.
 #include "basalt/spec/draft_policy.hpp"
 
 #include <cmath>
@@ -198,6 +199,27 @@ int run_draft_policy_test() {
         const float sure[7] = {0.99f, 0.99f, 0.99f, 0.99f, 0.99f, 0.99f, 0.99f};
         check(!p.choose_window(sure, 7, 5, 4).lookup, "drafter vs lookup: a failing short copy loses to sure drafts");
     }
+    {   // The cost of a second row is 0.35. Both near ties are inside the 1.5% rate band.
+        OneRequest p(DraftPolicy::kMaxT, 0.03, true, 1.0, true);
+        DraftPolicy ordinary(DraftPolicy::kMaxT), fixed(DraftPolicy::kMaxT, 0.03, false, 1.0, true);
+        const float below = 0.34f, above = 0.36f, weak = 0.30f, strong = 0.69f;
+        for (int i = 0; i < 7; ++i) p.observe_cost(2, 1.35);
+        check(p.window(&below, 1) == 1, "no width preference during warmup");
+        p.observe_cost(2, 1.35);
+        for (int i = 0; i < 8; ++i) {
+            ordinary.observe_cost(2, 1.35);
+            fixed.observe_cost(2, 1.35);
+        }
+        check(ordinary.window(&below, 1) == 1 && fixed.window(&below, 1) == 1, "ordinary and untimed policies keep the best rate");
+        check(p.window(&below, 1) == 2 && p.may_verify(&below, 0, 1), "near tie keeps the second row and allows its draft");
+        check(p.window(&weak, 1) == 1 && !p.may_verify(&weak, 0, 1), "a clear loss still drops the second row");
+        // Lookup expects 1.75 tokens. It beats 1.69 by the 3% margin only at the unadjusted neural rate.
+        check(p.choose_window(&strong, 1, 1, 4).lookup, "lookup competes against the unadjusted rate");
+        p.observe_cost(1, 1.0);
+        check(p.window(&above, 1) == 1 && !p.may_verify(&above, 0, 1), "near tie keeps a single row and stops early");
+        p.observe_cost(1, 0.0);
+        check(p.window(&above, 1) == 1, "a round without a timing teaches nothing and keeps the preference");
+    }
     {   // may_verify: a draft it rules out is in no window of any later chances, and stopping there keeps the window
         std::mt19937 rng(11);
         std::uniform_real_distribution<float> u(0.0f, 1.0f);
@@ -324,7 +346,7 @@ int run_draft_policy_test() {
         check(d == 50, "untimed: always drafts");
     }
     {
-        DraftPolicy full(DraftPolicy::kMaxT);
+        OneRequest full(DraftPolicy::kMaxT);
         DraftPolicy mixed(DraftPolicy::kMaxT, 0.03, true, 0.2);
         bool mono_full = true, mono_mixed = true;
         for (int t = 1; t <= DraftPolicy::kMaxT; ++t) {
@@ -335,6 +357,9 @@ int run_draft_policy_test() {
         check(mono_full && mono_mixed, "kShape covers 1..kMaxT with finite strictly increasing costs");
         const float zero[20] = {};
         check(full.window(zero, 20) == 1, "zero-acceptance drafts do not pick t >= 17");
+        const double cost = full.cost_ms(DraftPolicy::kMaxT);
+        full.observe(true, DraftPolicy::kMaxT + 32, DraftPolicy::kMaxT + 31, DraftPolicy::kSeries, 100.0);
+        check(full.cost_ms(DraftPolicy::kMaxT) == cost, "a wider series leaves the calibrated costs alone");
         full.observe_cost(17, 40.0);
         bool finite_after = true;
         for (int t = 1; t <= DraftPolicy::kMaxT; ++t)
@@ -420,6 +445,20 @@ int run_draft_policy_test() {
         const double before = p.cost_ms(40);
         for (int i = 0; i < 20; ++i) p.observe(true, 40, 39, 32, 2.0 * wide_cost(40), file);
         check(p.cost_ms(40) > 1.2 * before, "what one request measures of the machine is for all of them");
+    }
+    {   // 22. a series beside sure drafts, as Qwen4 writes a table; the copies of the row before fail at every counter
+        DraftPolicy p = measured();
+        DraftPolicy::LookupTrust table;
+        const float ch[4] = {0.99f, 0.99f, 0.99f, 0.99f};
+        for (int i = 0; i < 40; ++i) p.observe(true, 16, 2, 16, wide_cost(16), table);
+        const DraftPolicy::Pick first = p.choose_window(ch, 4, 63, DraftPolicy::kSeries, table);
+        check(first.lookup && first.t >= 40, "a series takes a wide window whatever short copies earned");
+        for (int i = 0; i < 2; ++i) p.observe(true, 48, 47, DraftPolicy::kSeries, wide_cost(48), table);
+        check(p.choose_window(ch, 4, 63, DraftPolicy::kSeries, table).t == 64, "and all of it once it has held");
+        for (int i = 0; i < 3; ++i) p.observe(true, 64, 0, DraftPolicy::kSeries, wide_cost(64), table);
+        const DraftPolicy::Pick after = p.choose_window(ch, 4, 63, DraftPolicy::kSeries, table);
+        check(!after.lookup || after.t < 32, "a series that keeps breaking takes no wide window");
+        check(DraftPolicy::lookup_rate(16, table) < 0.8 && DraftPolicy::lookup_rate(40, table) > 0.9, "and copies keep their own rates");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;

@@ -2,8 +2,11 @@
 // rows committed at once, its drafts from the drafter's store of the slot, its cells, state and prompt reads.
 #include "basalt/core/diag.hpp"
 #include "basalt/log.hpp"
+#include "basalt/models/qwen4exp/decode/series.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "session.hpp"
+#include "slot_read.hpp"
+#include "../load/window_rows.hpp"
 #include <utility>
 #include <vector>
 
@@ -11,6 +14,8 @@ namespace basalt::models::qwen4exp::serve {
 
 using basalt::model::Result;
 using basalt::model::Status;
+using basalt::models::qwen4exp::generate::round_draft_rows;
+using basalt::models::qwen4exp::generate::window_pack_rows;
 
 namespace {
 // stable insertion sort for the few slots a window holds
@@ -59,16 +64,20 @@ void Session::reset() {
 // a start without slots (a KV format whose windows cannot batch) runs the verifier's solo windows: no batch rows
 // A window of more rows than the device-planned expert tail holds plans its experts on the host, which costs a round more
 // than its drafts return: drafts fill a round up to the device-planned rows, past them a slot takes one row.
+// One window packs at most batch_rows() of them (the tail's rows), so a round of more slots than that runs several windows:
+// the round's rows are not held to batch_rows() here.
 // With every expert resident (the zero-doorbell graph) no row is host-planned: drafts fill the whole window, and slots whose
 // whole draft windows fill two windows or more run as that many full windows a round (a window reads every expert once,
 // so a draft row it holds costs little; one window would cut each slot to a few rows).
 int Session::round_rows(int slots) const {
     if (e_.ver.zero_doorbell()) {
-        const int b = batch_rows(), want = slots * max_window();
+        // Budget for lookup proposals up to the per-segment limit. The planner packs only the
+        // rows actually proposed, so a neural-only round still uses the drafter's block width.
+        const int b = batch_rows(), want = slots * std::min(max_lookup_window(), basalt::kernels::kSegMaxT);
         return b > 0 && want >= 2 * b ? want / b * b : b;
     }
-    const int dm = e_.ver.dm_rows() > 0 ? e_.ver.dm_rows() : basalt::kernels::kVerifyHostPlanRows;
-    return std::min(batch_rows(), std::max(slots, dm));
+    const int packed = batch_rows();
+    return packed > 0 ? round_draft_rows(slots, e_.ver.dm_rows(), e_.ver.max_t()) : 0;
 }
 
 // the batch windows' bucketed row counts captured at the start (Verifier::batch_graph_bucket): trim speculative
@@ -91,10 +100,12 @@ std::pair<int, int> Session::routed_experts() const {
     return e_.g.dense() ? std::pair<int, int>{0, 0} : std::pair<int, int>{(int) e_.g.n_expert, (int) e_.g.n_expert_used};
 }
 
-// a round packs a window whose experts the host plans to at most kVerifyHostMaxT rows
+// a round packs a window to the rows its experts are planned the same way at: the whole window with every expert resident,
+// the device-planned tail's rows while some are out (a wider window would plan on the host, and its rows differ), and at
+// most kVerifyHostMaxT rows when no tail is built (every window is host-planned)
 int Session::batch_rows() const {
     if (e_.solo() || e_.turns) return 0;
-    return std::min(e_.ver.zero_doorbell() ? basalt::kernels::kVerifyMaxT : basalt::kernels::kVerifyHostMaxT, e_.ver.max_t());
+    return window_pack_rows(e_.ver.zero_doorbell(), e_.ver.dm_rows(), e_.ver.max_t());
 }
 // a window holds up to the verifier's rows in either mode: experts leaving VRAM between a window's packing and its run turn
 // it into a host-planned one, whose tables hold as many rows (expert_dispatch.cpp's kMaxWindowRows)
@@ -118,14 +129,50 @@ int Session::widest_window() const {
                ? max_window()
                : std::max(max_window(), std::min({e_.S, basalt::kernels::kVerifySegMaxT, e_.ver.solo_max_t()}));
 }
-int Session::lone_window() const { return e_.solo_holds(b_) ? widest_window() : max_window(); }
+int Session::lone_window() const { return e_.solo_holds(b_) && e_.adapter_of(b_) < 0 ? widest_window() : max_window(); }
+
+// A request's storage and the lookup policy are sized for the widest window its slot may ever take; window_limit and
+// lone_window hold a round to what the slot can run now.
+int Session::max_lookup_window() const { return widest_window(); }
+
+// A full lone window of copied tokens the model agreed with is followed by the next one: the block's draft in between would go
+// unused.  Not with the MTP, whose store takes every window's rows as it drafts.
+bool Session::skip_draft_for_series(int rows) const {
+    return e_.df_on && !e_.mtp_on && rows > max_window() && rows == max_lookup_window();
+}
+
+bool Session::draws_drafts() const { return e_.df_on && basalt::core::exp_flag("df2_draw_temp", 0.4) > 0.0; }
+
+int Session::solo_series_rows(const SeriesHistory& h) const {
+    if (!e_.ver.series_rows() || !h.solo_windows) return 0;
+    if (!e_.solo_holds(b_) || e_.adapter_of(b_) >= 0) return 0;
+    // A shared round breaks the solo run. A short tail cannot amortize another graph.
+    const bool peer = e_.peer.valid();
+    if ((!peer || h.solo_windows != h.windows) && !series::ready(h.solo_windows, h.offered, h.accepted)) return 0;
+    if (e_.batch_adapt && e_.o.adapt_every > 0) {
+        // Count only earlier requests for a peer. Widening partway through the initial tier
+        // placement leaves fewer ranking rounds for the next request. A single card instead
+        // learns each request's own working set over its consecutive solo windows.
+        const int64_t rounds = peer ? prior_rounds_ : h.solo_windows / e_.o.adapt_every;
+        const int64_t off_gpu = e_.g.n_layers * e_.g.n_expert - e_.gpu_slots();
+        if (!series::cache_ready(rounds, off_gpu, e_.o.adapt_swaps)) return 0;
+    }
+    return e_.ver.series_rows();
+}
+
 // The rows past the ones a spilled card's solo windows took (Verifier::spilled_solo_rows) are for a card whose experts are
 // all resident: while some are out of VRAM a wider window would plan its experts on the host, so the next window keeps
 // to those rows.  (A window sized just before experts left still runs: Engine::solo_window brings the loan home first.)
+// A slot whose solo graphs are not bound (its first window, a set that found no room, an adapter's rows) runs its window as a
+// batch segment, which holds kSegMaxT rows: it takes no more.
 int Session::window_limit(int64_t) const {
+    const int widest = widest_window();
+    if (!e_.solo() && widest > basalt::kernels::kSegMaxT && (!e_.solo_holds(b_) || e_.adapter_of(b_) >= 0))
+        return basalt::kernels::kSegMaxT;
     const int most = e_.ver.spilled_solo_rows();
-    return most > 0 && !e_.ver.zero_doorbell() && widest_window() > most ? most : 0;
+    return most > 0 && !e_.ver.zero_doorbell() && widest > most ? most : 0;
 }
+
 // fold short prompts (<= kWindowReadMax) into batched decode windows when dflash2 handles the drafter context in
 // decode_kept (mtp/dmtp require slot_read's prefill/begin_request path; solo, turns and --short-read 0 stay on slot_read)
 int Session::prompt_fold_window() const {
@@ -141,7 +188,11 @@ cudaStream_t Session::batch_stream() const { return e_.ver.stream(); }
 bool Session::batch_reserve(const basalt::model::DecodeRequest& r, std::string& err) {
     if (r.pos == 0) clear_drawn();
     if (!e_.commit_settle(err)) return false;
-    return r.pos > 0 || e_.zero_slot(b_, err);
+    const Result cr = r.pos > 0 ? e_.privatize_slot(b_, r.pos) : e_.zero_slot(b_, r.n_tokens);
+    if (!cr.ok()) { err = cr.message; return false; }
+    const Result br = e_.ensure_slot_backed(b_, r.pos + r.n_tokens);
+    if (!br.ok()) { err = br.message; return false; }
+    return true;
 }
 
 bool Session::batch_forward(const basalt::model::BatchView& v, std::string& err) {
@@ -166,6 +217,7 @@ void Session::batch_take(const basalt::model::BatchView& v, int i) {
 // (the two last terms) starts from a command, which drains the pipeline first. On a split, a prompt read is one part on
 // the serving thread.
 bool Session::batch_stage0_capable() const {
+    if (e_.adapter_of(b_) >= 0) return false;   // the pipeline's graphs are the base model's
     if (!e_.pipe_batch_on || e_.n_stages != 2 || (!e_.mtp_on && !e_.df_on) || e_.dm_on || e_.turns) return false;
     if (e_.o.diag_batch_check) return e_.ver.zero_doorbell() && e_.stage_ver(1).zero_doorbell();   // the batch check's staged passes
     // (the held flag first: while a prompt chunk reads beside the rounds, its thread writes reading_claims)
@@ -239,11 +291,13 @@ Result Session::decode_window(const basalt::model::DecodeRequest& r) {
     // window a segment holds, never into the segmented kernels.  Only where a lone window is wider than a segment at
     // all: elsewhere (no neural drafter, where max_window() is 1 and a short prompt part still reads in windows of
     // read_window_rows) every window takes the batch path it always took.
-    if (widest_window() > max_window() && r.n_tokens > max_window())
+    if (r.n_tokens > basalt::kernels::kSegMaxT || (widest_window() > max_window() && r.n_tokens > max_window()))
         return {Status::Refused, "qwen4exp: a lone window wider than a batch segment needs the solo path"};
     if (e_.turns) return {Status::Error, "qwen4exp: the slot's solo windows could not start (no room for their graphs?)"};
     if (r.pos == 0 && !e_.commit_settle(err)) return {Status::Error, err};
-    if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
+    if (r.pos == 0) { if (const Result zr = e_.zero_slot(b_, r.n_tokens); !zr.ok()) return zr; }
+    if (r.pos > 0) { if (const Result pr = e_.privatize_slot(b_, r.pos); !pr.ok()) return pr; }
+    if (const Result br = e_.ensure_slot_backed(b_, r.pos + r.n_tokens); !br.ok()) return br;
     if (!e_.slot_windows(&self, &r, 1, err)) return {Status::Error, err};
     if (r.row_tokens != nullptr) std::copy(e_.chain(0).out, e_.chain(0).out + r.n_tokens, r.row_tokens);
     if (r.next_token != nullptr) *r.next_token = e_.chain(0).out[r.n_tokens - 1];
@@ -655,6 +709,12 @@ void Session::kv_trim(int64_t positions) {
 
 std::string Session::kv_pool_line() const { return e_.kv_line(b_); }
 
+int Session::kv_fits_after(int64_t positions, const ModelSession& freed) {
+    const auto* other = dynamic_cast<const Session*>(&freed);
+    if (!other || &other->e_ != &e_) return -1;
+    return e_.slot_kv_fits_after(b_, positions, other->b_);
+}
+
 std::vector<Session::CardKv> Session::kv_by_card() const { return e_.slot_kv_by_card(b_); }
 
 std::vector<Session::CardKv> Session::kv_unmapped_by_card() const { return e_.kv_unmapped_by_card(); }
@@ -685,9 +745,7 @@ Result Session::tail_state(int64_t pos, basalt::core::RunningState& s) {
 
 Result Session::running_restored(int64_t pos, const uint8_t* head) {
     clear_drawn();
-    std::string err;
-    if (!e_.slot_running_restored(b_, pos, head, err)) return {Status::Error, err};
-    return {};
+    return e_.slot_running_restored(b_, pos, head);
 }
 
 size_t Session::cells_bytes(int64_t positions) const { return e_.slot_cells_bytes(b_, positions); }
@@ -698,6 +756,21 @@ size_t Session::cells_capture_bytes(int64_t positions, const basalt::core::Conve
     size_t i = 0;
     for (size_t k = 0; k <= e_.stages.size(); ++k) {
         const auto& u = e_.stage_state(k, b_);
+        for (int64_t j = 0; j < u.qsa_alloc; ++j, ++i) {
+            if (i >= reuse->kv.size()) return SIZE_MAX;
+            const auto& st = u.qsa_states[u.qsa_ord0 + j];
+            size_t peak = 0;
+            std::string err;
+            if (!basalt::core::conversation_kv_capture_bytes(reuse->kv[i], st, e_.g, positions, true, peak, err, reuse->unchanged_tokens > 0))
+                return SIZE_MAX;
+            const size_t fresh = basalt::core::conversation_kv_bytes(st, e_.g, positions, true);
+            const size_t extra = peak > fresh ? peak - fresh : 0;
+            if (extra > SIZE_MAX - bytes) return SIZE_MAX;
+            bytes += extra;
+        }
+    }
+    if (e_.tp.active) {
+        const auto& u = e_.tp_slot_state(b_);
         for (int64_t j = 0; j < u.qsa_alloc; ++j, ++i) {
             if (i >= reuse->kv.size()) return SIZE_MAX;
             const auto& st = u.qsa_states[u.qsa_ord0 + j];
@@ -745,15 +818,10 @@ Result Session::save_reusing_cells(std::vector<basalt::core::ConversationKv>& kv
 
 Result Session::restore_cells(const std::vector<basalt::core::ConversationKv>& kv, int64_t positions) {
     clear_drawn();
-    std::string err;
-    bool refused = false;
-    if (!e_.slot_restore_cells(b_, kv, positions, err, refused)) return {refused ? Status::Refused : Status::Error, err};
-    return {};
+    return e_.slot_restore_cells(b_, kv, positions);
 }
 
-bool Session::copies_cells() const {
-    return e_.o.batch > 1 && (!e_.draft_cells() || e_.batch_spec);
-}
+bool Session::copies_cells() const { return e_.o.batch > 1 && (!e_.draft_cells() || e_.batch_spec); }
 
 bool Session::can_copy_cells_from(const basalt::model::ModelSession& from, int64_t positions) const {
     const auto* f = dynamic_cast<const Session*>(&from);
@@ -765,13 +833,11 @@ Result Session::copy_cells_from(basalt::model::ModelSession& from, int64_t posit
     clear_drawn();
     const Session* f = dynamic_cast<const Session*>(&from);
     if (f == nullptr || &f->e_ != &e_) return {Status::Error, "cells copy only from another slot of this engine"};
-    std::string err;
-    if (!e_.slot_copy_cells(f->b_, b_, positions, err)) return {Status::Error, err};
-    return {};
+    return e_.slot_copy_cells(f->b_, b_, positions);
 }
 
 int64_t Session::idle_copy_limit() const {
-    if (!copies_cells() || e_.multi_gpu || !e_.stages.empty() || e_.df_on || e_.dm_on || e_.peer.valid() ||
+    if (!copies_cells() || e_.multi_gpu || e_.tp.active || !e_.stages.empty() || e_.df_on || e_.dm_on || e_.peer.valid() ||
         !e_.xpeers.empty() || !e_.batch_spec || !e_.mtp_on || e_.o.kv != "int8") return 0;
     return e_.o.short_read;
 }
@@ -804,8 +870,8 @@ Result Session::copy_idle_end(basalt::model::ModelSession& from, int64_t positio
     return r;
 }
 
-// a layer split's later stages hold cells these do not reach
-bool Session::streams_cells() const { return e_.n_stages <= 1; }
+// a layer split's later stages or TP=2 rank 1 hold cells these do not reach
+bool Session::streams_cells() const { return e_.n_stages <= 1 && !e_.tp.active; }
 
 Result Session::cells_source(std::vector<basalt::core::ConversationKvSource>& kv, int64_t positions) {
     std::string err;
@@ -817,11 +883,8 @@ Result Session::cells_source(std::vector<basalt::core::ConversationKvSource>& kv
 Result Session::restore_cells_read(const std::vector<basalt::core::ConversationKv>& shapes,
                                       basalt::core::ConversationKvRead& kv, int64_t positions) {
     clear_drawn();
-    std::string err;
     if (!streams_cells()) return {Status::NotImplemented, "a layer split's cells are copied"};
-    bool refused = false;
-    if (!e_.slot_restore_cells_read(b_, shapes, kv, positions, err, refused)) return {refused ? Status::Refused : Status::Error, err};
-    return {};
+    return e_.slot_restore_cells_read(b_, shapes, kv, positions);
 }
 
 Result Session::set_history(const int32_t* tokens, int64_t n) {
@@ -860,6 +923,24 @@ int Session::prefill_alone_rows() const {
     return kAloneRows;
 }
 
+// --prompt-cache-every.  One card keeps the running states at those points on the read's way (kept.cpp): the read is not cut
+// there, so its text is that of a read without them.  With a peer card the read stops at them, where the cache holds every
+// expert: a shorter part costs little there. Else each chunk streams the experts it routes, and a read across cards overlaps its
+// chunks: both stay one part.
+int64_t Session::prompt_checkpoint_rows() const {
+    if (!e_.peer.valid() && e_.xpeers.empty()) return 0;
+    if (!e_.stages.empty() || e_.split_ready || e_.xcache.slots() < e_.g.n_layers * e_.g.n_expert) return 0;
+    return std::max<int64_t>(e_.o.prompt_cache_every, 0);
+}
+
+// Gate mid-prompt shared-prefix cuts to full expert residency so short tails do not switch routed experts to CPU/MMQ.
+bool Session::shares_prompt_prefixes() const {
+    if (e_.g.n_expert <= 0 || e_.tp.active) return true;
+    const int64_t experts = e_.g.n_layers * e_.g.n_expert;
+    return !e_.split_ready && ((int64_t) e_.host_res.size() == experts ? experts_home(e_.host_res, 0, experts)
+        : (e_.stages.empty() && e_.xcache.slots() >= experts && e_.xcache.resident() >= experts));
+}
+
 // Positions [pos, pos + n) read into the slot, on the main card (or across the cards): the prompt path's buffers are
 // lent from the expert cache for the part and stay lent until end_prompt, while the read goes on in more parts.
 Result Session::prefill_chunk(const basalt::model::PrefillRequest& r) {
@@ -868,7 +949,7 @@ Result Session::prefill_chunk(const basalt::model::PrefillRequest& r) {
     // any read that is not beside a round settles the last window's commit first: on a layer split the later stages commit at
     // the settle, and a commit that lands after a read writes the old window into the slot's state (at position 0 it zeroes it)
     if (!r.beside && !e_.commit_settle(err)) return {Status::Error, err};
-    if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
+    if (r.pos == 0) { if (const Result zr = e_.zero_slot(b_, read_positions(0, r.n_tokens, r.total_tokens)); !zr.ok()) return zr; }
     if (!reading_ && !e_.drive.d.usage.empty() && e_.stages.empty()) e_.sp.route_hist_reset();   // counts this prompt's routing for the usage seed
     reading_ = true;
     const int64_t stopped = e_.slot_read(b_, r, err, this);
@@ -889,6 +970,7 @@ Result Session::prefill_chunk(const basalt::model::PrefillRequest& r) {
 }
 
 void Session::end_prompt() {
+    prior_rounds_ = e_.ba_rounds;
     if (!reading_) return;
     reading_ = false;
     std::string err;
@@ -901,7 +983,7 @@ void Session::end_prompt() {
     // a request decoded alone starts its adaptation from the experts its own prompt routed to
     if (!hist.empty() && e_.slots_running_ <= 1)
         seed_usage_from_prompt(e_.drive.d.usage, hist, hist_tokens, e_.host_res, e_.loan_return_.state.protected_experts,
-                               e_.g.n_expert, e_.peer, e_.drive.d.usage_weight);
+                               e_.g.n_expert, e_.peer, e_.drive.d.layer_weight);
 }
 
 Result Session::round_begin(int running) {
@@ -937,6 +1019,7 @@ Session::ExpertCounts Session::expert_counts() const {
     o.lookups = c.lookups;
     o.offloaded = c.offloaded;
     o.files = c.files;
+    o.peer = c.peer;
     return o;
 }
 

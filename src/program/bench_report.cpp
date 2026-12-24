@@ -109,11 +109,11 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
         bool spec = false;   // some request drafted
     };
     std::vector<Row> rows;
-    for (long long depth : o.depths) {
+    for (const auto& d : o.depths) {
         Row r;
-        r.test = fmt("pp%lld", depth);
+        r.test = fmt("pp%lld", d.tokens);
         for (const Result& x : results)
-            if (x.name == "prefill" && x.depth == depth) r.ts.push_back(prefill_engine_ts(x.d));
+            if (x.name == "prefill" && x.depth == d.tokens) r.ts.push_back(prefill_engine_ts(x.d));
         if (!r.ts.empty()) rows.push_back(std::move(r));
     }
     for (size_t i = 0; i < kDecodeCount; ++i) {
@@ -214,18 +214,12 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
             // where NVML reports one (Windows leaves it out of the RAM), else the host RAM, and its power is the
             // submitter's to state, since the SoC's limit is not the GPU's
             const bool integrated = g.vram_gib <= 0 || hw.is_integrated(id);
+            gpu_err = community_power_error(id, integrated, o.community_power_w);
+            if (!gpu_err.empty()) break;
             if (integrated) {
                 g.vram_gib = basalt::program::community_gpu_gib(g.vram_gib, host_ram_gib);
-                g.power_enforced_w = o.power_label.empty() ? -1 : std::atof(o.power_label.c_str());
+                g.power_enforced_w = o.community_power_w;
                 g.pcie_gen = g.pcie_width = -1;   // no PCIe link: NVML's answer for one is not a link
-                if (g.power_enforced_w <= 0) {
-                    gpu_err = integrated_power_refusal(id);
-                    break;
-                }
-            }
-            if (!integrated && !o.power_label.empty()) {   // a discrete card's row takes the limit NVML reads, never a label
-                gpu_err = "--power-label is for an integrated GPU; NVML reads the limit of the GPU at " + id;
-                break;
             }
             if (g.vram_gib <= 0 || g.power_enforced_w <= 0) {
                 gpu_err = "NVML could not read the GPU at " + id;
@@ -257,6 +251,7 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
         char day[16] = {};
         std::strftime(day, sizeof day, "%Y-%m-%d", std::localtime(&now));
         crow.submitter = o.submitter;
+        crow.notes = o.notes;
         crow.date = day;
         crow.commit = BASALT_BENCH_GIT;
         crow.engine_version = BASALT_VERSION;
@@ -343,6 +338,7 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
         j.key("cuda_toolkit"); j.str(BASALT_BENCH_CUDA);
         j.key("power_limit"); j.str(power);
         j.key("repetitions"); j.integer(o.reps);
+        if (do_perf && o.seed) { j.key("seed"); j.str(std::to_string(o.seed)); }
         j.key("driver"); j.str(nvml.driver());
         j.key("cuda_driver"); j.str(nvml.cuda_driver());
         j.key("gpus");
@@ -518,9 +514,9 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
         std::printf("\nCOMMUNITY ROW:\n%s\n", (added ? edit.row_text : community_row).c_str());
         std::fflush(stdout);
         if (added && edit.replaced) {
-            basalt::log::info("basalt-bench", "%s already held a run of this setup (submitter, model, quant, GPUs, CPU, RAM, system): it was overwritten",
+            basalt::log::info("basalt-bench", "%s already held a run of this setup (submitter, model, quant, GPUs, mode, shares, CPU, RAM, system): it was overwritten",
                               edit.path.c_str());
-            if (!edit.notes.empty())
+            if (!edit.notes.empty() && o.notes.empty())
                 basalt::log::info("basalt-bench", "its notes were kept: \"%s\". Check they still apply to this run", edit.notes.c_str());
             basalt::log::info("basalt-bench", "share the COMMUNITY ROW above in a Benchmarks discussion at https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks (see BENCHMARKS.md)");
         } else if (added) {

@@ -111,7 +111,7 @@ void gdn(cudaStream_t s) {
         return true;
     });
     ck(cudaStreamSynchronize(s), "gdn");
-    check("gdn: the output rows of a chunk that keeps states", same(whole.y, cut.y, (size_t) (T * K) * 2));
+    // y is not compared: with int8 rows asked for, the kernel uses it as working memory and only the codes and scales are its output.
     check("gdn: its int8 rows and their scales", same(whole.codes, cut.codes, (size_t) (T * K)) && same(whole.scales, cut.scales, (size_t) T * 4));
     check("gdn: the state and the conv history after it", same(whole.state, cut.state, state_n * 4) && same(whole.hist, cut.hist, hist_n * 4));
     for (size_t i = 0; i < kRows.size(); ++i) {

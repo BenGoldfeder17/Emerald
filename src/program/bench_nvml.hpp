@@ -130,10 +130,27 @@ struct Hardware {
     }
 };
 
-// Why a community row of the integrated GPU at `bus_id` cannot be written without a power label.
-inline std::string integrated_power_refusal(const std::string& bus_id) {
-    return "the GPU at " + bus_id + " is integrated and NVML reads no power limit for it: pass --power-label W "
-           "with the system's power limit";
+inline std::string community_power_error(const std::string& id, bool integrated, int label_w) {
+    if (integrated && label_w <= 0)
+        return (id.empty() ? "a selected GPU" : "the GPU at " + id) +
+               " is integrated and NVML reads no power limit for it: pass --power-label W with the system's power limit";
+    if (!integrated && label_w > 0)
+        return "--power-label is for an integrated GPU; NVML reads the limit of the GPU at " + id;
+    return {};
+}
+
+// The link probe sees only the selected cards. Leave any it missed to the row's check of the engine's bus ids.
+template <class Reader>
+std::string community_power_preflight(const Hardware& hw, const Reader& nvml, int label_w) {
+    if (!hw.integrated.empty() && label_w == 0) return community_power_error({}, true, label_w);
+    for (const auto& link : hw.h2d) {
+        const auto& id = link.first;
+        if (hw.is_integrated(id)) continue;
+        Nvml::Snap g;
+        if (!nvml.snap_bus(id, g) || g.name.empty() || g.vram_gib < 0) continue;
+        if (auto err = community_power_error(id, g.vram_gib <= 0, label_w); !err.empty()) return err;
+    }
+    return {};
 }
 
 inline double h2d_of(const Hardware& h, const std::string& bus_id) {

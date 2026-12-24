@@ -91,6 +91,11 @@ int main() {
     }
 
     {
+        const Finding f = check_wsl("WSL2");
+        check(!f.problem && f.warn && f.id == "wsl" && !f.text.empty(), "WSL2: a warning named wsl");
+        check(check_wsl("Linux").text.empty() && check_wsl("Windows").text.empty(), "Linux and Windows: no line");
+    }
+    {
         const Finding f = check_video("FFmpeg 8 (libavformat 62.3.100)", "/usr/lib/libavformat.so.62", "");
         check(!f.problem && !f.warn && f.id == "video" && has(f.text, "FFmpeg 8") &&
               has(f.text, "from /usr/lib/libavformat.so.62"), "video loaded: passes, names the release and the library");

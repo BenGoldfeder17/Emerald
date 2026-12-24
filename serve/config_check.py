@@ -33,23 +33,8 @@ from serve.config import (ENGINE_FLAGS, ModelEntry, build_parser, check_engine_f
                           removed_settings)
 from serve.engine.flags import conversation_folder, flag_value
 from serve.engine.modelfile import ModelFile, cache_dir, vision_refusal, with_conversation_dir
+from serve.models.kv_formats import KV_FORMATS
 from serve.totals import totals_path_for_model, totals_path_of
-
-# the --kv values each architecture takes, its default first: the engine's own lists (`kv_formats()` of
-# src/models/*/adapter.cpp), which serve/tests/test_config_check.py compares with these
-KV_FORMATS = {
-    "deepseek41": ("fp8", "fp16"),
-    "ernie55": ("fp8", "fp16"),
-    "gemma4": ("fp16", "fp8"),
-    "hy4flash": ("fp16", "fp8", "f32"),
-    "inkling2": ("fp16", "fp8", "int8", "nvfp4"),
-    "mistral5": ("fp8", "int8"),
-    "museglimmer": ("fp16", "fp8", "int8", "nvfp4"),
-    "nemotronh": ("fp16", "int8", "fp8"),
-    "qwen35": ("fp16", "int8", "nvfp4", "k8v5"),
-    "qwen35moe": ("fp16", "int8", "nvfp4", "k8v5"),
-    "qwen4exp": ("fp16", "int8", "nvfp4", "k8v4", "k8v5"),
-}
 
 # a message that starts with the setting it is about: server.port, engine.kv, models[1].gpu, models[0]
 # or an option the command-line parser refused: argument --port: invalid int value: 'abc'
@@ -156,7 +141,7 @@ def pack_clashes(models: list[ModelEntry], counters: str | None = None) -> list[
     files = CounterFiles(counters)
     names: dict[str, tuple[int, bool]] = {}
     folders: dict[str, int] = {}
-    for i, entry in enumerate(models):
+    for i, entry in ((m.index, m) for m in models):
         try:
             pack, meta = read_pack(entry.path)
         except ValueError:                                  # entry_problems says why
@@ -178,7 +163,7 @@ def pack_clashes(models: list[ModelEntry], counters: str | None = None) -> list[
 
 def _pack_problems(models: list[ModelEntry], counters: str | None = None) -> tuple[list[dict], list[dict]]:
     errors, notes = pack_clashes(models, counters), []
-    for i, entry in enumerate(models):
+    for i, entry in ((m.index, m) for m in models):
         if Path(entry.path).name == "?":                    # an entry that names no file: `problems` says so
             continue
         found = entry_problems(i, entry)
@@ -225,8 +210,8 @@ def name_problems(settings) -> tuple[list[str], list[str]]:
     folded: dict[str, int] = {}
     counters = counters_file(settings)
     files: dict[str, int] = {}
-    aliases = [m.alias for m, *_ in settings]
-    for i, alias in enumerate(aliases):
+    aliases = {m.entry_index: m.alias for m, *_ in settings}
+    for i, alias in aliases.items():
         if not alias:
             continue
         if (j := first.setdefault(alias, i)) != i:
@@ -250,7 +235,7 @@ def name_problems(settings) -> tuple[list[str], list[str]]:
 def folder_problems(models: list[ModelEntry]) -> list[str]:
     """One folder that two models would keep their conversations in, which stops the start (server.check_models)."""
     out, first = [], {}
-    for i, entry in enumerate(models):
+    for i, entry in ((m.index, m) for m in models):
         where = conversation_folder(entry.shared_words + entry.own_words)
         if not where:
             continue
@@ -265,23 +250,31 @@ def folder_problems(models: list[ModelEntry]) -> list[str]:
     return out
 
 
-def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list[dict], list[dict], list[ModelEntry], str | None]:
-    """(errors, notes, model entries, CounterFiles.path) of the settings of the config file at `path`."""
+def raising_parser() -> argparse.ArgumentParser:
+    """The server's parser, whose own exit on a bad value is a ValueError with the message."""
+    ap = build_parser()
+
+    def error(message: str) -> None:
+        raise ValueError(message)
+    ap.error = error                        # type: ignore[method-assign]
+    return ap
+
+
+def _problems_and_models(path: str, engine_bin: str | None = None,
+                         text: str | None = None) -> tuple[list[dict], list[dict], list[ModelEntry], str | None]:
+    """(errors, notes, model entries, CounterFiles.path) of the settings of the config file at `path`. `text` stands for what
+    the file holds."""
     messages: list[str] = []
     notes: list[str] = []
     models: list[ModelEntry] = []
     counters: str | None = None
-    ap = build_parser()
-
-    def error(message: str) -> None:        # argparse's own exit becomes a message
-        raise ValueError(message)
-    ap.error = error                        # type: ignore[method-assign]
+    ap = raising_parser()
     try:
-        cfg = load_config_file(path, ap, messages)
+        cfg = load_config_file(path, ap, messages, text)
         models = cfg.models
         if not messages:
             try:
-                settings = model_settings(ap, ["--config", path])  # the values, as the command-line parser reads them
+                settings = model_settings(ap, ["--config", path], text=text)  # the values, as the command-line parser reads them
                 why = home_model_refusal(settings)
                 if why:
                     messages.append(why)
@@ -294,11 +287,11 @@ def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list
             except ValueError as e:
                 messages.append(str(e))
         messages += folder_problems(cfg.models)
-        notes += removed_settings(path)
+        notes += removed_settings(path, text)
         known = engine_flags_of(engine_bin) if engine_bin else None
         # the "engine" flags are the same in every entry: say each unknown one once
         shared = list(dict.fromkeys(tuple(g) for entry in cfg.models for g in engine_groups(entry.shared_words)))
-        own = [(f"models[{i}]", g) for i, entry in enumerate(cfg.models) for g in engine_groups(entry.own_words)]
+        own = [(f"models[{entry.index}]", g) for entry in cfg.models for g in engine_groups(entry.own_words)]
         for where, group in [("engine", list(g)) for g in shared] + own:
             try:
                 check_engine_flags(group, known, where)
@@ -311,10 +304,10 @@ def _problems_and_models(path: str, engine_bin: str | None = None) -> tuple[list
     return placed(messages), placed(notes), models, counters
 
 
-def problems(path: str, engine_bin: str | None = None) -> list[dict]:
-    """The errors in the settings of the config file at `path`, each {"path", "message"}; empty when they are fine. The model
-    files are `pack_problems`' to read."""
-    return _problems_and_models(path, engine_bin)[0]
+def problems(path: str, engine_bin: str | None = None, text: str | None = None) -> list[dict]:
+    """The errors in the settings of the config file at `path`, each {"path", "message"}; empty when they are fine. `text`
+    stands for what the file holds. The model files are `pack_problems`' to read."""
+    return _problems_and_models(path, engine_bin, text)[0]
 
 
 def main(argv: list[str]) -> int:

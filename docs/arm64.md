@@ -64,8 +64,8 @@ memory, so the page cache counts as used: right after a large download or file r
 system has available. Its allocations take the page cache back on demand, so where NVML gives the card no size the planners read an
 integrated GPU's free memory as the host's available RAM (`core/gpu_mem_info.hpp`), at most the pool's total: `MemAvailable` on
 Linux, and on Windows `GlobalMemoryStatusEx`, which holds the file cache out of what it calls available and so gives the room the OS
-counts rather than the room an allocation could win back by eviction. Where NVML does report a size, each figure is at most NVML's
-and the host's is only logged. At start Basalt logs one line per integrated card with the driver's own figure beside the host's:
+counts rather than the room an allocation could win back by eviction. Where NVML also reports a carve-out size, see
+below. At start Basalt logs one line per integrated card with the driver's own figure beside the host's:
 
 ```
 basalt: gpu 0 is integrated: cudaMemGetInfo <free> MiB free of <total> MiB; host RAM <avail> MiB available of <total> MiB; --vram-reserve-mib <n>
@@ -80,9 +80,14 @@ else on the machine need (a few GiB).
 
 Under Windows the GPU has memory of its own: a carve-out sized in the NVIDIA Control Panel, which Windows does not see; a larger
 one holds more experts on the GPU and leaves Windows less RAM. `cudaMemGetInfo` adds a shared segment of Windows' RAM to the
-carve-out and leaves out what the virtual memory API maps (the elastic KV, a segmented expert cache), so the planners read each
-figure as at most NVML's, which counts the carve-out alone. The GPU has no DXGI non-local budget: host registrations take what the
-driver grants, as on Linux.
+carve-out, but the planners do not spend it (`kPlanPastCarveout`, off): the carve-out alone is the device's memory, and Windows'
+RAM stays for the RAM guard, the expert copies and the parked conversations. The GPU has no DXGI non-local budget: host
+registrations take what the driver grants, as on Linux.
+
+Where an integrated GPU has one pool with the host's RAM instead, holds every routed expert in device memory and has no explicit
+`--resident-budget-gib`, the planner does not copy the experts into host RAM as well: evicted or lent slots refill from the mapped
+expert file. Without `--ple-io` the n-gram table is never locked in RAM: it goes to free GPU memory or stays on the SSD;
+`--ple-io ram` locks it.
 
 The GPU's kernels read page-locked RAM of Windows in place. Measured on the N1X with Mistral 5's expert kernel (10 to 160 experts of
 3.2 MiB): 245 to 270 GB/s from the carve-out, 215 to 267 from `cudaHostAlloc`, 140 to 159 from host VMM (what the expert tier's RAM
@@ -135,7 +140,7 @@ The installer adds the conversation cache in RAM (`conversation-cache-mib`, 2048
 programs, which is an allowance and not a measurement. The abliterated Qwen4 is counted as Qwen4. On other shares these figures were
 not measured. A page file that Windows manages is the simplest answer.
 
-Qwen4 takes up to 10.7 GiB more for its n-gram table [while nobody else uses that GPU memory](models/qwen4-35b-a3b.md#the-n-gram-table-and-reads).
+Qwen4 takes up to 10.7 GiB more for its n-gram table [while nobody else uses that GPU memory](models/qwen4-35b-a3b.md#reads-the-n-gram-table-and-tail-checkpoints).
 It leaves the 8 GiB for the other programs free and gives its part back when less is left, so the page file need not be larger for it.
 Where a page file cannot grow, a program that asks for more than 8 GiB at once can be refused while the model is loaded:
 `"ple-io": "direct"` in the model's entry keeps the table on the SSD.
@@ -152,7 +157,8 @@ registry instead (`NVIDIA RTX Spark N1X, 20 cores`). Under Windows a `--communit
 and the RAM left to Windows as `ram_gib`; the two add up to about the installed memory. On Linux, where the GPU has no memory of
 its own, both hold the memory they share. (Emerald 1.2.0 wrote the sum in both fields under Windows.) The row takes its power
 from `--power-label W`, which it requires on an integrated GPU (the SoC's limit is the system's, not the GPU's) and refuses
-beside a discrete card.
+beside a discrete card. Give the
+number alone. It must round to a positive whole number of watts.
 
 ## Quality
 

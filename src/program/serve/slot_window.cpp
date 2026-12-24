@@ -23,8 +23,10 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     BSlot& sl = bs[(size_t) b];
     basalt::model::ModelSession& s = slot_session(b);
     w.reading = !sl.pend.empty();
+    w.headless = w.reading && s.prompt_fold_headless();
     if (w.reading) {   // forced rows as the solo request reads them (SessionRequest::read_windows): the anchor and the next ones
-        w.T = s.window_rows_fit(folded_prompt_rows(sl.p, (int64_t) sl.pend.size(), sl.pend_check, s.max_window()));
+        const int fold_rows = s.prompt_fold_rows() > 0 ? s.prompt_fold_rows() : s.max_window();
+        w.T = s.window_rows_fit(folded_prompt_rows(sl.p, (int64_t) sl.pend.size(), sl.pend_check, fold_rows));
         w.from_sfx = false;
         w.from_grammar = false;
         w.n_neural = 0;
@@ -39,41 +41,72 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         w.d.tokens = w.win.data();
         w.d.n_tokens = w.T;
         w.d.pos = sl.p;
-        w.d.next_token = &w.out[(size_t) w.T - 1];
+        w.d.next_token = w.headless ? nullptr : &w.out[(size_t) w.T - 1];   // a forced row's pick is never used
         return;
     }
+    basalt::kernels::SamplerParams& sp = slot_sampling[(size_t) b];
     const int own_limit = s.window_limit(sl.p);
-    const int most = (int) std::min<int64_t>({(int64_t) slot_most(s), slot_context(b) - sl.p, (int64_t) std::size(sl.dr) + 1, (int64_t) limit,
-                                              own_limit > 0 ? (int64_t) own_limit : INT64_MAX});
+    const int room = (int) std::min<int64_t>({slot_context(b) - sl.p, (int64_t) limit, own_limit > 0 ? (int64_t) own_limit : INT64_MAX});
+    const int most = std::min({slot_most(s), room, (int) std::size(sl.dr) + 1});
     const int own = s.own_window(sl.dprob, sl.n_dr);
     const bool is_tree = sl.n_dr > 0 && sl.dprob[0] > 1.5f;
-    w.T = std::max(1, std::min(is_tree ? sl.n_dr + 1 : own > 0 ? own : w.confident ? sl.n_dr + 1 : bpolicy->window(sl.dprob, sl.n_dr), most));
+    w.T = std::max(1, std::min(is_tree || w.cost_planned ? sl.n_dr + 1 : own > 0 ? own : w.confident ? sl.n_dr + 1 : bpolicy->window(sl.dprob, sl.n_dr), most));
     if (!is_tree) w.T = s.window_rows_fit(w.T);   // (a row count the session holds a graph for; the rest wait a window)
     w.from_sfx = false;
+    w.source = 0;
     w.from_grammar = false;
     w.n_neural = 0;
     w.match = 0;
-    if (sl.sfx && most >= 2) {   // a lookup proposal, as in the solo loop; a lone slot's long match may take the window from the drafts
-        int k = sl.sfx->propose(most - 1, sl.sbuf);
-        w.match = sl.sfx->last_match();
-        k = std::min(k, lone_lookup_room(s, most, w.match) - 1);
-        const bool allow_override = lone_round && w.match >= basalt::spec::SuffixDrafter::LONG_ORDER && (is_tree || sl.n_dr == 0 || sl.dprob[0] < 0.85f);
-        if (k > 0 && (sl.n_dr == 0 || sl.sbuf[0] == sl.dr[0] || allow_override)) {
-            const basalt::spec::DraftPolicy::Pick pk = own > 0 || is_tree ? bpolicy->choose(w.T, k, w.match, sl.lookup_trust)
-                                                           : bpolicy->choose_window(sl.dprob, std::min(sl.n_dr, most - 1), k, w.match, sl.lookup_trust);
-            if (pk.lookup) {
-                w.T = s.window_rows_fit(std::min(pk.t, most));
-                w.from_sfx = true;
-            }
+    w.copied_kept = 0;
+    int drawn_lead = 0;
+    // copied drafts (copied_drafts.hpp), as in the solo loop; a lone slot's sure ones may take the window from the drafter's
+    const int available = (int) std::min<int64_t>(room, sl.max_new - sl.produced);   // no copy past the reply's end
+    if (sl.sfx && most >= 2 && available >= 2) {
+        const bool greedy = sp.greedy || sp.temperature <= 0.0f;
+        const bool constrained = sl.guard && sl.guard->on();
+        // A copy fills the window the slot may take now (slot_most). A lone slot's greedy one may be wider than its drafts' window
+        // where the model verifies that (max_lookup_window): its cells are backed (lone_wide), or window_limit keeps it to mapped ones.
+        const bool wide = lone_round && (lone_wide || s.widest_window() <= s.max_window());
+        const int copy = std::min(available, wide ? basalt::spec::SuffixDrafter::lookup_rows(most, std::max(most, s.max_lookup_window()), available,
+                                                                                             greedy, constrained) : most);
+        const int extra = lone_round && greedy && !constrained
+            ? s.solo_series_rows({sl.windows, sl.solo_windows, sl.drafts_offered, sl.drafts_accepted}) : 0;
+        const int rows = std::min(extra > copy && extra <= available ? extra : copy, basalt::spec::DraftPolicy::kMaxT);   // a series': a full one may borrow idle rows
+        if ((size_t) rows > sl.sbuf.size()) sl.sbuf.resize((size_t) rows);
+        // (of drawn drafts the drafter's own alone: whether a lookup went on behind them hangs on what was drawn)
+        const bool drawn = sp.draw_drafts && !greedy && s.draws_drafts();
+        const int n_dr = drawn ? std::min(sl.n_dr, sl.n_dr_own) : sl.n_dr;
+        basalt::spec::CopyChoice choice({sl.dr, sl.dprob, n_dr, is_tree, drawn, lone_round});
+        const int series_most = series_room(s, rows, sl.lookup_trust);
+        const auto weigh = [&](const basalt::spec::CopiedDrafts& c, int32_t first) -> basalt::spec::DraftPolicy::Pick {
+            const auto ask = choice.ask(c, first);
+            if (ask == basalt::spec::CopyChoice::Ask::no) return {};
+            const float* const chance = choice.chances(ask);
+            const int k = c.series() ? std::min(c.k, series_most - 1) : c.k;
+            const int own_t = drawn && own > 0 ? std::max(1, std::min(s.own_window(chance, n_dr), most)) : w.T;   // the drafter's window as the choice may know it
+            basalt::spec::DraftPolicy::Pick pk = own > 0 || is_tree ? bpolicy->choose(own_t, k, c.match, sl.lookup_trust)
+                                                     : bpolicy->choose_window(chance, std::min(n_dr, most - 1), k, c.match, sl.lookup_trust);
+            if (w.cost_planned && own > 0 && pk.t < own_t) pk = {};
+            if (pk.t > copy && pk.t < rows) pk.t = copy;   // only the full borrowed shape is worth capturing
+            choice.note(c, ask, pk.lookup);
+            return pk;
+        };
+        const bool fields = lone_round && greedy && !constrained && !w.confident && sl.imgs.empty() && sl.lp_top < 0 && !sl.script_guard.on && sl.bias.empty();
+        const basalt::spec::CopiedWindow c = copied_window(*sl.sfx, sl.series_watch, sl.lookup_trust, sl.produced, rows, sl.sbuf.data(),
+                                                           [&](int match) { return lone_lookup_room(s, copy, match); }, weigh, fields);
+        w.match = c.drafts.match;
+        if (c.pick.lookup) {
+            w.T = c.pick.t > copy ? c.pick.t : s.window_rows_fit(c.pick.t);
+            w.from_sfx = true;
+            w.source = c.drafts.source();
+            drawn_lead = choice.lead(c.drafts);
         }
     }
-    w.from_aux = w.from_sfx && sl.sfx && sl.sfx->last_from_aux();
     int T = w.T;
     std::copy(sl.dprob, sl.dprob + std::min(T - 1, sl.n_dr), w.chance);
     w.win.assign((size_t) std::max(T, most), 0);
     w.win[0] = sl.x;
-    std::copy(w.from_sfx ? sl.sbuf : sl.dr, (w.from_sfx ? sl.sbuf : sl.dr) + (T - 1), w.win.begin() + 1);
-    basalt::kernels::SamplerParams& sp = slot_sampling[(size_t) b];
+    std::copy_n(w.from_sfx ? sl.sbuf.data() : sl.dr, T - 1, w.win.begin() + 1);
     bool grammar_added = false;
     w.n_neural = w.from_sfx ? 0 : (T - 1);
     if (sl.guard != nullptr && sl.guard->on() && most >= 2 && !(is_tree && !w.from_sfx)) {
@@ -94,7 +127,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
             T = w.T = gr.n + 1;
             w.from_grammar = true;
             grammar_added = gr.added;
-            if (!w.from_sfx) w.n_neural = gr.kept;
+            (w.from_sfx ? w.copied_kept : w.n_neural) = gr.kept;
         }
     }
     // the leading drafts that are the drafter's own predictions: not a lookup's, not a grammar's, and not the lookup
@@ -111,6 +144,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     if (T > 1 && !w.from_sfx && !w.from_grammar) w.d.tree_accepted = &w.tree_acc;
     w.d.sampling = &sp;
     w.d.drawn_drafts = !w.from_sfx && !grammar_added && T > 1;
+    w.d.drawn_lead = drawn_lead;
     if (sl.pen_n > 0) {
         w.history.resize((size_t) T * sl.pen_n);
         basalt::kernels::penalty_rows(sl.ids.data(), (int64_t) sl.ids.size(), w.win.data(), T, sl.pen_n, w.history.data());
@@ -278,6 +312,8 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     sl.drafts_offered += T - 1;
     sl.drafts_accepted += std::max(0, emit_a);
     ++sl.windows;
+    // A short tail after a shared round cannot amortize a new solo graph.
+    sl.solo_windows = lone_round ? sl.solo_windows + 1 : 0;
     std::string line = emit_a >= 0 ? ("BT " + std::to_string(b)) : std::string();
     const char* fin = nullptr;
     const int64_t sent0 = sl.produced;
@@ -323,7 +359,8 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     // (the token test is the window's own room up to the drafter's fill cap: a lookup proposal never holds more than
     // max_window() - 1 tokens, so a window of 8 skips on the 7 it can carry; above that the cap decides)
     if (w.want > 0 && sl.sfx && lone_round) {
-        int k = sl.sfx->propose(next_most - 1, sl.sbuf);
+        if ((size_t) next_most > sl.sbuf.size()) sl.sbuf.resize((size_t) next_most);
+        int k = sl.sfx->propose(next_most - 1, sl.sbuf.data());
         const int m = sl.sfx->last_match();
         const int next_room = lone_lookup_room(s, next_most, m);   // (a short match keeps a segment's width)
         k = std::min(k, next_room - 1);
@@ -334,6 +371,12 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
             w.want = 0;
             w.sfx_skip = m;
             w.sfx_skip_k = k;
+        } else if (w.from_sfx && w.match == basalt::spec::DraftPolicy::kSeries && !w.from_grammar && !grammar_window && w.kept == T &&
+                   series_continues(s, *sl.sfx, bpolicy->lookup_rate(w.match, sl.lookup_trust), sl.produced, T, next_most, sl.p,
+                                    std::min<int64_t>(ctx - sl.p, sl.max_new - sl.produced), sl.sbuf.data())) {
+            w.want = 0;   // the same behind a series window that held to its last row
+            w.sfx_skip = w.match;
+            w.sfx_skip_k = T - 1;
         }
     }
     w.drafting = false;
@@ -456,6 +499,8 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
     // skipped is a lookup window too and must reach the rate, or the rate freezes at the value that started the skipping
     // and a bad decision can never be unlearned. (w.sfx_skip is the NEXT window's match, never this one's.)
     if (fin == nullptr) {
+        if (w.from_grammar && w.copied_kept > 0)   // the drafts the grammar left in front were the copy's or the series'
+            bpolicy->observe_copied(w.match, w.copied_kept, std::min(a, w.copied_kept), sl.lookup_trust);
         if (w.solo || !w.drafting) {
             const double ms = basalt::spec::own_window_ms(w.solo, s.window_cold(), std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count(),
                                                           s.window_capture_ms());
@@ -469,6 +514,8 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
         } else if (!w.from_sfx) {
             if (!w.from_grammar) bpolicy->observe_chances(w.chance, T, a);
             else if (w.n_neural > 0) bpolicy->observe_chances(w.chance, w.n_neural + 1, std::min(a, w.n_neural));
+        } else if (!w.from_grammar) {   // a round's time is every slot's, but what a copy was worth is this request's
+            bpolicy->observe(true, T, a, w.match, 0.0, sl.lookup_trust);
         }
     }
     if (!basalt::core::diagnostics().draft_log.empty()) {
@@ -479,12 +526,13 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             };
             const Clock::time_point tw0 = w.tw0 != Clock::time_point{} ? w.tw0 : w.round0;
             const Clock::time_point tw1 = w.tw1 != Clock::time_point{} ? w.tw1 : Clock::now();
-            std::fprintf(f, "W %d %d %d %.3f %.3f %.3f", T, a, w.from_aux ? 2 : w.from_sfx ? 1 : 0, msd(w.round0, tw0), msd(tw0, tw1),
+            std::fprintf(f, "W %d %d %d %.3f %.3f %.3f", T, a, w.source, msd(w.round0, tw0), msd(tw0, tw1),
                          msd(tw1, Clock::now()));
-            for (int i = 0; i < T - 1; ++i) std::fprintf(f, " %.4f", (double) w.chance[i]);
+            for (int i = 0; i < T - 1; ++i)
+                std::fprintf(f, " %.4f", i < (int) std::size(w.chance) ? (double) w.chance[i] : 0.0);
             std::fputc('\n', f);
             // one line per skipped drafter launch (the K counter)
-            if (w.sfx_skip > 0) std::fprintf(f, "K %d %d %d\n", w.sfx_skip, w.sfx_skip_k, slot_most(s));
+            if (w.sfx_skip != 0) std::fprintf(f, "K %d %d %d\n", w.sfx_skip, w.sfx_skip_k, slot_most(s));
             if (fin != nullptr) std::fflush(f);
         }
     }
@@ -535,8 +583,39 @@ void Runtime::end_slot(int b, const char* fin) {
     sl.swap_state.clear();
     sl.active = false;
     sl.gap_armed = false;   // the slot's next request starts its gaps afresh (its first window is never judged)
-    sl.cached = !was_swapped && o.prompt_cache > 0;
-    if (!sl.cached) drop_slot(b);
+    if (sl.decode_only) {
+        slot_session(b).set_adapter(0);
+        if (!was_swapped && o.prompt_cache > 0 && sl.neutral_snap.has_value()) {
+            ckd_finish();
+            if (restore_slot_checkpoint(b, *sl.neutral_snap)) {
+                sl.ids = std::move(sl.neutral_snap->ids);
+                sl.imgs = std::move(sl.neutral_snap->imgs);
+                sl.p = (int64_t) sl.ids.size();
+                sl.x = -1;
+                sl.adapter = 0;
+                sl.cached = true;
+                sl.checks.erase(std::remove_if(sl.checks.begin(), sl.checks.end(), [&](const ConvCheckpoint& c) {
+                                    return c.ids.size() > sl.ids.size();
+                                }),
+                                sl.checks.end());
+            } else {
+                basalt::log::warn("basalt serve", "slot %d: restoring decode-only prompt snapshot failed (%s); slot dropped",
+                                  b, err.c_str());
+                err.clear();
+                sl.cached = false;
+                drop_slot(b);
+            }
+        } else {
+            sl.cached = false;
+            drop_slot(b);
+        }
+        sl.decode_adapter = 0;
+        sl.decode_only = false;
+        sl.neutral_snap.reset();
+    } else {
+        sl.cached = !was_swapped && o.prompt_cache > 0;
+        if (!sl.cached) drop_slot(b);
+    }
     sl.idle_busy = busy_now();
     sl.idle_wall = Clock::now();
     if (sl.guard != nullptr) log_grammar_counts(*sl.guard, sl.grammar_resamples);
@@ -548,10 +627,11 @@ void Runtime::end_slot(int b, const char* fin) {
 
 /// The conversation of a preempted slot that ends without coming back goes to the RAM tier, where its cells are already, or
 /// to the disk tier when the RAM tier does not take it: the next turn continues it instead of reading it again.
+/// A decode-only slot's swapped cells hold steered live state, never parked under adapter 0.
 void Runtime::keep_swapped(int b) {
     BSlot& sl = bs[(size_t) b];
     const int64_t tokens = (int64_t) sl.ids.size();
-    if (o.prompt_cache <= 0 || !conversations.has_value() || (!conversations->enabled() && !disk.enabled()) || tokens <= 0 ||
+    if (sl.decode_only || o.prompt_cache <= 0 || !conversations.has_value() || (!conversations->enabled() && !disk.enabled()) || tokens <= 0 ||
         tokens != sl.p || tokens < o.conversation_cache_min_tokens)
         return;
     size_t bytes = 0;
@@ -563,7 +643,7 @@ void Runtime::keep_swapped(int b) {
             image.live.imgs = std::move(sl.imgs);
             image.kv = std::move(sl.swap);
             image.checkpoints = std::move(sl.checks);
-            image.cvec = sl.cvec;
+            image.adapter = sl.adapter;
             bytes = image.bytes();
             kept = keep_image(std::move(image));
         }))
@@ -579,6 +659,10 @@ void Runtime::drop_slot(int b) {
     sl.ids.clear();
     sl.imgs.clear();
     sl.checks.clear();
+    sl.decode_adapter = 0;
+    sl.decode_only = false;
+    sl.neutral_snap.reset();
+    slot_session(b).set_adapter(0);
     slot_session(b).kv_trim(0);
     if (b == 0 && slot0_solo()) clear_solo_book();
 }

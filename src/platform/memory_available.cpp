@@ -14,8 +14,9 @@ uint64_t less_cma(uint64_t avail, uint64_t cma_free, uint64_t cma_total) {
 
 #if defined(_WIN32)
 namespace {
-// The OS's own reading: the free RAM, the free commit charge, and what the page file may grow by where the charge left
-// now would bind.  A failed query returns zeros, which the callers read as unknown rather than as none.
+// The OS's own reading, before a container limit lowers it (available_memory): the free RAM, the free commit charge, and
+// what the page file may grow by where the charge left now would bind. A failed query returns zeros, which the callers
+// read as unknown rather than as none.
 HostMemory os_memory() {
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof ms;
@@ -46,7 +47,7 @@ uint64_t os_pinnable_memory() {
 }
 HostMemory os_memory() {
     HostMemory m;
-    m.available = m.pinnable = os_available_memory();
+    m.available = m.pinnable = m.host_available = m.host_pinnable = os_available_memory();
     return m;
 }
 }  // namespace
@@ -144,11 +145,13 @@ struct LoadMemorySample {
     uint64_t host_available = 0;
     const char* source = "OS";
     std::filesystem::path group{};
+    bool leaf = false;
 
-    void limited_by(uint64_t room, uint64_t available, const char* metric, const std::filesystem::path& path) {
+    void limited_by(uint64_t room, uint64_t available, const char* metric, const std::filesystem::path& path, bool is_leaf) {
         if (room >= available || room >= floor) return;
         source = metric;
         group = path;
+        leaf = is_leaf;
     }
 };
 
@@ -189,7 +192,9 @@ bool read_host_available_memory(HostMemory& m, const std::string& meminfo_arg, c
     // A long-term pin moves its pages out of CMA pageblocks, so neither their free pages nor the cache MemAvailable
     // counts in them is pinnable: the CMA area is left out, or CmaFree where that is the larger (a CmaTotal of 0
     // beside free CMA pages is reported too).
-    m.pinnable = less_cma(bytes, cma_free, cma_total);
+    m.host_available = bytes;
+    m.host_pinnable = less_cma(bytes, cma_free, cma_total);
+    m.pinnable = m.host_pinnable;
     m.free = mem_free;
     m.cma_free = cma_free;
     m.cma_total = cma_total;
@@ -223,12 +228,24 @@ bool read_host_available_memory(HostMemory& m, const std::string& meminfo_arg, c
         if (path.string().rfind(top.string(), 0) != 0 || !std::filesystem::is_directory(path)) return top;
         return path;
     };
+    auto account = [&](uint64_t cap, uint64_t room, uint64_t raw_room, const auto& path, bool leaf, const char* metric) {
+        if (sample) sample->limited_by(room, bytes, metric, path, leaf);
+        bytes = std::min(bytes, room);
+        m.cgroup_limit = std::min(m.cgroup_limit, cap);
+        m.cgroup_available = std::min(m.cgroup_available, room);
+        m.cgroup_free = std::min(m.cgroup_free, raw_room);
+        if (!leaf) {
+            m.ancestor_limit = std::min(m.ancestor_limit, cap);
+            m.ancestor_available = std::min(m.ancestor_available, room);
+        }
+    };
     if (!v1_path.empty()) {
         // cgroup v1 (also the hybrid layout, where the unified line carries no memory controller): the memory
         // controller's memory.limit_in_bytes - memory.usage_in_bytes, with the clean inactive file cache counted as
         // free as for v2.  An unlimited group says a number near 2^63 (rounded to its page size).
         const std::filesystem::path mroot = root / "memory";
-        for (auto path = visible_group(mroot, v1_path); path.string().rfind(mroot.string(), 0) == 0;
+        const auto leaf = visible_group(mroot, v1_path);
+        for (auto path = leaf; path.string().rfind(mroot.string(), 0) == 0;
              path = path.parent_path()) {
             std::ifstream limit_file(path / "memory.limit_in_bytes"), usage_file(path / "memory.usage_in_bytes");
             uint64_t cap = 0, usage = 0;
@@ -237,15 +254,13 @@ bool read_host_available_memory(HostMemory& m, const std::string& meminfo_arg, c
                 uint64_t room = raw_room;
                 CgroupMemoryStat stat;
                 if (read_cgroup_v1_memory_stat(path, usage, stat) && !cgroup_available_bytes(cap, stat, room)) return false;
-                if (sample) sample->limited_by(room, bytes, "cgroup-v1", path);
-                bytes = std::min(bytes, room);
-                m.cgroup_limit = std::min(m.cgroup_limit, cap);
-                m.cgroup_free = std::min(m.cgroup_free, raw_room);
+                account(cap, room, raw_room, path, path == leaf, "cgroup-v1");
             }
             if (path == mroot) break;
         }
     } else if (v2) {
-        for (auto path = visible_group(root, v2_path); path.string().rfind(root.string(), 0) == 0;
+        const auto leaf = visible_group(root, v2_path);
+        for (auto path = leaf; path.string().rfind(root.string(), 0) == 0;
              path = path.parent_path()) {
             std::ifstream limit_file(path / "memory.max"), current_file(path / "memory.current");
             std::string limit;
@@ -261,18 +276,22 @@ bool read_host_available_memory(HostMemory& m, const std::string& meminfo_arg, c
                     uint64_t cgroup_available = 0;
                     if (!cgroup_available_bytes(cap, stat, cgroup_available)) return false;
                     const uint64_t raw_room = current < cap ? cap - current : 0;
-                    if (sample) sample->limited_by(cgroup_available, bytes, "cgroup-v2", path);
-                    bytes = std::min(bytes, cgroup_available);
-                    m.cgroup_limit = std::min(m.cgroup_limit, cap);
-                    m.cgroup_free = std::min(m.cgroup_free, raw_room);
+                    account(cap, cgroup_available, raw_room, path, path == leaf, "cgroup-v2");
                 } catch (...) { return false; }
             }
             if (path == root) break;
         }
     }
     m.available = bytes;
-    m.pinnable = std::min(m.pinnable, bytes);
+    m.pinnable = std::min(m.host_pinnable, m.cgroup_available);
     return true;
+}
+
+// The RAM guard's reading; false when neither the accounting files nor the OS give one.
+bool guard_memory(HostMemory& m) {
+    if (read_host_available_memory(m, "", "", "")) return true;
+    m = os_memory();
+    return m.available > 0;
 }
 
 HostMemory sample_memory(LoadMemorySample* sample = nullptr) {
@@ -296,6 +315,13 @@ uint64_t pinnable_memory() {
     return host_available_memory(m) ? m.pinnable : os_pinnable_memory();
 }
 
+std::optional<uint64_t> known_pinnable_memory() {
+    HostMemory m;
+    if (host_available_memory(m)) return m.pinnable;
+    if (os_available_memory() > 0) return os_pinnable_memory();   // a pinnable 0 is a reading
+    return std::nullopt;
+}
+
 namespace {
 std::atomic<uint64_t> g_ram_reserve{kDefaultRamReserveBytes};
 }  // namespace
@@ -309,7 +335,7 @@ uint64_t ram_budget(bool* known, bool pinned) {
     bool reading = host_available_memory(m);
     if (!reading) {
         m = os_memory();
-        m.pinnable = os_pinnable_memory();
+        m.pinnable = m.host_pinnable = os_pinnable_memory();
         reading = m.available > 0;   // a pinnable 0 is a reading
     }
     if (known) *known = reading;
@@ -329,7 +355,7 @@ struct MemoryWatchdog {
 
     void start(uint64_t floor_bytes) {
         std::lock_guard<std::mutex> api(api_mu);
-        if (thread.joinable()) return;
+        if (floor_bytes == 0 || thread.joinable()) return;
         {
             std::lock_guard<std::mutex> lk(wait_mu);
             stop = false;
@@ -352,14 +378,15 @@ struct MemoryWatchdog {
                     const uint64_t avail = now.physical().available;
                     const auto group = sample.group.string();
                     const uint64_t reserve = ram_reserve();
+                    const uint64_t eff_reserve = sample.leaf ? cgroup_ram_reserve(reserve) : reserve;
                     basalt::log::info("basalt", "RAM load check: %llu MiB available (%s%s%s), %llu MiB on host, "
                                                 "%llu MiB required, %llu MiB reserve",
                                       (unsigned long long) (avail >> 20), sample.source, group.empty() ? "" : " at ",
                                       group.c_str(), (unsigned long long) (sample.host_available >> 20),
-                                      (unsigned long long) (floor_bytes >> 20), (unsigned long long) (reserve >> 20));
+                                      (unsigned long long) (floor_bytes >> 20), (unsigned long long) (eff_reserve >> 20));
                     basalt::log::error("basalt", "%s",
                                        ram_exhausted_message(avail, g_resident_mode.load(), g_resident_copy.load(),
-                                                             reserve).c_str());
+                                                             eff_reserve).c_str());
                     std::fflush(basalt::log::stream());
                     hard_exit(1);
                 }
@@ -489,6 +516,7 @@ RamGuardEpoch g_guard_epoch;
 std::mutex g_guard_mu;   // the reading behind the level
 uint64_t g_guard_avail = 0;
 uint64_t g_guard_sample_floor = 0;
+bool g_guard_cgroup = false;
 bool g_guard_commit = false;
 std::atomic<bool> g_guard_commit_low{false};
 MemoryStalls g_guard_stalls;
@@ -497,25 +525,29 @@ RamLevel g_judged = RamLevel::Ok;   // the level the last judgement left (under 
 BelowFloorClock g_below;            // how long the reading has been below the floor (under g_judge_mu)
 
 // Judges the reading against the floor under g_judge_mu: sets the level, counts drops and logs changes.
-void guard_judge(const HostMemory& hm) {
+void guard_judge(const HostMemory& hm, bool known) {
     const uint64_t configured = g_guard_floor.load();
     const RamGuardReading sample = guard_reading(hm, configured);
     const uint64_t avail = sample.available, floor = sample.floor;
     const uint64_t hard = ram_hard_floor(floor);
+    const bool below = known && floor > 0 && avail < floor;
     // the stall reading only matters below the floor
-    const MemoryStalls stalls = ram_below_floor(avail, floor) ? memory_stalls() : MemoryStalls{};
+    const MemoryStalls stalls = below ? memory_stalls() : MemoryStalls{};
     const uint64_t below_ms = g_below.update(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
-        ram_below_floor(avail, floor));
-    const RamLevel level = sample.commit ? RamLevel::Critical : ram_level(avail, floor, hard, stalls, below_ms);
+        below);
+    const RamLevel level = sample.commit || (known && floor > 0 && avail == 0)
+                               ? RamLevel::Critical
+                               : ram_level(avail, floor, hard, stalls, below_ms);
     const RamLevel was = g_judged;
     // A low commit charge sheds what the engine can spare and refuses new parks; it says nothing about the RAM.
-    const bool commit_low = hm.commit_low(configured);
+    const bool commit_low = known && hm.commit_low(configured);
     const bool commit_drop = commit_low && !g_guard_commit_low.load();
     {
         std::lock_guard<std::mutex> lock(g_guard_mu);
         g_guard_avail = avail;
         g_guard_sample_floor = floor;
+        g_guard_cgroup = sample.cgroup;
         g_guard_commit = sample.commit;
         g_guard_stalls = stalls;
         if (commit_drop || (was == RamLevel::Ok && level != RamLevel::Ok)) g_guard_drops.fetch_add(1);
@@ -602,10 +634,12 @@ void start_ram_guard(uint64_t floor_bytes) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
-            HostMemory hm = sample_memory();
+            HostMemory hm;
+            bool known = guard_memory(hm);
 #if defined(_WIN32)
-            const uint64_t floor = g_guard_floor.load();
-            const uint64_t avail = hm.physical().available;
+            const uint64_t configured = g_guard_floor.load();
+            const RamGuardReading cur = ram_guard_reading(hm.physical(), configured);
+            const uint64_t avail = cur.available, floor = cur.floor;
             // A later give-back waits for the view to be read in again, so a long prompt read keeps it in check.
             const auto since = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - last_reclaim).count();
@@ -622,15 +656,15 @@ void start_ram_guard(uint64_t floor_bytes) {
                         logged_reclaim = true;
                     }
                     reclaim_view_now();
-                    hm = sample_memory();
-                    avail_after = hm.physical().available;
+                    known = guard_memory(hm);
+                    avail_after = ram_guard_reading(hm.physical(), configured).available;
                     last_reclaim = std::chrono::steady_clock::now();
                 }
             }
 #endif
             {
                 std::lock_guard<std::mutex> judge(g_judge_mu);
-                if (g_guard_epoch.accepts(epoch)) guard_judge(hm);
+                if (g_guard_epoch.accepts(epoch)) guard_judge(hm, known);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
@@ -639,12 +673,13 @@ void start_ram_guard(uint64_t floor_bytes) {
 
 bool ram_guard_commit_low() { return g_guard_commit_low.load(std::memory_order_relaxed); }
 
-RamLevel ram_guard_level(uint64_t* avail, uint64_t* floor, MemoryStalls* stalls, bool* commit) {
-    if (avail || stalls || commit) {
+RamLevel ram_guard_level(uint64_t* avail, uint64_t* floor, MemoryStalls* stalls, bool* cgroup, bool* commit) {
+    if (avail || stalls || cgroup || commit) {
         std::lock_guard<std::mutex> lock(g_guard_mu);
         if (avail) *avail = g_guard_avail;
         if (floor) *floor = g_guard_sample_floor;
         if (stalls) *stalls = g_guard_stalls;
+        if (cgroup) *cgroup = g_guard_cgroup;
         if (commit) *commit = g_guard_commit;
         return g_guard_level.load(std::memory_order_relaxed);
     }
@@ -660,7 +695,11 @@ void ram_guard_pause(bool paused) {
     if (!paused) {
         g_below = BelowFloorClock{};   // a sleep is not time spent below the floor
         // Publish the fresh judgement before a new polling period begins.
-        if (g_guard_on.load()) guard_judge(sample_memory());
+        if (g_guard_on.load()) {
+            HostMemory hm;
+            const bool known = guard_memory(hm);
+            guard_judge(hm, known);
+        }
     }
     g_guard_epoch.set_paused(paused);
 }

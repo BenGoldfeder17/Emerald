@@ -47,7 +47,10 @@ constexpr double own_window_ms(bool alone, bool cold, double round_ms, double ca
 class DraftPolicy {
 public:
     static constexpr int kMaxT = 64;   // the widest window any model verifies (Qwen4's lookup-filled solo window)
-    static constexpr int kBuckets = 4;   // classes of match length
+    static constexpr int kBuckets = 5;   // classes of match length, and the series
+    /// The `match` of a window that continues a repeating layout (SuffixDrafter::propose_series): no copy of an earlier
+    /// text, so it has no match length but a class of its own.
+    static constexpr int kSeries = -1;
 
     /// What one request's lookup windows earned, by match length: drafts accepted and windows cut short, decayed. A new one
     /// knows nothing (the prior rates), and every request has its own: what one request copied says nothing about the next,
@@ -59,11 +62,14 @@ public:
     /// `timed` false: round times are not read, every round costs the prior shape of its size, so the picks follow the
     /// drafts' outcomes alone (the same tokens give the same windows on every run). `off_card_share` in [0, 1] blends the
     /// unmeasured prior from resident GPU Tensor Core scaling (0) to CPU-spilled MoE scaling (1).
-    explicit DraftPolicy(int max_t, double margin = 0.03, bool timed = true, double off_card_share = 1.0);
+    /// `stabilize_width` favors the last measured size in near ties between neural windows of up to four rows.
+    explicit DraftPolicy(int max_t, double margin = 0.03, bool timed = true, double off_card_share = 1.0,
+                         bool stabilize_width = false);
 
     struct Pick {
         bool lookup = false;
         int t = 1;                      // window size (1 + drafts)
+        double rate = 0.0;              // a lookup window's expected tokens per ms at `t`: what two proposals are compared by
     };
     /// `t_mtp`: the MTP's window; `lookup_k`: the lookup proposal's length (0 = none); `match`: its match length.
     /// `trust`: the request's own, here and below.
@@ -96,6 +102,14 @@ public:
     double drafting_rate() const { return d_ms_ > 0 ? d_tok_ / d_ms_ : 0.0; }   // tokens per ms of drafted rounds
     double plain_rate() const { return p_ms_ > 0 ? 1.0 / p_ms_ : 0.0; }        // tokens per ms of plain rounds
 
+    /// What a copied window's leading `seen` drafts were worth, `right` of them accepted: a window's lesson without its cost
+    /// (observe calls it; a window whose drafts a grammar cut or went on with teaches the part that was the copy's).
+    static void observe_copied(int match, int seen, int right, LookupTrust& trust);
+    /// Whether this request's series have held so far: a few right tokens behind them and no fresh break.
+    static bool series_held(const LookupTrust& trust);
+    /// A series no window took, against the `seen` tokens the reply went on with, of which it had the first `right`: it teaches
+    /// the request's trust as a window would, or one broken series would keep the next good one out for the whole reply.
+    static void observe_series(int seen, int right, LookupTrust& trust);
     static double lookup_rate(int match, const LookupTrust& trust);   // the request's current q for a match length
     double chance_rate(float chance) const;   // current q for a draft stated at `chance`
     double cost_ms(int t) const;           // measured or scaled round time of a window of t tokens
@@ -104,6 +118,7 @@ private:
     static constexpr int kChanceBins = 9;
     static int bucket(int match);
     static int chance_bin(float chance);
+    double neural_rate(int t, double expected) const;  // rank near-tied neural widths with the last measured size
     double best_rate() const;              // the highest q any stated chance gets
     bool unmeasured(int t) const;          // a size measured too few times, or too long ago, to trust its cost
     bool recent(int t) const;              // measured within the last rounds
@@ -117,6 +132,7 @@ private:
     int max_t_;
     double margin_;
     bool timed_;
+    bool stabilize_width_;
     std::array<double, kMaxT + 1> shape_{};
     double scale_ = 0.0;                                   // round ms = scale x base(size)
     std::array<double, kMaxT + 1> base_{}, base_n_{};      // by window size; rounds behind it

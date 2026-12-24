@@ -1,6 +1,8 @@
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/models/qwen4exp/vision_geometry.hpp"
 #include "context.hpp"
+#include "pin_plan.hpp"
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -39,6 +41,8 @@ int vision(Context& context) {
     float* ple_emb_dev = nullptr;
     float* ple_scratch = nullptr;
     if (has_ple) {
+        // (the table is never locked in RAM unless --ple-io ram asks for it: without a word it goes to free GPU memory or stays
+        // on the SSD, resident_plan.cpp)
         basalt::kernels::PleIoOptions pio;
         pio.mode = o.ple_io == "ram" ? basalt::kernels::PleIo::Mmap : basalt::kernels::PleIo::Direct;
         pio.lock = o.ple_io == "ram";
@@ -142,6 +146,49 @@ int vision(Context& context) {
         }
         ss.ple.emb_dev = ple_emb_dev;
         ss.ple.scratch = ple_scratch;
+        if (context.tp != nullptr && context.tp->active) {
+            auto& tp = *context.tp;
+            const basalt::core::OnDevice on1(tp.dev);
+            const basalt::core::WeightRef* wk1 = tp.wt.find("blk.1.ple_key.weight");
+            const basalt::core::WeightRef* wv1 = tp.wt.find("blk.1.ple_value.weight");
+            const basalt::core::WeightRef* wnk1 = tp.wt.find("blk.1.ple_norm_key.weight");
+            const basalt::core::WeightRef* wnq1 = tp.wt.find("blk.1.ple_norm_query.weight");
+            const basalt::core::WeightRef* wnc1 = tp.wt.find("blk.1.ple_norm_conv.weight");
+            const basalt::core::WeightRef* wc1 = tp.wt.find("blk.1.ple_conv1d.weight");
+            if (!wk1 || !wv1 || !wnk1 || !wnq1 || !wnc1 || !wc1) {
+                basalt::log::error("basalt generate", "TP=2 rank 1: missing blk.1.ple_* tensors");
+                return 1;
+            }
+            if (!wk1->quantized()) {
+                tp.ss.ple.w.key_bf16 = (const uint16_t*) wk1->data;
+            } else if (wk1->data != nullptr) {
+                tp.ss.ple.w.key_codes = (const uint8_t*) wk1->data;
+                tp.ss.ple.w.key_scales = (const float*) ((const uint8_t*) wk1->data + wk1->codes_bytes);
+            }
+            if (wk1->quantized()) {
+                tp.ss.ple.w.key_native_data = wk1->native_data;
+                tp.ss.ple.w.key_native_type = wk1->native_type;
+                tp.ss.ple.w.key_native_q8_1 = wk1->native_q8_1;
+            }
+            tp.ss.ple.w.value_bf16 = (const uint16_t*) wv1->data;
+            tp.ss.ple.w.norm_key = (const float*) wnk1->data;
+            tp.ss.ple.w.norm_query = (const float*) wnq1->data;
+            tp.ss.ple.w.norm_conv = (const float*) wnc1->data;
+            tp.ss.ple.w.conv1d_f16 = (const uint16_t*) wc1->data;
+            tp.ss.ple.consts = ple_consts;
+            tp.ss.ple.table = &ple_table;
+            tp.ss.ple.token = &tp.ss.ple_token;
+            tp.ss.ple.prev = tp.ss.ple_prev;
+            tp.ple_emb_host.resize((size_t) basalt::kernels::ple_n_embd());
+            tp.ss.ple.emb_host = tp.ple_emb_host.data();
+            if (cudaMalloc((void**) &tp.ple_emb_dev, (size_t) basalt::kernels::ple_n_embd() * 4) != cudaSuccess ||
+                cudaMalloc((void**) &tp.ple_scratch, basalt::core::ple_run_scratch_bytes()) != cudaSuccess) {
+                basalt::log::error("basalt generate", "TP=2 rank 1: PLE buffers failed");
+                return 1;
+            }
+            tp.ss.ple.emb_dev = tp.ple_emb_dev;
+            tp.ss.ple.scratch = tp.ple_scratch;
+        }
     }
 
     // ---- --vision: the image encoder's tensors found in the pack, its stream and product handle made, and one full-size
@@ -150,8 +197,10 @@ int vision(Context& context) {
     // the weights into page-locked RAM; their room is held through the start, so everything sized in it leaves them that
     basalt::vision::CudaEncoder vis_enc;
     const int vis_max_tokens = vision_geometry().max_tokens;
+    const bool tp_on = context.tp != nullptr && context.tp->active;
     if (o.vision_in_engine && o.serve) {
         const auto t0 = Clock::now();
+        const basalt::core::OnDevice on_vis(tp_on ? context.tp->dev : 0);
         std::string verr;
         basalt::vision::Mmproj mp;
         if (context.srcs->vision.empty()) verr = o.model + " has no vision/mmproj section";
@@ -182,10 +231,16 @@ int vision(Context& context) {
         }
         if (!basalt::core::host_plan(vis_enc.weights_bytes()))
             return fatal_start_error("the image encoder: no RAM for its weights (" + std::to_string(vis_enc.weights_bytes() >> 20) + " MiB)");
-        basalt::log::info("basalt serve", "image encoder ready: %.0f MiB of RAM kept free for its weights, taken at the first "
-                             "picture; an image borrows up to %.2f GiB of expert-cache slots while it is read (%.1f s)",
-                     (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0,
-                     std::chrono::duration<double>(Clock::now() - t0).count());
+        const double weights = (double) vis_enc.weights_bytes() / 1048576.0;
+        const double seconds = std::chrono::duration<double>(Clock::now() - t0).count();
+        if (tp_on)
+            basalt::log::info("basalt serve", "image encoder ready: %.0f MiB of RAM kept free for its weights, taken at the first "
+                              "picture; an image allocates up to %.2f GiB of free VRAM on CUDA%d while it is read (%.1f s)",
+                              weights, (double) tmp_bytes / 1073741824.0, context.tp->dev, seconds);
+        else
+            basalt::log::info("basalt serve", "image encoder ready: %.0f MiB of RAM kept free for its weights, taken at the first "
+                              "picture; an image borrows up to %.2f GiB of expert-cache slots while it is read (%.1f s)",
+                              weights, (double) tmp_bytes / 1073741824.0, seconds);
     }
 
     float* d_parts = nullptr;

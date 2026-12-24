@@ -169,6 +169,7 @@ void Runtime::stats_tick(bool force) {
 }
 
 Flow Runtime::dispatch() {
+    drain_partial_releases();
     if (batch_on()) {
         // another admission is on its way: its lines come before the next round (bounded, should the request go away)
         int hold_r = 0;
@@ -224,7 +225,8 @@ Flow Runtime::dispatch() {
         bool got = try_next_line(line), parking = true;
         int park_wait_ms = 0;   // >0: the wait is open only until a conversation ripens for parking, and for that long
         // (idle work the host refuses memory for is left for the next idle spell)
-        if (!got && !asleep) idle_work([&] { expire_idle_conversations(); });   // after the read: a turn already waiting keeps its KV
+        if (!got && !asleep)   // after the read: a turn already waiting keeps its KV
+            idle_work([&] { if (expire_idle_conversations()) stats_tick(true); });
         if (!got && !asleep) prefault_during_idle();
         if (!got && !asleep) idle_work([&] { grow_checks_ahead(); });
         std::string pe;
@@ -264,7 +266,7 @@ Flow Runtime::dispatch() {
             if (r < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
             if ((got = r == 1 || try_next_line(line))) break;
             const BusyScope busy_scope("expire idle");
-            idle_work([&] { expire_idle_conversations(); });
+            idle_work([&] { if (expire_idle_conversations()) stats_tick(true); });
         }
         if (!got && next_idle_line(-1) < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
     }
@@ -351,7 +353,8 @@ Flow Runtime::dispatch() {
         if (!batch_on()) stats_peer_slots();
         return Flow::next;
     }
-    if (line.rfind("PMATCH ", 0) == 0 || line.rfind("PFREE ", 0) == 0) {   // a prompt held by handle, between requests and windows
+    // a held prompt matched against the slots, or (an engine without slots: init_protocol) dropped, between requests and windows
+    if (line.rfind("PMATCH ", 0) == 0 || line.rfind("PFREE ", 0) == 0) {
         prompt_command(line);
         return Flow::next;
     }

@@ -1,16 +1,23 @@
 """Streaming parity tests for DeepseekParser, Hy4Parser, and GlmParser.
 
 Covers large chunked tool-call payloads, boundary splits across every marker, truncated calls at finish(),
-and nested thinking with multiple tool calls.
+and nested thinking with multiple tool calls. For the models Emerald serves, also the order of a streamed call's events
+when a reply lost random parts of itself.
 """
 import json
 import random
+import threading
 import unittest
 
 from serve.models import deepseek41 as ds
 from serve.models import glm5next as glm
 from serve.models import hy4flash as hy
+from serve.api.anthropic import anthropic_events
+from serve.api.openai import openai_chunks
 from serve.models import museglimmer as mg
+from serve.models.mistral5 import Mistral5
+from serve.models.nemotronh import NemotronH
+from serve.models.qwen4 import Qwen4
 
 HY_TAGS = hy.Tags(hy.OFFICIAL_SUFFIX)
 
@@ -229,7 +236,7 @@ class StreamingParity(unittest.TestCase):
             name, args = res[2][0]
             self.assertEqual(name, "write_file")
             self.assertEqual(args["path"], "src/app.py")
-            self.assertEqual(args["content"], str_payload.strip("\n"))
+            self.assertEqual(args["content"], str_payload)
             self.assertEqual(args["meta"], json.loads(json_payload))
             self.assertEqual(args["count"], 12)
 
@@ -424,6 +431,120 @@ class StreamingParity(unittest.TestCase):
                 }),
                 ("ping", {}),
             ])
+
+
+QWEN_CALL = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n<parameter=count>\n3\n</parameter>\n"
+             "</function>\n</tool_call>\n", "<tool_call>\n<function=ping>\n</function>\n</tool_call>\n")
+MUSE_CALL = (f'{mg.CALLS}\n<atem:invoke name="write_file">\n<atem:parameter name="path">a.py{mg.PARAM_END}\n'
+             f'<atem:parameter name="count">3{mg.PARAM_END}\n{mg.INVOKE_END}\n',
+             f'<atem:invoke name="write_file">\n<atem:parameter name="path">b.py{mg.PARAM_END}\n{mg.INVOKE_END}\n{mg.CALLS_END}\n',
+             f'{mg.CALLS}\n<atem:invoke name="ping">\n{mg.INVOKE_END}\n{mg.CALLS_END}')
+# per dialect: a reply in the parts a model may leave out
+REPLIES = {
+    "qwen4": (Qwen4, ("plan", "</think>", "Hi.\n", *QWEN_CALL, *QWEN_CALL)),
+    "nemotronh": (NemotronH, ("plan", "</think>", "Hi.\n", *QWEN_CALL, *QWEN_CALL)),
+    "mistral5": (Mistral5, ("[THINK]", "plan", "[/THINK]", "Hi.", '[TOOL_CALLS]write_file[ARGS]{"path": "a.py", "count": 3}',
+                            "[TOOL_CALLS]ping[ARGS]{}", '[TOOL_CALLS]write_file[ARGS]{"path": "b.py"}')),
+    "museglimmer": (mg.MuseGlimmer, (f" to=self{mg.MESSAGE}", "plan", f"{mg.EOM}{mg.START}assistant to=write_file{mg.MESSAGE}", *MUSE_CALL,
+                                     f"{mg.EOM}{mg.START}assistant to=ping{mg.MESSAGE}", MUSE_CALL[0], *MUSE_CALL, mg.EOT)),
+}
+
+
+class CallEventOrder(unittest.TestCase):
+    """A client opens a call at its tool_start and appends the arguments that follow to it, so every call has to start
+    before its arguments come, and nothing may come for an earlier one."""
+
+    def out_of_order(self, events, compare=True):
+        """What is wrong with the calls of `events`, None if nothing is. `compare`: the arguments sent are the call's own too."""
+        started, ended, streamed = [], set(), {}
+        for ev in events:
+            if ev.kind not in ("tool_start", "tool_args", "tool_call"):
+                continue
+            cid = ev.call.id
+            if ev.kind == "tool_start":
+                if cid in streamed:
+                    return "a call starts twice"
+                started.append(cid)
+                streamed[cid] = ""
+                continue
+            if cid not in streamed:
+                return f"{ev.kind} of a call that did not start"
+            if cid != started[-1] or cid in ended:
+                return f"{ev.kind} of an earlier call"
+            if ev.kind == "tool_args":
+                streamed[cid] += ev.text
+            else:
+                ended.add(cid)
+                if compare and json.loads(streamed[cid]) != ev.call.arguments:
+                    return "a whole call with other arguments than were sent"
+        for cid in started:
+            if compare and cid not in ended:
+                try:
+                    json.loads(streamed[cid])
+                except ValueError:
+                    continue
+                return "a call that did not end looks whole"
+        return None
+
+    def test_replies_with_random_parts_missing(self):
+        rng = random.Random(20261224)
+        for name, (make, parts) in REPLIES.items():
+            dialect, whole = make(), 0
+            for n in range(400):
+                kept = [p for p in parts if n == 0 or rng.random() > 0.15]
+                text = "".join(kept)
+                for _ in range(0 if n == 0 else rng.randint(0, 3)):         # and a stretch out of the middle, tags included
+                    at = rng.randrange(len(text) + 1)
+                    text = text[:at] + text[at + rng.randint(1, 60):]
+                for tag in dialect.marked_controls:
+                    text = text.replace(tag, dialect.control_mark(tag))
+                parser, events, at = dialect.parser(True, TOOLS), [], 0
+                while at < len(text):
+                    step = rng.choice((1, 3, 9, 40, 400))
+                    events += parser.feed(text[at:at + step])
+                    at += step
+                events += parser.finish(capped=rng.random() < 0.5)
+                # Qwen4's and Cascade-3's parser can send other arguments than the call ends with when the model leaves a tag
+                # out (1.3.0 too), so theirs are not compared
+                self.assertIsNone(self.out_of_order(events, compare=name in ("mistral5", "museglimmer")), (name, n, text))
+                whole += any(e.kind == "tool_call" for e in events)
+            self.assertGreater(whole, 100, name)            # most replies still carry a call: the check has something to read
+
+    def test_muse_a_block_closed_inside_a_call_before_another_block(self):
+        cut = f'{mg.CALLS}\n<atem:invoke name="write_file">\n<atem:parameter name="path">a.py{mg.PARAM_END}\n{mg.CALLS_END}\n'
+        text = f" to=write_file{mg.MESSAGE}" + cut + MUSE_CALL[0].replace("a.py", "b.py") + mg.CALLS_END + mg.EOT
+        for tag in mg.FRAMING:
+            text = text.replace(tag, mg.MARK[tag])
+        for step in (1, 7, len(text)):
+            events = run_chunks(lambda: mg.GlimmerParser(True, TOOLS), [text[i:i + step] for i in range(0, len(text), step)])
+            self.assertIsNone(self.out_of_order(events), step)
+            self.assertEqual([(e.kind, e.call.name) for e in events if e.kind != "tool_args"],
+                             [("tool_start", "write_file"), ("tool_start", "write_file"), ("tool_call", "write_file")], step)
+            self.assertEqual(self.sent(events), ['{"path":"a.py"', '{"path":"b.py","count":3}'], step)
+
+    def sent(self, events):
+        """The arguments text each call of a Chat Completions stream gets; those of a Messages stream have to be the same."""
+        done = {"finish": "tool_calls", "completion_tokens": 9, "prompt_tokens": 3, "thinking_tokens": 0, "cached_tokens": 0}
+
+        class Script:
+            model_name, dialect = "M", mg.MuseGlimmer()
+
+            def run(self, *args, **kwargs):
+                yield from (("event", e) for e in events)
+                yield "done", dict(done)
+
+            def __getattr__(self, name):
+                return None
+        chat, messages = {}, {}
+        for c in openai_chunks(Script(), {"stream": True}, [1], True, TOOLS, 99, threading.Event()):
+            for t in (c["choices"][0]["delta"].get("tool_calls") or []) if c and c["choices"] else []:
+                chat[t["index"]] = chat.get(t["index"], "") + t["function"].get("arguments", "")
+        for item in anthropic_events(Script(), {"stream": True}, [1], True, TOOLS, 99, threading.Event()):
+            kind, e = item or ("", {})
+            if kind == "content_block_delta" and e["delta"]["type"] == "input_json_delta":
+                messages[e["index"]] = messages.get(e["index"], "") + e["delta"]["partial_json"]
+        self.assertEqual(list(chat.values()), list(messages.values()))
+        return list(chat.values())
 
 
 if __name__ == "__main__":

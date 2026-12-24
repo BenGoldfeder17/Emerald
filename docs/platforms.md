@@ -140,20 +140,31 @@ under `/usr/lib/wsl/drivers/`).
 export LD_LIBRARY_PATH="$(dirname "$(ls /usr/lib/wsl/drivers/nv_dispi.inf_amd64_*/libnvidia-ptxjitcompiler.so.1 | head -1)"):$LD_LIBRARY_PATH"
 ```
 
+- If startup spends most of its time on `placed   ram`, check where the `.basalt` file lives. A pack under `/mnt/c`
+  is read through the Windows mount even when the executable is on Linux. Try the same pack on the
+  [distribution's Linux filesystem](https://learn.microsoft.com/en-us/windows/wsl/filesystems), for example under
+  `~/models`. Check free space both inside the distribution and on the Windows drive holding its virtual disk before
+  copying. Keep the build and flags fixed and compare cold starts. A warm file cache can hide the difference.
 - WSL2 reports every disk as rotational (`lsblk -d -o NAME,ROTA` shows 1 for SSDs too), so the start-up warning that the n-gram
   table is on a rotational disk appears there whatever the drive is.
-- WSL2 [limits page-locked host memory](https://docs.nvidia.com/cuda/wsl-user-guide/index.html#known-limitations-for-linux-cuda-applications).
-  CUDA can fail to pin memory even with free RAM in the guest. Qwen4, Muse Glimmer 1.5 and Mistral 5 then read a picture's encoder weights
+- WSL2 [limits page-locked host memory](https://docs.nvidia.com/cuda/wsl-user-guide/index.html#known-limitations-for-linux-cuda-applications)
+  (`cudaHostAlloc` and `cudaHostRegister` refusals, with `hv_vmbus: Failed to establish GPADL` in the kernel log), far below
+  the guest's RAM. Qwen4, Muse Glimmer 1.5 and Mistral 5 then read a picture's encoder weights
   from the model file through two small buffers. If a picture fails with `no page-locked RAM for the image encoder's weights`, try
   `--vision cpu` with Qwen4: the CPU encoder is slower but does not need to pin them.
-  If `verify: mapped staging allocation failed` follows a failed `cudaHostRegister`, try reducing `--checkpoint-pool-mib`
-  to leave more page-locked memory for staging. The pool must still fit at least two checkpoints.
+  If the GPU sidecar or the default pools hit mapped or pinned allocation errors (such as `verify: mapped staging allocation failed`
+  after a failed `cudaHostRegister`), lower `--conversation-cache-mib` / `--checkpoint-pool-mib` (keeping room for at least
+  two checkpoints). Under systemd, make sure `/usr/lib/wsl/lib` is on `PATH` so `nvidia-smi` is found.
 
 ## Windows limitations
 
 - Portable host registrations stay within the visible adapters' DXGI non-local allowances, leaving driver headroom.
   Whole-expert slices retain their own device aliases; the unregistered tail is locked in the working set.
   Qwen and DeepSeek's resident RAM tiers share CUDA host VMM when supported, with ordinary registration as the fallback.
+  Host VMM mappings and their pin budget stay scoped to the model's cards, not an extra card visible for an offloaded
+  encoder or drafter.
+  For host VMM mapped to one adapter, Basalt leaves 2% of the DXGI non-local budget (at least 1 GiB) plus 512 MiB
+  for delayed usage updates. The local VRAM limit can still leave some layers pageable.
   Allocation-backed pins stay in RAM across SLEEP/WAKE; the expert caches can still return their VRAM.
 - The driver charges every GPU allocation and all page-locked RAM to the commit charge (RAM plus page file), so a model
   with experts in RAM can need more commit than it uses RAM. A load that cannot pin its memory says how much commit was
@@ -202,9 +213,16 @@ installed after it:
 cmake --workflow --preset release
 ```
 
-The preset uses the newest Visual Studio installed and the CUDA toolkit `CUDA_PATH` names (the toolset's `cuda=`), so it
-needs no Developer prompt; the configure stops with one line when the toolkit lacks its Visual Studio integration. A Ninja
-build runs from a Developer command prompt for the architecture being built (or after `vcvarsall.bat x64`,
+The preset uses the newest installed Visual Studio and needs no Developer prompt. Basalt checks the CUDA toolkit
+named by `CUDA_PATH` for Visual Studio integration. To select a specific toolkit, start with a fresh build directory
+and run the configure and build steps separately. Replace `<path>` with the toolkit directory.
+
+```bat
+cmake --preset release -T "cuda=<path>"
+cmake --build --preset release
+```
+
+A Ninja build runs from a Developer command prompt for the architecture being built (or after `vcvarsall.bat x64`,
 `vcvarsall.bat arm64` on an Arm64 machine):
 
 ```bat

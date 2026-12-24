@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from serve import config_check, server
+from serve import config_check, start_checks
 from serve.config import build_parser, model_settings
 from serve.router import Router
 from serve.tests.test_config import conf
@@ -240,11 +240,10 @@ class StartChecks(unittest.TestCase):
     def run_check(self, home, models):
         settings = [(build_parser().parse_args(["--model", m, *(["--alias", al] if al else []),
                                                 *(["--home-model", home] if home else [])]),) for m, al in models]
-        with mock.patch("sys.stderr", io.StringIO()) as err:
-            try:
-                server.check_home_model(settings)
-            except SystemExit:
-                return err.getvalue()
+        try:
+            start_checks.check_home_model(settings)
+        except ValueError as e:
+            return str(e)
         return None
 
     def test_a_home_model_names_one_of_two_or_more_models(self):

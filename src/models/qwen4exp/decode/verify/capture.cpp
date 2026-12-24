@@ -1,6 +1,7 @@
 #include "common.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
+#include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -16,6 +17,7 @@ using namespace verify_detail;
 // now (the host table is the one the device copy was uploaded from).  A stage with a device-planned tail changes its
 // commit's form with its graphs, so the last commit is settled in the old form first.
 bool Verifier::refresh_ar(std::string& err) {
+    if (tp_sync_ != nullptr) return true;
     if (!all_resident_ || ar_forced_ || hits_.h_res == nullptr || g_ == nullptr) return true;
     const int64_t ne = g_->n_expert;
     const int32_t* r = hits_.h_res + lb_ * ne;
@@ -40,7 +42,7 @@ void Verifier::pick_ple_dev() {
     if (ple_dev_tried_ || ss_ == nullptr || !ss_->ple.ready() || !ple_stage()) return;
     ple_dev_tried_ = true;
     const bool is_vram = ss_->ple.table != nullptr && ss_->ple.table->mode() == basalt::kernels::PleIo::Vram;
-    if (ss_->ple.table != nullptr && ss_->ple.table->loan() != nullptr &&
+    if (tp_sync_ == nullptr && ss_->ple.table != nullptr && ss_->ple.table->loan() != nullptr &&
         basalt::kernels::ple_loan_dev(*ss_->ple.table, device_, ple_loan_dev_)) {
         const size_t words = basalt::kernels::ple_dev_select_words((size_t) max_t_ * basalt::kernels::PLE_N_HEADS);
         if (cudaHostAlloc((void**) &h_ple_sel_, words * 4, cudaHostAllocMapped) == cudaSuccess &&
@@ -63,10 +65,9 @@ void Verifier::pick_ple_dev() {
     if (ple_dev_ == nullptr) basalt::log::warn("basalt ple", "device gather off: %s", why.c_str());
 }
 
-bool Verifier::ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err) {
+const uint32_t* Verifier::ple_host_rows(const uint32_t* rows, int R, int Rb) {
     using namespace basalt::kernels;
-    PleTable& table = *ss_->ple.table;
-    if (ple_loan_ == nullptr) return table.gather_batch(rows, (size_t) R, h_ple_, err);
+    if (ple_loan_ == nullptr) return rows;
     const size_t n = (size_t) R * PLE_N_HEADS;
     ple_hold_.end();   // (the window before has finished: this one's row numbers go where its kernel read its own)
     ple_hold_ = ple_loan_->reading();
@@ -74,8 +75,12 @@ bool Verifier::ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err) 
     h_ple_sel_[0] = first;
     std::copy(rows, rows + n, h_ple_sel_ + 1);
     std::fill(h_ple_sel_ + 1 + n, h_ple_sel_ + 1 + (size_t) Rb * PLE_N_HEADS, basalt::ngram::TableLoan::kNone);   // zeros
-    if (basalt::ngram::TableLoan::below(rows, n, first, ple_left_.data()) == 0) return true;
-    if (table.gather_batch(ple_left_.data(), (size_t) R, h_ple_, err)) return true;
+    return basalt::ngram::TableLoan::below(rows, n, first, ple_left_.data()) == 0 ? nullptr : ple_left_.data();
+}
+
+bool Verifier::ple_fetch(const uint32_t* rows, int R, int Rb, std::string& err) {
+    const uint32_t* const left = ple_host_rows(rows, R, Rb);
+    if (left == nullptr || ss_->ple.table->gather_batch(left, (size_t) R, h_ple_, err)) return true;
     ple_hold_.launched();
     return false;
 }
@@ -92,6 +97,7 @@ void Verifier::ple_copy_rows(int64_t T, void* stream) {
 }
 
 bool Verifier::capture(int T, std::string& err) {
+    const OnDevice on_device(device_);
     pick_ple_dev();
     cudaGraphExec_t& exec_t = ar_off_ ? exec_nr_[T] : exec_[T];
     bool& stale_t = ar_off_ ? stale_nr_[T] : stale_[T];

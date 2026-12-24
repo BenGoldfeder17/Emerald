@@ -34,6 +34,23 @@ std::optional<int> validate_kv_disk(const Options& o, bool split_mode);
 // The verifier width when prompt lookup gives the MTP its own cap.
 std::optional<int> lookup_window(const CommonOptions& o);
 
+// The rows of the widest window one resolve runs for: the normalized width (lookup's bonus included) - a slot
+// run's windows are segments, a solo run's the whole width (kernels::solo_window_rows). The streamed KV's
+// resident minimum and --kv-disk's staging are sized from it.
+int kv_stream_window_rows(const CommonOptions& o);
+
+// A configuration may name more rows than a verify window holds: it starts, as it did up to 1.3.0, with --spec
+// lowered to the widest window. True when it was. The start (resolve_model_options) says so; --gpu-plan plans the same.
+bool lower_spec_to_window(CommonOptions& o);
+
+// --spec beyond the verify window's rows: no fused verify path can fill them. What is left to refuse for a caller
+// that did not lower it.
+const char* spec_window_error(const CommonOptions& o);
+
+// A start that turned its batch slots off after the sessions' streamed KV was sized: the page tables resolve the
+// rows they were sized for, so --spec comes back to that width - never wider, for the tables are not rebuilt.
+void narrow_kv_window_to_sessions(Options& o);
+
 // Normalize the draft window options; returns whether serving uses one-token windows.
 bool normalize_speculation_options(Options& o);
 

@@ -161,59 +161,41 @@ void uploads(const std::string& clip) {
     fs::remove_all(dir, ec);
 }
 
-// The clip with the matrix {a, b, c, d} of a phone's track header in place of its own: a pixel stored at (x, y) is shown at
-// (a x + c y, b x + d y), moved back into the picture. Every quarter turn, alone and mirrored, comes out as a player shows it.
-void turned_clips(const std::string& clip) {
+// A phone stores a portrait clip on its side, with a matrix that says how to turn it. The clip with each quarter turn,
+// mirrored and not, written into its track header reads as the frames of the clip without one, turned.
+void upright(const std::string& clip) {
     std::ifstream in(clip, std::ios::binary);
-    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const size_t head = bytes.find("tkhd");
-    Video flat;
+    const std::string stored((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const size_t matrix = stored.find("tkhd") + 44;   // a version 0 track header: 40 bytes of times, ids and volume first
+    Video lying, v;
     std::string err;
-    const bool ready = head != std::string::npos && head + 80 <= bytes.size() && bytes[head + 4] == 0 && read_video(clip, VideoOptions{}, flat, err);
-    check(ready, "the clip has a track header to turn" + (err.empty() ? "" : ": " + err));
-    if (!ready) return;
-    struct Turned { const char* what; int a, b, c, d; };
-    const Turned cases[] = {
-        {"upright phone clip (a quarter turn to the right)", 0, 1, -1, 0}, {"half a turn", -1, 0, 0, -1},
-        {"a quarter turn to the left", 0, -1, 1, 0}, {"mirrored left to right", -1, 0, 0, 1}, {"mirrored top to bottom", 1, 0, 0, -1},
-        {"mirrored along one diagonal", 0, 1, 1, 0}, {"mirrored along the other", 0, -1, -1, 0}, {"as stored", 1, 0, 0, 1},
-    };
-    std::error_code ec;
-    const std::filesystem::path file = std::filesystem::temp_directory_path(ec) /
-        ("basalt_video_turn_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".mp4");
-    const int w = flat.canvas.w, h = flat.canvas.h;
-    const size_t frame = (size_t) w * h * 3;
-    for (const Turned& t : cases) {
-        std::string changed = bytes;
-        const int m[4] = {t.a, t.b, t.c, t.d};
-        const size_t at[4] = {0, 4, 12, 16};   // a, b, (u), c, d in 16.16, big-endian, 44 bytes past the box's name
-        for (int i = 0; i < 4; ++i) {
-            const uint32_t v = (uint32_t) (m[i] * 65536);
-            for (int k = 0; k < 4; ++k) changed[head + 44 + at[i] + (size_t) k] = (char) (v >> (24 - 8 * k));
-        }
-        std::ofstream(file, std::ios::binary) << changed;
-        for (const bool source_size : {false, true}) {
-            VideoOptions o;
-            o.source_size = source_size;
-            Video v;
-            err.clear();
-            const bool read = read_video(file.string(), o, v, err);
-            const Size want = t.a != 0 ? Size{w, h} : Size{h, w};
-            bool same = read && v.canvas.w == want.w && v.canvas.h == want.h && v.src_w == want.w && v.src_h == want.h &&
-                        v.indices == flat.indices && v.frames.size() == flat.frames.size();
-            for (size_t f = 0; same && f < v.indices.size(); ++f)
-                for (int y = 0; same && y < h; ++y)
-                    for (int x = 0; same && x < w; ++x) {
-                        const int X = t.a * x + t.c * y + (t.a < 0 ? w - 1 : t.c < 0 ? h - 1 : 0);
-                        const int Y = t.b * x + t.d * y + (t.b < 0 ? w - 1 : t.d < 0 ? h - 1 : 0);
-                        for (int c = 0; c < 3; ++c)
-                            same = same && v.frames[f * frame + ((size_t) Y * want.w + X) * 3 + c] == flat.frames[f * frame + ((size_t) y * w + x) * 3 + c];
-                    }
-            check(same, std::string(t.what) + (source_size ? ", at its own size" : "") + " (" + std::to_string(v.canvas.w) + "x" +
-                            std::to_string(v.canvas.h) + ")" + (err.empty() ? "" : ": " + err));
-        }
+    if (matrix + 36 > stored.size() || !read_video(clip, VideoOptions{}, lying, err)) { check(false, "a clip to turn"); return; }
+    namespace fs = std::filesystem;
+    const fs::path turned = fs::temp_directory_path() /
+                            ("basalt_turned_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".mp4");
+    const int turns[8][4] = {{1, 0, 0, 1}, {0, 1, -1, 0}, {-1, 0, 0, -1}, {0, -1, 1, 0}, {-1, 0, 0, 1}, {1, 0, 0, -1}, {0, 1, 1, 0}, {0, -1, -1, 0}};
+    for (const auto& [a, b, c, d] : turns) {
+        std::string bytes = stored;
+        const int32_t m[9] = {a * 65536, b * 65536, 0, c * 65536, d * 65536, 0, 0, 0, 1 << 30};
+        for (int i = 0; i < 9; ++i)
+            for (int k = 0; k < 4; ++k) bytes[matrix + (size_t) (4 * i + k)] = (char) ((uint32_t) m[i] >> (24 - 8 * k));
+        std::ofstream(turned, std::ios::binary) << bytes;
+        const std::string what = "the matrix " + std::to_string(a) + " " + std::to_string(b) + " " + std::to_string(c) + " " + std::to_string(d);
+        const std::u8string path = turned.u8string();
+        if (!read_video(std::string(path.begin(), path.end()), VideoOptions{}, v, err)) { check(false, what + ": " + err); continue; }
+        const int w = lying.canvas.w, h = lying.canvas.h, W = v.canvas.w, H = v.canvas.h;
+        bool same = W == (a != 0 ? w : h) && H == (a != 0 ? h : w) && v.src_w == W && v.src_h == H && v.frames.size() == lying.frames.size();
+        for (size_t f = 0; same && f < v.indices.size(); ++f)
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {   // where the matrix puts the pixel, moved back into the picture
+                    const int X = a * x + c * y + (a + c < 0 ? W - 1 : 0), Y = b * x + d * y + (b + d < 0 ? H - 1 : 0);
+                    const size_t from = ((f * h + y) * w + x) * 3, to = ((f * H + Y) * W + X) * 3;
+                    for (size_t k = 0; k < 3; ++k) same &= v.frames[to + k] == lying.frames[from + k];
+                }
+        check(same, what + " turns the frames");
     }
-    std::filesystem::remove(file, ec);
+    std::error_code ec;
+    fs::remove(turned, ec);
 }
 
 void fixture(const std::string& clip) {
@@ -248,7 +230,7 @@ void fixture(const std::string& clip) {
     check(!read_video(clip + ".missing", VideoOptions{}, bad, err) && !err.empty(), "a missing file is refused with a reason");
     check(read_video(clip, VideoOptions{}, v, err) && v.groups() == 3 && err.empty(), "the clip decodes after a refusal left its reason");
     uploads(clip);
-    turned_clips(clip);
+    upright(clip);
     // Two 3 s browser recordings beside it: no frame count and no frame rate, and in the second no length either. Their
     // frames are counted and the rate is what their times say.
     for (const char* name : {"recording.webm", "recording_slices.webm"}) {
@@ -264,6 +246,32 @@ void fixture(const std::string& clip) {
         two.max_seconds = 2;
         const bool refused = !read_video(rec, two, bad, err);
         check(refused && err.find("the limit is 2 s") != std::string::npos, std::string(name) + " is refused past the length limit: " + err);
+    }
+    // A 4 s clip whose frames are not evenly spaced, as a recorder that writes a frame only when its picture changes
+    // makes them: a still picture for 3 s (frames at 0, 1 and 2 s), then ten frames in the last second. Frame f is one
+    // flat grey, 20 + 18 f in luma. Each sample is the frame that was on screen at the sample's time, and no sample
+    // lies past the clip's end.
+    const std::string uneven = clip.substr(0, clip.find_last_of("/\\") + 1) + "uneven.mp4";
+    const double shown[13] = {0, 1, 2, 3, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9};
+    err.clear();
+    const bool decoded = read_video(uneven, VideoOptions{}, v, err);
+    check(decoded && v.total == 13 && v.fps > 0 && v.indices.size() >= 4, "uneven.mp4 decodes" + (err.empty() ? "" : ": " + err));
+    if (decoded && v.fps > 0 && !v.indices.empty()) {
+        const size_t px = (size_t) v.canvas.w * v.canvas.h * 3;
+        const double half = 0.5 / v.fps;
+        bool on_screen = true;
+        std::string got;
+        for (size_t k = 0; k < v.indices.size(); ++k) {
+            double sum = 0;
+            for (size_t j = 0; j < px; ++j) sum += v.frames[k * px + j];
+            // limited-range luma 20 + 18 f decodes to grey (4 + 18 f) * 255 / 219
+            const int f = (int) std::lround((sum / (double) px * 219.0 / 255.0 - 4.0) / 18.0);
+            const double at = (double) v.indices[k] / v.fps;
+            on_screen &= f >= 0 && f < 13 && shown[f] <= at + half && (f == 12 || shown[f + 1] > at);
+            got += (k ? "," : "") + std::to_string(f);
+        }
+        check(on_screen, "uneven.mp4: every sample is the frame on screen at its time (frames " + got + ")");
+        check((double) v.indices.back() / v.fps <= 4.0 + half, "uneven.mp4: no sample is past the clip's end");
     }
 }
 

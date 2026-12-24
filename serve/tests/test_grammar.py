@@ -14,7 +14,7 @@ from serve.api.grammar import engine_key, grammar_spec  # noqa: E402
 from serve.config import GRAMMAR_DEFAULT, build_parser, grammar_words  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
-from serve.frontend import ChatTemplate  # noqa: E402
+from serve.models.qwen import Qwen  # noqa: E402
 from serve.handler import serve  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
@@ -34,7 +34,7 @@ class Fixture:
     def setUpClass(cls):
         tok = ByteTokenizer()
         cls.engine = MockEngine(tok, "</think>\n\n{\"a\": 1}", max_context=4096)
-        cls.svc = Service(cls.engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"), grammar=cls.grammar)
+        cls.svc = Service(cls.engine, tok, Qwen().template((ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8")), grammar=cls.grammar)
         cls.httpd = serve(cls.svc, port=0)
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
 
@@ -260,7 +260,7 @@ class GrammarOn(Fixture, unittest.TestCase):
     def test_gprompt_set_for_forced_tool_without_thinking_and_after_thinking(self):
         import threading
         tok = ByteTokenizer()
-        tpl = ChatTemplate.from_file(ROOT / "serve/chat_template.jinja")
+        tpl = Qwen().template((ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8"))
         # 1) enable_thinking=False with forced tool choice: pass 1 sets _gprompt before the forced opening
         eng1 = MockEngine(tok, '<parameter=city>\nNYC\n</parameter>\n</function>\n</tool_call>', max_context=4096)
         svc1 = Service(eng1, tok, tpl, grammar=True)
@@ -323,7 +323,7 @@ class GrammarOn(Fixture, unittest.TestCase):
 class EngineWithoutTheFlag(unittest.TestCase):
     def test_no_key_sent(self):
         tok = ByteTokenizer()
-        svc = Service(MockEngine(tok, "ok"), tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"), grammar=True,
+        svc = Service(MockEngine(tok, "ok"), tok, Qwen().template((ROOT / "serve/chat_template.jinja").read_text(encoding="utf-8")), grammar=True,
                       grammar_engine=False)
         self.assertIsNone(svc.grammar_for([TOOL], None, [STRICT_TOOL], None))
 

@@ -15,8 +15,9 @@ namespace basalt::program::serve {
 // A slot's window of one round: what it feeds, what it drew, and the penalty history rows of its draws.
 struct SlotWin {
     int T = 1;
-    bool from_sfx = false;   // the drafts are a lookup proposal behind a match of `match` tokens
-    bool from_aux = false;   // ... read from the lookup's second source (SuffixDrafter::set_aux): the draft log writes 2 for it
+    bool from_sfx = false;   // the drafts are copied: a lookup proposal behind a match of `match` tokens, or a series (kSeries)
+    int copied_kept = 0;     // ... and how many of them a grammar left in front (from_grammar)
+    int source = 0;          // ... which of them, for the draft log (CopiedDrafts::source; 0: the drafter's)
     bool from_grammar = false;   // the drafts were pruned or extended by the request's grammar
     int n_neural = 0;            // leading drafts in win[1..n_neural] that came from the neural drafter
     int n_own = 0;               // of those, the drafter's own predictions (not lookup rows added to its drafts): the drift guard's rows
@@ -38,8 +39,10 @@ struct SlotWin {
     bool drafting = false;
     bool solo = true;
     bool reading = false;    // the rows are prompt tokens the slot reads (BSlot::pend)
+    bool headless = false;   // a reading window that asks for no head: no row of it is picked from
     bool emitted = false;    // the window's tokens are written (slot_window_emit)
     bool confident = false;   // a batch round's window of stated-chance drafts: the rows batch_confident_shares gave it
+    bool cost_planned = false;   // a DraftCost-priced window: keep its share without own_window() shortening it
     // the decode gap warnings: the window's Scope time and the model's parts over it
     double win_ms = 0;
     bool have_parts = false;

@@ -108,7 +108,7 @@ class RouterTurns:
                 self._grant_batch(svc)
                 continue
             for turn in [t for t in self.queue if t.svc is svc and t.holds]:
-                if not self._pass(svc):
+                if not self._has_slot(turn) or not self._pass(svc):
                     break
                 self.queue.remove(turn)
                 self._grant(turn)

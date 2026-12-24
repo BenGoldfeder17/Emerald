@@ -34,11 +34,19 @@ std::vector<std::string> shipped_profiles(const std::string& key) {
 }
 
 std::optional<int> resolve_model_options(Options& o, bool multi_gpu) {
+    if (o.diag_tier_frozen || o.diag_tier_vram >= 0 || o.diag_tier_ram >= 0) {
+        const char* flag = o.diag_tier_frozen ? "--diag-tier-frozen" : o.diag_tier_vram >= 0 ? "--diag-tier-vram" : "--diag-tier-ram";
+        basalt::log::error("basalt generate", "%s does not apply to this expert cache; --expert-cache sets a total slot count, "
+                          "not a per-layer limit", flag);
+        return 2;
+    }
     // Built-in defaults for what is given nowhere: the fastest settings that need no knowledge of the machine.
     // Speculation needs the pack's drafter; prompt chunks are sized from what the expert cache can lend; the experts
     // the GPU does not hold go to page-locked RAM when they fit (a plain file mapping when not); the adaptive tier
     // of a server on one card runs a round every window.  An explicit flag always wins.
     if (!o.spec_given && (!o.mtp.empty() || !o.dflash2.empty())) o.spec = 8;
+    if (const int asked = o.spec; lower_spec_to_window(o))
+        basalt::log::warn("basalt generate", "--spec %d: a verify window holds at most %d rows, lowered to it", asked, o.spec);
     if (!o.prefill_given) {
         o.prefill_auto = o.prefill_auto_fit = true;
         o.prefill_auto_max = 65536;
@@ -103,6 +111,11 @@ std::optional<int> validate_generation_options(const Options& o, bool multi_gpu)
         basalt::log::error("basalt generate", "positive --max-new and --max-context must fit the prompt and generation");
         return 2;
     }
+    if (o.spec > basalt::kernels::kVerifySegMaxT) {
+        basalt::log::error("basalt generate", "--spec: the verify window holds at most %d rows",
+                           basalt::kernels::kVerifySegMaxT);
+        return 2;
+    }
     if (const auto code = basalt::model::check_rope_flags(o.rope, "basalt generate")) return code;
     if (!std::isfinite(o.temperature) || o.temperature < 0 || !std::isfinite(o.top_p) ||
         o.top_p <= 0 || o.top_p > 1 || o.top_k < 0 || o.expert_cache < -1 ||
@@ -131,8 +144,8 @@ std::optional<int> validate_generation_options(const Options& o, bool multi_gpu)
         // the loop runs in the verify windows and the batched prompt path of the stage that holds its whole core (a layer
         // split's cut inside the core is refused where the cut is made, LayerSplit::split_place)
         const char* why = nullptr;
-        if (!o.cvec_files.empty())
-            why = "--loop-adapter and --control-vector cannot be combined";
+        if (!o.adapters.empty())
+            why = "--loop-adapter and --adapter cannot be combined";
         else if (basalt::core::diagnostics().profile)
             why = "--loop-adapter does not run with --profile";
         else if ((!o.serve && (o.spec < 2 || !o.prefill_given)) || o.no_capture || o.graph_only || o.gpu_stages ||
@@ -172,12 +185,24 @@ std::optional<int> validate_kv_streaming(const Options& o) {
 
 const char* kv_disk_error(const Options& o, bool split_mode) {
     if (o.kv_disk.empty()) return nullptr;
-    if (o.kv != "int8") return "--kv-disk requires --kv int8";
-    if (o.kv_resident <= 0) return "--kv-disk requires an explicit positive --kv-resident value (minimum 20480)";
-    if (o.kv_resident < basalt::core::qsa_kv_resident_min())
-        return "--kv-disk requires --kv-resident >= 20480";
+    if (o.kv != "int8" && o.kv != "fp16")
+        return "--kv-disk requires --kv int8 or fp16";
+    // before the floor, which grows with the slots: a larger --kv-resident would not help a run with several
     if (o.max_running > 1 || o.batch > 1)
         return "--kv-disk currently supports only a single active conversation (--max-running 1)";
+    // The floor is the run's own window: the normalized width's resolves (whole top-k selections per query,
+    // kv_stream.hpp) must fit resident at once. 8-row windows - main's widest - keep the old 20,480 cells.
+    const int64_t min_cells = basalt::core::qsa_kv_resident_min_for_rows(kv_stream_window_rows(o));
+    static std::string min_err;   // the CLI reads one reason at a time, on one thread
+    if (o.kv_resident <= 0) {
+        min_err = "--kv-disk requires an explicit positive --kv-resident value (minimum " + std::to_string(min_cells) + ")";
+        return min_err.c_str();
+    }
+    if (o.kv_resident < min_cells) {
+        min_err = "--kv-disk requires --kv-resident >= " + std::to_string(min_cells) +
+                  " for this run's verify windows";
+        return min_err.c_str();
+    }
     if (o.conversation_cache_mib > 0 || o.conversation_cache_disk_mib > 0)
         return "--kv-disk does not support conversation parking/restoration (--conversation-cache-mib / --conversation-cache-disk-mib)";
     if (split_mode || o.diag_gpu_same) return "--kv-disk does not support --gpu-mode split";
@@ -202,6 +227,36 @@ std::optional<int> lookup_window(const CommonOptions& o) {
                     : o.spec <= basalt::kernels::kRecBlockRows ? basalt::kernels::kRecBlockRows
                                                                : basalt::kernels::kVerifySegMaxT;
     return std::min(o.spec + 2, cap);
+}
+
+int kv_stream_window_rows(const CommonOptions& o) {
+    // the width normalize_speculation_options will land on: lookup's bonus when the flags leave it on
+    const auto width = lookup_window(o);
+    return basalt::kernels::solo_window_rows(o.batch, width ? *width : o.spec);
+}
+
+bool lower_spec_to_window(CommonOptions& o) {
+    if (o.spec <= basalt::kernels::kVerifySegMaxT) return false;
+    o.spec = basalt::kernels::kVerifySegMaxT;
+    return true;
+}
+
+const char* spec_window_error(const CommonOptions& o) {
+    if (o.spec <= (int) basalt::kernels::kVerifySegMaxT) return nullptr;
+    static const std::string msg = "--spec: the verify window holds at most " +
+                                   std::to_string((int) basalt::kernels::kVerifySegMaxT) + " rows";
+    return msg.c_str();
+}
+
+void narrow_kv_window_to_sessions(Options& o) {
+    // a whole-cache run resolves every block of the context: its windows need no width kept
+    if (o.kv_resident <= 0 || (int64_t) o.kv_resident >= (int64_t) o.max_context) return;
+    const int want = basalt::kernels::solo_window_rows(o.batch, o.spec);
+    const int sized = basalt::core::qsa_kv_window_rows();
+    if (want <= sized) return;
+    basalt::log::warn("basalt generate", "the verify windows keep %d rows: the streamed KV's page tables were sized "
+                                         "for that width, not --spec %d", sized, o.spec);
+    o.spec = sized > 1 ? sized : 2;
 }
 
 bool normalize_speculation_options(Options& o) {

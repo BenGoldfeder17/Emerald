@@ -119,6 +119,7 @@ class Simulation(unittest.TestCase):
             p = mock.patch.object(target, "time", m.clock)
             p.start()
             self.addCleanup(p.stop)
+        m.router.clock = m.clock.time
         p = mock.patch.object(router_turns, "PASS_MAX", 0 if strict else PASS_MAX)   # 0: the rule of 1.2.0
         p.start()
         self.addCleanup(p.stop)

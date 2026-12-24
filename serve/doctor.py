@@ -122,7 +122,8 @@ def listener_check(id_: str, host: str, port: int | None, probe) -> Check:
 def settings_checks(argv: list[str]) -> list[Check]:
     """The model files and listeners, read the way the server reads them, one check per line."""
     from serve.config import build_parser, model_settings
-    from serve.server import check_web_listener, model_file_problems
+    from serve.server import check_web_listener
+    from serve.start_checks import model_file_problems
     ap = build_parser()
     config = ap.parse_known_args(argv)[0].config
     if config and not os.path.isfile(config):
@@ -136,7 +137,10 @@ def settings_checks(argv: list[str]) -> list[Check]:
     if not checks:
         checks = [("model", True, f"model: {m.model}") for m, *_rest in settings if m.model]
     a = settings[0][0]
-    checks.append(listener_check("port", a.host, a.port, lambda: check_port(a, argv, "port", a.host, a.port)))
+    if a.listen_fd is not None:                         # the socket is passed in at start: no port to bind
+        checks.append(("port", True, f"--listen-fd {a.listen_fd}: the socket is passed in, no port is bound"))
+    else:
+        checks.append(listener_check("port", a.host, a.port, lambda: check_port(a, argv, "port", a.host, a.port)))
     web_host = a.web_host or "127.0.0.1"
     web = listener_check("web_port", web_host, a.web_port, lambda: check_web_listener(a, argv))
     if a.web_port is not None or not web[1]:

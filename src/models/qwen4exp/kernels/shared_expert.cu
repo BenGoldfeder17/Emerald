@@ -129,6 +129,17 @@ __global__ void swiglu_rows_kernel(float* __restrict__ gate, const float* __rest
     const float gv = gate[i];
     gate[i] = gv / (1.0f + expf(-gv)) * up[i];
 }
+
+/// swiglu_down between an adapter's two steps.
+void swiglu_down_step(const NativeSharedWeights& nw, const float* gate, float* up, float* out, int64_t n_ff, int64_t n_embd,
+                      int n_tok, void* stream) {
+    if (nw.step != nullptr) nw.step(nw.step_ctx, 0, nw.step_t0, n_tok);
+    swiglu_down(nw, gate, up, out, n_ff, n_embd, n_tok, stream);
+    if (nw.step == nullptr || !nw.step_down) return;
+    const int64_t n = n_ff * n_tok;
+    native_swiglu_kernel<<<(unsigned) ((n + THREADS - 1) / THREADS), THREADS, 0, (cudaStream_t) stream>>>(gate, up, up, (int) n);
+    nw.step(nw.step_ctx, 1, nw.step_t0, n_tok);
+}
 }  // namespace
 
 void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& nw,
@@ -138,6 +149,7 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
         for (int t0 = 0; t0 < n_tok; t0 += kSharedMultiRows) {
             NativeSharedWeights c = nw;
             c.q8_1 = static_cast<uint8_t*>(nw.q8_1) + (size_t) t0 * (size_t) (n_embd / 32) * 36;
+            c.step_t0 += t0;
             shared_expert_multi(std::min(kSharedMultiRows, n_tok - t0), x + (size_t) t0 * n_embd, c, gate_inp_bf16,
                                 gate + (size_t) t0 * n_ff, up + (size_t) t0 * n_ff, g + t0, out + (size_t) t0 * n_embd, n_embd,
                                 n_ff, stream, g_ready, lora);
@@ -147,7 +159,8 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
     if (n_tok < 1 || n_ff > n_embd || !nw.q8_1 || !nw.gate_data || !nw.up_data || !nw.down_data || !stream)
         throw std::invalid_argument("shared_expert_multi: needs tokens, native weights, scratch and a stream");
     cudaStream_t cs = (cudaStream_t) stream;
-    if (n_tok == 1 && lora == nullptr && native_shexp_q6k_ok(nw.gate_type, nw.up_type, nw.down_type, (int) n_embd, (int) n_ff)) {
+    if (n_tok == 1 && lora == nullptr && nw.step == nullptr &&
+        native_shexp_q6k_ok(nw.gate_type, nw.up_type, nw.down_type, (int) n_embd, (int) n_ff)) {
         if (gate_inp_bf16 == nullptr) throw std::invalid_argument("shared_expert_multi: the fused one-token path dots its gate");
         native_shexp_q6k(x, nw.q8_1, nw.gate_data, nw.up_data, nw.down_data, gate_inp_bf16, gate, up, g, out, (int) n_embd,
                          (int) n_ff, stream);
@@ -164,7 +177,7 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
         native_mmvq(nw.up_type, nw.up_data, x_q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
     }
     if (lora == nullptr) {
-        swiglu_down(nw, gate, up, out, n_ff, n_embd, n_tok, stream);
+        swiglu_down_step(nw, gate, up, out, n_ff, n_embd, n_tok, stream);
     } else {
         auto add = [&](const LoopLora* w, const float* in, int64_t ldx, float* y, int64_t ldy) {
             std::string le;
@@ -173,11 +186,16 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
         };
         add(lora->gate, x, n_embd, gate, n_ff);
         add(lora->up, x, n_embd, up, n_ff);
+        if (nw.step != nullptr) nw.step(nw.step_ctx, 0, nw.step_t0, n_tok);   // a loaded adapter's steps beside the looped one's
+        const bool step_down = nw.step != nullptr && nw.step_down;
         const int64_t nh = (int64_t) n_tok * n_ff;
         swiglu_rows_kernel<<<(unsigned) ((nh + THREADS - 1) / THREADS), THREADS, 0, cs>>>(gate, up, nh);
+        if (step_down && cudaMemcpyAsync(up, gate, (size_t) nh * sizeof(float), cudaMemcpyDeviceToDevice, cs) != cudaSuccess)
+            throw std::runtime_error("shared_expert_multi: the adapter's down input");
         native_quantize_q8_1(gate, nw.q8_1, (int) n_ff, n_tok, stream);
         native_mmvq(nw.down_type, nw.down_data, nw.q8_1, out, (int) n_ff, (int) n_embd, n_tok, stream);
         add(lora->down, gate, n_ff, out, n_embd);
+        if (step_down) nw.step(nw.step_ctx, 1, nw.step_t0, n_tok);
     }
     if (gate_inp_bf16 == nullptr && g_ready != nullptr) cudaStreamWaitEvent(cs, (cudaEvent_t) g_ready, 0);
     if (n_tok > 1) {   // one gemv for all rows (outputs identical), fused sigmoid+scale
@@ -199,6 +217,7 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
         for (int t0 = 0; t0 < n_tok; t0 += kSharedMultiRows) {
             NativeSharedWeights c = nw;
             c.q8_1 = static_cast<uint8_t*>(nw.q8_1) + (size_t) t0 * (size_t) (n_embd / 32) * 36;
+            c.step_t0 += t0;
             shared_expert_multi_rows(std::min(kSharedMultiRows, n_tok - t0), c, gate + (size_t) t0 * n_ff,
                                      up + (size_t) t0 * n_ff, out + (size_t) t0 * n_embd, n_embd, n_ff, stream, stream2, join);
         }
@@ -222,7 +241,7 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
         native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
     }
     }
-    swiglu_down(nw, gate, up, out, n_ff, n_embd, n_tok, stream);
+    swiglu_down_step(nw, gate, up, out, n_ff, n_embd, n_tok, stream);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) throw std::runtime_error(std::string("shared_expert_multi_rows: ") + cudaGetErrorString(e));
 }

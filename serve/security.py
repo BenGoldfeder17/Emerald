@@ -249,27 +249,75 @@ def _loopback_host(host) -> bool:
     return name == "localhost" or loopback_peer(name) or name in ("0.0.0.0", "::")
 
 
-def remote_reason(client_address, headers) -> str:
-    """"" when a request is provably from this machine, else why not. Only the socket peer can make a request local;
-    headers can only make it remote: a proxy's forwarding headers, a Host that is not a loopback name, any Origin or a
-    Fetch Metadata value other than `none`, which a desktop app's main process sends. No web page counts as local, the
-    server's own neither. Unparsable headers count too: the parser drops whatever follows a malformed line, which can
-    hide a proxy's own."""
-    if not peer_of(client_address):
-        return "no-peer"
-    if not loopback_peer(peer_of(client_address)):
-        return "peer"
+def _passed_on(headers) -> str:
+    """"" when nothing in the headers says a proxy sent the request on, else why not. Unparsable headers count too: the
+    parser drops whatever follows a malformed line, which can hide a proxy's own."""
     if headers is None or headers.defects or headers.get_payload():
         return "headers"
     names = [k.lower().replace("_", "-") for k in headers.keys()]
     if any(n in FORWARDING_HEADERS or n.startswith(FORWARDING_PREFIXES) for n in names):
         return "forwarded"
+    return ""
+
+
+def _elsewhere(client_address, headers) -> str:
+    """"" when a request comes from this machine, page or program, else why not. Only the socket peer can make a request
+    local; headers can only make it remote: a proxy's (_passed_on) or a Host that is not a loopback name."""
+    if not peer_of(client_address):
+        return "no-peer"
+    if not loopback_peer(peer_of(client_address)):
+        return "peer"
+    why = _passed_on(headers)
+    if why:
+        return why
     hosts = headers.get_all("Host") or []
     if len(hosts) != 1 or not _loopback_host(hosts[0]):
         return "host"
+    return ""
+
+
+def remote_reason(client_address, headers) -> str:
+    """"" when a request is provably from a program of this machine, else why not: _elsewhere(), any Origin or a Fetch
+    Metadata value other than `none`, which a desktop app's main process sends. No web page counts as local, the
+    server's own neither."""
+    why = _elsewhere(client_address, headers)
+    if why:
+        return why
     if headers.get_all("Origin") or any(v.strip().lower() != "none" for v in headers.get_all("Sec-Fetch-Site") or []):
         return "origin"
     return ""
+
+
+def own_page(headers) -> bool:
+    """Whether a request is a script's of the page this server itself served: its one Origin is http(s) on exactly the
+    address in its one Host header, and a browser that says where the request comes from says the same origin. Neither
+    --cors-origin nor --allowed-host widens it, and a request without an Origin is not a page's."""
+    origins, hosts = headers.get_all("Origin") or [], headers.get_all("Host") or []
+    if len(origins) != 1 or len(hosts) != 1:
+        return False
+    scheme, sep, rest = origins[0].strip().lower().partition("://")
+    return (bool(sep) and scheme in ("http", "https") and bool(rest) and rest == hosts[0].strip().lower()
+            and all(v.strip().lower() == "same-origin" for v in headers.get_all("Sec-Fetch-Site") or []))
+
+
+EDIT_REFUSED = ("without an API key the config can be read and changed only on the computer the server runs on, in a browser "
+                "that opens it as localhost or 127.0.0.1; for other devices start the server with an API key (--api-key or "
+                "--api-key-file)")
+
+
+def may_edit(client_address, headers, api_key: str) -> bool:
+    """Whether a client that passed the API key check may read and change the config file: whoever has the key and, where
+    there is none, only this machine (EDIT_REFUSED). A program on the network can send any header a page sends, so a
+    network is not trusted without a key: the file names folders and models, and checking it opens them.
+    A proxy that adds no header of its own, or a TCP forward, on this machine cannot be told from a browser here. That is why the
+    settings that run a program or open the server (`by_hand`) are changed by no page, key or not, and why the docs ask for
+    a key wherever something is put in front of the server."""
+    return bool(api_key) or not _elsewhere(client_address, headers)
+
+
+def may_save(client_address, headers, api_key: str) -> bool:
+    """may_edit(), for a request that changes something: only from the server's own page."""
+    return own_page(headers) and may_edit(client_address, headers, api_key)
 
 
 def origins_of(value, key: str, wildcard: bool) -> list[str]:

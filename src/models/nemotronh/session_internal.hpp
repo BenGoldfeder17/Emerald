@@ -115,6 +115,14 @@ public:
     int max_window() const override { return m_.experts_off() ? 1 : kRows; }
     int widest_window() const override { return m_.rec_rows(); }
     int lone_window() const override { return widest_window(); }
+    // the lookup's width without asking lone_window first: the lone one on a server of one slot, a slot's share beside others
+    // (there a slot running alone gets the wide window from lone_window, once its cells are backed)
+    int max_lookup_window() const override { return m_.sessions() == 1 ? widest_window() : max_window(); }
+    // rows past max_window() use cells that are mapped already: a wide copy never ends a reply the pool has room for
+    int window_limit(int64_t pos) const override {
+        return max_lookup_window() > max_window() && !pooled_.empty() &&
+                       pooled_.growth(std::min<int64_t>(pos + rec_rows_, m_.context())) != 0 ? max_window() : 0;
+    }
     int max_verify_window() const override { return m_.rec_rows(); }
     int window_rows_fit(int rows) const override { return rows <= kRows ? rows : (rows & ~7); }
     bool window_cold() const override { return window_cold_; }

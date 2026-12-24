@@ -299,7 +299,7 @@ int main() {
 
         const int64_t floor = (int64_t) (tier.free_floor() >> 20), no_room = 1 << 20;   // MiB kept free on the card
         m.tier()->set_free_floor(no_room);
-        const bool asks_alone = writing.kv_room_wanted(kContext) > 0;
+        const bool asks_outside = writing.kv_room_wanted(kContext) > 0;   // for the experts' room, as other models do
         m.tier()->set_free_floor(floor);
         Writer beside(writing);
         for (int i = 0; i < 20; ++i) beside.next();
@@ -331,7 +331,10 @@ int main() {
             check(unlike(got.after, want[k].after) == 0, name + "the read's next windows have the numbers of a read alone");
             check(same_cells(got.cells, want[k].cells), name + "so have its cells");
             check(unlike(beside.out, alone.out) == 0, name + "the other session's windows have the numbers of windows alone");
-            if (k == 0) check(refused && !asks_alone, "cells the card lacks inside a read are asked for before, and only there");
+            if (k == 0) {
+                check(refused, "cells the card lacks inside a read are asked for before");
+                check(asks_outside, "and outside a read the room the experts would have to give");
+            }
         }
         while (beside.out.size() < alone.out.size()) beside.next();
         check(unlike(beside.out, alone.out) == 0, "and after it");

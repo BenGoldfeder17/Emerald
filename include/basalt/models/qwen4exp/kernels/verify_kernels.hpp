@@ -73,6 +73,17 @@ inline int verify_window_rows(int slots, int spec) {
     const int r = slots > 1 ? basalt::model::batch_window_rows(slots, verify_segment_rows(spec), kVerifyMaxT) : 0;
     return r > spec ? (r > 2 ? r : 2) : (spec > 2 ? spec : 2);
 }
+/// Rows of the widest single-sequence window the verifier submits for `slots` slots and `spec` (Verifier::solo_max_t, before a
+/// verifier exists): the whole width asked, up to kVerifySegMaxT, for one slot; with several slots a lone request's window,
+/// which leaves the batch windows' segments (kSegMaxT) behind - the width asked too, and kRecBlockRows for a prompt part read
+/// alone, as far as the batch window holds them.  The splits sized on one sequence's window - the head by vocabulary, the
+/// GDN mixer by key head, the streamed KV's residency - size on this, never the batch window's total.
+inline int solo_window_rows(int slots, int spec) {
+    const int asked = spec < 1 ? 1 : (spec > kVerifySegMaxT ? kVerifySegMaxT : spec);
+    if (slots <= 1) return asked;
+    const int lone = asked < kRecBlockRows ? kRecBlockRows : asked, held = verify_window_rows(slots, spec);
+    return held < lone ? held : lone;
+}
 static_assert(kVerifyMaxT <= kDecBatchRows, "a batch window fits the batched GDN calls");
 
 /// For token t of T: conv over [history(3) | qkv_0 .. qkv_t] -> SiLU -> L2 norm of the q/k heads -> h[t].
@@ -137,7 +148,7 @@ struct GdnCommitSeg {
     int C = 0, h_k = 0, h_v = 0, n_layers = 0, n_rows = 0;
     int single_in_place = 0;   // a one-row segment's window wrote its state: its commit is the conv history alone
 };
-void gdn_commit_layers_seg(const GdnCommitSeg& a, void* stream, int blocks = 32);
+void gdn_commit_layers_seg(const GdnCommitSeg& a, void* stream, int blocks = 32, int max_n = kVerifySegMaxT);
 /// The PLE history of each row's slot as data: `slots[slot]` is that slot's history (`n` floats).  Gather: work row t =
 /// the slot's history; scatter: the slot's history = row (row0 + n_keep - 1) of `work` for each segment's first row
 /// (n_keep <= 0 leaves it).
@@ -145,7 +156,8 @@ void ple_hist_gather(float* work, float* const* slots, const SegRow* rows, int64
 void ple_hist_scatter(float* const* slots, const float* work, const SegRow* rows, int64_t n, int n_rows, void* stream);
 /// alpha/beta for T columns of x (T, n_embd): gate (T, h_v), beta (T, h_v).  Bitwise `fused_gdn_ab` per column.
 void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
-                  float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream);
+                  float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream,
+                  int tile_rows = basalt::kernels::kVerifySegMaxT);
 /// The recurrence + output norm for T tokens (h = (T, conv_channels) as q|k|v, gate/beta (T, h_v), z/y
 /// (T, value_dim)).  With `n_keep == nullptr` the state is read and NOT written (verify); otherwise the first
 /// *n_keep tokens are run and the state is written (commit; `y` may be scratch).  Bitwise `fused_gdn_step_norm`.

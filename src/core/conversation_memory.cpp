@@ -39,7 +39,7 @@ std::optional<basalt::platform::HostMemory> conversation_host_memory() {
         const uint64_t avail = basalt::platform::available_memory();
         if (avail == 0) return {};
         m = {};
-        m.available = m.pinnable = avail;
+        m.available = m.pinnable = m.host_available = m.host_pinnable = avail;
         return m;
     }
     return {};
@@ -48,6 +48,11 @@ std::optional<basalt::platform::HostMemory> conversation_host_memory() {
 std::optional<uint64_t> conversation_available_memory() {
     const auto m = conversation_host_memory();
     return m ? std::optional<uint64_t>(m->available) : std::nullopt;
+}
+
+std::optional<platform::RamGuardReading> conversation_memory_reading(ConversationFloor floor) {
+    const auto m = conversation_host_memory();
+    return m ? std::optional<platform::RamGuardReading>(conversation_memory_reading(*m, floor)) : std::nullopt;
 }
 
 Admission conversation_admission(bool guard_ok, uint64_t guard_floor, std::optional<uint64_t> available,
@@ -64,11 +69,14 @@ Admission conversation_admission(bool guard_ok, uint64_t guard_floor, std::optio
 }
 
 Admission host_admission(bool guard_ok, uint64_t guard_floor, const std::optional<basalt::platform::HostMemory>& memory,
-                         uint64_t need, uint64_t floor, uint64_t promised) {
-    if (!memory) return conversation_admission(guard_ok, guard_floor, std::nullopt, need, floor + promised);
-    const Admission ram = conversation_admission(guard_ok, guard_floor, memory->physical().available, need, floor + promised);
+                         uint64_t need, ConversationFloor floor, uint64_t promised) {
+    const auto beside = [&](uint64_t keep) { return keep > UINT64_MAX - promised ? UINT64_MAX : keep + promised; };
+    if (!memory) return conversation_admission(guard_ok, guard_floor, std::nullopt, need, beside(floor.host));
+    const platform::RamGuardReading r =
+        conversation_memory_reading(memory->physical(), {beside(floor.host), beside(floor.cgroup)});
+    const Admission ram = conversation_admission(guard_ok, guard_floor, r.available, need, r.floor);
     Admission commit = conversation_admission(true, 0, memory->commit_room, need,
-                                              basalt::platform::HostMemory::commit_floor(floor) + promised);
+                                              beside(basalt::platform::HostMemory::commit_floor(floor.host)));
     commit.commit = true;
     if ((bool) ram != (bool) commit) return ram ? commit : ram;
     // both refuse, or both admit: the one with more missing, or less to spare
@@ -92,8 +100,7 @@ std::string conversation_refusal(const Admission& a) {
     case AdmitCheck::BelowGuard:
         return free + " is below the RAM guard's " + mib(a.guard_floor) + " MiB floor";
     case AdmitCheck::Short:
-        return free + " < required " + mib(a.need + a.floor) + " MiB (need " + mib(a.need) + " MiB + floor " + mib(a.floor) +
-               " MiB)";
+        return free + " < required " + mib(a.need + a.floor) + " MiB (need " + mib(a.need) + " MiB + floor " + mib(a.floor) + " MiB)";
     case AdmitCheck::Admitted:
         break;
     }
