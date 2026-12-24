@@ -37,6 +37,8 @@ It prints a table and a `COMMUNITY ROW`. Paste that row, fenced as `json`, into 
 
 On Windows N1X rows, `vram_gib` is the GPU's share, `ram_gib` is the memory left to Windows, and the two add up to about the installed memory. `emerald_version` is the Emerald release, `engine_version` the Basalt version it is built on. `h2d_gbps` is a pinned memory-to-memory copy inside LPDDR5X, not a PCIe link rate. Rows from 1.2.0 hold the sum in both memory fields and name no Emerald release: with 1.2.0, fill in the hardware and build fields of the form.
 
+`struct` is a long JSON list with rows of one form. Since 1.3.0 Emerald proposes such rows by their pattern, so its `struct` figures are several times as high and do not compare with rows of older versions; `conv` and `prose` do.
+
 With Cascade-3 the bench needs 1.3.0 or newer, with Qwen4 0.5.68 or newer. Mistral 5 Nano gets no row on a 64 GB laptop, because part of its experts stay on the SSD. Measure it without `--community` and post the table with your hardware:
 
 ```bat

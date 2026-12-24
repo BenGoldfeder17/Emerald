@@ -127,9 +127,9 @@ Long conversations on Qwen4 (one run):
 The other models, one run each: Cascade-3 read @@LONG_CASCADE3@@ tokens in @@LONG_CASCADE3_S@@ s, Mistral 5 @@LONG_MISTRAL5@@ in @@LONG_MISTRAL5_S@@ s, and Muse, with `basalt_config.muse.long-context.json`,
 840,905 in @@MUSE_840K_MIN@@ minutes. Each then answered a question about its text right.
 
-Runs of earlier versions on other laptops are in [`BENCHMARKS.md`](BENCHMARKS.md). In the community preset, unseeded runs on N1X
-laptops span roughly 136 to 164 `conv`, 304 to 319 `struct` and 111 to 127 `prose` tok/s, so a single unseeded `conv` or `prose`
-figure moves by about 10%. Answer quality was not measured independently here. For Qwen4's rounding against BF16 see Basalt's
+Runs of earlier versions on other laptops are in [`BENCHMARKS.md`](BENCHMARKS.md). In the community preset, unseeded runs of 0.5.67 and 0.5.68
+on N1X laptops span roughly 136 to 164 `conv`, 304 to 319 `struct` and 111 to 127 `prose` tok/s, so a single unseeded `conv` or `prose`
+figure moves by about 10%. `struct` does not compare across 1.3.0: it now measures mostly the regular rows above. Answer quality was not measured independently here. For Qwen4's rounding against BF16 see Basalt's
 [precision page](docs/precision/qwen4-35b-a3b.md).
 
 ## Status
