@@ -83,7 +83,12 @@ How this version works. Some of it will get better, some comes with the model or
 ### <a id="muse-long-reads"></a>Muse needs minutes to read very long documents
 - **Affects:** Muse, above all with 1M context
 - **What happens:** a first read of 66,000 tokens takes 27 seconds and one of 190,000 takes 112, or 138 with the 1M setup, which reads more precisely. @@MUSE_900K@@ A follow-up in the same conversation starts after less than a second at 190,000 tokens.
-- **Until then:** use Qwen4 for very long documents: 949,417 tokens in 204 seconds, measured with 1.2.0.
+- **Until then:** use Qwen4 for very long documents: 949,417 tokens in 206 seconds.
+
+### <a id="long-contexts"></a>Two conversations near 1M tokens fill the GPU memory
+- **Affects:** Qwen4 with the 1M setting on a 64 GB laptop
+- **What happens:** we read two conversations of 949,417 tokens, and both answered at once, together with a third request. GPU memory was full then, so about 3% of the model moved to Windows' memory, where the CPU calculates it. The CPU rounds differently: a reply at temperature 0 had other words than without the two long conversations. @@LONG_MUSE@@
+- **Until then:** nothing fails, so nothing has to be done. For the same words every time, keep one such conversation at a time.
 
 ### <a id="muse-off"></a>Muse without thinking is weaker on problems with several steps
 - **Affects:** Muse with thinking turned off in the request
@@ -92,7 +97,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="qwen38-27b"></a>Qwen3.8-27B needs a large GPU share
 - **Affects:** Qwen3.8-27B on laptops that give the GPU less than 34.5 GB
-- **What happens:** the whole model has to fit in GPU memory. From a share of 30 GB the installer sets 131,072 tokens of context, from 34.5 GB 262,144. With less it does not start, and the installer says so before the download. DeskDive and video were not tested with this model.
+- **What happens:** the whole model has to fit in GPU memory. From a share of 30 GB the installer sets 131,072 tokens of context, from 34.5 GB 262,144. With less it does not start, and the installer says so before the download. DeskDive was not tested with this model.
 - **Until then:** give the GPU a larger share in the BIOS or the NVIDIA Control Panel, or take Qwen4.
 
 ### <a id="one-model"></a>With several models installed, one is loaded at a time
@@ -107,7 +112,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="video"></a>Video input is a separate download
 - **Affects:** both Qwen4 models, Muse and Qwen3.8-27B
-- **What happens:** the installer fetches FFmpeg (57 MB) only when you ask for it with `-WithVideo` or in the advanced settings. We tested MP4 clips of up to 60 seconds.
+- **What happens:** the installer fetches FFmpeg (57 MB) only when you ask for it with `-WithVideo` or in the advanced settings. We tested MP4 clips of up to 60 seconds and recordings made in a browser (WebM).
 - **Until then:** run the installer again with `-WithVideo`, or send single frames as pictures.
 
 ### <a id="benchmark"></a>No community benchmark row for Mistral 5 on a 64 GB laptop
@@ -132,11 +137,6 @@ It may work. We have not seen it.
 - **Affects:** DeskDive with every model
 - **What happens:** its self-check and its connection to Emerald were tested, but no click or keystroke. What each mode asks you to confirm was read in its source; in the mode `standard` it does not ask before a click aimed by position on the screen.@@DESKDIVE_RESULT@@
 - **Until then:** keep the mode the installer sets (`step_confirm`: every action waits for you), and try it first where nothing important is open. Esc twice stops it.
-
-### <a id="long-contexts"></a>Very long conversations on Cascade-3 and Mistral 5, and two near 1M tokens at once
-- **Affects:** Cascade-3 beyond @@LONG_CASCADE3@@ tokens, Mistral 5 beyond @@LONG_MISTRAL5@@, two conversations near 1M on Qwen4 or Muse
-- **What happens:** both models are set up for 262,144 tokens. @@LONG_TWO_1M@@
-- **Until then:** for very long documents use Qwen4 with `-Context 1m`, one at a time.
 
 ### <a id="other-laptops"></a>Laptops other than our test laptop
 - **Affects:** N1X laptops with 32, 96 or 128 GB, and other GPU shares

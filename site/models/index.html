@@ -156,7 +156,7 @@
       </div>
       <div>
         <h3>Power and CPU</h3>
-        <p>The GPU drew 35 to 42&nbsp;W while Qwen4 wrote, measured with 1.2.0.</p>
+        <p>The GPU drew 34 to 42&nbsp;W while Qwen4 wrote.</p>
         <p>Writing keeps less than one CPU core busy, and about @@M5_CORES@@&nbsp;cores with Mistral&nbsp;5.</p>
       </div>
     </div>
@@ -186,13 +186,13 @@
         <p>Coding tools, chat, screenshots and long documents. It is also the one to take when a program sends several requests together: four code requests at once make @@QWEN4_FOUR@@&nbsp;tok/s.</p>
         <p>Several questions about one document work well, also in new chats: with 84,000&nbsp;tokens the first word of a second question comes after @@QWEN4_SECOND_84K@@&nbsp;s. That needs a first question of less than about 2,000&nbsp;tokens after the document; <a class="link" href="../known-issues/#qwen4-document-reread">otherwise it is read again</a>.</p>
         <figure>
-          <dl class="spans" style="--max:204">
+          <dl class="spans" style="--max:206">
             <div style="--v:@@QWEN4_LONG_70K@@"><dt>A document of 70,415&nbsp;tokens</dt><dd>@@QWEN4_LONG_70K@@&nbsp;s</dd></div>
             <div style="--v:@@QWEN4_LONG_70K_NEXT@@"><dt>The next question about it, in the same chat</dt><dd>@@QWEN4_LONG_70K_NEXT@@&nbsp;s</dd></div>
             <div style="--v:@@QWEN4_LONG_193K@@"><dt>A document of 193,475&nbsp;tokens</dt><dd>@@QWEN4_LONG_193K@@&nbsp;s</dd></div>
-            <div style="--v:204"><dt>949,417&nbsp;tokens, with the 1M setting</dt><dd>204&nbsp;s</dd></div>
+            <div style="--v:206"><dt>949,417&nbsp;tokens, with the 1M setting</dt><dd>206&nbsp;s</dd></div>
           </dl>
-          <figcaption>Time until Qwen4 has read a text it has not seen before, and until it answers a follow-up. The longest was measured with 1.2.0.</figcaption>
+          <figcaption>Time until Qwen4 has read a text it has not seen before, and until it answers a follow-up.</figcaption>
         </figure>
         <h3>How it behaves</h3>
         <p>All of its experts fit in GPU memory. Its large lookup table lies on the SSD, and a copy of it in GPU memory that nobody uses. When a conversation or <a class="link" href="../known-issues/#qwen4-free-memory">another program</a> needs that memory, the copy makes room. With the 1M context there is no such copy on a 64&nbsp;GB laptop.</p>
@@ -393,7 +393,7 @@
         <h3>Good for</h3>
         <p>People who used this model with versions 0.1.0 to 0.5.68. It gave the same replies as 0.5.68 in all 13 requests we compared, with tools, JSON and seeds.</p>
         <h3>Less good for</h3>
-        <p>Laptops with a small GPU share, and long documents: a first read takes 28&nbsp;s for 61,609&nbsp;tokens and 241&nbsp;s for 246,197. A conversation of more than about 115,000&nbsp;tokens is <a class="link" href="../known-issues/#qwen38-27b-conversations">read again when it had to make room</a> for another one. DeskDive and video were not tested with it.</p>
+        <p>Laptops with a small GPU share, and long documents: a first read takes 28&nbsp;s for 61,609&nbsp;tokens and 241&nbsp;s for 246,197. A conversation of more than about 115,000&nbsp;tokens is <a class="link" href="../known-issues/#qwen38-27b-conversations">read again when it had to make room</a> for another one. DeskDive was not tested with it.</p>
         <h3>How it behaves</h3>
         <p>It thinks before it answers. <code>reasoning_effort</code> <code>none</code> turns that off.</p>
         <h3>What the installer sets</h3>

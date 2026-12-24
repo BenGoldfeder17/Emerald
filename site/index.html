@@ -280,7 +280,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       </div>
       <div>
         <h3>Power and CPU</h3>
-        <p>The GPU drew 35 to 42&nbsp;W while Qwen4 wrote, measured with 1.2.0.</p>
+        <p>The GPU drew 34 to 42&nbsp;W while Qwen4 wrote.</p>
         <p>Writing keeps less than one CPU core busy, and about @@M5_CORES@@ cores with Mistral&nbsp;5.</p>
       </div>
     </div>
@@ -579,7 +579,7 @@ for part in answer:
       <ul class="tests">
         <li><b>Same text as 1.2.0.</b> Qwen4 and Cascade-3 gave it in @@TEXT_SAME@@ requests. The others are held to a JSON schema, which the models now read. Muse and Mistral&nbsp;5 word most replies differently.</li>
         <li><b>Four at once.</b> At temperature&nbsp;0, four requests gave the text each gives alone, on @@TEXT_BUSY@@, also while other programs kept the CPU busy.</li>
-        <li><b>Long documents.</b> Three conversations of 193,000&nbsp;tokens answered together with Qwen4 in @@QWEN4_THREE_193K@@&nbsp;s. With the 1M setting, 1.2.0 read 949,417&nbsp;tokens in 204&nbsp;s.</li>
+        <li><b>Long documents.</b> Three conversations of 193,000&nbsp;tokens answered together with Qwen4 in @@QWEN4_THREE_193K@@&nbsp;s. With the 1M setting it read 949,417&nbsp;tokens in 206&nbsp;s.</li>
         <li><b>The programs and the installer.</b> @@PYTEST_SERVE@@ tests of the server, @@PYTEST_TOOLS@@ of the tools and @@INSTALLER_CHECKS@@ checks of the installer, none failed.</li>
       </ul>
     </div>
