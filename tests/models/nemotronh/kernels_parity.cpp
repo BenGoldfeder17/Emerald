@@ -6,6 +6,7 @@
 #include "basalt/models/nemotronh/kernels.hpp"
 
 #include "basalt/kernels/cpu/native_expert.hpp"
+#include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
@@ -590,6 +591,95 @@ void test_glue() {
         cudaFree(p);
 }
 
+// The drafter's hand-off: rows kept by position (a lone window's, a batch window's segments), read back side by side across
+// the store's end, and a commit's positions.
+void test_draft_rows() {
+    constexpr int T = 11, W = 640, slots = 16, taps = 3;
+    const int64_t ld = (int64_t) taps * W + 128;   // zeros behind the last layer's
+    std::mt19937 rng(17);
+    std::normal_distribution<float> g(0.0f, 1.0f);
+    std::vector<float> x((size_t) T * W);
+    for (float& v : x) v = g(rng);
+    std::vector<int32_t> pos(T);
+    for (int i = 0; i < T; ++i) pos[(size_t) i] = 1000 + i;   // rows 8 .. 15, then 0 .. 2 of the store
+    float* d_x = dalloc<float>(x.size());
+    int32_t *d_pos = dalloc<int32_t>(T), *d_p3 = dalloc<int32_t>(3 * 300);
+    uint16_t *a = dalloc<uint16_t>((size_t) slots * ld), *b = dalloc<uint16_t>((size_t) slots * ld), *out = dalloc<uint16_t>((size_t) T * ld);
+    MambaSeg* d_seg = dalloc<MambaSeg>(3);
+    h2d(d_x, x); h2d(d_pos, pos);
+    cudaMemset(a, 0xff, (size_t) slots * ld * 2); cudaMemset(b, 0, (size_t) slots * ld * 2);
+    const auto want = [&](int row, int c) {
+        const __nv_bfloat16 h = __float2bfloat16(x[(size_t) row * W + c]);
+        uint16_t v;
+        std::memcpy(&v, &h, 2);
+        return v;
+    };
+    for (int j = 0; j < taps; ++j) tap_rows(d_x, T, W, d_pos, a, ld, (int64_t) j * W, slots, nullptr, 0, nullptr);
+    tap_gather(a, ld, slots, d_pos, T, out, nullptr);
+    cudaDeviceSynchronize();
+    std::vector<uint16_t> got = d2h(out, (size_t) T * ld);
+    int bad = 0;
+    for (int r = 0; r < T; ++r)
+        for (int c = 0; c < (int) ld; ++c) bad += got[(size_t) r * ld + c] != (c < taps * W ? want(r, c % W) : (uint16_t) 0);
+    check(bad == 0, "tap_rows and tap_gather keep and return every row BIT-EXACT across the store's end");
+    cudaMemset(out, 0xff, (size_t) T * ld * 2);
+    pack_padded(d_x, T, W, W + 128, out, nullptr);
+    cudaDeviceSynchronize();
+    got = d2h(out, (size_t) T * (W + 128));
+    bad = 0;
+    for (int r = 0; r < T; ++r)
+        for (int c = 0; c < W + 128; ++c) bad += got[(size_t) r * (W + 128) + c] != (c < W ? want(r, c) : (uint16_t) 0);
+    check(bad == 0, "pack_padded packs each row and zeros the columns past it");
+
+    // the convolution's rows for a padded product: the shared kernel's, packed
+    {
+        const int group = 16;
+        std::vector<float> dyn((size_t) T * 4 * (W / group)), base(2 * W);
+        for (float& v : dyn) v = 0.1f * g(rng);
+        for (float& v : base) v = g(rng);
+        float *d_dyn = dalloc<float>(dyn.size()), *d_base = dalloc<float>(base.size()), *d_y = dalloc<float>((size_t) T * W);
+        uint16_t* ref = dalloc<uint16_t>((size_t) T * (W + 128));
+        h2d(d_dyn, dyn); h2d(d_base, base);
+        bk::dyn_conv2(d_x, d_dyn, 4 * (W / group), d_base, d_y, T, W, group, nullptr);
+        pack_padded(d_y, T, W, W + 128, ref, nullptr);
+        dyn_conv2_padded(d_x, d_dyn, 4 * (W / group), d_base, out, T, W, W + 128, group, nullptr);
+        cudaDeviceSynchronize();
+        check(d2h(out, (size_t) T * (W + 128)) == d2h(ref, (size_t) T * (W + 128)), "dyn_conv2_padded is dyn_conv2, packed, BIT-EXACT");
+        for (void* p : {(void*) d_dyn, (void*) d_base, (void*) d_y, (void*) ref}) cudaFree(p);
+    }
+
+    // rows 0 .. 3 session a's, 4 .. 6 one's without a drafter, 7 .. 10 session b's
+    std::vector<MambaSeg> seg(3);
+    seg[0].row0 = 0, seg[0].rows = 4, seg[0].taps = a;
+    seg[1].row0 = 4, seg[1].rows = 3;
+    seg[2].row0 = 7, seg[2].rows = 4, seg[2].taps = b;
+    h2d(d_seg, seg);
+    cudaMemset(a, 0, (size_t) slots * ld * 2);
+    tap_rows(d_x, T, W, d_pos, nullptr, ld, W, slots, d_seg, 3, nullptr);
+    cudaDeviceSynchronize();
+    const std::vector<uint16_t> ga = d2h(a, (size_t) slots * ld), gb = d2h(b, (size_t) slots * ld);
+    bad = 0;
+    for (int s = 0; s < slots; ++s)
+        for (int c = 0; c < (int) ld; ++c) {
+            uint16_t wa = 0, wb = 0;
+            for (int r = 0; r < T; ++r)
+                if (pos[(size_t) r] % slots == s && c / W == 1) {
+                    if (r < 4) wa = want(r, c % W);
+                    if (r >= 7) wb = want(r, c % W);
+                }
+            bad += (ga[(size_t) s * ld + c] != wa) + (gb[(size_t) s * ld + c] != wb);
+        }
+    check(bad == 0, "a batch window's rows go to their own sessions' stores, and nowhere without a drafter");
+
+    position_rows(70000, 300, d_p3, nullptr);
+    cudaDeviceSynchronize();
+    const std::vector<int32_t> p3 = d2h(d_p3, 900);
+    bad = 0;
+    for (int i = 0; i < 900; ++i) bad += p3[(size_t) i] != 70000 + i / 3;
+    check(bad == 0, "position_rows writes each row's position three times");
+    for (void* p : {(void*) d_x, (void*) d_pos, (void*) d_p3, (void*) a, (void*) b, (void*) out, (void*) d_seg}) cudaFree(p);
+}
+
 }  // namespace
 
 int main() {
@@ -602,6 +692,7 @@ int main() {
     test_attention();
     test_nvfp4_relu2_experts();
     test_glue();
+    test_draft_rows();
     std::printf("%s\n", g_fail ? "FAILED" : "all ok");
     return g_fail ? 1 : 0;
 }

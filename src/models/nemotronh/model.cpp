@@ -1,6 +1,7 @@
 // src/models/nemotronh/model.cpp - loads a Nemotron-H .basalt pack and plans its VRAM/KV/expert placement.
 #include "models/nemotronh/model.hpp"
 
+#include "models/nemotronh/drafter.hpp"
 #include "models/nemotronh/experts.hpp"
 #include "models/nemotronh/prompt.hpp"
 
@@ -72,7 +73,7 @@ uint64_t pool_fixed_bytes(const Geometry& g, int rec_rows) {
         const uint64_t rec_dt = (uint64_t) g.n_mamba * (uint64_t) rec_rows * (uint64_t) g.mamba.n_heads * 4;
         sum += align256(ssm) * 2 + align256(conv) + align256(rec_conv) * 2 + align256(rec_dt);
     }
-    return sum + 4096;
+    return sum + draft_session_bytes(g) + 4096;
 }
 
 uint64_t session_bytes(const Geometry& g, int64_t context, KvType kv, int rec_rows) {
@@ -95,11 +96,19 @@ uint64_t shared_bytes(const Geometry& g, int sessions) {
     if (g.n_attn > 0) dec += attn_scratch_floats(kRows, g.attn.n_head, g.attn.hd) * 4;
     if (g.moe()) dec += R * (uint64_t) g.n_used * (E * 4 + (uint64_t) g.n_ff_exp * 16) + (32ull << 20);
     if (sessions > 1) dec += R * (uint64_t) g.n_vocab * 4;
+    if (g.draft.layers > 0) {
+        DraftScratch s;
+        alignas(16) static uint8_t mark[16];
+        lay_draft(s, g, [&](size_t bytes) -> void* {
+            dec += core::cuda_malloc_bytes(std::max<size_t>(bytes, 16));
+            return mark;
+        });
+    }
     return dec + PromptPath::bytes(g) + 64 * kMiB;
 }
 
-core::KvFloorShape kv_floor_shape(const Pack& pack, KvType kv, int64_t context, int sessions, uint64_t gran) {
-    const Geometry& g = pack.geo;
+core::KvFloorShape kv_floor_shape(const Geometry& g, const std::vector<ExpertLayer>& experts, KvType kv, int64_t context, int sessions,
+                                  uint64_t gran) {
     uint64_t pos_b = 0;
     for (const uint64_t c : pool_cell_sizes(g, kv)) pos_b += (c + 15) & ~(uint64_t) 15;
     const uint64_t fixed = pool_fixed_bytes(g);
@@ -113,7 +122,7 @@ core::KvFloorShape kv_floor_shape(const Pack& pack, KvType kv, int64_t context, 
         core::ExpertTierSpec ls;
         ls.top_k = g.n_used;
         uint64_t slot = 0;
-        for (const ExpertLayer& el : pack.experts) {
+        for (const ExpertLayer& el : experts) {
             core::ExpertTierSpec::Layer lay;
             lay.blob_bytes = el.blob_bytes;
             ls.layers.push_back(lay);
@@ -298,6 +307,7 @@ model::Result NemotronHModel::plan(const model::LoadRequest& req, core::LoadPlan
     const std::string& path = req.paths.front();
     if (!open_pack(path, pack_, err)) return {model::Status::Error, "nemotronh: " + err};
     flags_ = req;
+    if (!req.draft) pack_.geo.draft = {};   // --spec 0: the drafter stays in the file
     cudaGetDevice(&device_);
     kv_ = parse_kv(req.kv);
 
@@ -340,6 +350,7 @@ model::Result NemotronHModel::plan(const model::LoadRequest& req, core::LoadPlan
     }
     if (!mat("output", V, E, reads, file, head_, err, true)) return fail(err);
     if (!(output_norm_ = small_f32("output_norm.weight", (uint64_t) E, reads, file, err))) return fail(err);
+    if (g.draft.layers > 0 && !load_drafter(reads, file, err)) return fail(err);
 
     layers_.assign((size_t) g.n_layers, LayerWeights{});
     layer_bytes_.clear();
@@ -414,7 +425,7 @@ model::Result NemotronHModel::plan(const model::LoadRequest& req, core::LoadPlan
     if (req.kv_floor != 0 && gran == 0)
         return fail("--kv-pool " + core::kv_floor_text(req.kv_floor) + " needs driver virtual memory management");
     kv_floor_ = req.kv_floor;
-    floor_shape_ = kv_floor_shape(pack_, kv_, want, (int) n_sess, gran);
+    floor_shape_ = kv_floor_shape(g, pack_.experts, kv_, want, (int) n_sess, gran);
     if (one_conv > free_b) {
         return {model::Status::Error, core::refuse_settings("--max-context " + std::to_string(want) + " needs " +
                                                             std::to_string(one_conv >> 20) + " MiB, " +
@@ -531,7 +542,8 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         return;
     }
     const Pack& pack = read.pack;
-    const Geometry& g = pack.geo;
+    Geometry g = pack.geo;
+    if (!req.draft) g.draft = {};
     const int64_t want = ask.context > 0 ? ask.context : kDefaultContext;
     const KvType kv = parse_kv(ask.kv);
     p.kv = ask.kv;
@@ -550,6 +562,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         }
         c.weights += core::cuda_malloc_bytes(t.bytes);
     }
+    c.weights += core::cuda_malloc_bytes(g.draft.bytes);
 
     const program::VramReserve reserve =
         program::resolve_vram_reserve(req.vram_reserve_given, req.vram_reserve_mib, models::kNemotronhReserve.mib, 0);
@@ -564,7 +577,7 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
 
     const uint64_t free_b = c.free > c.weights ? c.free - c.weights : 0;
     const core::KvFloorShape shape =
-        kv_floor_shape(pack, kv, want, (int) n_sess, core::vmm::supported() ? core::vmm::granularity() : 0);
+        kv_floor_shape(g, pack.experts, kv, want, (int) n_sess, core::vmm::supported() ? core::vmm::granularity() : 0);
     if (want < 128 || (g.context_length > 0 && want > g.context_length)) {
         p.why = "--max-context " + std::to_string(want) + " is outside 128 .. " + std::to_string(g.context_length);
     } else if (c.weights > c.free) {

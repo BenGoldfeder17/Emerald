@@ -13,6 +13,17 @@ namespace basalt::models::nemotronh {
 
 enum class LayerKind : uint8_t { Mamba = 0, Moe = 1, Attn = 2, Mlp = 3 };
 
+/// The pack's DFlash 2 drafter (meta.dflash2, drafter.hpp); layers 0: none.
+struct DraftGeometry {
+    int layers = 0, block = 0, mask_id = 0, window = 0;
+    int n_head = 0, n_kv = 0, hd = 0, n_ff = 0;
+    int conv_group = 0, rank = 0, top_k = 0;
+    float theta = 0.0f, eps = 0.0f;
+    bool causal = false;
+    std::vector<int> taps;                 ///< the model's layers whose residual outputs it reads
+    uint64_t bytes = 0;                    ///< its section
+};
+
 struct Geometry {
     int n_layers = 0, n_embd = 0, n_vocab = 0;
     int n_ff = 0;                          ///< dense MLP width (when pattern contains '-')
@@ -30,6 +41,8 @@ struct Geometry {
     std::vector<LayerKind> kinds;          ///< [n_layers]
     std::vector<int> kind_idx;             ///< [n_layers]: ordinal within its kind (Mamba / Attn / Moe / Mlp)
     int n_mamba = 0, n_moe = 0, n_attn = 0, n_mlp = 0;
+
+    DraftGeometry draft;
 
     bool moe() const { return n_moe > 0 && n_expert > 0; }
 };
@@ -60,6 +73,9 @@ struct Pack {
         return it == tensors.end() ? nullptr : &it->second;
     }
 };
+
+/// meta.dflash2's shape into g.draft (left empty when the pack has no drafter); false with `err` for one the engine does not run.
+bool read_draft_geometry(const core::Json& meta, const core::ModelFile::Section* sec, Geometry& g, std::string& err);
 
 /// Opens a Nemotron-H `.basalt` pack and populates `p`.
 bool open_pack(const std::string& path, Pack& p, std::string& err);

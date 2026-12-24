@@ -33,6 +33,7 @@ int64_t Session::stage(const int32_t* tokens, int rows, int64_t pos0, const int3
 }
 
 bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, std::string& err) {
+    tap_begin(pos0, rows);
     TierExperts* ex = m_.experts();
     if (ex && !ex->begin_window(stream_, err)) return false;
     const bool ok = launch_window(tokens, rows, pos0, head, err);
@@ -224,6 +225,7 @@ void Session::body(int rows, int head, int64_t full_keys, float* logits) {
             relu2_pack(x.proj, rows, g_.n_ff, x.act, stream_);
             product(w.mlp_down, x.x, E, rows, wg::Epilogue::Add);
         }
+        tap_rows_of(l, rows);
     }
 
     if (head <= 0) return;

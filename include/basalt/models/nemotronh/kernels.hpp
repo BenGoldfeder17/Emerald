@@ -75,6 +75,7 @@ struct MambaSeg {
     const float* ssm = nullptr;          ///< [n_mamba][n_heads][head_dim][d_state]
     float* ssm_win = nullptr;            ///< [n_mamba][n_heads][head_dim][d_state]
     int row0 = 0, rows = 0;
+    uint16_t* taps = nullptr;            ///< the session's kept rows for its drafter (tap_rows), null without one
 };
 struct MambaOff {
     int64_t conv_state = 0;
@@ -188,6 +189,27 @@ void relu2_pack(const float* x, int rows, int64_t width, void* act, void* stream
 /// x[r][c] += (shared ? shared[r][c] : 0) + (experts ? sum_{s=0..k-1} weights[r*k+s] * experts[(r*k+s)*width + c] : 0).
 void moe_combine_add(float* x, const float* shared, const float* experts, const float* weights, int rows, int k,
                      int width, void* stream);
+
+// ---- The drafter's hand-off (src/models/nemotronh/drafter.hpp) --------------------------------------------------------
+
+/// Keeps each row for a drafter as bf16: x[r][0..width) at store + (pos[r] % slots) * ld + col, or in a batch window
+/// (`nseg` > 0, `segs` on the device) in the store of the row's segment (MambaSeg::taps; null: not kept). The last columns
+/// (fewer than `width` left behind them in a store's row) zero those left.
+void tap_rows(const float* x, int rows, int width, const int32_t* pos, uint16_t* store, int64_t ld, int64_t col, int slots,
+              const MambaSeg* segs, int nseg, void* stream);
+
+/// `n` kept rows from position *first (device) on, side by side: out[i] = store[(*first + i) % slots], `ld` values each.
+void tap_gather(const uint16_t* store, int64_t ld, int slots, const int32_t* first, int n, uint16_t* out, void* stream);
+
+/// act[r][c] = bf16(x[r][c]) for c < cols, 0 up to K: rows for a product of a matrix stored with K columns, its own `cols`.
+void pack_padded(const float* x, int rows, int cols, int K, void* act, void* stream);
+
+/// kernels::dyn_conv2 of one block's rows as such rows: act[t][c] its bf16 values for c < H, 0 up to K.
+void dyn_conv2_padded(const float* x, const float* dyn, int64_t ld_dyn, const float* base, void* act, int T, int H, int K, int group,
+                      void* stream);
+
+/// out[i] = {pos0 + i, pos0 + i, pos0 + i} for n rows (a rope's positions).
+void position_rows(int32_t pos0, int n, int32_t* out, void* stream);
 
 /// Doorbell for off-card routed experts (mapped host memory).
 struct MoeBell {
