@@ -39,11 +39,14 @@ before it downloads such a model.
        Highest capacity (95B total); reads part of it from the SSD on 64 GB
        laptops, so it is slower. Image input.
 
-   [5] Nemotron-Labs Cascade-3 30B A3B (NVFP4): 19.7 GB
+   [5] Nemotron-Labs Cascade-3 30B A3B (NVFP4): 20.4 GB
        Text only, 262K context (the model card says 1M; untested here).
        Downloads 63 GB and converts it on your computer (about 8 minutes, 85 GB
        of disk while it runs). NVIDIA's model, under the OpenMDW-1.1 license:
        https://openmdw.ai/license/1-1/
+       With it comes a helper model that makes writing code and tool calls
+       faster: leventct's Nemotron-Labs-Cascade-3-30B-A3B-DFlash2, a download of
+       1.1 GB under the same license. See "The helper model" below.
 
    Every pack is checked against its known SHA-256 before it is used. A fresh
    download is checked while it arrives. A pack you bring with -Source, or one
@@ -128,6 +131,20 @@ To remove: click "Uninstall Emerald" in the Start Menu (asks before deleting mod
 It leaves %USERPROFILE%\.cache\basalt (engine logs, conversations kept on disk) and
 %USERPROFILE%\.config\deskdive (DeskDive's own state), and says so.
 
+The helper model of Cascade-3 proposes the next words, and Cascade-3 checks them:
+the text stays the same and comes faster. The installer fetches it from its
+author's page on Hugging Face, checks its SHA-256 and writes it into Cascade-3's
+file, as its last step. A Cascade-3 that an earlier version installed gets it when
+you run the installer: 1.1 GB to download, 2.4 GB of free disk space, about 5
+minutes. Emerald has to be stopped meanwhile.
+When something goes wrong there, or you stop it, Cascade-3 works without the
+helper, and the next run of the installer goes on with it.
+If another folder uses the same file (you updated with -Source and -Link), the
+file is not changed there: this folder gets a copy of its own, which takes 22 GB
+of free disk space at first and 20.4 GB in the end. Without that room Cascade-3
+stays as it is.
+To install without it: -NoHelper. A later run without -NoHelper adds it.
+
 Power-user options. In a command prompt or PowerShell in the unzipped folder, for example:
    powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Models qwen4,muse
    -Models qwen4,muse          choose models by key (qwen4, qwen4-abliterated, muse, mistral5, cascade3, all)
@@ -142,6 +159,7 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
    -WithVideo                  video input for Qwen4, Qwen4 abliterated and Muse: downloads five libraries of FFmpeg 9.1
                                (57 MB) into bin\. They are under the LGPL 3; the uninstaller removes them. When
                                no model that reads video takes images yet, it switches image input on as well
+   -NoHelper                   leave out Cascade-3's helper model (see above). One that is in its file already stays
    -Port 8090                  the server's port
    -DiskCacheGiB 32            conversation cache on disk, per model, in %USERPROFILE%\.cache\basalt
                                (default: 8, 16 or 32 by the free space of that drive, see above)
@@ -216,7 +234,7 @@ If something goes wrong:
    drives", choose OK and restart Windows.
    Step 1 of the installer warns when the page file is off, set too small, or on
    a drive too full for it. On a 64 GB laptop whose GPU has 36.5 GB of it, a
-   loaded model took this much of RAM plus page file: Cascade-3 21 GB, Muse 22 GB,
+   loaded model took this much of RAM plus page file: Cascade-3 22 GB, Muse 22 GB,
    Qwen4 27 GB, Mistral 5 34 GB; conversations that wait take up to 2 GB more,
    and Windows and your other programs need their share.
  - A company network with a proxy: the installer uses the one set in Windows, or
