@@ -6,6 +6,7 @@ $script:PidFile     = Join-Path $script:StateDir "server.pid"
 $script:DefaultPort = 8080        # of a new basalt_config.json, unless another program has it (install-port.ps1)
 $script:StateFile   = Join-Path $script:StateDir "install.json"
 $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
+$script:HubUrl      = "https://huggingface.co"
 
 # Every model tested on Emerald for RTX Spark N1X (Windows 11 on Arm).
 #   Hashes         SHA-256 of the pack at the pinned revision (older accepted revisions after it). Empty: no pinned hash
@@ -23,6 +24,9 @@ $script:VerifiedFile = Join-Path $script:StateDir "models.verified.json"
 #                  is the context it gets there. Whole: everything the engine can keep on the card, its reserve included;
 #                  Talk: one full conversation (0: they share one). Measured on the 64 GB laptop with 1.2.0 while a program
 #                  held the rest of the GPU's memory, on 23 December 2026; about 1.2 GB were in use by Windows.
+#   Helper         a small second model that is written into the pack (install-helper.ps1): whose it is, its files at the pinned
+#                  revision, and in Packs size and SHA-256 of the pack with it (Size and Hashes are the pack's without it). All of
+#                  them count as good. The converter makes the first of Packs, from the pack of Hashes[0]
 $script:ModelCatalog = @(
     [ordered]@{
         Key             = "qwen4"
@@ -162,7 +166,7 @@ $script:ModelCatalog = @(
         Alias           = "Nemotron-Labs-Cascade-3-30B-A3B"
         FileName        = "Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt"
         Size            = [int64]19706309633
-        SizeText        = "19.7 GB (downloads 63 GB and converts it here, about 8 min; 85 GB of disk meanwhile)"
+        SizeText        = "20.4 GB (downloads 64 GB and converts it here, about 10 min; 85 GB of disk meanwhile)"
         Repo            = "nvidia/Nemotron-Labs-Cascade-3-30B-A3B"
         Revision        = "69f8b672dd1512d2c3025183798d2276ef400c52"
         SourceBytes     = [int64]63182000000
@@ -170,6 +174,21 @@ $script:ModelCatalog = @(
             "5ff182bbcc49fd82d68d049a9b8dad0d428414900f4dd3e0b4d94da01a34c8d2"
         )
         LicenseLine     = "Cascade-3 is NVIDIA's, under the OpenMDW-1.1 license: https://openmdw.ai/license/1-1/"
+        Helper          = [ordered]@{
+            Name     = "Nemotron-Labs-Cascade-3-30B-A3B-DFlash2"
+            By       = "leventct"
+            License  = "OpenMDW-1.1"
+            Gain     = "makes new text faster, code and tool calls most (measured: code at 128 instead of 86 tokens a second, a tool call in 0.55 instead of 0.88 s)"
+            Repo     = "leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2"
+            Revision = "1f5c1ff56801b2048ac8dbaecb8d7981dc857400"
+            Files    = @(
+                @{ Name = "config.json"; Size = [int64]1850; Hash = "1b4840aef864b63ba848f1c5cbbde44f5b3a12072d1e81b2d24b7b914ed1bafd" },
+                @{ Name = "model.safetensors"; Size = [int64]1056256072; Hash = "79bee6fb7c61b70ca9e0ed567c51ff217325c29df36a0f5e80062f97f6c77590" }
+            )
+            Packs    = @(      # when tools\convert writes other bytes, theirs go first; the ones of an earlier version stay, or its packs would be thrown away
+                @{ Size = [int64]20350145971; Hash = "a043183ce6f2a423f00b89229202eaefe43d4fc17fb76b78040b6d501d0aaae4" }      # 1.3.0
+            )
+        }
         Kind            = "convert"
         DeskDive        = $false
         Summary         = "30B-A3B Mamba-2 + MoE - 100% VRAM resident, 262K ctx (the model card says 1M; untested here)"
@@ -182,8 +201,10 @@ $script:ModelCatalog = @(
         Spec            = 0
         ResidentBudget  = 0
         VisionBudget    = 0
-        Share           = @{ Least = 12288; Good = 24576; Whole = 19930; Talk = 1747; Tight = "with less, a part of the model runs from RAM, and it answers a little more slowly" }
-        Commit          = 21954
+        # With the helper model, by the engine's plan of 24 December: 700 MiB more in Whole and Commit, and 23 in a conversation.
+        # Where that does not fit the engine leaves the helper out, so Least and Good are the model's own.
+        Share           = @{ Least = 12288; Good = 24576; Whole = 20630; Talk = 1770; Tight = "with less, a part of the model runs from RAM, and it answers a little more slowly" }
+        Commit          = 22654
         SavedTalkMiB    = 430
         ReasoningEffort = $null
     }
@@ -292,6 +313,8 @@ function Assert-Inside([string]$Path, [string]$Base) {
 }
 
 function Format-GB([double]$Bytes) { return ("{0:N1} GB" -f ($Bytes / 1GB)) }
+# Free on the drive of a folder; $null when Windows does not say (a network folder).
+function Get-FreeBytes([string]$Path) { try { return [int64](New-Object IO.DriveInfo ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))).AvailableFreeSpace } catch { return $null } }
 
 # ---- this computer. Step 1 of install.ps1 judges what Get-ComputerFacts finds (install-checks.ps1); a new check of the
 # computer gets its fact here and its verdict there.
@@ -441,12 +464,16 @@ function Save-VerifiedStamp([string]$FilePath, [string]$Sha256, [string]$Check =
     [IO.File]::WriteAllText($script:VerifiedFile, ($store | ConvertTo-Json -Depth 4))
 }
 
+# What a good pack of this model may be: its pinned hashes, and the one with the helper model in it.
+function Get-PackHashes($Model) { return @($Model.Hashes) + @(if ($Model.Hashes.Count -gt 0 -and $Model.Helper -ne $null) { $Model.Helper.Packs | ForEach-Object { $_.Hash } }) }
+# The file has the size of a pack with the helper model in it.
+function Test-HasHelper([string]$FilePath, $Model) { return ($Model.Helper -ne $null -and (Test-Path -LiteralPath $FilePath -PathType Leaf) -and @($Model.Helper.Packs | ForEach-Object { $_.Size }) -contains (Get-Item -LiteralPath $FilePath).Length) }
 # The file's size is the pack's (a converted pack without a pinned hash: any size a real one could have).
 function Test-PackSize([string]$FilePath, $Model) {
     if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $false }
     $len = (Get-Item -LiteralPath $FilePath).Length
     if ($Model.Kind -eq "convert" -and $Model.Hashes.Count -eq 0) { return ($len -ge 1GB) }
-    return ($len -eq $Model.Size)
+    return ($len -eq $Model.Size -or (Test-HasHelper $FilePath $Model))
 }
 
 # "verified": this very file's SHA-256 matched a pinned hash; "header": only its header was checked, and the catalog
@@ -460,7 +487,7 @@ function Get-PackState([string]$FilePath, $Model) {
     if ([int64]$rec.size -ne [int64]$it.Length) { return "" }
     if ([string]$rec.mtimeUtc -ne $it.LastWriteTimeUtc.ToString("o")) { return "" }
     if ($Model.Hashes.Count -eq 0) { return "header" }
-    if ($Model.Hashes -contains ([string]$rec.sha256).ToLowerInvariant()) { return "verified" }
+    if ((Get-PackHashes $Model) -contains ([string]$rec.sha256).ToLowerInvariant()) { return "verified" }
     return ""
 }
 

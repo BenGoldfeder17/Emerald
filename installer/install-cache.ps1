@@ -102,6 +102,7 @@ function Read-AdvancedSettings {
         if ($a -ne $null) { $askedVision[$s.Model.Key] = $a }
     }
     Read-VideoAnswer      # video.ps1
+    Read-HelperAnswer      # install-helper.ps1
     if (@(Get-CacheModels).Count -eq 0) { return }
     $default = Get-EffectiveDiskGiB
     Write-Host "  The conversation cache on disk keeps conversations that no longer fit in RAM, each model its own."
