@@ -652,6 +652,9 @@ public:
     virtual uint64_t prompt_room_wanted(int64_t tokens) { (void) tokens; return 0; }
     /// Between windows, once caches gave room back: the experts take what is free.
     virtual void kv_room_take() {}
+    /// While no request runs, asked again every half second as long as it says true: memory the model holds only to be faster goes back
+    /// where another program needs it, and after a while without a request all of it.
+    virtual bool yield_idle() { return false; }
     /// An elastic KV's ceiling (core/elastic_kv.hpp): the positions the session can back before the expert cache would go below
     /// the slots a prompt chunk needs; -1 without an elastic KV.
     virtual int64_t kv_ceiling() { return -1; }

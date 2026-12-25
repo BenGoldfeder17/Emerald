@@ -178,6 +178,121 @@ int main() {
     int32_t none[3] = {-1, -1, -1};
     CHECK(pick_victim(none, st, 3, nullptr, 0) == -1);
 
+    // copies that stand alone: an expert with a slot on the card gives its RAM place up before any other, the last used first
+    {
+        const int32_t in_ram[6] = {0, -1, 2, 3, -1, 5}, card[6] = {-1, 9, 7, 8, -1, -1};
+        CHECK(pick_ram_place(in_ram, st, card, 6, nullptr, 0) == 2);   // 2 and 3 have a copy, used together: the lowest id
+        const uint64_t later[6] = {50, 1, 20, 21, 0, 90};
+        CHECK(pick_ram_place(in_ram, later, card, 6, nullptr, 0) == 3);
+        const int in_use[2] = {2, 3};   // the lookup uses both: the least recently used of the others
+        CHECK(pick_ram_place(in_ram, st, card, 6, in_use, 2) == 0);
+        const int32_t no_card[6] = {-1, -1, -1, -1, -1, -1};
+        CHECK(pick_ram_place(in_ram, st, no_card, 6, nullptr, 0) == pick_victim(in_ram, st, 6, nullptr, 0));
+        CHECK(pick_ram_place(none, st, card, 3, nullptr, 0) == -1);
+    }
+
+    // a prompt's experts take RAM places: the most chosen first, from experts with a slot on the card, then from those chosen less
+    {
+        const int32_t in_ram[8] = {0, 1, 2, 3, -1, -1, -1, -1}, card[8] = {-1, 5, -1, -1, -1, -1, 6, -1};
+        const uint64_t used[8] = {4, 9, 3, 1, 0, 0, 0, 0};
+        const int32_t count[8] = {2, 50, 0, 0, 3, 7, 90, 1};
+        std::vector<std::pair<int, int>> io;
+        places_to_take(in_ram, card, used, count, 8, io);
+        CHECK((io == std::vector<std::pair<int, int>>{{5, 1}, {4, 3}, {7, 2}}));   // 6 is on the card, 0 was chosen more than 7
+        const int32_t few[8] = {2, 0, 5, 5, 1, 2, 0, 0};
+        const int32_t nowhere[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+        places_to_take(in_ram, nowhere, used, few, 8, io);
+        CHECK((io == std::vector<std::pair<int, int>>{{5, 1}}));   // 0 was chosen more than 4, and as often as 5
+    }
+    // the names of the slots beside the homes: every one once, a layer's by its step, and back to the layer
+    {
+        const std::vector<char> full = {0, 0, 1, 0, 1};
+        for (const bool in_part : {false, true}) {
+            const BesideSlots s = BesideSlots::plan(in_part, full);
+            constexpr int64_t per = 7;
+            CHECK(s.count(per) == (in_part ? 21 : 35) && s.count(0) == 0);
+            std::vector<int> named((size_t) s.count(per), 0);
+            for (int l = 0; l < 5; ++l) {
+                CHECK(s.rows(l, per) == (in_part && full[(size_t) l] ? 0 : per));
+                for (int64_t k = 0; k < s.rows(l, per); ++k) {
+                    const int64_t i = s.slot(l, k, per);
+                    CHECK(i >= 0 && i < s.count(per) && i == s.slot(l, 0, per) + k * s.step());
+                    if (i < 0 || i >= s.count(per)) continue;
+                    ++named[(size_t) i];
+                    CHECK(s.layer_of(i, per) == l);
+                    if (in_part) CHECK(i / 3 == k);   // a row together: the last rows go first
+                    else CHECK(i == l * per + k);     // what reads the file's experts into them (seed_direct_ext) counts on this
+                }
+            }
+            for (const int n : named) CHECK(n == 1);
+        }
+        CHECK(beside_in_part(1, 16, false, false, false, false, true));
+        CHECK(!beside_in_part(1, 16, false, false, false, /*direct=*/true, true));
+        CHECK(!beside_in_part(1, 16, false, /*frozen=*/true, false, false, true) && !beside_in_part(1, 0, false, false, false, false, true));
+        CHECK(!beside_in_part(0, 16, false, false, false, false, true) && !beside_in_part(1, 16, true, false, false, false, true));
+    }
+    // how many rows open: what fits, and past those a tier without closing in part holds only what the commit charge allows
+    {
+        const uint64_t G = 1ull << 30, row = 100ull << 20, none = ~uint64_t{0};
+        CHECK(beside_rows(6 * G, G, G / 2, none, row, 0, 20, 100) == 51 && beside_rows(6 * G, G, G / 2, none, row, 40, 20, 100) == 51 && beside_rows(6 * G, G, G / 2, none, row, 90, 20, 100) == 10);
+        CHECK(beside_rows(6 * G, G, G / 2, 12 * G, row, 0, 5, 100) == 20);    // 2 GiB of charge above what stays free
+        for (const uint64_t charge : {9 * G, 7 * G, G, uint64_t{0}}) {   // however little there is: the first 20 as before, none past them
+            CHECK(beside_rows(6 * G, G, G / 2, charge, row, 0, 20, 100) == 20 && beside_rows(6 * G, G, G / 2, charge, row, 8, 20, 100) == 12);
+            CHECK(beside_rows(6 * G, G, G / 2, charge, row, 20, 20, 100) == 0 && beside_rows(6 * G, G, G / 2, charge, row, 30, 20, 100) == 0);
+        }
+        CHECK(beside_rows(G / 2, G, G / 2, none, row, 0, 20, 100) == 0 && beside_rows(6 * G, G, G / 2, none, row, 100, 20, 100) == 0);
+        // little free: the first ones come back where the others would not, down to what they leave themselves
+        CHECK(beside_rows(G, G, G / 2, none, row, 0, 20, 100) == 5 && beside_rows(G, G, G / 2, none, row, 18, 20, 100) == 2);
+        CHECK(beside_rows(G, G, G / 2, none, row, 20, 20, 100) == 0 && beside_rows(3 * G, G, G / 2, none, row, 0, 20, 100) == 20);
+        // what they owe: nothing while the room and the charge are there; both are given back in full, not to the edge
+        const uint64_t M = 1ull << 20;
+        const auto owed = [&](uint64_t free_b, uint64_t charge, int64_t open) { return beside_owed(free_b, 1024 * M, 640 * M, charge, row, open, 20); };
+        CHECK(owed(1700 * M, none, 60) == 0 && owed(1504 * M, none, 60) == 0);
+        CHECK(owed(1500 * M, none, 60) == 164 * M && owed(0, none, 60) == 1664 * M);
+        CHECK(owed(0, none, 23) == 3 * row && owed(0, none, 20) == 0 && owed(0, none, 5) == 0);   // the first 20 stay for the next request
+        CHECK(owed(1700 * M, 6 * G, 60) == 0 && owed(1700 * M, 5 * G, 60) == 3 * G);
+        CHECK(owed(1700 * M, 5 * G, 22) == 2 * row && owed(1700 * M, 0, 20) == 0);   // the first 20 stay
+        // rows that opened leave the closing limit alone, and rows that closed do not open again at once
+        for (uint64_t charge = 0; charge < 20 * G; charge += 256 * M) {
+            const int64_t open = beside_rows(8 * G, G, G / 2, charge, row, 0, 20, 60);
+            const uint64_t after = charge > (uint64_t) open * row ? charge - (uint64_t) open * row : 0;
+            CHECK(open == 20 || after >= kBesideCommitShort + 2 * G);
+            CHECK(owed(1700 * M, after, open) == 0);
+            const uint64_t back = owed(1700 * M, charge, 60);
+            if (back > 0 && back < 40 * row) CHECK(beside_rows(8 * G, G, G / 2, charge + back, row, 60 - (int64_t) (back / row) - 1, 20, 60) == 0);
+        }
+    }
+    // closing rows of slots: enough for the shortage and what the closed rows' experts add to it, never more than there are
+    CHECK(rows_to_close(0, 100, 0, 10, 5) == 0);
+    CHECK(rows_to_close(1, 100, 0, 0, 5) == 1);
+    CHECK(rows_to_close(100, 100, 0, 0, 5) == 1);
+    CHECK(rows_to_close(100, 100, 0, 1, 5) == 2);      // the last segment may stay mapped for the row before
+    CHECK(rows_to_close(180, 100, 10, 0, 5) == 2);
+    CHECK(rows_to_close(181, 100, 10, 0, 5) == 3);
+    CHECK(rows_to_close(10000, 100, 10, 0, 5) == 5);
+    CHECK(rows_to_close(1, 100, 100, 0, 5) == 5);      // a row that frees nothing: all of them
+    CHECK(rows_to_close(100, 100, 0, 0, 0) == 0);
+    // which experts stay when a layer's slots close: those without a RAM place first, the most looked up, then the last used
+    {
+        const int32_t own[6] = {4, -1, 0, 3, 1, 2};    // slots 0 .. 5
+        const int32_t ram[5] = {-1, -1, 7, -1, -1};    // expert 2 is in RAM too
+        const uint16_t looks[5] = {1, 9, 9, 1, 0};
+        const uint64_t used[5] = {5, 1, 9, 6, 9};
+        std::vector<std::pair<int64_t, int64_t>> mv;
+        slots_to_keep(own, 6, 3, ram, looks, used, mv);   // 1 (nine looks), 3 and 0 (one look each) stay: 0 is there already
+        CHECK((mv == std::vector<std::pair<int64_t, int64_t>>{{4, 0}, {3, 1}}));
+        slots_to_keep(own, 6, 1, ram, looks, used, mv);
+        CHECK((mv == std::vector<std::pair<int64_t, int64_t>>{{4, 0}}));
+        slots_to_keep(own, 6, 0, ram, looks, used, mv);
+        CHECK(mv.empty());
+        slots_to_keep(own, 6, 6, ram, looks, used, mv);
+        CHECK(mv.empty());
+        slots_to_keep(own, 6, 5, ram, looks, used, mv);   // room for all five
+        CHECK((mv == std::vector<std::pair<int64_t, int64_t>>{{5, 1}}));
+        slots_to_keep(own, 6, 1, ram, nullptr, used, mv);   // no counts: the one used last of those without a RAM place
+        CHECK(mv.empty());
+    }
+
     // swap-slot accounting on a model of one layer: a spare slot, a victim and a candidate per swap; the slot set
     // stays a permutation and exactly one expert changes sides each time
     const int n = 8, cover = 5;

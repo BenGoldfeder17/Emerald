@@ -506,7 +506,9 @@ bool ExpertTier::read_misses(int layer, const int32_t* ids, int k, bool* reading
             slot = vacant_ram_[(size_t) layer].back();
             vacant_ram_[(size_t) layer].pop_back();
         } else {
-            const int v = core::policy::pick_victim(&ram_idx_[base], &stamp_[base], n_expert_, ids, k);
+            // (the copies of the lookups before have landed, land(), and the running window reads a copied expert from the card)
+            const int v = s_.lone_copies ? core::policy::pick_ram_place(&ram_idx_[base], &stamp_[base], &res_[base], n_expert_, ids, k)
+                                         : core::policy::pick_victim(&ram_idx_[base], &stamp_[base], n_expert_, ids, k);
             if (v < 0) continue;   // every place holds one of `ids`: the CPU reads this one from the mapped file
             slot = ram_idx_[base + v];
             ram_idx_[base + v] = -1;
@@ -597,8 +599,8 @@ int32_t ExpertTier::oldest_slot(int layer, bool homes_too, uint64_t& best, uint6
     uint64_t best_cap = ~0ull;
     bool best_empty = false;
     const size_t base = (size_t) layer * n_expert_;
-    auto scan = [&](int64_t lo, int64_t n) {
-        for (int64_t s = lo; s < lo + n; ++s) {
+    auto scan = [&](int64_t lo, int64_t n, int64_t step) {
+        for (int64_t s = lo; s < lo + n * step; s += step) {
             if (busy_[(size_t) s]) continue;
             const uint64_t cap = slot_cap(layer, (int32_t) s);
             if (need_bytes > 0 && cap < need_bytes) continue;
@@ -640,8 +642,8 @@ int32_t ExpertTier::oldest_slot(int layer, bool homes_too, uint64_t& best, uint6
         }
     };
     if (homes_.main == 0 || (homes_too && (spare_[(size_t) layer] >= 0 || direct_vram_ssd_)))
-        scan(base_lo_[(size_t) layer], live_n(layer));
-    if (ext_per_layer_) scan(base_slots() + (int64_t) layer * ext_per_layer_, ext_per_layer_);
+        scan(base_lo_[(size_t) layer], live_n(layer), 1);
+    if (ext_rows(layer)) scan(ext_slot(layer, 0), ext_rows(layer), ext_step());
     if (slot < 0 && !looks_.empty()) best = tick_;
     return slot;
 }
@@ -655,9 +657,11 @@ int32_t ExpertTier::claim(int layer, int e, const uint8_t* src, cudaStream_t str
     const uint64_t bytes = blob_bytes_at(layer, e);
     const int32_t slot = oldest_slot(layer, homes_too, best, bytes);
     if (slot < 0 || best == tick_) return -1;   // every fitting slot is in use by this very lookup
-    const bool home = homes_.main > 0 && slot < base_slots();
-    if (home && spare_[(size_t) layer] < 0) return -1;   // compact RAM has no swap spare; homes stay pinned
     const int32_t o = owner_[(size_t) slot];
+    bool home = homes_.main > 0 && slot < base_slots();
+    if (home && spare_[(size_t) layer] < 0) return -1;   // compact RAM has no swap spare; homes stay pinned
+    // a copy that stands alone goes to RAM as a home does; without a spare place it is dropped, the least looked up of its layer
+    if (s_.lone_copies && o >= 0 && !pinned(layer, o) && spare_[(size_t) layer] >= 0) home = true;
     if (o >= 0) res_[(size_t) layer * n_expert_ + o] = -1;
     owner_[(size_t) slot] = e;
     busy_[(size_t) slot] = 1;

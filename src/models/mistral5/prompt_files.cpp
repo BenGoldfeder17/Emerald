@@ -37,6 +37,22 @@ bool PromptPath::open_files(std::string& err) {
             err = "cannot create the prompt's events";
             return false;
         }
+    for (cudaEvent_t* e : {&take_ids_ev_[0], &take_ids_ev_[1], &take_from_[0], &take_from_[1]})
+        if (!*e && cudaEventCreateWithFlags(e, cudaEventDisableTiming) != cudaSuccess) {
+            *e = nullptr;
+            err = "cannot create the prompt's events";
+            return false;
+        }
+    if (!take_ && cudaStreamCreateWithFlags(&take_, cudaStreamNonBlocking) != cudaSuccess) {
+        take_ = nullptr;
+        err = "cannot create the prompt's streams";
+        return false;
+    }
+    if (!take_ids_ && cudaHostAlloc((void**) &take_ids_, (size_t) 2 * kHomeChunk * m_.geo().n_used * 4, cudaHostAllocDefault) != cudaSuccess) {
+        take_ids_ = nullptr;
+        err = "cannot pin the prompt's expert choices";
+        return false;
+    }
     if (!ids_h_ && cudaHostAlloc((void**) &ids_h_, (size_t) kMaxChunk * m_.geo().n_used * 4, cudaHostAllocDefault) != cudaSuccess) {
         ids_h_ = nullptr;
         err = "cannot pin the prompt's expert choices";
@@ -70,6 +86,7 @@ bool PromptPath::open_files(std::string& err) {
 void PromptPath::free_file_banks() {
     files_open_ = false;
     by_use_ = false;
+    waiting_ = {};
     if (!file_host_) return;
     cudaStreamSynchronize(copy_);
     reads_->cancel();
@@ -83,6 +100,10 @@ void PromptPath::close_files() {
     for (cudaEvent_t& e : file_ev_)
         if (e) cudaEventDestroy(e), e = nullptr;
     if (ids_ev_) cudaEventDestroy(ids_ev_), ids_ev_ = nullptr;
+    for (cudaEvent_t* e : {&take_ids_ev_[0], &take_ids_ev_[1], &take_from_[0], &take_from_[1]})
+        if (*e) cudaEventDestroy(*e), *e = nullptr;
+    if (take_) cudaStreamDestroy(take_), take_ = nullptr;
+    if (take_ids_) cudaFreeHost(take_ids_), take_ids_ = nullptr;
     if (ids_h_) cudaFreeHost(ids_h_), ids_h_ = nullptr;
 }
 
@@ -105,6 +126,7 @@ void PromptPath::start_files(int chunks) {
         reads_->cancel();
     }
     files_open_ = true;
+    waiting_ = {};
     files_t0_ = platform::now_us();
     files_read0_ = reads_->bytes_read();
     by_use_ = chunks == 1;
@@ -181,15 +203,68 @@ void PromptPath::stage_file_waves(int l, int waves, std::vector<char>* only) {
     }
 }
 
+// A chunk's choices of a layer to ids_h_; the host waits for the layer's router.
+bool PromptPath::read_choices(const int32_t* ids, int rows, cudaStream_t st) {
+    cudaMemcpyAsync(ids_h_, ids, (size_t) rows * m_.geo().n_used * 4, cudaMemcpyDeviceToHost, st);
+    cudaEventRecord(ids_ev_, st);
+    return cudaEventSynchronize(ids_ev_) == cudaSuccess;
+}
+
+void PromptPath::take_waiting() {
+    const auto [l, rows] = waiting_;
+    if (l < 0) return;
+    waiting_ = {};
+    if (cudaEventSynchronize(take_ids_ev_[l & 1]) != cudaSuccess) throw std::runtime_error("the prompt's stream failed");
+    take_experts(l, take_ids_ + (size_t) (l & 1) * kHomeChunk * m_.geo().n_used, rows);
+}
+
+bool PromptPath::settle_experts(std::string& err) {
+    if (landing_.empty()) return true;
+    const cudaError_t e = cudaStreamSynchronize(take_);
+    if (e != cudaSuccess) {
+        for (const auto& [l, x] : landing_) m_.tier()->void_place(l, x);
+        err = std::string("the prompt's experts did not reach RAM: ") + cudaGetErrorString(e);
+    }
+    landing_.clear();
+    return e == cudaSuccess;
+}
+
+// Behind layer `l`'s products of a pass's last chunk (take_from_), whose choices are `ids`: the staged experts that take RAM places
+// are copied there, before the staging takes the next layer's (done_).
+void PromptPath::take_experts(int l, const int32_t* ids, int rows) {
+    core::ExpertTier& tier = *m_.tier();
+    const int NE = m_.geo().n_expert, bank = l % banks_;
+    std::vector<int32_t> count((size_t) NE, 0);
+    for (size_t i = 0, n = (size_t) rows * m_.geo().n_used; i < n; ++i)
+        if (ids[i] >= 0 && ids[i] < NE) ++count[(size_t) ids[i]];
+    std::vector<core::ExpertTier::Taken> to;
+    tier.take_places(l, count.data(), to);
+    if (to.empty()) return;
+    taken_ = true;
+    std::vector<const Staged*> of((size_t) NE, nullptr);
+    for (const Staged& x : ram_[(size_t) l]) of[(size_t) x.e] = &x;
+    cudaStreamWaitEvent(take_, take_from_[l & 1], 0);
+    bool ok = true;
+    for (const core::ExpertTier::Taken& t : to) {
+        const Staged* x = of[(size_t) t.expert];
+        if (x && cudaMemcpyAsync(t.to, staged_at(bank, *x), x->bytes, cudaMemcpyDeviceToHost, take_) == cudaSuccess) {
+            landing_.push_back({l, t.expert});
+            continue;
+        }
+        tier.void_place(l, t.expert);
+        ok = false;
+    }
+    cudaEventRecord(done_[bank], take_);
+    if (!ok) throw std::runtime_error("cannot copy the prompt's experts to RAM");
+}
+
 // The experts of layer `l` that its rows chose (`ids`, on the card): those the likeliest brought, then the others.
 void PromptPath::stage_used(int l, const int32_t* ids, int rows, cudaStream_t st) {
     const auto& mine = file_of_[(size_t) l];
     if (mine.empty()) return;
     const auto& staged = ram_[(size_t) l];
     const size_t n = (size_t) rows * m_.geo().n_used;
-    cudaMemcpyAsync(ids_h_, ids, n * 4, cudaMemcpyDeviceToHost, st);
-    cudaEventRecord(ids_ev_, st);
-    if (cudaEventSynchronize(ids_ev_) != cudaSuccess) throw std::runtime_error("the prompt's stream failed");
+    if (!read_choices(ids, rows, st)) throw std::runtime_error("the prompt's stream failed");
     std::vector<char> used((size_t) m_.geo().n_expert, 0), want(staged.size(), 0);
     for (size_t i = 0; i < n; ++i)
         if (ids_h_[i] >= 0) used[(size_t) ids_h_[i]] = 1;

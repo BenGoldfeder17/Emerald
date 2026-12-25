@@ -130,6 +130,17 @@ uint64_t free_commit() {
 #endif
 }
 
+uint64_t commit_with_growth() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX ms{};
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return ~uint64_t{0};
+    return ms.ullAvailPageFile + memory_detail::page_file_room(ms.ullTotalPageFile, ms.ullTotalPhys);
+#else
+    return ~uint64_t{0};
+#endif
+}
+
 bool commit_ahead(uint64_t bytes, uint64_t keep) {
 #if defined(_WIN32)
     if (free_commit() >= bytes + keep) return true;

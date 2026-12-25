@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace basalt::core::policy {
@@ -633,6 +634,121 @@ inline int64_t grow_slots(uint64_t free_bytes, uint64_t room, uint64_t floor, ui
     return slots_beside(free_bytes, room + floor, one_each, limit - per_layer);
 }
 
+/// The names of the slots beside the base arena, counted from its first: `per` a layer. A layer's lie together, or with `in_part` row by
+/// row, a row one slot of every layer that lacks experts (`layers`), so closing the last rows takes as many from each.
+struct BesideSlots {
+    bool in_part = false;
+    int n_layers = 0;
+    std::vector<int> layers, at;   ///< in_part: the layers with slots; [layer] its place among them or -1
+
+    /// `full[l]`: layer l holds every expert already.
+    static BesideSlots plan(bool in_part, const std::vector<char>& full) {
+        BesideSlots s;
+        s.in_part = in_part;
+        s.n_layers = (int) full.size();
+        if (!in_part) return s;
+        s.at.assign(full.size(), -1);
+        for (size_t l = 0; l < full.size(); ++l)
+            if (!full[l]) s.at[l] = (int) s.layers.size(), s.layers.push_back((int) l);
+        return s;
+    }
+    /// Layer `l`'s k-th slot, k below rows(l, per), and the step from one of its slots to the next.
+    int64_t slot(int l, int64_t k, int64_t per) const { return in_part ? k * step() + at[(size_t) l] : (int64_t) l * per + k; }
+    int64_t step() const { return in_part ? (int64_t) layers.size() : 1; }
+    int64_t rows(int l, int64_t per) const { return !in_part || at[(size_t) l] >= 0 ? per : 0; }
+    int64_t count(int64_t per) const { return per * (in_part ? (int64_t) layers.size() : (int64_t) n_layers); }
+    int layer_of(int64_t i, int64_t per) const { return in_part ? layers[(size_t) (i % step())] : (int) (i / per); }
+};
+
+/// Whether the slots beside the homes may close in part. Not where the file's experts are read straight into them (`direct`): that
+/// path takes a layer's slots as lying together.
+inline bool beside_in_part(uint64_t segment, int main_homes, bool second_card, bool frozen, bool per_expert, bool direct, bool vmm) {
+    return segment > 0 && main_homes > 0 && !second_card && !frozen && !per_expert && !direct && vmm;
+}
+
+/// The driver charges the slots' memory to the commit limit (Windows: RAM plus page file). The first `least` rows, what a tier whose slots
+/// close as a whole holds, are not held back by it. Those past them open only while kBesideCommitKeep of it stay free afterwards, with what
+/// the page file may still grow by (`commit_room`): what the caches, parked conversations and pictures of a start still take. Below
+/// kBesideCommitShort they close until kBesideCommitBack are free: 4 GiB lie between the two, so rows do not close and open in turn.
+inline constexpr uint64_t kBesideCommitKeep = 10ull << 30, kBesideCommitBack = 8ull << 30, kBesideCommitShort = 6ull << 30;
+
+/// The rows of `row_bytes` that may open beside `open` ones, `most` in all: what fits above `keep` in the card's free memory, as far as the
+/// commit charge allows. The first `least` need only `keep_least` left: they hold room for the next request (beside_owed), so they come
+/// back while another program has most of the card.
+inline int64_t beside_rows(uint64_t free_bytes, uint64_t keep, uint64_t keep_least, uint64_t commit_room, uint64_t row_bytes, int64_t open,
+                           int64_t least, int64_t most) {
+    if (row_bytes == 0 || open >= most) return 0;
+    const int64_t fits = std::max(slots_beside(free_bytes, keep, row_bytes, most - open),
+                                  slots_beside(free_bytes, keep_least, row_bytes, std::min(least, most) - open));
+    // (the first rows are charged too, so those past them come out of what is left)
+    const int64_t charged = slots_beside(commit_room, kBesideCommitKeep, row_bytes, most - open);
+    return std::max<int64_t>(0, std::min(fits, std::max(charged, std::min(least, most) - open)));
+}
+
+/// The bytes the slots beside the homes owe other programs: the card's free memory back to `floor` + `keep` once a quarter of `keep` is
+/// gone, and the commit charge back to kBesideCommitBack. Only the rows past the first `least` pay: those hold the room the next request's
+/// cells and prompt need, which would be refused if another program had it.
+inline uint64_t beside_owed(uint64_t free_bytes, uint64_t floor, uint64_t keep, uint64_t commit_room, uint64_t row_bytes, int64_t open, int64_t least) {
+    const uint64_t want = floor + keep, past = open > least ? (uint64_t) (open - least) * row_bytes : 0;
+    const uint64_t card = free_bytes + keep / 4 < want ? want - free_bytes : 0;
+    return std::min(past, std::max(card, commit_room < kBesideCommitShort ? kBesideCommitBack - commit_room : 0));
+}
+
+/// The rows of slots to close (one slot of every layer each, `row_bytes`) so that `short_bytes` more are free, when the prompt that
+/// asks must stage what a closed row held (`per_row` more bytes a row); at most `rows`. The rows of a part of a segment are closed whole.
+inline int64_t rows_to_close(uint64_t short_bytes, uint64_t row_bytes, uint64_t per_row, uint64_t segment, int64_t rows) {
+    if (short_bytes == 0 || rows <= 0) return 0;
+    if (row_bytes <= per_row) return rows;
+    const uint64_t each = row_bytes - per_row, n = (short_bytes + segment + each - 1) / each;
+    return n < (uint64_t) rows ? (int64_t) n : rows;
+}
+
+/// Which of a layer's `n` slots beside its homes keep their experts when only `keep` stay. `owner[i]`: slot i's expert or -1; an
+/// expert with a RAM place too (`idx[e] >= 0`) loses nothing with its slot, so the ones without come first, among them the most
+/// looked up, then the ones used last. Fills `move` with (from, to): the experts of the slots past `keep` that take a slot before
+/// it, whose own expert (if any) leaves the card.
+inline void slots_to_keep(const int32_t* owner, int64_t n, int64_t keep, const int32_t* idx, const uint16_t* looks, const uint64_t* stamp,
+                          std::vector<std::pair<int64_t, int64_t>>& move) {
+    move.clear();
+    std::vector<int64_t> held;
+    for (int64_t i = 0; i < n; ++i)
+        if (owner[i] >= 0) held.push_back(i);
+    std::stable_sort(held.begin(), held.end(), [&](int64_t a, int64_t b) {
+        const int32_t ea = owner[a], eb = owner[b];
+        const bool ra = idx[ea] >= 0, rb = idx[eb] >= 0;
+        if (ra != rb) return rb;
+        if (looks && looks[ea] != looks[eb]) return looks[ea] > looks[eb];
+        return stamp[ea] > stamp[eb];
+    });
+    if ((int64_t) held.size() > keep) held.resize((size_t) keep);
+    std::vector<char> stays((size_t) std::max<int64_t>(keep, 0), 0);
+    for (int64_t i : held)
+        if (i < keep) stays[(size_t) i] = 1;
+    int64_t to = 0;
+    for (int64_t i : held) {
+        if (i < keep) continue;
+        while (stays[(size_t) to]) ++to;
+        move.push_back({i, to++});
+    }
+}
+
+/// The RAM places of a layer that a prompt's experts take over: `count[e]` rows chose expert e. The experts in no place at all
+/// (`idx[e] < 0`, `card[e] < 0`), the most chosen first, each for the place that matters least: an expert with a slot on the card
+/// too, then the least chosen (the one used longest ago among equals), as long as it was chosen less. Fills `in_out` with (in, out).
+inline void places_to_take(const int32_t* idx, const int32_t* card, const uint64_t* stamp, const int32_t* count, int n_expert,
+                           std::vector<std::pair<int, int>>& in_out) {
+    std::vector<int> in, out;
+    for (int e = 0; e < n_expert; ++e) {
+        if (idx[e] >= 0) out.push_back(e);
+        else if (card[e] < 0 && count[e] > 0) in.push_back(e);
+    }
+    const auto worth = [&](int e) { return card[e] >= 0 ? -1 : count[e]; };
+    std::stable_sort(in.begin(), in.end(), [&](int a, int b) { return count[a] > count[b]; });
+    std::stable_sort(out.begin(), out.end(), [&](int a, int b) { return worth(a) != worth(b) ? worth(a) < worth(b) : stamp[a] < stamp[b]; });
+    in_out.clear();
+    for (size_t i = 0; i < in.size() && i < out.size() && count[in[i]] > worth(out[i]); ++i) in_out.push_back({in[i], out[i]});
+}
+
 /// The bytes of a KV floor held before the tier opens that an arrangement counts free: the floor (`floor_bytes`), at most
 /// one whole-context conversation (`one_conv`) and the caches' share of the room the arrangement leaves (`caches`), never
 /// the kernel modules' part of that room (`beside` less `modules`). Prompt workspaces cannot live in a floor's pages, so
@@ -708,6 +824,20 @@ inline int pick_victim(const int32_t* idx, const uint64_t* stamp, int n_expert, 
         if (best < 0 || stamp[e] < stamp[best]) best = e;
     }
     return best;
+}
+
+/// The RAM place a refill takes where the card's copies stand alone (ExpertTierSpec::lone_copies): an expert the card holds
+/// too (`card[e] >= 0`, its slot) keeps nothing by its place, so one of those gives it up first, the one used last (the
+/// longest from losing its slot); without any, pick_victim's.
+inline int pick_ram_place(const int32_t* idx, const uint64_t* stamp, const int32_t* card, int n_expert, const int* busy, int n_busy) {
+    int best = -1;
+    for (int e = 0; e < n_expert; ++e) {
+        if (idx[e] < 0 || card[e] < 0) continue;
+        bool skip = false;
+        for (int i = 0; i < n_busy; ++i) skip = skip || busy[i] == e;
+        if (!skip && (best < 0 || stamp[e] > stamp[best])) best = e;
+    }
+    return best >= 0 ? best : pick_victim(idx, stamp, n_expert, busy, n_busy);
 }
 
 }  // namespace basalt::core::policy

@@ -229,6 +229,12 @@ Flow Runtime::dispatch() {
             idle_work([&] { if (expire_idle_conversations()) stats_tick(true); });
         if (!got && !asleep) prefault_during_idle();
         if (!got && !asleep) idle_work([&] { grow_checks_ahead(); });
+        // the memory the experts hold only to be faster, while other programs may want it: true as long as there is some
+        const auto idle_room = [&] {
+            bool some = false;
+            idle_work([&] { some = slot_session(0).yield_idle(); });
+            return some;
+        };
         std::string pe;
         while (!asleep && !got && (disk.enabled() || parking || park_wait_ms > 0)) {
             const int r = next_idle_line(park_wait_ms > 0 ? park_wait_ms : 1000);
@@ -250,6 +256,7 @@ Flow Runtime::dispatch() {
             }
             if (!pe.empty()) { std::printf("ERR %s\n", pe.c_str()); return Flow::error; }
             prefault_during_idle();
+            (void) idle_room();
             // Nothing parked, but a conversation idle for less than the park's grace becomes parkable on its own:
             // the wait stays open until it ripens, sized to exactly that, instead of the engine blocking on the pipe
             // here - where a conversation that went quiet at the end of a turn, with no further command to wake the
@@ -261,12 +268,16 @@ Flow Runtime::dispatch() {
         }
         // with --conversation-idle-seconds the wait wakes now and then, so an abandoned conversation expires on a quiet engine
         // (and while the image encoder's weights are in RAM, which go back once no picture has come for a while)
-        while (!asleep && !got && (expire_image_weights() || o.conversation_idle_seconds > 0)) {
-            const int r = next_idle_line(kExpireCheckMs);
+        bool room = !asleep && !got && idle_room();
+        while (!asleep && !got && (room || expire_image_weights() || o.conversation_idle_seconds > 0)) {
+            const int r = next_idle_line(room ? kIdleRoomMs : kExpireCheckMs);
             if (r < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
             if ((got = r == 1 || try_next_line(line))) break;
             const BusyScope busy_scope("expire idle");
             idle_work([&] { if (expire_idle_conversations()) stats_tick(true); });
+            const bool had = room;
+            room = idle_room();   // (an expired conversation's room may have gone to the experts)
+            if (had && !room) stats_tick(true);
         }
         if (!got && next_idle_line(-1) < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
     }

@@ -17,6 +17,7 @@
 #include "basalt/log.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <mutex>
 
@@ -26,9 +27,65 @@ namespace {
 constexpr int kCellFormat = 0x4d35;   // a conversation image of this model's cells: the range's bytes as they lie
 }
 
+// The rows of slots beside the homes that hold `bytes` go back to the card, between two windows.
+bool Session::close_beside(uint64_t bytes, std::string& err) {
+    if (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) || cudaStreamSynchronize(stream_) != cudaSuccess) {
+        if (err.empty()) err = "the session stream failed";
+        return false;
+    }
+    if (!m_.tier()->give_beside(bytes)) return true;
+    m_.tier()->settle();
+    return m_.experts()->prompt_begin(stream_, err) && cudaStreamSynchronize(stream_) == cudaSuccess;
+}
+
+// What those slots owe the machine: another program took memory of the card, whose own is all an integrated GPU has before it takes
+// Windows' RAM, or the commit charge is short. Looked at four times a second.
+bool Session::yield_room(std::string& err) {
+    core::ExpertTier* const tier = m_.tier();
+    const auto now = std::chrono::steady_clock::now();
+    prompt_->room_used = now;
+    if (!tier || !tier->elastic() || !tier->has_ext() || prompt_->aside || prompt_->began()) return true;
+    if (now - prompt_->room_seen < std::chrono::milliseconds(250)) return true;
+    prompt_->room_seen = now;
+    size_t free_b = 0, total_b = 0;
+    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return true;
+    }
+    const uint64_t owed = tier->beside_owed(free_b);
+    return owed == 0 || close_beside(owed, err);
+}
+
+// The same without a request. After a minute all the rows close that can (ExpertTier::beside_past): what a program started then takes at
+// once would come out of Windows' RAM before any look at it. The next request opens them again (kv_room_take).
+bool Session::yield_idle() {
+    constexpr auto kIdle = std::chrono::seconds(60);
+    core::ExpertTier* const tier = m_.tier();
+    if (m_.tp2() || !tier || !tier->elastic() || prompt_->aside) return false;
+    const core::OnDevice on(m_.device());
+    std::string err;
+    if (prompt_->began() && !prompt_end(err)) {   // a read whose client went away left its buffers
+        basalt::log::warn("basalt mistral5", "the prompt path of a stopped read: %s", err.c_str());
+        return false;
+    }
+    if (tier->beside_past() == 0) return false;
+    size_t free_b = 0, total_b = 0;
+    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    const uint64_t owed = std::chrono::steady_clock::now() - prompt_->room_used >= kIdle ? tier->beside_past() : tier->beside_owed(free_b);
+    if (owed > 0 && !close_beside(owed, err)) {
+        basalt::log::warn("basalt mistral5", "the slots beside the homes stay as they are: %s", err.c_str());
+        return false;
+    }
+    return tier->beside_past() > 0;
+}
+
 bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
     if (m_.tp2()) return ensure_tp2(positions, refused, err);
     refused = false;
+    if (!yield_room(err)) return false;
     if (positions <= backed_) return true;
     if (positions > m_.context()) {
         err = "position " + std::to_string(positions - 1) + " is past the context of " + std::to_string(m_.context());
@@ -45,10 +102,11 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
             return false;
         }
     }
-    // the card short of room (kv_ensure): the tier's grown slots close, and stay closed (KvEnsureState::needs_restore), then
-    // copies-only tiers lend part or all of their copies, which take back what the cells leave (restore_tier); when expert homes
-    // keep nothing lendable, the only conversation on the card eats into the soft prompt reserve down to free_floor() rather
-    // than being refused. Beside others it is refused first, so that the server moves the idle ones out.
+    // the card short of room (kv_ensure): the tier's grown slots close, those that can in part no more than the cells need, and
+    // stay closed (KvEnsureState::needs_restore), then copies-only tiers lend part or all of their copies, which take back what the
+    // cells leave (restore_tier); when expert homes keep nothing lendable, the only conversation on the card eats into the soft
+    // prompt reserve down to free_floor() rather than being refused. Beside others it is refused first, so that the server moves
+    // the idle ones out.
     struct Card {
         Session& s;
         core::SharedKvPool& pool;
@@ -61,6 +119,8 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
         bool aside() const { return s.prompt_->aside; }
         uint64_t aside_floor() const { return s.aside_floor(); }
         uint64_t copies() const { return s.m_.experts()->copy_bytes(); }
+        bool in_part() const { return tier.elastic(); }
+        uint64_t beside() const { return tier.elastic() ? tier.ext_bytes() : 0; }
         bool frozen() const { return tier.frozen(); }
         bool has_homes() const { return tier.main_card_homes() > 0; }
         bool partial_lend() const { return tier.partial_lend(); }
@@ -78,6 +138,7 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
         bool tables() { return s.m_.experts()->prompt_begin(s.stream_, err) && cudaStreamSynchronize(s.stream_) == cudaSuccess; }
         bool release_copies() { return tables(); }
         bool close_prompt() { return s.prompt_end(err) && cudaStreamSynchronize(s.stream_) == cudaSuccess; }
+        bool yield() { return tier.yield_beside(s.pk_.growth(positions), 0); }
         void shrink() { tier.shrink(); }
         bool lend(uint64_t beside) { return tier.lend(s.pk_.growth(positions) + beside); }
         void lend_all(bool lent) {
@@ -179,7 +240,7 @@ uint64_t Session::kv_room_wanted(int64_t positions) {
         return 0;
     }
     const uint64_t grow = positions > backed_ ? pk_.growth(positions) : 0;
-    free_b += m_.experts()->copy_bytes();
+    free_b += m_.experts()->copy_bytes() + (t->elastic() ? t->ext_bytes() : 0);   // (those give way to cells: kv_ensure)
     const uint64_t after = free_b > grow ? free_b - grow : 0;
     if (const uint64_t closed = t->closed_wanted(after); closed > 0) return closed;
     if (!t->frozen() && grow > 0 && free_b < t->free_floor() + grow) return t->free_floor() + grow - free_b;
@@ -271,9 +332,14 @@ void Session::kv_room_take() {
         return;
     }
     core::ExpertTier* const t = m_.tier();
-    if (!t || !m_.experts() || t->closed_wanted(0) == 0) return;
+    if (!t || !m_.experts() || (!t->elastic() && t->closed_wanted(0) == 0)) return;
     const core::OnDevice on(m_.device());
-    if (t->main_card_homes() > 0) {   // grown slots open only where they fit beside the prompt's reserve: the next growth would close them again
+    if (t->elastic()) {   // the cells took a few rows of slots, and a conversation that left gives them back: not for one or two
+        constexpr int64_t kWorthwhile = 4;
+        size_t free_b = 0, total_b = 0;
+        if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) (void) cudaGetLastError();
+        if (t->beside_fits(free_b) < kWorthwhile) return;
+    } else if (t->main_card_homes() > 0) {   // grown slots open only where they fit beside the prompt's reserve: the next growth would close them again
         size_t free_b = 0, total_b = 0;
         if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
             (void) cudaGetLastError();

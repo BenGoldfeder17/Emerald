@@ -891,6 +891,7 @@ void ExpertTier::seed_copies_enqueue(int64_t n_each, bool base_shares) {
     // A lead-copies tier stamps the hottest newest so a lend before any decode keeps them.
     int64_t want_all = 0, got_all = 0;
     for (int l = 0; l < n_layers_; ++l) {
+        if (!base_shares && ext_per_layer_ > 0 && !ext_rows(l)) continue;   // a full layer has no slots beside its homes
         const int64_t n = base_shares ? base_n(l) : n_each;
         const uint64_t top = lead_on_ ? tick_ + (uint64_t) std::max<int64_t>(n, 0) : 0;
         if (lead_on_) tick_ = top;

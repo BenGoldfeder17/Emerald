@@ -2,8 +2,10 @@
 #include "models/mistral5/session_internal.hpp"
 
 #include "basalt/core/device_copy.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/log.hpp"
 #include "basalt/platform/refused.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/pass_plan.hpp"
@@ -70,6 +72,9 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
         S = pass_chunks(rows, R, std::max(1, (chunks + passes - 1) / passes), 0, kRows);
     }
     rows = std::min(rows, S * R);
+    // the answer comes behind the read's last pass; one before it would only move experts under the path the next one goes on with
+    // (`ahead` 0: what follows is not known)
+    prompt_->keep_experts = !turn_ && m_.tier() && m_.tier()->elastic() && ahead > 0 && ahead - rows <= chunk_from();
     Work& w = prompt_->work();
     const auto n_of = [&](int s) { return std::min(R, rows - s * R); };
     const auto at = [&](int s) { return pos0 + (int64_t) s * R; };
@@ -162,6 +167,13 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
             if (stopped) break;
         }
         prompt_->hold(false);
+        if (!prompt_->settle_experts(err)) return false;
+        if (prompt_->keep_experts && core::exp_flag("m5_check_places") > 0) {
+            std::string why;
+            const int64_t n = m_.tier()->check_places(why);
+            if (n < 0) basalt::log::error("basalt mistral5", "RAM places after a read of %d rows: %s", rows, why.c_str());
+            else basalt::log::info("basalt mistral5", "RAM places after a read of %d rows: %lld hold the pack's bytes", rows, (long long) n);
+        }
         if (stopped) {
             cudaStreamSynchronize(stream_);
             prompt_->use(0);
@@ -430,6 +442,8 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
             if (!(boundary >= 0 ? tier->lend_bytes(room) : tier->lend(room)))
                 return {model::Status::Error, "mistral5: no room on the card for the image encoder (" + std::to_string(room >> 20) +
                                                   " MiB)"};
+        } else if (tier->elastic()) {
+            (void) tier->lend(room);   // (as many slots beside the homes as it takes; too few: refused below)
         } else if (tier->main_card_homes() > 0) {
             tier->shrink();
         } else {

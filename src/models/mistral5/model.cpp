@@ -107,6 +107,9 @@ core::ExpertTier::Reserve tier_reserve(const Sizing& sizing) {
     // attach() still needs the full sum for plan_ext(). On reclaim the session is already
     // backed, so a copies-only tier needs just the module allowance above its free floor.
     res.beside_homes = res.homes - kModuleRoom;
+    // Elastic copies leave what the start still allocates (the shared scratch, a first slot's state); the caches' cells and the
+    // prompt path take theirs back from them as they need it (Session::ensure, PromptPath::begin).
+    res.beside_elastic = sizing.need - sizing.cells - kModuleRoom;
     res.modules = kModuleRoom;
     return res;
 }
@@ -681,6 +684,9 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
         s.profile_layers = g.n_moe + 1;
         s.profile_layer_lo = 0;
     }
+    s.lone_copies = stage_places_ > 0;   // the card computes the RAM tier's experts where they lie
+    s.beside_segment = s.lone_copies ? kBesideSegment : 0;
+    s.beside_keep = kBesideKeep;
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
     s.sparse_down = true;
     // The final layer is the drafter. Its weights keep the pack layout.
@@ -767,6 +773,7 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
             int off = 0;
             for (int e = 0; e < pack_.geo.n_expert; ++e)
                 off += tier_->locate(l, e).dev == nullptr;
+            if (tier_->elastic()) off = pack_.geo.n_expert - (int) tier_->home_slots(l);   // a prompt may take the room of every copy
             max_off = std::max(max_off, off);
         }
         prompt_reserve_bytes_ += 2ull * (uint64_t) max_off * stage_slot_;

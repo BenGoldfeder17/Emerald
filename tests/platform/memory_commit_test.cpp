@@ -200,6 +200,7 @@ void ahead() {
     const uint64_t free = free_commit();
     if (free == ~0ull) return;
     check("this machine's free commit charge is read", free > 0);
+    check("the same with the page file's growth is no less", commit_with_growth() + (256ull << 20) >= free_commit());   // (others commit meanwhile)
     check("a small commit with a small part kept", commit_ahead(1 << 20, 1 << 20) && free_commit() >= (2ull << 20));
     check("none past what the page file can grow to", !commit_ahead(1ull << 50, 1ull << 30));
 }

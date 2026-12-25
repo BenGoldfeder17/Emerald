@@ -340,7 +340,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, 
     const auto asked = [&] { return file_spill ? std::min(limit, (rows + rows_ - 1) / rows_) : 1; };
     if (began_ && rows_ >= want && chunks_ >= asked()) {
         if (experts_in_place()) return true;
-        basalt::log::warn("basalt mistral5", "prompt path: experts moved while it was open, its tables are written again");
+        if (!taken_) basalt::log::warn("basalt mistral5", "prompt path: experts moved while it was open, its tables are written again");
     }
     if (began_ && !end(st, err)) return false;
     rows_ = want;
@@ -409,6 +409,20 @@ bool PromptPath::begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, 
         const uint64_t staging = banks_ * (uint64_t) most * slot;
         const uint64_t need = staging_need(own + extra + staging, avail, tier->lent_bytes(), tier->free_floor(),
                                            most > 0 ? staging + kStageRoom : 0);
+        // (slots that close in part leave what they keep free for other programs too)
+        const uint64_t keep = tier->elastic() && tier->has_ext() ? tier->beside_keep() : 0;
+        if (avail >= need + keep) break;
+        // Slots beside the homes that close in part (ExpertTier::elastic): as many as this read needs, the staging of what they
+        // held included. restore_tier() opens them again at the read's end.
+        if (tier->elastic() && round < 8 && tier->yield_beside(need, 2 * slot)) {
+            tier->settle();
+            if (tier->tier_failed()) {
+                err = "could not move the expert copies for the prompt";
+                return false;
+            }
+            most = most_off();
+            continue;
+        }
         if (avail >= need) break;
         // without partial_lend (homes on the card, or non-VMM copies), drop grown ext slots before narrowing the chunk
         if (!shrunk && !tier->partial_lend()) {
@@ -613,11 +627,14 @@ bool PromptPath::experts_in_place() const {
 
 bool PromptPath::end(cudaStream_t st, std::string& err) {
     if (!began_) return true;
-    if (!experts_in_place()) basalt::log::warn("basalt mistral5", "prompt path: experts moved while a pass could still read them");
+    if (!taken_ && !experts_in_place()) basalt::log::warn("basalt mistral5", "prompt path: experts moved while a pass could still read them");
     began_ = false;
     m_.experts()->hold(false);
     cudaStreamSynchronize(st);
+    const bool landed = settle_experts(err);
+    taken_ = false;
     free_all();
+    if (!landed) return false;
     return restore_tier(st, err, boundary_);
 }
 
@@ -940,7 +957,14 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     const Geometry& g = m_.geo();
     const int NE = g.n_expert, LT = g.n_latent;
     mx::quantize_tokens(lat, rows, LT, LT, route_act_, st);
+    const bool take = keep_experts && staging_ && !hold_ && files_open_ && !file_of_[(size_t) l].empty();
+    const bool later = take && !by_use_ && banks_ == 2 && rows <= kHomeChunk;
     if (staging_ && by_use_) stage_used(l, ids, rows, st);
+    else if (take && !later && !read_choices(ids, rows, st)) throw std::runtime_error("the prompt's stream failed");
+    if (later) {
+        cudaMemcpyAsync(take_ids_ + (size_t) (l & 1) * kHomeChunk * g.n_used, ids, (size_t) rows * g.n_used * 4, cudaMemcpyDeviceToHost, st);
+        cudaEventRecord(take_ids_ev_[l & 1], st);
+    }
     if (staging_) cudaStreamWaitEvent(st, copied_[l % banks_], 0);
     const bool colmajor_dn = m_.tier() && m_.tier()->sparse_down();
     expert_products(g, eb_, reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE),
@@ -948,6 +972,11 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
                     (int64_t) rows * g.n_used, out, st, colmajor_dn, m_.tier() && m_.tier()->fmt(l).down_sectors);
     if (staging_ && !hold_) {
         cudaEventRecord(done_[l % banks_], st);   // only the last chunk releases the layer's staging
+        take_waiting();   // the layer before: the staging it lies in is the next issue's
+        if (take) cudaEventRecord(take_from_[l & 1], st);
+        if (later) waiting_ = {l, rows};
+        else if (take) take_experts(l, ids_h_, rows);
+        if (l + 1 == g.n_moe) take_waiting();
         // Let the first sort and products launch before another transfer can block their first use.
         if (l + 1 < g.n_moe) {
             std::string err;
