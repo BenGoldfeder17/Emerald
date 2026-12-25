@@ -97,7 +97,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="long-contexts"></a>Two conversations near 1M tokens fill the GPU memory
 - **Affects:** Qwen4 with the 1M setting on a 64 GB laptop
-- **What happens:** we read two conversations of 949,417 tokens, and both answered at once, together with a third request. GPU memory was full then, so about 3% of the model moved to Windows' memory, where the CPU calculates it. The CPU rounds differently: a reply at temperature 0 had other words than without the two long conversations. @@LONG_MUSE@@
+- **What happens:** we read two conversations of 949,417 tokens, and both answered at once, together with a third request. GPU memory was full then, so a small part of the model moved to Windows' memory, where the CPU calculates it. The CPU rounds differently: a reply at temperature 0 had other words than without the two long conversations. @@LONG_MUSE@@
 - **Until then:** nothing fails, so nothing has to be done. For the same words every time, keep one such conversation at a time.
 
 ### <a id="muse-off"></a>Muse without thinking is weaker on problems with several steps
@@ -112,7 +112,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="cascade3-helper"></a>Cascade-3's helper model is one more download, from another author's page
 - **Affects:** Cascade-3
-- **What happens:** a small second model, made by the Hugging Face user leventct, proposes the next words, and Cascade-3 checks them. That makes most new text faster and does not change it. In our tests a returned Python file came 3 to 5% slower than without it, questions about a document up to 3%, and four different requests at once 1 to 2%: the helper proposes nothing while several run. It takes about 0.7 GiB more GPU memory, and Cascade-3 starts about a second later. The installer fetches it from its author's page (1.06 GB, OpenMDW-1.1 license) and adds it to the model's file; it is not part of Emerald's download, and Emerald keeps no copy of it elsewhere. If the download fails, Cascade-3 runs without the helper. A model file that another folder shares by a hard link is copied first (22.1 GB free). Two cases differ: a `models` folder that is itself a link to another folder is left alone, unless you pick Cascade-3 again there, and the installer does not notice another Emerald whose configuration names this model file from its own folder. An Emerald 1.2.0 there keeps working, but reads its saved Cascade-3 chats again.
+- **What happens:** a small second model, made by the Hugging Face user leventct, proposes the next words, and Cascade-3 checks them. That makes most new text faster and does not change it. In our tests a returned Python file came up to 5% slower than without it, questions about a document up to 3%, and four different requests at once 1 to 2%: the helper proposes nothing while several run. It takes about 0.7 GiB more GPU memory. The installer fetches it from its author's page (1.06 GB, OpenMDW-1.1 license) and adds it to the model's file; it is not part of Emerald's download, and Emerald keeps no copy of it elsewhere. If the download fails, Cascade-3 runs without the helper. A model file that another folder shares by a hard link is copied first (22.1 GB free). Two cases differ: a `models` folder that is itself a link to another folder is left alone, unless you pick Cascade-3 again there, and the installer does not notice another Emerald whose configuration names this model file from its own folder. An Emerald 1.2.0 there keeps working, but reads its saved Cascade-3 chats again.
 - **Until then:** nothing has to be done. If the helper is missing, run the installer again: it goes on from there. To leave it out, use `-NoHelper`.
 
 ### <a id="changed-replies"></a>Some requests get other replies than with 1.2.0
@@ -147,7 +147,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="video"></a>Video input is a separate download
 - **Affects:** both Qwen4 models and Muse
-- **What happens:** the installer fetches FFmpeg (57 MB) only when you ask for it with `-WithVideo` or in the advanced settings. We tested MP4 clips of up to 60 seconds and recordings made in a browser (WebM).
+- **What happens:** the installer fetches FFmpeg (57 MB) only when you ask for it with `-WithVideo` or in the advanced settings. We tested MP4 clips of up to 60 seconds and recordings made in a browser (WebM). Muse needs long for them: 52 seconds to the first word about a clip of one minute, where Qwen4 took 6.
 - **Until then:** run the installer again with `-WithVideo`, or send single frames as pictures.
 
 ### <a id="benchmark"></a>No community benchmark row for Mistral 5 on a 64 GB laptop

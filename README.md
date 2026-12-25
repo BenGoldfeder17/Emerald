@@ -74,7 +74,6 @@ Temperature 0. Thinking was turned off in the request, on Muse set to `low`; Mis
 | **Cascade-3 30B A3B** | @@C3_READY@@ s | @@C3_GPU_MIB@@ MiB | @@C3_ESSAY@@ tok/s | @@C3_CODE@@ tok/s | @@C3_PY@@ / @@C3_CPP@@ tok/s | @@C3_COLD@@ s | @@C3_FOUR@@ tok/s |
 
 - **Ready:** from the start to the first request, from the second start on. The first start after the installation took 20 s with Qwen4.
-  Muse's two starts took 8.6 and 16.5 s, so its mean says little.
 - **GPU memory** is what the model needs after the start. The two Qwen4 also keep their lookup table in GPU memory that is free,
   so `nvidia-smi` shows up to 10.7 GiB more. Mistral 5 uses up to @@M5_GPU_WRITING@@ MiB while it writes; a minute after the last request it is
   back at @@M5_GPU_IDLE@@.
@@ -107,13 +106,12 @@ Against 1.2.0, on the same laptop, the mean of two runs each where nothing else 
 | Qwen4, first word about a new document of 8,843 tokens | @@QWEN4_COLD_OLD@@ s | @@QWEN4_COLD@@ s |
 | Qwen4, first word about a new document of 70,415 tokens (slower) | @@QWEN4_LONG_70K_OLD@@ s | @@QWEN4_LONG_70K@@ s |
 | Qwen4, from the start to ready | @@QWEN4_READY_RANGE_OLD@@ s | @@QWEN4_READY_RANGE@@ s |
-| Cascade-3, from the start to ready (slower) | 7.3 to 7.8 s | 8.4 to 8.8 s |
 | Qwen4, free RAM of Windows after the start | @@QWEN4_FREE_RAM_OLD@@ GiB | @@QWEN4_FREE_RAM@@ GiB |
 | Muse, first word about a new document of 190,372 tokens (one run each) | 146.6 s | @@MUSE_190K@@ s |
 
 The two runs of 1.2.0 lay apart on Qwen4: the essay came at 95 and at 114 tok/s, new code at 208 and at 235. Those of 1.3.0 were within 4%.
 
-Slower than with 1.2.0 are the first read of about 70,000 new tokens on Qwen4, and on Cascade-3 returned files and the start, mostly because of its helper
+Slower than with 1.2.0 are the first read of about 70,000 new tokens on Qwen4, and on Cascade-3 returned files (Python 5%, C++ 2%), mostly because of its helper
 model, which also takes about 0.7 GiB more GPU memory. Mistral 5 holds about 2.5 GiB more GPU memory than with 1.2.0.
 
 Regular text, tok/s: the test `struct` of `basalt-bench`, a long JSON list with rows of one form, at temperature 0 and alone on the machine:
@@ -123,7 +121,7 @@ Regular text, tok/s: the test `struct` of `basalt-bench`, a long JSON list with 
 | 1.2.0 | @@QWEN4_STRUCT_OLD@@ | @@ABL_STRUCT_OLD@@ | @@MUSE_STRUCT_OLD@@ | @@M5_STRUCT_OLD@@ | @@C3_STRUCT_OLD@@ (*) |
 | 1.3.0 | @@QWEN4_STRUCT@@ | @@ABL_STRUCT@@ | @@MUSE_STRUCT@@ | @@M5_STRUCT@@ | @@C3_STRUCT@@ |
 
-(*) 1.2.0's engine under the `basalt-bench` of 1.3.0, because the one of 1.2.0 cannot run this model; one run each for Cascade-3.
+(*) 1.2.0's engine under the `basalt-bench` of 1.3.0, because the one of 1.2.0 cannot run this model.
 
 This is the best case. A table returned with one column changed, or a document in regular sections, gained 3 to 4% on Qwen4 during development, and
 essays gain nothing from it.
@@ -136,10 +134,11 @@ Long conversations on Qwen4 (one run):
 | A new prompt of 193,475 tokens | @@QWEN4_LONG_193K@@ s |
 | Three conversations of 193,000 tokens answering at once, and a code request | @@QWEN4_THREE_193K@@ s |
 | 949,417 tokens with `basalt_config.long-context.json` (1M context, `nvfp4` K/V) | @@QWEN4_949K@@ s |
-| A second conversation of 949,417 tokens beside it, then questions to both at once | @@QWEN4_949K_SECOND@@ s, then @@QWEN4_949K_ANSWERS@@ s to the first word |
+| A second conversation of 949,417 tokens beside it, then a question to each and a code request, all at once | @@QWEN4_949K_SECOND@@ s, then @@QWEN4_949K_ANSWERS@@ s to the first word |
 
 The other models, one run each: Cascade-3 read @@LONG_CASCADE3@@ tokens in @@LONG_CASCADE3_S@@ s, Mistral 5 @@LONG_MISTRAL5@@ in @@LONG_MISTRAL5_S@@ s, and Muse, with `basalt_config.muse.long-context.json`,
-840,905 in @@MUSE_840K_MIN@@ minutes. Each then answered a question about its text right.
+840,905 in @@MUSE_840K_MIN@@ minutes. Cascade-3 and Muse then named the code hidden in the text. Mistral 5 refused to repeat it, because the text calls it a vault code,
+and answered the next question about its text right.
 
 Runs of earlier versions on other laptops are in [`BENCHMARKS.md`](BENCHMARKS.md). In the community preset, unseeded runs of 0.5.67 and 0.5.68
 on N1X laptops span roughly 136 to 164 `conv`, 304 to 319 `struct` and 111 to 127 `prose` tok/s, so a single unseeded `conv` or `prose`
@@ -152,7 +151,7 @@ figure moves by about 10%. `struct` does not compare across 1.3.0: it now measur
 |---|---|
 | Works | Five tested models on four engines (`-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh`): **Qwen4-35B-A3B** and **Qwen4-35B-A3B abliterated (`SC117`)** (34.4 GB each), **Muse Glimmer 1.5 30B** (19.3 GB), **Mistral 5 Nano Preview** (59.2 GB) and **Nemotron-Labs Cascade-3 30B A3B** (@@C3_DISK@@ GB, converted from 63.2 GB of BF16), one or several behind `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache, image input on all but Cascade-3, video input on the two Qwen4 and Muse, and optional **DeskDive `v0.4.1`** desktop control with the two Qwen4, Muse and Mistral 5. |
 | Changed in 1.3.0 | **Known issues:** 27 of the 55 entries of 1.2.0 are gone. **Mistral 5:** new text, pictures and long system prompts are read much faster, the GPU computes every expert, and other replies go on while a prompt is read. **Qwen4:** a new chat goes on from a point near the end of a document it has read, the lookup table uses GPU memory that is free, replies no longer stand still for more than a second while a prompt is read, and the two variants share one table copy. **Basalt:** its state of 24 December 2026, with faster regular text, saved memory where chats share a start, readers for more of a PDF, Word or Excel file, and a configuration editor. **New text** is faster on all five models. **Muse:** "thinking off" is off, server and command line give the same text, long documents are read faster. **All models:** a limit on thinking falls on the same token each time, the schema of a JSON format is shown to the model, a system message in the middle of a chat keeps its role. **Memory:** RAM for restart points and pictures is taken when it is needed. **Installer:** checks before the download, proxies, certificates, video, port, idle time. [Details](#known-issues-worked-off-130). |
-| Tested on ARM64 | 1.3.0, on a 64 GB HP OmniBook X 14 (@@MEASURE_DATE@@): @@TESTED_MODELS@@ Text at temperature 0 against 1.2.0, on Qwen4, its abliterated variant and Cascade-3: the same in @@TEXT_SAME@@ requests; the others are held to a JSON schema, which the models now read. With the CPU kept busy, requests at once gave the text each gives alone on @@TEXT_BUSY@@. Server tests: @@PYTEST_SERVE@@ passed, 0 failed; tests of the tools: @@PYTEST_TOOLS@@ passed, 0 failed; C++ tests: @@CTEST@@; installer: @@INSTALLER_CHECKS@@ checks. Video input on Qwen4 and Muse with FFmpeg 9.1: 8 of 8 questions about clips of 12 and 60 seconds right on each. |
+| Tested on ARM64 | 1.3.0, on a 64 GB HP OmniBook X 14 (@@MEASURE_DATE@@): @@TESTED_MODELS@@ Text at temperature 0 against 1.2.0, on Qwen4, its abliterated variant and Cascade-3: the same in @@TEXT_SAME@@ requests; the others are held to a JSON schema, which the models now read. With the CPU kept busy, requests at once gave the text each gives alone on @@TEXT_BUSY@@. Server tests: @@PYTEST_SERVE@@ passed, 0 failed; tests of the tools: @@PYTEST_TOOLS@@ passed, 0 failed; C++ tests: @@CTEST@@; installer: @@INSTALLER_CHECKS@@ checks. Video input on Qwen4 and Muse with FFmpeg 9.1: clips of 12 and 60 seconds, 8 questions: Qwen4 8 right, Muse 7 (it put the end of a four-second scene five seconds too late). |
 | Changed in 1.2.0 | **One installer** for all models, **four engines** on Basalt `0.10.0` and several models behind one server, `--ple-file auto` for Qwen4's table on the SSD, prompt lookup on Cascade-3, 1M context for Qwen4 and Muse with fast copying, `basalt config check` reads the model files. [Details](#multi-model-installer-deskdive-and-new-engines-120). |
 | Changed in 1.1.0 (not published on its own) | **One-step installer.** **64-row lookup windows** (`"spec": 64`, on in the Qwen4 and Muse presets since 1.2.0): a file returned with a few edits decodes at 823–874 tok/s against 346–355 at the default, with the same text. **`--ple-io auto`** places the n-gram table by what the conversations can take. **Fixes:** two engine exits in 1.0.0 with `"spec"` above 8 on a server for several requests, a repeated answer under `--drift-guard`, and long idle conversations pushing experts into RAM that is not there. [Measurements](#64-row-windows-table-placement-and-fixes-110). |
 | Changed in 1.0.0 | Rebased on Basalt `v0.8.0` (`bb70ebec`, 2026-12-15) plus post-`v0.8.0` Windows and Blackwell updates: `basalt doctor`, `basalt config check`, `--kv-pool`, `--gpu-plan`, static CUDA runtime with lazy cuBLAS loading, `pyproject.toml`/`uv.lock`, compact integrated-GPU NVFP4 bulk MoE tiles (`#2324`), exact int8 LM head screening (`#2417`), fused `hc_fp8_mix` Q8_1 up kernel (`#2225`), exact `:turn` slot continuation, Windows iGPU `StayAwake` (`#2320`), Windows working-set conversation-switch fix (`#2906`), zero-spill Blackwell prefill kernels, sparse MoE L2 fix (`+2.5%` Qwen4 16K prefill), unified-memory elastic-KV RAM skip (`-4.9 s` cold start, `-5.52 GiB` locked RAM on `4×262K int8`), `--embedding-gpu` for Qwen4-35B-A3B ([PR #5](https://github.com/BenGoldfeder17/Emerald/pull/5)), and opt-in `--route-coprune` and `--drift-guard`. |
@@ -184,7 +183,7 @@ Choose any combination of the five tested models during installation. Only visio
 | 1 | **Qwen4-35B-A3B** (`qwen4`, default) | `qwen4exp` | 45.9 GB | 12 GB, best from 28 | **Yes** | [`jesdga/Qwen4-35B-A3B-Basalt`](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (`e986e975`). A 34.4 GB download, plus 11.5 GB the engine writes beside it at the first start (a copy of the model's n-gram table, for faster reading of new text). The all-rounder: image input, 262K context or 1M. |
 | 2 | **Qwen4-35B-A3B abliterated** (`qwen4-abliterated`) | `qwen4exp` | 45.9 GB, or 34.4 GB more beside #1 | 12 GB, best from 28 | **Yes** | [`SC117/Qwen4-35B-A3B-abliterated-Basalt`](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-Basalt) (`d0584559`). Reduced refusals, otherwise as #1; the two share the copy of the table. Only 4.2 GB to download when #1 is installed at revision `e986e975`, the one 1.0.0 and 1.1.0 downloaded too; with the older pack of 0.4.1 to 0.5.68 (SHA-256 `82d6bdee...`) it is the whole 34.4 GB. |
 | 3 | **Muse Glimmer 1.5 30B** (`muse`) | `museglimmer` | 19.3 GB | 23.5 GB, best from 24.5 | **Yes**, slower | [`jesdga/Muse-Glimmer-1.5-Basalt`](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt) (`cc9927ff`). Dense 30B, all in GPU memory; image input (off unless asked for), 262K context or 1M. |
-| 4 | **Mistral 5 Nano Preview** (`mistral5`) | `mistral5` | 59.2 GB | 16 GB, best from 32 | **Yes**, slower | [`jesdga/Mistral-5-Nano-Basalt`](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) (`3a568342`). 95B in all; on a 64 GB laptop a large part of its experts is read from RAM and the SSD. Image input (off unless asked for): @@M5_PICTURE_RANGE@@ s to read each picture or screenshot. |
+| 4 | **Mistral 5 Nano Preview** (`mistral5`) | `mistral5` | 59.2 GB | 16 GB, best from 32 | **Yes**, slower | [`jesdga/Mistral-5-Nano-Basalt`](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) (`3a568342`). 95B in all; on a 64 GB laptop a large part of its experts is read from RAM and the SSD. Image input (off unless asked for): @@M5_PICTURE_RANGE@@ s to read each picture, 5 to 8 for a screenshot. |
 | 5 | **Nemotron-Labs Cascade-3 30B A3B** (`cascade3`) | `nemotronh` | @@C3_DISK@@ GB (@@C3_DISK_MAKING@@ GB while it is made) | 12 GB, best from 24 | **No (text-only)** | [`nvidia/Nemotron-Labs-Cascade-3-30B-A3B`](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) (`69f8b672`, [OpenMDW-1.1](https://openmdw.ai/license/1-1/)). Mamba-2 + MoE, all in GPU memory. The installer downloads 63.2 GB of BF16, converts it here (about 8 minutes) and deletes the download. Then it adds a [helper model](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2) by leventct (`1f5c1ff5`, 1.06 GB, OpenMDW-1.1), which makes most new text faster; `-NoHelper` leaves it out. 262K context; the model card says 1M, which was not tested here. |
 
 The menu names a model that does not fit your GPU's share of memory, and the installer asks before it downloads one. Below the
@@ -274,7 +273,7 @@ your screen, moves the mouse and types. It is bundled as `bin\deskdive.exe`, bui
 toolchain is needed.
 
 - **Which models work with it:** **Qwen4-35B-A3B** and its abliterated variant (the fastest), **Muse Glimmer 1.5** (slower) and
-  **Mistral 5 Nano** (slower, @@M5_PICTURE_RANGE@@ s to read each screenshot, and it thinks briefly before every step). **Cascade-3** is text-only and does
+  **Mistral 5 Nano** (slower, 5 to 8 s to read each screenshot, and it thinks briefly before every step). **Cascade-3** is text-only and does
   not work.
 - **What the installer sets up:** `deskdive.toml`, pointed at Emerald on this computer; image input for the model DeskDive uses,
   which becomes the home model unless you chose another (a model that is not is unloaded after a minute's pause); the **Start DeskDive** shortcut; and

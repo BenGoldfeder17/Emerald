@@ -528,8 +528,8 @@ Decoding uses FFmpeg 6, 7, 8 or 9 from the machine; `powershell -ExecutionPolicy
 `video  on, FFmpeg 8 (...)`, or `video  off` with the reason, and then a video is refused with that reason. A video may be 1 GiB, in a container that holds the whole video (MP4/MOV,
 Matroska/WebM, AVI, MPEG-PS/TS, Ogg, FLV, WMV, MXF, raw H.264/HEVC/AV1 and similar); playlists, manifests and scripts are refused.
 
-On the N1X with FFmpeg 9.1, a clip of 60 seconds (1920x1080, 24 frames a second) took 11,977 tokens and about 5 s to the first word
-with Qwen4-35B-A3B, and 15,775 tokens and about 48 s with Muse Glimmer 1.5; a second question about it began after 2 and 6 s. The
+On the N1X with FFmpeg 9.1, a clip of 60 seconds (1920x1080, 24 frames a second) took 11,977 tokens and about 6 s to the first word
+with Qwen4-35B-A3B, and 15,778 tokens and about 52 s with Muse Glimmer 1.5; a second question about it began after 0.4 and 0.6 s. The
 free RAM of Windows went down by up to 2.0 and 1.5 GiB meanwhile.
 
 Qwen3.8-Flash-Next's frames decode on the encoder's GPU with NVDEC (H.264, HEVC, AV1, VP9 and the older codecs FFmpeg's NVDEC takes); a stream NVDEC
