@@ -32,7 +32,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="screen-stays-on"></a>The screen stays on while a model is loaded
 - **Affects:** all models, also on battery
-- **What happens:** with the screen off, the driver moves GPU memory away and a running engine stalls, so Emerald asks Windows to keep the screen on. A new configuration unloads the model after 30 minutes without a request, so that the screen can turn off; that it then does was not tested. If you unzip this version over the folder of 1.2.0, the installer keeps your configuration, and the model stays loaded. The next request loads the model again: with Muse the first word then took @@MUSE_RELOAD@@ seconds, and Qwen4 needed @@QWEN4_RELOAD@@ seconds to load.
+- **What happens:** with the screen off, the driver moves GPU memory away and a running engine stalls, so Emerald asks Windows to keep the screen on. A new configuration unloads the model after 30 minutes without a request, so that the screen can turn off; that it then does was not tested. If you unzip this version over the folder of 1.2.0, the installer keeps your configuration, and the model stays loaded. The next request loads the model again: with Muse the first word then took 6 seconds, and Qwen4 needed 9 seconds to load.
 - **Until then:** to change the time, open Terminal in the Emerald folder, run `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleMinutes 30` with your number of minutes (0 keeps the model loaded), then stop and start Emerald.
 
 ### <a id="qwen4-document-reread"></a>Qwen4 sometimes reads a document again when a new chat asks about it
@@ -47,12 +47,12 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-new-text"></a>Mistral 5 needs some seconds before it answers new text
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** the first word comes after about @@M5_FIRST_620@@ seconds for 600 to 1,000 tokens, @@M5_FIRST_2000@@ for 2,000, @@M5_FIRST_8400@@ for 8,500 and @@M5_FIRST_57000@@ for 57,000, because a large part of the model is read from RAM and the SSD. Another question about the same document in a new chat takes @@M5_SECOND@@ seconds when it is short (under 64 tokens); a longer one took about 3 seconds during development.
+- **What happens:** the first word comes after about 3.9 seconds for 600 to 1,000 tokens, 4.6 for 2,000, 6.2 for 8,500 and 17.6 for 57,000, because a large part of the model is read from RAM and the SSD. Another question about the same document in a new chat takes 0.6 to 1.2 seconds when it is short (under 64 tokens); a longer one took about 3 seconds during development.
 - **Until then:** ask further questions in the same chat. For prompts that change often, use another model.
 
 ### <a id="mistral5-pictures"></a>Mistral 5 needs some seconds for each picture
 - **Affects:** Mistral 5 with image input or DeskDive
-- **What happens:** a new picture of 1,024 x 640 takes @@M5_PICTURE_SMALL@@ seconds to the first word, one of 1,920 x 1,200 takes @@M5_PICTURE_LARGE@@. The first request after a start, with a long system prompt and a picture, takes @@M5_PICTURE_FIRST@@.
+- **What happens:** a new picture of 1,024 x 640 takes 3.5 seconds to the first word, one of 1,920 x 1,200 takes 5.1 to 5.5. The first request after a start, with a long system prompt and a picture, takes 7.5 to 7.6.
 - **Until then:** use Qwen4 for pictures and for DeskDive (`-DeskDiveModel qwen4`).
 
 ### <a id="mistral5-pauses"></a>Mistral 5: running replies slow down while another prompt is read
@@ -72,7 +72,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-cpu"></a>Mistral 5 leaves little memory free
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** free Windows memory fell to @@M5_RAM_LOW@@ GiB in our tests, and another large program can make a request wait. While it writes, and for a minute after the last request, Mistral 5 also fills nearly all of the GPU's memory (up to @@M5_GPU_WRITING|gib@@ of 36.5 GiB) with experts, which makes it faster. It makes room when another program wants some, but not always at once: in a test a program took 4.5 GB in that minute, about 1.8 GiB of it went to Windows' RAM until that program ended, and one request had to wait 3 seconds. While it writes, Mistral 5 uses @@M5_CORES@@ CPU cores; the other models use less than one.
+- **What happens:** free Windows memory fell to 5.1 GiB in our tests, and another large program can make a request wait. While it writes, and for a minute after the last request, Mistral 5 also fills nearly all of the GPU's memory (up to 34.9 of 36.5 GiB) with experts, which makes it faster. It makes room when another program wants some, but not always at once: in a test a program took 4.5 GB in that minute, about 1.8 GiB of it went to Windows' RAM until that program ended, and one request had to wait 3 seconds. While it writes, Mistral 5 uses 2 to 3 CPU cores; the other models use less than one.
 - **Until then:** close large programs first, and leave image input off if you do not need it. Wait a minute after the last answer, or stop Emerald, before you start a game or another program that needs much GPU memory.
 
 ### <a id="cascade3-edits"></a>Cascade-3 does not always return an edited file exactly
@@ -92,12 +92,12 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="muse-long-reads"></a>Muse needs minutes to read very long documents
 - **Affects:** Muse, above all with 1M context
-- **What happens:** a first read of 66,000 tokens takes @@MUSE_66K@@ seconds and one of 190,000 takes @@MUSE_190K@@, or @@MUSE_190K_1M@@ with the 1M setup, which reads more precisely. @@MUSE_900K@@ A follow-up in the same conversation starts after @@MUSE_190K_NEXT@@ seconds at 190,000 tokens.
-- **Until then:** use Qwen4 for very long documents: 949,417 tokens in @@QWEN4_949K|round@@ seconds.
+- **What happens:** a first read of 66,000 tokens takes 24.0 seconds and one of 190,000 takes 102.2, or 127.2 with the 1M setup, which reads more precisely. One of 840,905 tokens took 21 minutes. A follow-up in the same conversation starts after 0.5 seconds at 190,000 tokens.
+- **Until then:** use Qwen4 for very long documents: 949,417 tokens in 194 seconds.
 
 ### <a id="long-contexts"></a>Two conversations near 1M tokens fill the GPU memory
 - **Affects:** Qwen4 with the 1M setting on a 64 GB laptop
-- **What happens:** we read two conversations of 949,417 tokens, and both answered at once, together with a third request. GPU memory was full then, so a small part of the model moved to Windows' memory, where the CPU calculates it. The CPU rounds differently: a reply at temperature 0 had other words than without the two long conversations. @@LONG_MUSE@@
+- **What happens:** we read two conversations of 949,417 tokens, and both answered at once, together with a third request. GPU memory was full then, so a small part of the model moved to Windows' memory, where the CPU calculates it. The CPU rounds differently: a reply at temperature 0 had other words than without the two long conversations. On Muse two conversations of 840,905 tokens fitted: each took 21 minutes to read, and both answers named the code hidden in the text.
 - **Until then:** nothing fails, so nothing has to be done. For the same words every time, keep one such conversation at a time.
 
 ### <a id="muse-off"></a>Muse without thinking is weaker on problems with several steps
@@ -137,7 +137,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="one-model"></a>With several models installed, one is loaded at a time
 - **Affects:** servers with more than one model
-- **What happens:** a request for another model waits @@SWAP@@ seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
+- **What happens:** a request for another model waits 8 to 11 seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
 - **Until then:** make the model you use most the home model (`-HomeModel qwen4`) and send requests for one model together.
 
 ### <a id="port-8080"></a>If another program takes Emerald's port after the installation, Emerald does not start
@@ -190,4 +190,4 @@ It may work. We have not seen it.
 
 ### <a id="accuracy"></a>Accuracy on very long texts, and of tool calls
 - **Affects:** all models; most of all Cascade-3
-- **What happens:** the published accuracy comes from conversations of up to about 31,000 tokens, Cascade-3's from 13 texts of up to 16,384. Its figures do not compare with those of the other models, which come from a larger test. @@TOOL_CALLS@@
+- **What happens:** the published accuracy comes from conversations of up to about 31,000 tokens, Cascade-3's from 13 texts of up to 16,384. Its figures do not compare with those of the other models, which come from a larger test. We sent 58 requests with tools to each of the five models, once with its usual thinking and once with thinking turned off. Every call was valid, and 55 to 58 of the 58 requests got exactly the right calls. Longer work with many tool calls in a row was not measured.

@@ -68,7 +68,7 @@
       <div>
         <dt>You want one model for chat, code and pictures, or you are not sure.</dt>
         <dd><a href="#qwen4">Qwen4-35B-A3B</a>
-          <p>It writes new code at @@QWEN4_CODE@@&nbsp;tokens a second (tok/s) and returns edited files at @@QWEN4_PY@@ and @@QWEN4_CPP@@: with its abliterated variant the fastest of the five. It reads pictures as installed.</p></dd>
+          <p>It writes new code at 251&nbsp;tokens a second (tok/s) and returns edited files at 915 and 937: with its abliterated variant the fastest of the five. It reads pictures as installed.</p></dd>
       </div>
       <div>
         <dt>You like Qwen4, but it refuses things you have a good reason to ask.</dt>
@@ -83,7 +83,7 @@
       <div>
         <dt>You want the largest of the five, and you can wait for it.</dt>
         <dd><a href="#mistral5">Mistral&nbsp;5 Nano Preview</a>
-          <p>95B parameters, on 59.2&nbsp;GB of disk. Its first word about a new document of 8,500&nbsp;tokens comes after @@M5_COLD@@&nbsp;s, where Qwen4 needs @@QWEN4_COLD@@&nbsp;s.</p></dd>
+          <p>95B parameters, on 59.2&nbsp;GB of disk. Its first word about a new document of 8,500&nbsp;tokens comes after 6.3&nbsp;s, where Qwen4 needs 1.5&nbsp;s.</p></dd>
       </div>
     </dl>
     <p><span>One more: <a class="link" href="#cascade3">Cascade-3&nbsp;30B A3B</a> needs about as little disk as Muse and writes an essay about twice as fast, but it reads text only and does not always return an edited file exactly.</span></p>
@@ -112,30 +112,30 @@
 
     <!-- The numbers are those of the table "All measurements" on the home page: change both. --v is the value of the bar. The roles keep it a table where the phone lays it out in groups. -->
     <table class="compare" role="table">
-      <caption>One HP OmniBook X&nbsp;14 with 64&nbsp;GB of memory, @@MEASURE_DATE@@, the mean of two runs each.</caption>
+      <caption>One HP OmniBook X&nbsp;14 with 64&nbsp;GB of memory, 25 December 2026, the mean of two runs each.</caption>
       <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col"><span class="vh">Measurement</span></th><th role="columnheader" scope="col">Qwen4-35B-A3B</th><th role="columnheader" scope="col">Qwen4-35B-A3B abliterated</th><th role="columnheader" scope="col">Muse Glimmer&nbsp;1.5 30B</th><th role="columnheader" scope="col">Mistral&nbsp;5 Nano Preview</th><th role="columnheader" scope="col">Cascade-3&nbsp;30B A3B</th></tr></thead>
       <tbody class="bars" style="--max:1000" role="rowgroup">
         <tr class="group" role="row"><th role="rowheader" scope="rowgroup" colspan="6">Speed <small>tok/s, bars from 0 to 1,000</small></th></tr>
-        <tr role="row"><th role="rowheader" scope="row">Essay</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:@@QWEN4_ESSAY@@">@@QWEN4_ESSAY@@</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:@@ABL_ESSAY@@">@@ABL_ESSAY@@</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:@@MUSE_ESSAY@@">@@MUSE_ESSAY@@</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:@@M5_ESSAY@@">@@M5_ESSAY@@</span></td><td role="cell" data-of="Cascade-3"><span style="--v:@@C3_ESSAY@@">@@C3_ESSAY@@</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">New code</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:@@QWEN4_CODE@@">@@QWEN4_CODE@@</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:@@ABL_CODE@@">@@ABL_CODE@@</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:@@MUSE_CODE@@">@@MUSE_CODE@@</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:@@M5_CODE@@">@@M5_CODE@@</span></td><td role="cell" data-of="Cascade-3"><span style="--v:@@C3_CODE@@">@@C3_CODE@@</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Edited file, Python</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:@@QWEN4_PY@@">@@QWEN4_PY@@</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:@@ABL_PY@@">@@ABL_PY@@</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:@@MUSE_PY@@">@@MUSE_PY@@</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:@@M5_PY@@">@@M5_PY@@</span></td><td role="cell" data-of="Cascade-3" class="inexact"><span style="--v:@@C3_PY@@">@@C3_PY@@</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Edited file, C++</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:@@QWEN4_CPP@@">@@QWEN4_CPP@@</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:@@ABL_CPP@@">@@ABL_CPP@@</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:@@MUSE_CPP@@">@@MUSE_CPP@@</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:@@M5_CPP@@">@@M5_CPP@@</span></td><td role="cell" data-of="Cascade-3" class="inexact"><span style="--v:@@C3_CPP@@">@@C3_CPP@@</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Four code requests at once <small>together</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:@@QWEN4_FOUR@@">@@QWEN4_FOUR@@</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:@@ABL_FOUR@@">@@ABL_FOUR@@</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:@@MUSE_FOUR@@">@@MUSE_FOUR@@</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:@@M5_FOUR@@">@@M5_FOUR@@</span></td><td role="cell" data-of="Cascade-3"><span style="--v:@@C3_FOUR@@">@@C3_FOUR@@</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Essay</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:125">125</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:125">125</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:40">40</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:69">69</span></td><td role="cell" data-of="Cascade-3"><span style="--v:86">86</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">New code</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:251">251</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:270">270</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:93">93</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:59">59</span></td><td role="cell" data-of="Cascade-3"><span style="--v:127">127</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Edited file, Python</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:915">915</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:920">920</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:526">526</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:151">151</span></td><td role="cell" data-of="Cascade-3" class="inexact"><span style="--v:548">548</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Edited file, C++</th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:937">937</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:940">940</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:530">530</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:179">179</span></td><td role="cell" data-of="Cascade-3" class="inexact"><span style="--v:639">639</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Four code requests at once <small>together</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:618">618</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:619">619</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:180">180</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:171">171</span></td><td role="cell" data-of="Cascade-3"><span style="--v:220">220</span></td></tr>
       </tbody>
       <tbody class="bars" style="--max:25" role="rowgroup">
         <tr class="group" role="row"><th role="rowheader" scope="rowgroup" colspan="6">Waiting <small>seconds, bars from 0 to 25, shorter is better</small></th></tr>
-        <tr role="row"><th role="rowheader" scope="row">New document <small>first word, about 8,500&nbsp;tokens</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:@@QWEN4_COLD@@">@@QWEN4_COLD@@</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:@@ABL_COLD@@">@@ABL_COLD@@</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:@@MUSE_COLD@@">@@MUSE_COLD@@</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:@@M5_COLD@@">@@M5_COLD@@</span></td><td role="cell" data-of="Cascade-3"><span style="--v:@@C3_COLD@@">@@C3_COLD@@</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Start <small>until ready</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:@@QWEN4_READY|round@@">@@QWEN4_READY|round@@</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:@@ABL_READY|round@@">@@ABL_READY|round@@</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:@@MUSE_READY|round@@">@@MUSE_READY|round@@</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:@@M5_READY|round@@">@@M5_READY|round@@</span></td><td role="cell" data-of="Cascade-3"><span style="--v:@@C3_READY|round@@">@@C3_READY|round@@</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">New document <small>first word, about 8,500&nbsp;tokens</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:1.5">1.5</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:1.5">1.5</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:2.6">2.6</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:6.3">6.3</span></td><td role="cell" data-of="Cascade-3"><span style="--v:1.9">1.9</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Start <small>until ready</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:12">12</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:11">11</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:8">8</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:16">16</span></td><td role="cell" data-of="Cascade-3"><span style="--v:8">8</span></td></tr>
       </tbody>
       <tbody class="bars room" role="rowgroup">
         <tr class="group" role="row"><th role="rowheader" scope="rowgroup" colspan="6">Room <small>one block is 2&nbsp;GiB of memory or 2&nbsp;GB of disk</small></th></tr>
-        <tr role="row"><th role="rowheader" scope="row">GPU memory <small>GiB</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:@@QWEN4_GPU_MIB|gib@@">@@QWEN4_GPU_MIB|gib@@</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:@@ABL_GPU_MIB|gib@@">@@ABL_GPU_MIB|gib@@</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:@@MUSE_GPU_MIB|gib@@">@@MUSE_GPU_MIB|gib@@</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:@@M5_GPU_MIB|gib@@">@@M5_GPU_MIB|gib@@</span></td><td role="cell" data-of="Cascade-3"><span style="--v:@@C3_GPU_MIB|gib@@">@@C3_GPU_MIB|gib@@</span></td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Disk <small>GB</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:45.9">45.9</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:45.9">45.9</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:19.3">19.3</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:59.2">59.2</span></td><td role="cell" data-of="Cascade-3"><span style="--v:@@C3_DISK@@">@@C3_DISK@@</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">GPU memory <small>GiB</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:22.9">22.9</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:22.9">22.9</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:18.7">18.7</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:34.4">34.4</span></td><td role="cell" data-of="Cascade-3"><span style="--v:20.6">20.6</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Disk <small>GB</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:45.9">45.9</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:45.9">45.9</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:19.3">19.3</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:59.2">59.2</span></td><td role="cell" data-of="Cascade-3"><span style="--v:20.4">20.4</span></td></tr>
       </tbody>
       <tbody role="rowgroup">
         <tr class="group" role="row"><th role="rowheader" scope="rowgroup" colspan="6">What it does</th></tr>
         <tr role="row"><th role="rowheader" scope="row">Edited files <small>came back exactly</small></th><td role="cell" data-of="Qwen4-35B-A3B">Yes</td><td role="cell" data-of="Qwen4 abliterated">Yes</td><td role="cell" data-of="Muse Glimmer&nbsp;1.5">Yes</td><td role="cell" data-of="Mistral&nbsp;5 Nano">Yes</td><td role="cell" data-of="Cascade-3">No</td></tr>
-        <tr role="row"><th role="rowheader" scope="row">Four requests at once <small>same text as alone, temperature&nbsp;0</small></th><td role="cell" data-of="Qwen4-35B-A3B">@@SAME_QWEN4@@</td><td role="cell" data-of="Qwen4 abliterated">@@SAME_ABL@@</td><td role="cell" data-of="Muse Glimmer&nbsp;1.5">@@SAME_MUSE@@</td><td role="cell" data-of="Mistral&nbsp;5 Nano">@@SAME_M5@@</td><td role="cell" data-of="Cascade-3">@@SAME_C3@@</td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Four requests at once <small>same text as alone, temperature&nbsp;0</small></th><td role="cell" data-of="Qwen4-35B-A3B">Yes</td><td role="cell" data-of="Qwen4 abliterated">Yes</td><td role="cell" data-of="Muse Glimmer&nbsp;1.5">Yes</td><td role="cell" data-of="Mistral&nbsp;5 Nano">Yes</td><td role="cell" data-of="Cascade-3">Yes</td></tr>
         <tr role="row"><th role="rowheader" scope="row">Images</th><td role="cell" data-of="Qwen4-35B-A3B">Yes</td><td role="cell" data-of="Qwen4 abliterated">Yes</td><td role="cell" data-of="Muse Glimmer&nbsp;1.5">If turned on</td><td role="cell" data-of="Mistral&nbsp;5 Nano">If turned on</td><td role="cell" data-of="Cascade-3">No</td></tr>
         <tr role="row"><th role="rowheader" scope="row">Video <small>with FFmpeg</small></th><td role="cell" data-of="Qwen4-35B-A3B">Yes</td><td role="cell" data-of="Qwen4 abliterated">Yes</td><td role="cell" data-of="Muse Glimmer&nbsp;1.5">With images</td><td role="cell" data-of="Mistral&nbsp;5 Nano">No</td><td role="cell" data-of="Cascade-3">No</td></tr>
         <tr role="row"><th role="rowheader" scope="row">GPU share <small>starts from, best from</small></th><td role="cell" data-of="Qwen4-35B-A3B">12&nbsp;GB, 28</td><td role="cell" data-of="Qwen4 abliterated">12&nbsp;GB, 28</td><td role="cell" data-of="Muse Glimmer&nbsp;1.5">23.5&nbsp;GB, 24.5</td><td role="cell" data-of="Mistral&nbsp;5 Nano">16&nbsp;GB, 32</td><td role="cell" data-of="Cascade-3">12&nbsp;GB, 24</td></tr>
@@ -155,8 +155,8 @@
       </div>
       <div>
         <h3>Power and CPU</h3>
-        <p>The GPU drew @@GPU_WATTS@@&nbsp;W while Qwen4 wrote.</p>
-        <p>Writing keeps less than one CPU core busy, and @@M5_CORES@@&nbsp;cores with Mistral&nbsp;5.</p>
+        <p>The GPU drew 43 to 47&nbsp;W while Qwen4 wrote.</p>
+        <p>Writing keeps less than one CPU core busy, and 2 to 3&nbsp;cores with Mistral&nbsp;5.</p>
       </div>
     </div>
     <p class="after"><a class="link" href="../#speed">Watch these speeds in the replay</a></p>
@@ -172,7 +172,7 @@
         <dl class="facts">
           <div><dt>Size</dt><dd>35B parameters, made of experts: about 3B work on each token</dd></div>
           <div><dt>Disk</dt><dd>45.9&nbsp;GB: a 34.4&nbsp;GB download, and 11.5&nbsp;GB written at the first start</dd></div>
-          <div><dt>GPU memory</dt><dd>@@QWEN4_GPU_MIB|gib@@&nbsp;GiB, and up to 10.7 more while it is free</dd></div>
+          <div><dt>GPU memory</dt><dd>22.9&nbsp;GiB, and up to 10.7 more while it is free</dd></div>
           <div><dt>Context</dt><dd>262K, or 1M if you choose it</dd></div>
           <div><dt>Images</dt><dd>Yes, as installed</dd></div>
           <div><dt>License</dt><dd>Apache-2.0</dd></div>
@@ -182,14 +182,14 @@
       </div>
       <div class="model__text">
         <h3>Good for</h3>
-        <p>Coding tools, chat, screenshots and long documents. It is also the one to take when a program sends several requests together: four code requests at once make @@QWEN4_FOUR@@&nbsp;tok/s.</p>
-        <p>Several questions about one document work well, also in new chats: with 84,000&nbsp;tokens the first word of a second question comes after @@QWEN4_SECOND_84K@@&nbsp;s. That needs a first question of less than about 2,000&nbsp;tokens after the document; <a class="link" href="../known-issues/#qwen4-document-reread">otherwise it is read again</a>.</p>
+        <p>Coding tools, chat, screenshots and long documents. It is also the one to take when a program sends several requests together: four code requests at once make 618&nbsp;tok/s.</p>
+        <p>Several questions about one document work well, also in new chats: with 84,000&nbsp;tokens the first word of a second question comes after 0.7&nbsp;s. That needs a first question of less than about 2,000&nbsp;tokens after the document; <a class="link" href="../known-issues/#qwen4-document-reread">otherwise it is read again</a>.</p>
         <figure>
-          <dl class="spans" style="--max:@@QWEN4_949K|round@@">
-            <div style="--v:@@QWEN4_LONG_70K@@"><dt>A document of 70,415&nbsp;tokens</dt><dd>@@QWEN4_LONG_70K@@&nbsp;s</dd></div>
-            <div style="--v:@@QWEN4_LONG_70K_NEXT@@"><dt>The next question about it, in the same chat</dt><dd>@@QWEN4_LONG_70K_NEXT@@&nbsp;s</dd></div>
-            <div style="--v:@@QWEN4_LONG_193K@@"><dt>A document of 193,475&nbsp;tokens</dt><dd>@@QWEN4_LONG_193K@@&nbsp;s</dd></div>
-            <div style="--v:@@QWEN4_949K|round@@"><dt>949,417&nbsp;tokens, with the 1M setting</dt><dd>@@QWEN4_949K|round@@&nbsp;s</dd></div>
+          <dl class="spans" style="--max:194">
+            <div style="--v:10.0"><dt>A document of 70,415&nbsp;tokens</dt><dd>10.0&nbsp;s</dd></div>
+            <div style="--v:0.11"><dt>The next question about it, in the same chat</dt><dd>0.11&nbsp;s</dd></div>
+            <div style="--v:29.2"><dt>A document of 193,475&nbsp;tokens</dt><dd>29.2&nbsp;s</dd></div>
+            <div style="--v:194"><dt>949,417&nbsp;tokens, with the 1M setting</dt><dd>194&nbsp;s</dd></div>
           </dl>
           <figcaption>Time until Qwen4 has read a text it has not seen before, and until it answers a follow-up.</figcaption>
         </figure>
@@ -212,7 +212,7 @@
         <dl class="facts">
           <div><dt>Size</dt><dd>As Qwen4-35B-A3B</dd></div>
           <div><dt>Disk</dt><dd>45.9&nbsp;GB, or 34.4&nbsp;GB more when Qwen4 is installed: the two share the 11.5&nbsp;GB table copy</dd></div>
-          <div><dt>GPU memory</dt><dd>@@QWEN4_GPU_MIB|gib@@&nbsp;GiB, and up to 10.7 more while it is free</dd></div>
+          <div><dt>GPU memory</dt><dd>22.9&nbsp;GiB, and up to 10.7 more while it is free</dd></div>
           <div><dt>Context</dt><dd>262K, or 1M if you choose it</dd></div>
           <div><dt>Images</dt><dd>Yes, as installed</dd></div>
           <div><dt>License</dt><dd>Apache-2.0</dd></div>
@@ -246,7 +246,7 @@
         <dl class="facts">
           <div><dt>Size</dt><dd>30B parameters, dense: every token needs all of them</dd></div>
           <div><dt>Disk</dt><dd>19.3&nbsp;GB</dd></div>
-          <div><dt>GPU memory</dt><dd>@@MUSE_GPU_MIB|gib@@&nbsp;GiB, and it has to fit there whole. It starts from a GPU share of 23.5&nbsp;GB, with half the context below 24.5</dd></div>
+          <div><dt>GPU memory</dt><dd>18.7&nbsp;GiB, and it has to fit there whole. It starts from a GPU share of 23.5&nbsp;GB, with half the context below 24.5</dd></div>
           <div><dt>Context</dt><dd>262K, or 1M if you choose it</dd></div>
           <div><dt>Images</dt><dd>If you turn them on</dd></div>
           <div><dt>License</dt><dd>Apache-2.0</dd></div>
@@ -258,7 +258,7 @@
         <h3>Good for</h3>
         <p>A laptop with little free disk. It also suits questions about one document in several chats: a new chat reads only your question and at most about 2,000&nbsp;tokens before it.</p>
         <h3>Less good for</h3>
-        <p>Very long documents. A first read takes @@MUSE_66K@@&nbsp;s for 66,000&nbsp;tokens and @@MUSE_190K@@&nbsp;s for 190,000. @@MUSE_900K@@ Take Qwen4 for those.</p>
+        <p>Very long documents. A first read takes 24.0&nbsp;s for 66,000&nbsp;tokens and 102.2&nbsp;s for 190,000. One of 840,905 tokens took 21 minutes. Take Qwen4 for those.</p>
         <figure>
           <dl class="spans" style="--max:53.3">
             <div style="--v:12.1"><dt><code>low</code>, as installed</dt><dd>12.1&nbsp;s</dd></div>
@@ -292,8 +292,8 @@
         <dl class="facts">
           <div><dt>Size</dt><dd>95B parameters, made of experts: about 7B work on each token</dd></div>
           <div><dt>Disk</dt><dd>59.2&nbsp;GB</dd></div>
-          <div><dt>GPU memory</dt><dd>@@M5_GPU_MIB|gib@@&nbsp;GiB after the start, and up to @@M5_GPU_WRITING|gib@@ while it writes, for more than half of its experts</dd></div>
-          <div><dt>Context</dt><dd>262K; tested up to @@LONG_MISTRAL5@@&nbsp;tokens</dd></div>
+          <div><dt>GPU memory</dt><dd>34.4&nbsp;GiB after the start, and up to 34.9 while it writes, for more than half of its experts</dd></div>
+          <div><dt>Context</dt><dd>262K; tested up to 234,642&nbsp;tokens</dd></div>
           <div class="long"><dt>Images</dt><dd>If you turn them on</dd></div>
           <div class="long"><dt>License</dt><dd>Mistral&nbsp;5 Ecosystem Open-Weight License, a modified MIT license. Read its commercial terms, in <code>LICENSE.md</code> beside the model card, before you use it at work.</dd></div>
           <div class="long"><dt>API name</dt><dd><code>Mistral-5-Nano-Preview</code></dd></div>
@@ -304,12 +304,12 @@
         <h3>Good for</h3>
         <p>One question at a time, where you want the largest model and the wait does not matter. Several short questions about the same document work too, even in new chats: only the first one has to wait for the whole reading.</p>
         <h3>Less good for</h3>
-        <p>Prompts that change every time, many requests at once, and many pictures. Each new picture takes @@M5_PICTURE_RANGE@@&nbsp;s, the first of a session behind a long system prompt about @@M5_PICTURE_FIRST@@&nbsp;s. While one long prompt is read, other replies go on, but <a class="link" href="../known-issues/#mistral5-pauses">at a tenth to a third of their speed</a>.</p>
+        <p>Prompts that change every time, many requests at once, and many pictures. Each new picture takes 3 to 6&nbsp;s, the first of a session behind a long system prompt about 7.5 to 7.6&nbsp;s. While one long prompt is read, other replies go on, but <a class="link" href="../known-issues/#mistral5-pauses">at a tenth to a third of their speed</a>.</p>
         <figure>
-          <dl class="pairs" style="--max:@@M5_FIRST_57000|max@@">
-            <div><dt>A document of about 650&nbsp;tokens</dt><dd>First question <b style="--v:@@M5_FIRST_620|max@@">@@M5_FIRST_620@@&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:@@M5_SECOND_620|max@@">@@M5_SECOND_620@@&nbsp;s</b></dd></div>
-            <div><dt>About 8,500&nbsp;tokens</dt><dd>First question <b style="--v:@@M5_FIRST_8400|max@@">@@M5_FIRST_8400@@&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:@@M5_SECOND_8400|max@@">@@M5_SECOND_8400@@&nbsp;s</b></dd></div>
-            <div><dt>About 57,000&nbsp;tokens</dt><dd>First question <b style="--v:@@M5_FIRST_57000|max@@">@@M5_FIRST_57000@@&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:@@M5_SECOND_57000|max@@">@@M5_SECOND_57000@@&nbsp;s</b></dd></div>
+          <dl class="pairs" style="--max:17.6">
+            <div><dt>A document of about 650&nbsp;tokens</dt><dd>First question <b style="--v:3.9">3.9&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:0.9">0.6 to 0.9&nbsp;s</b></dd></div>
+            <div><dt>About 8,500&nbsp;tokens</dt><dd>First question <b style="--v:6.2">6.2&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:1.1">1.1&nbsp;s</b></dd></div>
+            <div><dt>About 57,000&nbsp;tokens</dt><dd>First question <b style="--v:17.6">17.6&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:1.2">1.2&nbsp;s</b></dd></div>
           </dl>
           <figcaption>Time until the first word. The second question was short. With more than about 64&nbsp;tokens it took about 3&nbsp;s during development.</figcaption>
         </figure>
@@ -336,9 +336,9 @@
         <p>By NVIDIA. In full: Nemotron-Labs Cascade-3&nbsp;30B A3B.</p>
         <dl class="facts">
           <div><dt>Size</dt><dd>30B parameters, made of experts: about 3B work on each token</dd></div>
-          <div><dt>Disk</dt><dd>@@C3_DISK@@&nbsp;GB, and @@C3_DISK_MAKING@@&nbsp;GB while it is made</dd></div>
-          <div><dt>GPU memory</dt><dd>@@C3_GPU_MIB|gib@@&nbsp;GiB. With a smaller GPU share a part of its experts runs from RAM</dd></div>
-          <div><dt>Context</dt><dd>262K; tested up to @@LONG_CASCADE3@@&nbsp;tokens with these settings</dd></div>
+          <div><dt>Disk</dt><dd>20.4&nbsp;GB, and 85&nbsp;GB while it is made</dd></div>
+          <div><dt>GPU memory</dt><dd>20.6&nbsp;GiB. With a smaller GPU share a part of its experts runs from RAM</dd></div>
+          <div><dt>Context</dt><dd>262K; tested up to 247,879&nbsp;tokens with these settings</dd></div>
           <div><dt>Images</dt><dd>No, text only</dd></div>
           <div><dt>License</dt><dd><a class="link" href="https://openmdw.ai/license/1-1/">OpenMDW-1.1</a></dd></div>
           <div class="long"><dt>API name</dt><dd><code>Nemotron-Labs-Cascade-3-30B-A3B</code></dd></div>
@@ -347,14 +347,14 @@
       </div>
       <div class="model__text">
         <h3>Good for</h3>
-        <p>Text on a small disk, faster than Muse writes it: an essay at @@C3_ESSAY@@&nbsp;tok/s, new code at @@C3_CODE@@ and four code requests at @@C3_FOUR@@ together. It is ready @@C3_READY|round@@&nbsp;s after the start. A new chat about a document it has read goes on from a point near the document's end.</p>
+        <p>Text on a small disk, faster than Muse writes it: an essay at 86&nbsp;tok/s, new code at 127 and four code requests at 220 together. It is ready 8&nbsp;s after the start. A new chat about a document it has read goes on from a point near the document's end.</p>
         <h3>Less good for</h3>
         <p>Editing files. Asked for three one-line edits in each of two files, it changed a line nobody asked about in one and left out two edits in the other. It does the same without fast copying, and NVIDIA's original model goes wrong at the same places. That was with thinking off. With thinking on it made all requested edits in four test tasks, but in two it also changed a comment or a help text. So leave thinking on, and compare what it returns with your original.</p>
         <figure>
           <dl class="disk">
             <div><dt>Download from NVIDIA</dt><dd>63&nbsp;GB</dd><dd class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></dd></div>
-            <div><dt>At the most, while your laptop converts it</dt><dd>@@C3_DISK_MAKING@@&nbsp;GB</dd><dd class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></dd></div>
-            <div class="kept"><dt>What stays</dt><dd>@@C3_DISK@@&nbsp;GB</dd><dd class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></dd></div>
+            <div><dt>At the most, while your laptop converts it</dt><dd>85&nbsp;GB</dd><dd class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></dd></div>
+            <div class="kept"><dt>What stays</dt><dd>20.4&nbsp;GB</dd><dd class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></dd></div>
           </dl>
           <figcaption>Disk space for the installation. One block is 1&nbsp;GB. The conversion takes about 8&nbsp;minutes; a whole installation took 21 with 1.2.0. The helper model adds a download of 1&nbsp;GB and about 2&nbsp;minutes.</figcaption>
         </figure>
@@ -377,11 +377,11 @@
   <div class="wrap">
     <div class="head">
       <h2>Several models on one laptop</h2>
-      <p>Install as many as your disk holds. One is loaded at a time, and a request loads the model it names. The change takes @@SWAP@@&nbsp;s.</p>
+      <p>Install as many as your disk holds. One is loaded at a time, and a request loads the model it names. The change takes 8 to 11&nbsp;s.</p>
     </div>
     <ol class="turns">
       <li class="home"><h3>Qwen4 is loaded</h3><p>It is the home model here: the one Emerald loads at the start.</p></li>
-      <li class="change"><h3>A request names Muse</h3><p>Running replies finish first, and a few short requests for Qwen4 may still go before it. Then the change takes @@SWAP@@&nbsp;s.</p></li>
+      <li class="change"><h3>A request names Muse</h3><p>Running replies finish first, and a few short requests for Qwen4 may still go before it. Then the change takes 8 to 11&nbsp;s.</p></li>
       <li class="other"><h3>Muse answers</h3><p>It takes all the requests that wait for it.</p></li>
       <li class="idle"><h3>A minute without a request</h3><p>Then Muse is unloaded.</p></li>
       <li class="home"><h3>Qwen4 comes back</h3><p>It loads by itself, before anyone asks for it. After 30&nbsp;minutes without a request it is unloaded too.</p></li>
@@ -391,7 +391,7 @@
         <h3>Which one should be the home model</h3>
         <p>The one you use most. With several models the installer asks you, and suggests Qwen4 if you have it. The home model also answers requests that name no model, or a name Emerald does not know. If an answer surprises you, look at <code>model</code> in the reply: it names the model that wrote it.</p>
         <p>Send requests for the same model together, so that Emerald changes less often. A conversation of fewer than 2,048&nbsp;tokens is read again after a change; a longer one can come back from the disk.</p>
-        <p>All five take about @@ALL_DISK@@&nbsp;GB of disk. The two Qwen4 models take 80.3&nbsp;GB of that: they share the copy of their lookup table.</p>
+        <p>All five take about 179&nbsp;GB of disk. The two Qwen4 models take 80.3&nbsp;GB of that: they share the copy of their lookup table.</p>
         <p class="after"><a class="link" href="../install/">Read the install guide</a><a class="link" href="../known-issues/">See the known issues</a></p>
       </div>
       <div>

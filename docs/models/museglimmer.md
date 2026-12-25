@@ -406,12 +406,12 @@ memory 19.0 GiB after load and 25.2 GiB at the most; Windows had 11.7 GiB of RAM
 
 ### Long reads (Emerald)
 
-The same documents, a new prompt each, on an RTX Spark N1X, one run each (1.2.0: 2026-12-23; 1.3.0: @@MEASURE_DATE@@):
+The same documents, a new prompt each, on an RTX Spark N1X, one run each (1.2.0: 2026-12-23; 1.3.0: 25 December 2026):
 
 | Prompt | Emerald 1.2.0 | 1.3.0 | 1.3.0, with `--prompt-a16 all` (the 1M file) |
 | --- | ---: | ---: | ---: |
-| 66,345 tokens | 31.6 s | @@MUSE_66K@@ s | |
-| 190,372 tokens | 146.6 s | @@MUSE_190K@@ s | @@MUSE_190K_1M@@ s |
+| 66,345 tokens | 31.6 s | 24.0 s | |
+| 190,372 tokens | 146.6 s | 102.2 s | 127.2 s |
 
 Where a chunk of 2,048 tokens spends its time (ms on the GPU, int8 cells, without `prompt-a16`). "Before the merge" is Emerald's own
 attention of 23 December 2026, which Basalt's has since replaced; 1.3.0 was not timed step by step. Only the global layers'
