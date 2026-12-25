@@ -14,7 +14,8 @@ function Set-HelperHub {      # what the author's page has
         if ($LASTEXITCODE -ne 0) { throw "make_helper.py failed; see $logs\make_helper.log. The release's converter has to know Cascade-3's helper model" }
         $ErrorActionPreference = "Stop"
         foreach ($p in "source", "source-with") { New-Item -ItemType Directory -Force (Join-Path $script:hp $p) | Out-Null }
-        $script:catalogText = [IO.File]::ReadAllText((Join-Path $script:hp "catalog.ps1"))
+        # the Emerald servers of this scratch tree alone: another test's, or the user's own, would make the pack count as used
+        $script:catalogText = [IO.File]::ReadAllText((Join-Path $script:hp "catalog.ps1")) + "`r`nfunction Get-CimInstance { CimCmdlets\Get-CimInstance @args | Where-Object { [string]`$args[0] -ne 'Win32_Process' -or `$_.ExecutablePath -like '$($script:root.Replace("'", "''"))\*' } }"
     }
     $script:before = (Get-FileHash -LiteralPath (Join-Path $script:hp "before.basalt")).Hash; $script:after = (Get-FileHash -LiteralPath (Join-Path $script:hp "after.basalt")).Hash
     foreach ($f in "config.json", "model.safetensors") { Copy-Item -LiteralPath (Join-Path $script:hp "hub\$f") -Destination $serveDir -Force; Remove-Item -LiteralPath (Join-Path $serveDir "$f.faults") -Force -ErrorAction SilentlyContinue }
@@ -55,7 +56,7 @@ Scenario "helper-fresh" {
     Copy-Item -LiteralPath (Join-Path $script:hp "before.basalt") -Destination ((& $script:c3Dest) + ".part")
     Install-C3 @("-Models", "cascade3", "-NonInteractive")
     Check "a new Cascade-3 gets its helper model" ((Test-Whole) -and (Get-C3) -eq $script:after)
-    Check "one line names it before the download, with its author, size and licence" ((Get-Step 1) -match "\[ok  \][^\n]*helper model[^\n]*45%[^\n]*leventct's Nemotron-Labs-Cascade-3-30B-A3B-DFlash2[^\n]*GB[^\n]*OpenMDW-1\.1[^\n]*-NoHelper")
+    Check "one line names it before the download, with its author, size and licence" ((Get-Step 1) -match "\[ok  \][^\n]*helper model[^\n]*quarter to a half[^\n]*leventct's Nemotron-Labs-Cascade-3-30B-A3B-DFlash2[^\n]*GB[^\n]*OpenMDW-1\.1[^\n]*-NoHelper")
     Check "and the last screen" ((Get-LastScreen) -match "(?s)Emerald is installed\..*works with a helper model, leventct's Nemotron-Labs-Cascade-3-30B-A3B-DFlash2")
     Check "only its two files are fetched, at the pinned revision" (@((Get-Requests).Trim() -split "`n").Count -eq 2 -and (Get-Requests) -match "leventct/\S+/resolve/1f5c1ff56801b2048ac8dbaecb8d7981dc857400/model\.safetensors 200")
     Check "nothing is left of it but the pack" (Test-Tidy)
@@ -81,7 +82,7 @@ Scenario "helper-pack-of-1.2.0" {
     Install-C3 @("-SkipModel", "-NonInteractive")
     Check "-SkipModel leaves the pack as it is" ($code -eq 0 -and (Get-C3) -eq $script:before -and (Get-Requests) -eq "")
     Install-C3 @() @("", "", "")
-    Check "one whose SHA-256 was not checked here is checked first, then gets it" ($code -eq 0 -and $text -match "hashing" -and (Get-C3) -eq $script:after)
+    Check "one whose SHA-256 was not checked here is checked first, then gets it" ($code -eq 0 -and $text -match "(?s)checking the pack's SHA-256.*verified: the SHA-256 is the pinned one.*Step 8" -and (Get-C3) -eq $script:after)
 }
 Scenario "helper-shared-pack" {
     Set-Pack120 -Shared
@@ -216,9 +217,113 @@ Scenario "helper-conversion-fails" {
 }
 Scenario "helper-in-use" {
     Set-Pack120
-    $f = [IO.File]::Open((& $script:c3Dest), "Open", "Read", "Read")      # as a running Emerald has it
+    $f = [IO.File]::Open((& $script:c3Dest), "Open", "Read", "ReadWrite, Delete")      # as a running Emerald has it
     try { Install-C3 } finally { $f.Close() }
     Check "a pack that is in use is left alone, and it says to stop Emerald" ((Test-Whole) -and (Test-Said "Stop Emerald first") -and (Get-C3) -eq $script:before -and (Get-Requests) -eq "")
+}
+# What happens while the helper is downloaded: PowerShell that runs in the installer after the last byte.
+function Get-Meanwhile([string]$Do) {
+    return "`$script:realGet = `${function:Get-Download}`r`nfunction Get-Download { & `$script:realGet @args; if ([string]`$args[0] -like '*model.safetensors') { $Do } }"
+}
+# Emerald's own basalt.exe starts then (the stub engine), as the Start Menu starts it; $Body follows, and it is ended.
+function With-Server([string]$Arguments, [scriptblock]$Body) {
+    $id = Join-Path $out "server.pid"; $exe = Join-Path $script:root "bin\basalt.exe"
+    try {
+        Install-C3 @("-NonInteractive") @() (Get-Meanwhile "`$env:EMERALD_TEST_ENGINE = 'serve-stays'; `$p = Start-Process -FilePath '$exe' -ArgumentList '$Arguments' -WorkingDirectory '$($script:root)' -WindowStyle Hidden -PassThru; `$env:EMERALD_TEST_ENGINE = ''; [IO.File]::WriteAllText('$id', [string]`$p.Id)")
+        & $Body
+    } finally { Stop-Process -Id ([int][IO.File]::ReadAllText($id)) -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $id; Start-Sleep -Milliseconds 500 }
+}
+Scenario "helper-server-meanwhile" {
+    Set-Pack120
+    With-Server "serve --config basalt_config.json" {
+        Check "Emerald is started during the download: the pack is not written, although the server has it closed" ((Test-Whole) -and (Test-Said "is running that serves this pack[^\n]*Stop Emerald first") -and (Get-C3) -eq $script:before -and -not (Test-Path -LiteralPath (Join-Path (& $script:hDir) "undo")))
+    }
+    Remove-Item -LiteralPath $script:reqLog -Force -ErrorAction SilentlyContinue
+    Install-C3
+    Check "  the next run adds it, without a new download" ((Test-Whole) -and (Get-C3) -eq $script:after -and (Get-Requests) -eq "")
+    Set-Pack120
+    With-Server "serve --config no-such-config.json" {
+        Check "a server whose models cannot be found out: left alone, and it is said" ((Test-Whole) -and (Test-Said "its models could not be found out[^\n]*Stop Emerald first") -and (Get-C3) -eq $script:before)
+    }
+    Set-Pack120
+    With-Server "serve --model `"$(Join-Path $packs $names["muse"])`"" {
+        Check "a server that serves another pack is no reason to wait" ((Test-Whole) -and (Get-C3) -eq $script:after)
+    }
+}
+Scenario "helper-linked-meanwhile" {
+    $second = Join-Path $Work "second.basalt"; Remove-Item -LiteralPath $second -Force -ErrorAction SilentlyContinue
+    Set-Pack120
+    Install-C3 @("-NonInteractive") @() (Get-Meanwhile "New-Item -ItemType HardLink -Path '$second' -Target '$(& $script:c3Dest)' | Out-Null")
+    Check "another folder links the pack during the download: it gets a copy, and theirs is as it was" ((Test-Whole) -and (Get-C3) -eq $script:after -and $text -match "copying the pack" -and (Get-FileHash -LiteralPath $second).Hash -eq $script:before -and (Get-Links $second) -eq 1 -and (Test-Tidy))
+    $second = Join-Path $root "linked.basalt"
+    Set-Pack120
+    try {
+        Install-C3 @("-NonInteractive") @() "" "link"
+        Check "during the conversion: nothing is written" ((Test-Whole) -and (Test-Said "converter exit code 1") -and $text -match "another folder has got the same pack meanwhile" -and (Get-C3) -eq $script:before -and (Get-Links $second) -eq 2)
+        Install-C3
+        Check "  and the next run makes a copy" ((Test-Whole) -and (Get-C3) -eq $script:after -and (Get-FileHash -LiteralPath $second).Hash -eq $script:before)
+    } finally { Remove-Item -LiteralPath $second -Force -ErrorAction SilentlyContinue }
+}
+Scenario "helper-two-installers" {
+    foreach ($at in 3, 5) {
+        Set-Pack120
+        Install-C3 @("-NonInteractive") @() "" "kill:$at"
+        $was = Get-C3
+        $lock = [IO.File]::Open((Join-Path (& $script:hDir) "lock"), "OpenOrCreate", "ReadWrite", "None")      # as another installer has it, with its converter in the pack
+        $f = [IO.File]::Open((& $script:c3Dest), "Open", "ReadWrite", "ReadWrite")
+        try { Install-C3 } finally { $f.Close(); $lock.Close() }
+        Check "stopped at point ${at}, and another installer is at work on it: this one leaves the pack to it, without a raw error" ((Test-Whole) -and (Test-Said "another installer is adding it") -and (Get-C3) -eq $was -and (Test-Path -LiteralPath (Join-Path (& $script:hDir) "undo")))
+        Install-C3
+        Check "  and alone it finishes" ((Test-Whole) -and (Get-C3) -eq $script:after -and (Test-Tidy))
+    }
+    Set-Pack120
+    $p = Join-Path $out "helper-second.ps1"; [IO.File]::WriteAllText($p, $script:catalogText)
+    $r = Start-Script (Join-Path $root "installer\install.ps1") @("-NonInteractive", "-StartMenuName", $StartMenuName) @() @{ EMERALD_TEST_HELPER = $p }
+    Install-C3
+    $one = Test-Whole
+    $ended = $r.Process.WaitForExit(120000)
+    Check "two at the same time: both end well, and the pack has the helper once" ($one -and $ended -and $r.Process.ExitCode -eq 0 -and (Get-C3) -eq $script:after -and (Read-Shared "$($r.Base).txt") -notmatch "CategoryInfo|At line:" -and (Test-Tidy))
+}
+Scenario "helper-of-an-earlier-version" {
+    Set-HelperHub
+    $newer = "foreach (`$m in `$script:ModelCatalog) { if (`$m.Key -eq 'cascade3') { `$m.Helper.Packs = @(@{ Size = [int64]99; Hash = '$('0' * 64)' }) + `$m.Helper.Packs } }"
+    Install-C3 @("-Models", "cascade3", "-Source", (Join-Path $script:hp "source-with"), "-NonInteractive")
+    Remove-Item -LiteralPath (Join-Path $root ".emerald\models.verified.json") -Force
+    Install-C3 @("-NonInteractive") @() $newer
+    Check "a pack with the helper as an earlier version wrote it stays good when a later one writes it differently" ((Test-Whole) -and (Get-C3) -eq $script:after -and $text -match "verified: the SHA-256 is the pinned one" -and $text -notmatch "Step 8|wrong|damaged" -and $text -match "works with a helper model")
+}
+Scenario "helper-models-on-another-drive" {
+    Set-HelperHub
+    $t = Join-Path $out "other-drive.ps1"; $i = (Join-Path $root "installer").Replace("'", "''")
+    New-Item -ItemType Directory -Force (Join-Path $root "models") | Out-Null; Copy-Item -LiteralPath (Join-Path $script:hp "before.basalt") -Destination (& $script:c3Dest)
+    [IO.File]::WriteAllText($t, @"
+. '$i\common.ps1'; `$root = '$root'; `$modelsDir = '$root\models'; `$NoHelper = `$false; `$DryRun = `$false; `$picks = New-Object Collections.ArrayList; `$served = @()
+. '$i\install-helper.ps1'
+`$m = `$script:ModelCatalog | Where-Object { `$_.Key -eq 'cascade3' }
+foreach (`$drive in 'C', 'Q') {
+    function Get-ModelsPlace { return "`${drive}:\models" }
+    foreach (`$free in 100GB, 1MB) {
+        function Get-FreeBytes([string]`$Path) { return [int64]`$free }
+        `$item = @{ Model = `$m; Dest = '$(& $script:c3Dest)'; Src = `$null; Action = 'verified' }
+        "`$drive `$(`$free / 1MB): bytes here `$((Show-HelperPlan @(`$item) 0) -gt 0), way `$(`$item.Helper)"
+    }
+}
+"@)
+    Invoke-Script $t @() @() @{ EMERALD_TEST_HELPER = (Join-Path $script:hp "catalog.ps1") }
+    Check "with the models on this drive the helper counts there, and needs the room" ($text -match "C 102400: bytes here True, way add" -and $text -match "C 1: bytes here False, way room")
+    Check "on another drive it counts there alone" ($text -match "on the drive of the models, Q:\\" -and $text -match "Q 102400: bytes here False, way add" -and $text -match "Q 1: bytes here False, way room")
+}
+Scenario "helper-not-for-a-wrong-pack" {
+    Set-Pack120
+    $b = [IO.File]::ReadAllBytes((& $script:c3Dest)); $b[4000000] = $b[4000000] -bxor 1; [IO.File]::WriteAllBytes((& $script:c3Dest), $b); $was = Get-C3
+    Install-C3 @() @("", "", "")
+    Check "Enter at every question over a pack that went bad: it is said, the pack stays, and the run goes on" ($code -eq 0 -and $text -match "is not the pinned pack" -and (Get-C3) -eq $was -and $text -notmatch "Step 8" -and (Get-Requests) -eq "")
+}
+Scenario "helper-read-only" {
+    Set-Pack120
+    $f = Get-Item -LiteralPath (& $script:c3Dest); $f.IsReadOnly = $true
+    try { Install-C3 } finally { $f.IsReadOnly = $false }
+    Check "a pack marked read-only is left alone, and it says so" ((Test-Whole) -and (Test-Said "read-only") -and (Get-C3) -eq $script:before)
 }
 Scenario "helper-left-out" {
     Set-HelperHub

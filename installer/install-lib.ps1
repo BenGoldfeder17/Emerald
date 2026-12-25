@@ -73,7 +73,7 @@ function Find-SourcePack($Model) {
 function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad, [string]$VerifiedSha256 = "") {
     $why = ""; $h = ""
     if (-not (Test-BasaltMagic $Path)) { $why = "is not a .basalt pack (wrong header)" }
-    elseif (-not (Test-PackSize $Path $Model)) { $why = "has $((Get-Item -LiteralPath $Path).Length) bytes instead of $($Model.Size)$(if ($Model.Helper -ne $null) { " ($($Model.Helper.PackSize) with its helper model)" })" }
+    elseif (-not (Test-PackSize $Path $Model)) { $why = "has $((Get-Item -LiteralPath $Path).Length) bytes instead of $($Model.Size)$(if ($Model.Helper -ne $null) { " ($($Model.Helper.Packs[0].Size) with its helper model)" })" }
     elseif ($Model.Hashes.Count -gt 0) {
         if ($VerifiedSha256) {
             $h = $VerifiedSha256.ToLowerInvariant()

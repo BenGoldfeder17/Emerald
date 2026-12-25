@@ -477,13 +477,13 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
         if ($tables -notcontains $m.NgramTable) { $tableBytes += $m.NgramBytes; $tables += $m.NgramTable }
         $tableFor += $m.Alias
     }
-    $modelPlan += @{ Model = $m; Dest = $dest; Src = $srcFile; Action = $action }
+    $modelPlan += @{ Model = $m; Dest = $dest; Src = $srcFile; Action = $action; Due = ($SkipModel -and -not $Verify) }
 }
 Show-Leftovers      # install-resume.ps1
 
 $wantBytes = $needBytes
 if ($tableBytes -gt 0) { $wantBytes += $tableBytes + $script:TableFloorBytes }
-$helperBytes = Show-HelperPlan $modelPlan $wantBytes      # install-helper.ps1; nothing when the drive has no room for it beside the rest
+$helperBytes = Show-HelperPlan $modelPlan $wantBytes      # install-helper.ps1: what it takes on this drive
 $wantBytes += $helperBytes
 $needGB = [Math]::Ceiling($wantBytes / 1GB)
 $drive = Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).Substring(0, 1)) -ErrorAction SilentlyContinue
@@ -648,6 +648,7 @@ foreach ($item in $modelPlan) {
     }
     if ($act -in "verified", "header", "unchecked") {
         if ($DryRun) { Say-Dry "check $dest (header, size and pinned SHA-256)" }
+        elseif ($item.Due) { Confirm-DuePack $dest $m }      # no model was asked for: a wrong file is nobody's reason to stop
         elseif (-not (Confirm-Pack $dest $dest $m "aside")) { exit 1 }
         continue
     }

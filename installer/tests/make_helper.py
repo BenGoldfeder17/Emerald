@@ -82,9 +82,9 @@ files = ", ".join(f'@{{ Name = "{n}"; Size = [int64]{(hub / n).stat().st_size}; 
     if ($m.Key -ne "cascade3") {{ continue }}
     $m.Size = [int64]{before.stat().st_size}; $m.Hashes = @("{sha(before)}")
     $m.Helper = [ordered]@{{
-        Name = "Nemotron-Labs-Cascade-3-30B-A3B-DFlash2"; By = "leventct"; License = "OpenMDW-1.1"; Gain = "makes code about 45% and tool calls about 40% faster"
+        Name = "Nemotron-Labs-Cascade-3-30B-A3B-DFlash2"; By = "leventct"; License = "OpenMDW-1.1"; Gain = "makes thinking, code and tool calls faster by a quarter to a half"
         Repo = "leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2"; Revision = "1f5c1ff56801b2048ac8dbaecb8d7981dc857400"; Files = @({files})
-        PackSize = [int64]{after.stat().st_size}; PackHash = "{sha(after)}"
+        Packs = @(@{{ Size = [int64]{after.stat().st_size}; Hash = "{sha(after)}" }})
     }}
 }}
 """, encoding="ascii")

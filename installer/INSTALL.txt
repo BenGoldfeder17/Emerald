@@ -44,7 +44,7 @@ before it downloads such a model.
        Downloads 63 GB and converts it on your computer (about 8 minutes, 85 GB
        of disk while it runs). NVIDIA's model, under the OpenMDW-1.1 license:
        https://openmdw.ai/license/1-1/
-       With it comes a helper model that makes writing code and tool calls
+       With it comes a helper model that makes thinking, code and tool calls
        faster: leventct's Nemotron-Labs-Cascade-3-30B-A3B-DFlash2, a download of
        1.1 GB under the same license. See "The helper model" below.
 

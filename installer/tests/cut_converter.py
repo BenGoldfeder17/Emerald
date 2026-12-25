@@ -6,6 +6,7 @@ it) and spoils one conversion, as EMERALD_TEST_CONVERT says:
     full       the disk is full in the middle of the pack's new part
     wrong      the pack's new part gets a wrong byte
     fail       nothing is done
+    link       another folder gets the pack by a hard link while the converter works: <pack>/../../linked.basalt
 """
 import os
 import pathlib
@@ -17,6 +18,9 @@ sys.path[:0] = [str(here.parent), str(here)]
 import model_file  # noqa: E402
 
 how = os.environ.get("EMERALD_TEST_CONVERT", "") if "--roll-back" not in sys.argv else ""
+if how == "link":
+    pack = pathlib.Path(sys.argv[sys.argv.index("--into") + 1])
+    os.link(pack, pack.parent.parent / "linked.basalt")
 if how == "fail":
     sys.exit("convert: something is wrong")
 if how.startswith("kill:"):

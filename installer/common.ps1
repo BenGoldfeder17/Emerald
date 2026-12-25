@@ -25,8 +25,8 @@ $script:HubUrl      = "https://huggingface.co"
 #                  Talk: one full conversation (0: they share one). Measured on the 64 GB laptop with 1.2.0 while a program
 #                  held the rest of the GPU's memory, on 23 December 2026; about 1.2 GB were in use by Windows.
 #   Helper         a small second model that is written into the pack (install-helper.ps1): whose it is, its files at the pinned
-#                  revision, and size and SHA-256 of the pack with it (Size and Hashes are the pack's without it). Both packs
-#                  count as good. Only the pack of Hashes[0] gives PackHash
+#                  revision, and in Packs size and SHA-256 of the pack with it (Size and Hashes are the pack's without it). All of
+#                  them count as good. The converter makes the first of Packs, from the pack of Hashes[0]
 $script:ModelCatalog = @(
     [ordered]@{
         Key             = "qwen4"
@@ -178,16 +178,16 @@ $script:ModelCatalog = @(
             Name     = "Nemotron-Labs-Cascade-3-30B-A3B-DFlash2"
             By       = "leventct"
             License  = "OpenMDW-1.1"
-            Gain     = "makes code about 45% and tool calls about 40% faster"
+            Gain     = "makes thinking, code and tool calls faster by a quarter to a half"
             Repo     = "leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2"
             Revision = "1f5c1ff56801b2048ac8dbaecb8d7981dc857400"
             Files    = @(
                 @{ Name = "config.json"; Size = [int64]1850; Hash = "1b4840aef864b63ba848f1c5cbbde44f5b3a12072d1e81b2d24b7b914ed1bafd" },
                 @{ Name = "model.safetensors"; Size = [int64]1056256072; Hash = "79bee6fb7c61b70ca9e0ed567c51ff217325c29df36a0f5e80062f97f6c77590" }
             )
-            # the pack with it, made by tools\convert of rel-c3 7dcdcf6d7: when that changes the section, these two change, and nothing else
-            PackSize = [int64]20350145971
-            PackHash = "a043183ce6f2a423f00b89229202eaefe43d4fc17fb76b78040b6d501d0aaae4"
+            Packs    = @(      # when tools\convert writes other bytes, theirs go first; the ones of an earlier version stay, or its packs would be thrown away
+                @{ Size = [int64]20350145971; Hash = "a043183ce6f2a423f00b89229202eaefe43d4fc17fb76b78040b6d501d0aaae4" }      # 1.3.0
+            )
         }
         Kind            = "convert"
         DeskDive        = $false
@@ -465,13 +465,15 @@ function Save-VerifiedStamp([string]$FilePath, [string]$Sha256, [string]$Check =
 }
 
 # What a good pack of this model may be: its pinned hashes, and the one with the helper model in it.
-function Get-PackHashes($Model) { return @($Model.Hashes) + @(if ($Model.Hashes.Count -gt 0 -and $Model.Helper -ne $null) { $Model.Helper.PackHash }) }
+function Get-PackHashes($Model) { return @($Model.Hashes) + @(if ($Model.Hashes.Count -gt 0 -and $Model.Helper -ne $null) { $Model.Helper.Packs | ForEach-Object { $_.Hash } }) }
+# The file has the size of a pack with the helper model in it.
+function Test-HasHelper([string]$FilePath, $Model) { return ($Model.Helper -ne $null -and (Test-Path -LiteralPath $FilePath -PathType Leaf) -and @($Model.Helper.Packs | ForEach-Object { $_.Size }) -contains (Get-Item -LiteralPath $FilePath).Length) }
 # The file's size is the pack's (a converted pack without a pinned hash: any size a real one could have).
 function Test-PackSize([string]$FilePath, $Model) {
     if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $false }
     $len = (Get-Item -LiteralPath $FilePath).Length
     if ($Model.Kind -eq "convert" -and $Model.Hashes.Count -eq 0) { return ($len -ge 1GB) }
-    return ($len -eq $Model.Size -or ($Model.Helper -ne $null -and $len -eq $Model.Helper.PackSize))
+    return ($len -eq $Model.Size -or (Test-HasHelper $FilePath $Model))
 }
 
 # "verified": this very file's SHA-256 matched a pinned hash; "header": only its header was checked, and the catalog
