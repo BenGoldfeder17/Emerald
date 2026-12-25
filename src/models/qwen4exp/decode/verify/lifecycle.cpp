@@ -17,6 +17,7 @@
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
+#include "basalt/models/qwen4exp/kernels/i8p_screen.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/mid_chain.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
@@ -112,6 +113,9 @@ Verifier::~Verifier() {
     ple_async_stop();
     const OnDevice on_device(device_);
     if (cs_) cudaStreamSynchronize(cs_);
+    if (head_form_.screen_bytes > 0 && vhead_scratch_ != nullptr && cs_)
+        if (const long n = basalt::kernels::i8p_screen_fallbacks(vhead_scratch_, cs_); n > 0)
+            basalt::log::info("basalt verify", "%ld windows had a logit too near the edge of the head's 2-bit copy and took the whole head", n);
     if (cm_) cudaStreamSynchronize(cm_);
     if (lz_s_) cudaStreamSynchronize(lz_s_);
     if (ple_s_) cudaStreamSynchronize(ple_s_);
@@ -292,8 +296,9 @@ uint64_t Verifier::carve(uint8_t* base, const ModelGeometry& g, int64_t k, int m
         head_from_d_ = b.take<int32_t>(4);
     }
     if (head_on_ && head_form_.screened()) {
-        vhead_scratch_ = b.take<uint8_t>(head_form_.i8 ? basalt::kernels::i8p_vhead_scratch_bytes()
-                                                                   : basalt::kernels::q80p_vhead_scratch_bytes());
+        uint64_t scratch = head_form_.i8 ? basalt::kernels::i8p_vhead_scratch_bytes() : basalt::kernels::q80p_vhead_scratch_bytes();
+        if (head_form_.screen_bytes > 0) scratch = std::max<uint64_t>(scratch, basalt::kernels::i8p_screen_scratch_bytes(head_form_.n_out));
+        vhead_scratch_ = b.take<uint8_t>(scratch);
         head_keep_d_ = b.take<int32_t>(1);
     } else if (tp_sync_ != nullptr) {
         vhead_scratch_ = b.take<uint8_t>(basalt::kernels::i8p_vhead_scratch_bytes());

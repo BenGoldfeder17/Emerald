@@ -7,6 +7,7 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
+#include "basalt/models/qwen4exp/kernels/i8p_screen.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -147,9 +148,13 @@ bool Verifier::WindowRecorder::head() {
                     }
                 } else if (v_.head_->i8p() != nullptr && !v_.hs_two_ && v_.hs_rows_ <= 0) {
                     w8a8_quantize(v_.head_mixed_, v_.xq_, (int) N, T, cs);   // the int8 rows round once, from the floats
-                    // the list's rows exact, the rest bounded by their top 6 bits; the list length is the device's
-                    // head_keep_d_ (the request's, 0: every row exact), so one recorded window serves every request
-                    if (v_.head_keep_d_ != nullptr && !all_rows && T <= i8p_vhead_columns())
+                    // the list's rows exact, the rest bounded by the head's 2-bit copy, or without one by their top 6 bits;
+                    // the list length is the device's head_keep_d_ (the request's, 0: every row exact), so one recorded window
+                    // serves every request
+                    if (v_.head_copy() && !all_rows)
+                        i8p_screen_vhead(v_.head_->screen(), v_.head_->i8p(), (int) N, (int) v_.n_vocab_, v_.xq_, T,
+                                         v_.head_logits_, v_.head_keep_d_, v_.vhead_scratch_, cs);
+                    else if (v_.head_keep_d_ != nullptr && !all_rows && T <= i8p_vhead_columns())
                         i8p_vhead(v_.head_->i8p(), (int) N, (int) v_.n_vocab_, v_.xq_, T, v_.head_logits_,
                                   v_.head_keep_d_, v_.vhead_scratch_, cs);
                     else

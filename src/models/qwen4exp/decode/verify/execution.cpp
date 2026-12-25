@@ -178,7 +178,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
             if (!tp_peer_->refresh_ar(err)) return false;
             if (!tp_peer_->capture(T, err) || !tp_peer_->capture_commit(T, err)) return false;
         }
-        set_head_keep(T <= basalt::kernels::kQwenHeadKeepMaxT ? head_keep() : 0);
+        set_head_keep(T <= basalt::kernels::kQwenHeadKeepMaxT ? head_keep() : 0, T);
         if (!tp_peer_->run_begin(T, tokens, pos0, err)) {
             tp_peer_->release_gpu_waits(5000);
             return false;
@@ -333,7 +333,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     std::atomic_thread_fence(std::memory_order_seq_cst);
     // Match the recorded head. A wide series scores the whole vocabulary here, so it must
     // neither launch the peer screen nor wait for a list from the ordinary split graph.
-    if (tp_sync_ == nullptr) set_head_keep(hs_two_ && T > solo_max_t() ? 0 : head_keep());
+    if (tp_sync_ == nullptr) set_head_keep(hs_two_ && T > solo_max_t() ? 0 : head_keep(), T);
     if (!hs_launch(T, err)) {
         if (tail) { release_gpu_waits(5000); (void) peer_released(); }
         return false;

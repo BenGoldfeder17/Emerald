@@ -227,7 +227,7 @@ public:
     bool copy_logits(int t, float* host) const;
     /// Rows t0..t0+n of the last window's head: picks[t]'s log probability and the row's `top` likeliest tokens,
     /// kernels::kLogprobStride floats a row to `host` (basalt/kernels/logprobs.hpp). Valid after run().
-    /// `bounded`: a screened head's rows outside its exact list stay at their upper bounds (no exact pass again), so
+    /// `bounded`: a head screened by its own top bits leaves the rows outside its exact list at their upper bounds, so
     /// the log-sum-exp reads a little high: for an estimate, such as the draft rule's confidence of the target.
     bool row_logprobs(int t0, int n, const int32_t* picks, int top, float* host, bool bounded = false);
     int64_t vocab() const { return next_ ? next_->vocab() : n_vocab_; }
@@ -571,15 +571,19 @@ private:
     bool run_begin(int T, const int32_t* tokens, int64_t pos0, std::string& err, cudaEvent_t after = nullptr);
     bool run_serve(PoolMultiFn pool, void* user, std::string& err);
     bool run_end(int32_t* out, std::string& err);
-    /// A Q8_0 head in bit planes runs two-stage in the window (q80p_vhead) with the exact list this long: the top_k of
+    /// An int8 head or a Q8_0 head in bit planes runs two-stage in the window with the exact list this long: the top_k of
     /// a sampled request (64 at most), 1 for a greedy pick; 0 (every row exact) for a request whose sampling reads more
     /// than that list: a longer list, a logit bias, non-neutral penalties.
     int head_keep() const;
     bool head_adapted() const;   ///< the last window's head has an adapter's step: its logits are never made again
-    /// Batch-window analogue of head_keep() for TP=2 distributed LM head push/finish (0 = full logits).
+    /// Whether the windows' two-stage head reads the int8 head's 2-bit copy (i8p_screen_vhead): one card, no head split.
+    bool head_copy() const;
+    /// head_keep of the batch window staged last: the most any of its S rows needs (0: some row needs them all). For the
+    /// head's 2-bit copy, and for TP=2's distributed LM head push/finish.
     int batch_head_keep(int S) const;
     /// The list length for the next launched window (stream-ordered, written only when it changes).
-    void set_head_keep(int keep);
+    /// `cols`: the window's columns; a list the screen would take longer over than the exact head counts as 0.
+    void set_head_keep(int keep, int cols);
     /// After a two-stage window: the head again over its columns, every row exact (the plain kernel's bits).
     bool head_exact_again() const;
     bool window_intact(std::string& err);   // after a window's sync: false on kv_disk error or device wait timeout

@@ -8,6 +8,7 @@
 #include "basalt/kernels/i8p.cuh"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
+#include "i8p_row.cuh"
 #include "smem_opt_in.cuh"
 #include "basalt/log.hpp"
 
@@ -23,7 +24,6 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int WARP = 32, WPB = 8, NT = WARP * WPB;
-constexpr int kCols = 8;            // the widest window the warp-a-row kernels take
 constexpr int VHIST = 1024;         // bins per column of the disjoint-chunk maximum histogram
 constexpr float VBIN = 8.0f;        // bins per logit unit, centred on zero
 constexpr int VTARGET = 2048;       // target disjoint warp-chunk maxima in the histogram (independent of SM count)
@@ -35,67 +35,6 @@ struct VScratch {   // the screen's last block clears the histogram and the coun
     unsigned done;
 };
 
-// prefill/i8_gemm's epilogue (i8_value): the int32 sum, then the token's scale, then the row's
-__device__ __forceinline__ float i8_value(int acc, float sa, float sw) { return __fmul_rn(__fmul_rn((float) acc, sa), sw); }
-
-// lane L's blocks of a row (L and L + 32): bits 2..7, and with Low bits 0..1
-template <bool Low, bool Stream>
-__device__ __forceinline__ void load_row(const uint8_t* __restrict__ row, int lane, i8p::Block (&b)[2]) {
-#pragma unroll
-    for (int i = 0; i < 2; ++i) {
-        const int blk = lane + 32 * i;
-        const uint4* n = reinterpret_cast<const uint4*>(row + i8p::nib_at(blk));
-        const uint2* t = reinterpret_cast<const uint2*>(row + i8p::top_at(blk));
-        const uint2* l = reinterpret_cast<const uint2*>(row + i8p::low_at(blk));
-        if constexpr (Stream) {
-            b[i].nib = __ldcs(n);
-            b[i].top = __ldcs(t);
-            if constexpr (Low) b[i].low = __ldcs(l);
-        } else {
-            b[i].nib = __ldg(n);
-            b[i].top = __ldg(t);
-            if constexpr (Low) b[i].low = __ldg(l);
-        }
-    }
-}
-
-// the window's codes in shared memory, [column][half of a block][block]: lane L's reads of a block are contiguous.
-// x is the launch before's output: plain loads (no __ldg), after the wait.
-template <int NC>
-__device__ __forceinline__ void load_x(const int8_t* x, int4 (&sx)[kCols][2][i8p::kBlocks]) {
-    for (int i = threadIdx.x; i < NC * 2 * i8p::kBlocks; i += blockDim.x) {
-        const int j = i / (2 * i8p::kBlocks), h = (i / i8p::kBlocks) % 2, b = i % i8p::kBlocks;
-        sx[j][h][b] = *reinterpret_cast<const int4*>(x + (size_t) j * i8p::kIn + 32 * b + 16 * h);
-    }
-}
-
-// a block's eight words against the column's 32 codes of that block
-__device__ __forceinline__ int dot_block(const uint32_t (&w)[8], int4 a, int4 e, int s) {
-    s = __dp4a((int) w[0], a.x, s);
-    s = __dp4a((int) w[1], a.y, s);
-    s = __dp4a((int) w[2], a.z, s);
-    s = __dp4a((int) w[3], a.w, s);
-    s = __dp4a((int) w[4], e.x, s);
-    s = __dp4a((int) w[5], e.y, s);
-    s = __dp4a((int) w[6], e.z, s);
-    return __dp4a((int) w[7], e.w, s);
-}
-
-// The row's exact sums for NC columns, summed over the warp: every lane ends with all of them.
-template <int NC>
-__device__ __forceinline__ void row_sums(const i8p::Block (&b)[2], const int4 (&sx)[kCols][2][i8p::kBlocks], int lane,
-                                         int (&s)[NC]) {
-    uint32_t q[2][8];
-    i8p::codes(b[0], q[0]);
-    i8p::codes(b[1], q[1]);
-#pragma unroll
-    for (int j = 0; j < NC; ++j) {
-        int v = dot_block(q[0], sx[j][0][lane], sx[j][1][lane], 0);
-        v = dot_block(q[1], sx[j][0][lane + 32], sx[j][1][lane + 32], v);
-        s[j] = __reduce_add_sync(0xffffffffu, v);
-    }
-}
-
 // The exact pass.  Every row (k null or 0): one resident wave walks the rows (ids[i], or i), a warp a row, the next row
 // loaded while this one is computed.  Otherwise a slice of rows per block: the (row, column) pairs whose upper edge in y
 // reaches the column's threshold, a warp per listed row.
@@ -103,7 +42,7 @@ template <int NC>
 __global__ void __launch_bounds__(NT) i8p_rows_kernel(const uint8_t* __restrict__ w, const float* __restrict__ sw,
                                                   const int8_t* x, const float* xs, float* __restrict__ y, int n_rows,
                                                   int ld, const int32_t* ids, int per_block, const int* __restrict__ k,
-                                                  const VScratch* __restrict__ vs) {
+                                                  const VScratch* __restrict__ vs, const int* unless) {
     __shared__ __align__(16) int4 sx[kCols][2][i8p::kBlocks];
     __shared__ float sa[kCols];
     __shared__ uint32_t list[kListCap];
@@ -116,6 +55,7 @@ __global__ void __launch_bounds__(NT) i8p_rows_kernel(const uint8_t* __restrict_
         // the weights are constant: the first row before the wait (a listed row's id may be the launch before's output)
         if (ids == nullptr && row0 < n_rows) load_row<true, true>(w + (size_t) row0 * i8p::kRowBytes, lane, cur);
         pdl_wait();
+        if (unless != nullptr && *unless != 0) return;   // (it may be the launch before's word)
         if (ids != nullptr && row0 < n_rows)
             load_row<true, false>(w + (size_t) max(ids[row0], 0) * i8p::kRowBytes, lane, cur);
         load_x<NC>(x, sx);
@@ -361,7 +301,7 @@ const float* row_scales(const void* planes, int n_out) {
 // the exact pass over n_rows rows (ids, or every row), or with k the screen and the listed rows
 template <int NC>
 void launch(const uint8_t* w, const float* sw, Act x, float* y, int n_rows, int ld, const int32_t* ids, const int* k,
-            VScratch* vs, cudaStream_t s) {
+            VScratch* vs, cudaStream_t s, const int* unless) {
     int screen = 0, grid = 0;
     grids<NC>(screen, grid);
     if (k != nullptr)
@@ -370,20 +310,20 @@ void launch(const uint8_t* w, const float* sw, Act x, float* y, int n_rows, int 
     const int per_block = (n_rows + grid - 1) / grid;
     grid = (n_rows + per_block - 1) / per_block;
     launch_pdl(i8p_rows_kernel<NC>, dim3((unsigned) grid), dim3(NT), 0, s, w, sw, x.codes, x.scales, y, n_rows, ld, ids,
-               per_block, k, (const VScratch*) vs);
+               per_block, k, (const VScratch*) vs, unless);
 }
 
 void launch_cols(const uint8_t* w, const float* sw, Act x, float* y, int n_rows, int ld, const int32_t* ids, int ncols,
-                 const int* k, VScratch* vs, cudaStream_t s) {
+                 const int* k, VScratch* vs, cudaStream_t s, const int* unless = nullptr) {
     switch (ncols) {
-        case 1: launch<1>(w, sw, x, y, n_rows, ld, ids, k, vs, s); break;
-        case 2: launch<2>(w, sw, x, y, n_rows, ld, ids, k, vs, s); break;
-        case 3: launch<3>(w, sw, x, y, n_rows, ld, ids, k, vs, s); break;
-        case 4: launch<4>(w, sw, x, y, n_rows, ld, ids, k, vs, s); break;
-        case 5: launch<5>(w, sw, x, y, n_rows, ld, ids, k, vs, s); break;
-        case 6: launch<6>(w, sw, x, y, n_rows, ld, ids, k, vs, s); break;
-        case 7: launch<7>(w, sw, x, y, n_rows, ld, ids, k, vs, s); break;
-        default: launch<8>(w, sw, x, y, n_rows, ld, ids, k, vs, s); break;
+        case 1: launch<1>(w, sw, x, y, n_rows, ld, ids, k, vs, s, unless); break;
+        case 2: launch<2>(w, sw, x, y, n_rows, ld, ids, k, vs, s, unless); break;
+        case 3: launch<3>(w, sw, x, y, n_rows, ld, ids, k, vs, s, unless); break;
+        case 4: launch<4>(w, sw, x, y, n_rows, ld, ids, k, vs, s, unless); break;
+        case 5: launch<5>(w, sw, x, y, n_rows, ld, ids, k, vs, s, unless); break;
+        case 6: launch<6>(w, sw, x, y, n_rows, ld, ids, k, vs, s, unless); break;
+        case 7: launch<7>(w, sw, x, y, n_rows, ld, ids, k, vs, s, unless); break;
+        default: launch<8>(w, sw, x, y, n_rows, ld, ids, k, vs, s, unless); break;
     }
 }
 
@@ -454,14 +394,14 @@ void i8p_pack(void* plane, int n_in, int64_t n, void* stream) {
     check("i8p_pack");
 }
 
-void i8p_head(const void* planes, int n_in, int n_out, const void* x_key, int ncols, float* y, void* stream) {
+void i8p_head(const void* planes, int n_in, int n_out, const void* x_key, int ncols, float* y, void* stream, const int* unless) {
     need(i8p_supported(n_in) && n_out > 0 && ncols >= 1 && planes && y, "i8p_head", n_in, n_out, ncols);
     const Act x = act_of(x_key, n_in, ncols);
     if (ncols <= kCols)
         launch_cols((const uint8_t*) planes, row_scales(planes, n_out), x, y, n_out, n_out, nullptr, ncols, nullptr, nullptr,
-                    (cudaStream_t) stream);
+                    (cudaStream_t) stream, unless);
     else {   // a wider window on the int8 tensor cores: prefill/i8_gemm's product, its stages decoded from the planes
-        const basalt::prefill::i8::Segment seg{planes, n_out, y, n_out, nullptr, true};
+        const basalt::prefill::i8::Segment seg{planes, n_out, y, n_out, nullptr, true, unless};
         basalt::prefill::i8::gemm_segmented(&seg, 1, n_in, w8a8_act(x_key, n_in, ncols), ncols,
                                             basalt::prefill::i8::Epilogue::Store, stream);
     }
