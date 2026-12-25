@@ -365,7 +365,10 @@ class Cascade3FetchTest(unittest.TestCase):
     def test_a_shard_changed_on_disk_is_downloaded_again(self):
         self.assertEqual(self.run_it("--download-only")[0], 0)
         for damage in (b"short", b"x" * len(self.hub.files[SHARDS[0]])):
-            (self.folder / SHARDS[0]).write_bytes(damage)
+            shard = self.folder / SHARDS[0]
+            before = shard.stat().st_mtime_ns
+            shard.write_bytes(damage)
+            os.utime(shard, ns=(before + 10**9, before + 10**9))   # the test is quick enough to write in the same tick of the clock
             self.hub.asked.clear()
             code, out, _ = self.run_it("--download-only")
             self.assertEqual(code, 0)
