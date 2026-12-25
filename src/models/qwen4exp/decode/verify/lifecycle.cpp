@@ -113,6 +113,9 @@ Verifier::~Verifier() {
     ple_async_stop();
     const OnDevice on_device(device_);
     if (cs_) cudaStreamSynchronize(cs_);
+    if (head_form_.screen_bytes > 0 && vhead_scratch_ != nullptr && cs_)
+        if (const long n = basalt::kernels::i8p_screen_fallbacks(vhead_scratch_, cs_); n > 0)
+            basalt::log::info("basalt verify", "%ld windows had a logit too near the edge of the head's 2-bit copy and took the whole head", n);
     if (cm_) cudaStreamSynchronize(cm_);
     if (lz_s_) cudaStreamSynchronize(lz_s_);
     if (ple_s_) cudaStreamSynchronize(ple_s_);

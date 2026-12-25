@@ -50,10 +50,14 @@ void i8p_screen_pack(const void* planes, int n_in, int64_t n_out, void* screen, 
 
 /// The two-stage head over any number of columns, i8p_vhead's contract with a margin in the place of its proof.  `k`
 /// (device): the exact list's length, 1..kI8pKeepMax.  0: every row exact, i8p_head's bits (the screen's launches do nothing,
-/// or i8p_head's does).  `scratch`: i8p_screen_scratch_bytes(), its contents do not matter.
+/// or i8p_head's does).  `scratch`: i8p_screen_scratch_bytes(), whose contents do not matter (zeros for
+/// i8p_screen_fallbacks).  A window wider than eight columns with more rows near the thresholds than the whole head is worth
+/// takes the whole head.
 size_t i8p_screen_scratch_bytes(int64_t n_out);
 void i8p_screen_vhead(const void* screen, const void* planes, int n_in, int n_out, const void* x_key, int ncols, float* y,
                       const int* k, void* scratch, void* stream);
+/// The windows so far that a row near its edge sent to the whole head; negative: not read.
+long i8p_screen_fallbacks(const void* scratch, void* stream);
 /// The first stage alone, up to kI8pScreenCols columns: y[t * n_out + r] = row r's approximation and `sigmas` deviations
 /// (negative: i8p_screen_sigmas of k).
 void i8p_screen_edges(const void* screen, int n_in, int n_out, const void* x_key, int ncols, float sigmas, float* y,

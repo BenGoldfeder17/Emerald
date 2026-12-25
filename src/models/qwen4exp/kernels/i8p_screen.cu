@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
@@ -42,6 +43,7 @@ constexpr int kFar = 5;                   // positions a row whose error is kept
 constexpr int kSeedCap = 256, kSeedHist = 1024;
 constexpr float kSeedBins = 8.0f;         // bins a logit
 constexpr int kStepTiles = 64, kPickCap = 2048;
+constexpr unsigned kWholeLoad = 1u << 16; // eight columns' rows near their thresholds: the pick reads the whole head for them
 
 // The copy: the codes, a record a row, the positions' mean and spread.
 struct Rec {      // the logit's scales of mu . x, of u . x' and of the error's sigma; the far positions: fp16 error, position
@@ -75,7 +77,9 @@ struct Scratch {   // then the tiles' largest upper edges, [kI8pScreenCols][tile
     alignas(16) Col col[kI8pScreenCols];
     int bad[kI8pScreenCols];                   // a column without a finite scale: every row exact
     float thr[kI8pScreenCols];
-    int screened;                              // 0: every row is scored exactly (k 0, or a scored row came near its edge)
+    int screened;                              // 0: every row is scored exactly (k 0, a scored row near its edge, or too many rows)
+    int near, fell;                            // a scored row of this window came near its edge; how many windows before it had one
+    unsigned load[kI8pScreenCols / 8];         // the share of the head eight columns are expected to have scored (kWholeLoad: all)
 };
 __host__ __device__ __forceinline__ float* tile_edges(const Scratch* sc) {
     return reinterpret_cast<float*>(const_cast<Scratch*>(sc) + 1);
@@ -238,10 +242,15 @@ __global__ void __launch_bounds__(256) i8p_sweep_x_kernel(const int8_t* x, const
     __shared__ float4 red[8];
     pdl_wait();
     const int c = blockIdx.x, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, k0 = tid * V;
-    if (*k == 0) {   // the screen has nothing to do
-        if (first && c == 0 && tid == 0) out->screened = 0;
-        return;
+    if (tid == 0) {
+        if (c % 8 == 0) out->load[c / 8] = 0u;
+        if (first && c == 0) {
+            out->fell += out->near;
+            out->near = 0;
+            out->screened = *k != 0;
+        }
     }
+    if (*k == 0) return;   // the screen has nothing to do
     const int8_t* xc = x + (size_t) c * kIn + k0;
     float f[V];
     float amax = 0.0f, mean = 0.0f, ff = 0.0f;
@@ -303,7 +312,6 @@ __global__ void __launch_bounds__(256) i8p_sweep_x_kernel(const int8_t* x, const
     const float sx = xs[c];
     if (sigmas < 0.0f) sigmas = i8p_screen_sigmas(*k);
     out->col[c] = Col{sx * mean, -1.5f * sx * s * total, sx * s, sigmas * sx * sqrtf(ff + ee / kErrFloor)};
-    if (first && c == 0) out->screened = 1;
     out->bad[c] = (__float_as_uint(sx) & 0x7f800000u) == 0x7f800000u;
 }
 
@@ -413,13 +421,14 @@ __global__ void __launch_bounds__(256) i8p_seed_kernel(const uint8_t* __restrict
     __shared__ int list[kSeedCap];
     __shared__ float ex[kSeedCap];
     __shared__ int cnt, cut;
+    __shared__ float kth;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, c = blockIdx.x, tiles = n_out / kRows;
     const float ninf = __int_as_float(0xff800000);
     pdl_wait();
     const int keep = min(*k, kI8pKeepMax);
     if (keep == 0) return;
     if (sc->bad[c]) {
-        if (tid == 0) sc->thr[c] = ninf;
+        if (tid == 0) { sc->thr[c] = ninf; atomicAdd(&sc->load[c / 8], kWholeLoad); }
         return;
     }
     const unsigned want = (unsigned) min(2 * keep + 6, tiles);
@@ -460,7 +469,7 @@ __global__ void __launch_bounds__(256) i8p_seed_kernel(const uint8_t* __restrict
             if (at < kSeedCap) list[at] = i;
         }
     __syncthreads();
-    const int n = min(cnt, kSeedCap);
+    const int n0 = cnt, n = min(n0, kSeedCap);
     if (tid < n) {   // the tile's row
         const int row0 = list[tid] * kRows;
         float best = ninf;
@@ -485,17 +494,30 @@ __global__ void __launch_bounds__(256) i8p_seed_kernel(const uint8_t* __restrict
     }
     __syncthreads();
     if (n < keep) {
-        if (tid == 0) sc->thr[c] = ninf;
+        if (tid == 0) { sc->thr[c] = ninf; atomicAdd(&sc->load[c / 8], kWholeLoad); }
         return;
     }
     if (tid < n) {
         const float v = ex[tid];
         const int row = list[tid];
-        if (near_edge(y[row], v, __ldg(&rec[row].err), sc->col[c].err)) sc->screened = 0;
+        if (near_edge(y[row], v, __ldg(&rec[row].err), sc->col[c].err)) sc->near = 1, sc->screened = 0;
         y[row] = v;
         int rank = 0;
         for (int j = 0; j < n; ++j) rank += ex[j] > v || (ex[j] == v && j < tid);
-        if (rank == keep - 1) sc->thr[c] = v;
+        if (rank == keep - 1) {
+            sc->thr[c] = v;
+            kth = v;
+        }
+    }
+    // how many rows that leaves for the exact pass, from the tiles that hold one (rows independent of each other)
+    __syncthreads();
+    int open = 0;
+    for (int i = tid; i < tiles; i += 256) open += !(edge[i] < kth);
+    if (open > 0) atomicAdd(&cnt, open);
+    __syncthreads();
+    if (tid == 0) {
+        const float none = 1.0f - (float) (cnt - n0) / (float) tiles;
+        atomicAdd(&sc->load[c / 8], (unsigned) ((1.0f - powf(fmaxf(none, 0.0f), 1.0f / kRows)) * (float) kWholeLoad));
     }
 }
 
@@ -514,6 +536,16 @@ __global__ void __launch_bounds__(256) i8p_pick_kernel(const uint8_t* __restrict
     const int tiles = n_out / kRows, steps = (tiles + kStepTiles - 1) / kStepTiles;
     pdl_wait();
     if (*k == 0) return;
+    if (cols > kCols) {   // more than the whole head once over in the groups of eight together: the whole head, which reads it once
+        unsigned load = 0u;
+#pragma unroll
+        for (int g = 0; g < kI8pScreenCols / 8; ++g)
+            if (g < (cols + kCols - 1) / kCols) load += min(sc->load[g], kWholeLoad);
+        if (load > kWholeLoad) {
+            if (tid == 0) sc->screened = 0;
+            return;
+        }
+    }
     x += (size_t) c0 * kIn;
     y += (size_t) c0 * n_out;
     edge += (size_t) c0 * tiles;
@@ -567,7 +599,7 @@ __global__ void __launch_bounds__(256) i8p_pick_kernel(const uint8_t* __restrict
                 if (lane == j && ((e >> (24 + j)) & 1u)) {
                     float* d = y + (size_t) j * n_out + row;
                     const float v = i8_value(s[j], sa[j], swr);
-                    if (near_edge(*d, v, er, sc->col[c0 + j].err)) sc->screened = 0;
+                    if (near_edge(*d, v, er, sc->col[c0 + j].err)) sc->near = 1, sc->screened = 0;
                     *d = v;
                 }
             cur[0] = nxt[0];
@@ -677,6 +709,16 @@ void i8p_screen_pack(const void* planes, int n_in, int64_t n_out, void* screen, 
     i8p_spread_kernel<<<kIn / 128, 128, 0, s>>>(sum, kFit, n_out, cp.sp);
     i8p_copy_pack_kernel<<<(unsigned) ((n_out + 7) / 8), 256, 0, s>>>(w, sw, n_out, cp.sp, cp.w, cp.rec);
     check("i8p_screen_pack");
+}
+
+long i8p_screen_fallbacks(const void* scratch, void* stream) {
+    const Scratch* sc = static_cast<const Scratch*>(scratch);
+    int v[2] = {};
+    static_assert(offsetof(Scratch, fell) == offsetof(Scratch, near) + sizeof(int), "read together");
+    if (cudaMemcpyAsync(v, &sc->near, sizeof(v), cudaMemcpyDeviceToHost, (cudaStream_t) stream) != cudaSuccess ||
+        cudaStreamSynchronize((cudaStream_t) stream) != cudaSuccess)
+        return -1;
+    return (long) v[0] + v[1];
 }
 
 size_t i8p_screen_scratch_bytes(int64_t n_out) { return sizeof(Scratch) + (size_t) kI8pScreenCols * (n_out / kRows) * sizeof(float); }

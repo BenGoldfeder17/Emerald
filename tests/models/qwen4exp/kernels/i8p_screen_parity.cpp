@@ -241,7 +241,7 @@ void print_seen(const Seen& s) {
 }
 
 template <class F>
-double graph_us(cudaStream_t s, F&& body) {
+double graph_us(cudaStream_t s, F&& body, int replays = 21) {
     cudaGraph_t g;
     cudaGraphExec_t e;
     CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeRelaxed));
@@ -253,7 +253,7 @@ double graph_us(cudaStream_t s, F&& body) {
     CK(cudaEventCreate(&b));
     for (int i = 0; i < 3; ++i) CK(cudaGraphLaunch(e, s));
     std::vector<float> ms;
-    for (int r = 0; r < 21; ++r) {
+    for (int r = 0; r < replays; ++r) {
         CK(cudaEventRecord(a, s));
         CK(cudaGraphLaunch(e, s));
         CK(cudaEventRecord(b, s));
@@ -292,6 +292,37 @@ void bench(Buffers& b) {
     }
 }
 
+// The same over blocks of TW columns taken all along the file of --x: what a window costs depends on its columns, since a
+// few of them (one in a hundred) have most of the head within the margin.
+void bench_states(Buffers& b, const std::vector<float>& pool) {
+    const size_t blocks = pool.size() / ((size_t) TW * K);
+    if (blocks == 0) return;
+    std::printf("us per call over %zu places of the file: mean (the slowest)\n  T         exact        6-bit k1       6-bit k20        "
+                "2-bit k1       2-bit k20\n", blocks);
+    for (int T : {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32, 48, 64}) {
+        std::printf("%3d", T);
+        for (int i = 0; i < 5; ++i) {
+            if ((i == 1 || i == 2) && T > i8p_vhead_columns()) { std::printf(" %15s", "-"); continue; }
+            const int keep = i == 2 || i == 4 ? 20 : 1;
+            CK(cudaMemcpy(b.k, &keep, 4, cudaMemcpyHostToDevice));
+            double sum = 0.0, most = 0.0;
+            for (size_t p = 0; p < blocks; ++p) {
+                CK(cudaMemcpy(b.x, pool.data() + p * TW * K, (size_t) T * K * 4, cudaMemcpyHostToDevice));
+                w8a8_quantize(b.x, b.x, K, T, b.s);
+                const double us = graph_us(b.s, [&] {
+                    if (i == 0) i8p_head(b.planes, K, b.n, b.x, T, b.ref, b.s);
+                    else if (i < 3) i8p_vhead(b.planes, K, b.n, b.x, T, b.y, b.k, b.old, b.s);
+                    else i8p_screen_vhead(b.copy, b.planes, K, b.n, b.x, T, b.y, b.k, b.scratch, b.s);
+                }, 5);
+                sum += us / (double) blocks;
+                most = std::max(most, us);
+            }
+            std::printf(" %7.0f (%5.0f)", sum, most);
+        }
+        std::printf("\n");
+    }
+}
+
 // one column of infinities among finite ones
 void not_finite(Buffers& b) {
     for (int T : {2, 5, 12}) {
@@ -322,6 +353,7 @@ void short_margins(Buffers& b) {
     CK(cudaMemcpy(r.data(), recs, r.size() * 4, cudaMemcpyDeviceToHost));
     for (int i = 0; i < b.n; ++i) r[(size_t) i * 8 + 2] /= 6.0f;
     CK(cudaMemcpy(recs, r.data(), r.size() * 4, cudaMemcpyHostToDevice));
+    CK(cudaMemset(b.scratch, 0, i8p_screen_scratch_bytes(b.n)));
     for (int T : {8, 24, 64}) {
         w8a8_quantize(b.x, b.x, K, T, b.s);
         i8p_head(b.planes, K, b.n, b.x, T, b.ref, b.s);
@@ -332,6 +364,7 @@ void short_margins(Buffers& b) {
         const std::vector<float> got = down(b, b.y, T);
         if (std::memcmp(got.data(), ref.data(), got.size() * 4) != 0) fail("margins that do not fit went unnoticed", T, keep);
     }
+    if (i8p_screen_fallbacks(b.scratch, b.s) != 3) fail("windows counted", 0, 0, i8p_screen_fallbacks(b.scratch, b.s));
 }
 
 // rows as a trained head's: positions of their own mean and spread, rows of different sizes, a few far codes
@@ -406,6 +439,8 @@ int main(int argc, char** argv) {
         long windows = 0, seen_cols = 0, by_t[TW + 1] = {};
         std::vector<float> keep((size_t) TW * K);   // the last columns, for the timings
         size_t kept = 0;
+        std::vector<float> pool, block;             // and a block of them every 2,000 columns
+        long read = 0;
         if (std::FILE* g = std::fopen(xs.c_str(), "rb")) {
             int32_t hd[2];
             std::vector<float> rows;
@@ -413,6 +448,15 @@ int main(int argc, char** argv) {
                 rows.resize((size_t) hd[0] * K);
                 if (std::fread(rows.data(), 4, rows.size(), g) != rows.size()) break;
                 const int T = std::min(hd[0], TW);
+                if (do_bench && (read % 2000 < 1000 || !block.empty())) {
+                    block.insert(block.end(), rows.begin(), rows.end());
+                    if (block.size() >= (size_t) TW * K) {
+                        pool.insert(pool.end(), block.begin(), block.begin() + (int64_t) TW * K);
+                        block.clear();
+                        read = 1000;
+                    }
+                }
+                read += hd[0];
                 if ((skip -= hd[0]) >= 0 || nth++ % every != 0) continue;
                 CK(cudaMemcpy(b.x, rows.data(), (size_t) T * K * 4, cudaMemcpyHostToDevice));
                 check_window(b, T, seen, false);
@@ -436,7 +480,10 @@ int main(int argc, char** argv) {
         print_seen(seen);
         if (seen.worst > 0.8 * i8p_screen_sigmas(kI8pKeepMax) || seen.worst_best > 0.8 * i8p_screen_sigmas(1))
             fail("a logit past four fifths of the margin", 0, 0, (long) seen.worst);
-        if (do_bench) bench(b);
+        if (do_bench) {
+            bench(b);
+            bench_states(b, pool);
+        }
         drop(b);
     } else {
         const int n_out = !pos.empty() ? pos[0] : 20096, seeds = pos.size() > 1 ? pos[1] : 2;
