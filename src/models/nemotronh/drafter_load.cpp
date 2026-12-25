@@ -104,13 +104,6 @@ bool NemotronHModel::load_drafter(core::LoadPlan& reads, int file, std::string& 
         err = "out of device memory for the drafter";
         return false;
     }
-    core::LoadItem it;
-    it.file = file;
-    it.off = sec->offset;
-    it.bytes = sec->bytes;
-    it.dev = base;
-    it.device = device_;
-    reads.add(it);
     weight_bytes_ += sec->bytes;
 
     // a tensor's place and stored type, its bytes those of `elems` values
@@ -215,6 +208,13 @@ bool NemotronHModel::load_drafter(core::LoadPlan& reads, int file, std::string& 
         if (!err.empty()) return false;
     }
     if (!err.empty()) return false;
+    core::LoadItem it;   // (last: a drafter refused above leaves nothing to read)
+    it.file = file;
+    it.off = sec->offset;
+    it.bytes = sec->bytes;
+    it.dev = base;
+    it.device = device_;
+    reads.add(it);
     std::string taps;
     for (const int t : d.taps) taps += (taps.empty() ? "" : ",") + std::to_string(t);
     basalt::log::info("basalt nemotronh", "drafter: DFlash 2, %d layers after layers %s, blocks of %d, window %d%s, %.2f GiB on the card",

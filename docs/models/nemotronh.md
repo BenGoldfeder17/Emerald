@@ -51,8 +51,14 @@ python3 tools/convert/convert.py --drafter DRAFTER_DIR --into PACK.basalt --undo
 python3 tools/convert/convert.py --drafter DRAFTER_DIR --into PACK.basalt --out COPY.basalt     # or a copy
 ```
 
+Stop Emerald before you change a pack in place: Windows lets the converter write to a pack that a running engine reads. A pack that is
+hard-linked into other folders changes in every one of them; use `--out` there (the installer copies such a pack first).
+`--into PACK.basalt --undo-dir NEW_DIR --roll-back` gives the pack its old bytes back.
+
 - **Stored:** NVFP4 projections (columns padded with zeros to a multiple of 256), BF16 for the rest, and the model's output head a
   second time in NVFP4, which only ranks the drafter's candidates.
+- **What it brings** depends on the text: thinking, code, tool calls and JSON gain a quarter to a half, a tool call sometimes more;
+  essays and conversations 5 to 15%; answers copied out of a document nothing, or a few percent less than without it.
 - **When it runs:** while one request runs. Several at once take no drafts from it (prompt lookup goes on); a request that is alone
   again drafts at once. It rests while plain tokens come faster, and a long copy or a counting series takes the window instead.
 - **Memory:** about 0.7 GiB (0.6 for its weights, 0.1 for scratch, and 23 MiB a slot) of GPU memory. It runs only with every expert on the card: where it would push experts off, the start

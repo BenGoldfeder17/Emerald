@@ -68,6 +68,7 @@ struct Pack {
     std::map<std::string, TensorRef> tensors;
     std::vector<ExpertLayer> experts;      ///< [n_moe], ordered by MoE layer ordinal
     core::FileRange experts_range;
+    std::string no_drafter;                ///< why the drafter in the file is not run (empty: it is, or there is none)
 
     const TensorRef* find(const std::string& n) const {
         auto it = tensors.find(n);

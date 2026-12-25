@@ -164,7 +164,7 @@ bool drafter_fits(const Pack& pack, const model::LoadRequest& req, KvType kv, in
         kv_floor_shape(g, pack.experts, kv, context, sessions, core::vmm::supported() ? core::vmm::granularity() : 0);
     std::vector<model::KvFloorLaid> laid;
     (void) model::plan_kv_floor(req.kv_floor, {{shape, free_b - need, UINT64_MAX, 0, shape.plan.conv(context)}}, laid);
-    return laid[0].extra <= free_b - need;
+    return laid[0].extra + 64 * kMiB <= free_b - need;   // (an estimate: the start measures again once the weights are in)
 }
 
 }  // namespace
@@ -343,6 +343,10 @@ model::Result NemotronHModel::plan(const model::LoadRequest& req, core::LoadPlan
     flags_ = req;
     desc_.pack_before = pack_before(pack_.file);
     if (!req.draft) pack_.geo.draft = {};   // --spec 0: the drafter stays in the file
+    const auto no_drafter = [](const std::string& why) {
+        basalt::log::warn("basalt nemotronh", "the pack's drafter stays in the file, the model runs without it: %s", why.c_str());
+    };
+    if (req.draft && !pack_.no_drafter.empty()) no_drafter(pack_.no_drafter);
     cudaGetDevice(&device_);
     kv_ = parse_kv(req.kv);
     if (pack_.geo.draft.layers > 0) {
@@ -393,7 +397,17 @@ model::Result NemotronHModel::plan(const model::LoadRequest& req, core::LoadPlan
     }
     if (!mat("output", V, E, reads, file, head_, err, true)) return fail(err);
     if (!(output_norm_ = small_f32("output_norm.weight", (uint64_t) E, reads, file, err))) return fail(err);
-    if (g.draft.layers > 0 && !load_drafter(reads, file, err)) return fail(err);
+    if (g.draft.layers > 0) {
+        const size_t bufs = dev_.size();
+        const uint64_t bytes = weight_bytes_;
+        if (!load_drafter(reads, file, err)) {
+            for (; dev_.size() > bufs; dev_.pop_back()) cudaFree(dev_.back());
+            weight_bytes_ = bytes;
+            pack_.geo.draft = {};
+            no_drafter(err);
+            err.clear();
+        }
+    }
 
     layers_.assign((size_t) g.n_layers, LayerWeights{});
     layer_bytes_.clear();

@@ -2,6 +2,7 @@
 // Tekken pre-tokenizer split.
 #include "models/nemotronh/adapter.hpp"
 #include "models/nemotronh/meta.hpp"
+#include "models/nemotronh/pack.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
 #include "basalt/core/conversation_store.hpp"
@@ -96,6 +97,26 @@ int main(int argc, char** argv) {
               "the identity of a pack before a section was added in place");
         std::error_code gone;
         std::filesystem::remove(f, gone);
+    }
+
+    {   // a drafter's shape: one the engine runs, and one it does not, which leaves the model without a drafter
+        const auto shape = [](const char* block, const char* layers) {
+            return std::string("{\"dflash2\": {\"layers\": 5, \"block\": ") + block + ", \"mask_token_id\": 18, \"window\": 2048, \"heads\": 32, \"kv_heads\": 2, "
+                   "\"head_dim\": 128, \"ff\": 7168, \"conv_group\": 16, \"rank\": 256, \"top_k\": 16, \"rope_theta\": 1e7, \"eps\": 1e-5, \"causal\": true, \"target_layers\": " + layers + "}}";
+        };
+        const auto read = [&](const std::string& text, nh::Geometry& g, std::string& why) {
+            core::Json meta;
+            core::ModelFile::Section sec;
+            sec.bytes = 1000;
+            g.n_layers = 52, g.n_embd = 2688, g.n_vocab = 131072;
+            return core::parse_json(text.data(), text.size(), meta, why) && nh::read_draft_geometry(meta, &sec, g, why);
+        };
+        nh::Geometry g, h, k;
+        std::string why, none;
+        check(read(shape("8", "[20, 27, 34, 43, 49]"), g, none) && g.draft.layers == 5 && g.draft.taps.size() == 5 && none.empty(), "the drafter's shape is read");
+        check(!read(shape("24", "[20, 27, 34, 43, 49]"), h, why) && h.draft.layers == 0 && !why.empty(), "a block of 24 is not run, and said");
+        why.clear();
+        check(!read(shape("8", "[20, 52]"), k, why) && k.draft.layers == 0 && !why.empty(), "a tapped layer outside the model is not run, and said");
     }
 
     const model::KvFormats kf = a->kv_formats();
