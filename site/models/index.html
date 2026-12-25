@@ -156,7 +156,7 @@
       <div>
         <h3>Power and CPU</h3>
         <p>The GPU drew @@GPU_WATTS@@&nbsp;W while Qwen4 wrote.</p>
-        <p>Writing keeps less than one CPU core busy, and about @@M5_CORES@@&nbsp;cores with Mistral&nbsp;5.</p>
+        <p>Writing keeps less than one CPU core busy, and @@M5_CORES@@&nbsp;cores with Mistral&nbsp;5.</p>
       </div>
     </div>
     <p class="after"><a class="link" href="../#speed">Watch these speeds in the replay</a></p>
@@ -311,7 +311,7 @@
             <div><dt>About 8,500&nbsp;tokens</dt><dd>First question <b style="--v:@@M5_FIRST_8400|max@@">@@M5_FIRST_8400@@&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:@@M5_SECOND_8400|max@@">@@M5_SECOND_8400@@&nbsp;s</b></dd></div>
             <div><dt>About 57,000&nbsp;tokens</dt><dd>First question <b style="--v:@@M5_FIRST_57000|max@@">@@M5_FIRST_57000@@&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:@@M5_SECOND_57000|max@@">@@M5_SECOND_57000@@&nbsp;s</b></dd></div>
           </dl>
-          <figcaption>Time until the first word. The second question was short. With more than about 64&nbsp;tokens it takes about 3&nbsp;s.</figcaption>
+          <figcaption>Time until the first word. The second question was short. With more than about 64&nbsp;tokens it took about 3&nbsp;s during development.</figcaption>
         </figure>
         <h3>How it behaves</h3>
         <p>The model is larger than the laptop's memory. More than half of its experts are in GPU memory while it writes; the GPU reads the others from RAM and the SSD. That leaves Windows and other GPU programs little free memory, so close large programs first. A minute after the last request a part of the GPU's memory is free again.</p>
@@ -360,7 +360,7 @@
         </figure>
         <h3>How it behaves</h3>
         <p>With thinking turned off, this model makes up the results of tools instead of calling them. So Emerald keeps thinking on when a request offers tools, whatever the request says. With <code>max_tokens</code> below 128 a short ready-made thought takes its place, so that the call still fits.</p>
-        <p>A small helper model, made by leventct, proposes up to seven tokens at a time, and Cascade-3 checks them, so the text stays the same. Against the same build without it, new code came at 128 to 129&nbsp;tok/s instead of 86 to 87 and an essay at 83 to 85 instead of 77. Returned files are as fast as before. Questions about a document came up to 3% slower, and four different requests at once 1 to 2%, because the helper proposes nothing while several run. It takes about 0.7&nbsp;GiB of GPU memory. The installer downloads it (1.06&nbsp;GB) from <a class="link" href="../known-issues/#cascade3-helper">its author's page</a>; without it Cascade-3 works too.</p>
+        <p>A small helper model, made by leventct, proposes up to seven tokens at a time, and Cascade-3 checks them, so the text stays the same. Against the same build without it, new code came at 128 to 129&nbsp;tok/s instead of 86 to 87 and an essay at 83 to 85 instead of 77. A returned Python file came 3 to 5% slower, questions about a document up to 3%, and four different requests at once 1 to 2%, because the helper proposes nothing while several run. It takes about 0.7&nbsp;GiB of GPU memory. The installer downloads it (1.06&nbsp;GB) from <a class="link" href="../known-issues/#cascade3-helper">its author's page</a>; without it Cascade-3 works too.</p>
         <p>While one request returns a file, three replies beside it ran at 33 to 35&nbsp;tok/s each instead of 44 to 46 during development, and the file <a class="link" href="../known-issues/#cascade3-copy">takes about twice as long</a> as alone.</p>
         <h3>What the installer sets</h3>
         <dl class="sets">

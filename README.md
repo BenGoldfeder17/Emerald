@@ -27,12 +27,12 @@ after `0.11.0`). 1.2.0 stood on Basalt `0.10.0`. What is new
 ([details](#known-issues-worked-off-130)):
 
 - **27 of the 55 known issues of 1.2.0 are gone**, and most of the others got smaller.
-- **Mistral 5 Nano answers sooner and writes faster:** the first word about new text of 600 to 1,000 tokens comes after about @@M5_FIRST_620@@ seconds instead of 8 to 14, and it
-  writes with about @@M5_CORES@@ CPU cores instead of 12.
+- **Mistral 5 Nano answers sooner and writes faster:** the first word about new text of 600 to 1,000 tokens comes after about @@M5_FIRST_620@@ seconds instead of @@M5_FIRST_620_OLD@@, an essay
+  at @@M5_ESSAY@@ tok/s instead of @@M5_ESSAY_OLD@@, and writing keeps @@M5_CORES@@ CPU cores busy instead of about @@M5_CORES_OLD@@.
 - **Lists and tables come faster.** Where a reply follows a regular pattern, such as the rows of a long JSON list, Emerald proposes the
   next rows and the model checks many tokens in one pass: @@QWEN4_STRUCT@@ tok/s on Qwen4 instead of @@QWEN4_STRUCT_OLD@@, on a test made for this.
-- **New text comes faster on three models:** new code at @@QWEN4_CODE@@ tok/s on Qwen4 (1.2.0: @@QWEN4_CODE_OLD@@), @@M5_CODE@@ on Mistral 5 (@@M5_CODE_OLD@@) and
-  @@C3_CODE@@ on Cascade-3 (@@C3_CODE_OLD@@), which now has a small helper model.
+- **New text comes faster on all five models:** new code at @@QWEN4_CODE@@ tok/s on Qwen4 (1.2.0: @@QWEN4_CODE_OLD@@), @@C3_CODE@@ on Cascade-3 (@@C3_CODE_OLD@@), which now has a small helper
+  model, @@MUSE_CODE@@ on Muse (@@MUSE_CODE_OLD@@) and @@M5_CODE@@ on Mistral 5 (@@M5_CODE_OLD@@).
 - **Settings can be changed on Emerald's web page**, by hand or by asking its assistant.
 - **Qwen4 finds a document again** when a new chat asks about it (after a first question of up to about 2,000 tokens), and it leaves
   Windows more memory after a start.
@@ -74,9 +74,10 @@ Temperature 0. Thinking was turned off in the request, on Muse set to `low`; Mis
 | **Cascade-3 30B A3B** | @@C3_READY@@ s | @@C3_GPU_MIB@@ MiB | @@C3_ESSAY@@ tok/s | @@C3_CODE@@ tok/s | @@C3_PY@@ / @@C3_CPP@@ tok/s | @@C3_COLD@@ s | @@C3_FOUR@@ tok/s |
 
 - **Ready:** from the start to the first request, from the second start on. The first start after the installation took 20 s with Qwen4.
+  Muse's two starts took 8.6 and 16.5 s, so its mean says little.
 - **GPU memory** is what the model needs after the start. The two Qwen4 also keep their lookup table in GPU memory that is free,
   so `nvidia-smi` shows up to 10.7 GiB more. Mistral 5 uses up to @@M5_GPU_WRITING@@ MiB while it writes; a minute after the last request it is
-  back at about @@M5_GPU_IDLE@@.
+  back at @@M5_GPU_IDLE@@.
 - **File rewrite:** a file of about 200 lines returned with three one-line edits. All but Cascade-3 returned exactly that file.
   **Cascade-3 did not:** in the Python file it also changed a line nobody asked about, and in the C++ file it left out two of the three
   edits and changed a comment. It does the same without prompt lookup, and NVIDIA's original model goes wrong at the same places.
@@ -89,6 +90,8 @@ Against 1.2.0, on the same laptop, the mean of two runs each where nothing else 
 |---|---:|---:|
 | Qwen4, essay / new code | @@QWEN4_ESSAY_OLD@@ / @@QWEN4_CODE_OLD@@ tok/s | @@QWEN4_ESSAY@@ / @@QWEN4_CODE@@ tok/s |
 | Qwen4, file rewrite (Python / C++) | @@QWEN4_PY_OLD@@ / @@QWEN4_CPP_OLD@@ tok/s | @@QWEN4_PY@@ / @@QWEN4_CPP@@ tok/s |
+| Qwen4 abliterated, essay / new code | @@ABL_ESSAY_OLD@@ / @@ABL_CODE_OLD@@ tok/s | @@ABL_ESSAY@@ / @@ABL_CODE@@ tok/s |
+| Qwen4 abliterated, file rewrite (Python / C++) | @@ABL_PY_OLD@@ / @@ABL_CPP_OLD@@ tok/s | @@ABL_PY@@ / @@ABL_CPP@@ tok/s |
 | Muse, essay / new code | @@MUSE_ESSAY_OLD@@ / @@MUSE_CODE_OLD@@ tok/s | @@MUSE_ESSAY@@ / @@MUSE_CODE@@ tok/s |
 | Muse, file rewrite (Python / C++) | @@MUSE_PY_OLD@@ / @@MUSE_CPP_OLD@@ tok/s | @@MUSE_PY@@ / @@MUSE_CPP@@ tok/s |
 | Mistral 5, essay / new code | @@M5_ESSAY_OLD@@ / @@M5_CODE_OLD@@ tok/s | @@M5_ESSAY@@ / @@M5_CODE@@ tok/s |
@@ -98,19 +101,29 @@ Against 1.2.0, on the same laptop, the mean of two runs each where nothing else 
 | Mistral 5, first word about new text of about 650 tokens | @@M5_FIRST_620_OLD@@ s | @@M5_FIRST_620@@ s |
 | Mistral 5, first word about a new document of about 8,500 tokens | @@M5_FIRST_8400_OLD@@ s | @@M5_FIRST_8400@@ s |
 | Mistral 5, first word about a new picture of 1,024 x 640 | 15.8 to 16.3 s | @@M5_PICTURE_SMALL@@ s |
-| Mistral 5, CPU cores while it writes | 12 | @@M5_CORES@@ |
+| Mistral 5, second question about a document of about 8,400 tokens, in a new chat | @@M5_SECOND_NEW_CHAT_OLD@@ s | @@M5_SECOND_NEW_CHAT@@ s |
+| Mistral 5, CPU cores while it writes | about @@M5_CORES_OLD@@ | @@M5_CORES@@ |
 | Qwen4, second question about a document of about 8,400 tokens, in a new chat | @@QWEN4_SECOND_OLD@@ s | @@QWEN4_SECOND@@ s |
 | Qwen4, first word about a new document of 8,843 tokens | @@QWEN4_COLD_OLD@@ s | @@QWEN4_COLD@@ s |
-| Qwen4, from the start to ready | @@QWEN4_READY_OLD@@ s | @@QWEN4_READY@@ s |
+| Qwen4, first word about a new document of 70,415 tokens (slower) | @@QWEN4_LONG_70K_OLD@@ s | @@QWEN4_LONG_70K@@ s |
+| Qwen4, from the start to ready | @@QWEN4_READY_RANGE_OLD@@ s | @@QWEN4_READY_RANGE@@ s |
+| Cascade-3, from the start to ready (slower) | 7.3 to 7.8 s | 8.4 to 8.8 s |
 | Qwen4, free RAM of Windows after the start | @@QWEN4_FREE_RAM_OLD@@ GiB | @@QWEN4_FREE_RAM@@ GiB |
 | Muse, first word about a new document of 190,372 tokens (one run each) | 146.6 s | @@MUSE_190K@@ s |
+
+The two runs of 1.2.0 lay apart on Qwen4: the essay came at 95 and at 114 tok/s, new code at 208 and at 235. Those of 1.3.0 were within 4%.
+
+Slower than with 1.2.0 are the first read of about 70,000 new tokens on Qwen4, and on Cascade-3 returned files and the start, mostly because of its helper
+model, which also takes about 0.7 GiB more GPU memory. Mistral 5 holds about 2.5 GiB more GPU memory than with 1.2.0.
 
 Regular text, tok/s: the test `struct` of `basalt-bench`, a long JSON list with rows of one form, at temperature 0 and alone on the machine:
 
 | | Qwen4 | Qwen4 abliterated | Muse | Mistral 5 | Cascade-3 |
 |---|---:|---:|---:|---:|---:|
-| 1.2.0 | @@QWEN4_STRUCT_OLD@@ | @@ABL_STRUCT_OLD@@ | @@MUSE_STRUCT_OLD@@ | @@M5_STRUCT_OLD@@ | @@C3_STRUCT_OLD@@ |
+| 1.2.0 | @@QWEN4_STRUCT_OLD@@ | @@ABL_STRUCT_OLD@@ | @@MUSE_STRUCT_OLD@@ | @@M5_STRUCT_OLD@@ | @@C3_STRUCT_OLD@@ (*) |
 | 1.3.0 | @@QWEN4_STRUCT@@ | @@ABL_STRUCT@@ | @@MUSE_STRUCT@@ | @@M5_STRUCT@@ | @@C3_STRUCT@@ |
+
+(*) 1.2.0's engine under the `basalt-bench` of 1.3.0, because the one of 1.2.0 cannot run this model; one run each for Cascade-3.
 
 This is the best case. A table returned with one column changed, or a document in regular sections, gained 3 to 4% on Qwen4 during development, and
 essays gain nothing from it.
@@ -138,7 +151,7 @@ figure moves by about 10%. `struct` does not compare across 1.3.0: it now measur
 | | |
 |---|---|
 | Works | Five tested models on four engines (`-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh`): **Qwen4-35B-A3B** and **Qwen4-35B-A3B abliterated (`SC117`)** (34.4 GB each), **Muse Glimmer 1.5 30B** (19.3 GB), **Mistral 5 Nano Preview** (59.2 GB) and **Nemotron-Labs Cascade-3 30B A3B** (@@C3_DISK@@ GB, converted from 63.2 GB of BF16), one or several behind `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache, image input on all but Cascade-3, video input on the two Qwen4 and Muse, and optional **DeskDive `v0.4.1`** desktop control with the two Qwen4, Muse and Mistral 5. |
-| Changed in 1.3.0 | **Known issues:** 27 of the 55 entries of 1.2.0 are gone. **Mistral 5:** new text, pictures and long system prompts are read much faster, the GPU computes every expert, and other replies go on while a prompt is read. **Qwen4:** a new chat goes on from a point near the end of a document it has read, the lookup table uses GPU memory that is free, replies no longer stand still for more than a second while a prompt is read, and the two variants share one table copy. **Basalt:** its state of 24 December 2026, with faster regular text, saved memory where chats share a start, readers for more of a PDF, Word or Excel file, and a configuration editor. **New text** is faster on Qwen4, Mistral 5 and Cascade-3. **Muse:** "thinking off" is off, server and command line give the same text, long documents are read faster. **All models:** a limit on thinking falls on the same token each time, the schema of a JSON format is shown to the model, a system message in the middle of a chat keeps its role. **Memory:** RAM for restart points and pictures is taken when it is needed. **Installer:** checks before the download, proxies, certificates, video, port, idle time. [Details](#known-issues-worked-off-130). |
+| Changed in 1.3.0 | **Known issues:** 27 of the 55 entries of 1.2.0 are gone. **Mistral 5:** new text, pictures and long system prompts are read much faster, the GPU computes every expert, and other replies go on while a prompt is read. **Qwen4:** a new chat goes on from a point near the end of a document it has read, the lookup table uses GPU memory that is free, replies no longer stand still for more than a second while a prompt is read, and the two variants share one table copy. **Basalt:** its state of 24 December 2026, with faster regular text, saved memory where chats share a start, readers for more of a PDF, Word or Excel file, and a configuration editor. **New text** is faster on all five models. **Muse:** "thinking off" is off, server and command line give the same text, long documents are read faster. **All models:** a limit on thinking falls on the same token each time, the schema of a JSON format is shown to the model, a system message in the middle of a chat keeps its role. **Memory:** RAM for restart points and pictures is taken when it is needed. **Installer:** checks before the download, proxies, certificates, video, port, idle time. [Details](#known-issues-worked-off-130). |
 | Tested on ARM64 | 1.3.0, on a 64 GB HP OmniBook X 14 (@@MEASURE_DATE@@): @@TESTED_MODELS@@ Text at temperature 0 against 1.2.0, on Qwen4, its abliterated variant and Cascade-3: the same in @@TEXT_SAME@@ requests; the others are held to a JSON schema, which the models now read. With the CPU kept busy, requests at once gave the text each gives alone on @@TEXT_BUSY@@. Server tests: @@PYTEST_SERVE@@ passed, 0 failed; tests of the tools: @@PYTEST_TOOLS@@ passed, 0 failed; C++ tests: @@CTEST@@; installer: @@INSTALLER_CHECKS@@ checks. Video input on Qwen4 and Muse with FFmpeg 9.1: 8 of 8 questions about clips of 12 and 60 seconds right on each. |
 | Changed in 1.2.0 | **One installer** for all models, **four engines** on Basalt `0.10.0` and several models behind one server, `--ple-file auto` for Qwen4's table on the SSD, prompt lookup on Cascade-3, 1M context for Qwen4 and Muse with fast copying, `basalt config check` reads the model files. [Details](#multi-model-installer-deskdive-and-new-engines-120). |
 | Changed in 1.1.0 (not published on its own) | **One-step installer.** **64-row lookup windows** (`"spec": 64`, on in the Qwen4 and Muse presets since 1.2.0): a file returned with a few edits decodes at 823–874 tok/s against 346–355 at the default, with the same text. **`--ple-io auto`** places the n-gram table by what the conversations can take. **Fixes:** two engine exits in 1.0.0 with `"spec"` above 8 on a server for several requests, a repeated answer under `--drift-guard`, and long idle conversations pushing experts into RAM that is not there. [Measurements](#64-row-windows-table-placement-and-fixes-110). |
@@ -544,18 +557,16 @@ Figures marked "during development" come from the builds of the single changes, 
 - Experts that are not in GPU memory are read from the SSD directly into page-locked memory, neighbours as one read, and a
   prompt of up to 4,096 tokens reads only the experts it needs. System prompt, pictures and question share one pass. The times
   are in the [table above](#speed-on-the-n1x). A question about a document that was read before starts after @@M5_SECOND@@ s
-  when it is short (under 64 tokens), else after about 3.
-- The GPU computes the experts that lie in Windows' memory, so writing takes about @@M5_CORES@@ CPU cores instead of 12, and an
+  when it is short (under 64 tokens); a longer one took about 3 s during development.
+- The GPU computes the experts that lie in Windows' memory, so writing takes @@M5_CORES@@ CPU cores instead of about @@M5_CORES_OLD@@, and an
   expert that changes its place no longer changes the text. A chat that is continued, or a second question about a document, can
   still be worded differently than a read from the start ([details](docs/known-issues.md#mistral5-repeat)).
 - Other replies go on writing while a prompt is read: beside a 62,020-token prompt the longest pause of two replies was 0.7
-  to 0.8 s, and 10.1 before this change; that prompt's own answer began after 44 to 54 s.
-
+  to 0.8 s, and 10.1 before this change; that prompt's own answer began after 44 to 54 s (during development).
 - While Mistral 5 writes, the GPU memory that a prompt would need holds experts that otherwise come from the SSD, and an expert is no longer
-  kept twice. Against a build without this, new text came about a fifth to a quarter faster during development, returned files more than half,
-  and a second question about a document in half the time. A prompt, a picture or a growing chat gets the memory back, and so do other
-  programs; a minute after the last request it is free as before. The text was the same in all 13 test requests.
-- What it costs: from about 16,000 new tokens on the first word came 1 to 3% later than without it. A program that takes 4.5 GB of GPU
+  kept twice. Much of the gain in writing speed [against 1.2.0](#speed-on-the-n1x) comes from this. A prompt, a picture or a growing chat gets the memory back, and so do other
+  programs; a minute after the last request it is free again. In 13 of 13 test requests the text was the same as in a build without this.
+- What it costs: from about 16,000 new tokens on the first word came 1 to 3% later than in a build without it, still sooner than with 1.2.0. A program that takes 4.5 GB of GPU
   memory within a minute of the last request pushed about 1.8 GiB into Windows' RAM until that program ended, and one time 3 s passed inside a
   request until the memory was free. In the same test, with another program holding 6,500 MiB of the GPU's memory, Mistral 5 answered three requests that the build
   without this refused.
@@ -563,8 +574,8 @@ Figures marked "during development" come from the builds of the single changes, 
 
 **Qwen4-35B-A3B**
 - The last step of every token, the output head, is read through a small copy first (2 bits a weight, 131 MB of GPU memory and 4 MB of buffers).
-  Only the few words that can still win are then calculated exactly. During development ordinary text came about a tenth faster, returned
-  files 3 to 4%, and four different requests at once 3 to 5% (single runs). The text was the same in every comparison. How far the copy can be
+  Only the few words that can still win are then calculated exactly. During development, against the same build without the copy, ordinary
+  text came about a tenth faster, returned files 3 to 4%, and four different requests at once 3 to 5% (single runs). The text was the same in every comparison. How far the copy can be
   off was measured, not proven ([precision](docs/precision/qwen4-35b-a3b.md#the-output-heads-2-bit-copy)).
 - A new chat about the same document goes on from a state saved near the end of the first message. This works for messages of
   2,048 tokens or more, when the first question after the document was shorter than about 2,000 tokens (about 240 in a message
@@ -588,7 +599,7 @@ Figures marked "during development" come from the builds of the single changes, 
 **Cascade-3**
 - A small helper model proposes up to seven tokens at a time, and Cascade-3 checks them, so the text stays the same. Against the same build without
   it, two runs each: new code at 128 to 129 tok/s instead of 86 to 87, an essay at 83 to 85 instead of 77, a conversation at 93 to 97 instead of
-  83, and a tool call of 55 to 63 tokens in 0.53 to 0.56 s instead of 0.81 to 0.95. Returned files come as fast as before. Slightly slower are
+  83, and a tool call of 55 to 63 tokens in 0.53 to 0.56 s instead of 0.81 to 0.95. Slightly slower are returned Python files (3 to 5%, C++ files about level),
   questions about a document (90 to 93 instead of 93) and four different requests at once (117 to 119 instead of 120 together): while several
   run, the helper proposes nothing ([table](docs/models/nemotronh.md#drafter)).
 - The helper is by [leventct](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2). The
@@ -614,8 +625,8 @@ Figures marked "during development" come from the builds of the single changes, 
 - A long chat with a short new message is answered before a new long prompt. A reply paused for a read of more than five minutes no
   longer ends the engine. A saved conversation is no longer thrown away because GPU memory is full.
 - With two models in use, a few short requests for the loaded one go first, so that not every request costs a change.
-- RAM for restart points and for reading pictures is taken when it is first needed: after a start Windows has about 2.8 GiB more
-  with Qwen4, 1.1 with Muse and Cascade-3 and 0.7 with Mistral 5.
+- RAM for restart points and for reading pictures is taken when it is first needed: after a start Windows has about 2.3 GiB more
+  than with 1.2.0 on Qwen4, 2.7 on its abliterated variant, 1.2 on Cascade-3 and 0.7 on Muse. On Mistral 5 the runs differed too much to say.
   In exchange the first picture after a start takes 0.3 s longer on Qwen4 and 0.6 s on Muse.
 - When Windows refuses memory for a saved conversation or a picture, Emerald goes on without it.
 
