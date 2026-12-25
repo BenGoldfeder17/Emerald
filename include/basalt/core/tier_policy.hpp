@@ -666,27 +666,29 @@ inline bool beside_in_part(uint64_t segment, int main_homes, bool second_card, b
     return segment > 0 && main_homes > 0 && !second_card && !frozen && !per_expert && !direct && vmm;
 }
 
-/// The driver charges the slots' memory to the commit limit (Windows: RAM plus page file). Rows open only while this much of it
-/// stays free, with what the page file may still grow by (`commit_room`): what the caches, parked conversations and pictures of a
-/// start still take. Below kBesideCommitShort rows close until kBesideCommitBack are free.
+/// The driver charges the slots' memory to the commit limit (Windows: RAM plus page file). The first `least` rows, what a tier whose slots
+/// close as a whole holds, are not held back by it. Those past them open only while kBesideCommitKeep of it stay free afterwards, with what
+/// the page file may still grow by (`commit_room`): what the caches, parked conversations and pictures of a start still take. Below
+/// kBesideCommitShort they close until kBesideCommitBack are free: 4 GiB lie between the two, so rows do not close and open in turn.
 inline constexpr uint64_t kBesideCommitKeep = 10ull << 30, kBesideCommitBack = 8ull << 30, kBesideCommitShort = 6ull << 30;
 
-/// The rows of `row_bytes` that may open beside `open` ones: what fits above `keep` in the card's free memory, and of those past the
-/// first `least` (what a tier without slots that close in part holds) only as many as the commit charge allows.
+/// The rows of `row_bytes` that may open beside `open` ones, `most` in all: what fits above `keep` in the card's free memory, as far as the
+/// commit charge allows.
 inline int64_t beside_rows(uint64_t free_bytes, uint64_t keep, uint64_t commit_room, uint64_t row_bytes, int64_t open, int64_t least, int64_t most) {
     if (row_bytes == 0 || open >= most) return 0;
     const int64_t fits = slots_beside(free_bytes, keep, row_bytes, most - open);
-    int64_t allowed = slots_beside(commit_room, kBesideCommitKeep, row_bytes, most - open);
-    if (commit_room >= kBesideCommitBack) allowed = std::max(allowed, std::min(least, most) - open);
-    return std::max<int64_t>(0, std::min(fits, allowed));
+    // (the first rows are charged too, so those past them come out of what is left)
+    const int64_t charged = slots_beside(commit_room, kBesideCommitKeep, row_bytes, most - open);
+    return std::max<int64_t>(0, std::min(fits, std::max(charged, std::min(least, most) - open)));
 }
 
-/// The bytes the slots beside the homes owe while the model writes: the card's free memory back to `floor` + `keep` once a quarter of
-/// `keep` is gone (another program's, the caches'), and the commit charge back to kBesideCommitBack.
-inline uint64_t beside_owed(uint64_t free_bytes, uint64_t floor, uint64_t keep, uint64_t commit_room) {
-    const uint64_t want = floor + keep;
+/// The bytes the slots beside the homes owe other programs: the card's free memory back to `floor` + `keep` once a quarter of `keep` is
+/// gone, and the commit charge back to kBesideCommitBack. Only the rows past the first `least` pay: those hold the room the next request's
+/// cells and prompt need, which would be refused if another program had it.
+inline uint64_t beside_owed(uint64_t free_bytes, uint64_t floor, uint64_t keep, uint64_t commit_room, uint64_t row_bytes, int64_t open, int64_t least) {
+    const uint64_t want = floor + keep, past = open > least ? (uint64_t) (open - least) * row_bytes : 0;
     const uint64_t card = free_bytes + keep / 4 < want ? want - free_bytes : 0;
-    return std::max(card, commit_room < kBesideCommitShort ? kBesideCommitBack - commit_room : 0);
+    return std::min(past, std::max(card, commit_room < kBesideCommitShort ? kBesideCommitBack - commit_room : 0));
 }
 
 /// The rows of slots to close (one slot of every layer each, `row_bytes`) so that `short_bytes` more are free, when the prompt that

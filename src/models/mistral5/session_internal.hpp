@@ -235,6 +235,7 @@ public:
     uint64_t prompt_room_wanted(int64_t tokens) override;
     void kv_trim(int64_t positions) override;
     void kv_room_take() override;
+    bool yield_idle() override;
     std::string kv_pool_line() const override;
     int kv_fits_after(int64_t positions, const ModelSession& freed) override;
     std::vector<CardKv> kv_by_card() const override;
@@ -334,6 +335,7 @@ private:
     /// pool or the card is short (nothing changed).
     bool ensure(int64_t positions, bool& refused, std::string& err);
     bool yield_room(std::string& err);
+    bool close_beside(uint64_t bytes, std::string& err);
     model::Result ensured(int64_t positions);
     /// The device bytes a window leaves free inside another session's read (half the reserve).
     uint64_t aside_floor() const;

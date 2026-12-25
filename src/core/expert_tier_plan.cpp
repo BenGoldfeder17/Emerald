@@ -942,14 +942,22 @@ bool ExpertTier::replan(int64_t mib, std::string& err) {
 
 void ExpertTier::grow_start() {
     if (ext_n_ < 1 || per_layer_ >= n_expert_ || !cache_.valid() || !base_ready()) return;
-    if (elastic() && ext_.valid() && ext_most_ >= ext_n_) {   // the slots a prompt or the caches closed, as many as fit now
+    if (elastic() && ext_.valid() && (ext_per_layer_ > 0 || ext_most_ >= ext_n_)) {   // the slots a prompt or the caches closed, as many as fit now
         if (extend_beside()) restore_enqueue(true);
         return;
     }
     if (ext_per_layer_ > 0) return;
     set_ext_layers();
     if (elastic() && beside_.layers.empty()) return;
-    const int64_t n = ext_n_;
+    int64_t n = ext_n_;
+    if (elastic()) {   // short of commit charge the address range is opened for fewer; once all are closed it is opened anew
+        uint64_t free_b = 0, total_b = 0;
+        std::string why;
+        ext_.close();
+        if (!core::device_memory(-1, free_b, total_b, why)) return;
+        n = beside_fits(free_b);
+        if (n < 1) return;
+    }
     std::vector<int64_t> slot_bytes;
     std::vector<uint64_t> caps;
     bool any_tiered = false;

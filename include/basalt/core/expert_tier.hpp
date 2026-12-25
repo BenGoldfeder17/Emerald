@@ -322,6 +322,8 @@ public:
     /// The bytes the slots beside the homes owe with `free_bytes` free on the card (core::policy::beside_owed): another program took
     /// memory, the caches grew, or the commit charge is short. Reads the commit charge, so not for every window. 0 without elastic().
     uint64_t beside_owed(uint64_t free_bytes) const;
+    /// The bytes of the rows past those a tier that closes them whole would hold: all that beside_owed can ask for.
+    uint64_t beside_past() const { return elastic() && ext_per_layer_ > ext_least_ ? (uint64_t) (ext_per_layer_ - ext_least_) * ext_row_bytes() : 0; }
     /// Closes the fewest rows that hold `bytes`. False when none was open.
     bool give_beside(uint64_t bytes);
     /// Every RAM place's bytes against the pack (a test's, --exp m5_check_places=1): the places compared, or -1 with `err`.

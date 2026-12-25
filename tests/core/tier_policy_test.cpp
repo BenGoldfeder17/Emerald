@@ -236,15 +236,28 @@ int main() {
         const uint64_t G = 1ull << 30, row = 100ull << 20, none = ~uint64_t{0};
         CHECK(beside_rows(6 * G, G, none, row, 0, 20, 100) == 51 && beside_rows(6 * G, G, none, row, 40, 20, 100) == 51 && beside_rows(6 * G, G, none, row, 90, 20, 100) == 10);
         CHECK(beside_rows(6 * G, G, 12 * G, row, 0, 5, 100) == 20);    // 2 GiB of charge above what stays free
-        CHECK(beside_rows(6 * G, G, 9 * G, row, 0, 20, 100) == 20);    // the first 20 as before
-        CHECK(beside_rows(6 * G, G, 9 * G, row, 30, 20, 100) == 0);
-        CHECK(beside_rows(6 * G, G, 7 * G, row, 0, 20, 100) == 0);     // short of charge: none
+        for (const uint64_t charge : {9 * G, 7 * G, G, uint64_t{0}}) {   // however little there is: the first 20 as before, none past them
+            CHECK(beside_rows(6 * G, G, charge, row, 0, 20, 100) == 20 && beside_rows(6 * G, G, charge, row, 8, 20, 100) == 12);
+            CHECK(beside_rows(6 * G, G, charge, row, 20, 20, 100) == 0 && beside_rows(6 * G, G, charge, row, 30, 20, 100) == 0);
+        }
         CHECK(beside_rows(G / 2, G, none, row, 0, 20, 100) == 0 && beside_rows(6 * G, G, none, row, 100, 20, 100) == 0);
         // what they owe: nothing while the room and the charge are there; both are given back in full, not to the edge
         const uint64_t M = 1ull << 20;
-        CHECK(beside_owed(1700 * M, 1024 * M, 640 * M, none) == 0 && beside_owed(1504 * M, 1024 * M, 640 * M, none) == 0);
-        CHECK(beside_owed(1500 * M, 1024 * M, 640 * M, none) == 164 * M && beside_owed(0, 1024 * M, 640 * M, none) == 1664 * M);
-        CHECK(beside_owed(1700 * M, 1024 * M, 640 * M, 6 * G) == 0 && beside_owed(1700 * M, 1024 * M, 640 * M, 5 * G) == 3 * G);
+        const auto owed = [&](uint64_t free_b, uint64_t charge, int64_t open) { return beside_owed(free_b, 1024 * M, 640 * M, charge, row, open, 20); };
+        CHECK(owed(1700 * M, none, 60) == 0 && owed(1504 * M, none, 60) == 0);
+        CHECK(owed(1500 * M, none, 60) == 164 * M && owed(0, none, 60) == 1664 * M);
+        CHECK(owed(0, none, 23) == 3 * row && owed(0, none, 20) == 0 && owed(0, none, 5) == 0);   // the first 20 stay for the next request
+        CHECK(owed(1700 * M, 6 * G, 60) == 0 && owed(1700 * M, 5 * G, 60) == 3 * G);
+        CHECK(owed(1700 * M, 5 * G, 22) == 2 * row && owed(1700 * M, 0, 20) == 0);   // the first 20 stay
+        // rows that opened leave the closing limit alone, and rows that closed do not open again at once
+        for (uint64_t charge = 0; charge < 20 * G; charge += 256 * M) {
+            const int64_t open = beside_rows(8 * G, G, charge, row, 0, 20, 60);
+            const uint64_t after = charge > (uint64_t) open * row ? charge - (uint64_t) open * row : 0;
+            CHECK(open == 20 || after >= kBesideCommitShort + 2 * G);
+            CHECK(owed(1700 * M, after, open) == 0);
+            const uint64_t back = owed(1700 * M, charge, 60);
+            if (back > 0 && back < 40 * row) CHECK(beside_rows(8 * G, G, charge + back, row, 60 - (int64_t) (back / row) - 1, 20, 60) == 0);
+        }
     }
     // closing rows of slots: enough for the shortage and what the closed rows' experts add to it, never more than there are
     CHECK(rows_to_close(0, 100, 0, 10, 5) == 0);

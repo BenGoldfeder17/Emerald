@@ -140,7 +140,8 @@ int main() {
         }
         core::ExpertTier::Reserve res;
         res.homes = free_b - base_room;
-        res.beside_homes = res.beside_elastic = 0;
+        res.beside_homes = free_b - base_room - 8 * one_each;   // a tier that closes them whole would open about 8 of the 24
+        res.beside_elastic = 0;
         core::LoadPlan plan;
         CHECK(tier.open(res, h_rows, plan, err));
         core::Loader ld;
@@ -254,16 +255,24 @@ int main() {
         CHECK(tier.slots() == slots);
         for (int step = 420; step < 460; ++step) window(step, 6);
         verify(tier, p, n);
-        // the commit charge short: every row it asks for closes and none opens until there is enough again
+        // the commit charge short: the rows past those a tier that closes them whole would hold go back, and no others open
         CHECK(core::device_memory(-1, free_b, total_b, why));
         CHECK(tier.beside_owed(free_b) == 0);
         commit = core::policy::kBesideCommitShort - 1;
-        CHECK(tier.beside_owed(free_b) > core::policy::kBesideCommitBack - core::policy::kBesideCommitShort);
-        CHECK(tier.give_beside(3 * one_each) && tier.slots() < slots && tier.slots() >= slots - kLayers * (int64_t) (4 + granule / one_each + 1));
+        const uint64_t owed = tier.beside_owed(free_b);
+        CHECK(owed > 0 && owed % one_each == 0 && owed < (uint64_t) (slots / kLayers - kHomes) * one_each);
+        CHECK(tier.give_beside(owed));
         verify(tier, p, n);
-        const int64_t less = tier.slots();
         tier.grow();
-        CHECK(tier.slots() == less);
+        const int64_t first = tier.slots();
+        CHECK(first == slots - (int64_t) (owed / one_each) * kLayers && first > kLayers * kHomes);
+        CHECK(core::device_memory(-1, free_b, total_b, why) && tier.beside_owed(free_b) == 0);
+        commit = 0;   // and those stay whatever is left
+        CHECK(tier.beside_owed(free_b) == 0);
+        tier.shrink();
+        tier.grow();
+        CHECK(tier.slots() == first);
+        verify(tier, p, n);
         commit = ~uint64_t{0};
         tier.grow();
         CHECK(tier.slots() == slots);

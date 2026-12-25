@@ -94,8 +94,8 @@ public:
     uint64_t sweep_room(int64_t rows) const;
     /// What the card had room for when a read last began (Session::sweep_rows).
     int sweep_rows = kSweepRows;
-    /// When a session last looked at what the slots beside the homes owe (Session::yield_room).
-    std::chrono::steady_clock::time_point room_seen{};
+    /// When a session last looked at what the slots beside the homes owe (Session::yield_room), and when one last ran.
+    std::chrono::steady_clock::time_point room_seen{}, room_used = std::chrono::steady_clock::now();
     /// The rows a chunk of the open buffers takes.
     int chunk_rows() const { return rows_; }
     /// A pass: up to pass_cap() chunks of chunk_rows() rows, each with its own streams and rows (use), run block by

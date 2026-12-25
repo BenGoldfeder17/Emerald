@@ -811,6 +811,7 @@ public:
     static constexpr bool experts_lack_ram(uint64_t room_wanted, uint64_t ram_spare, bool ram_known) {
         return ram_known && room_wanted > ram_spare / 2;
     }
+    static constexpr int kIdleRoomMs = 500;        // how often a quiet engine asks the model for memory it can give back (yield_idle)
     static constexpr int kExpireCheckMs = 30000;   // how often a quiet engine looks for expired conversations
     /// the solo session's conversation while a request works in another slot (that request's, moved out of `live`)
     struct SoloBook {

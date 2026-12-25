@@ -41,24 +41,26 @@ int64_t ExpertTier::beside_mapped_rows() const {
 }
 
 int64_t ExpertTier::beside_fits(uint64_t free_bytes) const {
-    if (!elastic() || !ext_.valid() || beside_.layers.empty()) return 0;
+    if (!elastic() || beside_.layers.empty()) return 0;
     const uint64_t keep = free_floor_ + s_.beside_keep + s_.beside_segment;   // (the last segment ends past the last slot)
-    return core::policy::beside_rows(free_bytes, keep, commit_room(s_), ext_row_bytes(), ext_per_layer_, ext_least_, std::min(ext_n_, ext_most_));
+    return core::policy::beside_rows(free_bytes, keep, commit_room(s_), ext_row_bytes(), ext_per_layer_, ext_least_,
+                                     ext_per_layer_ > 0 ? std::min(ext_n_, ext_most_) : ext_n_);
 }
 
-// The rows the start opens in part: the caches' cells and the prompt's room are theirs, which the slots of a tier that closes them whole
-// (ext_least_) leave free. `modules`: what the kernels not loaded yet will take.
+// The rows the card has room for in part, whatever the commit charge is now (beside_fits asks it at each opening). The caches' cells and
+// the prompt's room are theirs, which the slots of a tier that closes them whole (ext_least_) leave free. `modules`: what the kernels not
+// loaded yet will take.
 int64_t ExpertTier::beside_plan(uint64_t free_bytes, uint64_t modules) {
     const uint64_t row = ext_row_bytes();
     ext_least_ = core::policy::grow_slots(free_bytes, reserve_ + modules, free_floor_, one_each_, per_layer_, n_expert_, cap_per_layer_);
-    const int64_t most = core::policy::grow_slots(free_bytes, 0, 0, row, per_layer_, n_expert_, cap_per_layer_);
     // (the last segment ends past the last slot)
     const uint64_t keep = free_floor_ + reserve_elastic_ + s_.beside_segment + s_.beside_keep + modules;
-    return core::policy::beside_rows(free_bytes, keep, commit_room(s_), row, 0, ext_least_, most);
+    return core::policy::grow_slots(free_bytes, keep, 0, row, per_layer_, n_expert_, cap_per_layer_);
 }
 
 uint64_t ExpertTier::beside_owed(uint64_t free_bytes) const {
-    return elastic() && ext_per_layer_ > 0 ? core::policy::beside_owed(free_bytes, free_floor_, s_.beside_keep, commit_room(s_)) : 0;
+    return elastic() && ext_per_layer_ > 0 ? core::policy::beside_owed(free_bytes, free_floor_, s_.beside_keep, commit_room(s_), ext_row_bytes(), ext_per_layer_, ext_least_)
+                                          : 0;
 }
 
 // Maps the rows that are free again, zeroed and empty. False when none came.
@@ -180,7 +182,7 @@ bool ExpertTier::yield_beside(uint64_t bytes, uint64_t per_slot) {
 
 bool ExpertTier::give_beside(uint64_t bytes) {
     if (!elastic() || ext_per_layer_ == 0) return false;
-    trim_beside(ext_per_layer_ - core::policy::rows_to_close(bytes, ext_row_bytes(), 0, (uint64_t) ext_.segment_bytes(), ext_per_layer_));
+    trim_beside(ext_per_layer_ - core::policy::rows_to_close(bytes, ext_row_bytes(), 0, 0, ext_per_layer_));
     std::string why;
     if (!core::settle_allocations(why)) basalt::log::warn(s_.area.c_str(), "VRAM expert tier: %s", why.c_str());
     return true;

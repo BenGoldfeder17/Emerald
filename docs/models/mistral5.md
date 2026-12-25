@@ -167,10 +167,12 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   read in one chunk, 45 for 8,500 tokens. The experts looked up most keep theirs, and the slots open again behind the read. The log says so:
   `keeps 27 of 54 slots a layer beside its homes`, `27 opened again`. The experts that the end of a prompt chose most and that only the SSD
   holds take the RAM places of those it chose less, so the answer finds them in memory; not while other requests write beside the read.
-  640 MiB beside `--vram-reserve-mib` stay free: another program can then take 1.5 GiB of the card before Windows' RAM gives any, and while
-  the model writes, what it took is free again within a quarter of a second. Windows charges the slots to RAM plus page file. They open only
-  while that leaves 10 GiB (the first 23 a layer: 8), and close when less than 6 GiB are left. With `--diag-tier-frozen`, a second card or a
-  GPU with memory of its own the copies are the RAM tier's, 23 a layer here, and close as a whole.
+  640 MiB beside `--vram-reserve-mib` stay free: another program can then take 1.5 GiB of the card before Windows' RAM gives any, and what
+  it took is free again within a quarter of a second while the model writes, half a second between requests. A minute after the last
+  request the slots close, and the next request opens them again. Windows charges them to RAM plus page file: they open only while that
+  leaves 10 GiB, and close when less than 6 GiB are left. The first 23 a layer do none of this. They close for the model's own needs
+  alone, so that the next request finds room beside other programs. With `--diag-tier-frozen`, a second card or a GPU with memory of
+  its own the copies are the RAM tier's, 23 a layer here, and close as a whole.
 - **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card
   two layers ahead of the products. Those only the pack holds are read around the file cache into 204 MiB of page-locked RAM first,
   neighbours in the file as one read, because Windows runs such reads of a mapped file one at a time (`core::BankReads`): 3.4 to

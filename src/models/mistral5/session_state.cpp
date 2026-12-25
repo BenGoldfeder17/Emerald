@@ -27,12 +27,24 @@ namespace {
 constexpr int kCellFormat = 0x4d35;   // a conversation image of this model's cells: the range's bytes as they lie
 }
 
-// What the slots beside the homes owe the machine goes back between two windows: another program took memory of the card, whose own
-// is all an integrated GPU has before it takes Windows' RAM, or the commit charge is short. Looked at four times a second.
+// The rows of slots beside the homes that hold `bytes` go back to the card, between two windows.
+bool Session::close_beside(uint64_t bytes, std::string& err) {
+    if (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) || cudaStreamSynchronize(stream_) != cudaSuccess) {
+        if (err.empty()) err = "the session stream failed";
+        return false;
+    }
+    if (!m_.tier()->give_beside(bytes)) return true;
+    m_.tier()->settle();
+    return m_.experts()->prompt_begin(stream_, err) && cudaStreamSynchronize(stream_) == cudaSuccess;
+}
+
+// What those slots owe the machine: another program took memory of the card, whose own is all an integrated GPU has before it takes
+// Windows' RAM, or the commit charge is short. Looked at four times a second.
 bool Session::yield_room(std::string& err) {
     core::ExpertTier* const tier = m_.tier();
-    if (!tier || !tier->elastic() || !tier->has_ext() || prompt_->aside || prompt_->began()) return true;
     const auto now = std::chrono::steady_clock::now();
+    prompt_->room_used = now;
+    if (!tier || !tier->elastic() || !tier->has_ext() || prompt_->aside || prompt_->began()) return true;
     if (now - prompt_->room_seen < std::chrono::milliseconds(250)) return true;
     prompt_->room_seen = now;
     size_t free_b = 0, total_b = 0;
@@ -41,14 +53,29 @@ bool Session::yield_room(std::string& err) {
         return true;
     }
     const uint64_t owed = tier->beside_owed(free_b);
-    if (owed == 0) return true;
-    if (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) || cudaStreamSynchronize(stream_) != cudaSuccess) {
-        if (err.empty()) err = "the session stream failed";
+    return owed == 0 || close_beside(owed, err);
+}
+
+// The same without a request. After a minute all the rows close that can (ExpertTier::beside_past): what a program started then takes at
+// once would come out of Windows' RAM before any look at it. The next request opens them again (kv_room_take).
+bool Session::yield_idle() {
+    constexpr auto kIdle = std::chrono::seconds(60);
+    core::ExpertTier* const tier = m_.tier();
+    if (m_.tp2() || !tier || tier->beside_past() == 0) return false;
+    if (prompt_->aside || prompt_->began()) return true;
+    const core::OnDevice on(m_.device());
+    size_t free_b = 0, total_b = 0;
+    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return true;
+    }
+    const uint64_t owed = std::chrono::steady_clock::now() - prompt_->room_used >= kIdle ? tier->beside_past() : tier->beside_owed(free_b);
+    std::string err;
+    if (owed > 0 && !close_beside(owed, err)) {
+        basalt::log::warn("basalt mistral5", "the slots beside the homes stay as they are: %s", err.c_str());
         return false;
     }
-    if (!tier->give_beside(owed)) return true;
-    tier->settle();
-    return m_.experts()->prompt_begin(stream_, err) && cudaStreamSynchronize(stream_) == cudaSuccess;
+    return tier->beside_past() > 0;
 }
 
 bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
