@@ -22,8 +22,9 @@ struct Card {
     uint64_t lendable = 0;       // a copies-only tier's arena (0: homes)
     uint64_t lent = 0;
     bool open = true;            // the grown slots
+    uint64_t row = 0;            // != 0: they close row by row
     bool in_read = false;        // inside another session's read
-    int closed = 0, taken_back = 0, parked = 0;
+    int closed = 0, yielded = 0, taken_back = 0, parked = 0;
     bool took_reserve = false, parked_after_reserve = false;
 
     uint64_t free_floor() const { return floor; }
@@ -31,12 +32,19 @@ struct Card {
     bool aside() const { return in_read; }
     uint64_t aside_floor() const { return floor / 2; }
     uint64_t copies() const { return 0; }
+    bool in_part() const { return row > 0; }
+    uint64_t beside() const { return row > 0 ? grown : 0; }
+    bool yield() {
+        if (grown == 0) return false;
+        for (; free < step + floor && grown > 0; ++yielded) grown -= row, free += row;
+        return true;
+    }
     bool frozen() const { return false; }
     bool has_homes() const { return lendable == 0; }
     bool partial_lend() const { return lendable > 0; }
     bool back(uint64_t keep_free) {
         if (free < step + keep_free) return false;
-        if (!in_read && prompt > 0 && keep_free < floor + prompt) took_reserve = true;
+        if (!in_read && prompt > 0 && keep_free + beside() < floor + prompt) took_reserve = true;
         free -= step;
         return true;
     }
@@ -45,6 +53,7 @@ struct Card {
     bool close_prompt() { return true; }
     void shrink() {
         if (open) free += grown, open = false, ++closed;
+        if (row) grown = 0;
     }
     bool lend(uint64_t beside) {
         const uint64_t most = lendable - lent, want = step + beside < most ? step + beside : most;
@@ -205,6 +214,28 @@ int main() {
         CHECK(c.closed == 1);
         CHECK(!c.grow());   // 1 MiB above the floor
         CHECK(c.free >= c.floor);
+    }
+
+    // Slots that close row by row and hold the prompt's room: the reply takes one row after the other and none more than it needs. The
+    // idle conversation leaves before the reserve is touched; then the last slots and the free memory go to the reply.
+    {
+        Card c;
+        c.row = 88 * kMiB;
+        c.grown = 45 * c.row;   // 3,960 MiB, the reserve is 3,673
+        c.free = c.floor + 64 * kMiB;
+        c.idle = 600 * kMiB;
+        const uint64_t total = c.free - c.floor + c.grown;
+        for (int i = 0; i < 100; ++i) CHECK(c.grow());
+        CHECK(c.closed == 0 && c.yielded == 2);
+        for (uint64_t i = 100; i < (total - c.prompt) / c.step; ++i) CHECK(c.grow());
+        CHECK(c.closed == 0 && c.parked == 0 && !c.took_reserve);
+        CHECK(c.free < c.floor + 2 * c.row);
+        for (int i = 0; i < 300; ++i) CHECK(c.grow());
+        CHECK(c.parked == 1 && !c.took_reserve);
+        while (c.grow()) {}
+        CHECK(c.took_reserve && !c.parked_after_reserve);
+        CHECK(c.grown == 0 && c.free >= c.floor && c.free < c.floor + c.step);
+        CHECK(c.taken_back == 0);
     }
 
     // Inside another session's read: down to the lower floor, and then refused with nothing closed or lent.

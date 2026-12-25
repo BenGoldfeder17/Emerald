@@ -191,6 +191,37 @@ int main() {
         CHECK(pick_ram_place(none, st, card, 3, nullptr, 0) == -1);
     }
 
+    // closing rows of slots: enough for the shortage and what the closed rows' experts add to it, never more than there are
+    CHECK(rows_to_close(0, 100, 0, 10, 5) == 0);
+    CHECK(rows_to_close(1, 100, 0, 0, 5) == 1);
+    CHECK(rows_to_close(100, 100, 0, 0, 5) == 1);
+    CHECK(rows_to_close(100, 100, 0, 1, 5) == 2);      // the last segment may stay mapped for the row before
+    CHECK(rows_to_close(180, 100, 10, 0, 5) == 2);
+    CHECK(rows_to_close(181, 100, 10, 0, 5) == 3);
+    CHECK(rows_to_close(10000, 100, 10, 0, 5) == 5);
+    CHECK(rows_to_close(1, 100, 100, 0, 5) == 5);      // a row that frees nothing: all of them
+    CHECK(rows_to_close(100, 100, 0, 0, 0) == 0);
+    // which experts stay when a layer's slots close: those without a RAM place first, the most looked up, then the last used
+    {
+        const int32_t own[6] = {4, -1, 0, 3, 1, 2};    // slots 0 .. 5
+        const int32_t ram[5] = {-1, -1, 7, -1, -1};    // expert 2 is in RAM too
+        const uint16_t looks[5] = {1, 9, 9, 1, 0};
+        const uint64_t used[5] = {5, 1, 9, 6, 9};
+        std::vector<std::pair<int64_t, int64_t>> mv;
+        slots_to_keep(own, 6, 3, ram, looks, used, mv);   // 1 (nine looks), 3 and 0 (one look each) stay: 0 is there already
+        CHECK((mv == std::vector<std::pair<int64_t, int64_t>>{{4, 0}, {3, 1}}));
+        slots_to_keep(own, 6, 1, ram, looks, used, mv);
+        CHECK((mv == std::vector<std::pair<int64_t, int64_t>>{{4, 0}}));
+        slots_to_keep(own, 6, 0, ram, looks, used, mv);
+        CHECK(mv.empty());
+        slots_to_keep(own, 6, 6, ram, looks, used, mv);
+        CHECK(mv.empty());
+        slots_to_keep(own, 6, 5, ram, looks, used, mv);   // room for all five
+        CHECK((mv == std::vector<std::pair<int64_t, int64_t>>{{5, 1}}));
+        slots_to_keep(own, 6, 1, ram, nullptr, used, mv);   // no counts: the one used last of those without a RAM place
+        CHECK(mv.empty());
+    }
+
     // swap-slot accounting on a model of one layer: a spare slot, a victim and a candidate per swap; the slot set
     // stays a permutation and exactly one expert changes sides each time
     const int n = 8, cover = 5;

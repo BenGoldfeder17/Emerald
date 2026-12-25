@@ -4,7 +4,8 @@
 // read-only (core::policy::Homes); the routing order deals them out at the start. With experts left in the file, the RAM tier
 // is also a cache of it: a lookup reads the file experts it routes to into the places of the layer's least recently used
 // pinned ones (FileReads), and the CPU computes them from there. The main card's other slots (shared
-// core::ExpertCache storage) hold copies of pinned experts; its homes and copies share a per-layer LRU, and a home that
+// core::ExpertCache storage) hold copies of pinned experts (with ExpertTierSpec::lone_copies experts that have no other place);
+// its homes and copies share a per-layer LRU, and a home that
 // loses its slot, on either card, goes to RAM, into the place of the expert taking the slot. The GPUs compute the experts they
 // hold; the CPU pool computes the rest from RAM or the mapped file while the GPUs work, and the pinned experts it
 // computed are copied into the main card's LRU on a side stream so the next token finds them there.
@@ -142,6 +143,13 @@ struct ExpertTierSpec {
     /// For a model whose card computes the RAM tier's experts in place: there a second copy saves next to nothing. False:
     /// every copy keeps its RAM place, the way the first models ran them.
     bool lone_copies = false;
+    /// With homes on the main card: the slots beside them are mapped in segments of this size (the driver's virtual memory), so
+    /// they take the room a prompt will need and give back only as much of it as one does (yield_beside); grow() then takes what
+    /// is free again, up to the start's number. A layer whose experts all have homes gets none. 0, or where the driver has no
+    /// virtual memory, or with diag_tier_frozen: one allocation, closed and opened whole (shrink, grow).
+    uint64_t beside_segment = 0;
+    /// Bytes grow() leaves free above the floor with beside_segment: the caches' next pages.
+    uint64_t beside_keep = 0;
     /// Bytes of each segment the base arena of copies is mapped in, so a prompt or the caches can borrow part of it
     /// (ExpertTier::lend) and the rest keep their experts; 0: one allocation, which only lend_all gives up.
     uint64_t lend_segment = 0;
@@ -249,6 +257,7 @@ public:
         /// the homes and the staging's room come from one reading of the free memory
         uint64_t per_off = 0;
         uint64_t beside_homes = 0; ///< beside homes and the copies next to them, where a short prompt's workspaces fit
+        uint64_t beside_elastic = 0;   ///< the same where those copies give the workspaces' and the caches' room back piece by piece (elastic)
         uint64_t modules = 0;      ///< ... until a first token has loaded the kernel modules
         /// Of `copies` and `homes`, the caches of one whole-context conversation, which grow into that room: what a KV floor
         /// held before the tier stands for (0: the reserves are workspaces alone and the caches grow into the tier's slots).
@@ -295,7 +304,17 @@ public:
     /// Whether the tier currently holds extra slots beside the base arena that shrink() can temporarily release.
     bool has_ext() const { return ext_per_layer_ > 0; }
     /// Device bytes of the slots beside the homes, which shrink() gives back.
-    uint64_t ext_bytes() const { return ext_per_layer_ > 0 ? (uint64_t) ext_.bytes() : 0; }
+    uint64_t ext_bytes() const { return ext_per_layer_ == 0 ? 0 : elastic() ? (uint64_t) ext_.mapped_bytes() : (uint64_t) ext_.bytes(); }
+    /// Whether the slots beside the homes can be given back in part (ExpertTierSpec::beside_segment).
+    bool elastic() const { return elastic_; }
+    /// Bytes of one slot in every layer that has slots beside the homes.
+    uint64_t ext_row_bytes() const;
+    /// With elastic(): `bytes` device bytes free above the floor by closing the fewest slots beside the homes, the same number in
+    /// every layer; `per_slot` more for each expert a layer loses with them (a prompt's staging). The experts that stay are those
+    /// without a RAM place that were looked up most. False when none was open; the caller reads the free memory again.
+    bool yield_beside(uint64_t bytes, uint64_t per_slot);
+    /// The rows of closed slots beside the homes that grow() would open with `free_bytes` free; 0 without elastic().
+    int64_t beside_fits(uint64_t free_bytes) const;
     /// Leaves `bytes` device bytes free above the floor by giving up the fewest slots: the ones beside the base arena,
     /// then each layer's last base slots in proportion to its share (the arena's tail holds every layer's last ones).
     /// First the most recently used experts of each layer move into the slots it keeps. False, with nothing given up,
@@ -322,7 +341,8 @@ public:
     /// (`mib` < 0: back to the start's). The arena is not resized here.
     void set_free_floor(int64_t mib);
     /// The bytes beyond `free_bytes` (the card's free memory) that the slots a shrink, a lend or a cache's grow closed
-    /// need to open again (reclaim, then grow) above the floor; 0 when every planned slot is open.
+    /// need to open again (reclaim, then grow) above the floor; 0 when every planned slot is open. Elastic slots beside the homes ask
+    /// for nothing: they open in what is free.
     uint64_t closed_wanted(uint64_t free_bytes) const;
     uint64_t free_floor() const { return free_floor_; }
     bool above_start_floor() const { return free_floor_ > start_floor_; }
@@ -451,6 +471,8 @@ public:
     int peer_homes() const { return homes_.peer; }
     /// Main card homes per layer (the same in every layer).
     int main_card_homes() const { return homes_.main; }
+    /// `layer`'s slots of the base arena, its homes where the card has homes.
+    int64_t home_slots(int layer) const { return base_n(layer); }
     /// The tables `locate` and `host_blob` answer from: each [layer * n_expert + e]'s card slot (or -1) and pinned RAM slot
     /// (or -1), and whether the tier failed. A model that keeps its own view of the places compares them with the copy
     /// it took when it last rebuilt that view.
@@ -480,7 +502,7 @@ public:
     const kernels::cpu::NativeFmt& fmt(int layer) const { return fmt_[(size_t) layer]; }
 
     /// The VRAM slots open now, every layer's.
-    int64_t slots() const { return live_base() + (int64_t) n_layers_ * ext_per_layer_; }
+    int64_t slots() const { return live_base() + ext_slots(); }
     /// The experts the GPUs hold now: the main card's (the caller's device) and each second card's slots and the VRAM their
     /// slots take; and the slots' sum, what the engine reports as its expert slots.
     struct CardSlots { int device = 0; int64_t slots = 0; uint64_t bytes = 0; };
@@ -579,7 +601,7 @@ private:
     /// [layer] the experts a shrink, lend or lend_all took off the card that no restore has put back, the most recently used
     /// first; `recall` adds the owners of slots [lo, lo + n) of `layer` (call before they are cleared).
     std::vector<std::vector<int32_t>> recall_;
-    void recall(int layer, int64_t lo, int64_t n);
+    void recall(int layer, int64_t lo, int64_t n, int64_t step = 1);
     bool recalled() const;
     /// Fills each layer's empty slots with its recall_ experts, then with `ranked_too` the profile's order, and waits for
     /// the copies (a placement the next lookup sees whatever the timing).
@@ -616,7 +638,22 @@ private:
     bool read_misses(int layer, const int32_t* ids, int k, bool* reading, std::string& err);
     const uint8_t* blob_of(int layer, int e) const;
     const uint8_t* slot_ptr(int32_t slot) const;
-    uint64_t slot_total() const { return (uint64_t) (base_slots() + (int64_t) n_layers_ * ext_per_layer_); }   ///< slot numbers in use
+    uint64_t slot_total() const { return (uint64_t) (base_slots() + ext_slots()); }   ///< slot numbers in use
+    /// The slots beside the base arena: `layer`'s k-th, k below ext_rows(layer). A layer's lie together, or with elastic_ row by
+    /// row, a row one slot of every layer that has any (ext_layers_), so closing the last rows takes as many from each.
+    int64_t ext_slot(int layer, int64_t k) const {
+        return base_slots() + (elastic_ ? k * ext_step() + ext_at_[(size_t) layer] : (int64_t) layer * ext_per_layer_ + k);
+    }
+    int64_t ext_rows(int layer) const { return !elastic_ || ext_at_[(size_t) layer] >= 0 ? ext_per_layer_ : 0; }
+    int64_t ext_step() const { return elastic_ ? (int64_t) ext_layers_.size() : 1; }   ///< from a layer's slot to its next
+    int64_t ext_slots() const { return ext_per_layer_ * (elastic_ ? (int64_t) ext_layers_.size() : (int64_t) n_layers_); }
+    int ext_layer(int64_t i) const {   ///< the layer of slot `i` beside the base arena
+        return elastic_ ? ext_layers_[(size_t) (i % ext_step())] : (int) (i / ext_per_layer_);
+    }
+    void set_ext_layers();
+    bool extend_beside();
+    void trim_beside(int64_t rows);
+    int64_t beside_mapped_rows() const;
     /// Copies (layer, e) from `src` into the least recently used free slot of the layer; the slot, or -1. With `homes_too`
     /// that slot may be a home's, when the layer has a free RAM place for it. `whole`: one copy, for a layer that waits
     /// on it; else pieces, which let a waited copy pass. With `later` the pieces wait in the queue for pump.
@@ -696,6 +733,9 @@ private:
     bool open_extension(const std::vector<int64_t>& sizes, std::string& err);
     /// [ext slot] byte capacity of each ext_ slot when multi-class mixed-rate sizing is active (empty = uniform max_blob).
     std::vector<uint64_t> ext_cap_;
+    std::vector<int> ext_layers_, ext_at_;  ///< with elastic_: the layers with slots in `ext_`; [layer] its place among them or -1
+    bool elastic_ = false;                  ///< `ext_` is mapped in segments (ExpertTierSpec::beside_segment)
+    int64_t ext_most_ = 0;                  ///< with elastic_: the rows ext_'s address range was opened for
     bool ram_queued_ = false;               ///< the RAM tier's reads are in the start's pass
     std::chrono::steady_clock::time_point ram_t0_{};
     int64_t ext_n_ = 0;                     ///< the slots per layer `grow` opens in `ext_`: planned at the start (and by replan)
@@ -764,7 +804,7 @@ private:
     cudaEvent_t gap_ev_ = nullptr;          ///< the main stream's point the pumped pieces start behind
     bool gap_marked_ = false;               ///< gap_ev_ was recorded for the next pump
     uint64_t tick_ = 0;
-    uint64_t one_each_ = 0, reserve_ = 0, modules_ = 0;
+    uint64_t one_each_ = 0, reserve_ = 0, reserve_elastic_ = 0, modules_ = 0;
     uint64_t start_floor_ = 0, free_floor_ = 0;
     int64_t cap_per_layer_ = -1;            ///< --expert-cache or the diagnostic's slots per layer, -1 when neither
 

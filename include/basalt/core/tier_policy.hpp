@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace basalt::core::policy {
@@ -631,6 +632,44 @@ inline int64_t homes_beside(uint64_t free_bytes, uint64_t keep, uint64_t one_eac
 inline int64_t grow_slots(uint64_t free_bytes, uint64_t room, uint64_t floor, uint64_t one_each, int64_t per_layer, int n_expert, int64_t cap) {
     const int64_t limit = cap >= 0 && cap < n_expert ? cap : n_expert;
     return slots_beside(free_bytes, room + floor, one_each, limit - per_layer);
+}
+
+/// The rows of slots to close (one slot of every layer each, `row_bytes`) so that `short_bytes` more are free, when the prompt that
+/// asks must stage what a closed row held (`per_row` more bytes a row); at most `rows`. The rows of a part of a segment are closed whole.
+inline int64_t rows_to_close(uint64_t short_bytes, uint64_t row_bytes, uint64_t per_row, uint64_t segment, int64_t rows) {
+    if (short_bytes == 0 || rows <= 0) return 0;
+    if (row_bytes <= per_row) return rows;
+    const uint64_t each = row_bytes - per_row, n = (short_bytes + segment + each - 1) / each;
+    return n < (uint64_t) rows ? (int64_t) n : rows;
+}
+
+/// Which of a layer's `n` slots beside its homes keep their experts when only `keep` stay. `owner[i]`: slot i's expert or -1; an
+/// expert with a RAM place too (`idx[e] >= 0`) loses nothing with its slot, so the ones without come first, among them the most
+/// looked up, then the ones used last. Fills `move` with (from, to): the experts of the slots past `keep` that take a slot before
+/// it, whose own expert (if any) leaves the card.
+inline void slots_to_keep(const int32_t* owner, int64_t n, int64_t keep, const int32_t* idx, const uint16_t* looks, const uint64_t* stamp,
+                          std::vector<std::pair<int64_t, int64_t>>& move) {
+    move.clear();
+    std::vector<int64_t> held;
+    for (int64_t i = 0; i < n; ++i)
+        if (owner[i] >= 0) held.push_back(i);
+    std::stable_sort(held.begin(), held.end(), [&](int64_t a, int64_t b) {
+        const int32_t ea = owner[a], eb = owner[b];
+        const bool ra = idx[ea] >= 0, rb = idx[eb] >= 0;
+        if (ra != rb) return rb;
+        if (looks && looks[ea] != looks[eb]) return looks[ea] > looks[eb];
+        return stamp[ea] > stamp[eb];
+    });
+    if ((int64_t) held.size() > keep) held.resize((size_t) keep);
+    std::vector<char> stays((size_t) std::max<int64_t>(keep, 0), 0);
+    for (int64_t i : held)
+        if (i < keep) stays[(size_t) i] = 1;
+    int64_t to = 0;
+    for (int64_t i : held) {
+        if (i < keep) continue;
+        while (stays[(size_t) to]) ++to;
+        move.push_back({i, to++});
+    }
 }
 
 /// The bytes of a KV floor held before the tier opens that an arrangement counts free: the floor (`floor_bytes`), at most

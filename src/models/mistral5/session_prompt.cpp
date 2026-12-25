@@ -430,6 +430,8 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
             if (!(boundary >= 0 ? tier->lend_bytes(room) : tier->lend(room)))
                 return {model::Status::Error, "mistral5: no room on the card for the image encoder (" + std::to_string(room >> 20) +
                                                   " MiB)"};
+        } else if (tier->elastic()) {
+            (void) tier->lend(room);   // (as many slots beside the homes as it takes; too few: refused below)
         } else if (tier->main_card_homes() > 0) {
             tier->shrink();
         } else {

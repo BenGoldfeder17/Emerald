@@ -410,6 +410,17 @@ bool PromptPath::begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, 
         const uint64_t need = staging_need(own + extra + staging, avail, tier->lent_bytes(), tier->free_floor(),
                                            most > 0 ? staging + kStageRoom : 0);
         if (avail >= need) break;
+        // Slots beside the homes that close in part (ExpertTier::elastic): as many as this read needs, the staging of what they
+        // held included. restore_tier() opens them again at the read's end.
+        if (tier->elastic() && round < 8 && tier->yield_beside(need, 2 * slot)) {
+            tier->settle();
+            if (tier->tier_failed()) {
+                err = "could not move the expert copies for the prompt";
+                return false;
+            }
+            most = most_off();
+            continue;
+        }
         // without partial_lend (homes on the card, or non-VMM copies), drop grown ext slots before narrowing the chunk
         if (!shrunk && !tier->partial_lend()) {
             shrunk = true;

@@ -45,10 +45,11 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
             return false;
         }
     }
-    // the card short of room (kv_ensure): the tier's grown slots close, and stay closed (KvEnsureState::needs_restore), then
-    // copies-only tiers lend part or all of their copies, which take back what the cells leave (restore_tier); when expert homes
-    // keep nothing lendable, the only conversation on the card eats into the soft prompt reserve down to free_floor() rather
-    // than being refused. Beside others it is refused first, so that the server moves the idle ones out.
+    // the card short of room (kv_ensure): the tier's grown slots close, those that can in part no more than the cells need, and
+    // stay closed (KvEnsureState::needs_restore), then copies-only tiers lend part or all of their copies, which take back what the
+    // cells leave (restore_tier); when expert homes keep nothing lendable, the only conversation on the card eats into the soft
+    // prompt reserve down to free_floor() rather than being refused. Beside others it is refused first, so that the server moves
+    // the idle ones out.
     struct Card {
         Session& s;
         core::SharedKvPool& pool;
@@ -61,6 +62,8 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
         bool aside() const { return s.prompt_->aside; }
         uint64_t aside_floor() const { return s.aside_floor(); }
         uint64_t copies() const { return s.m_.experts()->copy_bytes(); }
+        bool in_part() const { return tier.elastic(); }
+        uint64_t beside() const { return tier.elastic() ? tier.ext_bytes() : 0; }
         bool frozen() const { return tier.frozen(); }
         bool has_homes() const { return tier.main_card_homes() > 0; }
         bool partial_lend() const { return tier.partial_lend(); }
@@ -78,6 +81,7 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
         bool tables() { return s.m_.experts()->prompt_begin(s.stream_, err) && cudaStreamSynchronize(s.stream_) == cudaSuccess; }
         bool release_copies() { return tables(); }
         bool close_prompt() { return s.prompt_end(err) && cudaStreamSynchronize(s.stream_) == cudaSuccess; }
+        bool yield() { return tier.yield_beside(s.pk_.growth(positions), 0); }
         void shrink() { tier.shrink(); }
         bool lend(uint64_t beside) { return tier.lend(s.pk_.growth(positions) + beside); }
         void lend_all(bool lent) {
@@ -179,7 +183,7 @@ uint64_t Session::kv_room_wanted(int64_t positions) {
         return 0;
     }
     const uint64_t grow = positions > backed_ ? pk_.growth(positions) : 0;
-    free_b += m_.experts()->copy_bytes();
+    free_b += m_.experts()->copy_bytes() + (t->elastic() ? t->ext_bytes() : 0);   // (those give way to cells: kv_ensure)
     const uint64_t after = free_b > grow ? free_b - grow : 0;
     if (const uint64_t closed = t->closed_wanted(after); closed > 0) return closed;
     if (!t->frozen() && grow > 0 && free_b < t->free_floor() + grow) return t->free_floor() + grow - free_b;
@@ -271,9 +275,14 @@ void Session::kv_room_take() {
         return;
     }
     core::ExpertTier* const t = m_.tier();
-    if (!t || !m_.experts() || t->closed_wanted(0) == 0) return;
+    if (!t || !m_.experts() || (!t->elastic() && t->closed_wanted(0) == 0)) return;
     const core::OnDevice on(m_.device());
-    if (t->main_card_homes() > 0) {   // grown slots open only where they fit beside the prompt's reserve: the next growth would close them again
+    if (t->elastic()) {   // the cells took a few rows of slots, and a conversation that left gives them back: not for one or two
+        constexpr int64_t kWorthwhile = 4;
+        size_t free_b = 0, total_b = 0;
+        if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) (void) cudaGetLastError();
+        if (t->beside_fits(free_b) < kWorthwhile) return;
+    } else if (t->main_card_homes() > 0) {   // grown slots open only where they fit beside the prompt's reserve: the next growth would close them again
         size_t free_b = 0, total_b = 0;
         if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
             (void) cudaGetLastError();

@@ -599,8 +599,8 @@ int32_t ExpertTier::oldest_slot(int layer, bool homes_too, uint64_t& best, uint6
     uint64_t best_cap = ~0ull;
     bool best_empty = false;
     const size_t base = (size_t) layer * n_expert_;
-    auto scan = [&](int64_t lo, int64_t n) {
-        for (int64_t s = lo; s < lo + n; ++s) {
+    auto scan = [&](int64_t lo, int64_t n, int64_t step) {
+        for (int64_t s = lo; s < lo + n * step; s += step) {
             if (busy_[(size_t) s]) continue;
             const uint64_t cap = slot_cap(layer, (int32_t) s);
             if (need_bytes > 0 && cap < need_bytes) continue;
@@ -642,8 +642,8 @@ int32_t ExpertTier::oldest_slot(int layer, bool homes_too, uint64_t& best, uint6
         }
     };
     if (homes_.main == 0 || (homes_too && (spare_[(size_t) layer] >= 0 || direct_vram_ssd_)))
-        scan(base_lo_[(size_t) layer], live_n(layer));
-    if (ext_per_layer_) scan(base_slots() + (int64_t) layer * ext_per_layer_, ext_per_layer_);
+        scan(base_lo_[(size_t) layer], live_n(layer), 1);
+    if (ext_rows(layer)) scan(ext_slot(layer, 0), ext_rows(layer), ext_step());
     if (slot < 0 && !looks_.empty()) best = tick_;
     return slot;
 }

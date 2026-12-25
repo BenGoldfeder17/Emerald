@@ -1,0 +1,141 @@
+// src/core/expert_tier_beside.cpp - the slots beside the main card's homes where they are mapped in segments: they hold copies in
+// the room the caches and the next prompt will take, and give back as much of it as is asked for (ExpertTierSpec::beside_segment).
+#include "basalt/core/expert_tier.hpp"
+
+#include "basalt/core/device.hpp"
+#include "basalt/core/vmm.hpp"
+#include "basalt/log.hpp"
+#include "basalt/platform/direct_file.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace basalt::core {
+
+// Which layers have slots beside the base arena, before any opens: with elastic slots those that do not hold every expert already.
+void ExpertTier::set_ext_layers() {
+    if (ext_per_layer_ > 0) return;
+    elastic_ = s_.beside_segment > 0 && homes_.main > 0 && peers_.empty() && !s_.diag_tier_frozen && !any_per_expert() && core::vmm::supported();
+    ext_layers_.clear();
+    ext_at_.assign((size_t) n_layers_, -1);
+    for (int l = 0; l < n_layers_; ++l)
+        if (!elastic_ || base_n(l) < n_expert_) {
+            ext_at_[(size_t) l] = (int) ext_layers_.size();
+            ext_layers_.push_back(l);
+        }
+}
+
+uint64_t ExpertTier::ext_row_bytes() const {
+    uint64_t n = 0;
+    for (const int l : ext_layers_) n += (s_.layers[(size_t) l].blob_bytes + 255) / 256 * 256;
+    return n;
+}
+
+// The whole rows inside what is mapped, with the bytes a kernel's last loads read past the last slot.
+int64_t ExpertTier::beside_mapped_rows() const {
+    const int64_t bytes = ext_.mapped_bytes() - (int64_t) core::ExpertCache::kReadPast;
+    return bytes > 0 ? ext_.slots_within(bytes) / (int64_t) ext_layers_.size() : 0;
+}
+
+int64_t ExpertTier::beside_fits(uint64_t free_bytes) const {
+    if (!elastic_ || !ext_.valid() || ext_layers_.empty()) return 0;
+    const uint64_t keep = free_floor_ + s_.beside_keep + s_.beside_segment;   // (the last segment ends past the last slot)
+    const int64_t closed = std::min(ext_n_, ext_most_) - ext_per_layer_;
+    return closed > 0 ? core::policy::slots_beside(free_bytes, keep, ext_row_bytes(), closed) : 0;
+}
+
+// Maps the rows that are free again, zeroed and empty. False when none came.
+bool ExpertTier::extend_beside() {
+    if (ext_per_layer_ >= ext_most_ || ext_layers_.empty()) return false;
+    const double t0 = platform::now_us();
+    settle();
+    uint64_t free_b = 0, total_b = 0;
+    std::string why;
+    if (!core::settle_allocations(why) || !core::device_memory(-1, free_b, total_b, why)) {
+        basalt::log::warn(s_.area.c_str(), "VRAM expert tier: cannot read the free memory for its slots beside the homes: %s", why.c_str());
+        return false;
+    }
+    const int64_t width = (int64_t) ext_layers_.size(), had = ext_per_layer_;
+    const int64_t want = had + beside_fits(free_b);
+    if (want <= had) return false;
+    const int64_t seg = ext_.segment_bytes(), need = ext_.bytes_of(want * width) + (int64_t) core::ExpertCache::kReadPast;
+    std::string err;
+    const bool ok = ext_.grow(want == ext_most_ ? INT64_MAX : (need + seg - 1) / seg * seg, err);
+    const int64_t rows = std::min(want, beside_mapped_rows());
+    if (!ok) basalt::log::warn(s_.area.c_str(), "VRAM expert tier takes back %lld of %lld slots per layer beside its homes: %s", (long long) rows, (long long) want, err.c_str());
+    if (rows <= had) return false;
+    // zeroed as at the start: an empty slot must hold finite values, for what a kernel reads past the slot before it
+    const int64_t from = ext_.bytes_of(had * width), to = ext_.bytes_of(rows * width) + (int64_t) core::ExpertCache::kReadPast;
+    if (cudaMemsetAsync(ext_.device_slot(0) + from, 0, (size_t) (to - from), copy_stream_) != cudaSuccess) {
+        (void) cudaGetLastError();
+        basalt::log::warn(s_.area.c_str(), "VRAM expert tier: its slots beside the homes cannot be cleared and stay closed");
+        return false;
+    }
+    ext_per_layer_ = rows;
+    owner_.resize((size_t) slot_total(), -1);
+    busy_.resize((size_t) slot_total(), 0);
+    basalt::log::info(s_.area.c_str(), "VRAM expert tier %lld of %d experts per layer: %lld slots beside the homes, %lld opened again in %.0f ms",
+                      (long long) (per_layer_ + rows), n_expert_, (long long) rows, (long long) (rows - had), (platform::now_us() - t0) / 1e3);
+    return true;
+}
+
+// Leaves the first `rows` rows: each layer's experts worth most move there, the others leave the card.
+void ExpertTier::trim_beside(int64_t rows) {
+    rows = std::max<int64_t>(rows, 0);
+    if (rows >= ext_per_layer_) return;
+    const double t0 = platform::now_us();
+    settle();
+    const int64_t n = ext_per_layer_, width = (int64_t) ext_layers_.size();
+    std::vector<int32_t> own((size_t) n);
+    std::vector<std::pair<int64_t, int64_t>> move;
+    for (const int l : ext_layers_) {
+        const size_t base = (size_t) l * n_expert_;
+        for (int64_t k = 0; k < n; ++k) own[(size_t) k] = owner_[(size_t) ext_slot(l, k)];
+        core::policy::slots_to_keep(own.data(), n, rows, &ram_idx_[base], looks_.empty() ? nullptr : &looks_[base], &stamp_[base], move);
+        for (const auto& [from, to] : move) {
+            const int64_t src = ext_slot(l, from), dst = ext_slot(l, to);
+            const int32_t e = owner_[(size_t) src], out = owner_[(size_t) dst];
+            if (cudaMemcpyAsync(const_cast<uint8_t*>(slot_ptr((int32_t) dst)), slot_ptr((int32_t) src), blob_bytes_at(l, e),
+                                cudaMemcpyDeviceToDevice, copy_stream_) != cudaSuccess) {
+                (void) cudaGetLastError();   // it leaves the card with its slot
+                continue;
+            }
+            if (out >= 0) res_[base + (size_t) out] = -1;
+            owner_[(size_t) dst] = e;
+            res_[base + (size_t) e] = (int32_t) dst;
+            owner_[(size_t) src] = -1;
+        }
+        recall(l, ext_slot(l, rows), n - rows, width);
+        for (int64_t k = rows; k < n; ++k)
+            if (const int32_t o = owner_[(size_t) ext_slot(l, k)]; o >= 0) res_[base + (size_t) o] = -1;
+    }
+    if (const cudaError_t ce = cudaStreamSynchronize(copy_stream_); ce != cudaSuccess) {
+        basalt::log::error(s_.area.c_str(), "tier trim sync: %s", cudaGetErrorString(ce));
+        tier_failed_ = true;
+    }
+    ext_per_layer_ = rows;
+    owner_.resize((size_t) slot_total());
+    busy_.resize((size_t) slot_total());
+    std::string err;
+    const int64_t keep = rows > 0 ? ext_.bytes_of(rows * width) + (int64_t) core::ExpertCache::kReadPast : 0;
+    if (!ext_.shrink(keep, err)) basalt::log::warn(s_.area.c_str(), "VRAM expert tier could not give back its slots beside the homes: %s", err.c_str());
+    basalt::log::info(s_.area.c_str(), "VRAM expert tier keeps %lld of %lld slots a layer beside its homes (%.0f ms)", (long long) rows, (long long) n,
+                      (platform::now_us() - t0) / 1e3);
+}
+
+bool ExpertTier::yield_beside(uint64_t bytes, uint64_t per_slot) {
+    if (!elastic_ || ext_per_layer_ == 0) return false;
+    uint64_t free_b = 0, total_b = 0;
+    std::string why;
+    if (!core::device_memory(-1, free_b, total_b, why)) return false;
+    const uint64_t want = bytes + free_floor_;
+    if (free_b >= want) return true;
+    trim_beside(ext_per_layer_ - core::policy::rows_to_close(want - free_b, ext_row_bytes(), per_slot, (uint64_t) ext_.segment_bytes(), ext_per_layer_));
+    if (!core::settle_allocations(why)) basalt::log::warn(s_.area.c_str(), "VRAM expert tier: %s", why.c_str());
+    return true;
+}
+
+}  // namespace basalt::core
