@@ -58,7 +58,7 @@ hard-linked into other folders changes in every one of them; use `--out` there (
 - **Stored:** NVFP4 projections (columns padded with zeros to a multiple of 256), BF16 for the rest, and the model's output head a
   second time in NVFP4, which only ranks the drafter's candidates.
 - **What it brings** depends on the text: thinking, code, tool calls and JSON gain a quarter to a half, a tool call sometimes more;
-  essays and conversations 5 to 15%; answers copied out of a document nothing, or a few percent less than without it.
+  essays and conversations 5 to 15%; answers copied out of a document nothing, or up to 3% less than without it.
 - **When it runs:** while one request runs. Several at once take no drafts from it (prompt lookup goes on); a request that is alone
   again drafts at once. It rests while plain tokens come faster, and a long copy or a counting series takes the window instead.
 - **Memory:** about 0.7 GiB (0.6 for its weights, 0.1 for scratch, and 23 MiB a slot) of GPU memory. It runs only with every expert on the card: where it would push experts off, the start
@@ -66,20 +66,21 @@ hard-linked into other folders changes in every one of them; use `--out` there (
 - **Saved conversations** go on with and without it: nothing in them depends on it. One that comes back from RAM or disk drafts
   worse for its first hundred tokens or so, until the drafter has seen the model's states again.
 
-On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a second at temperature 0, one request:
+On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a second at temperature 0, one request, two runs of each in
+turn:
 
 | Reply | Without the drafter | With it |
 |---|---|---|
-| Code, one function | 86-87 | 128 |
+| Code, one function | 86-87 | 128-129 |
 | Code beside its documentation | 106-107 | 137-153 |
-| A tool call, whole | 0.81-0.95 s | 0.56 s |
-| An essay | 77 | 83 |
+| A tool call of 55 to 63 tokens, whole | 0.81-0.95 s | 0.54-0.56 s |
+| An essay | 77 | 83-85 |
 | A conversation / prose (`basalt-bench`) | 83 / 79 | 93-97 / 84-86 |
 | A long numbered JSON list (`basalt-bench`) | 592-593 | 623-649 |
-| 24 short requests, all | 87 | 105 |
-| ... with thinking / agent steps / JSON / code / chat | 90 / 111 / 84 / 80 / 80 | 141 / 149 / 105 / 102 / 87 |
-| ... questions about a document in the prompt | 93 | 90 |
-| A ~200-line file returned with three edits (Python / C++) | 540-554 / 631-640 | 539-544 / 631-646 |
+| 24 short requests, all | 87 | 105-107 |
+| ... with thinking / agent steps / JSON / code / chat | 90-91 / 110-112 / 84 / 80 / 80 | 138-141 / 147-149 / 105-115 / 101-102 / 86-87 |
+| ... questions about a document in the prompt | 93 | 90-93 |
+| A ~200-line file returned with three edits (Python / C++) | 540-554 / 631-640 | 539-554 / 631-648 |
 
 Four requests at once run at 117-120 tok/s together with it and without. The text was the same in every one of these runs, and so were
 seeded samples, JSON schemas and tool calls.
