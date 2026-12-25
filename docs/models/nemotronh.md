@@ -39,9 +39,48 @@ and `conv_state` (1.7 MiB) alongside the 6 attention layers' cells. `--prompt-ca
 one at the last multiples of 2,048 tokens before the turn checkpoint, so another question about the same document reads only
 from there.
 
+## Drafter
+
+A pack can hold a drafter: [leventct's DFlash 2 drafter](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2)
+for this model (OpenMDW-1.1), five attention layers of the model's width that read its hidden states after layers 20, 27, 34, 43 and
+49 and guess the next seven tokens in one pass. The model checks every guess, so the text is the one without the drafter. The
+installer adds it; by hand:
+
+```sh
+python3 tools/convert/convert.py --drafter DRAFTER_DIR --into PACK.basalt --undo-dir NEW_DIR    # in place, 0.64 GB more
+python3 tools/convert/convert.py --drafter DRAFTER_DIR --into PACK.basalt --out COPY.basalt     # or a copy
+```
+
+- **Stored:** NVFP4 projections (columns padded with zeros to a multiple of 256), BF16 for the rest, and the model's output head a
+  second time in NVFP4, which only ranks the drafter's candidates.
+- **When it runs:** while one request runs. Several at once take no drafts from it (prompt lookup goes on); a request that is alone
+  again drafts at once. It rests while plain tokens come faster, and a long copy or a counting series takes the window instead.
+- **Memory:** about 0.7 GiB (0.6 for its weights, 0.1 for scratch, and 23 MiB a slot) of GPU memory. It runs only with every expert on the card: where it would push experts off, the start
+  leaves it in the file and says so. `--spec 0` leaves it there too, and prompt lookup stays on.
+- **Saved conversations** go on with and without it: nothing in them depends on it. One that comes back from RAM or disk drafts
+  worse for its first hundred tokens or so, until the drafter has seen the model's states again.
+
+On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a second at temperature 0, one request:
+
+| Reply | Without the drafter | With it |
+|---|---|---|
+| Code, one function | 86-87 | 128 |
+| Code beside its documentation | 106-107 | 137-153 |
+| A tool call, whole | 0.81-0.95 s | 0.56 s |
+| An essay | 77 | 83 |
+| A conversation / prose (`basalt-bench`) | 83 / 79 | 93-97 / 84-86 |
+| A long numbered JSON list (`basalt-bench`) | 592-593 | 623-649 |
+| 24 short requests, all | 87 | 105 |
+| ... with thinking / agent steps / JSON / code / chat | 90 / 111 / 84 / 80 / 80 | 141 / 149 / 105 / 102 / 87 |
+| ... questions about a document in the prompt | 93 | 90 |
+| A ~200-line file returned with three edits (Python / C++) | 540-554 / 631-640 | 539-544 / 631-646 |
+
+Four requests at once run at 117-120 tok/s together with it and without. The text was the same in every one of these runs, and so were
+seeded samples, JSON schemas and tool calls.
+
 ## Prompt lookup
 
-The pack has no drafter (`--spec` stays 0). Text the conversation already holds is copied in windows, each checked against the
+Text the conversation already holds is copied in windows, each checked against the
 model's own picks: with every expert on the card (the N1X's layout) up to 64 tokens for a request running alone, where the
 repeat it copies is long, and 16 tokens a request while several run, up to 64 in one round. The Mamba-2 state is rolled back to the last accepted token, bit
 for bit what one-token decode leaves, so the output is the same as without it, also where the server ends long reasoning at its
@@ -57,7 +96,7 @@ On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a 
 | Four of them at once, all together | 154-155 | 541-604 / 570-577 |
 | The same with a word renamed throughout | 78 | 422 / 531 |
 | 90 lines copied from a 12,000-token prompt | 76-77 | 515-520 |
-| New code | 78 | 87-98 |
+| New code, without the drafter | 78 | 87-98 |
 | Four copies of one code request at once, all together | 184 | 225-236 |
 | An essay | 78-79 | 75 |
 
