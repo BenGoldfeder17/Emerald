@@ -112,6 +112,7 @@ if (`$env:EMERALD_TEST_SIZES -ne "real") {
         if (`$m.Key -eq "cascade3") {
             `$m.Size = [int64]1181116006; `$m.Hashes = @()
             if (`$env:EMERALD_TEST_CASCADE_HASH) { `$m.Hashes = @(`$env:EMERALD_TEST_CASCADE_HASH) }
+            `$m.Helper = `$null      # scenarios-helper.ps1 has a small one
         }
         if (`$m.Key -eq "qwen4-abliterated") {
             `$m.Size = [int64]$packBytes; `$m.Hashes = @("$($sha['qwen4-abliterated'])"); `$m.DeltaSize = [int64]$packBytes
@@ -119,6 +120,7 @@ if (`$env:EMERALD_TEST_SIZES -ne "real") {
         }
     }
 }
+if (`$env:EMERALD_TEST_HELPER) { . ([scriptblock]::Create([IO.File]::ReadAllText(`$env:EMERALD_TEST_HELPER))) }      # scenarios-helper.ps1
 if (`$env:EMERALD_TEST_PORT) { `$script:DefaultPort = [int]`$env:EMERALD_TEST_PORT }      # scenarios-port.ps1
 if (`$env:EMERALD_TEST_SAC) { function Get-SmartAppControl { return [int]`$env:EMERALD_TEST_SAC } }      # scenarios-signing.ps1
 `$script:hostFacts = `${function:Get-ComputerFacts}      # whatever this drive has free: a full one, where 8 GiB stay the size
@@ -169,7 +171,7 @@ function Start-Script([string]$Script, [string[]]$ArgList, [string[]]$Answers, [
     foreach ($a in $ArgList) { $line += " " + $(if ($a -match '[\s()]') { "`"$a`"" } else { $a }) }
     [IO.File]::WriteAllText("$base.cmd", $line)
     $old = @{}
-    $all = @{ HF_ENDPOINT = "http://127.0.0.1:$StubPort"; EMERALD_TEST_SIZES = ""; EMERALD_TEST_CASCADE_HASH = ""; EMERALD_TEST_FACTS = ""; EMERALD_TEST_ENGINE = ""; EMERALD_TEST_PORT = ""; EMERALD_TEST_SAC = "" }
+    $all = @{ HF_ENDPOINT = "http://127.0.0.1:$StubPort"; EMERALD_TEST_SIZES = ""; EMERALD_TEST_CASCADE_HASH = ""; EMERALD_TEST_FACTS = ""; EMERALD_TEST_ENGINE = ""; EMERALD_TEST_PORT = ""; EMERALD_TEST_SAC = ""; EMERALD_TEST_HELPER = ""; EMERALD_TEST_CONVERT = "" }
     foreach ($k in $Env.Keys) { $all[$k] = $Env[$k] }
     foreach ($k in $all.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $all[$k]) }
     try {
@@ -772,7 +774,7 @@ Scenario "conversion-disk-space" {
     Remove-Item -LiteralPath $cut -Force
     New-SparsePack (Join-Path $root ("models\" + $names["cascade3"] + ".part")) $realSize["cascade3"]
     $need = Get-Need
-    Check "a finished conversion needs no room ($need GB), and is not downloaded again" ($need -le 1 -and $text -match "an earlier run left" -and $text -notmatch "63 GB BF16")
+    Check "a finished conversion needs only the room for its helper model ($need GB), and is not downloaded again" ($need -ge 3 -and $need -le 4 -and $text -match "an earlier run left" -and $text -notmatch "63 GB BF16")
 }
 Scenario "conversion-fails" {
     Install @("-Models", "cascade3", "-NonInteractive")
@@ -920,6 +922,7 @@ Scenario "small-ones" {
 . (Join-Path $PSScriptRoot "scenarios-signing.ps1")
 . (Join-Path $PSScriptRoot "scenarios-answers.ps1")
 . (Join-Path $PSScriptRoot "scenarios-resume.ps1")
+. (Join-Path $PSScriptRoot "scenarios-helper.ps1")
 
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"
