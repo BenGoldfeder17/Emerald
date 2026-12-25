@@ -1,4 +1,5 @@
-"""--drafter DIR --into PACK.basalt: a DFlash 2 block drafter joins a qwen4exp pack as the `dflash2` section.
+"""--drafter DIR --into PACK.basalt: a DFlash 2 block drafter joins a qwen4exp or nemotronh pack as the `dflash2` section
+(--undo-dir DIR: in place; --out COPY.basalt: a copy with the drafter, the pack itself only read).
 
 DIR holds the drafter's model.safetensors (a DFlash2DraftModel's BF16 tensors: fc, hidden_norm, norm, five layers with
 their two grouped convolutions, the candidate selector) and its config.json.  The section holds the tensors the engine
@@ -9,8 +10,8 @@ the convolutions' kernel projections, the selector's projection and the rest BF1
 drafts (each is verified exactly), so its rounding changes speed, never output.
 meta.dflash2 records each tensor's type, where it lies (offsets from the start of the section), and the settings the engine runs it by: the
 block width, the mask token, the target layers whose completed outputs it reads, the sliding window, the attention's
-causality and the selector's rank and candidates.  The embedding and the head are the target's.  No other section moves,
-and --roll-back restores the pack bit for bit.
+causality and the selector's rank and candidates.  The embedding and the head are the target's.  In place no other
+section moves, and --roll-back restores the pack bit for bit.
 """
 from __future__ import annotations
 
@@ -117,9 +118,17 @@ def section_types(tensors: dict) -> dict[str, str]:
     return types
 
 
-def round_tensor(name: str, raw: np.ndarray, shape: list[int], kind: str | None = None) -> tuple[bytes, str, float | None]:
+PAD_K = 256   # the window gemm's chunk of an NVFP4 matrix's columns
+
+
+def padded_k(k: int) -> int:
+    return -(-k // PAD_K) * PAD_K
+
+
+def round_tensor(name: str, raw: np.ndarray, shape: list[int], kind: str | None = None,
+                 pad: bool = False) -> tuple[bytes, str, float | None]:
     """A BF16 tensor's bytes as stored in the section and its type; `kind` None asks stored_type.  The NVFP4 planes carry
-    the matrix's FP32 scale as the record's scale."""
+    the matrix's FP32 scale as the record's scale; `pad`: with zero columns to a multiple of PAD_K."""
     import model_sections as S
     kind = stored_type(name, shape) if kind is None else kind
     if kind == "BF16":
@@ -127,33 +136,91 @@ def round_tensor(name: str, raw: np.ndarray, shape: list[int], kind: str | None 
     if kind == "NVFP4_PLANES":
         import checkpoint_experts
         import checkpoint_qwen35 as Q35
-        codes, sc, gs = checkpoint_experts.nvfp4_quantize(S._bf16_to_f32(raw).reshape(shape))
+        w = S._bf16_to_f32(raw).reshape(shape)
+        if pad and shape[1] % PAD_K:
+            w = np.pad(w, ((0, 0), (0, padded_k(shape[1]) - shape[1])))
+        codes, sc, gs = checkpoint_experts.nvfp4_quantize(w)
         return codes.tobytes() + Q35.nvfp4_scale_tiles(sc).tobytes(), kind, float(np.float32(gs))
     return S.q8_0(S._bf16_to_f32(raw).reshape(shape)), kind, None
 
 
-def write_section(path: Path, tensors: dict, out) -> None:
+def write_section(path: Path, tensors: dict, out, pad: bool = False) -> None:
     """The section's bytes into `out` (a binary file), each tensor rounded (round_tensor, at the type section_types
-    decided) at a 256-byte boundary; fills in each record's type, offset, bytes and scale."""
+    decided) at a 256-byte boundary; fills in each record's type, offset, bytes and scale, and with `pad` the columns an
+    NVFP4 matrix is stored with (`k`) where its own are no multiple of PAD_K."""
     data = np.memmap(path, dtype=np.uint8, mode="r")
     types = section_types(tensors)
     at = 0
     for name, t in tensors.items():
         raw = np.asarray(data[t["offset"]:t["offset"] + t["bytes"]]).view(np.uint16)
-        blob, kind, scale = round_tensor(name, raw, t["shape"], types[name])
-        pad = -at % 256
-        out.write(b"\0" * pad)
-        at += pad
+        blob, kind, scale = round_tensor(name, raw, t["shape"], types[name], pad)
+        gap = -at % 256
+        out.write(b"\0" * gap)
+        at += gap
         t.update({"type": kind, "offset": at, "bytes": len(blob)})
         if scale is not None:
             t["scale"] = scale
+            if pad and t["shape"][1] % PAD_K:
+                t["k"] = padded_k(t["shape"][1])
         out.write(blob)
         at += len(blob)
 
 
-def dflash2_record(path: Path, cfg: dict, hidden: int, vocab: int, n_layers: int, hc_mean: bool = False) -> dict:
+E4M3 = np.array([math.nan if c & 127 == 127 else (-1.0 if c & 128 else 1.0) * (c % 8 / 8 * 2.0**-6 if c >> 3 & 15 == 0 else
+                 (1 + c % 8 / 8) * 2.0**((c >> 3 & 15) - 7)) for c in range(256)], np.float32)
+HEAD_ROWS = 8192
+
+
+def add_head(m, meta: dict, tensors: dict, out) -> None:
+    """The model's own output matrix (FP8 with a scale a row) rounded to NVFP4 planes behind the section's tensors, for the
+    drafts' candidates only: the block's rows read it instead of the model's, 0.21 GB a pass in place of 0.35."""
+    import checkpoint_qwen35 as Q35
+    path, base, _ = m.at("gguf")
+    w, s = meta["tensors"]["output.weight"], meta["tensors"]["output.scale"]
+    K, rows = w["shape"]
+    if w["type"] != "F8_E4M3" or rows % 128:
+        die(f"output.weight is {w['type']} {w['shape']}: the drafter's head is made from FP8 rows in 128s")
+    codes = np.memmap(path, np.uint8, "r", base + w["offset"], (rows, K))
+    scale = np.fromfile(path, np.float32, rows, offset=base + s["offset"])
+    top = np.array([np.abs(E4M3[codes[r:r + HEAD_ROWS]]).max(axis=1) for r in range(0, rows, HEAD_ROWS)], dtype=object)
+    gs = Q35.fp4q_global(float((np.concatenate(list(top)).astype(np.float32) * np.abs(scale)).max()))
+    out.write(b"\0" * (-out.tell() % 256))
+    at, tiles = out.tell(), []
+    for r in range(0, rows, HEAD_ROWS):
+        x = E4M3[codes[r:r + HEAD_ROWS]] * scale[r:r + HEAD_ROWS, None]
+        c, sc = Q35.fp4q_rows(np.pad(x, ((0, 0), (0, padded_k(K) - K))), gs, None)
+        out.write(c.tobytes())
+        tiles.append(Q35.nvfp4_scale_tiles(sc).tobytes())
+    out.write(b"".join(tiles))
+    tensors["head.weight"] = {"shape": [rows, K], "offset": at, "bytes": out.tell() - at, "type": "NVFP4_PLANES", "scale": float(gs)}
+    if K % PAD_K:
+        tensors["head.weight"]["k"] = padded_k(K)
+
+
+SAMPLE = 64 << 10
+
+
+def add_base(m, rec: dict, out) -> None:
+    """The start and the end of the pack as it was before, which its new header and place of meta replace. The server names saved
+    conversations by a pack's size and 16 samples of its bytes (conversation_store_hash_file); a drafter changes nothing they
+    hold, so with these the engine names them as before and goes on with the ones saved without it."""
+    path = m.path
+    size = Path(path).stat().st_size
+    last = (size - SAMPLE) // 15
+    if size < SAMPLE or last * 14 + SAMPLE > m.section("meta")[0]:   # (the samples between lie in what does not change)
+        return
+    out.write(b"\0" * (-out.tell() % 256))
+    rec["base"] = {"bytes": size, "offset": out.tell(), "sample": SAMPLE}
+    with open(path, "rb") as f:
+        for at in (0, last * 15):
+            f.seek(at)
+            out.write(f.read(SAMPLE))
+
+
+def dflash2_record(path: Path, cfg: dict, hidden: int, vocab: int, n_layers: int, hc_mean: bool = False,
+                   full_as_sliding: bool = False) -> dict:
     """meta.dflash2 for the drafter's file and config, checked against the target's widths.  `hc_mean`: it was trained on the
-    mean of a target layer's hyper-connection streams, which config.json does not say."""
+    mean of a target layer's hyper-connection streams, which config.json does not say.  `full_as_sliding` (nemotronh): a full-attention layer is taken and runs over the sliding layers' window, and a target layer may be the model's last."""
     if cfg.get("architectures") != ["DFlash2DraftModel"]:
         die(f"{path.parent}: config.json is not a DFlash2DraftModel's")
     dc = cfg.get("dflash_config") or {}
@@ -176,11 +243,12 @@ def dflash2_record(path: Path, cfg: dict, hidden: int, vocab: int, n_layers: int
     if int(dc.get("conv_kernel_size") or 0) != 2:
         die("the engine runs two-tap grouped convolutions")
     types = cfg.get("layer_types") or []
-    if len(types) != layers or any(t != "sliding_attention" for t in types):
+    runs = {"sliding_attention", "full_attention"} if full_as_sliding else {"sliding_attention"}
+    if len(types) != layers or not runs.issuperset(types):
         die("the engine runs sliding-window layers only")
     theta = rope_theta(cfg)
     targets = [int(x) for x in dc["target_layer_ids"]]
-    if not targets or any(not hc_mean <= t < n_layers - 1 for t in targets):   # layer 0 has no mean tap
+    if not targets or any(not hc_mean <= t < n_layers - (not full_as_sliding) for t in targets):   # layer 0 has no mean tap
         die(f"target layers {targets} do not fit the target's {n_layers} layers")
     head, base = read_header(path)
     tensors = {}
@@ -208,38 +276,70 @@ def dflash2_record(path: Path, cfg: dict, hidden: int, vocab: int, n_layers: int
     }
 
 
-def add_dflash2(a, source_record=None) -> None:
-    """--drafter with --into: the drafter joins a qwen4exp pack that exists, whose other sections stay where and as they are."""
-    from model_file import ModelFile, append_section
-    pack = Path(a.into)
-    if not pack.is_file():
-        die(f"missing input: {pack}")
+ARCHS = ("qwen4exp", "nemotronh")   # the engines that read the section
+
+
+def attach_record(m, a) -> tuple[dict, dict, Path]:
+    """The pack's meta, meta.dflash2 for the drafter in a.drafter checked against the pack's model, and the drafter's file."""
     d = Path(a.drafter)
     src, cfg_path = d / "model.safetensors", d / "config.json"
     if not src.is_file() or not cfg_path.is_file():
         die(f"{d}: expected model.safetensors and config.json")
-    m = ModelFile(str(pack))
     meta = json.loads(m.read("meta"))
     kv = meta.get("gguf_kv") or {}
-    if kv.get("general.architecture") != "qwen4exp":
-        die(f"{pack} is no qwen4exp pack")
+    arch = kv.get("general.architecture")
+    if arch not in ARCHS:
+        die(f"{a.into} is no {' or '.join(ARCHS)} pack")
     if SECTION in m.names() or meta.get("dflash2"):
-        die(f"{pack} has a block drafter already")
-    vocab = len(kv["tokenizer.ggml.tokens"]) if isinstance(kv.get("tokenizer.ggml.tokens"), list) else int(kv.get("qwen4exp.vocab_size", 0))
-    rec = dflash2_record(src, json.loads(cfg_path.read_text()), int(kv["qwen4exp.embedding_length"]), vocab,
-                         int(kv["qwen4exp.block_count"]), a.drafter_hc_mean)
+        die(f"{a.into} has a block drafter already")
+    vocab = len(kv["tokenizer.ggml.tokens"]) if isinstance(kv.get("tokenizer.ggml.tokens"), list) else int(kv.get(f"{arch}.vocab_size", 0))
+    rec = dflash2_record(src, json.loads(cfg_path.read_text(encoding="utf-8")), int(kv[f"{arch}.embedding_length"]), vocab,
+                         int(kv[f"{arch}.block_count"]), getattr(a, "drafter_hc_mean", False), full_as_sliding=arch == "nemotronh")
+    return meta, rec, src
+
+
+def add_dflash2(a, source_record=None) -> None:
+    """--drafter with --into: the drafter joins a pack that exists, whose other sections stay where and as they are; with
+    --out the pack is copied with it instead."""
+    from model_file import ModelFile, ModelWriter, append_section
+    pack = Path(a.into)
+    if not pack.is_file():
+        die(f"missing input: {pack}")
+    m = ModelFile(str(pack))
+    meta, rec, src = attach_record(m, a)
     if source_record is not None:
         meta.setdefault("sources", []).append(source_record(src))
-    with staged_file(pack.parent, ".dflash2-") as tmp:
-        write_section(src, rec["tensors"], tmp)
+    out = Path(a.out) if getattr(a, "out", None) else None
+    if out is not None and out.exists() and (not a.force or out.samefile(pack)):
+        die(f"{out} exists")
+    with staged_file((out or pack).parent, ".dflash2-") as tmp:
+        write_section(src, rec["tensors"], tmp, pad=meta["gguf_kv"]["general.architecture"] == "nemotronh")
+        if "output.scale" in (meta.get("tensors") or {}):   # (nemotronh's: a head of FP8 rows)
+            add_head(m, meta, rec["tensors"], tmp)
+        if meta["gguf_kv"]["general.architecture"] == "nemotronh":
+            add_base(m, rec, tmp)
         rec["bytes"] = tmp.tell()
         tmp.close()
         meta["dflash2"] = rec
-        try:
-            append_section(str(pack), SECTION, tmp.name, json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), a.undo_dir)
-        except (ValueError, FileExistsError) as e:
-            die(str(e))
-    m = ModelFile(str(pack))
-    if not m.verify(SECTION) or not m.verify("meta"):
-        die(f"{pack}: the new sections do not read back as written; --roll-back puts the file back")
-    print(f"done: {pack} is {pack.stat().st_size} bytes, {len(m.names())} sections")
+        text = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if out is not None:
+            w = ModelWriter(str(out))
+            for name in m.names():
+                if name == "meta":   # the last section
+                    w.add_file(SECTION, tmp.name)
+                    w.add_bytes("meta", text)
+                else:
+                    w.add_file(name, *m.at(name))
+            w.close()
+        else:
+            try:
+                append_section(str(pack), SECTION, tmp.name, text, a.undo_dir)
+            except (ValueError, FileExistsError) as e:
+                die(str(e))
+    done = out or pack
+    n = ModelFile(str(done))
+    if not n.verify(SECTION) or not n.verify("meta"):
+        die(f"{done}: the new sections do not read back as written" + ("" if out else "; --roll-back puts the file back"))
+    if out is not None and any(n.sections[k][2] != m.sections[k][2] for k in m.names() if k != "meta"):
+        die(f"{done}: a section changed on its way into the copy")
+    print(f"done: {done} is {done.stat().st_size} bytes, {len(n.names())} sections")

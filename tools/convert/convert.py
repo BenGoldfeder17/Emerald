@@ -8,7 +8,7 @@
         [--dense-q6k] [--name NAME] [--workers N] [--force]
     python3 tools/convert/convert.py --verify PACK.basalt --gguf MODEL-00001-of-0000N.gguf
     python3 tools/convert/convert.py --dspark FILE --into PACK.basalt --undo-dir DIR
-    python3 tools/convert/convert.py --drafter DFLASH2_DIR [--drafter-hc-mean] --into QWEN4EXP_PACK.basalt --undo-dir DIR
+    python3 tools/convert/convert.py --drafter DFLASH2_DIR [--drafter-hc-mean] --into QWEN4EXP_OR_NEMOTRONH_PACK.basalt --undo-dir DIR | --out COPY.basalt
     python3 tools/convert/convert.py --dmtp DMTP_DIR --into QWEN4EXP_PACK.basalt --undo-dir DIR
     python3 tools/convert/convert.py --sections-from BASE.basalt --checkpoint DIR --out MODEL.basalt [--dense-q8-0] [--mtp-dense FILE] \\
         [--name NAME] [--workers N] [--force]
@@ -785,6 +785,13 @@ def main():
                 or a.drafter or a.out or a.gguf or a.sections_from:
             ap.error("--dense-i8 with --into takes both, --checkpoint and --undo-dir")
         add_dense_i8(a)
+        return
+    if a.into and a.drafter and a.out:   # a copy of the pack with the drafter
+        if a.undo_dir or a.roll_back or a.dspark or a.dfly or a.dmtp or a.dflash2 or a.gguf or a.sections_from or a.checkpoint \
+                or a.requant_dense_q6k:
+            ap.error("--drafter with --into and --out takes nothing else but --drafter-hc-mean and --force")
+        from dflash2_attach import add_dflash2
+        add_dflash2(a, source_record)
         return
     if a.into or a.roll_back or a.undo_dir:
         if not a.into or not a.undo_dir or bool(a.dspark) + bool(a.dfly) + bool(a.drafter) + bool(a.dmtp) + a.roll_back != 1 or a.out or a.gguf or a.sections_from or a.checkpoint or a.requant_dense_q6k or a.dflash2:

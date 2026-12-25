@@ -7,6 +7,7 @@
 #include "basalt/kernels/router.hpp"
 #include "basalt/prefill/fp8_gemm.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
+#include "models/nemotronh/drafter.hpp"
 #include "models/nemotronh/experts.hpp"
 #include "models/nemotronh/model.hpp"
 
@@ -60,6 +61,7 @@ void PromptPath::layout(Carve& c, const Geometry& g) {
     }
     const size_t act_cols = std::max<size_t>({E, m_di, qd, ffn});
     act_ = c.take<uint8_t>(fp8::act_bytes((int64_t) C, (int64_t) act_cols));
+    if (g.draft.layers > 0) taps_ = c.take<uint16_t>(C * (size_t) draft_tap_width(g));
 
     if (!g.moe()) return;
     const size_t NE = (size_t) g.n_expert;
@@ -219,7 +221,7 @@ void PromptPath::stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream
 }
 
 void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches,
-                       float* ssm_state, float* conv_state, cudaStream_t st) {
+                       float* ssm_state, float* conv_state, bool keep, cudaStream_t st) {
     const NemotronHModel& m = *m_;
     const Geometry& g = m.geo();
     const int E = g.n_embd;
@@ -313,7 +315,11 @@ void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std:
             fp8::quantize(proj_, rows, g.n_ff, g.n_ff, act_, st);
             fp8::gemm(w.mlp_down.w, E, g.n_ff, w.mlp_down.scale, act_, rows, x_, E, fp8::Epilogue::Add, st);
         }
+        for (size_t j = 0; keep && j < g.draft.taps.size(); ++j)
+            if (g.draft.taps[j] == l) tap_rows(x_, rows, E, pos, taps_, draft_tap_width(g), (int64_t) j * E, kChunk, nullptr, 0, st);
     }
 }
+
+const uint16_t* PromptPath::kept(int64_t pos) const { return taps_ + (size_t) (pos % kChunk) * (size_t) draft_tap_width(m_->geo()); }
 
 }  // namespace basalt::models::nemotronh

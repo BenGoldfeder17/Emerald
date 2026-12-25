@@ -50,7 +50,7 @@ int SessionRuntime::init_before_input() {
             } else {
                 if (!extra.empty()) text += " " + extra;
                 const uint64_t identity = basalt::core::conversation_store_hash_file(
-                    o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
+                    o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1), &model_.desc().pack_before);
                 std::string de;
                 if (!disk.open(o.conversation_cache_dir, identity, (uint64_t) o.conversation_cache_disk_mib << 20, de)) {
                     basalt::log::warn("basalt serve", "conversation cache on disk off: %s", de.c_str());

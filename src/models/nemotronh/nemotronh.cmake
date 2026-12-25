@@ -3,7 +3,8 @@ add_library(nemotronh_kernels STATIC
   src/models/nemotronh/kernels/mamba2.cu
   src/models/nemotronh/kernels/attn.cu
   src/models/nemotronh/kernels/attn_mma.cu
-  src/models/nemotronh/kernels/glue.cu)
+  src/models/nemotronh/kernels/glue.cu
+  src/models/nemotronh/kernels/draft.cu)
 target_include_directories(nemotronh_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(nemotronh_kernels PUBLIC ${_gpu_runtime_target})
 
@@ -12,6 +13,8 @@ add_library(model_nemotronh STATIC
   src/models/nemotronh/pack.cpp
   src/models/nemotronh/experts.cpp
   src/models/nemotronh/model.cpp
+  src/models/nemotronh/drafter.cpp
+  src/models/nemotronh/drafter_load.cpp
   src/models/nemotronh/prompt.cpp
   src/models/nemotronh/session.cpp
   src/models/nemotronh/session_forward.cpp
@@ -41,4 +44,10 @@ if(BUILD_TESTING)
   target_link_libraries(nemotronh_forward_test PRIVATE model_nemotronh model_file ${_gpu_runtime_target})
   basalt_gpu_test(NAME nemotronh_forward COMMAND nemotronh_forward_test)
   set_tests_properties(nemotronh_forward PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+
+  add_executable(nemotronh_drafter_test tests/models/nemotronh/drafter_test.cpp)
+  target_include_directories(nemotronh_drafter_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
+  target_link_libraries(nemotronh_drafter_test PRIVATE model_nemotronh model_file ${_gpu_runtime_target})
+  basalt_gpu_test(NAME nemotronh_drafter COMMAND nemotronh_drafter_test)
+  set_tests_properties(nemotronh_drafter PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()

@@ -679,6 +679,7 @@ public:
         basalt::spec::DraftPolicy::LookupTrust lookup_trust;   ///< what this request's lookup windows earned (each starts anew)
         basalt::spec::SeriesWatch series_watch;                ///< the series its last window did not take
         std::vector<int32_t> sbuf;   // a copy proposal can be wider than the neural drafts
+        bool drafter_ran = false;   ///< the drafter ran after the slot's last window (DraftPolicy::observe_round)
         int pen_n = 0;                 ///< the request's penalty window (penalty_last_n; 0: no penalties)
         int64_t windows = 0;   ///< the request's windows in this slot, for BDONE
         double gain = 0;       ///< a running mean of the tokens they gave (CopyTurns)

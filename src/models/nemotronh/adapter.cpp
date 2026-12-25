@@ -2,6 +2,7 @@
 // describes the pack from `nemotronh.*` metadata, provides the single-digit Tekken pre-tokenizer and Qwen-XML tool form,
 // and creates a NemotronHModel.
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/core/model_file.hpp"
 #include "basalt/kernels/window_segs.hpp"
 #include "basalt/log.hpp"
 #include "basalt/model/flags.hpp"
@@ -71,16 +72,32 @@ public:
 
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
         if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt nemotronh")) return code;
-        if (!o.spec_given) o.spec = 0;
-        if (o.spec >= 2) {
+        const int block = draft_block(o.model);
+        if (!o.spec_given) o.spec = block;
+        if (o.spec >= 2 && block == 0) {
             basalt::log::warn("basalt nemotronh", "--spec %d off: this pack has no drafter", o.spec);
             o.spec = 0;
         }
         return std::nullopt;
     }
+    // a pack's DFlash 2 drafter runs unless --spec 0 or 1 turns it off (prompt lookup goes on without it)
+    int planned_spec(const program::CommonOptions& o) const override {
+        const int block = draft_block(o.model);
+        return !o.spec_given ? block : o.spec >= 2 && block > 0 ? o.spec : 0;
+    }
 
     model::TokenNames token_names() const override {
         return {{"<|im_end|>", "</s>"}, "<|im_start|>", "", "", "assistant", "system"};
+    }
+
+private:
+    // the drafter's block when the pack holds one, else 0
+    static int draft_block(const std::string& path) {
+        core::ModelFile file;
+        std::string err;
+        const core::Json* d = !path.empty() && file.open(path, err) && file.load_meta(err) ? file.meta().get("dflash2") : nullptr;
+        const core::Json* n = d ? d->get("block") : nullptr;
+        return n && n->is_number() ? std::min(kRows, (int) n->num()) : 0;
     }
 };
 

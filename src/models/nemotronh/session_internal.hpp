@@ -27,6 +27,7 @@
 #include "basalt/model/batch_window.hpp"
 #include "basalt/models/nemotronh/kernels.hpp"
 #include "basalt/program/expert_spill.hpp"
+#include "models/nemotronh/drafter.hpp"
 #include "models/nemotronh/experts.hpp"
 #include "models/nemotronh/model.hpp"
 #include "models/nemotronh/prompt.hpp"
@@ -76,6 +77,8 @@ struct Shared {
     MambaSeg* mseg_h = nullptr;  // pinned [kStage][kWindowSegsMax]
     model::BatchShared batch;
     PromptPath prompt;
+    DraftScratch draft;                  // with a drafter (drafter.hpp)
+    cudaEvent_t draft_done = nullptr;    // the last pass on `draft`
     std::vector<void*> bufs;
 
     ~Shared();
@@ -109,9 +112,17 @@ public:
     ExpertCounts expert_counts() const override;
     std::vector<CardExperts> experts_by_card() const override;
 
-    // No neural drafter: non-matching steps decode 1 row, while prompt lookup (--suffix-draft) and grammar extension
-    // verify up to kRows (16) rows per slot in concurrent rounds and up to kLoneRows (64) rows when running alone
-    // (when all experts fit in VRAM; off-card experts keep TierExperts within kRows).
+    // The drafter's block (drafter.cpp), if the pack has one: a request that runs alone drafts, several do not.
+    model::Result draft_begin(int32_t anchor, int64_t pos, int n) override;
+    model::Result draft_end(int32_t* ids, float* conf, int max_n, int& n, const DraftNeed& need) override;
+    model::Result draft_batch(model::ModelSession* const* peers, const int32_t* anchors, const int64_t* pos, const int* n, int count) override;
+
+    // the block and the head over it read about a third of what a plain window reads
+    bool drafter_rests() const override { return drafts(); }
+
+    // A step without drafts decodes 1 row, while prompt lookup (--suffix-draft) and grammar extension verify up to kRows
+    // (16) rows per slot in concurrent rounds and up to kLoneRows (64) rows when running alone (when all experts fit in
+    // VRAM; off-card experts keep TierExperts within kRows).
     int max_window() const override { return m_.experts_off() ? 1 : kRows; }
     int widest_window() const override { return m_.rec_rows(); }
     int lone_window() const override { return widest_window(); }
@@ -172,6 +183,14 @@ private:
     void attn_rows(const AttnDecode& a, int64_t qd, int rows);
     void product(const Mat& m, float* y, int64_t ld_y, int rows, wg::Epilogue epi = wg::Epilogue::Store);
     void body(int rows, int head, int64_t full_keys, float* logits);
+    // drafter.cpp
+    bool drafts() const;                                // the drafter runs (every expert on the card)
+    void tap_rows_of(int l, int rows);                  // layer l's rows kept, if the drafter reads that layer
+    void tap_begin(int64_t pos, int n);                 // before a window of n rows at pos
+    void draft_flush(int64_t upto);
+    void draft_prompt(int64_t pos, int n);
+    void draft_body(int n, int64_t pos, int64_t min_pos, bool dev);
+    bool draft_launch(int n, int64_t pos, int64_t min_pos, std::string& err);
     core::HeadRows head_rows() const { return {logits_, stream_, d_hist_, history_len_}; }
     const int32_t* draw(const model::DecodeRequest& r, int t0, int rows, std::string& err, cudaStream_t st);
 
@@ -222,6 +241,7 @@ private:
     // short part behind a long one must not sleep the long one's time)
     std::array<core::LazyWait, kLoneRows + 1> lazy_win_{};
     std::array<core::LazyWait, kChunk / 128 + 1> lazy_prompt_{};
+    std::unique_ptr<DraftState> ds_;     // with a drafter
 };
 
 }  // namespace basalt::models::nemotronh

@@ -355,6 +355,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     w.fin = fin;
     const int next_most = slot_most(s);   // the next window's room, should the slot still be alone then
     w.want = fin == nullptr && next_most > 1 ? drafts_ahead(T, next_most) : 0;
+    if (w.want > 0 && lone_round && s.drafter_rests() && !bpolicy->draft_next()) w.want = 0;   // drafting does not pay now: a plain round
     // a lone slot as the solo loop: no drafter pass when prompt lookup already holds a long, reliable match at the new tail
     // (the token test is the window's own room up to the drafter's fill cap: a lookup proposal never holds more than
     // max_window() - 1 tokens, so a window of 8 skips on the 7 it can carry; above that the cap decides)
@@ -505,6 +506,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             const double ms = basalt::spec::own_window_ms(w.solo, s.window_cold(), std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count(),
                                                           s.window_capture_ms());
             if (!w.from_grammar) {
+                if (w.solo && s.drafter_rests()) bpolicy->observe_round(sl.drafter_ran && !w.from_sfx, w.drafting, T, a + 1, ms);
                 if (w.from_sfx) bpolicy->observe(true, T, a, w.match, ms, sl.lookup_trust);
                 else bpolicy->observe_window(w.chance, T, a, ms);
             } else {
@@ -518,6 +520,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             bpolicy->observe(true, T, a, w.match, 0.0, sl.lookup_trust);
         }
     }
+    sl.drafter_ran = w.drafting;
     if (!basalt::core::diagnostics().draft_log.empty()) {
         static FILE* const f = basalt::platform::open_file_utf8(basalt::core::diagnostics().draft_log, "a");
         if (f != nullptr) {
