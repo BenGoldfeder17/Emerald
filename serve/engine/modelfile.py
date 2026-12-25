@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from model_file import ModelFile  # noqa: E402
+from model_file import ModelFile, header_digests  # noqa: E402
 from serve.models import chat_protocol, dialect_for  # noqa: E402
 from serve.engine.flags import flag_value  # noqa: E402
 
@@ -32,10 +32,31 @@ def cache_root() -> Path:
 WEIGHT_SECTIONS = ("experts", "dense_i8", "dense", "gguf", "hc_fp8", "head_i8")
 
 
+def _meta_before(mf: ModelFile) -> bytes | None:
+    """The digest of `meta` before a drafter was added to this pack: the converter keeps the old header beside the drafter
+    (meta.dflash2.base, tools/convert/dflash2_attach.py). None: nothing was added, or it cannot be read."""
+    if "dflash2" not in mf.sections:
+        return None
+    try:
+        base = json.loads(mf.read("meta"))["dflash2"].get("base")
+        if not base:
+            return None
+        path, off, size = mf.at("dflash2")
+        at, n = int(base["offset"]), int(base["sample"])
+        if at < 0 or n <= 0 or at + n > size:
+            return None
+        with open(path, "rb") as f:
+            f.seek(off + at)
+            return header_digests(f.read(n)).get("meta")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def cache_dir(mf: ModelFile) -> Path:
     """One cache directory per model. Packs that modify weights in place (such as abliterated delta packs) can share
-    an identical `meta` section with the base pack, so mix in the weight section digests when present."""
-    meta_digest = mf.sections["meta"][2]
+    an identical `meta` section with the base pack, so mix in the weight section digests when present. A pack that got a
+    drafter keeps the folder it had: nothing in it depends on the drafter, and the conversations saved before are in it."""
+    meta_digest = _meta_before(mf) or mf.sections["meta"][2]
     present = [name for name in WEIGHT_SECTIONS if name in mf.sections]
     if not present:
         return cache_root() / meta_digest.hex()[:16]

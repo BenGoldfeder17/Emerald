@@ -344,6 +344,17 @@ def _read_head(path: str) -> bytes:
         return f.read(HEADER_BYTES)
 
 
+def header_digests(head: bytes) -> dict[str, bytes]:
+    """{section: its sha256} of a header, the first 64 KiB of a pack or of its part 1; ValueError when the bytes are none."""
+    if len(head) < HEADER_BYTES or head[:len(MAGIC)] != MAGIC:
+        raise ValueError("not a .basalt header")
+    n = HEADER.unpack_from(head, 0)[2]
+    if HEADER.size + n * ENTRY.size > HEADER_BYTES:
+        raise ValueError("too many sections")
+    entries = (ENTRY.unpack_from(head, HEADER.size + i * ENTRY.size) for i in range(n))
+    return {name.rstrip(b"\0").decode(): digest for name, _, _, digest, _, _ in entries}
+
+
 class ModelFile:
     """A pack: `path` is its file, or its part 1 (NAME-01.basalt) when it comes in parts. `sections` maps each name to
     (offset inside its part's file, bytes, sha256); `parts` lists the files, `part_of` the index of each section's."""

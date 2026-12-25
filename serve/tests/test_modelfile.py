@@ -98,6 +98,32 @@ class Derivation(Tmp):
             modelfile.ModelSpec(paths[1], engine_words=("--conversation-cache-disk-mib", "8192")), str(self.engine_bin))
         self.assertNotEqual(c_base["log"], c_ablit["log"])
         self.assertNotEqual(c_base["args"][-1], c_ablit["args"][-1])
+
+    def test_a_pack_that_got_a_drafter_keeps_its_folder(self):
+        """Its conversations are in it. The converter keeps the old header in the drafter's section (meta.dflash2.base)."""
+        before = Path(self.build()).read_bytes()
+        folder = modelfile.cache_dir(ModelFile(self.build()))
+        n = 64 << 10
+
+        def with_drafter(base, section):
+            path = self.dir / "helped.basalt"
+            w = ModelWriter(str(path))
+            w.add_bytes("meta", json.dumps({**META, "dflash2": {"block": 8, **({"base": base} if base else {})}}).encode())
+            for name, b in TOKENIZER.items():
+                w.add_bytes("tokenizer/" + name, b)
+            w.add_bytes("dflash2", section)
+            w.close()
+            return modelfile.cache_dir(ModelFile(str(path)))
+
+        kept = b"weights " * 32 + before[:n] + before[-n:]
+        self.assertEqual(with_drafter({"bytes": len(before), "offset": 256, "sample": n}, kept), folder)
+        for base, section in ((None, kept),                                                          # a pack made with its drafter
+                              ({"bytes": len(before), "offset": 0, "sample": n}, kept),              # no header there
+                              ({"bytes": len(before), "offset": 256, "sample": n}, kept[:1000]),     # past the section's end
+                              ({"bytes": len(before)}, kept), ("text", kept)):
+            with self.subTest(base=base, bytes=len(section)):
+                self.assertNotEqual(with_drafter(base, section), folder)
+
     def test_inaccessible_cache_error_names_the_log_and_how_to_fix_it(self):
         path = self.build()
         cache = modelfile.cache_dir(ModelFile(path))
