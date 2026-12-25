@@ -61,8 +61,8 @@ hard-linked into other folders changes in every one of them; use `--out` there (
   essays and conversations 5 to 15%; answers copied out of a document nothing, or up to 3% less than without it.
 - **When it runs:** while one request runs. Several at once take no drafts from it (prompt lookup goes on); a request that is alone
   again drafts at once. It rests while plain tokens come faster, and a long copy or a counting series takes the window instead.
-- **Memory:** about 0.7 GiB (0.6 for its weights, 0.1 for scratch, and 23 MiB a slot) of GPU memory. It runs only with every expert on the card: where it would push experts off, the start
-  leaves it in the file and says so. `--spec 0` leaves it there too, and prompt lookup stays on.
+- **Memory:** about 0.7 GiB (0.6 for its weights, 0.1 for scratch, and 23 MiB a slot) of GPU memory. It runs only
+  with every expert on the card: where it would push experts off, the start leaves it in the file and says so. `--spec 0` leaves it there too, and prompt lookup stays on.
 - **Saved conversations** go on with and without it: nothing in them depends on it. One that comes back from RAM or disk drafts
   worse for its first hundred tokens or so, until the drafter has seen the model's states again.
 
