@@ -312,21 +312,21 @@ The web UI will be at http://127.0.0.1:8080/ . Close this window or press Ctrl+C
         <div>
           <h3>Open the page</h3>
           <p>Type <code>http://127.0.0.1:8080/</code> into your browser's address bar, or <a class="link" href="http://127.0.0.1:8080/">open it from here</a> once Emerald runs. That address is your own laptop. If another program used port 8080, the installer chose another number: take the address that the window shows.</p>
-          <p>The page carries the name Basalt, after the engine Emerald is built on. At the top you see your model with a percentage while it loads. When the outline around its name turns green, it is ready.</p>
+          <p>The page carries the name and the version number of Basalt, the engine Emerald is built on, so it does not say 1.3.0. At the top you see your model with a percentage while it loads. When the outline around its name turns green, it is ready.</p>
           <figure class="shot">
             <div class="cut"><picture>
               <source media="(max-width: 639px)" srcset="../assets/console-chat.webp" width="838" height="1408">
-              <img src="../assets/console.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="The page in a browser. On the left the speed of the last reply, 200.4 tokens a second, and a list of recent requests; on the right a chat in which Qwen4 has written a Python function that sorts minerals by hardness.">
+              <img src="../assets/console.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="The page in a browser. On the left the speed of the last reply, 191.4 tokens a second, and a list of recent requests; on the right a chat in which Qwen4 has written a Python function that sorts minerals by hardness.">
             </picture></div>
-            <figcaption>Qwen4-35B-A3B on our test laptop, thinking turned off. It wrote this function at 200 tok/s, and its first word came after 0.06 s.</figcaption>
+            <figcaption>Qwen4-35B-A3B on our test laptop, thinking turned off. It wrote this function at 191 tok/s, and its first word came after 0.06 s.</figcaption>
           </figure>
         </div>
       </li>
       <li>
         <div>
           <h3>Ask something</h3>
-          <p>Click <b>Chat</b> at the top right, type "Name three green minerals." and press Enter. Under the answer you see how many tokens it has, the speed in tokens a second (tok/s) and the time to the first one.</p>
-          <p>The model thinks before it answers. For a quick reply switch <b>Thinking on</b> to off.</p>
+          <p>Click the speech bubble at the top right, type "Name three green minerals." and press Enter. Under the answer you see how many tokens it has, the speed in tokens a second (tok/s) and the time to the first one.</p>
+          <p>The model thinks before it answers. For a quick reply turn <b>Thinking</b> off, below the text field.</p>
         </div>
       </li>
       <li>
