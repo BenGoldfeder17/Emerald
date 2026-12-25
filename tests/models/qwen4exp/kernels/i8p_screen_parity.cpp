@@ -3,11 +3,13 @@
 //   k 1..64, 1 to 130 columns: the K largest entries of every column, their order and their bits are the exact head's and
 //   every other entry is below them; k 0: every entry is the exact head's; twice in a row, over a scratch of any contents;
 //   how far a logit ever lay above the copy's approximation, in the standard deviations its margin counts in, which must
-//   stay below three quarters of the margin; the rows scored exactly.
+//   stay below three quarters of the margin (four fifths with --head); the rows scored exactly;
+//   a copy whose margins are a sixth of what they should be: the rows scored exactly give it away, and the whole head runs;
+//   a column that is not finite beside finite ones: every row of it as the exact head's.
 // Columns point at rows of the head as a model's do, some at several rows at once, some at none.
 //
 //   i8p_screen_parity [n_out] [seeds]                          synthetic rows and columns
-//   i8p_screen_parity --head FILE --x FILE [--cols N] [--skip N] [--bench]
+//   i8p_screen_parity --head FILE --x FILE [--cols N] [--skip N] [--every N] [--bench]
 // FILE of --head: a pack's head_i8 section (the int8 rows, then their FP32 scales); of --x: windows of head inputs, each
 // two int32 (columns, kind) and its FP32 rows. --bench: us per call, the screens and the exact head side by side.
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
@@ -123,7 +125,7 @@ struct Seen {
     std::vector<long> scored1;
     // the logits' distance above the approximation in sigmas: the largest (all rows, a column's 64 best, its best), its squares' sum
     double worst = 0.0, worst_top = 0.0, worst_best = 0.0, below = 0.0, sum2 = 0.0;
-    long rows = 0, over[10] = {}, top_over[10] = {};   // rows past 1, 2, .. 10 sigmas above, and those among the 64 best
+    int64_t rows = 0, over[10] = {}, top_over[10] = {};   // rows past 1, 2, .. 10 sigmas above, and those among the 64 best
 };
 
 void check_window(Buffers& b, int T, Seen& seen, bool all_keeps) {
@@ -228,13 +230,13 @@ void print_list(const char* what, std::vector<long> v) {
 void print_seen(const Seen& s) {
     print_list("k 1", s.scored1);
     print_list("k 64", s.scored);
-    std::printf("logits against the approximation, %ld rows: rms %.3f sigma; the farthest above %.2f (a list's margin: %.0f), of a "
-                "column's 64 best %.2f, of its best %.2f (its margin: %.0f), below %.2f\nrows farther above than", s.rows,
-                std::sqrt(s.sum2 / (double) std::max(s.rows, 1l)), s.worst, (double) i8p_screen_sigmas(2), s.worst_top,
+    std::printf("logits against the approximation, %lld rows: rms %.3f sigma; the farthest above %.2f (a list's margin: %.0f), of a "
+                "column's 64 best %.2f, of its best %.2f (its margin: %.0f), below %.2f\nrows farther above than", (long long) s.rows,
+                std::sqrt(s.sum2 / (double) std::max<int64_t>(s.rows, 1)), s.worst, (double) i8p_screen_sigmas(2), s.worst_top,
                 s.worst_best, (double) i8p_screen_sigmas(1), s.below);
-    for (int j = 2; j < 10; ++j) std::printf(" %d: %ld", j + 1, s.over[j]);
+    for (int j = 2; j < 10; ++j) std::printf(" %d: %lld", j + 1, (long long) s.over[j]);
     std::printf("; of the 64 best");
-    for (int j = 2; j < 10; ++j) std::printf(" %d: %ld", j + 1, s.top_over[j]);
+    for (int j = 2; j < 10; ++j) std::printf(" %d: %lld", j + 1, (long long) s.top_over[j]);
     std::printf("\n");
 }
 
@@ -270,23 +272,65 @@ double graph_us(cudaStream_t s, F&& body) {
 
 void bench(Buffers& b) {
     std::printf("us per call, %d rows (medians of 21 graph replays)\n  T    exact   6-bit k1  6-bit k64   2-bit k1  2-bit k20  2-bit k64  "
-                "its sweep\n", b.n);
+                "its sweep    2-bit k0\n", b.n);
     for (int T : {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 24, 32, 48, 64, 96, 128}) {
         w8a8_quantize(b.x, b.x, K, T, b.s);
         const double e = graph_us(b.s, [&] { i8p_head(b.planes, K, b.n, b.x, T, b.ref, b.s); });
-        double v[6] = {};
-        for (int i = 0; i < 6; ++i) {
-            const int keep = i == 0 || i == 2 || i == 5 ? 1 : i == 3 ? 20 : 64;
+        double v[7] = {};
+        for (int i = 0; i < 7; ++i) {
+            const int keep = i == 0 || i == 2 || i == 5 ? 1 : i == 3 ? 20 : i == 6 ? 0 : 64;
             CK(cudaMemcpy(b.k, &keep, 4, cudaMemcpyHostToDevice));
             if (i < 2 && T > i8p_vhead_columns()) continue;
             if (i == 5 && T > kI8pScreenCols) continue;
             v[i] = graph_us(b.s, [&] {
                 if (i < 2) i8p_vhead(b.planes, K, b.n, b.x, T, b.y, b.k, b.old, b.s);
-                else if (i < 5) i8p_screen_vhead(b.copy, b.planes, K, b.n, b.x, T, b.y, b.k, b.scratch, b.s);
+                else if (i != 5) i8p_screen_vhead(b.copy, b.planes, K, b.n, b.x, T, b.y, b.k, b.scratch, b.s);
                 else i8p_screen_edges(b.copy, K, b.n, b.x, T, -1.0f, b.y, b.k, b.scratch, b.s);
             });
         }
-        std::printf("%3d %8.0f %10.0f %10.0f %10.0f %10.0f %10.0f %10.0f\n", T, e, v[0], v[1], v[2], v[3], v[4], v[5]);
+        std::printf("%3d %8.0f %10.0f %10.0f %10.0f %10.0f %10.0f %10.0f %10.0f\n", T, e, v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+    }
+}
+
+// one column of infinities among finite ones
+void not_finite(Buffers& b) {
+    for (int T : {2, 5, 12}) {
+        std::vector<float> x((size_t) T * K);
+        CK(cudaMemcpy(x.data(), b.x, x.size() * 4, cudaMemcpyDeviceToHost));
+        const std::vector<float> was = x;
+        for (int k = 0; k < K; k += 3) x[(size_t) K + k] = k % 2 ? INFINITY : -INFINITY;
+        CK(cudaMemcpy(b.x, x.data(), x.size() * 4, cudaMemcpyHostToDevice));
+        w8a8_quantize(b.x, b.x, K, T, b.s);
+        i8p_head(b.planes, K, b.n, b.x, T, b.ref, b.s);
+        const std::vector<float> ref = down(b, b.ref, T);
+        for (int keep : {1, 20}) {
+            CK(cudaMemcpyAsync(b.k, &keep, 4, cudaMemcpyHostToDevice, b.s));
+            i8p_screen_vhead(b.copy, b.planes, K, b.n, b.x, T, b.y, b.k, b.scratch, b.s);
+            const std::vector<float> got = down(b, b.y, T);
+            if (std::memcmp(got.data() + b.n, ref.data() + b.n, (size_t) b.n * 4) != 0) fail("a column that is not finite", T, keep, 1);
+            const int top = (int) (std::max_element(ref.begin(), ref.begin() + b.n) - ref.begin());
+            if ((int) (std::max_element(got.begin(), got.begin() + b.n) - got.begin()) != top) fail("the column beside it", T, keep, 0);
+        }
+        CK(cudaMemcpy(b.x, was.data(), was.size() * 4, cudaMemcpyHostToDevice));
+    }
+}
+
+// the records' error scales (the third float of 32 bytes behind the codes) cut to a sixth, last of all: the copy is spoilt
+void short_margins(Buffers& b) {
+    uint8_t* recs = static_cast<uint8_t*>(b.copy) + (size_t) b.n * (K / 4);
+    std::vector<float> r((size_t) b.n * 8);
+    CK(cudaMemcpy(r.data(), recs, r.size() * 4, cudaMemcpyDeviceToHost));
+    for (int i = 0; i < b.n; ++i) r[(size_t) i * 8 + 2] /= 6.0f;
+    CK(cudaMemcpy(recs, r.data(), r.size() * 4, cudaMemcpyHostToDevice));
+    for (int T : {8, 24, 64}) {
+        w8a8_quantize(b.x, b.x, K, T, b.s);
+        i8p_head(b.planes, K, b.n, b.x, T, b.ref, b.s);
+        const std::vector<float> ref = down(b, b.ref, T);
+        const int keep = kI8pKeepMax;
+        CK(cudaMemcpyAsync(b.k, &keep, 4, cudaMemcpyHostToDevice, b.s));
+        i8p_screen_vhead(b.copy, b.planes, K, b.n, b.x, T, b.y, b.k, b.scratch, b.s);
+        const std::vector<float> got = down(b, b.y, T);
+        if (std::memcmp(got.data(), ref.data(), got.size() * 4) != 0) fail("margins that do not fit went unnoticed", T, keep);
     }
 }
 
@@ -326,7 +370,7 @@ void synthetic(int n, std::mt19937& rng, std::vector<int8_t>& codes, std::vector
 
 int main(int argc, char** argv) {
     std::string head, xs;
-    long cols = 4096, skip = 0;
+    long cols = 4096, skip = 0, every = 1, nth = 0;
     bool do_bench = false;
     std::vector<int> pos;
     for (int i = 1; i < argc; ++i) {
@@ -336,6 +380,7 @@ int main(int argc, char** argv) {
         else if (a == "--x" && i + 1 < argc) xs = argv[++i];
         else if (a == "--cols" && i + 1 < argc) cols = std::atol(argv[++i]);
         else if (a == "--skip" && i + 1 < argc) skip = std::atol(argv[++i]);
+        else if (a == "--every" && i + 1 < argc) every = std::max(std::atol(argv[++i]), 1l);
         else pos.push_back(std::atoi(argv[i]));
     }
     int count = 0;
@@ -368,7 +413,7 @@ int main(int argc, char** argv) {
                 rows.resize((size_t) hd[0] * K);
                 if (std::fread(rows.data(), 4, rows.size(), g) != rows.size()) break;
                 const int T = std::min(hd[0], TW);
-                if ((skip -= hd[0]) >= 0) continue;
+                if ((skip -= hd[0]) >= 0 || nth++ % every != 0) continue;
                 CK(cudaMemcpy(b.x, rows.data(), (size_t) T * K * 4, cudaMemcpyHostToDevice));
                 check_window(b, T, seen, false);
                 for (int t = 0; t < T; ++t, ++kept) std::copy_n(rows.data() + (size_t) t * K, K, keep.data() + (kept % TW) * K);
@@ -389,6 +434,8 @@ int main(int argc, char** argv) {
             for (int T : {1, 3, 8, 9, 16, 17, 24, 32, 33, 40, 48, 56, 63, 64, 65, 128, 130}) check_window(b, T, seen, true);
         }
         print_seen(seen);
+        if (seen.worst > 0.8 * i8p_screen_sigmas(kI8pKeepMax) || seen.worst_best > 0.8 * i8p_screen_sigmas(1))
+            fail("a logit past four fifths of the margin", 0, 0, (long) seen.worst);
         if (do_bench) bench(b);
         drop(b);
     } else {
@@ -405,6 +452,8 @@ int main(int argc, char** argv) {
             print_seen(seen);
             if (seen.worst > 0.75 * i8p_screen_sigmas(kI8pKeepMax)) fail("a logit past three quarters of the margin", 0, 0, (long) seen.worst);
             if (do_bench) bench(b);
+            not_finite(b);
+            short_margins(b);
             drop(b);
         }
     }

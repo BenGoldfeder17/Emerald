@@ -36,7 +36,8 @@ constexpr int kSteps = kIn / 32;          // steps of a row
 constexpr int kAhead = 4;                 // pieces in flight a warp
 constexpr int kFit = 64;                  // blocks of the pass over the rows' spread
 constexpr int kFitStep = 8;               // every eighth row
-constexpr float kErrFloor = 0.1f;         // below every row's mean square error (0.12 and up: a Gaussian's two bits)
+constexpr float kErrFloor = 0.08f;        // below every row's mean square error (Qwen4's head: 0.09 and up; a Gaussian's two bits: 0.12)
+constexpr float kSpare = 0.2f;            // of a margin, that every row scored exactly must leave
 constexpr int kFar = 5;                   // positions a row whose error is kept
 constexpr int kSeedCap = 256, kSeedHist = 1024;
 constexpr float kSeedBins = 8.0f;         // bins a logit
@@ -74,6 +75,7 @@ struct Scratch {   // then the tiles' largest upper edges, [kI8pScreenCols][tile
     alignas(16) Col col[kI8pScreenCols];
     int bad[kI8pScreenCols];                   // a column without a finite scale: every row exact
     float thr[kI8pScreenCols];
+    int screened;                              // 0: every row is scored exactly (k 0, or a scored row came near its edge)
 };
 __host__ __device__ __forceinline__ float* tile_edges(const Scratch* sc) {
     return reinterpret_cast<float*>(const_cast<Scratch*>(sc) + 1);
@@ -231,11 +233,15 @@ __global__ void __launch_bounds__(256) i8p_copy_pack_kernel(const uint8_t* __res
 
 // ---- the window's columns in the copy's units, a block a column
 __global__ void __launch_bounds__(256) i8p_sweep_x_kernel(const int8_t* x, const float* xs, const Spread* __restrict__ sp,
-                                                       float sigmas, const int* k, Scratch* __restrict__ out) {
+                                                       float sigmas, const int* k, bool first, Scratch* __restrict__ out) {
     constexpr int V = kIn / 256;   // values a thread
     __shared__ float4 red[8];
     pdl_wait();
     const int c = blockIdx.x, tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, k0 = tid * V;
+    if (*k == 0) {   // the screen has nothing to do
+        if (first && c == 0 && tid == 0) out->screened = 0;
+        return;
+    }
     const int8_t* xc = x + (size_t) c * kIn + k0;
     float f[V];
     float amax = 0.0f, mean = 0.0f, ff = 0.0f;
@@ -297,6 +303,7 @@ __global__ void __launch_bounds__(256) i8p_sweep_x_kernel(const int8_t* x, const
     const float sx = xs[c];
     if (sigmas < 0.0f) sigmas = i8p_screen_sigmas(*k);
     out->col[c] = Col{sx * mean, -1.5f * sx * s * total, sx * s, sigmas * sx * sqrtf(ff + ee / kErrFloor)};
+    if (first && c == 0) out->screened = 1;
     out->bad[c] = (__float_as_uint(sx) & 0x7f800000u) == 0x7f800000u;
 }
 
@@ -393,8 +400,13 @@ __global__ void __launch_bounds__(W * 32) i8p_sweep_kernel(const uint4* __restri
 // ---- a column's threshold, a block a column: the tiles of the largest upper edges, a few more than the K asked for, each
 // give the row of theirs, and those rows are scored exactly.  They are different rows, so the K-th largest of their logits
 // is at or below the K-th largest of the column: a bound that holds whatever the copy says.
+// Their logits take the place of their edges in y: whichever of them the threshold came from is never behind another row's.
+// A row's logit within a fifth of the margin of its edge says that the margin does not fit this window: every row then.
+__device__ __forceinline__ bool near_edge(float edge, float v, float row_err, float col_err) {
+    return edge != v && edge - v < kSpare * row_err * col_err;   // (equal: a seed's logit, checked where it was written)
+}
 __global__ void __launch_bounds__(256) i8p_seed_kernel(const uint8_t* __restrict__ w, const float* __restrict__ sw,
-                                                       const int8_t* x, const float* xs, const float* y, const float* edge,
+                                                       const Rec* __restrict__ rec, const int8_t* x, const float* xs, float* y, const float* edge,
                                                        int n_out, const int* k, Scratch* sc) {
     __shared__ __align__(16) int4 sx[kCols][2][i8p::kBlocks];
     __shared__ unsigned hist[kSeedHist];
@@ -478,6 +490,9 @@ __global__ void __launch_bounds__(256) i8p_seed_kernel(const uint8_t* __restrict
     }
     if (tid < n) {
         const float v = ex[tid];
+        const int row = list[tid];
+        if (near_edge(y[row], v, __ldg(&rec[row].err), sc->col[c].err)) sc->screened = 0;
+        y[row] = v;
         int rank = 0;
         for (int j = 0; j < n; ++j) rank += ex[j] > v || (ex[j] == v && j < tid);
         if (rank == keep - 1) sc->thr[c] = v;
@@ -489,8 +504,8 @@ __global__ void __launch_bounds__(256) i8p_seed_kernel(const uint8_t* __restrict
 // blockIdx.y: eight columns; NC: the most of them in use.
 template <int NC>
 __global__ void __launch_bounds__(256) i8p_pick_kernel(const uint8_t* __restrict__ w, const float* __restrict__ sw,
-                                                       const int8_t* x, const float* xs, float* y, const float* edge, int n_out,
-                                                       int cols, const int* k, const Scratch* sc) {
+                                                       const Rec* __restrict__ rec, const int8_t* x, const float* xs, float* y, const float* edge, int n_out,
+                                                       int cols, const int* k, Scratch* sc) {
     __shared__ __align__(16) int4 sx[kCols][2][i8p::kBlocks];
     __shared__ float sa[kCols];
     __shared__ uint32_t list[kPickCap], open[kStepTiles];
@@ -546,10 +561,15 @@ __global__ void __launch_bounds__(256) i8p_pick_kernel(const uint8_t* __restrict
             row_sums<NC>(cur, sx, lane, s);
             const uint32_t e = list[i];
             const int row = (int) (e & 0xffffffu);
-            const float swr = __ldg(sw + row);
+            const float swr = __ldg(sw + row), er = __ldg(&rec[row].err);
 #pragma unroll
             for (int j = 0; j < NC; ++j)
-                if (lane == j && ((e >> (24 + j)) & 1u)) y[(size_t) j * n_out + row] = i8_value(s[j], sa[j], swr);
+                if (lane == j && ((e >> (24 + j)) & 1u)) {
+                    float* d = y + (size_t) j * n_out + row;
+                    const float v = i8_value(s[j], sa[j], swr);
+                    if (near_edge(*d, v, er, sc->col[c0 + j].err)) sc->screened = 0;
+                    *d = v;
+                }
             cur[0] = nxt[0];
             cur[1] = nxt[1];
         }
@@ -605,8 +625,8 @@ void launch_sweep(const Copy& cp, const Scratch* sc, float* y, int n_out, int nc
 }
 
 void sweep(const Copy& cp, int n_out, const int8_t* codes, const float* scales, int nc, float sigmas, float* y, const int* k,
-           Scratch* sc, cudaStream_t s) {
-    launch_pdl(i8p_sweep_x_kernel, dim3((unsigned) nc), dim3(256), 0, s, codes, scales, (const Spread*) cp.sp, sigmas, k, sc);
+           bool first, Scratch* sc, cudaStream_t s) {
+    launch_pdl(i8p_sweep_x_kernel, dim3((unsigned) nc), dim3(256), 0, s, codes, scales, (const Spread*) cp.sp, sigmas, k, first, sc);
     switch ((nc + 7) / 8) {
         case 1: launch_sweep<1, 8>(cp, sc, y, n_out, nc, k, s); break;
         case 2: launch_sweep<2, 8>(cp, sc, y, n_out, nc, k, s); break;
@@ -618,12 +638,12 @@ void sweep(const Copy& cp, int n_out, const int8_t* codes, const float* scales, 
 }
 
 template <int NC>
-void launch_pick(const uint8_t* w, const float* sw, const int8_t* codes, const float* scales, int nc, float* y, int n_out,
-                 const int* k, const Scratch* sc, cudaStream_t s) {
+void launch_pick(const uint8_t* w, const float* sw, const Rec* rec, const int8_t* codes, const float* scales, int nc, float* y,
+                 int n_out, const int* k, Scratch* sc, cudaStream_t s) {
     static std::atomic<int> wave[64];
     const int groups = (nc + kCols - 1) / kCols, steps = (n_out / kRows + kStepTiles - 1) / kStepTiles;
     const int grid = std::min(std::max(resident(wave, i8p_pick_kernel<NC>, 256, 0) / groups, 1), steps);
-    launch_pdl(i8p_pick_kernel<NC>, dim3((unsigned) grid, (unsigned) groups), dim3(256), 0, s, w, sw, codes, scales, y,
+    launch_pdl(i8p_pick_kernel<NC>, dim3((unsigned) grid, (unsigned) groups), dim3(256), 0, s, w, sw, rec, codes, scales, y,
                (const float*) tile_edges(sc), n_out, nc, k, sc);
 }
 
@@ -666,7 +686,7 @@ void i8p_screen_edges(const void* screen, int n_in, int n_out, const void* x_key
     need(i8p_screen_supported(n_in, n_out) && ncols >= 1 && ncols <= kI8pScreenCols && screen && y && k && scratch,
          "i8p_screen_edges", n_in, n_out, ncols);
     const Act x = act_of(x_key, n_in, ncols);
-    sweep(copy_of(screen, n_out), n_out, x.codes, x.scales, ncols, sigmas, y, k, static_cast<Scratch*>(scratch),
+    sweep(copy_of(screen, n_out), n_out, x.codes, x.scales, ncols, sigmas, y, k, true, static_cast<Scratch*>(scratch),
           (cudaStream_t) stream);
     check("i8p_screen_edges");
 }
@@ -686,15 +706,15 @@ void i8p_screen_vhead(const void* screen, const void* planes, int n_in, int n_ou
         const int8_t* codes = x.codes + (size_t) c0 * kIn;
         const float* scales = x.scales + c0;
         float* yc = y + (size_t) c0 * n_out;
-        sweep(cp, n_out, codes, scales, nc, -1.0f, yc, k, sc, s);
-        launch_pdl(i8p_seed_kernel, dim3((unsigned) nc), dim3(256), 0, s, w, sw, codes, scales, (const float*) yc,
+        sweep(cp, n_out, codes, scales, nc, -1.0f, yc, k, c0 == 0, sc, s);
+        launch_pdl(i8p_seed_kernel, dim3((unsigned) nc), dim3(256), 0, s, w, sw, (const Rec*) cp.rec, codes, scales, yc,
                    (const float*) tile_edges(sc), n_out, k, sc);
-        if (nc == 1) launch_pick<1>(w, sw, codes, scales, nc, yc, n_out, k, sc, s);
-        else if (nc == 2) launch_pick<2>(w, sw, codes, scales, nc, yc, n_out, k, sc, s);
-        else if (nc <= 4) launch_pick<4>(w, sw, codes, scales, nc, yc, n_out, k, sc, s);
-        else launch_pick<8>(w, sw, codes, scales, nc, yc, n_out, k, sc, s);
+        if (nc == 1) launch_pick<1>(w, sw, cp.rec, codes, scales, nc, yc, n_out, k, sc, s);
+        else if (nc == 2) launch_pick<2>(w, sw, cp.rec, codes, scales, nc, yc, n_out, k, sc, s);
+        else if (nc <= 4) launch_pick<4>(w, sw, cp.rec, codes, scales, nc, yc, n_out, k, sc, s);
+        else launch_pick<8>(w, sw, cp.rec, codes, scales, nc, yc, n_out, k, sc, s);
     }
-    i8p_head(planes, n_in, n_out, x_key, ncols, y, stream, k);   // k 0: every row
+    i8p_head(planes, n_in, n_out, x_key, ncols, y, stream, &sc->screened);   // every row, unless the screen's list holds
     check("i8p_screen_vhead");
 }
 

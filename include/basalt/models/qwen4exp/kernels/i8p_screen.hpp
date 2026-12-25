@@ -14,9 +14,11 @@
 // edge is its approximation and i8p_screen_sigmas(K) sigma.  The column's threshold is the K-th largest exact logit of a few
 // rows with high edges: never above the K-th largest of the column, whatever the copy says.  Every row whose upper edge
 // reaches it is scored exactly, however many they are.  So the K largest entries of a column, their order and their bits are
-// the exact head's as long as no row's logit lies above its upper edge; every other entry is its upper edge, below the
-// threshold.  Unlike the six-bit screen's interval this is a margin, not a proof: i8p_screen_parity.cpp measures how far the
-// logits get, on synthetic rows and on a pack's head with the inputs of real windows.
+// the exact head's as long as no row's logit lies above its upper edge; every other entry is its own logit or its upper edge,
+// below the threshold.  Unlike the six-bit screen's interval this is a margin, not a proof: i8p_screen_parity.cpp measures how
+// far the logits get, on synthetic rows and on a pack's head with the inputs of real windows.  At run time every row scored
+// exactly is held against its edge: one that comes within a fifth of the margin of it sends the window to the whole head.
+// That notices a copy or a kind of input the margin does not fit; it cannot see a single row that was never scored.
 #pragma once
 
 #include <cstddef>
@@ -27,14 +29,17 @@ namespace basalt::kernels {
 /// The columns of one sweep of the copy.
 constexpr int kI8pScreenCols = 64;
 /// How far above its approximation a row's upper edge lies, in standard deviations of the copy's error.  The best row alone,
-/// which is all a greedy pick needs, stands so far above the rest that a wider margin costs next to nothing.
+/// which is all a greedy pick needs, stands so far above the rest that a wider margin costs next to nothing.  Over 157,000
+/// columns of Qwen4 and its abliterated variant (languages, code, JSON, long chats, thinking, temperature 1; 4e10 pairs) the
+/// farthest logit lay at 8.1, the farthest of a column's 64 best at 7.5 and of its best row at 5.3.
 #if defined(__CUDACC__)
 __host__ __device__
 #endif
-constexpr float i8p_screen_sigmas(int k) { return k <= 1 ? 14.0f : 10.0f; }
-/// Whether the screen is faster than the exact head for lists of `k` rows over `ncols` columns: every column of a wide window
-/// lists its own rows, a few thousand each at k 20.  Measured on the N1X: k 20 pays up to 32 columns, k 64 up to 8.
-constexpr bool i8p_screen_pays(int k, int ncols) { return ncols <= 8 || k * ncols <= 640; }
+constexpr float i8p_screen_sigmas(int k) { return k <= 1 ? 14.0f : 11.0f; }
+/// Whether the screen is faster than the exact head for lists of `k` rows over `ncols` columns: every column lists rows of its
+/// own, some thousands each at k 20.  Measured on the N1X: the best row alone pays at any width, k 20 up to 8 columns, k 64
+/// up to 6.
+constexpr bool i8p_screen_pays(int k, int ncols) { return k <= 1 || (ncols <= 8 && k * ncols <= 400); }
 
 /// Whether a head of this shape has a copy.
 bool i8p_screen_supported(int n_in, int64_t n_out);

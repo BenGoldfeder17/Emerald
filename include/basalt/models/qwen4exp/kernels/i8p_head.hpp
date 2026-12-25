@@ -23,7 +23,7 @@ bool i8p_supported(int n_in);
 /// The int8 plane of n rows (codes [n][n_in], then the row scales) rewritten as bit planes, in place: the scales stay.
 void i8p_pack(void* plane, int n_in, int64_t n, void* stream);
 /// Every row exact: y[t * n_out + r] = row r . column t of the activations w8a8_quantize rounded for `x_key`.  `unless`
-/// (device, optional): while the word is not 0 nothing is computed or written.
+/// (device, optional; the launch before may write it): while the word is not 0 nothing is computed or written.
 void i8p_head(const void* planes, int n_in, int n_out, const void* x_key, int ncols, float* y, void* stream,
               const int* unless = nullptr);
 /// Exact head over the first `n_rows` rows of an `n_out`-row plane (`y[t * ld_y + r]`).

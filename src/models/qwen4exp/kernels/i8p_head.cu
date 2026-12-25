@@ -42,16 +42,12 @@ template <int NC>
 __global__ void __launch_bounds__(NT) i8p_rows_kernel(const uint8_t* __restrict__ w, const float* __restrict__ sw,
                                                   const int8_t* x, const float* xs, float* __restrict__ y, int n_rows,
                                                   int ld, const int32_t* ids, int per_block, const int* __restrict__ k,
-                                                  const VScratch* __restrict__ vs, const int* __restrict__ unless) {
+                                                  const VScratch* __restrict__ vs, const int* unless) {
     __shared__ __align__(16) int4 sx[kCols][2][i8p::kBlocks];
     __shared__ float sa[kCols];
     __shared__ uint32_t list[kListCap];
     __shared__ int cnt;
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-    if (unless != nullptr && __ldg(unless) != 0) {   // (as k: set before the launch); what follows still comes after what went before
-        pdl_wait();
-        return;
-    }
     const int keep = k != nullptr ? __ldg(k) : 0;   // set before the launch
     i8p::Block cur[2], nxt[2];
     if (keep == 0) {
@@ -59,6 +55,7 @@ __global__ void __launch_bounds__(NT) i8p_rows_kernel(const uint8_t* __restrict_
         // the weights are constant: the first row before the wait (a listed row's id may be the launch before's output)
         if (ids == nullptr && row0 < n_rows) load_row<true, true>(w + (size_t) row0 * i8p::kRowBytes, lane, cur);
         pdl_wait();
+        if (unless != nullptr && *unless != 0) return;   // (it may be the launch before's word)
         if (ids != nullptr && row0 < n_rows)
             load_row<true, false>(w + (size_t) max(ids[row0], 0) * i8p::kRowBytes, lane, cur);
         load_x<NC>(x, sx);
