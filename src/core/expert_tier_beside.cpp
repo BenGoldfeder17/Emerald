@@ -126,6 +126,32 @@ void ExpertTier::trim_beside(int64_t rows) {
                       (platform::now_us() - t0) / 1e3);
 }
 
+void ExpertTier::take_places(int layer, const int32_t* count, std::vector<Taken>& out) {
+    out.clear();
+    if (cover_ <= 0 || !s_.lone_copies || s_.diag_tier_frozen) return;
+    const size_t base = (size_t) layer * n_expert_;
+    std::vector<std::pair<int, int>> in_out;
+    core::policy::places_to_take(&ram_idx_[base], &res_[base], &stamp_[base], count, n_expert_, in_out);
+    for (const auto& [in, gone] : in_out) {
+        ram_idx_[base + (size_t) in] = ram_idx_[base + (size_t) gone];
+        ram_idx_[base + (size_t) gone] = -1;
+        out.push_back({in, ram_ptr(layer, in)});
+    }
+    std::vector<int> held;
+    for (int e = 0; e < n_expert_; ++e)
+        if (count[e] > 0 && pinned(layer, e)) held.push_back(e);
+    std::stable_sort(held.begin(), held.end(), [&](int a, int b) { return count[a] < count[b]; });
+    for (const int e : held) stamp_[base + (size_t) e] = ++tick_;
+}
+
+void ExpertTier::void_place(int layer, int expert) {
+    int32_t& place = ram_idx_[(size_t) layer * n_expert_ + (size_t) expert];
+    if (place < 0) return;
+    if (vacant_ram_.empty()) vacant_ram_.resize((size_t) n_layers_);
+    vacant_ram_[(size_t) layer].push_back(place);
+    place = -1;
+}
+
 bool ExpertTier::yield_beside(uint64_t bytes, uint64_t per_slot) {
     if (!elastic_ || ext_per_layer_ == 0) return false;
     uint64_t free_b = 0, total_b = 0;

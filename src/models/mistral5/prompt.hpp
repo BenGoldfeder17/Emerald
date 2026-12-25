@@ -128,6 +128,14 @@ public:
     /// Set for a read that steps aside: called once the SSD reads the experts a layer's rows chose, which the card waits for. (No free
     /// turn: the banks are full after 60 ms, and a window of two replies takes 80.)
     std::function<void()> meanwhile;
+    /// Set for the last pass of a read without other sessions' windows inside it: the experts that its last chunk chooses and only the
+    /// pack holds take RAM places from experts it chose less (ExpertTier::take_places), so the answer finds them there. (Idea of
+    /// Basalt #4165.)
+    bool keep_experts = false;
+    /// Those copies have landed: before anything but the pass reads the RAM places.
+    void settle_experts() {
+        if (taken_) cudaStreamSynchronize(take_);
+    }
     /// Whether the pass in hand reads the experts its rows choose, layer by layer.
     bool reads_by_use() const { return by_use_; }
     /// The device bytes the open buffers and staging hold (0 when not begun): room the prompt already took.
@@ -274,6 +282,18 @@ private:
     void queue_likely(int l);
     void stage_file_waves(int l, int waves, std::vector<char>* only = nullptr);
     void stage_used(int l, const int32_t* ids, int rows, cudaStream_t st);
+    bool read_choices(const int32_t* ids, int rows, cudaStream_t st);
+    void take_experts(int l, const int32_t* ids, int rows);
+    void take_waiting();
+    // Where the pass does not wait for the routers itself (several chunks), a layer's experts are taken a layer later, just before the
+    // staging takes others: waiting for its choices at once would hold up the reads behind it.
+    struct {
+        int layer = -1, rows = 0;
+    } waiting_;
+    int32_t* take_ids_ = nullptr;                    // pinned [2][kHomeChunk][n_used]: the choices of the last two layers
+    cudaEvent_t take_ids_ev_[2] = {}, take_from_[2] = {};   // [layer & 1] they are there; behind the products of the layer
+    cudaStream_t take_ = nullptr;                    // the copies from the staging to the RAM places
+    bool taken_ = false;                             // this open path moved experts
     std::unique_ptr<core::BankReads> reads_;
     uint8_t* file_host_ = nullptr;                   // [kFileBanks] banks
     uint64_t file_bank_bytes_ = 0;

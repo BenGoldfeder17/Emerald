@@ -161,7 +161,9 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   expert with such a copy gives its RAM place to the next one the SSD brings, so card and RAM together hold up to 374 of 512 a layer. A
   prompt, a picture or a growing conversation closes as many of these slots as it needs, the same number in every layer: about 30 for a
   read in one chunk, 45 for 8,500 tokens. The experts looked up most keep theirs, and the slots open again behind the read (about 50 ms to
-  close, 10 to open). The log says so: `keeps 27 of 60 slots a layer beside its homes`, `33 opened again`. With `--diag-tier-frozen`, a second card or a GPU with memory of its own the copies are the RAM
+  close, 10 to open). The log says so: `keeps 27 of 60 slots a layer beside its homes`, `33 opened again`. The experts that the end of a
+  prompt chose most and that only the SSD holds take the RAM places of those it chose less, so the answer finds them in memory; not while
+  other requests write beside the read. With `--diag-tier-frozen`, a second card or a GPU with memory of its own the copies are the RAM
   tier's, 23 a layer here, and close as a whole.
   For sustained drafting on one discrete GPU with a single slot and automatic placement, spare VRAM can
   temporarily hold the drafter's remaining RAM experts, then those of up to four early routed layers.

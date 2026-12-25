@@ -421,6 +421,16 @@ public:
     /// VRAM tier (side stream, off the token path, in pieces).
     void promote(int layer, const Lookup& lk);
 
+    /// A prompt has experts on the card that only the file holds, and nothing else reads the RAM places of `layer` until it is
+    /// done: which of them take which places (core::policy::places_to_take; `count` [n_expert]: the rows that chose each). The tables
+    /// name them at once; the caller copies each one's bytes to `to`. The layer's RAM experts then count as used in the order of `count`.
+    struct Taken {
+        int expert;
+        uint8_t* to;
+    };
+    void take_places(int layer, const int32_t* count, std::vector<Taken>& out);
+    /// The bytes of a taken place did not arrive: nothing is there, and the next refill of the layer uses it.
+    void void_place(int layer, int expert);
     /// The copies under way land: every expert is in its place. A prompt reads the places, so it comes first.
     void settle();
     /// Where a resident copy of (layer, e) lives: a main card slot, a second card slot or the pinned RAM tier; all null

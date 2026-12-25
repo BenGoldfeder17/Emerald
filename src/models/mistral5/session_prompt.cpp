@@ -70,6 +70,8 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
         S = pass_chunks(rows, R, std::max(1, (chunks + passes - 1) / passes), 0, kRows);
     }
     rows = std::min(rows, S * R);
+    // the answer comes behind the read's last pass; one before it would only move experts under the path the next one goes on with
+    prompt_->keep_experts = !turn_ && m_.tier() && m_.tier()->elastic() && ahead - rows <= chunk_from();
     Work& w = prompt_->work();
     const auto n_of = [&](int s) { return std::min(R, rows - s * R); };
     const auto at = [&](int s) { return pos0 + (int64_t) s * R; };
@@ -162,6 +164,7 @@ bool Session::prefill_step(const int32_t* tokens, const std::vector<model::Prefi
             if (stopped) break;
         }
         prompt_->hold(false);
+        prompt_->settle_experts();
         if (stopped) {
             cudaStreamSynchronize(stream_);
             prompt_->use(0);

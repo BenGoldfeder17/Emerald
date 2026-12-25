@@ -672,6 +672,23 @@ inline void slots_to_keep(const int32_t* owner, int64_t n, int64_t keep, const i
     }
 }
 
+/// The RAM places of a layer that a prompt's experts take over: `count[e]` rows chose expert e. The experts in no place at all
+/// (`idx[e] < 0`, `card[e] < 0`), the most chosen first, each for the place that matters least: an expert with a slot on the card
+/// too, then the least chosen (the one used longest ago among equals), as long as it was chosen less. Fills `in_out` with (in, out).
+inline void places_to_take(const int32_t* idx, const int32_t* card, const uint64_t* stamp, const int32_t* count, int n_expert,
+                           std::vector<std::pair<int, int>>& in_out) {
+    std::vector<int> in, out;
+    for (int e = 0; e < n_expert; ++e) {
+        if (idx[e] >= 0) out.push_back(e);
+        else if (card[e] < 0 && count[e] > 0) in.push_back(e);
+    }
+    const auto worth = [&](int e) { return card[e] >= 0 ? -1 : count[e]; };
+    std::stable_sort(in.begin(), in.end(), [&](int a, int b) { return count[a] > count[b]; });
+    std::stable_sort(out.begin(), out.end(), [&](int a, int b) { return worth(a) != worth(b) ? worth(a) < worth(b) : stamp[a] < stamp[b]; });
+    in_out.clear();
+    for (size_t i = 0; i < in.size() && i < out.size() && count[in[i]] > worth(out[i]); ++i) in_out.push_back({in[i], out[i]});
+}
+
 /// The bytes of a KV floor held before the tier opens that an arrangement counts free: the floor (`floor_bytes`), at most
 /// one whole-context conversation (`one_conv`) and the caches' share of the room the arrangement leaves (`caches`), never
 /// the kernel modules' part of that room (`beside` less `modules`). Prompt workspaces cannot live in a floor's pages, so

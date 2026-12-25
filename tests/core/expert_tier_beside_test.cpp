@@ -200,6 +200,32 @@ int main() {
         for (int step = 240; step < 300; ++step) window(step, 6);   // windows with fewer slots
         verify(tier, p, n);
 
+        // a prompt leaves the experts it chose most in RAM: those with no place at all take places, and nobody else's bytes change hands
+        for (int l = 0; l < kLayers; ++l) {
+            std::vector<int32_t> count((size_t) kExperts, 0);
+            int nowhere = 0;
+            for (int e = 0; e < kExperts && nowhere < 5; ++e)
+                if (!tier.locate(l, e).dev && !tier.pinned_blob(l, e)) count[(size_t) e] = 100 + e, ++nowhere;
+            std::vector<core::ExpertTier::Taken> taken;
+            tier.take_places(l, count.data(), taken);
+            CHECK((int) taken.size() == (lone ? nowhere : 0));
+            for (const auto& t : taken) std::memcpy(t.to, p.at(l, t.expert), (size_t) p.blob);
+        }
+        verify(tier, p, n);
+        CHECK(n[1] == kLayers * kRam);
+        if (lone) {   // one whose bytes did not come: its place stays empty until a refill takes it
+            for (int e = 0; e < kExperts; ++e)
+                if (tier.pinned_blob(1, e)) {
+                    tier.void_place(1, e);
+                    break;
+                }
+            verify(tier, p, n);
+            CHECK(n[1] == kLayers * kRam - 1);
+            for (int step = 0; step < 40; ++step) window(step, 6);
+            verify(tier, p, n);
+            CHECK(n[1] == kLayers * kRam);
+        }
+
         // closed whole, then opened again
         tier.shrink();
         CHECK(!tier.has_ext() && tier.slots() == kLayers * kHomes && tier.ext_bytes() == 0);

@@ -191,6 +191,19 @@ int main() {
         CHECK(pick_ram_place(none, st, card, 3, nullptr, 0) == -1);
     }
 
+    // a prompt's experts take RAM places: the most chosen first, from experts with a slot on the card, then from those chosen less
+    {
+        const int32_t in_ram[8] = {0, 1, 2, 3, -1, -1, -1, -1}, card[8] = {-1, 5, -1, -1, -1, -1, 6, -1};
+        const uint64_t used[8] = {4, 9, 3, 1, 0, 0, 0, 0};
+        const int32_t count[8] = {2, 50, 0, 0, 3, 7, 90, 1};
+        std::vector<std::pair<int, int>> io;
+        places_to_take(in_ram, card, used, count, 8, io);
+        CHECK((io == std::vector<std::pair<int, int>>{{5, 1}, {4, 3}, {7, 2}}));   // 6 is on the card, 0 was chosen more than 7
+        const int32_t few[8] = {2, 0, 5, 5, 1, 2, 0, 0};
+        const int32_t nowhere[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+        places_to_take(in_ram, nowhere, used, few, 8, io);
+        CHECK((io == std::vector<std::pair<int, int>>{{5, 1}}));   // 0 was chosen more than 4, and as often as 5
+    }
     // closing rows of slots: enough for the shortage and what the closed rows' experts add to it, never more than there are
     CHECK(rows_to_close(0, 100, 0, 10, 5) == 0);
     CHECK(rows_to_close(1, 100, 0, 0, 5) == 1);
