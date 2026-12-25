@@ -21,11 +21,12 @@ public:
     struct Form {
         uint64_t weight_bytes = 0;   ///< the rows `load` uploads (an int8 head's bit planes with their scales)
         uint64_t vproxy_bytes = 0;   ///< a Q6_K head's 2-bit copy for the verify window's two-stage head (0: none)
+        uint64_t screen_bytes = 0;   ///< the int8 head's 2-bit copy (kernels/i8p_screen.hpp; 0: none)
         int64_t n_out = 0;           ///< vocabulary rows
         int type = -1;               ///< output.weight's GGUF type; -1 for the int8 head
         bool i8 = false;             ///< the pack's int8 head (head_i8): held as bit planes, read by its own kernels
         bool planes = false;         ///< a Q8_0 head finish() rewrites into bit planes
-        uint64_t bytes() const { return weight_bytes + vproxy_bytes; }
+        uint64_t bytes() const { return weight_bytes + vproxy_bytes + screen_bytes; }
         uint64_t row_bytes() const { return n_out > 0 ? weight_bytes / (uint64_t) n_out : 0; }
         /// Whether the verify window's two-stage head reads this head (a Q8_0 head in bit planes, or the int8 head).
         bool screened() const { return planes || i8; }
@@ -40,8 +41,8 @@ public:
     /// them as bit planes) when it has one, else output.weight's GGUF blocks.
     bool load(const std::vector<std::string>& shards, const ModelFile& mf, int64_t n_in, int64_t n_out, LoadPlan& reads,
               std::string& err);
-    /// Once the rows have landed: the forms some kernels read are made from them (an int8 or Q8_0 head's bit planes, a
-    /// Q6_K head's 2-bit copy).
+    /// Once the rows have landed: the forms some kernels read are made from them (an int8 or Q8_0 head's bit planes, an
+    /// int8 or Q6_K head's 2-bit copy).
     bool finish(std::string& err);
     /// The head `load` makes, from the headers only.
     static bool plan_form(const std::vector<std::string>& shards, const ModelFile& mf, Form& out, std::string& err);
@@ -64,6 +65,9 @@ public:
     /// finish(), then the FP32 row scales), which every kernel of this head reads (i8p_head.hpp, head_topk.hpp); null
     /// without the pack's head_i8 section.
     const void* i8p() const { return i8p_; }
+    /// The int8 head's 2-bit copy, which the verify window's two-stage head reads first (i8p_screen.hpp); null without an
+    /// int8 head, when it did not fit, or with --exp head_screen=0: the top six bits of the head itself are read then.
+    const void* screen() const { return screen_; }
     /// Whether the verify window's two-stage head reads this head (a Q8_0 head in bit planes, or the int8 head).
     bool screened() const { return planes_planned() || i8p_ != nullptr; }
     /// The form this head loaded in (plan_form's, unless its 2-bit copy did not fit).
@@ -79,6 +83,7 @@ private:
     int type_ = -1;
     bool planes_ = false;
     void* i8p_ = nullptr;
+    void* screen_ = nullptr;
 };
 
 /// `token_embd.weight` in its GGUF form (the IQ model files), in mapped pinned host memory: a row

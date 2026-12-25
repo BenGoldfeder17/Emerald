@@ -197,6 +197,8 @@ To inspect the engine command before a run, use `bin/basalt-bench --config basal
 
 `--exp NAME=VALUE[,...]` sets experiment switches. They carry no stability promise and go away with their experiment.
 
+- `head_screen=0`: Qwen4 with an int8 output head: no 2-bit copy of the head (131 MB of GPU memory less); the windows are
+  screened by the head's own top bits, up to 8 tokens at a time. The text is the same.
 - `concur9_logit_hash=1`: print a hash of each accepted row's head logits on stderr.
 - `spec_log=1`: with `--draft-log`, also write each row's target distribution.
 - `host_ev=1`: print GPU time per window's verify, commit and draft, and the idle gap.

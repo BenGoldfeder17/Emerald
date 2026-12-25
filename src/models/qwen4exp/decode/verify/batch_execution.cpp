@@ -18,6 +18,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/core/progress.hpp"
+#include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
@@ -211,7 +212,7 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
                 return false;
             }
         }
-        set_head_keep(batch_head_keep(R));
+        set_head_keep(batch_head_keep(R), last_cap_);
         if (h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
         const Clock::time_point run0 = Clock::now();
         {
@@ -293,7 +294,7 @@ bool Verifier::run_slot_segs_one(const int* rows, const int* lens, int S, const 
             return false;
         }
     }
-    set_head_keep(0);   // the slots sample with their own parameters: every row exact
+    set_head_keep(batch_head_keep(R), last_cap_);   // the slots sample with their own parameters: the longest list any row needs
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
     if (ar_on() && ple_done_) ar_handoff();   // the window finds its flags up instead of waiting for the launch to return
     const Clock::time_point run0 = Clock::now();
@@ -475,14 +476,17 @@ bool Verifier::commit_slots_end(std::string& err) {
 
 int Verifier::batch_head_keep(int S) const {
     using namespace basalt::kernels;
-    if (S <= 0 || last_cap_ > kQwenHeadKeepMaxT) return 0;
+    // the head's 2-bit copy screens a window of any width; tensor mode's merge takes a narrow one, and the other screens
+    // stop at a solo window's
+    const bool copy = head_copy();
+    if (S <= 0 || head_adapted() || (!copy && (tp_sync_ == nullptr || last_cap_ > kQwenHeadKeepMaxT))) return 0;
     bool all_greedy = true;
     bool any_greedy = false;
     int max_k = 1;
     for (int t = 0; t < S; ++t) {
         const SamplerParams& sp = slot_sp_[(size_t) last_rows_[t]];
         if (sp.logit_bias != nullptr) return 0;
-        if (sp.n_drawn > 0) return 0;
+        if (!copy && sp.n_drawn > 0) return 0;   // (a drawn draft is judged and redrawn inside the list)
         if (bh_d_ != nullptr && sp.penalty_last_n > 0 &&
             (sp.penalty_repeat != 1.0f || sp.penalty_freq != 0.0f || sp.penalty_present != 0.0f))
             return 0;
@@ -492,12 +496,12 @@ int Verifier::batch_head_keep(int S) const {
         } else {
             all_greedy = false;
             const int k = sampler_list_len(sp.top_k, (int) n_vocab_);
-            if (k > TpSync::kHeadMaxK) return 0;
+            if (k > (copy ? kI8pKeepMax : TpSync::kHeadMaxK)) return 0;
             if (k > max_k) max_k = k;
         }
     }
     if (all_greedy) return 1;
-    if (any_greedy) return 0;   // mixed greedy + sampled: tp_head_finish only writes m_out for keep == 1 or keep == 0
+    if (any_greedy && !copy) return 0;   // mixed greedy + sampled: tp_head_finish only writes m_out for keep == 1 or keep == 0
     return max_k;
 }
 

@@ -12,6 +12,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
+#include "basalt/models/qwen4exp/kernels/i8p_screen.hpp"
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/models/qwen4exp/kernels/tp_allreduce.hpp"
@@ -29,6 +30,10 @@ bool Verifier::head_adapted() const {
     return (last_batch_ ? adapted_ : ss_->adapter >= 0) && g_->adapters->touches(models::qwen4exp::head_place(*g_));
 }
 
+bool Verifier::head_copy() const {
+    return head_ != nullptr && head_->screen() != nullptr && head_keep_d_ != nullptr && tp_sync_ == nullptr && !hs_two_ && hs_rows_ <= 0;
+}
+
 int Verifier::head_keep() const {
     using namespace basalt::kernels;
     if (head_adapted()) return 0;
@@ -44,12 +49,13 @@ int Verifier::head_keep() const {
     return n <= kQ80pKeepMax ? n : 0;
 }
 
-void Verifier::set_head_keep(int keep) {
+void Verifier::set_head_keep(int keep, int cols) {
     const bool tp_head = tp_sync_ != nullptr && le_ >= g_->n_layers;
     // the window records the two-stage head only where it ends the model, without the head split
     const bool on = head_keep_d_ != nullptr && le_ >= g_->n_layers && (hs_rows_ == 0 || hs_two_ || tp_head);
+    if (on && head_copy() && !basalt::kernels::i8p_screen_pays(keep, cols)) keep = 0;
     head_screened_ = on && keep > 0;
-    if (tp_peer_ != nullptr) tp_peer_->set_head_keep(keep);
+    if (tp_peer_ != nullptr) tp_peer_->set_head_keep(keep, cols);
     if (!on || keep == head_keep_set_) return;
     const OnDevice on_device(device_);
     cudaMemsetAsync(head_keep_d_, keep, 1, cs_);   // the low byte: the value is 0..64, the rest of the word is 0
@@ -186,7 +192,8 @@ bool Verifier::row_logprobs(int t0, int n, const int32_t* picks, int top, float*
     if (next_ != nullptr) return next_->row_logprobs(t0, n, picks, top, host, bounded);   // a layer split: the head is on the last stage
     if (head_logits_ == nullptr || host == nullptr || picks == nullptr || t0 < 0 || n <= 0 || n_vocab_ <= 0) return false;
     const OnDevice on_device(device_);
-    if (head_screened_ && (!bounded || tp_peer_ != nullptr) && !head_exact_again()) return false;
+    // (the copy's upper edges lie too far above the logits for an estimate)
+    if (head_screened_ && (!bounded || tp_peer_ != nullptr || head_copy()) && !head_exact_again()) return false;
     if (lp_cap_ < (size_t) n) {
         if (lp_buf_ != nullptr) cudaFree(lp_buf_);
         lp_buf_ = nullptr;

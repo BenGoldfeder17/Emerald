@@ -1,6 +1,7 @@
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/core/model_file.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -8,6 +9,7 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
 #include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
+#include "basalt/models/qwen4exp/kernels/i8p_screen.hpp"
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/platform/memory.hpp"
@@ -21,7 +23,14 @@
 
 namespace basalt::core {
 
+// The int8 head's 2-bit copy, 131 MB for 248,320 rows. --exp head_screen=0: none.
+static uint64_t screen_bytes(int n_in, int64_t n_out) {
+    return exp_flag("head_screen", 1) != 0 && basalt::kernels::i8p_screen_supported(n_in, n_out)
+               ? basalt::kernels::i8p_screen_bytes(n_out) : 0;
+}
+
 NativeHead::~NativeHead() {
+    if (screen_) cudaFree(screen_);
     if (i8p_) cudaFree(i8p_);
     if (vproxy_) cudaFree(vproxy_);
     if (scratch_) cudaFree(scratch_);
@@ -38,6 +47,7 @@ bool NativeHead::plan_form(const std::vector<std::string>& shards, const ModelFi
         }
         out.weight_bytes = basalt::kernels::w8a8_plane_bytes((long long) n->u64(), (int) in->u64());
         out.n_out = (int64_t) n->u64();
+        out.screen_bytes = screen_bytes((int) in->u64(), out.n_out);
         out.i8 = true;
         return true;
     }
@@ -132,6 +142,7 @@ NativeHead::Form NativeHead::form() const {
     Form f;
     f.weight_bytes = bytes_;
     f.vproxy_bytes = vproxy_ != nullptr ? basalt::kernels::q6k_vproxy_bytes(n_in_, (int64_t) n_out_) : 0;
+    f.screen_bytes = screen_ != nullptr ? basalt::kernels::i8p_screen_bytes(n_out_) : 0;
     f.n_out = n_out_;
     f.type = type_;
     f.i8 = i8p_ != nullptr;
@@ -178,6 +189,11 @@ bool NativeHead::load_i8(const ModelFile& mf, int64_t n_in, int64_t n_out, LoadP
     sc.dev = static_cast<uint8_t*>(p) + ((codes + 15) & ~15ull);
     reads.add(sc);
     i8p_ = p;
+    // the verify head's 2-bit copy (packed by finish(); without it the head's own top bits are the screen)
+    if (const uint64_t sb = screen_bytes(n_in_, n_out_); sb > 0 && cudaMalloc(&screen_, sb) != cudaSuccess) {
+        screen_ = nullptr;
+        cudaGetLastError();
+    }
     return true;
 }
 
@@ -188,6 +204,13 @@ bool NativeHead::finish(std::string& err) {
         if (cudaDeviceSynchronize() != cudaSuccess) {
             err = "native head: the int8 head's bit planes failed";
             return false;
+        }
+        if (screen_ != nullptr) {
+            basalt::kernels::i8p_screen_pack(i8p_, n_in_, n_out_, screen_, nullptr);
+            if (cudaDeviceSynchronize() != cudaSuccess) {
+                err = "native head: the int8 head's 2-bit copy failed";
+                return false;
+            }
         }
     }
     // a Q8_0 head in bit planes, rewritten in place: the same bytes per row, read by every kernel of this head
