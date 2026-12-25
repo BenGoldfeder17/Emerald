@@ -61,16 +61,20 @@ bool Session::yield_room(std::string& err) {
 bool Session::yield_idle() {
     constexpr auto kIdle = std::chrono::seconds(60);
     core::ExpertTier* const tier = m_.tier();
-    if (m_.tp2() || !tier || tier->beside_past() == 0) return false;
-    if (prompt_->aside || prompt_->began()) return true;
+    if (m_.tp2() || !tier || !tier->elastic() || prompt_->aside) return false;
     const core::OnDevice on(m_.device());
+    std::string err;
+    if (prompt_->began() && !prompt_end(err)) {   // a read whose client went away left its buffers
+        basalt::log::warn("basalt mistral5", "the prompt path of a stopped read: %s", err.c_str());
+        return false;
+    }
+    if (tier->beside_past() == 0) return false;
     size_t free_b = 0, total_b = 0;
     if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
         (void) cudaGetLastError();
-        return true;
+        return false;
     }
     const uint64_t owed = std::chrono::steady_clock::now() - prompt_->room_used >= kIdle ? tier->beside_past() : tier->beside_owed(free_b);
-    std::string err;
     if (owed > 0 && !close_beside(owed, err)) {
         basalt::log::warn("basalt mistral5", "the slots beside the homes stay as they are: %s", err.c_str());
         return false;

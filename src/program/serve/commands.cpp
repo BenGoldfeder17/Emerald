@@ -275,7 +275,9 @@ Flow Runtime::dispatch() {
             if ((got = r == 1 || try_next_line(line))) break;
             const BusyScope busy_scope("expire idle");
             idle_work([&] { if (expire_idle_conversations()) stats_tick(true); });
-            if (room && !(room = idle_room())) stats_tick(true);   // (the experts on the card have changed)
+            const bool had = room;
+            room = idle_room();   // (an expired conversation's room may have gone to the experts)
+            if (had && !room) stats_tick(true);
         }
         if (!got && next_idle_line(-1) < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
     }

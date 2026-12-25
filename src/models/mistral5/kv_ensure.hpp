@@ -17,6 +17,7 @@ enum class KvEnsureStep {
     PartialLend,
     LendAll,
     DropPromptRoom,
+    HalfReserve,
     Refuse,
 };
 
@@ -25,6 +26,7 @@ struct KvEnsureState {
     int yields = 0;
     bool keep_prompt = true;
     bool lent = false;
+    bool half = false;   ///< the cells may take half of the VRAM reserve
 
     /// Whether the tier takes its slots back once the growth is over. Lent copies, yes. Grown slots that were closed stay closed:
     /// the cells grow a step at a time, and slots opened again behind one step would have to close, 2 GiB of experts copied, for the
@@ -44,7 +46,8 @@ inline uint64_t kv_ensure_keep_free(uint64_t free_floor, uint64_t prompt_room, c
 /// `free_floor` rather than refusing the conversation (PromptPath::begin degrades to narrower chunks or decode windows).
 /// `in_part`: the slots beside the homes close row by row (core::ExpertTier::elastic). They stand in the prompt's room, so what they
 /// hold counts toward the reserve and closing them never adds to it: as many close as the cells need, all of them only after the
-/// reserve is given up.
+/// reserve is given up. With none left, because a read closed them and another program took the room before they could open again, the
+/// only conversation on the card goes down to half the VRAM reserve, the floor of a window inside another session's read.
 /// `others`: other sessions hold cells of the pool. Then the growth is refused with the reserve whole: the server moves idle
 /// conversations out of VRAM and asks again, and the last conversation left takes the reserve.
 inline KvEnsureStep kv_ensure_next_step(const KvEnsureState& st, bool frozen, bool has_homes, bool can_partial_lend,
@@ -60,6 +63,7 @@ inline KvEnsureStep kv_ensure_next_step(const KvEnsureState& st, bool frozen, bo
         }
     }
     if (st.keep_prompt && prompt_room > 0 && !others) return KvEnsureStep::DropPromptRoom;
+    if (!frozen && in_part && !others && !st.half) return KvEnsureStep::HalfReserve;
     return KvEnsureStep::Refuse;
 }
 
@@ -85,7 +89,7 @@ KvEnsured kv_ensure(Card& card) {
         // inside another session's read a window needs a page or two while the read's buffers fill the card: the floor there is
         // lower, and nothing may be lent for more
         const bool aside = card.aside();
-        if (card.back(aside ? card.aside_floor() : kv_ensure_keep_free(card.free_floor(), prompt_room, st, card.copies() + card.beside())))
+        if (card.back(aside || st.half ? card.aside_floor() : kv_ensure_keep_free(card.free_floor(), prompt_room, st, card.copies() + card.beside())))
             return end(KvEnsured::Backed);
         const KvShortage why = card.shortage();
         if (why.pool || why.broken) return end(why.pool ? KvEnsured::PoolShort : KvEnsured::Broken);
@@ -100,6 +104,10 @@ KvEnsured kv_ensure(Card& card) {
         if (step == KvEnsureStep::DropPromptRoom) {
             st.keep_prompt = false;
             st.yields = 0;
+            continue;
+        }
+        if (step == KvEnsureStep::HalfReserve) {
+            st.half = true;
             continue;
         }
         if (!card.close_prompt()) return KvEnsured::Failed;

@@ -232,10 +232,32 @@ int main() {
         CHECK(c.free < c.floor + 2 * c.row);
         for (int i = 0; i < 300; ++i) CHECK(c.grow());
         CHECK(c.parked == 1 && !c.took_reserve);
-        while (c.grow()) {}
+        while (c.free >= c.floor + c.step || c.grown > 0) CHECK(c.grow());
         CHECK(c.took_reserve && !c.parked_after_reserve);
-        CHECK(c.grown == 0 && c.free >= c.floor && c.free < c.floor + c.step);
+        CHECK(c.grown == 0 && c.free >= c.floor);
+        while (c.grow()) {}   // the only conversation left: down to half the reserve
+        CHECK(c.free >= c.floor / 2 && c.free < c.floor / 2 + c.step);
         CHECK(c.taken_back == 0);
+    }
+
+    // A read closed every row and another program took the room: the next request's cells still find some, beside another conversation on the
+    // card only once that one has left.
+    {
+        Card c;
+        c.row = 88 * kMiB;
+        c.grown = 0;
+        c.free = 992 * kMiB;
+        c.step = 140 * kMiB;
+        CHECK(c.grow());
+        Card d = c;
+        d.free = 600 * kMiB;
+        d.idle = 60 * kMiB;
+        CHECK(kv_ensure(d) == KvEnsured::CardShort);
+        CHECK(d.grow() && d.parked == 1);
+        c.row = 0;   // slots that close as a whole: refused as before
+        c.open = false;
+        c.free = 992 * kMiB;
+        CHECK(!c.grow());
     }
 
     // Inside another session's read: down to the lower floor, and then refused with nothing closed or lent.

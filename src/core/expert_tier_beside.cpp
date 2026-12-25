@@ -42,8 +42,8 @@ int64_t ExpertTier::beside_mapped_rows() const {
 
 int64_t ExpertTier::beside_fits(uint64_t free_bytes) const {
     if (!elastic() || beside_.layers.empty()) return 0;
-    const uint64_t keep = free_floor_ + s_.beside_keep + s_.beside_segment;   // (the last segment ends past the last slot)
-    return core::policy::beside_rows(free_bytes, keep, commit_room(s_), ext_row_bytes(), ext_per_layer_, ext_least_,
+    const uint64_t least = free_floor_ + s_.beside_segment;   // (the last segment ends past the last slot)
+    return core::policy::beside_rows(free_bytes, least + s_.beside_keep, least, commit_room(s_), ext_row_bytes(), ext_per_layer_, ext_least_,
                                      ext_per_layer_ > 0 ? std::min(ext_n_, ext_most_) : ext_n_);
 }
 
