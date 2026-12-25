@@ -64,6 +64,7 @@ struct Args {
     int* sk;
     int sk_tok0, sk_ctas, sk_units;
     int persist;   // the tile CTAs loop over the tiles (tile += gridDim.x): the next tile's loads under this one's stores
+    const int* unless;   // DO_PLANES: a device word, not 0: nothing to do (Segment::unless); or null
 };
 // the stored value of a sum: (float) sum * s_token * s_row, then added to the output (Add)
 __device__ __forceinline__ float i8_value(int acc, float sa, float sw) { return __fmul_rn(__fmul_rn((float) acc, sa), sw); }
@@ -178,6 +179,8 @@ __device__ __forceinline__ void decode_planes(unsigned char* ws, int tid) {
 
 template <class C, bool DO_PLANES = false>
 __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ Args p) {
+    if constexpr (DO_PLANES)
+        if (p.unless != nullptr && *p.unless != 0) return;
     extern __shared__ __align__(1024) unsigned char raw[];
     unsigned char* act = raw;
     unsigned char* wt = raw + C::ACT;
@@ -794,6 +797,7 @@ void launch(const Segment* seg, int nseg, int64_t w_cols, const void* act, int64
         cudaMemsetAsync(sk.sums, 0, (size_t) (tokens - (int64_t) sk.tok0 * C::BT) * (size_t) seg[0].rows * 4, stream);
     }
     p.persist = persist;
+    p.unless = seg[0].unless;
     const int64_t grid = persist ? std::min<int64_t>(p.tiles, sm_count()) : (int64_t) p.tiles * splits + sk.ctas;
     if (any_planes) gemm_kernel<C, true><<<(unsigned) grid, C::NT, C::SMEM, stream>>>(p);
     else gemm_kernel<C, false><<<(unsigned) grid, C::NT, C::SMEM, stream>>>(p);
