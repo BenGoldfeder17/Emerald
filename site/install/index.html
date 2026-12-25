@@ -533,7 +533,7 @@ Continue? [y/N]:</code></pre>
     <dl class="rows">
       <div><dt>The browser cannot open the page</dt><dd><p>The window of Start Emerald has to be open. The address begins with <code>http</code>, not <code>https</code>.</p></dd></div>
       <div><dt>The first answer after a pause takes long</dt><dd><p>After 30&nbsp;minutes without a request the model is unloaded, and the next request loads it again. With Muse the first word then took @@MUSE_RELOAD@@&nbsp;s on our laptop; Qwen4 needed @@QWEN4_RELOAD@@&nbsp;s to load.</p><p>After the lid was closed or the laptop slept, the first request took 16 to 43&nbsp;s on our laptop. Stop Emerald before you close the lid.</p></dd></div>
-      <div><dt>Mistral&nbsp;5 needs some seconds before it answers</dt><dd><p>That is normal: about half of it is read from RAM and the SSD. A new document of about 8,500&nbsp;tokens takes @@M5_COLD@@&nbsp;s to the first word, against @@QWEN4_COLD@@&nbsp;s with Qwen4.</p></dd></div>
+      <div><dt>Mistral&nbsp;5 needs some seconds before it answers</dt><dd><p>That is normal: a large part of it is read from RAM and the SSD. A new document of about 8,500&nbsp;tokens takes @@M5_COLD@@&nbsp;s to the first word, against @@QWEN4_COLD@@&nbsp;s with Qwen4.</p></dd></div>
     </dl>
     <p>If your problem is not here, look at the <a class="link" href="../known-issues/">known issues</a>. Then <a class="link" href="https://github.com/BenGoldfeder17/Emerald/issues">report it on GitHub</a> with the last lines from the window, or <a class="link" href="https://github.com/BenGoldfeder17/Emerald/discussions">ask a question there</a>.</p>
   </section>

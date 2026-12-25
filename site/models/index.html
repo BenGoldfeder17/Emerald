@@ -146,7 +146,7 @@
     <div class="notes">
       <div>
         <h3>How it was measured</h3>
-        <p>On AC power, with the settings the installer writes and thinking turned off in the request; Muse was set to <code>low</code>, and Mistral&nbsp;5 has no off switch and still thinks briefly. The GPU's share of the memory is 36.5&nbsp;GiB. The edited files have about 200&nbsp;lines and get three edits. "GPU memory" is what a model needs; the two Qwen4 also use memory that is free.</p>
+        <p>On AC power, with the settings the installer writes and thinking turned off in the request; Muse was set to <code>low</code>, and Mistral&nbsp;5 has no off switch and still thinks briefly. The GPU's share of the memory is 36.5&nbsp;GiB. The edited files have about 200&nbsp;lines and get three edits. "GPU memory" is what a model needs after the start; the two Qwen4 also use memory that is free, and Mistral&nbsp;5 takes more while it writes.</p>
       </div>
       <div>
         <h3>What to keep in mind</h3>
@@ -292,7 +292,7 @@
         <dl class="facts">
           <div><dt>Size</dt><dd>95B parameters, made of experts: about 7B work on each token</dd></div>
           <div><dt>Disk</dt><dd>59.2&nbsp;GB</dd></div>
-          <div><dt>GPU memory</dt><dd>@@M5_GPU_MIB|gib@@&nbsp;GiB, for about half of its experts</dd></div>
+          <div><dt>GPU memory</dt><dd>@@M5_GPU_MIB|gib@@&nbsp;GiB after the start, and up to @@M5_GPU_WRITING|gib@@ while it writes, for more than half of its experts</dd></div>
           <div><dt>Context</dt><dd>262K; tested up to @@LONG_MISTRAL5@@&nbsp;tokens</dd></div>
           <div class="long"><dt>Images</dt><dd>If you turn them on</dd></div>
           <div class="long"><dt>License</dt><dd>Mistral&nbsp;5 Ecosystem Open-Weight License, a modified MIT license. Read its commercial terms, in <code>LICENSE.md</code> beside the model card, before you use it at work.</dd></div>
@@ -314,7 +314,7 @@
           <figcaption>Time until the first word. The second question was short. With more than about 64&nbsp;tokens it takes about 3&nbsp;s.</figcaption>
         </figure>
         <h3>How it behaves</h3>
-        <p>The model is larger than the laptop's memory. About half of its experts are in GPU memory; the GPU reads the others from RAM and the SSD while it runs. That leaves Windows little free memory, so close large programs first.</p>
+        <p>The model is larger than the laptop's memory. More than half of its experts are in GPU memory while it writes; the GPU reads the others from RAM and the SSD. That leaves Windows and other GPU programs little free memory, so close large programs first. A minute after the last request a part of the GPU's memory is free again.</p>
         <p>The same request, read from its start, gets the same words at temperature&nbsp;0. When a part of the prompt was read before, the answer <a class="link" href="../known-issues/#mistral5-repeat">can be worded differently</a>.</p>
         <p>It always thinks first: <code>low</code>, <code>high</code> (if you say nothing) or <code>max</code>, and <code>none</code> becomes <code>low</code>.</p>
         <h3>What the installer sets</h3>

@@ -51,6 +51,31 @@ What the `qwen4exp` pack of Qwen4-35B-A3B costs against the BF16 model. Where ea
 | DFlash 2 drafter | fc, q, k, v, o, gate, up, down Q8_0; the convolutions' kernel projections and the selector BF16 (drafts only: the target verifies every draft) |
 | KV cache | fp16 (default), int8, or nvfp4 (rotated by a FWHT-256, then E2M1 codes with an E4M3 scale per 16 values; [KV cache](#kv-cache)); `k8v4` and `k8v5` are accepted and not measured on this model |
 
+## The output head's 2-bit copy
+
+A decode window does not score all 248,805 rows of the output head exactly. It reads a copy with 2 bits a weight (131 MB, made at the
+start, and 4 MB of buffers), keeps every row whose estimate comes within a margin of the best ones, and scores those exactly from the
+int8 rows. The picks are the whole head's as long as no row left out is further above its estimate than the margin.
+
+**That margin is measured, not proven.** It is 14 standard deviations of the estimate's error where only the best row counts, and 11 for a
+list of candidates. In 157,559 inputs of the head from real text (15 languages, code, JSON, long chats, thinking, temperature 1), the rows that came
+furthest above their estimate were:
+
+| Rows | Standard pack | Abliterated pack | Margin |
+| --- | ---: | ---: | ---: |
+| Any row | 7.97 | 8.11 | 11 |
+| The 64 best of an input | 7.53 | 6.86 | 11 |
+| The best row | 5.19 | 5.33 | 14 |
+
+- Inputs can be built that go past the margin; none from real text did. Pictures and very long contexts were not among the inputs.
+- A window in which a row scored exactly comes within a fifth of the margin of its edge takes the whole head, and the engine names the number
+  of such windows when it ends. This cannot see a row that was never scored.
+- Text at temperature 0, seeded samples, lists of up to 64 candidates, log probabilities, penalties, JSON schemas and four requests at once gave
+  the same replies as without the copy, on both packs.
+- Requests that need every row (`top_k` 0 or above 64, penalties, `logit_bias`, a grammar's masks, log probabilities) and lists in windows of more than
+  8 tokens (6 for a list of 64) take the whole head.
+- `--exp head_screen=0` leaves the copy out. The head's own top bits then do its work, with an interval that is exact.
+
 ## Tensor mode
 
 `--gpu-mode tensor` ([GPUs](../configuration/gpus.md#tensor-mode)) splits each product between two cards and sums the halves:

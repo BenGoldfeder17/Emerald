@@ -47,7 +47,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-new-text"></a>Mistral 5 needs some seconds before it answers new text
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** the first word comes after about @@M5_FIRST_620@@ seconds for 600 to 1,000 tokens, @@M5_FIRST_2000@@ for 2,000, @@M5_FIRST_8400@@ for 8,500 and @@M5_FIRST_57000@@ for 57,000, because about half of the model is read from RAM and the SSD. Another question about the same document in a new chat takes @@M5_SECOND@@ seconds when it is short (under 64 tokens), and about 3 when it is longer.
+- **What happens:** the first word comes after about @@M5_FIRST_620@@ seconds for 600 to 1,000 tokens, @@M5_FIRST_2000@@ for 2,000, @@M5_FIRST_8400@@ for 8,500 and @@M5_FIRST_57000@@ for 57,000, because a large part of the model is read from RAM and the SSD. Another question about the same document in a new chat takes @@M5_SECOND@@ seconds when it is short (under 64 tokens), and about 3 when it is longer.
 - **Until then:** ask further questions in the same chat. For prompts that change often, use another model.
 
 ### <a id="mistral5-pictures"></a>Mistral 5 needs some seconds for each picture
@@ -67,13 +67,13 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-repeat"></a>Mistral 5 can word an answer differently when it has read part of the prompt before
 - **Affects:** Mistral 5 at temperature 0
-- **What happens:** the engine keeps what it has read and goes on from there. The rest is then calculated in other pieces than in one read of the whole, and rounds differently. So the answer can differ when the start of the prompt (a document or a long system prompt) was read before for another request, or when a chat goes on after a restart.
+- **What happens:** the engine keeps what it has read and goes on from there. The rest is then calculated in other pieces than in one read of the whole, and rounds differently. So the answer can differ when the start of the prompt (a document or a long system prompt) was read before for another request, or when a chat goes on after a restart. A program that holds much of the GPU's memory can have the same effect: the prompt is then read in smaller pieces.
 - **Until then:** for questions about a document, set `"prompt-cache-tail": 0` in the model's entry; each new question then reads the document again. `"prompt-cache": 0` covers chats and system prompts too, but every turn then waits for the whole chat: 14 seconds instead of 3 in our test with 1,800 tokens.
 
 ### <a id="mistral5-cpu"></a>Mistral 5 leaves little memory free
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** free Windows memory fell to @@M5_RAM_LOW@@ GiB in our tests, and another large program can make a request wait. While it writes, Mistral 5 uses about @@M5_CORES@@ CPU cores; the other models use less than one.
-- **Until then:** close large programs first, and leave image input off if you do not need it.
+- **What happens:** free Windows memory fell to @@M5_RAM_LOW@@ GiB in our tests, and another large program can make a request wait. While it writes, and for a minute after the last request, Mistral 5 also fills nearly all of the GPU's memory (up to @@M5_GPU_WRITING|gib@@ of 36.5 GiB) with experts, which makes it faster. It makes room when another program wants some, but not always at once: in a test a program took 4.5 GB in that minute, about 1.8 GiB of it went to Windows' RAM until that program ended, and one request had to wait 3 seconds. While it writes, Mistral 5 uses about @@M5_CORES@@ CPU cores; the other models use less than one.
+- **Until then:** close large programs first, and leave image input off if you do not need it. Wait a minute after the last answer, or stop Emerald, before you start a game or another program that needs much GPU memory.
 
 ### <a id="cascade3-edits"></a>Cascade-3 does not always return an edited file exactly
 - **Affects:** Cascade-3, most of all with thinking off

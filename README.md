@@ -27,7 +27,7 @@ after `0.11.0`). 1.2.0 stood on Basalt `0.10.0`. What is new
 ([details](#known-issues-worked-off-130)):
 
 - **27 of the 55 known issues of 1.2.0 are gone**, and most of the others got smaller.
-- **Mistral 5 Nano answers sooner:** the first word about new text of 600 to 1,000 tokens comes after about @@M5_FIRST_620@@ seconds instead of 8 to 14, and it
+- **Mistral 5 Nano answers sooner and writes faster:** the first word about new text of 600 to 1,000 tokens comes after about @@M5_FIRST_620@@ seconds instead of 8 to 14, and it
   writes with about @@M5_CORES@@ CPU cores instead of 12.
 - **Lists and tables come faster.** Where a reply follows a regular pattern, such as the rows of a long JSON list, Emerald proposes the
   next rows and the model checks many tokens in one pass: @@QWEN4_STRUCT@@ tok/s on Qwen4 instead of @@QWEN4_STRUCT_OLD@@, on a test made for this.
@@ -75,7 +75,8 @@ Temperature 0. Thinking was turned off in the request, on Muse set to `low`; Mis
 
 - **Ready:** from the start to the first request, from the second start on. The first start after the installation took 20 s with Qwen4.
 - **GPU memory** is what the model needs after the start. The two Qwen4 also keep their lookup table in GPU memory that is free,
-  so `nvidia-smi` shows up to 10.7 GiB more.
+  so `nvidia-smi` shows up to 10.7 GiB more. Mistral 5 uses up to @@M5_GPU_WRITING@@ MiB while it writes; a minute after the last request it is
+  back at about @@M5_GPU_IDLE@@.
 - **File rewrite:** a file of about 200 lines returned with three one-line edits. All but Cascade-3 returned exactly that file.
   **Cascade-3 did not:** in the Python file it also changed a line nobody asked about, and in the C++ file it left out two of the three
   edits and changed a comment. It does the same without prompt lookup, and NVIDIA's original model goes wrong at the same places.
@@ -157,6 +158,8 @@ space for whichever models you select below. The installer sets up Python.
 
 Windows counts the GPU's memory against RAM plus page file, so leave the size of the page file to Windows and keep free space on its
 drive. On our laptop a loaded model took 21 to 34 GB of the two together with 1.2.0: Cascade-3 21, Muse 22, Qwen4 27, Mistral 5 34.
+With 1.3.0 Mistral 5 takes about 3 GiB more where there is room, Cascade-3 about 0.7 for its helper model, and Qwen4 up to 10.7 for its table while nobody else uses
+that GPU memory.
 
 ### Tested models and DeskDive compatibility
 
@@ -168,7 +171,7 @@ Choose any combination of the five tested models during installation. Only visio
 | 1 | **Qwen4-35B-A3B** (`qwen4`, default) | `qwen4exp` | 45.9 GB | 12 GB, best from 28 | **Yes** | [`jesdga/Qwen4-35B-A3B-Basalt`](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (`e986e975`). A 34.4 GB download, plus 11.5 GB the engine writes beside it at the first start (a copy of the model's n-gram table, for faster reading of new text). The all-rounder: image input, 262K context or 1M. |
 | 2 | **Qwen4-35B-A3B abliterated** (`qwen4-abliterated`) | `qwen4exp` | 45.9 GB, or 34.4 GB more beside #1 | 12 GB, best from 28 | **Yes** | [`SC117/Qwen4-35B-A3B-abliterated-Basalt`](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-Basalt) (`d0584559`). Reduced refusals, otherwise as #1; the two share the copy of the table. Only 4.2 GB to download when #1 is installed at revision `e986e975`, the one 1.0.0 and 1.1.0 downloaded too; with the older pack of 0.4.1 to 0.5.68 (SHA-256 `82d6bdee...`) it is the whole 34.4 GB. |
 | 3 | **Muse Glimmer 1.5 30B** (`muse`) | `museglimmer` | 19.3 GB | 23.5 GB, best from 24.5 | **Yes**, slower | [`jesdga/Muse-Glimmer-1.5-Basalt`](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt) (`cc9927ff`). Dense 30B, all in GPU memory; image input (off unless asked for), 262K context or 1M. |
-| 4 | **Mistral 5 Nano Preview** (`mistral5`) | `mistral5` | 59.2 GB | 16 GB, best from 32 | **Yes**, slower | [`jesdga/Mistral-5-Nano-Basalt`](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) (`3a568342`). 95B in all; about half of its experts are read from RAM and the SSD on a 64 GB laptop. Image input (off unless asked for): @@M5_PICTURE_RANGE@@ s to read each picture or screenshot. |
+| 4 | **Mistral 5 Nano Preview** (`mistral5`) | `mistral5` | 59.2 GB | 16 GB, best from 32 | **Yes**, slower | [`jesdga/Mistral-5-Nano-Basalt`](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) (`3a568342`). 95B in all; on a 64 GB laptop a large part of its experts is read from RAM and the SSD. Image input (off unless asked for): @@M5_PICTURE_RANGE@@ s to read each picture or screenshot. |
 | 5 | **Nemotron-Labs Cascade-3 30B A3B** (`cascade3`) | `nemotronh` | @@C3_DISK@@ GB (@@C3_DISK_MAKING@@ GB while it is made) | 12 GB, best from 24 | **No (text-only)** | [`nvidia/Nemotron-Labs-Cascade-3-30B-A3B`](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) (`69f8b672`, [OpenMDW-1.1](https://openmdw.ai/license/1-1/)). Mamba-2 + MoE, all in GPU memory. The installer downloads 63.2 GB of BF16, converts it here (about 8 minutes) and deletes the download. Then it adds a [helper model](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2) by leventct (`1f5c1ff5`, 1.06 GB, OpenMDW-1.1), which makes most new text faster; `-NoHelper` leaves it out. 262K context; the model card says 1M, which was not tested here. |
 
 The menu names a model that does not fit your GPU's share of memory, and the installer asks before it downloads one. Below the
@@ -548,13 +551,21 @@ Figures marked "during development" come from the builds of the single changes, 
 - Other replies go on writing while a prompt is read: beside a 62,020-token prompt the longest pause of two replies was 0.7
   to 0.8 s, and 10.1 before this change; that prompt's own answer began after 44 to 54 s.
 
-- While Mistral 5 writes, the GPU memory that a prompt would need holds more of its experts, and an expert is no longer kept twice. So it
-  finds more of them in memory and waits less for the SSD. A prompt, a picture or a growing chat gets that memory back.
+- While Mistral 5 writes, the GPU memory that a prompt would need holds experts that otherwise come from the SSD, and an expert is no longer
+  kept twice. Against a build without this, new text came about a fifth to a quarter faster during development, returned files more than half,
+  and a second question about a document in half the time. A prompt, a picture or a growing chat gets the memory back, and so do other
+  programs; a minute after the last request it is free as before. The text was the same in all 13 test requests.
+- What it costs: from about 16,000 new tokens on the first word came 1 to 3% later than without it. A program that takes 4.5 GB of GPU
+  memory within a minute of the last request pushed about 1.8 GiB into Windows' RAM until that program ended, and one time 3 s passed inside a
+  request until the memory was free. In the same test, with another program holding 6,500 MiB of the GPU's memory, Mistral 5 answered three requests that the build
+  without this refused.
 - A tool call is sent when it is complete and its arguments are valid; 1.2.0 sent the arguments while they were written.
 
 **Qwen4-35B-A3B**
-- The output head is read through a small copy first (2 bits a weight, 131 MB). Only the words that can still win are then calculated
-  exactly, so the text stays the same. Several requests at once use it too.
+- The last step of every token, the output head, is read through a small copy first (2 bits a weight, 131 MB of GPU memory and 4 MB of buffers).
+  Only the few words that can still win are then calculated exactly. During development ordinary text came about a tenth faster, returned
+  files 3 to 4%, and four different requests at once 3 to 5% (single runs). The text was the same in every comparison. How far the copy can be
+  off was measured, not proven ([precision](docs/precision/qwen4-35b-a3b.md#the-output-heads-2-bit-copy)).
 - A new chat about the same document goes on from a state saved near the end of the first message. This works for messages of
   2,048 tokens or more, when the first question after the document was shorter than about 2,000 tokens (about 240 in a message
   under 8,192).

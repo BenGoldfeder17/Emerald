@@ -268,7 +268,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       <div>
         <h3>How it was measured</h3>
         <p>HP OmniBook X 14 with 64&nbsp;GB of memory, of which the GPU's share is 36.5&nbsp;GiB. @@MEASURE_DATE@@, on AC power, with the settings the installer writes and thinking turned off in the request; Muse was set to <code>low</code>, and Mistral&nbsp;5 has no off switch and still thinks briefly. The mean of two runs each.</p>
-        <p>The edited files have about 200 lines and get three edits. The new document has about 8,500&nbsp;tokens. "GPU memory" is what a model needs; the two Qwen4 also keep a lookup table in memory that is free, up to 10.7&nbsp;GiB.</p>
+        <p>The edited files have about 200 lines and get three edits. The new document has about 8,500&nbsp;tokens. "GPU memory" is what a model needs; the two Qwen4 also keep a lookup table in memory that is free, up to 10.7&nbsp;GiB, and Mistral&nbsp;5 uses up to @@M5_GPU_WRITING|gib@@&nbsp;GiB while it writes.</p>
       </div>
       <div>
         <h3>What to keep in mind</h3>
@@ -308,7 +308,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       </li>
       <li>
         <h3>Mistral&nbsp;5 Nano Preview <small>Mistral AI</small></h3>
-        <p>The largest: 95B parameters, 7B active. It is larger than the laptop's memory: about half of its experts are read from RAM and the SSD while it runs, which makes it slower. It needs @@M5_PICTURE_RANGE@@&nbsp;s for each picture.</p>
+        <p>The largest: 95B parameters, 7B active. It is larger than the laptop's memory: a large part of its experts is read from RAM and the SSD while it runs, which makes it slower. It needs @@M5_PICTURE_RANGE@@&nbsp;s for each picture.</p>
         <dl><div><dt>Images</dt><dd>If turned on</dd></div><div><dt>Context</dt><dd>262K</dd></div><div><dt>Disk</dt><dd>59.2&nbsp;GB</dd></div></dl>
       </li>
       <li>
@@ -389,7 +389,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
               <div>
                 <p data-of="qwen4">@@QWEN4_GPU_MIB|gib@@&nbsp;GiB in use after the start, for all of its experts. While memory is free, a copy of its lookup table <i class="swatch"></i> is here too; it makes room when conversations grow.</p>
                 <p data-of="muse">@@MUSE_GPU_MIB|gib@@&nbsp;GiB in use. Muse is dense: every token needs the whole model, so all of it is here.</p>
-                <p data-of="mistral5">@@M5_GPU_MIB|gib@@&nbsp;GiB in use, for about half of the experts: the ones used often.</p>
+                <p data-of="mistral5">@@M5_GPU_MIB|gib@@&nbsp;GiB in use, for more than half of the experts: the ones used often.</p>
                 <p data-of="cascade3">@@C3_GPU_MIB|gib@@&nbsp;GiB in use. All of its experts and layers fit here.</p>
                 <div class="cells" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
               </div>
