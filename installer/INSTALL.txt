@@ -135,8 +135,8 @@ The helper model of Cascade-3 proposes the next words, and Cascade-3 checks them
 the text stays the same and comes faster. The installer fetches it from its
 author's page on Hugging Face, checks its SHA-256 and writes it into Cascade-3's
 file, as its last step. A Cascade-3 that an earlier version installed gets it when
-you run the installer: 1.1 GB to download, 2.4 GB of free disk space, about 5
-minutes. Emerald has to be stopped meanwhile.
+you run the installer: 1.1 GB to download, 2.4 GB of free disk space, and 2 to 4
+minutes besides the download. Emerald has to be stopped meanwhile.
 When something goes wrong there, or you stop it, Cascade-3 works without the
 helper, and the next run of the installer goes on with it.
 If another folder uses the same file (you updated with -Source and -Link), the

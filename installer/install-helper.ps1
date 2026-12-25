@@ -249,7 +249,7 @@ function Add-Helper($Item) {
             Copy-Item -LiteralPath $dest -Destination $copy -Force
             $undo = $undoCopy; $into = $copy
         } else { Remove-HelperItem $undo }      # an unfinished one: the pack was not touched then
-        Say-Do "writing the helper model into the pack, about 2 minutes"
+        Say-Do "writing the helper model into the pack, about a minute"
         $rc = Invoke-PackConverter @("--drafter", $script:helperDir, "--into", $into, "--undo-dir", $undo)
         if ($rc -ne 0) { throw "writing it into the pack failed (converter exit code $rc); the reason is above" }
         $got = Get-GoodPackHash $into $m
