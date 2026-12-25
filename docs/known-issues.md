@@ -137,7 +137,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="one-model"></a>With several models installed, one is loaded at a time
 - **Affects:** servers with more than one model
-- **What happens:** a request for another model waits 8 to 11 seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
+- **What happens:** a request for another model waits 6 to 11 seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
 - **Until then:** make the model you use most the home model (`-HomeModel qwen4`) and send requests for one model together.
 
 ### <a id="port-8080"></a>If another program takes Emerald's port after the installation, Emerald does not start

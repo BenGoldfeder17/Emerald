@@ -201,7 +201,7 @@ The menu names a model that does not fit your GPU's share of memory, and the ins
    - **Pick your models** (press Enter for `1` = Qwen4-35B-A3B, or type `1,3` for Qwen4 and Muse, or `all`).
    - **Choose whether to set up DeskDive** (`[y/N]`). It needs a model that can see; the installer says so when none is picked.
    - With more than one model, **choose the home model**: it is loaded at the start and answers requests that name no model, or a
-     name the server does not know. A request that names another installed model loads that one (8 to 11 seconds).
+     name the server does not know. A request that names another installed model loads that one (6 to 11 seconds).
    - **Advanced settings** (`[y/N]`): context size (262K or 1M), image input, video input (a download of 57 MB), the size of the
      conversation cache on disk, and the minutes without a request before the model is unloaded (30). While a model is loaded, the
      screen stays on.
