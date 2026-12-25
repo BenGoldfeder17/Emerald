@@ -45,14 +45,21 @@ function Test-SharedPack([string]$Path) {
 # Which file a path names, the same for each of its hard links and behind a linked folder; "" when Windows does not tell.
 function Get-FileId([string]$Path) { try { Initialize-FileCode; return [EmeraldFile]::Id($Path) } catch { return "" } }
 # Who uses the pack, in words, or "". The engine lets others write to a pack it has open, so Windows would not refuse it: asked are
-# the file itself (no program may have it open) and every Emerald server that runs, of this folder or another, because one whose
-# model is unloaded after a pause has the pack closed and opens it with the next request. In doubt the pack counts as used.
+# every Emerald server that runs, of this folder or another, because one whose model is unloaded after a pause has the pack closed
+# and opens it with the next request, and the file itself (no program may have it open). In doubt the pack counts as used.
+$script:packPatience = 30      # seconds: a virus scanner reads a file that was just written
 function Get-PackUser([string]$Path) {
-    $open = $true
-    for ($i = 0; $open -and $i -lt 5; $i++) {      # a virus scanner may have it for a moment
-        try { [IO.File]::Open($Path, "Open", "Read", "None").Close(); $open = $false } catch { Start-Sleep -Milliseconds 400 }
+    $server = Get-PackServer $Path
+    if ($server) { return $server }
+    $clock = [Diagnostics.Stopwatch]::StartNew(); $said = $false
+    while ($true) {
+        try { [IO.File]::Open($Path, "Open", "Read", "None").Close(); return "" } catch { }
+        if ($clock.Elapsed.TotalSeconds -ge $script:packPatience) { return "a program has the pack open, an Emerald or perhaps a virus scanner" }
+        if (-not $said -and $clock.Elapsed.TotalSeconds -ge 3) { $said = $true; Say-Do "waiting for a program that has the pack open (up to $($script:packPatience) s)" }
+        Start-Sleep -Milliseconds 400
     }
-    if ($open) { return "a program has the pack open, most likely a running Emerald" }
+}
+function Get-PackServer([string]$Path) {
     try { $all = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { $_.Name -like "basalt*.exe" -or $_.CommandLine -match '\sserve\.server\s' }) }
     catch {
         if (@(Get-Process -Name "basalt*" -ErrorAction SilentlyContinue).Count -gt 0) { return "an Emerald is running, and Windows does not say with which models" }

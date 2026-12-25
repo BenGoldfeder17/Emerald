@@ -15,7 +15,7 @@ function Set-HelperHub {      # what the author's page has
         $ErrorActionPreference = "Stop"
         foreach ($p in "source", "source-with") { New-Item -ItemType Directory -Force (Join-Path $script:hp $p) | Out-Null }
         # the Emerald servers of this scratch tree alone: another test's, or the user's own, would make the pack count as used
-        $script:catalogText = [IO.File]::ReadAllText((Join-Path $script:hp "catalog.ps1")) + "`r`nfunction Get-CimInstance { CimCmdlets\Get-CimInstance @args | Where-Object { [string]`$args[0] -ne 'Win32_Process' -or `$_.ExecutablePath -like '$($script:root.Replace("'", "''"))\*' } }"
+        $script:catalogText = [IO.File]::ReadAllText((Join-Path $script:hp "catalog.ps1")) + "`r`nfunction Get-CimInstance { `$what = [string]`$args[0]; CimCmdlets\Get-CimInstance @args | Where-Object { `$what -ne 'Win32_Process' -or `$_.ExecutablePath -like '$($script:root.Replace("'", "''"))\*' } }"
     }
     $script:before = (Get-FileHash -LiteralPath (Join-Path $script:hp "before.basalt")).Hash; $script:after = (Get-FileHash -LiteralPath (Join-Path $script:hp "after.basalt")).Hash
     foreach ($f in "config.json", "model.safetensors") { Copy-Item -LiteralPath (Join-Path $script:hp "hub\$f") -Destination $serveDir -Force; Remove-Item -LiteralPath (Join-Path $serveDir "$f.faults") -Force -ErrorAction SilentlyContinue }
@@ -56,7 +56,7 @@ Scenario "helper-fresh" {
     Copy-Item -LiteralPath (Join-Path $script:hp "before.basalt") -Destination ((& $script:c3Dest) + ".part")
     Install-C3 @("-Models", "cascade3", "-NonInteractive")
     Check "a new Cascade-3 gets its helper model" ((Test-Whole) -and (Get-C3) -eq $script:after)
-    Check "one line names it before the download, with its author, size and licence" ((Get-Step 1) -match "\[ok  \][^\n]*helper model[^\n]*quarter to a half[^\n]*leventct's Nemotron-Labs-Cascade-3-30B-A3B-DFlash2[^\n]*GB[^\n]*OpenMDW-1\.1[^\n]*-NoHelper")
+    Check "one line names it before the download, with its author, size and licence" ((Get-Step 1) -match "\[ok  \][^\n]*helper model[^\n]*128 instead of 86[^\n]*leventct's Nemotron-Labs-Cascade-3-30B-A3B-DFlash2[^\n]*GB[^\n]*OpenMDW-1\.1[^\n]*-NoHelper")
     Check "and the last screen" ((Get-LastScreen) -match "(?s)Emerald is installed\..*works with a helper model, leventct's Nemotron-Labs-Cascade-3-30B-A3B-DFlash2")
     Check "only its two files are fetched, at the pinned revision" (@((Get-Requests).Trim() -split "`n").Count -eq 2 -and (Get-Requests) -match "leventct/\S+/resolve/1f5c1ff56801b2048ac8dbaecb8d7981dc857400/model\.safetensors 200")
     Check "nothing is left of it but the pack" (Test-Tidy)
@@ -219,7 +219,7 @@ Scenario "helper-in-use" {
     Set-Pack120
     $f = [IO.File]::Open((& $script:c3Dest), "Open", "Read", "ReadWrite, Delete")      # as a running Emerald has it
     try { Install-C3 } finally { $f.Close() }
-    Check "a pack that is in use is left alone, and it says to stop Emerald" ((Test-Whole) -and (Test-Said "Stop Emerald first") -and (Get-C3) -eq $script:before -and (Get-Requests) -eq "")
+    Check "a pack that is in use is left alone, and it says to stop Emerald" ($text -match "waiting for a program that has the pack open" -and (Test-Whole) -and (Test-Said "Stop Emerald first") -and (Get-C3) -eq $script:before -and (Get-Requests) -eq "")
 }
 # What happens while the helper is downloaded: PowerShell that runs in the installer after the last byte.
 function Get-Meanwhile([string]$Do) {
@@ -324,6 +324,13 @@ Scenario "helper-read-only" {
     $f = Get-Item -LiteralPath (& $script:c3Dest); $f.IsReadOnly = $true
     try { Install-C3 } finally { $f.IsReadOnly = $false }
     Check "a pack marked read-only is left alone, and it says so" ((Test-Whole) -and (Test-Said "read-only") -and (Get-C3) -eq $script:before)
+}
+Scenario "helper-scanned" {
+    Set-Pack120
+    $py = Join-Path $script:root ".venv\Scripts\python.exe"      # as a virus scanner that reads the new pack
+    $p = Start-Process -FilePath $py -ArgumentList "-I -c `"import sys, time; f = open(sys.argv[1], 'rb'); time.sleep(20)`" `"$(& $script:c3Dest)`"" -WindowStyle Hidden -PassThru
+    try { Install-C3 } finally { if (-not $p.HasExited) { & taskkill.exe /PID $p.Id /T /F | Out-Null } }
+    Check "a program that has the pack open for a while is waited for" ((Test-Whole) -and $text -match "waiting for a program that has the pack open" -and (Get-C3) -eq $script:after)
 }
 Scenario "helper-left-out" {
     Set-HelperHub

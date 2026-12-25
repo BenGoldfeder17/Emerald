@@ -44,8 +44,8 @@ before it downloads such a model.
        Downloads 63 GB and converts it on your computer (about 8 minutes, 85 GB
        of disk while it runs). NVIDIA's model, under the OpenMDW-1.1 license:
        https://openmdw.ai/license/1-1/
-       With it comes a helper model that makes thinking, code and tool calls
-       faster: leventct's Nemotron-Labs-Cascade-3-30B-A3B-DFlash2, a download of
+       With it comes a helper model that makes new text faster, code and tool
+       calls most: leventct's Nemotron-Labs-Cascade-3-30B-A3B-DFlash2, a download of
        1.1 GB under the same license. See "The helper model" below.
 
    Every pack is checked against its known SHA-256 before it is used. A fresh
@@ -132,7 +132,10 @@ It leaves %USERPROFILE%\.cache\basalt (engine logs, conversations kept on disk) 
 %USERPROFILE%\.config\deskdive (DeskDive's own state), and says so.
 
 The helper model of Cascade-3 proposes the next words, and Cascade-3 checks them:
-the text stays the same and comes faster. The installer fetches it from its
+the text stays the same and comes faster. Measured on a 64 GB laptop with one
+request at a time: code at 128 instead of 86 tokens a second, a tool call in 0.55
+instead of 0.88 seconds, essays about 8% faster; a file given back with changes
+is as fast as before. The installer fetches it from its
 author's page on Hugging Face, checks its SHA-256 and writes it into Cascade-3's
 file, as its last step. A Cascade-3 that an earlier version installed gets it when
 you run the installer: 1.1 GB to download, 2.4 GB of free disk space, and 2 to 4
