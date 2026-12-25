@@ -440,6 +440,11 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     t.per_off = r.per_off;
     t.beside_homes = r.beside_homes;
     t.modules = r.modules;
+    if (ask.cards[0].integrated && ask.cards.size() == 1 && !req.diag_tier_frozen) {   // as the start (Mistral5Model::open_tier)
+        for (const ExpertLayer& e : experts) t.beside_row += (e.blob_bytes + 255) / 256 * 256;
+        if (mtp) t.beside_row -= (experts.back().blob_bytes + 255) / 256 * 256;   // the drafter's layer is all homes there
+        t.beside_part = r.beside_elastic + kBesideSegment + kBesideKeep;
+    }
     t.caches = r.caches;
     t.vram_floor = c.reserve;
     t.cap = req.expert_cache > 0 ? req.expert_cache / layers : -1;

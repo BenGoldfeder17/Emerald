@@ -409,7 +409,9 @@ bool PromptPath::begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, 
         const uint64_t staging = banks_ * (uint64_t) most * slot;
         const uint64_t need = staging_need(own + extra + staging, avail, tier->lent_bytes(), tier->free_floor(),
                                            most > 0 ? staging + kStageRoom : 0);
-        if (avail >= need) break;
+        // (slots that close in part leave what they keep free for other programs too)
+        const uint64_t keep = tier->elastic() && tier->has_ext() ? tier->beside_keep() : 0;
+        if (avail >= need + keep) break;
         // Slots beside the homes that close in part (ExpertTier::elastic): as many as this read needs, the staging of what they
         // held included. restore_tier() opens them again at the read's end.
         if (tier->elastic() && round < 8 && tier->yield_beside(need, 2 * slot)) {
@@ -421,6 +423,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, int64_t ahead, bool& windows, 
             most = most_off();
             continue;
         }
+        if (avail >= need) break;
         // without partial_lend (homes on the card, or non-VMM copies), drop grown ext slots before narrowing the chunk
         if (!shrunk && !tier->partial_lend()) {
             shrunk = true;
@@ -628,9 +631,10 @@ bool PromptPath::end(cudaStream_t st, std::string& err) {
     began_ = false;
     m_.experts()->hold(false);
     cudaStreamSynchronize(st);
-    settle_experts();
+    const bool landed = settle_experts(err);
     taken_ = false;
     free_all();
+    if (!landed) return false;
     return restore_tier(st, err, boundary_);
 }
 

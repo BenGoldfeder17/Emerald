@@ -6,6 +6,7 @@
 #include "basalt/core/exact_slots.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/log.hpp"
+#include "basalt/platform/direct_file.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -307,7 +308,7 @@ void ExpertTier::shrink_ext(int64_t keep_bytes) {
         ext_.close();
     }
     if (ext_per_layer_ == 0) return;
-    if (elastic_) return trim_beside(0);   // the address range stays
+    if (elastic()) return trim_beside(0);   // the address range stays
     settle();
     const int64_t nb = base_slots();
     for (int l = 0; l < n_layers_; ++l) recall(l, ext_slot(l, 0), ext_per_layer_);
@@ -321,7 +322,7 @@ void ExpertTier::shrink_ext(int64_t keep_bytes) {
     for (int64_t s = nb; s < (int64_t) owner_.size(); ++s) {
         const int32_t o = owner_[(size_t) s];
         if (o < 0) continue;
-        const size_t idx = (size_t) ext_layer(s - nb) * n_expert_ + o;
+        const size_t idx = (size_t) beside_.layer_of(s - nb, ext_per_layer_) * n_expert_ + o;
         const int32_t phys = direct_phys_.empty() ? (int32_t) (s - nb) : direct_phys_[(size_t) (s - nb)];
         if (phys < kept) kept_direct_[idx] = phys;
         res_[idx] = -1;
@@ -653,7 +654,7 @@ const uint8_t* ExpertTier::lent_copy(int layer, int expert, uint64_t untouched) 
 }
 
 bool ExpertTier::lend(uint64_t bytes, bool scratch, uint64_t preserve, int staged_layers) {
-    if (elastic_) {   // the slots beside the homes are all there is to lend
+    if (elastic()) {   // the slots beside the homes are all there is to lend
         uint64_t free_b = 0, total_b = 0;
         std::string why;
         for (int round = 0; round < 3; ++round) {
@@ -877,10 +878,8 @@ bool ExpertTier::plan_ext(std::string& err) {
         ext_n_ = 0;
     } else {
         set_ext_layers();
-        // (elastic: a row holds only the layers with slots, and the last segment ends past the last slot)
-        const uint64_t beside = elastic_ ? reserve_elastic_ + s_.beside_segment + s_.beside_keep : reserve_;
-        const int64_t uniform_ext = core::policy::grow_slots(free_b, beside + modules_, free_floor_, elastic_ ? ext_row_bytes() : one_each_,
-                                                             per_layer_, n_expert_, cap_per_layer_);
+        const int64_t uniform_ext = elastic() ? beside_plan(free_b, modules_)
+                                              : core::policy::grow_slots(free_b, reserve_ + modules_, free_floor_, one_each_, per_layer_, n_expert_, cap_per_layer_);
         const int64_t limit = cap_per_layer_ >= 0 && cap_per_layer_ < n_expert_ ? cap_per_layer_ : n_expert_;
         const int64_t max_ext = std::max<int64_t>(0, limit - per_layer_);
         ext_n_ = any_per_expert()
@@ -927,9 +926,9 @@ bool ExpertTier::replan(int64_t mib, std::string& err) {
         ext_n_ = 0;
     } else {
         set_ext_layers();
-        const uint64_t room = (elastic_ ? reserve_elastic_ + s_.beside_segment + s_.beside_keep : reserve_) + (token_ > 0 ? 0 : modules_);
-        const int64_t uniform_ext = core::policy::grow_slots(free_b, room, free_floor_, elastic_ ? ext_row_bytes() : one_each_, per_layer_,
-                                                             n_expert_, cap_per_layer_);
+        const uint64_t room = reserve_ + (token_ > 0 ? 0 : modules_);
+        const int64_t uniform_ext = elastic() ? beside_plan(free_b, token_ > 0 ? 0 : modules_)
+                                              : core::policy::grow_slots(free_b, room, free_floor_, one_each_, per_layer_, n_expert_, cap_per_layer_);
         const int64_t limit = cap_per_layer_ >= 0 && cap_per_layer_ < n_expert_ ? cap_per_layer_ : n_expert_;
         const int64_t max_ext = std::max<int64_t>(0, limit - per_layer_);
         ext_n_ = any_per_expert() ? std::max(uniform_ext, fit_tiered_ext_slots(free_b, room, free_floor_, max_ext)) : uniform_ext;
@@ -943,13 +942,13 @@ bool ExpertTier::replan(int64_t mib, std::string& err) {
 
 void ExpertTier::grow_start() {
     if (ext_n_ < 1 || per_layer_ >= n_expert_ || !cache_.valid() || !base_ready()) return;
-    if (elastic_ && ext_.valid() && ext_most_ >= ext_n_) {   // the slots a prompt or the caches closed, as many as fit now
+    if (elastic() && ext_.valid() && ext_most_ >= ext_n_) {   // the slots a prompt or the caches closed, as many as fit now
         if (extend_beside()) restore_enqueue(true);
         return;
     }
     if (ext_per_layer_ > 0) return;
     set_ext_layers();
-    if (elastic_ && ext_layers_.empty()) return;
+    if (elastic() && beside_.layers.empty()) return;
     const int64_t n = ext_n_;
     std::vector<int64_t> slot_bytes;
     std::vector<uint64_t> caps;
@@ -966,15 +965,15 @@ void ExpertTier::grow_start() {
                     caps.push_back(sc.cap);
                 }
         }
-    } else if (elastic_) {
+    } else if (elastic()) {
         for (int64_t k = 0; k < n; ++k)
-            for (const int l : ext_layers_) slot_bytes.push_back((int64_t) s_.layers[(size_t) l].blob_bytes);
+            for (const int l : beside_.layers) slot_bytes.push_back((int64_t) s_.layers[(size_t) l].blob_bytes);
     } else {
         for (int l = 0; l < n_layers_; ++l)
             for (int64_t s = 0; s < n; ++s) slot_bytes.push_back((int64_t) s_.layers[(size_t) l].blob_bytes);
     }
     std::string err;
-    if (elastic_) ext_.set_segment_bytes((int64_t) s_.beside_segment);
+    if (elastic()) ext_.set_segment_bytes((int64_t) s_.beside_segment);
     if (!open_extension(slot_bytes, err)) {
         basalt::log::warn(s_.area.c_str(), "VRAM expert tier cannot take back its %lld slots per layer beside the prompt workspaces: %s",
                           (long long) n, err.c_str());
@@ -992,7 +991,15 @@ void ExpertTier::grow_start() {
     else seed_copies_enqueue(n, /*base_shares=*/false);
 }
 
-bool ExpertTier::grow_finish() { return finish_bulk(); }
+bool ExpertTier::grow_finish() {
+    const bool ok = finish_bulk();
+    if (opened_ > 0)
+        basalt::log::info(s_.area.c_str(), "VRAM expert tier %lld of %d experts per layer: %lld slots beside the homes, %lld opened again in %.0f ms",
+                          (long long) (per_layer_ + ext_per_layer_), n_expert_, (long long) ext_per_layer_, (long long) opened_,
+                          (platform::now_us() - opened_t0_) / 1e3);
+    opened_ = 0;
+    return ok;
+}
 
 void ExpertTier::grow() {
     grow_start();
@@ -1011,7 +1018,7 @@ uint64_t ExpertTier::closed_wanted(uint64_t free_bytes) const {
         closed += tiered_copies ? (tiered_base_bytes(planned_per_layer_) - tiered_base_bytes(per_layer_))
                                 : (uint64_t) (planned_per_layer_ - per_layer_) * one_each_;
     }
-    if (ext_per_layer_ == 0 && ext_n_ > 0 && !elastic_)   // (elastic: what is free then; no conversation leaves the card for copies)
+    if (ext_per_layer_ == 0 && ext_n_ > 0 && !elastic())   // (elastic: what is free then; no conversation leaves the card for copies)
         closed += any_per_expert() ? tiered_ext_bytes(ext_n_) : (uint64_t) ext_n_ * one_each_;
     if (!kept_direct_.empty()) closed -= std::min(closed, (uint64_t) ext_.mapped_bytes());
     if (closed == 0) return 0;

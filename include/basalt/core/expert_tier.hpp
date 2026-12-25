@@ -148,8 +148,11 @@ struct ExpertTierSpec {
     /// is free again, up to the start's number. A layer whose experts all have homes gets none. 0, or where the driver has no
     /// virtual memory, or with diag_tier_frozen: one allocation, closed and opened whole (shrink, grow).
     uint64_t beside_segment = 0;
-    /// Bytes grow() leaves free above the floor with beside_segment: the caches' next pages.
+    /// Bytes left free above the floor with beside_segment: the caches' next pages, and what another program may take of the card at
+    /// once (past the card's own memory an integrated GPU takes the RAM of Windows).
     uint64_t beside_keep = 0;
+    /// The commit charge free now with what the page file may still grow by, ~0 where there is no such limit (null: the system's).
+    std::function<uint64_t()> commit_room;
     /// Bytes of each segment the base arena of copies is mapped in, so a prompt or the caches can borrow part of it
     /// (ExpertTier::lend) and the rest keep their experts; 0: one allocation, which only lend_all gives up.
     uint64_t lend_segment = 0;
@@ -306,15 +309,23 @@ public:
     /// Device bytes of the slots beside the homes, which shrink() gives back.
     uint64_t ext_bytes() const { return ext_per_layer_ == 0 ? 0 : elastic() ? (uint64_t) ext_.mapped_bytes() : (uint64_t) ext_.bytes(); }
     /// Whether the slots beside the homes can be given back in part (ExpertTierSpec::beside_segment).
-    bool elastic() const { return elastic_; }
+    bool elastic() const { return beside_.in_part; }
     /// Bytes of one slot in every layer that has slots beside the homes.
     uint64_t ext_row_bytes() const;
-    /// With elastic(): `bytes` device bytes free above the floor by closing the fewest slots beside the homes, the same number in
+    /// With elastic(): `bytes` device bytes free above the floor and ExpertTierSpec::beside_keep by closing the fewest slots beside the homes, the same number in
     /// every layer; `per_slot` more for each expert a layer loses with them (a prompt's staging). The experts that stay are those
     /// without a RAM place that were looked up most. False when none was open; the caller reads the free memory again.
     bool yield_beside(uint64_t bytes, uint64_t per_slot);
+    uint64_t beside_keep() const { return s_.beside_keep; }
     /// The rows of closed slots beside the homes that grow() would open with `free_bytes` free; 0 without elastic().
     int64_t beside_fits(uint64_t free_bytes) const;
+    /// The bytes the slots beside the homes owe with `free_bytes` free on the card (core::policy::beside_owed): another program took
+    /// memory, the caches grew, or the commit charge is short. Reads the commit charge, so not for every window. 0 without elastic().
+    uint64_t beside_owed(uint64_t free_bytes) const;
+    /// Closes the fewest rows that hold `bytes`. False when none was open.
+    bool give_beside(uint64_t bytes);
+    /// Every RAM place's bytes against the pack (a test's, --exp m5_check_places=1): the places compared, or -1 with `err`.
+    int64_t check_places(std::string& err);
     /// Leaves `bytes` device bytes free above the floor by giving up the fewest slots: the ones beside the base arena,
     /// then each layer's last base slots in proportion to its share (the arena's tail holds every layer's last ones).
     /// First the most recently used experts of each layer move into the slots it keeps. False, with nothing given up,
@@ -649,18 +660,13 @@ private:
     const uint8_t* blob_of(int layer, int e) const;
     const uint8_t* slot_ptr(int32_t slot) const;
     uint64_t slot_total() const { return (uint64_t) (base_slots() + ext_slots()); }   ///< slot numbers in use
-    /// The slots beside the base arena: `layer`'s k-th, k below ext_rows(layer). A layer's lie together, or with elastic_ row by
-    /// row, a row one slot of every layer that has any (ext_layers_), so closing the last rows takes as many from each.
-    int64_t ext_slot(int layer, int64_t k) const {
-        return base_slots() + (elastic_ ? k * ext_step() + ext_at_[(size_t) layer] : (int64_t) layer * ext_per_layer_ + k);
-    }
-    int64_t ext_rows(int layer) const { return !elastic_ || ext_at_[(size_t) layer] >= 0 ? ext_per_layer_ : 0; }
-    int64_t ext_step() const { return elastic_ ? (int64_t) ext_layers_.size() : 1; }   ///< from a layer's slot to its next
-    int64_t ext_slots() const { return ext_per_layer_ * (elastic_ ? (int64_t) ext_layers_.size() : (int64_t) n_layers_); }
-    int ext_layer(int64_t i) const {   ///< the layer of slot `i` beside the base arena
-        return elastic_ ? ext_layers_[(size_t) (i % ext_step())] : (int) (i / ext_per_layer_);
-    }
+    /// The slots beside the base arena (core::policy::BesideSlots): `layer`'s k-th, k below ext_rows(layer).
+    int64_t ext_slot(int layer, int64_t k) const { return base_slots() + beside_.slot(layer, k, ext_per_layer_); }
+    int64_t ext_rows(int layer) const { return beside_.rows(layer, ext_per_layer_); }
+    int64_t ext_step() const { return beside_.step(); }
+    int64_t ext_slots() const { return beside_.count(ext_per_layer_); }
     void set_ext_layers();
+    int64_t beside_plan(uint64_t free_bytes, uint64_t modules);
     bool extend_beside();
     void trim_beside(int64_t rows);
     int64_t beside_mapped_rows() const;
@@ -743,8 +749,10 @@ private:
     bool open_extension(const std::vector<int64_t>& sizes, std::string& err);
     /// [ext slot] byte capacity of each ext_ slot when multi-class mixed-rate sizing is active (empty = uniform max_blob).
     std::vector<uint64_t> ext_cap_;
-    std::vector<int> ext_layers_, ext_at_;  ///< with elastic_: the layers with slots in `ext_`; [layer] its place among them or -1
-    bool elastic_ = false;                  ///< `ext_` is mapped in segments (ExpertTierSpec::beside_segment)
+    core::policy::BesideSlots beside_;      ///< the names of the slots in `ext_`; in_part: it is mapped in segments (ExpertTierSpec::beside_segment)
+    int64_t opened_ = 0;                    ///< rows extend_beside opened, for grow_finish's line
+    double opened_t0_ = 0;
+    int64_t ext_least_ = 0;                 ///< in part: the rows a tier opens that must keep the prompt's room free
     int64_t ext_most_ = 0;                  ///< with elastic_: the rows ext_'s address range was opened for
     bool ram_queued_ = false;               ///< the RAM tier's reads are in the start's pass
     std::chrono::steady_clock::time_point ram_t0_{};

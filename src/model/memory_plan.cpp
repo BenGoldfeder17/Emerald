@@ -126,9 +126,10 @@ TierFit plan_tier(const TierAsk& a) {
     // plan_ext: the slots beside the base arena and a short prompt's reserve, while experts are left to cache
     const uint64_t taken = (uint64_t) f.base * f.one_each;
     const bool ext_source = h.main == 0 || h.peer + h.ram + h.file > 0;
+    const bool in_part = a.beside_row > 0 && h.main > 0 && h.peer == 0;
     const int64_t ext = f.base < a.n_expert && ext_source
-                            ? core::policy::grow_slots(a.free > taken ? a.free - taken : 0, a.beside_homes + a.modules, a.vram_floor,
-                                                       f.one_each, f.base, a.n_expert, a.cap)
+                            ? core::policy::grow_slots(a.free > taken ? a.free - taken : 0, (in_part ? a.beside_part : a.beside_homes) + a.modules,
+                                                       a.vram_floor, in_part ? a.beside_row : f.one_each, f.base, a.n_expert, a.cap)
                             : 0;
     f.start = f.base + ext;
     return f;

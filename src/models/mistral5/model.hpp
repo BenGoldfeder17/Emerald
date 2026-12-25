@@ -349,6 +349,9 @@ struct Sizing {
     uint64_t cells = 0, pool = 0, need = 0, lendable = 0;
     uint64_t slot = 0, prompt_room = 0;
 };
+/// The slots beside the homes that close in part (core::ExpertTierSpec::beside_segment, beside_keep). With the reserve, the second
+/// lets another program take 1.5 GiB of an integrated GPU's memory before Windows' RAM gives any.
+constexpr uint64_t kBesideSegment = 32ull << 20, kBesideKeep = 640ull << 20;
 int verify_window_rows(const model::LoadRequest& req, int drafts);
 Sizing size_start(const Geometry& g, KvFmt kv, bool mtp, int drafts, int64_t context, const model::LoadRequest& req,
                   const std::vector<ExpertLayer>& layers, uint64_t free_b);

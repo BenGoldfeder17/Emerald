@@ -21,6 +21,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "basalt/prefill/moe_mxfp8.hpp"
@@ -93,6 +94,8 @@ public:
     uint64_t sweep_room(int64_t rows) const;
     /// What the card had room for when a read last began (Session::sweep_rows).
     int sweep_rows = kSweepRows;
+    /// When a session last looked at what the slots beside the homes owe (Session::yield_room).
+    std::chrono::steady_clock::time_point room_seen{};
     /// The rows a chunk of the open buffers takes.
     int chunk_rows() const { return rows_; }
     /// A pass: up to pass_cap() chunks of chunk_rows() rows, each with its own streams and rows (use), run block by
@@ -132,10 +135,8 @@ public:
     /// pack holds take RAM places from experts it chose less (ExpertTier::take_places), so the answer finds them there. (Idea of
     /// Basalt #4165.)
     bool keep_experts = false;
-    /// Those copies have landed: before anything but the pass reads the RAM places.
-    void settle_experts() {
-        if (taken_) cudaStreamSynchronize(take_);
-    }
+    /// Those copies have landed: before anything but the pass reads the RAM places. False when one failed: the places are empty then.
+    bool settle_experts(std::string& err);
     /// Whether the pass in hand reads the experts its rows choose, layer by layer.
     bool reads_by_use() const { return by_use_; }
     /// The device bytes the open buffers and staging hold (0 when not begun): room the prompt already took.
@@ -294,6 +295,7 @@ private:
     cudaEvent_t take_ids_ev_[2] = {}, take_from_[2] = {};   // [layer & 1] they are there; behind the products of the layer
     cudaStream_t take_ = nullptr;                    // the copies from the staging to the RAM places
     bool taken_ = false;                             // this open path moved experts
+    std::vector<std::pair<int, int>> landing_;       // (layer, expert) of the copies not waited for yet
     std::unique_ptr<core::BankReads> reads_;
     uint8_t* file_host_ = nullptr;                   // [kFileBanks] banks
     uint64_t file_bank_bytes_ = 0;

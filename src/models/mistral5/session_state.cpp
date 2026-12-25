@@ -17,6 +17,7 @@
 #include "basalt/log.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <mutex>
 
@@ -26,9 +27,34 @@ namespace {
 constexpr int kCellFormat = 0x4d35;   // a conversation image of this model's cells: the range's bytes as they lie
 }
 
+// What the slots beside the homes owe the machine goes back between two windows: another program took memory of the card, whose own
+// is all an integrated GPU has before it takes Windows' RAM, or the commit charge is short. Looked at four times a second.
+bool Session::yield_room(std::string& err) {
+    core::ExpertTier* const tier = m_.tier();
+    if (!tier || !tier->elastic() || !tier->has_ext() || prompt_->aside || prompt_->began()) return true;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - prompt_->room_seen < std::chrono::milliseconds(250)) return true;
+    prompt_->room_seen = now;
+    size_t free_b = 0, total_b = 0;
+    if (core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return true;
+    }
+    const uint64_t owed = tier->beside_owed(free_b);
+    if (owed == 0) return true;
+    if (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) || cudaStreamSynchronize(stream_) != cudaSuccess) {
+        if (err.empty()) err = "the session stream failed";
+        return false;
+    }
+    if (!tier->give_beside(owed)) return true;
+    tier->settle();
+    return m_.experts()->prompt_begin(stream_, err) && cudaStreamSynchronize(stream_) == cudaSuccess;
+}
+
 bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
     if (m_.tp2()) return ensure_tp2(positions, refused, err);
     refused = false;
+    if (!yield_room(err)) return false;
     if (positions <= backed_) return true;
     if (positions > m_.context()) {
         err = "position " + std::to_string(positions - 1) + " is past the context of " + std::to_string(m_.context());

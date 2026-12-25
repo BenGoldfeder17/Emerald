@@ -333,6 +333,7 @@ private:
     /// The cells of `positions` positions backed (and the state with the first): false with `err`, `refused` when the
     /// pool or the card is short (nothing changed).
     bool ensure(int64_t positions, bool& refused, std::string& err);
+    bool yield_room(std::string& err);
     model::Result ensured(int64_t positions);
     /// The device bytes a window leaves free inside another session's read (half the reserve).
     uint64_t aside_floor() const;

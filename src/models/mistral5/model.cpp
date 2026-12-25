@@ -685,8 +685,8 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, const Sizing& sizin
         s.profile_layer_lo = 0;
     }
     s.lone_copies = stage_places_ > 0;   // the card computes the RAM tier's experts where they lie
-    s.beside_segment = s.lone_copies ? 32ull << 20 : 0;
-    s.beside_keep = 64ull << 20;   // about 10,000 positions of the caches
+    s.beside_segment = s.lone_copies ? kBesideSegment : 0;
+    s.beside_keep = kBesideKeep;
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
     s.sparse_down = true;
     // The final layer is the drafter. Its weights keep the pack layout.
@@ -773,10 +773,7 @@ model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<s
             int off = 0;
             for (int e = 0; e < pack_.geo.n_expert; ++e)
                 off += tier_->locate(l, e).dev == nullptr;
-            if (tier_->elastic()) {   // the prompt takes all the copies' room; of the staging's own, copies that stay can use what they spare
-                off = pack_.geo.n_expert - (int) tier_->home_slots(l);
-                off -= std::min(off, (int) (2ull * (uint64_t) off * stage_slot_ / std::max<uint64_t>(tier_->ext_row_bytes(), 1)));
-            }
+            if (tier_->elastic()) off = pack_.geo.n_expert - (int) tier_->home_slots(l);   // a prompt may take the room of every copy
             max_off = std::max(max_off, off);
         }
         prompt_reserve_bytes_ += 2ull * (uint64_t) max_off * stage_slot_;

@@ -218,6 +218,17 @@ void PromptPath::take_waiting() {
     take_experts(l, take_ids_ + (size_t) (l & 1) * kHomeChunk * m_.geo().n_used, rows);
 }
 
+bool PromptPath::settle_experts(std::string& err) {
+    if (landing_.empty()) return true;
+    const cudaError_t e = cudaStreamSynchronize(take_);
+    if (e != cudaSuccess) {
+        for (const auto& [l, x] : landing_) m_.tier()->void_place(l, x);
+        err = std::string("the prompt's experts did not reach RAM: ") + cudaGetErrorString(e);
+    }
+    landing_.clear();
+    return e == cudaSuccess;
+}
+
 // Behind layer `l`'s products of a pass's last chunk (take_from_), whose choices are `ids`: the staged experts that take RAM places
 // are copied there, before the staging takes the next layer's (done_).
 void PromptPath::take_experts(int l, const int32_t* ids, int rows) {
@@ -236,7 +247,10 @@ void PromptPath::take_experts(int l, const int32_t* ids, int rows) {
     bool ok = true;
     for (const core::ExpertTier::Taken& t : to) {
         const Staged* x = of[(size_t) t.expert];
-        if (x && cudaMemcpyAsync(t.to, staged_at(bank, *x), x->bytes, cudaMemcpyDeviceToHost, take_) == cudaSuccess) continue;
+        if (x && cudaMemcpyAsync(t.to, staged_at(bank, *x), x->bytes, cudaMemcpyDeviceToHost, take_) == cudaSuccess) {
+            landing_.push_back({l, t.expert});
+            continue;
+        }
         tier.void_place(l, t.expert);
         ok = false;
     }

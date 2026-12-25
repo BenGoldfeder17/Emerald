@@ -156,19 +156,21 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   are part of `--resident-budget-gib` and take at most an eighth of it, but never fewer than 64 places. A layer that needs more
   such experts than there are places asks for the next ones as soon as it has computed the first. The CPU pool computes experts only when
   Windows does not lock the memory for the places; the log warns then.
-- **Beside the homes, on one memory with experts on the SSD:** the card's room that a prompt will need for its buffers and the caches for
-  their cells holds experts while the model writes: about 60 a layer more than the 254 homes on the N1X laptop at the shipped preset. An
-  expert with such a copy gives its RAM place to the next one the SSD brings, so card and RAM together hold up to 374 of 512 a layer. A
-  prompt, a picture or a growing conversation closes as many of these slots as it needs, the same number in every layer: about 30 for a
-  read in one chunk, 45 for 8,500 tokens. The experts looked up most keep theirs, and the slots open again behind the read (about 50 ms to
-  close, 10 to open). The log says so: `keeps 27 of 60 slots a layer beside its homes`, `33 opened again`. The experts that the end of a
-  prompt chose most and that only the SSD holds take the RAM places of those it chose less, so the answer finds them in memory; not while
-  other requests write beside the read. With `--diag-tier-frozen`, a second card or a GPU with memory of its own the copies are the RAM
-  tier's, 23 a layer here, and close as a whole.
   For sustained drafting on one discrete GPU with a single slot and automatic placement, spare VRAM can
   temporarily hold the drafter's remaining RAM experts, then those of up to four early routed layers.
   Each layer switches over after its copies finish. Prompt staging, KV pressure and sleep return the space.
   Fixed expert placement, file-backed experts and `--reproducible` disable these copies.
+- **Beside the homes, on one memory with experts on the SSD:** the card's room that a prompt will need for its buffers and the caches for
+  their cells holds experts while the model writes: about 54 a layer more than the 255 homes on the N1X laptop at the shipped preset. An
+  expert with such a copy gives its RAM place to the next one the SSD brings, so card and RAM together hold up to 369 of 512 a layer. A
+  prompt, a picture or a growing conversation closes as many of these slots as it needs, the same number in every layer: about 30 for a
+  read in one chunk, 45 for 8,500 tokens. The experts looked up most keep theirs, and the slots open again behind the read. The log says so:
+  `keeps 27 of 54 slots a layer beside its homes`, `27 opened again`. The experts that the end of a prompt chose most and that only the SSD
+  holds take the RAM places of those it chose less, so the answer finds them in memory; not while other requests write beside the read.
+  640 MiB beside `--vram-reserve-mib` stay free: another program can then take 1.5 GiB of the card before Windows' RAM gives any, and while
+  the model writes, what it took is free again within a quarter of a second. Windows charges the slots to RAM plus page file. They open only
+  while that leaves 10 GiB (the first 23 a layer: 8), and close when less than 6 GiB are left. With `--diag-tier-frozen`, a second card or a
+  GPU with memory of its own the copies are the RAM tier's, 23 a layer here, and close as a whole.
 - **Prompt:** a chunk reads every expert on the card. Each layer's off-card experts are copied to staging on the card
   two layers ahead of the products. Those only the pack holds are read around the file cache into 204 MiB of page-locked RAM first,
   neighbours in the file as one read, because Windows runs such reads of a mapped file one at a time (`core::BankReads`): 3.4 to

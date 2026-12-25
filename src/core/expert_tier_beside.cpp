@@ -6,9 +6,11 @@
 #include "basalt/core/vmm.hpp"
 #include "basalt/log.hpp"
 #include "basalt/platform/direct_file.hpp"
+#include "basalt/platform/memory.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,38 +20,50 @@ namespace basalt::core {
 // Which layers have slots beside the base arena, before any opens: with elastic slots those that do not hold every expert already.
 void ExpertTier::set_ext_layers() {
     if (ext_per_layer_ > 0) return;
-    elastic_ = s_.beside_segment > 0 && homes_.main > 0 && peers_.empty() && !s_.diag_tier_frozen && !any_per_expert() && core::vmm::supported();
-    ext_layers_.clear();
-    ext_at_.assign((size_t) n_layers_, -1);
-    for (int l = 0; l < n_layers_; ++l)
-        if (!elastic_ || base_n(l) < n_expert_) {
-            ext_at_[(size_t) l] = (int) ext_layers_.size();
-            ext_layers_.push_back(l);
-        }
+    std::vector<char> full((size_t) n_layers_, 0);
+    for (int l = 0; l < n_layers_; ++l) full[(size_t) l] = base_n(l) >= n_expert_;
+    beside_ = core::policy::BesideSlots::plan(core::policy::beside_in_part(s_.beside_segment, homes_.main, !peers_.empty(), s_.diag_tier_frozen,
+                                                                           any_per_expert(), direct_vram_ssd_, core::vmm::supported()), full);
 }
+
+static uint64_t commit_room(const ExpertTierSpec& s) { return s.commit_room ? s.commit_room() : platform::commit_with_growth(); }
 
 uint64_t ExpertTier::ext_row_bytes() const {
     uint64_t n = 0;
-    for (const int l : ext_layers_) n += (s_.layers[(size_t) l].blob_bytes + 255) / 256 * 256;
+    for (const int l : beside_.layers) n += (s_.layers[(size_t) l].blob_bytes + 255) / 256 * 256;
     return n;
 }
 
 // The whole rows inside what is mapped, with the bytes a kernel's last loads read past the last slot.
 int64_t ExpertTier::beside_mapped_rows() const {
     const int64_t bytes = ext_.mapped_bytes() - (int64_t) core::ExpertCache::kReadPast;
-    return bytes > 0 ? ext_.slots_within(bytes) / (int64_t) ext_layers_.size() : 0;
+    return bytes > 0 ? ext_.slots_within(bytes) / ext_step() : 0;
 }
 
 int64_t ExpertTier::beside_fits(uint64_t free_bytes) const {
-    if (!elastic_ || !ext_.valid() || ext_layers_.empty()) return 0;
+    if (!elastic() || !ext_.valid() || beside_.layers.empty()) return 0;
     const uint64_t keep = free_floor_ + s_.beside_keep + s_.beside_segment;   // (the last segment ends past the last slot)
-    const int64_t closed = std::min(ext_n_, ext_most_) - ext_per_layer_;
-    return closed > 0 ? core::policy::slots_beside(free_bytes, keep, ext_row_bytes(), closed) : 0;
+    return core::policy::beside_rows(free_bytes, keep, commit_room(s_), ext_row_bytes(), ext_per_layer_, ext_least_, std::min(ext_n_, ext_most_));
+}
+
+// The rows the start opens in part: the caches' cells and the prompt's room are theirs, which the slots of a tier that closes them whole
+// (ext_least_) leave free. `modules`: what the kernels not loaded yet will take.
+int64_t ExpertTier::beside_plan(uint64_t free_bytes, uint64_t modules) {
+    const uint64_t row = ext_row_bytes();
+    ext_least_ = core::policy::grow_slots(free_bytes, reserve_ + modules, free_floor_, one_each_, per_layer_, n_expert_, cap_per_layer_);
+    const int64_t most = core::policy::grow_slots(free_bytes, 0, 0, row, per_layer_, n_expert_, cap_per_layer_);
+    // (the last segment ends past the last slot)
+    const uint64_t keep = free_floor_ + reserve_elastic_ + s_.beside_segment + s_.beside_keep + modules;
+    return core::policy::beside_rows(free_bytes, keep, commit_room(s_), row, 0, ext_least_, most);
+}
+
+uint64_t ExpertTier::beside_owed(uint64_t free_bytes) const {
+    return elastic() && ext_per_layer_ > 0 ? core::policy::beside_owed(free_bytes, free_floor_, s_.beside_keep, commit_room(s_)) : 0;
 }
 
 // Maps the rows that are free again, zeroed and empty. False when none came.
 bool ExpertTier::extend_beside() {
-    if (ext_per_layer_ >= ext_most_ || ext_layers_.empty()) return false;
+    if (ext_per_layer_ >= ext_most_ || beside_.layers.empty()) return false;
     const double t0 = platform::now_us();
     settle();
     uint64_t free_b = 0, total_b = 0;
@@ -58,7 +72,7 @@ bool ExpertTier::extend_beside() {
         basalt::log::warn(s_.area.c_str(), "VRAM expert tier: cannot read the free memory for its slots beside the homes: %s", why.c_str());
         return false;
     }
-    const int64_t width = (int64_t) ext_layers_.size(), had = ext_per_layer_;
+    const int64_t width = ext_step(), had = ext_per_layer_;
     const int64_t want = had + beside_fits(free_b);
     if (want <= had) return false;
     const int64_t seg = ext_.segment_bytes(), need = ext_.bytes_of(want * width) + (int64_t) core::ExpertCache::kReadPast;
@@ -77,8 +91,8 @@ bool ExpertTier::extend_beside() {
     ext_per_layer_ = rows;
     owner_.resize((size_t) slot_total(), -1);
     busy_.resize((size_t) slot_total(), 0);
-    basalt::log::info(s_.area.c_str(), "VRAM expert tier %lld of %d experts per layer: %lld slots beside the homes, %lld opened again in %.0f ms",
-                      (long long) (per_layer_ + rows), n_expert_, (long long) rows, (long long) (rows - had), (platform::now_us() - t0) / 1e3);
+    opened_ = rows - had;
+    opened_t0_ = t0;
     return true;
 }
 
@@ -88,10 +102,10 @@ void ExpertTier::trim_beside(int64_t rows) {
     if (rows >= ext_per_layer_) return;
     const double t0 = platform::now_us();
     settle();
-    const int64_t n = ext_per_layer_, width = (int64_t) ext_layers_.size();
+    const int64_t n = ext_per_layer_, width = ext_step();
     std::vector<int32_t> own((size_t) n);
     std::vector<std::pair<int64_t, int64_t>> move;
-    for (const int l : ext_layers_) {
+    for (const int l : beside_.layers) {
         const size_t base = (size_t) l * n_expert_;
         for (int64_t k = 0; k < n; ++k) own[(size_t) k] = owner_[(size_t) ext_slot(l, k)];
         core::policy::slots_to_keep(own.data(), n, rows, &ram_idx_[base], looks_.empty() ? nullptr : &looks_[base], &stamp_[base], move);
@@ -153,15 +167,36 @@ void ExpertTier::void_place(int layer, int expert) {
 }
 
 bool ExpertTier::yield_beside(uint64_t bytes, uint64_t per_slot) {
-    if (!elastic_ || ext_per_layer_ == 0) return false;
+    if (!elastic() || ext_per_layer_ == 0) return false;
     uint64_t free_b = 0, total_b = 0;
     std::string why;
     if (!core::device_memory(-1, free_b, total_b, why)) return false;
-    const uint64_t want = bytes + free_floor_;
+    const uint64_t want = bytes + free_floor_ + s_.beside_keep;
     if (free_b >= want) return true;
     trim_beside(ext_per_layer_ - core::policy::rows_to_close(want - free_b, ext_row_bytes(), per_slot, (uint64_t) ext_.segment_bytes(), ext_per_layer_));
     if (!core::settle_allocations(why)) basalt::log::warn(s_.area.c_str(), "VRAM expert tier: %s", why.c_str());
     return true;
+}
+
+bool ExpertTier::give_beside(uint64_t bytes) {
+    if (!elastic() || ext_per_layer_ == 0) return false;
+    trim_beside(ext_per_layer_ - core::policy::rows_to_close(bytes, ext_row_bytes(), 0, (uint64_t) ext_.segment_bytes(), ext_per_layer_));
+    std::string why;
+    if (!core::settle_allocations(why)) basalt::log::warn(s_.area.c_str(), "VRAM expert tier: %s", why.c_str());
+    return true;
+}
+
+int64_t ExpertTier::check_places(std::string& err) {
+    if (!await_reads(err)) return -1;
+    int64_t n = 0, wrong = 0;
+    for (int l = 0; l < n_layers_; ++l)
+        for (int e = 0; e < n_expert_; ++e) {
+            if (!pinned(l, e) || !file_.data()) continue;
+            const bool same = std::memcmp(ram_ptr(l, e), file_.data() + blob_off_at(l, e), (size_t) blob_bytes_at(l, e)) == 0;
+            if (!same && ++wrong == 1) err = "expert " + std::to_string(e) + " of layer " + std::to_string(l) + " is not the pack's";
+            ++n;
+        }
+    return wrong ? -1 : n;
 }
 
 }  // namespace basalt::core

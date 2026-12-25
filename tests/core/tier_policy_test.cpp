@@ -204,6 +204,48 @@ int main() {
         places_to_take(in_ram, nowhere, used, few, 8, io);
         CHECK((io == std::vector<std::pair<int, int>>{{5, 1}}));   // 0 was chosen more than 4, and as often as 5
     }
+    // the names of the slots beside the homes: every one once, a layer's by its step, and back to the layer
+    {
+        const std::vector<char> full = {0, 0, 1, 0, 1};
+        for (const bool in_part : {false, true}) {
+            const BesideSlots s = BesideSlots::plan(in_part, full);
+            constexpr int64_t per = 7;
+            CHECK(s.count(per) == (in_part ? 21 : 35) && s.count(0) == 0);
+            std::vector<int> named((size_t) s.count(per), 0);
+            for (int l = 0; l < 5; ++l) {
+                CHECK(s.rows(l, per) == (in_part && full[(size_t) l] ? 0 : per));
+                for (int64_t k = 0; k < s.rows(l, per); ++k) {
+                    const int64_t i = s.slot(l, k, per);
+                    CHECK(i >= 0 && i < s.count(per) && i == s.slot(l, 0, per) + k * s.step());
+                    if (i < 0 || i >= s.count(per)) continue;
+                    ++named[(size_t) i];
+                    CHECK(s.layer_of(i, per) == l);
+                    if (in_part) CHECK(i / 3 == k);   // a row together: the last rows go first
+                    else CHECK(i == l * per + k);     // what reads the file's experts into them (seed_direct_ext) counts on this
+                }
+            }
+            for (const int n : named) CHECK(n == 1);
+        }
+        CHECK(beside_in_part(1, 16, false, false, false, false, true));
+        CHECK(!beside_in_part(1, 16, false, false, false, /*direct=*/true, true));
+        CHECK(!beside_in_part(1, 16, false, /*frozen=*/true, false, false, true) && !beside_in_part(1, 0, false, false, false, false, true));
+        CHECK(!beside_in_part(0, 16, false, false, false, false, true) && !beside_in_part(1, 16, true, false, false, false, true));
+    }
+    // how many rows open: what fits, and past those a tier without closing in part holds only what the commit charge allows
+    {
+        const uint64_t G = 1ull << 30, row = 100ull << 20, none = ~uint64_t{0};
+        CHECK(beside_rows(6 * G, G, none, row, 0, 20, 100) == 51 && beside_rows(6 * G, G, none, row, 40, 20, 100) == 51 && beside_rows(6 * G, G, none, row, 90, 20, 100) == 10);
+        CHECK(beside_rows(6 * G, G, 12 * G, row, 0, 5, 100) == 20);    // 2 GiB of charge above what stays free
+        CHECK(beside_rows(6 * G, G, 9 * G, row, 0, 20, 100) == 20);    // the first 20 as before
+        CHECK(beside_rows(6 * G, G, 9 * G, row, 30, 20, 100) == 0);
+        CHECK(beside_rows(6 * G, G, 7 * G, row, 0, 20, 100) == 0);     // short of charge: none
+        CHECK(beside_rows(G / 2, G, none, row, 0, 20, 100) == 0 && beside_rows(6 * G, G, none, row, 100, 20, 100) == 0);
+        // what they owe: nothing while the room and the charge are there; both are given back in full, not to the edge
+        const uint64_t M = 1ull << 20;
+        CHECK(beside_owed(1700 * M, 1024 * M, 640 * M, none) == 0 && beside_owed(1504 * M, 1024 * M, 640 * M, none) == 0);
+        CHECK(beside_owed(1500 * M, 1024 * M, 640 * M, none) == 164 * M && beside_owed(0, 1024 * M, 640 * M, none) == 1664 * M);
+        CHECK(beside_owed(1700 * M, 1024 * M, 640 * M, 6 * G) == 0 && beside_owed(1700 * M, 1024 * M, 640 * M, 5 * G) == 3 * G);
+    }
     // closing rows of slots: enough for the shortage and what the closed rows' experts add to it, never more than there are
     CHECK(rows_to_close(0, 100, 0, 10, 5) == 0);
     CHECK(rows_to_close(1, 100, 0, 0, 5) == 1);

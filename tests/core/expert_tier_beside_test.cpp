@@ -124,6 +124,8 @@ int main() {
         sp.lone_copies = lone;
         sp.beside_segment = granule;
         sp.beside_keep = 0;
+        uint64_t commit = ~uint64_t{0};
+        sp.commit_room = [&commit] { return commit; };
         sp.gpus.mode = program::GpuMode::One;
         sp.gpus.cards.push_back({});
         sp.gpus.cards.back().device = 0;
@@ -252,6 +254,21 @@ int main() {
         CHECK(tier.slots() == slots);
         for (int step = 420; step < 460; ++step) window(step, 6);
         verify(tier, p, n);
+        // the commit charge short: every row it asks for closes and none opens until there is enough again
+        CHECK(core::device_memory(-1, free_b, total_b, why));
+        CHECK(tier.beside_owed(free_b) == 0);
+        commit = core::policy::kBesideCommitShort - 1;
+        CHECK(tier.beside_owed(free_b) > core::policy::kBesideCommitBack - core::policy::kBesideCommitShort);
+        CHECK(tier.give_beside(3 * one_each) && tier.slots() < slots && tier.slots() >= slots - kLayers * (int64_t) (4 + granule / one_each + 1));
+        verify(tier, p, n);
+        const int64_t less = tier.slots();
+        tier.grow();
+        CHECK(tier.slots() == less);
+        commit = ~uint64_t{0};
+        tier.grow();
+        CHECK(tier.slots() == slots);
+        verify(tier, p, n);
+        CHECK(tier.check_places(err) == kLayers * kRam);
         // sleep and wake
         tier.lend_all();
         CHECK(tier.reclaim(err, true));

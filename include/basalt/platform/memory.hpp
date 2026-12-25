@@ -339,6 +339,9 @@ std::string commit_headroom_note();
 std::optional<uint64_t> available_commit();
 /// The same for what compares it with a need: ~0 where there is no commit limit, 0 when the reading fails.
 uint64_t free_commit();
+/// free_commit() with what the page file may still grow by, however much is free now (HostMemory::commit_room leaves the growth out
+/// while the free charge is more than the free RAM).  ~0 where there is no commit limit, 0 when the reading fails.
+uint64_t commit_with_growth();
 /// Whether `bytes` can be committed next and leave `keep` of the commit charge free.  Where they do not, Windows is made to
 /// grow the page file it manages for them first, by a commit of that size that is given back at once: otherwise the growth
 /// would come when the charge is used up, and Windows refuses every program's allocations until it is done.  Not where the

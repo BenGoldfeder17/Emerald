@@ -546,6 +546,21 @@ int main() {
         TierFit f = plan_tier(t);
         CHECK(f.one_each == 40 * kMiB && f.one_each_ram == 40 * kMiB);
         CHECK(f.main == 64 && f.ram == 0 && f.file == 0 && f.base == 64 && f.start == 64);
+        // slots beside the homes that close in part: a row of its own size, in the room kept for them alone
+        {
+            TierAsk part = t;
+            part.free = 4096 * kMiB;
+            part.resident_budget = 3 * f.one_each_ram;
+            const int64_t whole = plan_tier(part).start;
+            part.beside_row = 36 * kMiB;
+            part.beside_part = 256 * kMiB;
+            const TierFit g = plan_tier(part);
+            CHECK(g.main == 38 && g.file > 0 && whole == 64 && g.start == 64);
+            part.beside_part = 2048 * kMiB;   // 4096 - 38 x 40 - 512 - 2048 = 16 MiB: no row
+            CHECK(plan_tier(part).start == 38);
+            part.beside_part = 1880 * kMiB;   // 184 MiB: five of 36
+            CHECK(plan_tier(part).start == 43);
+        }
         // An explicit budget limits whole RAM slots. Copies need every expert the peers leave.
         TierAsk limited = t;
         limited.free = 4096 * kMiB;

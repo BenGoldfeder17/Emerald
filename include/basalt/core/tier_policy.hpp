@@ -634,6 +634,61 @@ inline int64_t grow_slots(uint64_t free_bytes, uint64_t room, uint64_t floor, ui
     return slots_beside(free_bytes, room + floor, one_each, limit - per_layer);
 }
 
+/// The names of the slots beside the base arena, counted from its first: `per` a layer. A layer's lie together, or with `in_part` row by
+/// row, a row one slot of every layer that lacks experts (`layers`), so closing the last rows takes as many from each.
+struct BesideSlots {
+    bool in_part = false;
+    int n_layers = 0;
+    std::vector<int> layers, at;   ///< in_part: the layers with slots; [layer] its place among them or -1
+
+    /// `full[l]`: layer l holds every expert already.
+    static BesideSlots plan(bool in_part, const std::vector<char>& full) {
+        BesideSlots s;
+        s.in_part = in_part;
+        s.n_layers = (int) full.size();
+        if (!in_part) return s;
+        s.at.assign(full.size(), -1);
+        for (size_t l = 0; l < full.size(); ++l)
+            if (!full[l]) s.at[l] = (int) s.layers.size(), s.layers.push_back((int) l);
+        return s;
+    }
+    /// Layer `l`'s k-th slot, k below rows(l, per), and the step from one of its slots to the next.
+    int64_t slot(int l, int64_t k, int64_t per) const { return in_part ? k * step() + at[(size_t) l] : (int64_t) l * per + k; }
+    int64_t step() const { return in_part ? (int64_t) layers.size() : 1; }
+    int64_t rows(int l, int64_t per) const { return !in_part || at[(size_t) l] >= 0 ? per : 0; }
+    int64_t count(int64_t per) const { return per * (in_part ? (int64_t) layers.size() : (int64_t) n_layers); }
+    int layer_of(int64_t i, int64_t per) const { return in_part ? layers[(size_t) (i % step())] : (int) (i / per); }
+};
+
+/// Whether the slots beside the homes may close in part. Not where the file's experts are read straight into them (`direct`): that
+/// path takes a layer's slots as lying together.
+inline bool beside_in_part(uint64_t segment, int main_homes, bool second_card, bool frozen, bool per_expert, bool direct, bool vmm) {
+    return segment > 0 && main_homes > 0 && !second_card && !frozen && !per_expert && !direct && vmm;
+}
+
+/// The driver charges the slots' memory to the commit limit (Windows: RAM plus page file). Rows open only while this much of it
+/// stays free, with what the page file may still grow by (`commit_room`): what the caches, parked conversations and pictures of a
+/// start still take. Below kBesideCommitShort rows close until kBesideCommitBack are free.
+inline constexpr uint64_t kBesideCommitKeep = 10ull << 30, kBesideCommitBack = 8ull << 30, kBesideCommitShort = 6ull << 30;
+
+/// The rows of `row_bytes` that may open beside `open` ones: what fits above `keep` in the card's free memory, and of those past the
+/// first `least` (what a tier without slots that close in part holds) only as many as the commit charge allows.
+inline int64_t beside_rows(uint64_t free_bytes, uint64_t keep, uint64_t commit_room, uint64_t row_bytes, int64_t open, int64_t least, int64_t most) {
+    if (row_bytes == 0 || open >= most) return 0;
+    const int64_t fits = slots_beside(free_bytes, keep, row_bytes, most - open);
+    int64_t allowed = slots_beside(commit_room, kBesideCommitKeep, row_bytes, most - open);
+    if (commit_room >= kBesideCommitBack) allowed = std::max(allowed, std::min(least, most) - open);
+    return std::max<int64_t>(0, std::min(fits, allowed));
+}
+
+/// The bytes the slots beside the homes owe while the model writes: the card's free memory back to `floor` + `keep` once a quarter of
+/// `keep` is gone (another program's, the caches'), and the commit charge back to kBesideCommitBack.
+inline uint64_t beside_owed(uint64_t free_bytes, uint64_t floor, uint64_t keep, uint64_t commit_room) {
+    const uint64_t want = floor + keep;
+    const uint64_t card = free_bytes + keep / 4 < want ? want - free_bytes : 0;
+    return std::max(card, commit_room < kBesideCommitShort ? kBesideCommitBack - commit_room : 0);
+}
+
 /// The rows of slots to close (one slot of every layer each, `row_bytes`) so that `short_bytes` more are free, when the prompt that
 /// asks must stage what a closed row held (`per_row` more bytes a row); at most `rows`. The rows of a part of a segment are closed whole.
 inline int64_t rows_to_close(uint64_t short_bytes, uint64_t row_bytes, uint64_t per_row, uint64_t segment, int64_t rows) {
