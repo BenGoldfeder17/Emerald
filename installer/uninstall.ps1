@@ -36,12 +36,12 @@ elseif (Test-Path -LiteralPath $modelsDir) {
         $ng = $p + ".ngram"
         if (Test-Path -LiteralPath $ng) { $leftoverItems += $ng }
     }
-    foreach ($pat in "*.part", "*.part.tmp", "*.copying", "*.converting", "*.partial", "*.bad-*", "*.other-*", "*.ngram.*.tmp", "*.ngram.same") {
+    foreach ($pat in "*.part", "*.part.tmp", "*.copying", "*.converting", "*.partial", "*.bad-*", "*.other-*", "*.ngram.*.tmp", "*.ngram.same", ".dflash2-*.bin") {
         foreach ($f in (Get-ChildItem -LiteralPath $modelsDir -Filter $pat -File -ErrorAction SilentlyContinue)) {
             $leftoverItems += $f.FullName
         }
     }
-    foreach ($dirName in ".cache", ".cascade3-bf16", ".cascade3-bf16.lock", ".hf-download") {
+    foreach ($dirName in ".cache", ".cascade3-bf16", ".cascade3-bf16.lock", ".cascade3-helper", ".hf-download") {
         $dp = Join-Path $modelsDir $dirName
         if (Test-Path -LiteralPath $dp) { $leftoverItems += $dp }
     }

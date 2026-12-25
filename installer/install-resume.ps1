@@ -53,6 +53,7 @@ function Write-Begun($Begun) {
     if ($Begun.allVision -ne $null) { $see = @(if ($Begun.allVision) { "on" } else { "off" }) }
     if ($see.Count -gt 0) { Write-Host "  image input: $($see -join ', ')" }
     if ($Begun.withVideo) { Write-Host "  video input: on" }
+    if ($Begun.noHelper) { Write-Host "  helper model of Cascade-3: left out" }
     if ($Begun.diskCacheGiB) { Write-Host "  conversation cache on disk: $($Begun.diskCacheGiB) GiB per model" }
     if ($Begun.idleMinutes -ne $null) { Write-Host "  an idle model is unloaded after: $(if ($Begun.idleMinutes) { "$($Begun.idleMinutes) minutes" } else { "never" })" }
     if ($Begun.port) { Write-Host "  port: $($Begun.port)" }
@@ -84,6 +85,7 @@ function Resume-Begun($Given) {
     if ($b.allVision -ne $null) { if ($b.allVision) { $script:Vision = $true } else { $script:NoVision = $true } }
     foreach ($p in $b.vision.PSObject.Properties) { $askedVision[$p.Name] = [bool]$p.Value }
     if ($b.withVideo) { $script:WithVideo = $true }
+    if ($b.noHelper) { $script:NoHelper = $true }
     if ($b.diskCacheGiB) { $script:DiskCacheGiB = [int]$b.diskCacheGiB }
     if ($b.idleMinutes -ne $null) { $script:IdleMinutes = [int]$b.idleMinutes; $script:idleGiven = $true }
     if ($b.port) { $script:Port = [int]$b.port }
@@ -118,6 +120,7 @@ function Save-Begun($Given) {
         allVision     = $(if ($Vision) { $true } elseif ($NoVision) { $false } else { $null })
         vision        = $see
         withVideo     = [bool]$WithVideo
+        noHelper      = [bool]$NoHelper
         diskCacheGiB  = [int]$DiskCacheGiB
         idleMinutes   = $(if ($idle.Given) { [int]$idle.Minutes } else { $null })
         port          = $(if ($script:forcePort) { [int]$script:serverPort } elseif ($Port) { [int]$Port } else { 0 })
@@ -141,6 +144,7 @@ function Show-Leftovers {
     foreach ($f in (Get-ChildItem -LiteralPath $modelsDir -File -Force -ErrorAction SilentlyContinue)) {
         if ($f.Name -notmatch '\.part$|\.copying$|\.converting|\.bad-|\.other-' -or $f.Length -lt 100MB -or $used -contains $f.Name) { continue }
         if ($f.Name -match '\.converting' -and $picks.Contains($c3)) { continue }
+        if ($f.Name -like "*.helper.copying") { continue }      # install-helper.ps1 deletes it
         $left += "$($f.Name) ($(Format-GB $f.Length))"
     }
     if (-not $picks.Contains($c3)) {

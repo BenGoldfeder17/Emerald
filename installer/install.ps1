@@ -10,6 +10,7 @@
 #   install.ps1 -Context 1m                             1M context for Qwen4, Qwen4 abliterated or Muse (262k goes back)
 #   install.ps1 -Vision / -NoVision                     image input on or off
 #   install.ps1 -WithVideo                              video input: fetches FFmpeg's libraries (video.ps1)
+#   install.ps1 -Models cascade3 -NoHelper              Cascade-3 without its helper model (install-helper.ps1); a later run adds it
 #   install.ps1 -DiskCacheGiB 32 -IdleMinutes 30        conversation cache on disk, per model; the home model leaves after this pause (0: never)
 #   install.ps1 -Port 8090                              the port of the server (a new config: 8080, or the next free one)
 #   install.ps1 -ResetConfig                            write the config anew, without the changes made by hand
@@ -40,6 +41,7 @@ param(
     [switch]$Vision,
     [switch]$NoVision,
     [switch]$WithVideo,
+    [switch]$NoHelper,
     [ValidateRange(0, 4096)][int]$DiskCacheGiB = 0,
     [ValidateRange(0, 10080)][int]$IdleMinutes = 30,
     [switch]$DeskDive,
@@ -80,6 +82,7 @@ $exe = Join-Path $bin "basalt.exe"
 $deskdiveExe = Join-Path $bin "deskdive.exe"
 $deskdiveToml = Join-Path $root "deskdive.toml"
 $modelsDir = Join-Path $root "models"
+. (Join-Path $PSScriptRoot "install-helper.ps1")
 $venvPy = Join-Path $root ".venv\Scripts\python.exe"
 $uvDir = Join-Path $script:StateDir "uv"
 $dlDir = Join-Path $script:StateDir "downloads"
@@ -177,7 +180,7 @@ if ($current -ne $null) {
 if ($served.Count -eq 0) {     # no working config: the packs that are in models\ are the installed ones
     foreach ($m in $script:ModelCatalog) {
         $path = Join-Path $modelsDir $m.FileName
-        if ((Test-PackSize $path $m) -and (Test-BasaltMagic $path)) { [void]$served.Add(@{ Model = $m; Now = $null; Path = $path }) }
+        if (((Test-PackSize $path $m) -or (Test-HelperCut $path $m)) -and (Test-BasaltMagic $path)) { [void]$served.Add(@{ Model = $m; Now = $null; Path = $path }) }
     }
 }
 foreach ($tok in ($RemoveModel | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
@@ -428,7 +431,8 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
     $partBytes = if (Test-Path -LiteralPath $partPath) { [int64](Get-Item -LiteralPath $partPath).Length } else { [int64]0 }
     $srcFile = $null; $addBytes = [int64]0
     if ($s.Path -ine $dest) { $action = "elsewhere" }                     # the config names the pack in another folder
-    elseif ($SkipModel -and -not $Verify) { $action = "keep" }
+    elseif ($SkipModel -and -not $Verify -and -not (Test-HelperDue $dest $m)) { $action = "keep" }
+    elseif (Test-HelperCut $dest $m) { $action = "cut" }                  # an earlier run was writing its helper model into it
     elseif (Test-PackSize $dest $m) {
         $action = switch (Get-PackState $dest $m) { "verified" { "verified" } "header" { "header" } default { "unchecked" } }
     } elseif (-not $picked) { $action = "wrong-size" }
@@ -479,6 +483,8 @@ Show-Leftovers      # install-resume.ps1
 
 $wantBytes = $needBytes
 if ($tableBytes -gt 0) { $wantBytes += $tableBytes + $script:TableFloorBytes }
+$helperBytes = Show-HelperPlan $modelPlan $wantBytes      # install-helper.ps1; nothing when the drive has no room for it beside the rest
+$wantBytes += $helperBytes
 $needGB = [Math]::Ceiling($wantBytes / 1GB)
 $drive = Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).Substring(0, 1)) -ErrorAction SilentlyContinue
 if ($drive -ne $null) {
@@ -494,7 +500,7 @@ if ($drive -ne $null) {
     }
 }
 if (-not $fatal) { Test-OneDrive $facts }      # install-onedrive.ps1
-if (-not $fatal) { Test-PageFile $facts $(if ($drive -ne $null) { "$($drive.Name):" }) ($needBytes + $tableBytes) }      # install-memory.ps1
+if (-not $fatal) { Test-PageFile $facts $(if ($drive -ne $null) { "$($drive.Name):" }) ($needBytes + $tableBytes + $helperBytes) }      # install-memory.ps1
 if (-not $fatal) { Show-DiskCache $drive $wantBytes }      # install-cache.ps1
 if ($served.Count -eq 0) { if ($Port) { Say-Warn "-Port does nothing without a model." } }
 elseif (-not $fatal) { Select-Port }      # install-port.ps1
@@ -635,6 +641,11 @@ foreach ($item in $modelPlan) {
     if ($act -eq "wrong-size") { Say-Warn "the file in models\ does not have the pack's size, so it is damaged or another version. To replace it: $(Get-InstallCommand "-Models $($m.Key)")"; continue }
     if ($act -eq "verified" -and -not $Verify) { Say-Ok "already installed and verified in models\"; continue }
     if ($act -eq "header" -and -not $Verify) { Say-Ok "already in models\ (only its header was checked: there is no pinned hash for it yet)"; continue }
+    if ($act -eq "cut") {
+        if ($DryRun) { Say-Dry "put $dest back as it was before an earlier run was cut off while it wrote the helper model into it, and check its SHA-256" }
+        else { [void](Restore-CutPack $dest $m) }
+        continue
+    }
     if ($act -in "verified", "header", "unchecked") {
         if ($DryRun) { Say-Dry "check $dest (header, size and pinned SHA-256)" }
         elseif (-not (Confirm-Pack $dest $dest $m "aside")) { exit 1 }
@@ -742,13 +753,7 @@ foreach ($item in $modelPlan) {
         # huggingface_hub starts the file from the beginning, so it only steps in when nothing arrived the plain way.
         if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt 0) { Stop-Install "The download was cut off ($($_.Exception.Message)). What arrived is kept; run the installer again to go on." }
         Say-Warn "direct download failed ($($_.Exception.Message)); trying huggingface_hub"
-        $hfDir = Join-Path $modelsDir ".hf-download"
-        New-Item -ItemType Directory -Force $hfDir | Out-Null
-        Invoke-ThroughProxy { & $venvPy -I (Join-Path $PSScriptRoot "hf-fetch.py") $m.Repo $m.FileName $m.Revision $hfDir }
-        $hfExit = $LASTEXITCODE
-        if ($hfExit -eq 0) { Move-Item -LiteralPath (Join-Path $hfDir $m.FileName) -Destination $part -Force }
-        Assert-Inside $hfDir $modelsDir
-        Remove-Item -LiteralPath $hfDir -Recurse -Force -ErrorAction SilentlyContinue
+        $hfExit = Save-FromHub $m.Repo $m.FileName $m.Revision $part
         if ($hfExit -ne 0) { Stop-Install "The download of $($m.FileName) did not finish. Check your internet connection and run the installer again." }
     }
     if (-not (Confirm-Pack $part $dest $m "delete" ([string]$dlHash["sha256"]))) { exit 1 }
@@ -948,9 +953,12 @@ elseif (-not $Autostart) { Say-Ok "not starting with Windows. To change that: $(
 elseif ($DryRun) { Say-Dry "create $startupLnk so Emerald starts when you sign in" }
 else { Set-Lnk $startupLnk $d; Say-Ok "it is in the Startup folder: Emerald starts when you sign in to Windows" }
 
+# ---------------------------------------------------------------- 8. the helper model of Cascade-3, when there is one to add
+$blocked = @($problems | Where-Object { $_.Blocks }).Count -gt 0
+if (-not $blocked) { foreach ($item in $modelPlan) { Add-Helper $item } }      # install-helper.ps1; last, because the installation is whole without it
+
 Write-Host ""
 if ($DryRun) { Write-Host "Dry run finished. Nothing was changed." -ForegroundColor Cyan; exit 0 }
-$blocked = @($problems | Where-Object { $_.Blocks }).Count -gt 0
 if ($blocked) {      # the shortcuts and the record of this run are there all the same: Uninstall and the next run need them
     Write-Host "Emerald is not ready yet: a check of the installation failed." -ForegroundColor Red
     Show-Problems
@@ -984,6 +992,7 @@ if ($enableDeskDive) {
     Write-Host "  Moving the mouse or pressing any key pauses it; Esc twice stops it."
     Write-DeskDiveModes "  "
 }
+Show-HelperResult
 Show-VideoResult
 if ($problems.Count -gt 0) { Show-Problems; exit 2 }
 exit 0

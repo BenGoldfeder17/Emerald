@@ -7,6 +7,7 @@
 # -CheckModelOnHub: whether what the installer downloads is still there with the expected size. Returns the exit code.
 function Test-Hub {
     $want = @($script:ModelCatalog | Where-Object { $_.Kind -eq "pack" } | ForEach-Object { @{ Name = $_.Key; Url = "https://huggingface.co/$($_.Repo)/resolve/$($_.Revision)/$($_.FileName)"; Size = $_.Size } })
+    foreach ($m in $script:ModelCatalog) { if ($m.Helper -ne $null) { foreach ($f in $m.Helper.Files) { $want += @{ Name = "$($m.Key), helper model"; Url = "$($script:HubUrl)/$($m.Helper.Repo)/resolve/$($m.Helper.Revision)/$($f.Name)"; Size = $f.Size } } } }
     $want += @{ Name = "FFmpeg (-WithVideo)"; Url = $script:FFmpeg.Url; Size = $script:FFmpeg.Size }
     $bad = 0
     foreach ($w in $want) {
@@ -72,7 +73,7 @@ function Find-SourcePack($Model) {
 function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad, [string]$VerifiedSha256 = "") {
     $why = ""; $h = ""
     if (-not (Test-BasaltMagic $Path)) { $why = "is not a .basalt pack (wrong header)" }
-    elseif (-not (Test-PackSize $Path $Model)) { $why = "has $((Get-Item -LiteralPath $Path).Length) bytes instead of $($Model.Size)" }
+    elseif (-not (Test-PackSize $Path $Model)) { $why = "has $((Get-Item -LiteralPath $Path).Length) bytes instead of $($Model.Size)$(if ($Model.Helper -ne $null) { " ($($Model.Helper.PackSize) with its helper model)" })" }
     elseif ($Model.Hashes.Count -gt 0) {
         if ($VerifiedSha256) {
             $h = $VerifiedSha256.ToLowerInvariant()
@@ -82,7 +83,7 @@ function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad, [str
             Say-Do ("hashing {0} ({1}) to compare it with its pinned SHA-256: once, about {2} to {3} minutes" -f $Model.FileName, (Format-GB ($gb * 1GB)), $low, ($low * 3))
             $h = Get-LargeFileSha256 $Path
         }
-        if ($Model.Hashes -notcontains $h) { $why = "has SHA-256 $h, which is not the pinned one" }
+        if ((Get-PackHashes $Model) -notcontains $h) { $why = "has SHA-256 $h, which is not the pinned one" }
     }
     if ($why) {
         if ($OnBad -eq "aside") {
@@ -105,6 +106,18 @@ function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad, [str
         Say-Ok "header and size look right; there is no pinned hash for $($Model.FileName) yet, so its content was not checked"
     }
     return $true
+}
+# A file of a Hugging Face repository through huggingface_hub, the second way in when the plain download brings nothing. $Part is
+# where it goes. Returns the exit code of hf-fetch.py.
+function Save-FromHub([string]$Repo, [string]$File, [string]$Revision, [string]$Part) {
+    $hfDir = Join-Path $modelsDir ".hf-download"
+    New-Item -ItemType Directory -Force $hfDir | Out-Null
+    Invoke-ThroughProxy { & $venvPy -I (Join-Path $PSScriptRoot "hf-fetch.py") $Repo $File $Revision $hfDir | Out-Host }
+    $rc = $LASTEXITCODE
+    if ($rc -eq 0) { Move-Item -LiteralPath (Join-Path $hfDir $File) -Destination $Part -Force }
+    Assert-Inside $hfDir $modelsDir
+    Remove-Item -LiteralPath $hfDir -Recurse -Force -ErrorAction SilentlyContinue
+    return $rc
 }
 # Runs apply_basalt_delta.py using Python's faster _sha2.sha256 and captures any full-pack output SHA-256 it computes so
 # Confirm-Pack does not re-read 34 GB from disk. Returns the script's exit code.
