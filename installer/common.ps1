@@ -201,9 +201,10 @@ $script:ModelCatalog = @(
         Spec            = 0
         ResidentBudget  = 0
         VisionBudget    = 0
-        # Whole and Commit: 19930 and 21954 without the helper model, and 820 for it. Where it does not fit the engine leaves it out.
-        Share           = @{ Least = 12288; Good = 24576; Whole = 20750; Talk = 1747; Tight = "with less, a part of the model runs from RAM, and it answers a little more slowly" }
-        Commit          = 22774
+        # With the helper model, by the engine's plan of 24 December: 700 MiB more in Whole and Commit, and 23 in a conversation.
+        # Where that does not fit the engine leaves the helper out, so Least and Good are the model's own.
+        Share           = @{ Least = 12288; Good = 24576; Whole = 20630; Talk = 1770; Tight = "with less, a part of the model runs from RAM, and it answers a little more slowly" }
+        Commit          = 22654
         SavedTalkMiB    = 430
         ReasoningEffort = $null
     }
