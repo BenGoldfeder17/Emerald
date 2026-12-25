@@ -169,7 +169,7 @@ Choose any combination of the five tested models during installation. Only visio
 | 2 | **Qwen4-35B-A3B abliterated** (`qwen4-abliterated`) | `qwen4exp` | 45.9 GB, or 34.4 GB more beside #1 | 12 GB, best from 28 | **Yes** | [`SC117/Qwen4-35B-A3B-abliterated-Basalt`](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-Basalt) (`d0584559`). Reduced refusals, otherwise as #1; the two share the copy of the table. Only 4.2 GB to download when #1 is installed at revision `e986e975`, the one 1.0.0 and 1.1.0 downloaded too; with the older pack of 0.4.1 to 0.5.68 (SHA-256 `82d6bdee...`) it is the whole 34.4 GB. |
 | 3 | **Muse Glimmer 1.5 30B** (`muse`) | `museglimmer` | 19.3 GB | 23.5 GB, best from 24.5 | **Yes**, slower | [`jesdga/Muse-Glimmer-1.5-Basalt`](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt) (`cc9927ff`). Dense 30B, all in GPU memory; image input (off unless asked for), 262K context or 1M. |
 | 4 | **Mistral 5 Nano Preview** (`mistral5`) | `mistral5` | 59.2 GB | 16 GB, best from 32 | **Yes**, slower | [`jesdga/Mistral-5-Nano-Basalt`](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) (`3a568342`). 95B in all; about half of its experts are read from RAM and the SSD on a 64 GB laptop. Image input (off unless asked for): @@M5_PICTURE_RANGE@@ s to read each picture or screenshot. |
-| 5 | **Nemotron-Labs Cascade-3 30B A3B** (`cascade3`) | `nemotronh` | @@C3_DISK@@ GB (@@C3_DISK_MAKING@@ GB while it is made) | 12 GB, best from 24 | **No (text-only)** | [`nvidia/Nemotron-Labs-Cascade-3-30B-A3B`](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) (`69f8b672`, [OpenMDW-1.1](https://openmdw.ai/license/1-1/)). Mamba-2 + MoE, all in GPU memory. The installer downloads 63.2 GB of BF16, converts it here (about 8 minutes) and deletes the download. It also fetches a [helper model](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2) by leventct (`1f5c1ff5`, 1.06 GB, OpenMDW-1.1), which makes new text faster. 262K context; the model card says 1M, which was not tested here. |
+| 5 | **Nemotron-Labs Cascade-3 30B A3B** (`cascade3`) | `nemotronh` | @@C3_DISK@@ GB (@@C3_DISK_MAKING@@ GB while it is made) | 12 GB, best from 24 | **No (text-only)** | [`nvidia/Nemotron-Labs-Cascade-3-30B-A3B`](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) (`69f8b672`, [OpenMDW-1.1](https://openmdw.ai/license/1-1/)). Mamba-2 + MoE, all in GPU memory. The installer downloads 63.2 GB of BF16, converts it here (about 8 minutes) and deletes the download. Then it adds a [helper model](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2) by leventct (`1f5c1ff5`, 1.06 GB, OpenMDW-1.1), which makes most new text faster; `-NoHelper` leaves it out. 262K context; the model card says 1M, which was not tested here. |
 
 The menu names a model that does not fit your GPU's share of memory, and the installer asks before it downloads one. Below the
 "best" figure a part of the model runs from RAM or the SSD, or the context is smaller
@@ -205,6 +205,7 @@ built for Arm, else with a pinned, checksummed one of its own), downloads each m
 with its pinned SHA-256, writes `basalt_config.json` (and `deskdive.toml`), runs `basalt.exe doctor`, `basalt.exe config check` and
 `deskdive.exe self-check`, and adds Start Menu shortcuts (**Start Emerald**, **Stop Emerald**, **Uninstall Emerald**, and **Start
 DeskDive** if you enabled it). Its last screen lists the exact model names for API requests, and says when an idle model is unloaded.
+With Cascade-3 a last step adds its helper model; if that fails, everything else is in place and the next run goes on with it.
 It uses the proxy set in Windows or in `HTTPS_PROXY`, and the certificates installed in Windows.
 
 **Run it again at any time** to add a model, change a setting or finish a cut-off run: it lists what you had chosen, and downloads go on where they stopped. Installed models stay installed, and
@@ -227,6 +228,7 @@ powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Models qwen4,mus
 | `-HomeModel <id>` | the model that is loaded at the start |
 | `-Context 1m` / `262k` | the context of Qwen4, Qwen4 abliterated and Muse |
 | `-Vision` / `-NoVision` | image input; on by default for the two Qwen4, off for Muse and Mistral 5. From the first picture on it takes RAM (0.9 GB with Qwen4, 1.7 with Muse, 3.3 with Mistral 5), until 10 minutes pass without one |
+| `-NoHelper` | leave out Cascade-3's helper model in this run; a later run without it adds the helper. A helper that is in the pack already stays (`"spec": 0` in the model's entry turns it off) |
 | `-WithVideo` | video input for the two Qwen4 and Muse: downloads five libraries of FFmpeg 9.1 (57 MB, LGPL) into `bin\` |
 | `-DiskCacheGiB <n>` | conversation cache on disk, per model. Default: 32 or 16 where all models together take at most an eighth of the free space, else 8; at least 32 with Qwen4 at 1M |
 | `-IdleMinutes <n>` | minutes without a request before the home model, or the only one, is unloaded, so that the screen can turn off (30 in a new configuration; 0: never) |
@@ -234,7 +236,7 @@ powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Models qwen4,mus
 | `-DeskDive` / `-NoDeskDive` | DeskDive on or off, without the question; `-DeskDiveModel <id>` and `-DeskDiveMode standard` / `step_confirm` choose its model and mode |
 | `-NonInteractive` | no questions (Qwen4 when nothing is installed or named, no DeskDive unless asked for) |
 | `-DryRun` | print what each step would do; change nothing |
-| `-Source <folder> [-Link]` | take `.basalt` packs from a folder, searched five levels deep; `-Link` hard-links them on the same drive |
+| `-Source <folder> [-Link]` | take `.basalt` packs from a folder, searched five levels deep; `-Link` hard-links them on the same drive. A linked Cascade-3 becomes a copy when it gets its helper model, so the other folder's pack stays as it is |
 | `-SkipModel` | repair everything but the packs; adds no model |
 | `-ResetConfig` | write `basalt_config.json` anew, without your changes (kept as a `.bak-` file) |
 | `-Verify` | hash the installed packs again |
@@ -288,6 +290,10 @@ toolchain is needed.
    - **Mistral 5 Nano Preview (59.2 GB):** `.venv\Scripts\hf download jesdga/Mistral-5-Nano-Basalt Mistral-5-Nano-Preview-MXFP4.basalt --revision 3a5683425369909fd2b9cb48fb8793567c6e156b --local-dir models` (preset: `basalt_config.mistral5.json`)
    - **Nemotron-Labs Cascade-3 30B A3B (text-only, @@C3_DISK@@ GB converted from 63.2 GB of BF16; @@C3_DISK_MAKING@@ GB of disk meanwhile):**
      `.venv\Scripts\python.exe -I installer\cascade3-fetch.py nvidia/Nemotron-Labs-Cascade-3-30B-A3B 69f8b672dd1512d2c3025183798d2276ef400c52 . models\Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt` (preset: `basalt_config.cascade3.json`)
+     Its helper model, if you want it, with Emerald stopped (2.4 GB free; it changes the pack in place, in every folder that shares it by a hard link):
+     `.venv\Scripts\hf download leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2 model.safetensors config.json --revision 1f5c1ff56801b2048ac8dbaecb8d7981dc857400 --local-dir models\helper`, then
+     `.venv\Scripts\python.exe -I tools\convert\convert.py --drafter models\helper --into models\Nemotron-Labs-Cascade-3-30B-A3B-NVFP4.basalt --undo-dir models\helper-undo`.
+     The pack then has 20,350,145,971 bytes, SHA-256 `a043183ce6f2a423f00b89229202eaefe43d4fc17fb76b78040b6d501d0aaae4`; delete the two folders `models\helper` and `models\helper-undo`.
 
    Expected Qwen4-35B-A3B file: `34,384,266,513` bytes, SHA-256 `09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0`
    (earlier revision `8d5b2768`, SHA-256 `82d6bdee...`, also works unchanged).
@@ -569,9 +575,16 @@ Figures marked "during development" come from the builds of the single changes, 
   arrive as written.
 
 **Cascade-3**
-- A small helper model proposes up to seven tokens at a time, and Cascade-3 checks them, so new text is written faster and stays the same. It works
-  for a request that runs alone. The helper is by [leventct](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2); the
-  installer fetches it from there and adds it to the model's file, also to one that is already installed. If that fails, Cascade-3 works without it.
+- A small helper model proposes up to seven tokens at a time, and Cascade-3 checks them, so the text stays the same. Against the same build without
+  it, two runs each: new code at 128 to 129 tok/s instead of 86 to 87, an essay at 83 to 85 instead of 77, a conversation at 93 to 97 instead of
+  83, and a tool call of 55 to 63 tokens in 0.53 to 0.56 s instead of 0.81 to 0.95. Returned files come as fast as before. Slightly slower are
+  questions about a document (90 to 93 instead of 93) and four different requests at once (117 to 119 instead of 120 together): while several
+  run, the helper proposes nothing ([table](docs/models/nemotronh.md#drafter)).
+- The helper is by [leventct](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2). The
+  installer fetches it from there and adds it to the model's file, also to one that is already installed (2.4 GB free). A pack that another folder shares by a hard
+  link is copied first and never changed there (22.1 GB free). It takes about 0.7 GiB of GPU memory. If the download or the step fails, Cascade-3 works without it and
+  the next run goes on. After an update in place Emerald 1.3.0 still finds the chats 1.2.0 saved; if you go back, 1.2.0 runs with the extended pack
+  but reads its old Cascade-3 chats again.
 - While one request returns a file, short replies beside it finish sooner, and the file takes about twice as long
   ([figures](docs/models/nemotronh.md)). The rule holds for the other models too.
 - Accuracy is now measured on texts of up to 16,384 tokens: the same top token as NVIDIA's BF16 model at 100.0% of positions in

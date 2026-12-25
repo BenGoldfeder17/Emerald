@@ -142,14 +142,14 @@
 .layer.ssd .cells { --empty: transparent; }
 .layer .swatch { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; background: var(--mark); }
 .layer .shared i { --c: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ink) 34%, var(--here)) 0 2px, transparent 2px 5px); }
-/* Which model is shown. The figures: GPU memory 22.7, 19.0, 31.7 and 20.0 GiB; disk 45.9, 19.3, 59.2 and 19.7 GB, which are 42.7, 18.0, 55.1 and 18.3 GiB. */
+/* Which model is shown. The figures: GPU memory 22.7, 19.0, 31.7 and 20.6 GiB; disk 45.9, 19.3, 59.2 and 20.4 GB, which are 42.7, 18.0, 55.1 and 19.0 GiB. */
 .where [data-of] { display: none; }
 .where:has([value=qwen4]:checked) [data-of=qwen4], .where:has([value=muse]:checked) [data-of=muse],
 .where:has([value=mistral5]:checked) [data-of=mistral5], .where:has([value=cascade3]:checked) [data-of=cascade3] { display: block; }
 .where:has([value=qwen4]:checked) :is(.gpu i:nth-child(-n+23), .ssd i:nth-child(-n+43)),
 .where:has([value=muse]:checked) :is(.gpu i:nth-child(-n+19), .ssd i:nth-child(-n+18)),
 .where:has([value=mistral5]:checked) :is(.gpu i:nth-child(-n+32), .ssd i:nth-child(-n+55)),
-.where:has([value=cascade3]:checked) :is(.gpu i:nth-child(-n+20), .ssd i:nth-child(-n+18)) { --c: var(--data); }
+.where:has([value=cascade3]:checked) :is(.gpu i:nth-child(-n+21), .ssd i:nth-child(-n+19)) { --c: var(--data); }
 .where:has([value=qwen4]:checked) :is(.gpu i:nth-child(n+24):nth-child(-n+34), .ssd i:nth-child(n+33):nth-child(-n+43)) { --c: var(--mark); }
 
 /* Install */

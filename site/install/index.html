@@ -219,7 +219,7 @@ Change them? [y/N]:</code></pre>
       <li>
         <div>
           <h3>Let it work</h3>
-          <p>It goes through seven steps. <code>[ok&nbsp; ]</code> means done, <code>[do&nbsp; ]</code> that it is working, <code>[WARN]</code> that you should read the line, <code>[FAIL]</code> that it stopped and why.</p>
+          <p>It goes through seven steps, and with Cascade-3 an eighth for its helper model. <code>[ok&nbsp; ]</code> means done, <code>[do&nbsp; ]</code> that it is working, <code>[WARN]</code> that you should read the line, <code>[FAIL]</code> that it stopped and why.</p>
           <p>Step&nbsp;4 takes the longest. The numbers show how much of the model has arrived. You can stop with Ctrl+C or lose the connection: run the installer again. It lists what you had chosen, Enter goes on with it, and the download continues where it stopped.</p>
           <p>Everything it downloads is compared with a SHA-256, a fingerprint of the file that was written down before the release.</p>
         </div>
@@ -414,12 +414,12 @@ Models to add [default: none]: <b>2</b></code></pre>
       <li>
         <div>
           <h3>Try it, then delete the old folder</h3>
-          <p><code class="one">-Link</code> gives the same file a second name, so it takes no extra space, and it stays when you delete the old folder. If the folders are on different drives, the models are copied instead.</p>
+          <p><code class="one">-Link</code> gives the same file a second name, so it takes no extra space, and it stays when you delete the old folder. Only Cascade-3 becomes a copy when it gets its helper model, which needs 22.1&nbsp;GB free; the old folder's file stays as it was. <code class="one">-NoHelper</code> keeps the link. If the folders are on different drives, the models are copied instead.</p>
         </div>
       </li>
     </ol>
     <dl class="rows">
-      <div><dt>What it still downloads</dt><dd><p>cuBLAS (147&nbsp;MB) and the Python packages, for the new folder. <code class="one">-Link</code> also brings Qwen4's table copy of 11.5&nbsp;GB along. Coming from 1.0.0, Qwen4 writes it at its first start. For Cascade-3 the installer also gets the <a class="link" href="../known-issues/#cascade3-helper">helper model</a> (1.06&nbsp;GB).</p></dd></div>
+      <div><dt>What it still downloads</dt><dd><p>cuBLAS (147&nbsp;MB) and the Python packages, for the new folder. <code class="one">-Link</code> also brings Qwen4's table copy of 11.5&nbsp;GB along. Coming from 1.0.0, Qwen4 writes it at its first start. For Cascade-3 the installer also gets the <a class="link" href="../known-issues/#cascade3-helper">helper model</a> (1.06&nbsp;GB). If that fails, the installation still finishes, and the next run goes on with it.</p></dd></div>
       <div><dt>What is new in the settings</dt><dd><p>The model is unloaded after 30&nbsp;minutes without a request, and the space for conversations on the disk is 16 or 32&nbsp;GiB for each model when the drive has plenty of room. The advanced settings change both.</p></dd></div>
       <div><dt>Conversations saved on the disk</dt><dd><p>They go on where they were. A chat with pictures is <a class="link" href="../known-issues/#pictures-read-again">read again once</a> from its first picture on.</p></dd></div>
       <div><dt>Settings you changed by hand</dt><dd><p>They do not come along. Copy them from the old <code>basalt_config.json</code> into the new one after the installation. <code>relaxed-drafting</code> and <code>dump-final-r</code> are gone; a file that still has them gives a warning. On this laptop you can also change settings on Emerald's page: the cogwheel at the top opens the file, and Save applies from the next start on.</p></dd></div>
@@ -480,6 +480,7 @@ Continue? [y/N]:</code></pre>
           <tr><th scope="row"><code class="one">-DeskDive</code><br><code class="one">-NoDeskDive</code></th><td>DeskDive on or off, without the question.</td></tr>
           <tr><th scope="row"><code class="one">-DeskDiveModel</code><small>short name</small></th><td>The model DeskDive uses. It has to read images.</td></tr>
           <tr><th scope="row"><code class="one">-DeskDiveMode</code><small>step_confirm or standard</small></th><td><code>step_confirm</code>, which the installer sets, waits for you before every action. <code>standard</code> asks only before some of them, and not before a click aimed by position on the screen.</td></tr>
+          <tr><th scope="row"><code class="one">-NoHelper</code></th><td>Leaves out Cascade-3's helper model in this run. A later run without this option adds it. A helper that is already there stays.</td></tr>
           <tr><th scope="row"><code class="one">-IgnoreChecks</code></th><td>Goes on although a model does not fit your GPU's share, or <code>basalt.exe</code> did not start in step&nbsp;1. It does not help with an old driver or another GPU.</td></tr>
         </tbody>
       </table>
