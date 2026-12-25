@@ -64,5 +64,5 @@ weights are ready. Refresh until `loaded` is true. If the server exits, look for
 For a missing pack, check the filename inside `models` against the path in the JSON file.
 
 Set your OpenAI-compatible client's base URL to `http://127.0.0.1:8080/v1` and model to `qwen4`.
-Or send the [sample request](../README.md#quick-start) from a second terminal. Stop the server with Ctrl+C
+Or send a [sample request](https://bengoldfeder17.github.io/Emerald/#api) for the model `qwen4` from a second terminal. Stop the server with Ctrl+C
 in the first terminal. Next time, reopen the same folder and run only the start command in step 3.

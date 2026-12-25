@@ -83,7 +83,8 @@ Temperature 0. Thinking was turned off in the request, on Muse set to `low`; Mis
   That was with thinking off. With thinking on it made all requested edits in four test tasks, but in two of them it still changed a
   comment or a help text: check what it edits.
 
-Against 1.2.0, on the same laptop, the mean of two runs each where nothing else is said, the runs of 1.2.0 between those of 1.3.0:
+Against 1.2.0, on the same laptop, the mean of two runs each where nothing else is said, the runs of 1.2.0 between those of 1.3.0. Where a day is
+named, the figure of 1.2.0 is from that day:
 
 | | 1.2.0 | 1.3.0 |
 |---|---:|---:|
@@ -99,7 +100,7 @@ Against 1.2.0, on the same laptop, the mean of two runs each where nothing else 
 | Cascade-3, file rewrite (Python / C++) | 580 / 654 tok/s | 548 / 639 tok/s |
 | Mistral 5, first word about new text of about 650 tokens | 11.6 s | 3.9 s |
 | Mistral 5, first word about a new document of about 8,500 tokens | 14.2 s | 6.2 s |
-| Mistral 5, first word about a new picture of 1,024 x 640 | 15.8 to 16.3 s | 3.5 s |
+| Mistral 5, first word about a new picture of 1,024 x 640 | 15.8 to 16.3 s (22 December) | 3.5 s |
 | Mistral 5, second question about a document of about 8,400 tokens, in a new chat | 3.5 s | 0.8 s |
 | Mistral 5, CPU cores while it writes | about 14 | 2 to 3 |
 | Qwen4, second question about a document of about 8,400 tokens, in a new chat | 1.2 s | 0.3 s |
@@ -107,7 +108,7 @@ Against 1.2.0, on the same laptop, the mean of two runs each where nothing else 
 | Qwen4, first word about a new document of 70,415 tokens (slower) | 9.6 s | 10.0 s |
 | Qwen4, from the start to ready | 15 to 23 s | 11 to 13 s |
 | Qwen4, free RAM of Windows after the start | 13.1 GiB | 15.4 GiB |
-| Muse, first word about a new document of 190,372 tokens (one run each) | 146.6 s | 102.2 s |
+| Muse, first word about a new document of 190,372 tokens (one run each) | 146.6 s (23 December) | 102.2 s |
 
 The two runs of 1.2.0 lay apart on Qwen4: the essay came at 95 and at 114 tok/s, new code at 208 and at 235. Those of 1.3.0 were within 4%.
 
@@ -881,7 +882,7 @@ What they changed:
 Emerald is not the only one. Two others were offered to Basalt as pull requests before Basalt had Windows on Arm support of
 its own:
 
-- [SolettaSolaris/basalt](https://github.com/SolettaSolaris/basalt/tree/arm64-n1x)
+- [SolettaSolaris/basalt](https://github.com/SolettaSolaris/basalt)
   ([pull request 230](https://github.com/jesdga95/basalt/pull/230)): Windows on Arm64 with NEON CPU kernels, so it also runs
   Qwen3.8-Flash-Next.
 - [yanmindi/basalt-arm-sm121](https://github.com/yanmindi/basalt-arm-sm121)
