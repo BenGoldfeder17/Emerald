@@ -26,8 +26,11 @@ public:
     static uint64_t bytes(const Geometry& g);
 
     /// Runs `rows` (<= kChunk) tokens at positions `pos0..pos0+rows-1`, advancing attention caches and Mamba-2 states in place.
+    /// `keep`: the rows of the drafter's tapped layers stay for kept().
     void chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches,
-               float* ssm_state, float* conv_state, cudaStream_t st);
+               float* ssm_state, float* conv_state, bool keep, cudaStream_t st);
+    /// The last chunk's kept rows from position `pos` on, side by side to the chunk's end (bf16, the tapped layers' of a row together).
+    const uint16_t* kept(int64_t pos) const;
 
 private:
     struct Carve;
@@ -57,6 +60,7 @@ private:
     void *a4x_ = nullptr, *a4h_ = nullptr;
     float *gsx_ = nullptr, *gsh_ = nullptr;
     float *h_ = nullptr, *ex_ = nullptr;
+    uint16_t* taps_ = nullptr;       // [C][taps E] the drafter's rows, position p in row p % C
     unsigned long long* tabs_ = nullptr;
 
     struct Staged {

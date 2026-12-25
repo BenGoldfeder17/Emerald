@@ -713,9 +713,11 @@ ConversationsToStore conversation_cache_to_store(ConversationCache& cache, Conve
     return r;
 }
 
-uint64_t conversation_store_hash_file(const std::string& path, uint64_t seed) {
+uint64_t conversation_store_hash_file(const std::string& path, uint64_t seed, const PackBefore* was) {
     uint64_t h = seed, size = 0;
     basalt::platform::file_size(path, size);
+    if (was != nullptr && (was->bytes == 0 || was->bytes > size)) was = nullptr;
+    if (was != nullptr) size = was->bytes;
     h = conversation_store_hash(&size, sizeof size, h);
     const int fd = basalt::platform::open_fd_utf8(path);
     std::vector<uint8_t> buf((size_t) 64 << 10);
@@ -723,6 +725,8 @@ uint64_t conversation_store_hash_file(const std::string& path, uint64_t seed) {
     for (int i = 0; i < 16 && fd >= 0 && n > 0; ++i) {
         const uint64_t off = (size - n) / 15 * (uint64_t) i;
         if (!basalt::platform::pread_all(fd, buf.data(), n, off)) break;
+        const std::vector<uint8_t>* then = was == nullptr ? nullptr : i == 0 ? &was->head : i == 15 ? &was->tail : nullptr;
+        if (then != nullptr && then->size() == n) buf = *then;
         h = conversation_store_hash(buf.data(), (size_t) n, h);
     }
     basalt::platform::close_fd(fd);

@@ -55,7 +55,9 @@ bool Session::batch_reserve(const model::DecodeRequest& r, std::string& err) {
         err = b.message;
         return false;
     }
-    return settle(r.pos, err);
+    if (!settle(r.pos, err)) return false;
+    tap_begin(r.pos, r.n_tokens);
+    return check(err);
 }
 
 bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::CapturedGraph>::Key& key, std::string& err) {
@@ -68,7 +70,7 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
         for (int i = 0; i < v.n; ++i) {
             const Session& s = *static_cast<const Session*>(v.ss[i]);
             const model::BatchWindow::Seg& sg = v.w.segs[(size_t) i];
-            ms[i] = {s.conv_state_, s.rec_in_, s.rec_conv_, s.rec_dt_, s.ssm_, s.ssm_win_, sg.row0, sg.rows};
+            ms[i] = {s.conv_state_, s.rec_in_, s.rec_conv_, s.rec_dt_, s.ssm_, s.ssm_win_, sg.row0, sg.rows, s.ds_ ? s.ds_->taps : nullptr};
             batch_max_seg_rows_ = std::max(batch_max_seg_rows_, sg.rows);
         }
         if (cudaMemcpyAsync(sh_->mseg, ms, (size_t) v.n * sizeof(MambaSeg), cudaMemcpyHostToDevice, v.stream) != cudaSuccess) {

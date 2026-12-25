@@ -41,23 +41,49 @@ from there.
 
 ## Drafter
 
-NVIDIA's release has no drafter. Emerald's installer adds one that leventct trained for this model,
-[`leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2`](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2)
-(OpenMDW-1.1, revision `1f5c1ff5`, a download of 1,056,256,072 bytes from its author's page). It becomes the pack's `dflash2` section, its
-matrices in NVFP4: 0.64 GB more, and about 0.8 GiB more GPU memory. Where the experts would then no longer all fit, the engine leaves the
-drafter in the file and says so. By hand: `python3 tools/convert/convert.py --drafter DIR --into PACK --out COPY`, which leaves `PACK` as it is.
+A pack can hold a drafter: [leventct's DFlash 2 drafter](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2)
+for this model (OpenMDW-1.1), five attention layers of the model's width that read its hidden states after layers 20, 27, 34, 43 and
+49 and guess the next seven tokens in one pass. The model checks every guess, so the text is the one without the drafter. The
+installer adds it; by hand:
 
-- It drafts up to seven tokens in one pass, and the model checks them. At temperature 0 the reply is the one the model writes alone.
-- It drafts for a request that runs alone. While several run they take no drafts from it; prompt lookup goes on for all.
-- Where plain decoding commits more tokens a millisecond, it rests.
-- A pack without the section runs as before, and `--spec 0` leaves the drafter in the file.
+```sh
+python3 tools/convert/convert.py --drafter DRAFTER_DIR --into PACK.basalt --undo-dir NEW_DIR    # in place, 0.64 GB more
+python3 tools/convert/convert.py --drafter DRAFTER_DIR --into PACK.basalt --out COPY.basalt     # or a copy
+```
 
-On the RTX Spark N1X, tokens a second at temperature 0:
+Stop Emerald before you change a pack in place: Windows lets the converter write to a pack that a running engine reads. A pack that is
+hard-linked into other folders changes in every one of them; use `--out` there (the installer copies such a pack first).
+`--into PACK.basalt --undo-dir NEW_DIR --roll-back` gives the pack its old bytes back.
 
-| | Without (1.2.0) | With the drafter |
-|---|---:|---:|
-| New code | @@C3_CODE_OLD@@ | @@C3_CODE@@ |
-| Essay | @@C3_ESSAY_OLD@@ | @@C3_ESSAY@@ |
+- **Stored:** NVFP4 projections (columns padded with zeros to a multiple of 256), BF16 for the rest, and the model's output head a
+  second time in NVFP4, which only ranks the drafter's candidates.
+- **What it brings** depends on the text: thinking, code, tool calls and JSON gain a quarter to a half, a tool call sometimes more;
+  essays and conversations 5 to 15%; answers copied out of a document nothing, or up to 3% less than without it.
+- **When it runs:** while one request runs. Several at once take no drafts from it (prompt lookup goes on); a request that is alone
+  again drafts at once. It rests while plain tokens come faster, and a long copy or a counting series takes the window instead.
+- **Memory:** about 0.7 GiB (0.6 for its weights, 0.1 for scratch, and 23 MiB a slot) of GPU memory. It runs only
+  with every expert on the card: where it would push experts off, the start leaves it in the file and says so. `--spec 0` leaves it there too, and prompt lookup stays on.
+- **Saved conversations** go on with and without it: nothing in them depends on it. One that comes back from RAM or disk drafts
+  worse for its first hundred tokens or so, until the drafter has seen the model's states again.
+
+On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a second at temperature 0, one request, two runs of each in
+turn:
+
+| Reply | Without the drafter | With it |
+|---|---|---|
+| Code, one function | 86-87 | 128-129 |
+| Code beside its documentation | 106-107 | 137-153 |
+| A tool call of 55 to 63 tokens, whole | 0.81-0.95 s | 0.54-0.56 s |
+| An essay | 77 | 83-85 |
+| A conversation / prose (`basalt-bench`) | 83 / 79 | 93-97 / 84-86 |
+| A long numbered JSON list (`basalt-bench`) | 592-593 | 623-649 |
+| 24 short requests, all | 87 | 105-107 |
+| ... with thinking / agent steps / JSON / code / chat | 90-91 / 110-112 / 84 / 80 / 80 | 138-141 / 147-149 / 105-115 / 101-102 / 86-87 |
+| ... questions about a document in the prompt | 93 | 90-93 |
+| A ~200-line file returned with three edits (Python / C++) | 540-554 / 631-640 | 539-554 / 631-648 |
+
+Four requests at once run at 117-120 tok/s together with it and without. The text was the same in every one of these runs, and so were
+seeded samples, JSON schemas and tool calls.
 
 ## Prompt lookup
 
@@ -77,7 +103,7 @@ On the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), decode tokens a 
 | Four of them at once, all together | 154-155 | 541-604 / 570-577 |
 | The same with a word renamed throughout | 78 | 422 / 531 |
 | 90 lines copied from a 12,000-token prompt | 76-77 | 515-520 |
-| New code | 78 | 87-98 |
+| New code, without the drafter | 78 | 87-98 |
 | Four copies of one code request at once, all together | 184 | 225-236 |
 | An essay | 78-79 | 75 |
 

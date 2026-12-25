@@ -30,6 +30,7 @@ model::Result Session::running_restored(int64_t pos, const uint8_t*) {
     win_rows_ = 0;
     head_rows_ = 0;
     stale_ = false;
+    if (ds_) ds_->rewind(pos);   // (the rings are not part of a checkpoint: what they still hold of this conversation stays)
     return {};
 }
 
@@ -80,6 +81,7 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "nemotronh: stream sync failed"};
     const size_t row = cell_bytes();
     const size_t run = (size_t) positions * row;
+    if (ds_) ds_->other_cells = true;
     if ((int) kv.size() != g_.n_attn) return {model::Status::Error, "nemotronh: parked conversation has wrong layer count"};
     for (int i = 0; i < g_.n_attn; ++i) {
         const core::ConversationKv& src = kv[(size_t) i];
@@ -113,6 +115,10 @@ void Session::kv_trim(int64_t positions) {
         graphs_.clear();
         direct_.clear();
         nocapture_.clear();
+        if (ds_) {
+            ds_->clear_graphs();
+            ds_->reset(0);
+        }
         win_pos_ = 0;
         win_rows_ = 0;
         stale_ = false;

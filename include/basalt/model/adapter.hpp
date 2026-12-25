@@ -9,6 +9,7 @@
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/window_clock.hpp"
 #include "basalt/core/decode_host_timing.hpp"
+#include "basalt/core/pack_before.hpp"
 #include "basalt/core/window_parts.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/sampler.hpp"
@@ -67,6 +68,7 @@ struct ModelDesc {
     std::vector<int32_t> expert_gate_up_type;
     std::vector<int32_t> expert_down_type;
     uint64_t state_identity = 0;   ///< immutable model settings that change persisted sequence state
+    core::PackBefore pack_before;  ///< the pack before a section was added that persisted state does not depend on
 };
 
 /// A per-token side table read from storage (a per-layer embedding or an Engram table).
@@ -488,6 +490,10 @@ public:
     /// whole window for, so its lookup asks for the window's own room; every other model keeps
     /// LONG_ORDER, which is what it asked for before.
     virtual int lookup_fill_cap() const { return owns_side_table() ? widest_window() : spec::SuffixDrafter::LONG_ORDER; }
+    /// Whether a lone slot's drafter rests while plain rounds commit more tokens a ms than drafted ones (DraftPolicy::
+    /// draft_next), as a server of one slot's does for every model: for a drafter whose pass is a large share of a plain
+    /// round. False: a lone slot drafts after every window.
+    virtual bool drafter_rests() const { return false; }
     /// Starts `n` drafts (at most max_window() - 1) after `anchor`, the token at position `pos`. The rows of the last window
     /// before `pos` were accepted.
     virtual Result draft_begin(int32_t anchor, int64_t pos, int n) { (void) anchor; (void) pos; (void) n; return {Status::NotImplemented, "this model has no drafter"}; }

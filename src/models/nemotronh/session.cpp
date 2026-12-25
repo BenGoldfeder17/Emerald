@@ -8,6 +8,7 @@ namespace basalt::models::nemotronh {
 
 Shared::~Shared() {
     if (mseg_h) cudaFreeHost(mseg_h);
+    if (draft_done) cudaEventDestroy(draft_done);
     for (void* p : bufs) cudaFree(p);
 }
 
@@ -61,6 +62,7 @@ void lay_shared(Shared& s, const Geometry& g, int64_t R, bool blog, A&& a) {
         s.ex_scr = a(bk::native_expert_scratch_bytes(L, P));
         s.ex_rows = f(P * E);
     }
+    if (g.draft.layers > 0) lay_draft(s.draft, g, a);
 }
 
 template <class A>
@@ -115,12 +117,20 @@ bool Shared::init(const NemotronHModel& m, int rows, std::string& err) {
             return false;
         }
     }
+    if (m.has_drafter() &&
+        (cudaEventCreateWithFlags(&draft_done, cudaEventDisableTiming) != cudaSuccess ||
+         cudaMemset(draft.ws.tickets, 0, std::max<size_t>(draft.ws.tickets_n, 1) * 4) != cudaSuccess)) {
+        cudaGetLastError();
+        err = "cannot ready the drafter's scratch";
+        return false;
+    }
     return prompt.init(m, err);
 }
 
 Session::~Session() {
     if (stream_) cudaStreamSynchronize(stream_);
     graphs_.clear();
+    ds_.reset();
     for (void* p : bufs_) cudaFree(p);
     for (void* p : pinned_) cudaFreeHost(p);
     for (cudaEvent_t e : stage_ev_)
@@ -154,6 +164,28 @@ bool Session::init(std::string& err) {
         rec_in_ = (float*) carve(rec_conv_b);
         rec_conv_ = (float*) carve(rec_conv_b);
         rec_dt_ = (float*) carve(rec_dt_b);
+    }
+
+    if (m_.has_drafter()) {   // the rings and the kept rows with the state they follow
+        const DraftGeometry& d = g_.draft;
+        ds_ = std::make_unique<DraftState>();
+        ds_->cells = draft_ring_cells(d);
+        for (int l = 0; l < d.layers; ++l) {
+            ds_->dk.push_back((uint16_t*) carve(draft_ring_stride(d)));
+            ds_->dv.push_back((uint16_t*) carve(draft_ring_stride(d)));
+        }
+        ds_->taps = (uint16_t*) carve((size_t) kTapSlots * (size_t) draft_tap_width(g_) * 2);
+        const std::pair<void**, size_t> host[] = {{(void**) &ds_->in_h, (size_t) (d.block + 3 * (kGraphCommit + d.block)) * 4},
+                                                  {(void**) &ds_->ids_h, (size_t) d.block * 4},
+                                                  {(void**) &ds_->conf_h, (size_t) d.block * 4}};
+        for (const auto& [p, bytes] : host) {
+            if (cudaMallocHost(p, bytes) != cudaSuccess) {
+                cudaGetLastError();
+                err = "cannot pin the drafter's staging";
+                return false;
+            }
+            pinned_.push_back(*p);
+        }
     }
 
     caches_.assign((size_t) g_.n_attn, SegKv{});

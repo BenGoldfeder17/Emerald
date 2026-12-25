@@ -65,6 +65,7 @@ struct ExpertRoom {
 
 class PromptPath;
 class TierExperts;
+struct DraftWeights;
 
 /// Dry-run memory plan (--gpu-plan).
 void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p);
@@ -86,6 +87,9 @@ public:
     const uint16_t* embedding() const { return embd_dev_; }
     const Mat& head() const { return head_; }
     const float* output_norm() const { return output_norm_; }
+    /// The pack holds a drafter and it is loaded (drafter.hpp; --spec 2 or more). Without it geo().draft is empty.
+    bool has_drafter() const { return draft_ != nullptr; }
+    const DraftWeights& drafter() const { return *draft_; }
 
     KvType kv_type() const { return kv_; }
     int device() const { return device_; }
@@ -120,6 +124,7 @@ private:
     bool mat(const std::string& name, int64_t rows, int64_t K, core::LoadPlan& reads, int file, Mat& m, std::string& err,
              bool per_row = false);
     void* device_buf(uint64_t bytes);
+    bool load_drafter(core::LoadPlan& reads, int file, std::string& err);   // drafter_load.cpp
 
     Pack pack_;
     model::ModelDesc desc_;
@@ -130,6 +135,7 @@ private:
     uint16_t* embd_dev_ = nullptr;
     Mat head_;
     float* output_norm_ = nullptr;
+    std::unique_ptr<DraftWeights> draft_;
     uint64_t weight_bytes_ = 0;
     std::vector<uint64_t> layer_bytes_;
     KvType kv_ = KvType::F16;
@@ -158,6 +164,7 @@ std::vector<uint64_t> pool_cell_sizes(const Geometry& g, KvType kv);
 uint64_t session_bytes(const Geometry& g, int64_t context, KvType kv, int rec_rows = kLoneRows);
 uint64_t shared_bytes(const Geometry& g, int sessions);
 uint64_t attach_bytes(const Geometry& g, int sessions);
-core::KvFloorShape kv_floor_shape(const Pack& pack, KvType kv, int64_t context, int sessions, uint64_t gran);
+core::KvFloorShape kv_floor_shape(const Geometry& g, const std::vector<ExpertLayer>& experts, KvType kv, int64_t context, int sessions,
+                                  uint64_t gran);
 
 }  // namespace basalt::models::nemotronh

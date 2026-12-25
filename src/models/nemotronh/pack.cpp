@@ -146,6 +146,9 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
         p.tensors.emplace(name, std::move(r));
     }
 
+    // a drafter this engine does not run is no reason not to run the model
+    if (!read_draft_geometry(meta, p.file.find("dflash2"), g, p.no_drafter)) g.draft = {};
+
     if (!g.moe()) return true;
     p.experts_range = p.file.range("experts");
     std::vector<uint8_t> text;

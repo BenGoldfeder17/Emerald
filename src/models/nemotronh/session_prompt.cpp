@@ -26,8 +26,13 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
                 PromptPath& p;
                 ~End() { p.end(); }
             } end{sh_->prompt};
+            // the drafter reads its window's rows only: a chunk that ends a window before the read's end keeps none
+            const int64_t after = r.rows_after < 0 ? 0 : (int64_t) (r.n_tokens - t0 - n) + r.rows_after;
+            const bool keep = drafts() && after < g_.draft.window;
             try {
-                sh_->prompt.chunk(r.tokens + t0, n, at, caches_, ssm_, conv_state_, stream_);
+                sh_->prompt.chunk(r.tokens + t0, n, at, caches_, ssm_, conv_state_, keep, stream_);
+                if (keep) draft_prompt(at, n);
+                else if (ds_) ds_->reset(at + n);
             } catch (const std::exception& e) {
                 return {model::Status::Error, std::string("nemotronh: the prompt: ") + e.what()};
             }

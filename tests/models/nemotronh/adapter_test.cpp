@@ -2,15 +2,20 @@
 // Tekken pre-tokenizer split.
 #include "models/nemotronh/adapter.hpp"
 #include "models/nemotronh/meta.hpp"
+#include "models/nemotronh/pack.hpp"
 
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/core/conversation_store.hpp"
 #include "basalt/core/model_file.hpp"
+#include "basalt/platform/system.hpp"
 #include "basalt/program/grammar/tool_form.hpp"
 #include "basalt/program/options.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -68,6 +73,50 @@ int main(int argc, char** argv) {
         const auto p = split_pieces(pt, "camelCase123ABC");
         const std::vector<std::string> want = {"camel", "Case", "1", "2", "3", "ABC"};
         check(p == want, "cased split separates camelCase and every single digit");
+    }
+
+    {   // a pack a drafter joined in place is named as before in the store of saved conversations
+        const std::filesystem::path f = std::filesystem::temp_directory_path() / ("basalt-nemotronh-" + std::to_string((long long) platform::process_id()) + ".bin");
+        const std::string name = f.string();
+        std::vector<uint8_t> x(3000001);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = (uint8_t) (i * 7 + i / 251);
+        const auto put = [&] { std::ofstream(f, std::ios::binary).write((const char*) x.data(), (std::streamsize) x.size()); };
+        put();
+        const uint64_t before = core::conversation_store_hash_file(name, 5);
+        constexpr size_t n = 64 << 10;
+        core::PackBefore was;
+        was.bytes = x.size();
+        was.head.assign(x.begin(), x.begin() + n);
+        const size_t last = (x.size() - n) / 15 * 15;
+        was.tail.assign(x.begin() + last, x.begin() + last + n);
+        std::fill(x.begin(), x.begin() + n, (uint8_t) 1);
+        std::fill(x.begin() + last, x.end(), (uint8_t) 2);
+        x.resize(x.size() + 100000, 3);
+        put();
+        check(core::conversation_store_hash_file(name, 5) != before && core::conversation_store_hash_file(name, 5, &was) == before,
+              "the identity of a pack before a section was added in place");
+        std::error_code gone;
+        std::filesystem::remove(f, gone);
+    }
+
+    {   // a drafter's shape: one the engine runs, and one it does not, which leaves the model without a drafter
+        const auto shape = [](const char* block, const char* layers) {
+            return std::string("{\"dflash2\": {\"layers\": 5, \"block\": ") + block + ", \"mask_token_id\": 18, \"window\": 2048, \"heads\": 32, \"kv_heads\": 2, "
+                   "\"head_dim\": 128, \"ff\": 7168, \"conv_group\": 16, \"rank\": 256, \"top_k\": 16, \"rope_theta\": 1e7, \"eps\": 1e-5, \"causal\": true, \"target_layers\": " + layers + "}}";
+        };
+        const auto read = [&](const std::string& text, nh::Geometry& g, std::string& why) {
+            core::Json meta;
+            core::ModelFile::Section sec;
+            sec.bytes = 1000;
+            g.n_layers = 52, g.n_embd = 2688, g.n_vocab = 131072;
+            return core::parse_json(text.data(), text.size(), meta, why) && nh::read_draft_geometry(meta, &sec, g, why);
+        };
+        nh::Geometry g, h, k;
+        std::string why, none;
+        check(read(shape("8", "[20, 27, 34, 43, 49]"), g, none) && g.draft.layers == 5 && g.draft.taps.size() == 5 && none.empty(), "the drafter's shape is read");
+        check(!read(shape("24", "[20, 27, 34, 43, 49]"), h, why) && h.draft.layers == 0 && !why.empty(), "a block of 24 is not run, and said");
+        why.clear();
+        check(!read(shape("8", "[20, 52]"), k, why) && k.draft.layers == 0 && !why.empty(), "a tapped layer outside the model is not run, and said");
     }
 
     const model::KvFormats kf = a->kv_formats();
