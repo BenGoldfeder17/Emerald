@@ -13,6 +13,7 @@ import queue
 from pathlib import Path
 
 from serve.engine import lifeline, vision_debug as debug, workdir
+from serve.engine.encode_groups import learn, next_group
 from serve.engine.image_source import VIDEO, ImageSources, load_image
 from serve.engine.media_file import Media, MediaFile, MediaManifest, ReadMedia, VideoRows, _unlink_quietly, trim_raw_keys, video_rows
 from serve.util.console import tagged
@@ -607,6 +608,7 @@ class Vision:
             os.replace(part, out)                                      # published whole: a reader never sees half of it
             info = debug.encoded(line)
             blob, _ = self._remember(key, out, info.tokens, info.fit)
+            learn(self, data, info.tokens)
             debug.note(info)
             return self._carried(key, blob)
 
@@ -769,7 +771,7 @@ class EngineVision(Vision):
 
     def _encode_pinned(self, images: list[bytes], pins: list[str], need: set = frozenset()) -> list[Media]:
         """Every image whose rows the request has to carry and that is not cached goes to the engine in one ENC, so it
-        borrows its slots once."""
+        borrows its slots once; more work than a command's time limit safely holds goes in several."""
         keys, datas = [], {}                              # each key is pinned where it is known; datas[k] hashes to k
         parsed = {}
         named = {}                                        # index -> an image sent by its name
@@ -828,24 +830,29 @@ class EngineVision(Vision):
             # per attempt, as on the sidecar path: the engine holds an image while it reads it
             tag = uuid.uuid4().hex[:8]
             directory = self._ensure_workdir()
-            jobs = [(directory / f"{k}-{tag}.img", directory / f"{k}-{tag}.part") for k in todo]
+            register = self.media_cache and getattr(self.engine, "info", {}).get("media_cache") == 1
+            jobs = []
             try:
-                for (img, _), k in zip(jobs, todo):
-                    img.write_bytes(datas[k])
-                register = self.media_cache and getattr(self.engine, "info", {}).get("media_cache") == 1
-                lines = self.engine.encode_images(jobs, register=True) if register else self.engine.encode_images(jobs)
-                for k, (_, part), line in zip(todo, jobs, lines):
-                    info = debug.encoded(line)
-                    out = directory / f"{k}.sve"
-                    os.replace(part, out)                 # published whole: a reader never sees half of it
-                    blob, _ = self._remember(k, out, info.tokens, info.fit)
-                    results[k] = self._carried(k, blob)
-                    parsed[k] = info
-                    handle = next((w[6:] for w in line.split() if w.startswith("media=")), None)
-                    if register and handle:
-                        self._media_handles[k] = handle
+                while todo:
+                    group = todo[:next_group(self, [datas[k] for k in todo])]
+                    del todo[:len(group)]
+                    jobs = [(directory / f"{k}-{tag}.img", directory / f"{k}-{tag}.part") for k in group]
+                    for (img, _), k in zip(jobs, group):
+                        img.write_bytes(datas[k])
+                    lines = self.engine.encode_images(jobs, register=True) if register else self.engine.encode_images(jobs)
+                    for k, (img, part), line in zip(group, jobs, lines):
+                        info = debug.encoded(line)
+                        out = directory / f"{k}.sve"
+                        os.replace(part, out)             # published whole: a reader never sees half of it
+                        blob, _ = self._remember(k, out, info.tokens, info.fit)
+                        results[k], parsed[k] = self._carried(k, blob), info
+                        learn(self, datas[k], info.tokens)
+                        handle = next((w[6:] for w in line.split() if w.startswith("media=")), None)
+                        if register and handle:
+                            self._media_handles[k] = handle
+                        _unlink_quietly(img)
             finally:
-                for img, part in jobs:
+                for img, part in jobs:                    # of the group that failed
                     _unlink_quietly(img)
                     _unlink_quietly(part)
                 debug.record_batch(keys, named, results, parsed)

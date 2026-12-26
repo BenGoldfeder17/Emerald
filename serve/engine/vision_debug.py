@@ -77,6 +77,32 @@ def record_batch(keys, named, results, parsed):
                 note(parsed.get(key))
 
 
+@contextmanager
+def set_aside(kept: dict, names: list):
+    """What is noted inside goes to `kept` by picture name instead of the request's report: a group encoded ahead of it."""
+    if current.get() is None:
+        yield
+        return
+    infos = []
+    token = current.set(Report([], infos))
+    try:
+        yield
+    finally:
+        current.reset(token)
+        kept.update(zip(names, infos))
+
+
+def put_back(kept: dict, places: list) -> None:
+    """The groups' notes in the request's report, which has none yet or has them as cache hits. `places`: each picture's name."""
+    if (report := current.get()) is None or not kept:
+        return
+    for i, name in enumerate(places):
+        if i == len(report.infos):
+            report.infos.append(kept.get(name, ImageInfo("?", 0.0, False, None)))   # not reached: not refused either
+        elif name in kept:
+            report.infos[i] = kept[name]
+
+
 def _image_size(data: bytes) -> tuple[int, int] | None:
     try:
         import io

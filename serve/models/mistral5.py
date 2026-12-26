@@ -425,6 +425,8 @@ class Mistral5(Dialect):
     image_start = ""                  # every [IMG] the template writes is a picture: the server expands it to its rows
     in_engine_vision = True
     vision_layers_key = "mistral5.vision.block_count"
+    picture_rows = 3080               # 1,540 pixels a side: 55 rows of 55 cells and a break
+    picture_s = 1.2                   # measured 1.03 s a picture of 420 rows: 3.1 GiB of weights from the file for each
     none_effort = True                # thinking off renders as the lowest level, and the model still opens its block
     capped_finish = True
     late_system = True                # the instruct tokenizer writes a system prompt wherever the conversation holds one

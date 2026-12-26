@@ -288,6 +288,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         except OSError:
                             raise ClientGone from None
             self.svc = on_replica(self.svc, self.turn.replica)
+            self.svc.embeddings.client = self._client_cancel        # a long encode looks between its groups
 
         def _keep_alive(self) -> None:
             """A keep-alive now, before the reply; the stream's headers go out with the first."""
@@ -861,7 +862,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self._json(503, {"error": {"type": "server_error", "message": self._died(e)}})
             except EngineStuck as e:                         # the engine could not be ended
                 self._json(503, {"error": {"type": "server_error", "message": str(e)}})
-            except ClientGone:                               # it left while queued
+            except ClientGone:                               # it left while queued, or while its pictures were encoded
                 pass
             finally:
                 self._end_request()

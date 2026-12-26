@@ -608,6 +608,8 @@ class MuseGlimmer(Dialect):
     video_marker = VIDEO_PAD
     in_engine_vision = True
     vision_layers_key = "museglimmer.vision.block_count"   # the tower is stored with the text tensors (v.*)
+    picture_rows = 4096
+    picture_s = 1.2                     # measured 0.95 s a picture of 400 rows: 1.6 GiB of weights from the file for each
     # chat_template.jinja: tools and several calls per turn, four effort levels, system messages, and every assistant
     # message's reasoning_content kept in the prompt
     caps = {"supports_tool_calls": True, "supports_parallel_tool_calls": True, "supports_reasoning_effort": True,

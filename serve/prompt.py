@@ -35,9 +35,10 @@ def log_shortening(asked: int, cap: int, n: int, ctx: int) -> None:
           f"context ({ctx})", flush=True)
 
 
-def room_error(n: int, ctx: int) -> ContextOverflow:
+def room_error(n: int, ctx: int, least: bool = False) -> ContextOverflow:
+    """`least`: the prompt was not counted to its end."""
     return ContextOverflow("request exceeds the context window: "
-                      f"prompt ({n} tokens) leaves no room to answer in the context "
+                      f"prompt ({'at least ' if least else ''}{n} tokens) leaves no room to answer in the context "
                       f"({ctx}); requests are never truncated", prompt=n, context=ctx)
 
 

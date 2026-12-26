@@ -5,6 +5,7 @@ import collections
 import threading
 import time
 
+from serve.engine.encode_groups import set_limits
 from serve.engine.mock import Engine
 from serve.frontend import ChatTemplate
 from serve.prompt import CTX_SLACK
@@ -329,6 +330,7 @@ class ServiceCore:
         # Lazy and multi-model starts leave them for the first request.
         self._tok, self._template, self._literals, self._marks = tokenizer, template, None, None
         self.dialect = dialect or dialect_for(None)      # how this model's prompts and replies are written
+        set_limits(vision, self.dialect)
         self.fit_max_tokens = fit_max_tokens          # clamp the output cap instead of a 400
         self.video_max_tokens = video_max_tokens      # one video's merged tokens over all its groups
         self.grammar = grammar                        # the `grammar` option: every tool or JSON request gets one
@@ -344,7 +346,7 @@ class ServiceCore:
         self.vram_error: str | None = None              # why the last queued one was refused by the engine
         self.vram_worker: threading.Thread | None = None
         self.stopping = threading.Event()               # set at shutdown: nothing starts the engine again
-        self.embeddings = threading.local()           # this request's image embeddings file
+        self.embeddings = threading.local()           # this request's image embeddings file, and what watches its client
         self.api_key = ""                              # when set, /v1/* requires it
         self.image_sources = ImageSources()             # --image-url-host and --image-dir; remote, as is any default
         self.images_lock = threading.Lock()

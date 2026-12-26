@@ -132,6 +132,28 @@ The engine looks for the longest start of the prompt it holds before anything mo
 rows (the conversation was dropped, or the history changed ahead of it), it answers `ERR media rows needed <place,...>`,
 and the server sends the request again with those rows, from its cache or encoded again.
 
+### Many pictures in one request
+
+A request's new pictures go to the encoder in groups (`serve/engine/encode_groups.py`). Each group is an `ENC` command with a
+limit of 300 seconds for itself; a command past its limit ends the engine, so a long scanned document must not be one
+command. A command also borrows room on the card and gives it back (44 pages in two commands took 3 to 4 seconds longer on
+Qwen4-35B-A3B and Mistral 5 Nano, 17 on Muse Glimmer 1.5), so a group is as large as 130 seconds of estimated work: some 57 to
+80 scanned pages at 150 dpi, or three A1 plans of 16,384 tokens. On Mistral 5 Nano and Muse Glimmer 1.5 a picture counts with
+at least 1.2 seconds, so a group is 108 pictures at most: when their encoder's weights find no room in RAM they are read from
+the file for each picture, and then the smallest takes about a second. A picture of a size not seen before counts with the
+most rows that the model may make of it (3,080 on Mistral 5 Nano, 4,096 on Muse Glimmer 1.5, 16,384 on Qwen4-35B-A3B).
+
+A group takes the service's turn (`fifo`), then the encoder's lock, then the engine's control lines, and gives all three
+back before the next one, so other requests run in between. The request's pictures stay cached until its last one is encoded.
+A client that has left by then ends its request there.
+
+When more than eight pictures may not fit the context, the first group is eight. Before it and after each group the server
+adds up the rows that are certain: pictures the cache or the engine holds, pictures encoded so far, and those still to come
+that have the format, mode and size of one encoded before (a picture's rows follow from its size) and can be read to their
+end. Once these leave no room in the context the request is refused with `prompt (at least N tokens)`. Token counting
+encodes in the same groups and to the end; of pictures that make more than one group it keeps only the numbers, since the rows
+of 600 pages are 10 to 16 GB.
+
 ### Image embedding handles
 
 The server's opt-in diagnostic `--media-cache` reuses immutable image embeddings with

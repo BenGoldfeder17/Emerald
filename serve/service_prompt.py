@@ -11,7 +11,8 @@ from serve.engine.errors import EngineStarting, ModelBusy
 from serve.frontend import (EFFORT_TIERS, ToolsWithDeferred, effort_kwargs, forced_call, images_of, joined_text_parts,
                             mark_format, mark_think_literals, media_of, text_or_items, unmark_think_literals, with_schema)
 from serve.models import OFF_LEAD
-from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, room_error
+from serve.prompt import CTX_SLACK, ContextOverflow, PromptText, log_shortening, overflow_error, room_error
+from serve.engine.encode_groups import count_rows, encoded_ahead
 from serve.engine.image_source import VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, _unlink_quietly
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
@@ -391,7 +392,7 @@ class ServicePrompt:
         try:
             messages = self._without_unplaced(messages, media)
             kwargs = self.request_kwargs(messages, tools, kwargs, force)
-            return len(self._prompt_ids(messages, tools, kwargs, force, image_access, media_of(messages)))
+            return len(self._prompt_ids(messages, tools, kwargs, force, image_access, media_of(messages), stop=False))
         finally:
             self.drop_embeddings()
 
@@ -403,7 +404,8 @@ class ServicePrompt:
         ids = self._prompt_ids(messages, tools, kwargs, force, image_access, media)
         return self._fit(ids, kwargs, max_new, force=force)
 
-    def _prompt_ids(self, messages, tools, kwargs, force, image_access, media, retry=True):
+    def _prompt_ids(self, messages, tools, kwargs, force, image_access, media, retry=True, stop=True):
+        """`stop`: raise ContextOverflow as soon as the pictures alone cannot fit, without encoding the rest."""
         images = [item["source"] for item in media if item["type"] == "image"]
         videos = [item for item in media if item["type"] == "video"]
         if images:
@@ -413,13 +415,15 @@ class ServicePrompt:
         results, spliced = [], None
         if media:
             try:
-                results, ms = self._encode_media(media, images, videos, image_access)
+                results, ms = self._encode_media(media, images, videos, image_access, stop)
+            except ContextOverflow:                     # no picture is at fault: none is tried again alone
+                raise
             except ValueError as e:                     # a refused image or video: the client gets the 400
                 kept = self._without_unreadable(messages, image_access) if retry else None
                 if kept is None:
                     print(f"[server] error: {e.log_line if isinstance(e, ImageRefused) else e}", flush=True)
                     raise
-                return self._prompt_ids(kept, tools, kwargs, force, image_access, media_of(kept), retry=False)
+                return self._prompt_ids(kept, tools, kwargs, force, image_access, media_of(kept), retry=False, stop=stop)
             tokens = sum(r for r in results if isinstance(r, int))
             print(f"[server] images={len(images)} videos={len(videos)} image_tokens={tokens} "
                   f"vision_mode={self.vision.mode} media_ms={ms:.1f}", flush=True)
@@ -639,7 +643,7 @@ class ServicePrompt:
             self.drop_embeddings()
         return None
 
-    def _encode_media(self, media, images, videos, image_access) -> tuple[list, float]:
+    def _encode_media(self, media, images, videos, image_access, stop=True) -> tuple[list, float]:
         """The request's images and videos read and encoded into one embeddings file in prompt order
         (self.embeddings.path); per item its result (an image's token count, a video's VideoRows), and the ms the
         encode took. A refusal is raised for the caller to log."""
@@ -647,10 +651,10 @@ class ServicePrompt:
         if service.DEBUG and images:
             from serve.engine.vision_debug import reporting
             with reporting(len(images)):
-                return self._encode_items(media, images, videos, image_access)
-        return self._encode_items(media, images, videos, image_access)
+                return self._encode_items(media, images, videos, image_access, stop)
+        return self._encode_items(media, images, videos, image_access, stop)
 
-    def _encode_items(self, media, images, videos, image_access):
+    def _encode_items(self, media, images, videos, image_access, stop=True):
         # before the fifo: a slow source must not hold the turn
         read = iter(self.vision.read(images, image_access)) if images else iter(())
         datas, video_bytes = [], 0
@@ -669,8 +673,16 @@ class ServicePrompt:
                 raise ModelBusy("too many images are waiting to be encoded; try again shortly")
             self.images_waiting += held
         try:
-            # encode under the fifo: the encoder and a running engine must not use the GPU together
-            with self.fifo:
+            # encode under the fifo: the encoder and a running engine must not use the GPU together. Many pictures go
+            # ahead in groups, each in a turn of its own
+            pictures = [data for item, data in zip(media, datas) if item["type"] == "image"]
+            counted = None if stop else count_rows(self, pictures)      # a token count: of many pictures only the numbers
+            if counted is not None:
+                if not videos:
+                    return counted
+                places = [item["type"] for item in media]
+                media, datas = videos, [data for kind, data in zip(places, datas) if kind == "video"]
+            with encoded_ahead(self, pictures if stop else []) as ahead_ms, self.fifo:
                 if getattr(self.vision, "in_engine", False) or self._vision_down():
                     self.ensure_loaded()
                 started = time.monotonic()
@@ -681,8 +693,11 @@ class ServicePrompt:
                              {"max_tokens": self.video_max_tokens, **{k: item[k] for k in ("fps", "max_frames") if k in item}})
                             for item, data in zip(media, datas)]
                     self.embeddings.path, results = self.vision.encode_media(jobs)
-                ms = (time.monotonic() - started) * 1000
+                ms = ahead_ms + (time.monotonic() - started) * 1000
         finally:
             with self.images_lock:
                 self.images_waiting -= held
+        if counted is not None:
+            rows, clips = iter(counted[0]), iter(results)
+            return [next(rows if kind == "image" else clips) for kind in places], ms + counted[1]
         return results, ms
