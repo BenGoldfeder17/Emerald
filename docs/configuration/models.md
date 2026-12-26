@@ -120,8 +120,9 @@ time".
 ```
 
 `basalt_config.qwen4-muse.json` is this setup with Emerald's shipped settings for both models. Measured on an RTX Spark
-N1X (37.4 GB GPU share), one model loaded at a time: Qwen4 holds ~21 GiB, Muse ~18 GiB; a swap to Muse takes ~9-10 s
-to its first token and one back to Qwen4 ~15 s; a conversation under the disk tier's floor
+N1X (37.4 GB GPU share), one model loaded at a time (1.3.0, 25 December 2026): Qwen4 holds 23,446 MiB of GPU memory, Muse
+19,158 MiB; a swap to Muse takes 8.5 to 9.2 s to its first word and one back to Qwen4 10.1 to 11.0 s. With Mistral 5 Nano in
+Muse's place (25 December 2026, the build of 1.3.1, two changes each way) a swap to it took 16.6 and 17.8 s, one back 11.3 s; a conversation under the disk tier's floor
 (`conversation-cache-disk-min-tokens`, 2,048 in that file) is read again after a swap, a longer one comes back from disk.
 A lower floor gains next to nothing: Qwen4 reads 719 tokens in 0.31 s and gets 715 back from disk in 0.28 s, and the swap before
 it takes 0.1 s longer for each conversation written (about 75 MiB for Qwen4).

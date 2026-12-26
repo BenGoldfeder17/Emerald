@@ -369,7 +369,7 @@ the model entry to read pictures and video (the first one reads the tower's weig
 
 **Which one.** Both files keep `int8` K/V cells. The long-context file takes up to about 0.8 GiB more GPU memory to start (about 19 GiB
 after load), for the faster reads and only where that is free, and reads its prompts A16 (`--prompt-a16 all`), which is closer to the model on answers after long documents (KLD 0.0417
-against 0.0457, the table under [Arithmetic](#arithmetic)) and slower: a 190,372-token prompt took 137.5 s against 111.7 s without
+against 0.0457, the table under [Arithmetic](#arithmetic)) and slower: a 190,372-token prompt took 127.2 s against 102.2 s without
 it. Use it when a conversation needs more than 262,144 positions, and the first file otherwise. On a 37.4 GB GPU share about two
 full conversations of 1,048,576 tokens fit beside the model with `int8` (6.9 KiB a position; worked out, not run). For about
 four, or for the faster reads, set `"kv": "nvfp4"` (3.7 KiB a position, Meta's recipe; mean KLD 0.0538 against 0.0493, top-1

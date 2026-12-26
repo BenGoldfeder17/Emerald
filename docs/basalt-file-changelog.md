@@ -16,7 +16,7 @@ The current version, written for every pack, in one file or in parts. Its sectio
 ## Version 2
 
 Still read (a pack of one file). The engine refuses version 1 files and names
-[tools/migrations/basalt_v1_to_v2.py](../tools/migrations/README.md), which writes a version 2 file from a version 1 file without a
+[tools/migrations/basalt_v1_to_v2.py](https://github.com/BenGoldfeder17/Emerald/blob/main/tools/migrations/README.md), which writes a version 2 file from a version 1 file without a
 download or any re-quantizing.
 
 - **Contains:** `meta`, `tokenizer/*`, `dense`, `dense.index`, `experts`, `experts.layout`, `gguf`, `mtp/*`, `hc8`,

@@ -49,7 +49,7 @@ What the `qwen4exp` pack of Qwen4-35B-A3B costs against the BF16 model. Where ea
 | Token embedding | Q8_0 |
 | MTP drafter | Q8_0 and BF16 dense; Q2_0 experts |
 | DFlash 2 drafter | fc, q, k, v, o, gate, up, down Q8_0; the convolutions' kernel projections and the selector BF16 (drafts only: the target verifies every draft) |
-| KV cache | fp16 (default), int8, or nvfp4 (rotated by a FWHT-256, then E2M1 codes with an E4M3 scale per 16 values; [KV cache](#kv-cache)); `k8v4` and `k8v5` are accepted and not measured on this model |
+| KV cache | fp16 (default), int8, or nvfp4 (rotated by a FWHT-256, then E2M1 codes with an E4M3 scale per 16 values; [KV cache](#kv-cache)); `k8v4` is accepted and not measured on this model; `k8v5` was measured on an RTX 5090 (mean KLD 0.0717 against 0.0714 for int8, [table](#published-pack-int8-nvfp4-and-k8v5)) |
 
 ## The output head's 2-bit copy
 

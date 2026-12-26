@@ -92,7 +92,7 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 - **Beside running requests:** the other replies write inside a pass, between its chunks and while the SSD reads. They get about a third
   of the time of a read that takes several parts and a fifth of a shorter one's (`--exp read_turn_ms=0`: they wait for the end of each
   part). The pass keeps its buffers and its staging meanwhile, so nothing is read twice; the experts keep their places until it is over, and
-  the read's bits are those of a read alone. Two replies streaming while a prompt is read, on the N1X laptop at the shipped preset, one run each:
+  the read's bits are those of a read alone. Two replies streaming while a prompt is read, on the N1X laptop at the shipped preset, one run each (a build of 23 December 2026):
 
   | Prompt, tokens | Longest pause of the replies | First token of the prompt's answer | Both replies meanwhile, tokens a second |
   | ---: | ---: | ---: | ---: |
@@ -103,17 +103,19 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 - **Between requests:** with two or more slots a request also goes on from a checkpoint in another slot, even while that slot writes:
   the cells before a checkpoint never change, and the card copies them (2 to 5 ms for 500 to 9,000 rows, longer when a running window is waited for). With the experts held in place a
   copied start gives the same bits as going on in the slot that read it.
-  On the N1X laptop at the shipped preset, seconds to the first token, for a first question about a document and a second one in a new chat:
+  On the N1X laptop at the shipped preset (1.3.0, 25 December 2026), seconds to the first token, for a first question about a document and a
+  second one in a new chat:
 
   | Document, tokens | First question | Second question |
   | ---: | ---: | ---: |
-  | 635 | 3.8 | 1.1 |
-  | 980 | 3.8 | 1.0 |
-  | 2,145 | 4.6 | 1.6 |
-  | 9,130 | 7.9 | 1.9 |
-  | 56,575 | 27.2 | not measured with the checkpoint 64 rows back |
+  | 635 to 638 | 3.5 to 4.3 | 0.6 to 0.9 |
+  | 980 | 3.6 | 0.6 |
+  | 2,145 | 4.6 | 1.0 |
+  | 9,130 | 6.2 | 1.1 |
+  | 39,144 | 15.9 | 0.8 |
+  | 58,533 | 17.6 | 1.2 |
 
-  The second question had fewer than 64 tokens here. A longer one starts from the second checkpoint and takes a pass, 2.5 to 3.3 s.
+  The second question had fewer than 64 tokens here. A longer one starts from the second checkpoint and takes a pass, 2.5 to 3.3 s (a build of 23 December 2026).
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
@@ -278,19 +280,21 @@ when the answer starts. `--vision cpu` and a GPU number (the sidecar) are refuse
 gets a 400. A picture is read at its own aspect ratio, up to 1,540 pixels a side, one row of the model's width for each 28 x 28
 pixel cell, so a 448 x 336 picture is 192 rows plus 12 line breaks, and a 1,316 x 1,080 one about 1,900.
 
-A picture is read in one pass with the text around it, and so are several pictures. On the N1X laptop with `resident-budget-gib` 2, seconds to
-the first word of the reply (one run each):
+A picture is read in one pass with the text around it, and so are several pictures. On the N1X laptop, seconds to the first word of the reply
+(1.3.0, 25 December 2026, the shipped preset with `--vision dynamic`; the rows marked * are of a build of 23 December with
+`resident-budget-gib` 2, one run each):
 
 | New in the prompt | Tokens read | Seconds |
 | --- | ---: | ---: |
-| the first request after a start: a system prompt and a picture of 1,024 x 640 | 3,329 | 7.7 |
-| a picture of 1,024 x 640 behind that system prompt | 889 | 4.7 |
-| a picture of 1,920 x 1,200 behind it | 1,977 | 6.5 |
-| a picture of 1,920 x 1,200 alone | 1,992, 1,988 | 6.8, 6.1 |
-| three pictures of 1,024 x 640 | 2,652 | 7.1 |
-| another question about a picture already read | 9 | 0.7 |
+| the first request after a start: a system prompt and a picture of 1,024 x 640 | 3,329 | 7.5 to 7.6 |
+| a picture of 1,024 x 640 alone | 902 | 3.5 |
+| a picture of 1,024 x 640 behind that system prompt * | 889 | 4.7 |
+| a picture of 1,920 x 1,200 behind it | 1,977 | 5.3 to 5.5 |
+| a picture of 1,920 x 1,200 alone | 1,983 | 5.1 |
+| three pictures of 1,024 x 640 * | 2,652 | 7.1 |
+| another question about a picture already read * | 9 | 0.7 |
 
-Of the 6 to 7 seconds for a large picture the encoder takes 1.1 to 1.2, the experts from the SSD about 4.
+On the build of 23 December a large picture took 6 to 7 seconds: the encoder 1.1 to 1.2 of them, the experts from the SSD about 4.
 
 Checked on a short set of pictures (shapes and colours, printed text, a chart, a CPU graph, a diagram, a 56-pixel square): every
 answer names what the picture shows; two pictures in one turn keep their order; a picture in an earlier turn is answered from two

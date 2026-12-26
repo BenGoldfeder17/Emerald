@@ -10,7 +10,7 @@ sys.path.insert(0, str(TOOLS))
 import check_links as cl  # noqa: E402
 
 # Dead links that are known and wait for their repair: (page, link). An entry that is repaired may stay or go.
-KNOWN = {("docs/changelog/0.3.3.md", "../model-file.md#deepseek-nvfp4-pack")}
+KNOWN: set[tuple[str, str]] = set()
 
 
 def dead(pages: dict[str, str], *files: str) -> list[tuple[str, int, str]]:

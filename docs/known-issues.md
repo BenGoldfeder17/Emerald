@@ -120,7 +120,7 @@ How this version works. Some of it will get better, some comes with the model or
 - **What happens:** with `tool_choice: "none"` the model now still sees the tools, followed by the sentence "Do not call tools on this turn. Answer directly."; a call it writes all the same arrives as text. From PDF, Word and Excel files it now gets more: filled-in form fields, text boxes, tables inside tables, and empty cells in their place. A video gives the picture that was on the screen at each moment, so a recording with uneven frames, as phones and screen recorders make them, gives other pictures.
 - **Until then:** nothing has to be done. If you compare replies with stored ones, store them again. The [release notes](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0) list the other changes.
 
-### <a id="pictures-read-again"></a>Saved chats with pictures are read again once after the update
+### <a id="pictures-read-again"></a>Saved chats with pictures are read again once after an update from 1.2.0
 - **Affects:** chats with pictures that 1.2.0 saved on the disk
 - **What happens:** 1.3.0 recognizes a picture in another way. A saved chat goes on up to its first picture, and the rest is read again with your next message. This happens once, and once more if you go back to 1.2.0. Chats without pictures go on as they are.
 - **Until then:** nothing has to be done; the first answer in such a chat takes longer.
@@ -137,7 +137,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="one-model"></a>With several models installed, one is loaded at a time
 - **Affects:** servers with more than one model
-- **What happens:** a request for another model waits 6 to 11 seconds for the change, and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
+- **What happens:** a request for another model waits 6 to 11 seconds for the change, to Mistral 5 about 17 (measured on 25 December 2026 with the build of 1.3.1), and for replies that still run. Up to eight later requests for the loaded model go first in the first 15 seconds of that wait, if it has just given short replies; one that turns out long still runs to its end. Conversations shorter than 2,048 tokens are read again after a change.
 - **Until then:** make the model you use most the home model (`-HomeModel qwen4`) and send requests for one model together.
 
 ### <a id="port-8080"></a>If another program takes Emerald's port after the installation, Emerald does not start
@@ -175,7 +175,7 @@ It may work. We have not seen it.
 
 ### <a id="other-laptops"></a>Laptops other than our test laptop
 - **Affects:** N1X laptops with 32, 96 or 128 GB, and other GPU shares
-- **What happens:** all figures of 1.3.0 come from one HP OmniBook X 14 with 64 GB. Smaller GPU shares, down to 12 GB, were only imitated on it. From a share of 48 GB, or 40 GB of RAM beside it, the installer sets more conversations at once and larger caches; these numbers were worked out, not tried.
+- **What happens:** all figures of 1.3.0 come from one HP OmniBook X 14 with 64 GB. Smaller GPU shares, down to 12 GB, were only imitated on it. From a share of 48 GB, or 40 GB of RAM beside it, the installer sets more conversations at once and larger caches; these numbers were worked out, not tried. Where the GPU's share does not hold all of Qwen4, its wording at temperature 0 can differ from ours, because the CPU rounds differently; over Basalt's test the accuracy is the same.
 - **Until then:** if a model does not start or Windows runs short of RAM, lower `max-running` or `conversation-cache-mib` in `basalt_config.json`; the installer keeps your changes. Your [benchmark run](https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks) helps.
 
 ### <a id="company-networks"></a>Installing on a company network

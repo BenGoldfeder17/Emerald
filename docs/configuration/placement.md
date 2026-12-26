@@ -74,5 +74,5 @@ Both flags cost speed the default path has. Neither run is a headline result.
   wait for their copies instead of overlapping decode, and some overlap paths are not used: the second chain of windows on
   two cards ([GPUs](gpus.md)), the single-slot prompt read's loan return, and the batch windows' link-rate measurement.
 
-Benchmark numbers are taken without either flag, at the placement users get ([CONTRIBUTING](../../CONTRIBUTING.md)). Use the
+Benchmark numbers are taken without either flag, at the placement users get ([CONTRIBUTING](https://github.com/BenGoldfeder17/Emerald/blob/main/CONTRIBUTING.md)). Use the
 flags to repeat a run, check greedy identity ([quality suite](../precision/quality-suite.md)) or bisect a change.

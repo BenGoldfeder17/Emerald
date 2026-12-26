@@ -5,9 +5,9 @@ drafter, 8-bit hyper-connection copies, vision projector, and the GGUF metadata 
 not in it.
 
 - **Layout:** a 64 KiB header (magic `BASALTMF`, version 2 for one file and 3 for parts, up to 511 named sections with offset, size and SHA-256), then sections aligned
-  to 2 MiB; a pack too large for one file comes in [parts](#packs-in-parts). Authoritative: [model_format.hpp](../include/basalt/core/model_format.hpp).
+  to 2 MiB; a pack too large for one file comes in [parts](#packs-in-parts). Authoritative: [model_format.hpp](https://github.com/BenGoldfeder17/Emerald/blob/main/include/basalt/core/model_format.hpp).
 - **Versions:** a pack of one file is written as version 2, so older engines read it; a pack in parts is version 3 in every file, which an older engine refuses with its version error. Version 1 files convert with
-  [tools/migrations/basalt_v1_to_v2.py](../tools/migrations/README.md), without a download. What changed:
+  [tools/migrations/basalt_v1_to_v2.py](https://github.com/BenGoldfeder17/Emerald/blob/main/tools/migrations/README.md), without a download. What changed:
   [file format changes](basalt-file-changelog.md).
 
 ## Packs in parts
@@ -22,7 +22,7 @@ that fits in one file stays a plain `NAME.basalt`; the engine reads it as a pack
   each section's part and offset in that part's file, and every later part's size and the pack's id. Every other part has a short
   header of its own (its number, the pack's id and its own sections), so the engine tells a file of another pack from a part
   of this one. A missing part fails with `NAME-02.basalt: missing`, a part of another pack with `NAME-02.basalt: not this pack`,
-  a short one with `NAME-02.basalt: truncated`. The layout is in [model_format.hpp](../include/basalt/core/model_format.hpp).
+  a short one with `NAME-02.basalt: truncated`. The layout is in [model_format.hpp](https://github.com/BenGoldfeder17/Emerald/blob/main/include/basalt/core/model_format.hpp).
 - **Convert.** `tools/convert/convert.py --max-part-gb N` (default 480, in GB of 10^9 bytes) cuts a pack larger than N at section
   boundaries into parts, filling each part in section order. One section larger than N is an error naming it.
 - **Re-split an existing pack** without reconverting; every section arrives byte for byte and is checked against its hash:

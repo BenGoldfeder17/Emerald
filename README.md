@@ -143,8 +143,12 @@ and answered the next question about its text right.
 
 Runs of earlier versions on other laptops are in [`BENCHMARKS.md`](BENCHMARKS.md). In the community preset, unseeded runs of 0.5.67 and 0.5.68
 on N1X laptops span roughly 136 to 164 `conv`, 304 to 319 `struct` and 111 to 127 `prose` tok/s, so a single unseeded `conv` or `prose`
-figure moves by about 10%. `struct` does not compare across 1.3.0: it now measures mostly the regular rows above. Answer quality was not measured independently here. For Qwen4's rounding against BF16 see Basalt's
-[precision page](docs/precision/qwen4-35b-a3b.md).
+figure moves by about 10%. `struct` does not compare across 1.3.0: it now measures mostly the regular rows above.
+
+Accuracy was measured on this laptop too, with 1.3.0: how far each model's word probabilities lie from those of the original, unrounded model
+(mean KLD, lower is better) is 0.026 on program code, 0.058 on Wikipedia text and on chats for Qwen4, and 0.051 on chats for Muse. Mistral 5
+was published with 4-bit experts and has no unrounded original: against the model as released it is 0.005 on chats. Each has its own
+reference, so the figures do not rank the models. [How it was measured](docs/precision/emerald-releases.md).
 
 ## Status
 
@@ -184,7 +188,7 @@ Choose any combination of the five tested models during installation. Only visio
 | 1 | **Qwen4-35B-A3B** (`qwen4`, default) | `qwen4exp` | 45.9 GB | 12 GB, best from 28 | **Yes** | [`jesdga/Qwen4-35B-A3B-Basalt`](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt) (`e986e975`). A 34.4 GB download, plus 11.5 GB the engine writes beside it at the first start (a copy of the model's n-gram table, for faster reading of new text). The all-rounder: image input, 262K context or 1M. |
 | 2 | **Qwen4-35B-A3B abliterated** (`qwen4-abliterated`) | `qwen4exp` | 45.9 GB, or 34.4 GB more beside #1 | 12 GB, best from 28 | **Yes** | [`SC117/Qwen4-35B-A3B-abliterated-Basalt`](https://huggingface.co/SC117/Qwen4-35B-A3B-abliterated-Basalt) (`d0584559`). Reduced refusals, otherwise as #1; the two share the copy of the table. Only 4.2 GB to download when #1 is installed at revision `e986e975`, the one 1.0.0 and 1.1.0 downloaded too; with the older pack of 0.4.1 to 0.5.68 (SHA-256 `82d6bdee...`) it is the whole 34.4 GB. |
 | 3 | **Muse Glimmer 1.5 30B** (`muse`) | `museglimmer` | 19.3 GB | 23.5 GB, best from 24.5 | **Yes**, slower | [`jesdga/Muse-Glimmer-1.5-Basalt`](https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt) (`cc9927ff`). Dense 30B, all in GPU memory; image input (off unless asked for), 262K context or 1M. |
-| 4 | **Mistral 5 Nano Preview** (`mistral5`) | `mistral5` | 59.2 GB | 16 GB, best from 32 | **Yes**, slower | [`jesdga/Mistral-5-Nano-Basalt`](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) (`3a568342`). 95B in all; on a 64 GB laptop a large part of its experts is read from RAM and the SSD. Image input (off unless asked for): 3 to 6 s to read each picture, 5 to 8 for a screenshot. |
+| 4 | **Mistral 5 Nano Preview** (`mistral5`) | `mistral5` | 59.2 GB | 16 GB, best from 32 | **Yes**, slower | [`jesdga/Mistral-5-Nano-Basalt`](https://huggingface.co/jesdga/Mistral-5-Nano-Basalt) (`3a568342`). 95B in all; on a 64 GB laptop a large part of its experts is read from RAM and the SSD. Image input (off unless asked for): 3 to 6 s to read each picture or screenshot. |
 | 5 | **Nemotron-Labs Cascade-3 30B A3B** (`cascade3`) | `nemotronh` | 20.4 GB (85 GB while it is made) | 12 GB, best from 24 | **No (text-only)** | [`nvidia/Nemotron-Labs-Cascade-3-30B-A3B`](https://huggingface.co/nvidia/Nemotron-Labs-Cascade-3-30B-A3B) (`69f8b672`, [OpenMDW-1.1](https://openmdw.ai/license/1-1/)). Mamba-2 + MoE, all in GPU memory. The installer downloads 63.2 GB of BF16, converts it here (about 8 minutes) and deletes the download. Then it adds a [helper model](https://huggingface.co/leventct/Nemotron-Labs-Cascade-3-30B-A3B-DFlash2) by leventct (`1f5c1ff5`, 1.06 GB, OpenMDW-1.1), which makes most new text faster; `-NoHelper` leaves it out. 262K context; the model card says 1M, which was not tested here. |
 
 The menu names a model that does not fit your GPU's share of memory, and the installer asks before it downloads one. Below the
@@ -202,7 +206,8 @@ The menu names a model that does not fit your GPU's share of memory, and the ins
    - **Pick your models** (press Enter for `1` = Qwen4-35B-A3B, or type `1,3` for Qwen4 and Muse, or `all`).
    - **Choose whether to set up DeskDive** (`[y/N]`). It needs a model that can see; the installer says so when none is picked.
    - With more than one model, **choose the home model**: it is loaded at the start and answers requests that name no model, or a
-     name the server does not know. A request that names another installed model loads that one (6 to 11 seconds).
+     name the server does not know. A request that names another installed model loads that one (6 to 11 seconds; to Mistral 5 about 17, measured on 25 December
+     2026 with the build of 1.3.1).
    - **Advanced settings** (`[y/N]`): context size (262K or 1M), image input, video input (a download of 57 MB), the size of the
      conversation cache on disk, and the minutes without a request before the model is unloaded (30). While a model is loaded, the
      screen stays on.
@@ -274,7 +279,7 @@ your screen, moves the mouse and types. It is bundled as `bin\deskdive.exe`, bui
 toolchain is needed.
 
 - **Which models work with it:** **Qwen4-35B-A3B** and its abliterated variant (the fastest), **Muse Glimmer 1.5** (slower) and
-  **Mistral 5 Nano** (slower, 5 to 8 s to read each screenshot, and it thinks briefly before every step). **Cascade-3** is text-only and does
+  **Mistral 5 Nano** (slower, 3 to 6 s to read each screenshot, and it thinks briefly before every step). **Cascade-3** is text-only and does
   not work.
 - **What the installer sets up:** `deskdive.toml`, pointed at Emerald on this computer; image input for the model DeskDive uses,
   which becomes the home model unless you chose another (a model that is not is unloaded after a minute's pause); the **Start DeskDive** shortcut; and
