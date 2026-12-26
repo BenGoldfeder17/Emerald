@@ -47,6 +47,7 @@ from serve.engine.mock import MockEngine  # noqa: E402
 from serve.config_edit import ConfigEditor  # noqa: E402
 from serve.config_text import ConfigText
 from serve.engine.process import ProcessEngine  # noqa: E402
+from serve.engine import workdir  # noqa: E402
 from serve.engine.vision import (EngineVision, Vision, child_env, engine_args, flag_refused, gpu_card_name,  # noqa: E402
                                  VIDEO_MAX_TOKENS, gpu_text, gpus_in_play, model_plan, vision_card, vision_env, vision_item)
 from serve.adapted import adapted_services  # noqa: E402
@@ -683,6 +684,8 @@ def main() -> int:
     router = Router([], shared=shared, registry=registry, max_loaded=a.max_loaded_models, max_queue=a.max_queue,
                     queue_timeout=a.queue_timeout, pool_spread=a.pool_spread, home=a.home_model)
     httpd = serve(router, host=a.host, port=a.port, web_host=web_host, web_port=a.web_port, sock=listen)
+    if not a.mock_engine:
+        workdir.sweep_later()                           # encoded pictures of servers that were ended by force
     page_host, page_port = (web_host, a.web_port) if split else (a.host, a.port)
     here, page = url_host(a.host), f"http://{url_host(page_host)}:{page_port}/"
     # the one place the addresses and the APIs are printed: the server listens before the models are checked

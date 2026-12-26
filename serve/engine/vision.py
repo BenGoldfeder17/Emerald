@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -13,7 +12,7 @@ import uuid
 import queue
 from pathlib import Path
 
-from serve.engine import lifeline, vision_debug as debug
+from serve.engine import lifeline, vision_debug as debug, workdir
 from serve.engine.image_source import VIDEO, ImageSources, load_image
 from serve.engine.media_file import Media, MediaFile, MediaManifest, ReadMedia, VideoRows, _unlink_quietly, trim_raw_keys, video_rows
 from serve.util.console import tagged
@@ -211,21 +210,27 @@ class Vision:
         self._workdir_lock = threading.Lock()
         self._workdir_exe = exe
         self._workdir_closed = False
-        self.dir = _vision_dir(exe)
+        self._make_workdir()
+
+    def _make_workdir(self) -> None:
+        self.dir = _vision_dir(self._workdir_exe)       # keep the encoder's Windows integrity label
+        self._workdir_held = workdir.hold(self.dir)     # a start removes the folders that nobody holds
 
     def _ensure_workdir(self) -> Path:
         with self._workdir_lock:
             if self._workdir_closed:
                 raise ValueError("the vision encoder has shut down")
             if not self.dir.is_dir():
-                self.dir = _vision_dir(self._workdir_exe)   # keep the encoder's Windows integrity label
+                if self._workdir_held is not None:
+                    self._workdir_held.close()
+                self._make_workdir()
             return self.dir
 
     def _close_workdir(self) -> None:
         with self._workdir_lock:
             self._workdir_closed = True
         getattr(self, "_verified_blobs", {}).clear()
-        shutil.rmtree(self.dir, ignore_errors=True)
+        workdir.leave(self.dir, self._workdir_held)
 
     def _cleanup_proc(self, proc=None) -> None:
         """Kill, reap, and close the pipes of a sidecar child process."""

@@ -514,6 +514,11 @@ the start, so that picture waits for the SSD once. The start keeps their room fr
 leave RAM again after 10 minutes without a picture, or as soon as the RAM guard finds too little free; the next picture brings them back.
 When their RAM is not free, a picture reads them from the model file a part at a time: that is slower, and it works.
 
+Encoded pictures and videos lie in a folder of the server in the temp folder, `basalt-vision-` and eight characters, up to `vision-cache-mib`
+(1 GiB) for each model. The server deletes it when it stops. After a stop by force (a crash, `taskkill`, a closed window) the next start
+deletes it, for every such folder whose server is gone, and says so in its log. Folders of 1.3.0 and older go after three days without a write.
+A folder that holds any other file stays.
+
 ## Video
 
 With image input on, Qwen4-35B-A3B, Qwen3.8-Flash-Next, Qwen3.8-27B and Muse Glimmer 1.5 30B read video (DeepSeek, Hy4-flash, Inkling 2 Mini, ERNIE-5.5-Flash, Gemma 4 and Mistral 5 Nano do not). A user message or a tool result names a video as it names an

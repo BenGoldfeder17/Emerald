@@ -98,6 +98,12 @@ class Startup(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(events, ["load", "open", "return"])
 
+    def test_a_start_removes_the_pictures_of_servers_ended_by_force(self):
+        with mock.patch("serve.engine.workdir.sweep_later") as sweep:
+            code, err, _, _ = self.run_main({"models": [{"model": "a.basalt"}]})
+        self.assertEqual(code, 0, err)
+        sweep.assert_called_once_with()
+
     def test_every_entry_is_checked_with_its_own_words(self):
         code, _, calls, _ = self.run_main({"engine": {"pool-workers": 8},
                                         "models": [{"model": "a.basalt", "gpu": "all", "gpu-mode": "peer", "kv": "int8", "max-context": 262144},

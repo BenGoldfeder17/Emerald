@@ -74,7 +74,7 @@ class UntimedReads(unittest.TestCase):
             self.assertFalse(v.alive())
             self.assertEqual(list(v.dir.glob("*.img")), [])     # the temporary image is removed
         finally:
-            shutil.rmtree(v.dir)
+            v._close_workdir()
 
     def test_vision_ready_read_times_out(self):
         silent = Silent()

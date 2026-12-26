@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 import tempfile
 import threading
@@ -16,6 +15,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))   # the real tokenizer
 from serve.frontend import ChatTemplate  # noqa: E402
+from serve.engine import workdir  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.handler import serve  # noqa: E402
@@ -205,8 +205,8 @@ class ClientShapes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "the vision encoder stopped"):
             v.encode([b"png"])
         self.assertTrue(v.stopped)
-        self.assertEqual(list(v.dir.iterdir()), [])
-        v.dir.rmdir()
+        self.assertEqual([p.name for p in v.dir.iterdir() if p.name != workdir.LOCK], [])
+        v._close_workdir()
 
     def test_leading_system_unchanged(self):
         from serve.frontend import anthropic_to_messages, openai_to_messages
@@ -339,7 +339,7 @@ class GpuChoice(unittest.TestCase):
             with mock.patch.object(Vision, "_start"):
                 v = Vision({"vision_bin": "x", "model": "t", "gpu": gpu})
             self.assertEqual(v.spawn[0], ["x", "--model", "t"] + want)
-            shutil.rmtree(v.dir, ignore_errors=True)
+            v._close_workdir()
 
     def test_engine_vision_sends_one_enc_for_the_uncached_images(self):
         from serve.engine.vision import EngineVision
@@ -366,7 +366,7 @@ class GpuChoice(unittest.TestCase):
             self.assertEqual(list(v.dir.glob("*.img")), [])             # the temporary images are removed
             self.assertTrue(v.alive())
         finally:
-            shutil.rmtree(v.dir, ignore_errors=True)
+            v._close_workdir()
 
     def test_process_engine_enc_replies(self):
         import queue as q

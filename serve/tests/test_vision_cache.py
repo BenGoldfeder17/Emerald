@@ -1,13 +1,12 @@
 """The encoded-image cache on the sidecar and `--vision dynamic` paths."""
 import builtins
 import hashlib
-import shutil
 import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from serve.engine import media_file, vision
+from serve.engine import media_file, vision, workdir
 from serve.engine.media_file import MEDIA_HEAD, MEDIA_MAGIC, Media, ReadMedia, VideoRows
 from serve.engine.vision import EngineVision, Vision
 
@@ -114,7 +113,7 @@ class BothPaths(unittest.TestCase):
                 try:
                     yield v
                 finally:
-                    shutil.rmtree(v.dir, ignore_errors=True)
+                    v._close_workdir()
 
 
 class VisionCache(BothPaths):
@@ -122,9 +121,9 @@ class VisionCache(BothPaths):
         for name, make in PATHS.items():
             with self.subTest(path=name):
                 v = make()
-                self.addCleanup(lambda v=v: shutil.rmtree(v.dir, ignore_errors=True))
+                self.addCleanup(v._close_workdir)
                 missing = v.dir
-                shutil.rmtree(missing)
+                workdir.leave(missing, v._workdir_held)
                 path, tokens = v.encode(blobs(["first image"]))
                 self.assertEqual(tokens, [7])
                 self.assertNotEqual(v.dir, missing)
@@ -161,7 +160,7 @@ class VisionCache(BothPaths):
                     with mock.patch.object(Path, "unlink", held):
                         self.assertTrue(self.readable(v, ["a"]))
                 finally:
-                    shutil.rmtree(v.dir, ignore_errors=True)
+                    v._close_workdir()
 
     def test_each_attempt_writes_scratch_files_of_its_own(self):
         for name, make in PATHS.items():
@@ -183,7 +182,7 @@ class VisionCache(BothPaths):
                     self.assertTrue(self.readable(v, ["a"]))
                     self.assertEqual(len(set(seen)), 2, seen)
                 finally:
-                    shutil.rmtree(v.dir, ignore_errors=True)
+                    v._close_workdir()
 
     def test_a_video_scratch_file_the_encoder_still_holds_does_not_fail_the_request(self):
         # the same on the video path, which also encodes into a name of its own and publishes the result whole
@@ -212,7 +211,7 @@ class VisionCache(BothPaths):
                     self.assertTrue(seen[-1][0].endswith(".vid") and seen[-1][1].endswith(".part"), seen)
                     self.assertFalse(list(v.dir.glob("*.part")))
                 finally:
-                    shutil.rmtree(v.dir, ignore_errors=True)
+                    v._close_workdir()
 
     def test_video_reuse_obeys_encoder_budget(self):
         for v in self.each_path():
@@ -340,7 +339,7 @@ class VisionCache(BothPaths):
                 return [line + f" media=epoch:{i}" for i, line in enumerate(super().encode_images(jobs))]
 
         v = EngineVision({"media_cache": True})
-        self.addCleanup(shutil.rmtree, v.dir, ignore_errors=True)
+        self.addCleanup(v._close_workdir)
         v.attach(CachedEng())
         combined, counts = v.encode(blobs(["a", "b"]))
         self.assertTrue(v.engine.assert_registered)
@@ -361,7 +360,7 @@ class VisionCache(BothPaths):
                 return [line + " media=old:1" for line in super().encode_images(jobs)]
 
         v = EngineVision({"media_cache": True})
-        self.addCleanup(shutil.rmtree, v.dir, ignore_errors=True)
+        self.addCleanup(v._close_workdir)
         v.attach(CachedEng())
         old, _ = v.encode(blobs(["a"]))
         self.assertEqual(Path(old).read_bytes(), b"SVM1\nold:1\n")
@@ -373,7 +372,7 @@ class VisionCache(BothPaths):
 
     def test_old_engine_uses_verified_legacy_media(self):
         v = EngineVision({"media_cache": True})
-        self.addCleanup(shutil.rmtree, v.dir, ignore_errors=True)
+        self.addCleanup(v._close_workdir)
         v.attach(Eng())
         combined, _ = v.encode(blobs(["a"]))
         self.assertIsInstance(combined, Path)
@@ -448,10 +447,10 @@ class VisionCache(BothPaths):
             sve.write_bytes(b"evil")
 
         def folder_gone(v, sve):
-            shutil.rmtree(v.dir)
+            workdir.leave(v.dir, v._workdir_held)
 
         def folder_replaced(v, sve):
-            shutil.rmtree(v.dir)
+            workdir.leave(v.dir, v._workdir_held)
             v.encode(blobs(["another image"]))              # a new work folder: the entry still names the old one
 
         for lose in (deleted, tampered, folder_gone, folder_replaced):
@@ -473,7 +472,7 @@ class VisionCache(BothPaths):
         # the first lost there all the same, the bytes read are the ones used: the raw bytes they stood for never go
         # to the engine in their place.
         v = dynamic()
-        self.addCleanup(lambda: shutil.rmtree(v.dir, ignore_errors=True))
+        self.addCleanup(v._close_workdir)
         v.raw_keys = {}
         v.normalize = lambda raw: raw if raw == b"c" else b"norm:" + raw    # "c" comes as the engine reads it
         kept = []
@@ -550,7 +549,7 @@ class VisionCache(BothPaths):
                     v.read([f"img-{i}"], allowed=True)
             self.assertLessEqual(len(v.raw_keys), 256)
         finally:
-            shutil.rmtree(v.dir, ignore_errors=True)
+            v._close_workdir()
 
 
 class ReadBefore(BothPaths):
@@ -670,7 +669,7 @@ class ReadBefore(BothPaths):
 
     def test_another_engine_has_read_nothing(self):
         v = dynamic()
-        self.addCleanup(shutil.rmtree, v.dir, ignore_errors=True)
+        self.addCleanup(v._close_workdir)
         v.encode(blobs(["a"]))[0].read()
         v.attach(Eng())
         self.assertEqual(carried(v.encode(blobs(["a"]))[0]), [SVE])
