@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 
 # ------------------------------------------------------------------------------------------------ output parser
@@ -32,11 +33,15 @@ CALL_END = "</tool_call>"
 
 PARAM_END = "</parameter>"
 # Match the raw tool grammar when deciding whether a parameter close is literal.
-_PARAM_GAP = " \t\r\n\v\f"
+_PAST_GAP = re.compile(r"[^ \t\r\n\v\f]|\Z")
 FUNC_END = "</function>"
 PARAM_START = "<parameter="
 FUNC_START = "<function="
 _QUOTED_OPEN = re.compile(r"<function=[^<>\s]+>\s*(?:<parameter=|</function>)")
+_QUOTED_CALL = re.compile(rf"{CALL_START}\s*{FUNC_START}")
+_PARAM_LINE = re.compile(rf"(?:\A|\n){PARAM_START}([^<>\n]+)>")
+_JSON_STRING = r'"(?:[^"\\]+|\\.)*(?:"|\\?\Z)'      # one the text ends in counts to the end
+_NOT_SPACE = re.compile(r"\S|\Z")
 _DQUOTE = re.compile(r'(?<!\\)(?:\\\\)*"')        # a double quote behind an even run of backslashes
 _QUOTE_OPENERS = (" ", "\t", "(", "[", "{", ":")      # a quote right after one of these opens a quotation
 _APOSTROPHE = re.compile(r"(?<=\w)'(?=\w)")           # the apostrophe INSIDE a word ("it's", "don't")
@@ -44,125 +49,468 @@ _APOSTROPHE = re.compile(r"(?<=\w)'(?=\w)")           # the apostrophe INSIDE a 
 
 def _tail(text: str, tag: str) -> str:
     """The end of `text` that may still be the start of `tag`: its last len(tag) - 1 characters."""
-    return text[len(text) - len(tag) + 1:] if len(tag) > 1 else ""
+    return text[max(len(text) - len(tag) + 1, 0):] if len(tag) > 1 else ""
+
+
+class CallTags:
+    """The tags around a call as a dialect's text spells them, and what follows a call that is over. `by_token`: they
+    are marks of control tokens, so a close is always the call's own; as plain text it can stand inside a value.
+    `think_end` is empty for a call behind the thinking: nothing ends there any more. `alone`: only the end of the text ends
+    a value left unclosed, not a next call or the thinking's end. `guarded`: the tool grammar holds the call, so no tag of it
+    is left out."""
+
+    def __init__(self, close: str, opener: str, think_end: str, alone: bool = False, guarded: bool = False):
+        self.close, self.opener, self.think_end = close, opener, think_end
+        self.alone, self.guarded = alone or guarded, guarded
+        self.by_token = close != CALL_END
+        shut, follows = re.escape(close), rf"{re.escape(opener)}\s*{FUNC_START}"
+        if think_end:
+            follows += f"|{re.escape(think_end)}"
+        self._follows = re.compile(rf"\s*(?:{follows})")
+        self.bound = re.compile(rf"{shut}|{follows}")                       # what ends a call after its </function>
+        self.step = re.compile(rf"{PARAM_START}|{FUNC_END}|{shut}|{follows}")       # the next tag between two values
+        # what can end a value left unclosed: with nothing behind it or the first character of one of these tags
+        ahead = rf"(?=\s*(?:[{re.escape(''.join({t[0] for t in (close, opener, think_end) if t}))}]|\Z))"
+        self.last = re.compile(rf"{FUNC_END}{ahead}|{shut}{'' if self.by_token else ahead}")
+        self.news = re.compile("|".join(re.escape(t) for t in (close, opener, think_end) if t))  # what can end an open call
+        # the tags of a call outside the strings of a JSON value, where only a tag that ends the value can stand
+        self.outside = re.compile(rf"{_JSON_STRING}|({PARAM_END}|{PARAM_START}[^<>\n]+>|{FUNC_END}|{shut}|{follows})", re.DOTALL)
+        self._longest = max(close, opener, think_end, key=len)
+        # the end of a text that may still turn out to be the end of an unclosed value
+        self.held = re.compile(rf"(?:{FUNC_END}|{shut})(?:\s|{shut}|{re.escape(opener)})*(?:<[/\w=]{{0,12}})?\Z")
+        self._awaits = re.compile(rf"{re.escape(opener)}\s*(?:<[a-z=]*)?\Z")
+
+    def is_over(self, text: str, pos: int, ended: bool | None) -> bool | None:
+        """Whether what follows `pos` shows that the call before it is over: another call, the end of the thinking or
+        the end of the output. None while such a tag may still be arriving. `ended`: the output ended by itself (True),
+        was cut (False) or is still being written (None)."""
+        at = _skip_space(text, pos)
+        if at == len(text):
+            return ended
+        if self.alone:
+            return False
+        if self._follows.match(text, pos):
+            return True
+        if ended is not None:
+            return False
+        if text.startswith(self.opener, at):
+            at = _skip_space(text, at + len(self.opener))
+            return None if FUNC_START.startswith(text[at:at + len(FUNC_START)]) else False
+        rest = text[at:at + len(self.opener) + len(self.think_end)]
+        return None if self.opener.startswith(rest) or self.think_end.startswith(rest) else False
+
+    def one(self) -> CallTags:
+        """These tags for a text that is one call and no more: what stands in it does not end it."""
+        return call_tags(self.close, self.opener, self.think_end, True, self.guarded)
+
+    def ends_call(self, text: str, pos: int, ended: bool | None) -> bool | None:
+        """is_over for a call with a tag left out, whose close may be missing too. In plain text a value can quote such
+        an end, so only the end of the output does without the close."""
+        at = _skip_space(text, pos)
+        if text.startswith(self.close, at):
+            return True if self.by_token else self.is_over(text, at + len(self.close), ended)
+        if ended is None and self.close.startswith(text[at:at + len(self.close)]):
+            return None
+        return self.is_over(text, at, ended) if self.by_token or at == len(text) else False
+
+    def tail(self, text: str) -> str:
+        """The end of `text` in which one of the tags that can end an open call may have begun."""
+        return _tail(text, self._longest)
+
+    def awaits_name(self, text: str) -> bool:
+        """The text ends on an opening tag whose `<function=` may still be arriving."""
+        return self._awaits.search(text, max(0, len(text) - 64)) is not None or not text[-64:].strip()
+
+
+call_tags = functools.lru_cache(maxsize=8)(CallTags)
+PLAIN_TAGS = call_tags(CALL_END, CALL_START, THINK_END)          # the tags written as text
+
+
+def _skip_space(text: str, pos: int) -> int:
+    return _NOT_SPACE.search(text, pos).start()
+
+
+class _OpenQuotes:
+    """How many calls quoted in a value are open at a closing tag: more than none, and the tag is theirs. A close that
+    nothing opened is text and closes none that comes later. Asked about the tags in the order they stand, so that one
+    pass over the text up to `limit` answers for all of them."""
+
+    def __init__(self, text: str, limit: int, opened: re.Pattern, close: str):
+        self.text, self.limit, self.close, self.depth = text, limit, close, 0
+        self._opens = (m.start() for m in opened.finditer(text, 0, limit))
+        self._open = next(self._opens, limit)
+        self._shut = self._find(self._open)
+
+    def _find(self, pos: int) -> int:
+        at = self.text.find(self.close, pos, self.limit)
+        return at if at >= 0 else self.limit
+
+    def at(self, at: int) -> int:
+        while min(self._open, self._shut) < at:
+            if self._open < self._shut:
+                self.depth, self._open = self.depth + 1, next(self._opens, self.limit)
+            else:
+                self.depth, self._shut = max(self.depth - 1, 0), self._find(self._shut + 1)
+        return self.depth
 
 
 def _full_close_end(text: str, at: int, close: str = CALL_END) -> int:
     """For the `</parameter>` at `at`: the index just past the `</function>` and `</tool_call>` (`close`) that follow
     it (whitespace between), or -1 when the three are not all there."""
-    s = text[at + len(PARAM_END):].lstrip(_PARAM_GAP)
-    if not s.startswith(FUNC_END):
+    at = _PAST_GAP.search(text, at + len(PARAM_END)).start()
+    if not text.startswith(FUNC_END, at):
         return -1
-    s = s[len(FUNC_END):].lstrip()
-    return len(text) - len(s) + len(close) if s.startswith(close) else -1
+    at = _skip_space(text, at + len(FUNC_END))
+    return at + len(close) if text.startswith(close, at) else -1
 
 
-def _closes_again(rest: str, final: bool, close: str = CALL_END, opener: str = CALL_START) -> bool | None:
-    """The output after a whole `</parameter></function></tool_call>`: True when it reaches another whole close
+def _closes_again(text: str, pos: int, final: bool, close: str = CALL_END, opener: str = CALL_START) -> bool | None:
+    """The output from `pos` on, after a whole `</parameter></function></tool_call>`: True when it reaches another whole close
     before any `<tool_call>` opens. The first close was then text inside the value: a string that holds the three
     tags on their own lines, whose real end comes later. False for a real end (output that ends, prose that never
     closes, a next call that opens first); None while the output so far cannot tell."""
-    if not rest.strip():
+    at = _skip_space(text, pos)
+    if at == len(text):
         return False if final else None
-    opens = rest.find(opener)
-    at = rest.find(PARAM_END)
+    if text.startswith(PARAM_END, at):
+        return True                                 # the value's own close: nothing after a call starts with one
+    opens = text.find(opener, pos)
+    at = text.find(PARAM_END, pos)
     while at >= 0 and (opens < 0 or at < opens):
-        if _full_close_end(rest, at, close) >= 0:
+        if _full_close_end(text, at, close) >= 0:
             return True
-        at = rest.find(PARAM_END, at + 1)
+        at = text.find(PARAM_END, at + 1)
     return False if final or opens >= 0 else None
 
 
-def _param_end_info(text: str, final: bool = False, name: str | None = None, close: str = CALL_END,
-                    opener: str = CALL_START) -> tuple[int, bool]:
+def _param_end_info(text: str, final: bool = False, name: str | None = None, tags: CallTags = PLAIN_TAGS,
+                    ended: bool | None = None, behind: Behind | None = None) -> tuple[int, bool, int]:
     """Like param_end, also returning whether a -2 result can only resolve on a future tag (<tool_call>,
-    </tool_call>, or </parameter>; `opener` and `close` as the text spells the call's tags) or final=True."""
+    </tool_call>, or </parameter>) or final=True, and where the `</parameter>` that decides stands (-1: there is
+    none). `ended`: as in CallTags.is_over, for a close whose </function> was left out; `behind`: what decides there."""
+    close, opener = tags.close, tags.opener
     at = text.find(PARAM_END)
-    fallback = -1
+    fallback, quoted, counted = -1, 0, 0            # quoted: the functions open in the text up to `counted`
+    arriving = False                                # what follows a close in a quoted function is still being written
     while at >= 0:
-        after = text[at + len(PARAM_END):].lstrip(_PARAM_GAP)
+        pos = _PAST_GAP.search(text, at + len(PARAM_END)).start()
+        after = text[pos:pos + len(PARAM_START) + 1]        # enough to tell a tag that is still arriving
         candidate = -1
         wait_tags = False
         if after.startswith(PARAM_START):
-            gt = after.find(">")
+            gt = text.find(">", pos)
             if gt < 0:
                 candidate = at if final else -2
-            elif name is None or after[len(PARAM_START):gt].strip() != name:
+            elif name is None or text[pos + len(PARAM_START):gt].strip() != name:
                 candidate = at
-        elif after.startswith(FUNC_END):
+        elif text.startswith(FUNC_END, pos):
             end = _full_close_end(text, at, close)
             if end >= 0:
-                again = _closes_again(text[end:], final, close, opener)
+                again = _closes_again(text, end, final, close, opener)
                 if again is None:
                     candidate = -2
                     wait_tags = True
                 else:
                     candidate = -1 if again else at
             else:
-                tail = after[len(FUNC_END):].lstrip()
-                if close != CALL_END and tail.startswith(CALL_END):
+                pos = _skip_space(text, pos + len(FUNC_END))
+                tail = text[pos:pos + max(len(CALL_END), len(close)) + 1]
+                if tags.by_token and tail.startswith(CALL_END):
                     # the tag spelled as text, not the token: a quoted call. It ends the value only when the output
                     # is over and nothing follows it
-                    if fallback < 0 and not (final and tail[len(CALL_END):].replace(close, "", 1).strip()):
+                    if fallback < 0 and not (final and text[pos + len(CALL_END):].replace(close, "", 1).strip()):
                         fallback = at
                 else:
                     # the </tool_call> may still be arriving: what follows it decides
                     candidate = -2 if not final and (not tail or close.startswith(tail) or CALL_END.startswith(tail)) else at
         elif not after or PARAM_START.startswith(after) or FUNC_END.startswith(after):
             candidate = at if final else -2
+        else:                                       # </function> left out: the call ends right here, or it is text
+            over = tags.ends_call(text, at + len(PARAM_END), ended)
+            if over and behind is not None:
+                over, wait = behind.ends(at + len(PARAM_END))
+                wait_tags = bool(wait)
+            candidate = -1 if over is False else at if over else -2
         if candidate != -1:
-            if len(_QUOTED_OPEN.findall(text, 0, at)) <= text.count(FUNC_END, 0, at):
-                return candidate, wait_tags
+            quoted += len(_QUOTED_OPEN.findall(text, counted, at)) - text.count(FUNC_END, counted, at)
+            counted = at
+            if quoted <= 0:
+                return candidate, wait_tags, at
+            arriving = arriving or candidate == -2 and not wait_tags
             if fallback < 0:
                 fallback = at
         at = text.find(PARAM_END, at + 1)
     # An unclosed quoted function must not hide the enclosing call at end of output.
     if final:
-        return fallback, False
-    return (-2, True) if fallback >= 0 else (-1, False)
+        return fallback, False, fallback
+    return (-2, not arriving, fallback) if fallback >= 0 else (-1, False, -1)
 
 
-def param_end(text: str, final: bool = False, name: str | None = None, close: str = CALL_END,
-              opener: str = CALL_START) -> int:
+def param_end(text: str, final: bool = False, name: str | None = None) -> int:
     """Find a structural parameter close, keeping quoted calls, a reopened parameter and a quoted whole call close
     inside its value. -1: none yet; -2: candidate awaiting more output. `final` falls back to the plain structural
     close."""
-    return _param_end_info(text, final=final, name=name, close=close, opener=opener)[0]
+    return _param_end_info(text, final, name, ended=final or None)[0]
+
+
+class ValueEnd(NamedTuple):
+    """Where a parameter's value ends: the value is text[:end] and the reading goes on at text[next]. end -1: not in this
+    text; -2: undecided, and `wait` says until when ("": more text, "tags": a tag of the call, "call": the call's end);
+    `next`, where it is not -1, is then the first character held for it."""
+    end: int
+    next: int = -1
+    wait: str = ""
+
+
+class Behind:
+    """What stands behind a place where a call may end although the tag that closes its value (or its function) was left
+    out: the next call, or the end of the thinking. As plain text both can be a part of the value -- a file that shows
+    two calls in a row, a pattern that holds `</tool_call></think>` -- so the end is taken only when the two readings of
+    the output say so: not when the value goes on to a close of its own that makes the call whole, unless what follows
+    reads just as whole as calls of the offered tools."""
+
+    def __init__(self, text: str, name: str, tags: CallTags, schema, final: bool, ended: bool | None, tools: dict | None,
+                 props: dict | None):
+        self.text, self.name, self.tags, self.schema, self.final, self.ended = text, name, tags, schema, final, ended
+        self.tools, self.props = tools or {}, props or {}
+        self._own: bool | None = None
+
+    def ends(self, pos: int) -> tuple[bool | None, str]:
+        """(whether the call ends before `pos`, None: not known yet; until when, as in ValueEnd.wait). `pos`: just past the
+        value's last tag, and is_over or ends_call found something behind it that ends a call."""
+        text, tags = self.text, self.tags
+        at = _skip_space(text, pos)
+        if text.startswith(tags.close, at):
+            at = _skip_space(text, at + len(tags.close))
+        if tags.by_token or at == len(text):            # a control token is no text; nothing follows
+            return True, ""
+        thought = bool(tags.think_end) and text.startswith(tags.think_end, at)
+        may = self._thinking_ends(at) if thought else self._call_opens(at)
+        if may is False:
+            return False, ""
+        if not self.final:                              # known at the end of the output: whether it all reads as calls
+            return None, "" if may is None else "tags" if thought else "call"
+        if self.ended is False:                         # cut by the token cap: half a value is never sent as a whole one
+            return not thought and self._calls_only(at), ""
+        return self._calls_only(at) or not self._goes_on(), ""
+
+    def _thinking_ends(self, at: int) -> bool:
+        """Not when a whole close comes before any call opens: that close is the value's."""
+        return _closes_again(self.text, at + len(self.tags.think_end), self.final, self.tags.close, self.tags.opener) is not True
+
+    def _call_opens(self, at: int) -> bool | None:
+        """Whether the opening tag at `at` starts a call of an offered tool; None: not all there yet."""
+        text = self.text
+        head = _skip_space(text, at + len(self.tags.opener)) + len(FUNC_START)
+        stop = text.find(">", head)
+        if stop < 0:
+            return None
+        tool = self.tools.get(text[head:stop])
+        if tool is None and self.tools:
+            return False
+        at = _skip_space(text, stop + 1)
+        if text.startswith(FUNC_END, at):
+            return True
+        if text.startswith(PARAM_START, at):
+            stop = text.find(">", at)
+            props = _tool_properties(tool)
+            return None if stop < 0 else not props or text[at + len(PARAM_START):stop].strip() in props
+        rest = text[at:]
+        return None if FUNC_END.startswith(rest) or PARAM_START.startswith(rest) else False
+
+    def _calls_only(self, at: int) -> bool:
+        """The output from `at` on holds whole calls of the offered tools, and no tag of a call besides them."""
+        text, tags = self.text, self.tags
+        marks = re.compile(rf"{re.escape(tags.opener)}\s*{FUNC_START}([^<>\n]*)>|{PARAM_END}|{FUNC_END}|{re.escape(tags.close)}")
+        while m := marks.search(text, at):
+            tool = self.tools.get(m.group(1))
+            if m.group(1) is None or tool is None and self.tools:
+                return False
+            at = _rest_of_call(text, m.end(), tags.one(), _tool_properties(tool), required_parameters(tool))
+            if at < 0:
+                return False
+        return True
+
+    def _goes_on(self) -> bool:
+        """The value reaches a `</parameter>` of its own behind which the call is whole."""
+        if self._own is None:
+            one = self.tags.one()
+            found = value_end(self.text, self.name, one, self.schema, final=True, ended=True)
+            self._own = (found.end >= 0 and found.next == found.end + len(PARAM_END)
+                         and _rest_of_call(self.text, found.next, one, self.props) >= 0)
+        return self._own
+
+
+def _rest_of_call(text: str, pos: int, tags: CallTags, props: dict, owed: frozenset = frozenset()) -> int:
+    """The index behind a call that is read on from `pos`, between two of its values, when every tag it needs is there and
+    so are the parameters `owed`; else -1."""
+    while text.startswith(PARAM_START, pos := _skip_space(text, pos)):
+        head = text.find(">", pos)
+        if head < 0:
+            return -1
+        name = text[pos + len(PARAM_START):head].strip()
+        found = value_end(text[head + 1:], name, tags, props.get(name), final=True, ended=True)
+        if found.end < 0 or found.next != found.end + len(PARAM_END):
+            return -1
+        pos, owed = head + 1 + found.next, owed - {name}
+    if owed or not text.startswith(FUNC_END, pos):
+        return -1
+    pos = _skip_space(text, pos + len(FUNC_END))
+    return pos + len(tags.close) if text.startswith(tags.close, pos) else -1
+
+
+def _unclosed_end(text: str, limit: int, tags: CallTags, ended: bool | None, behind: Behind) -> ValueEnd:
+    """For a value whose `</parameter>` was left out: where the tag that ends its call starts, looking up to `limit`
+    -- the call's own `</function>`, or its close when that is missing too, with the end of the call behind it. A tag
+    that closes a call quoted in the value ends nothing, nor does one that Behind finds to be the value's text."""
+    start = 0
+    if tags.alone and not tags.by_token:                # only a tag the text ends on counts
+        m = tags.held.search(text)
+        if m is None:
+            return ValueEnd(-1)
+        start = m.start()
+    quotes = {}
+    for m in tags.last.finditer(text, start, limit):
+        at, wait, close = m.start(), "", m.group()
+        over = tags.ends_call(text, m.end(), ended) if close == FUNC_END else tags.by_token or tags.is_over(text, m.end(), ended)
+        if over is False:
+            continue
+        if close == FUNC_END or not tags.by_token:
+            if close not in quotes:
+                quotes[close] = _OpenQuotes(text, limit, _QUOTED_OPEN if close == FUNC_END else _QUOTED_CALL, close)
+            if quotes[close].at(at):
+                continue
+        if over:
+            over, wait = behind.ends(m.end())
+        if over is not False:
+            return ValueEnd(at, at) if over else ValueEnd(-2, at, wait)
+    return ValueEnd(-1)
+
+
+def _json_end(text: str, tags: CallTags, schema, final: bool) -> tuple[ValueEnd | None, int]:
+    """The end of a list, an object, a number or a word: at the first tag outside its strings, whichever tag that is,
+    because JSON holds none there. A tag inside a string is text. None: what stands before that tag is no whole JSON
+    value, so it is read as text is. Where the schema does not rule a string out, the value may be plain text that begins
+    like JSON ("3 </function> tags are missing"): there only its own `</parameter>` with the next tag of the call behind it
+    shows that it is JSON, and else it is read as text, with the length of the whole JSON it starts with (or 0)."""
+    for m in tags.outside.finditer(text):
+        if m.group(1) is None:
+            continue
+        at = m.start()
+        whole = _whole_json(text[:at])
+        if "string" not in (_json_kinds(schema) or ("string",)):
+            return (ValueEnd(at, m.end() if m.group(1) == PARAM_END else at) if whole or not text[:at].strip() else None), 0
+        if whole and m.group(1) == PARAM_END:
+            behind = text[_skip_space(text, m.end()):][:len(PARAM_START)]
+            if behind.startswith((FUNC_END, PARAM_START)):
+                return ValueEnd(at, m.end()), 0
+            if not final and (FUNC_END.startswith(behind) or PARAM_START.startswith(behind)):
+                return ValueEnd(-2, at), 0
+        return None, at if whole else 0
+    return None if final else ValueEnd(-1), 0
+
+
+def _lost_parameter(text: str, found: ValueEnd, final: bool, owed: frozenset, spare: frozenset, whole: int) -> ValueEnd:
+    """The end of a text value that ran into the next parameter because its own `</parameter>` was left out: at a line
+    `<parameter=NAME>` when the tool requires NAME and the call has it nowhere else (`owed`), or when it takes NAME, the call
+    has it nowhere else (`spare`) and what stands before the line is a whole JSON value (`whole`: its length). Any other such
+    line is text. Which of the two it is is known at the end of the call only."""
+    for m in _PARAM_LINE.finditer(text, 0, found.end if found.end >= 0 else found.next if found.next >= 0 else len(text)):
+        name, at = m.group(1).strip(), m.end() - len(m.group().lstrip("\n"))
+        if name in owed or 0 < whole == at and name in spare:
+            if not final:
+                return ValueEnd(-2, m.start(), "call")
+            if found.end >= 0 and f"{PARAM_START}{m.group(1)}>" not in text[found.next:]:
+                return ValueEnd(at, at)
+    return found
+
+
+def value_end(text: str, name: str, tags: CallTags, schema=None, final: bool = False, ended: bool | None = None,
+              owed: frozenset = frozenset(), spare: frozenset = frozenset(), tools: dict | None = None,
+              props: dict | None = None) -> ValueEnd:
+    """Where the value of parameter `name` ends in `text`, the output from behind its opening tag on: the one rule for
+    the arguments that are streamed, for the finished call and for finding the call's end. The value ends at its own
+    `</parameter>` (param_end), or, where the model left that out, where its call ends or its next parameter starts.
+    `final`: no more text comes; `ended` as in CallTags.is_over; `owed`: the parameters the tool requires and the call
+    did not have so far, `spare`: all it takes and the call did not have; `tools`: the offered ones by name, `props`: the
+    parameters of this one."""
+    reopens = _may_reopen(schema, text)
+    whole = 0
+    if not reopens:
+        found, whole = _json_end(text, tags, schema, final)
+        if found is not None:
+            return found
+        if whole:                                       # a tag in the strings of whole JSON is none to the rules for text
+            text = " " * (whole - 1) + text[whole - 1:]
+    behind = Behind(text, name, tags, schema, final, ended, tools, props)
+    end, wait_tags, at = _param_end_info(text, final, name if reopens else None, tags, ended, behind)
+    found = _unclosed_end(text, at if at >= 0 else len(text), tags, ended, behind)
+    if found.end == -1:
+        found = ValueEnd(end, end + len(PARAM_END) if end >= 0 else -1, "tags" if wait_tags else "")
+    lost = (owed or whole and spare) and not tags.guarded and PARAM_START in text
+    return _lost_parameter(text, found, final, owed, spare, whole) if lost else found
+
+
+def call_span(text: str, tags: CallTags, final: bool = False, capped: bool = False,
+              tools: dict | None = None) -> tuple[int, int] | None:
+    """Where the call whose body `text` starts with ends, and where the output goes on behind it; None: not in this
+    text. A call ends at its close; without one, at its `</function>` when the next call, the end of the thinking or
+    the end of the output follows. `final`: no more text comes, `capped`: because the token cap cut it. `tools`: the
+    offered ones by name, for the types of their parameters."""
+    at = text.find(tags.close) if tags.by_token else -1
+    if at >= 0:                                     # the first close is the call's, unless the call was over before it
+        first = (at, at + len(tags.close))
+        found = _call_span(text, tags, final, capped, tools) if tags.news.search(text, 0, at) else None
+        return found if found is not None and found[0] < at else first
+    return _call_span(text, tags, final, capped, tools)
+
+
+def _call_span(text: str, tags: CallTags, final: bool, capped: bool, tools: dict | None) -> tuple[int, int] | None:
+    ended = not capped if final else None
+    pos = _skip_space(text, 0)
+    if not text.startswith(FUNC_START, pos):        # not in the call format: up to the first close
+        at = -1 if FUNC_START.startswith(text[pos:]) else text.find(tags.close)
+        return (at, at + len(tags.close)) if at >= 0 else None
+    name, pos = text.find(">", pos), text.find(">", pos) + 1
+    if not pos:
+        return None
+    props = _tool_properties((tools or {}).get(text[_skip_space(text, 0) + len(FUNC_START):name]))
+    while m := tags.step.search(text, pos):         # stray text before the next tag is skipped
+        if m.group() == PARAM_START:
+            head = text.find(">", m.end())
+            if head < 0:
+                return None
+            pname = text[m.end():head]
+            value = value_end(text[head + 1:], pname.strip(), tags, props.get(pname), final, ended, tools=tools, props=props)
+            if value.end < 0:
+                return None
+            pos = head + 1 + value.next
+            continue
+        if m.group() != FUNC_END:                   # </function> left out
+            return m.start(), m.end() if m.group() == tags.close else m.start()
+        pos = m.end()
+        at = _skip_space(text, pos)
+        if text.startswith(tags.close, at):
+            return at, at + len(tags.close)
+        over = tags.is_over(text, pos, True if final else None)
+        if over:
+            return pos, pos
+        if over is None or not final and tags.close.startswith(text[at:at + len(tags.close)]):
+            return None
+        rest = tags.bound.search(text, pos)         # text between the </function> and the close is dropped
+        if rest is not None and rest.group() == tags.close:
+            return rest.span()
+        if rest is None and not final:
+            return None
+        cut = rest is None and tags.close.startswith(text[pos:].strip())    # the output ended inside the close
+        return pos, len(text) if cut else pos
+    return None
 
 
 def call_end(text: str, final: bool = False) -> int:
-    """Where a call body ends: the `</tool_call>` after its own `</function>` (found via param_end); -1: incomplete.
-    A body not in the call format ends at the first `</tool_call>`."""
-    s = text.lstrip()
-    pos = len(text) - len(s)
-    if not s.startswith("<function="):
-        return text.find(CALL_END) if not "<function=".startswith(s) else -1
-    gt = text.find(">", pos)
-    if gt < 0:
-        return -1
-    pos = gt + 1
-    while True:
-        rest = text[pos:]
-        s = rest.lstrip()
-        pos += len(rest) - len(s)
-        if s.startswith("<parameter="):
-            gt = text.find(">", pos)
-            if gt < 0:
-                return -1
-            end = param_end(text[gt + 1:], final=final, name=text[pos:gt].split("=", 1)[1].strip())
-            if end < 0:
-                return -1
-            pos = gt + 1 + end + len(PARAM_END)
-        elif s.startswith(FUNC_END):
-            rest = text[pos + len(FUNC_END):]
-            s = rest.lstrip()
-            if s.startswith(CALL_END):
-                return pos + len(FUNC_END) + len(rest) - len(s)
-            return -1 if CALL_END.startswith(s) else text.find(CALL_END, pos)
-        elif not s or "<parameter=".startswith(s) or FUNC_END.startswith(s):
-            return -1
-        else:
-            return text.find(CALL_END, pos)
+    """Where the body of a call written in plain text ends (call_span); -1: incomplete."""
+    found = call_span(text, PLAIN_TAGS, final=final)
+    return found[0] if found is not None else -1
 
 
 def tool_choice_of(tool_choice) -> tuple[str, str | None]:
@@ -329,6 +677,11 @@ def _json_kinds(schema, depth: int = 0) -> set[str] | None:
     return None
 
 
+def _json_words(value: str) -> str:
+    """`value` with Python's True, False and None spelled as JSON's, outside its strings."""
+    return _PYTHON_WORD.sub(lambda m: _PYTHON_WORDS.get(m.group(1), m.group(0)), value)
+
+
 def _python_words(value: str, schema) -> object:
     """A value that is no JSON, with Python's spelling of true, false and null read as JSON's (a model writes `True` for a
     boolean where no grammar holds it): only where the schema says its types, takes no string and takes the type that comes
@@ -343,7 +696,7 @@ def _python_words(value: str, schema) -> object:
         word = json.loads(_PYTHON_WORDS[value.strip()])
         return word if any(v is word for v in enum) else value
     try:
-        decoded = json.loads(_PYTHON_WORD.sub(lambda m: _PYTHON_WORDS.get(m.group(1), m.group(0)), value))
+        decoded = json.loads(_json_words(value))
     except ValueError:
         return value
     return decoded if _JSON_KINDS[type(decoded)] in kinds else value
@@ -501,36 +854,60 @@ def _tool_properties(tool: dict | None) -> dict:
     return {k: _resolve_mixed_parameter(root, v) for k, v in merged.items()}
 
 
-def parse_tool_call(body: str, schema: dict | None = None, close: str = CALL_END, opener: str = CALL_START) -> ToolCall:
+def _whole_json(value: str) -> bool:
+    """The text is a JSON value from its start to its end (Python's True, False and None count)."""
+    try:
+        json.loads(value)
+        return True
+    except ValueError:
+        pass
+    try:
+        json.loads(_json_words(value))
+        return True
+    except ValueError:
+        return False
+
+
+def required_parameters(tool: dict | None) -> frozenset:
+    """The names of the parameters a tool cannot be called without."""
+    params = (tool or {}).get("parameters")
+    names = params.get("required") if isinstance(params, dict) else None
+    return frozenset(n for n in names if isinstance(n, str)) if isinstance(names, list) else frozenset()
+
+
+def bare_value(value: str) -> str:
+    """A value without the line breaks its tags stand behind."""
+    value = value[1:] if value.startswith("\n") else value
+    return value[:-1] if value.endswith("\n") else value
+
+
+def parse_tool_call(body: str, schema: dict | None = None, tags: CallTags = PLAIN_TAGS) -> ToolCall:
     """`<function=NAME>...</function>` -> ToolCall. Values are JSON-decoded when the schema says non-string
-    (without a schema: when they parse as JSON objects, arrays, numbers or booleans). `opener` and `close`: the call's
-    tags as the text spells them."""
-    body = body.strip()
+    (without a schema: when they parse as JSON objects, arrays, numbers or booleans). Reads a call with a tag left out as OutputParser streams it (value_end)."""
+    body = body.lstrip()
     if not body.startswith("<function=") or ">" not in body:
-        raise ValueError("malformed tool call: " + body[:80])
-    name = body[len("<function="):body.index(">")]
-    rest = body[body.index(">") + 1:]
-    props = _tool_properties(schema)
+        raise ValueError("malformed tool call: " + body.strip()[:80])
+    pos = body.index(">")
+    name = body[len("<function="):pos]
+    props, owed = _tool_properties(schema), required_parameters(schema)
+    spare = frozenset(props)
+    # the body stops before its </tool_call>: put it back, so a quoted whole close inside a value is told from
+    # the real one the same way as in the output
+    text = body + tags.close
     args = {}
-    while "<parameter=" in rest:
-        rest = rest[rest.index("<parameter=") + len("<parameter="):]
-        pname = rest[:rest.index(">")]
-        rest = rest[rest.index(">") + 1:]
-        prop = props.get(pname)
-        keep_reopen = _may_reopen(prop, rest)
-        # the body stops before its </tool_call>: put it back, so a quoted whole close inside a value is told from
-        # the real one the same way as in the output; non-string schema types cannot contain a reopened tag, so a
-        # repeated <parameter=X> ends the first one instead of merging them into a string (#523)
-        end = param_end(rest + "\n" + close, final=True, name=pname.strip() if keep_reopen else None, close=close,
-                        opener=opener)
-        end = end if end < len(rest) else -1
-        value = rest[:end] if end >= 0 else rest
-        rest = rest[end + len(PARAM_END):] if end >= 0 else ""
-        if value.startswith("\n"):
-            value = value[1:]
-        if value.endswith("\n"):
-            value = value[:-1]
-        args[pname] = _decode_param(value, props.get(pname))
+    while (m := tags.step.search(text, pos)) and m.group() == PARAM_START:
+        head = body.find(">", m.end())
+        if head < 0:
+            break
+        pname = body[m.end():head]
+        owed, spare = owed - {pname.strip()}, spare - {pname.strip()}
+        # non-string schema types cannot contain a reopened tag, so a repeated <parameter=X> ends the first one
+        # instead of merging them into a string (#523)
+        found = value_end(text[head + 1:], pname.strip(), tags.one(), props.get(pname), final=True, ended=True, owed=owed,
+                          spare=spare)
+        value = body[head + 1:head + 1 + found.end] if found.end >= 0 else body[head + 1:]
+        pos = head + 1 + found.next if found.end >= 0 else len(body)
+        args[pname] = _decode_param(bare_value(value), props.get(pname))
     return ToolCall(name=name, arguments=args)
 
 

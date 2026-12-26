@@ -80,7 +80,8 @@ parser reads them: only the control tokens `</think>`, `<tool_call>` and `</tool
 close a call, so the same characters written as ordinary text (prose about tool calling) stay text. When the request
 offers no tools (including `tool_choice: "none"`), even a call written with control tokens stays in the reasoning or
 answer as text. With tools enabled, a call written inside the thinking runs when the thinking ends on it.
-If the thinking continues after the call, the call stays in the reasoning as text.
+If the thinking continues after the call, the call stays in the reasoning as text. How a call with a tag left out is read, and
+which tags a text argument cannot hold: [Cascade-3's page](nemotronh.md#a-call-with-a-tag-left-out), the form is the same.
 The encoder has no place for the schema of a `json_schema` response format, so the server ends the system message with it, in
 the words of Muse Glimmer's template. On ten short texts with five schemas whose descriptions carry units, formats and codes
 (N1X, temperature 0), all 50 values were as described, and 10 of 50 with the schema enforced but not stated (thinking off: 49 and 8).

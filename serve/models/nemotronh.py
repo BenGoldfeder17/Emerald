@@ -2,6 +2,7 @@
 `<think>...</think>` reasoning channel, and Qwen3-Coder XML `<tool_call><function=...><parameter=...>` calls."""
 from __future__ import annotations
 
+from serve import frontend
 from serve.models.qwen import Qwen, Renderer
 from serve.util.text import IM_END
 
@@ -12,6 +13,12 @@ from serve.util.text import IM_END
 OFF_THOUGHT = ("The user is asking for something. I check my tools first: if one of them does it, I need to call it now, before I say "
                "anything. If the question needs no tool, I can simply answer it.")
 OWN_THOUGHT_ROOM = 128      # a call takes 15 to 50 tokens and the thinking before it about 60
+
+
+class NemotronHParser(frontend.OutputParser):
+    """Calls written inside the thinking wait for what follows them (_dropped), as Qwen4's do: the model may write one out
+    and then decide against it. In 368 replies of the model all 37 such calls ended the reply, so none was lost by it."""
+    hold_thought_calls = True
 
 
 class NemotronH(Qwen):
@@ -45,6 +52,9 @@ class NemotronH(Qwen):
 
     def template(self, source):
         return Renderer(source)
+
+    def parser(self, thinking, tools, stream_tools=True):
+        return NemotronHParser(thinking=thinking, tools=tools, stream_tools=stream_tools)
 
     def off_lead(self, tools, begun, room):
         """Tools offered and a limit below OWN_THOUGHT_ROOM: a stock thought, already closed, so the whole limit is the call's or

@@ -94,6 +94,10 @@ check that both pages still render.
   Not streamed, the cut call is left out (the Responses API lists it as an `incomplete` item). Streamed, pieces already sent
   cannot be taken back: they are a call whose arguments are not complete JSON. Do not run it. Mistral 5 sends a call only once
   it is complete, so there a cut call never appears.
+- Qwen4 and Cascade-3 sometimes write a tool call inside their thinking. It is sent as a call when the thinking ends on it: the end of
+  the thinking or of the reply follows, with nothing but more calls between. If the model goes on thinking instead ("no, I ask first"),
+  the call was only considered and stays part of the thinking. So such a call arrives in one piece when the thinking ends, not word by
+  word; calls after the thinking are streamed while they are written. A call at which the token limit ends the thinking is not sent.
 - A `json_schema` response format holds the answer to the schema's form, and the model reads the schema too, so that a field's
   description, unit or format counts. Mistral 5 and Muse Glimmer state it where their templates put it; for Qwen4, Cascade-3
   and Qwen3.8-27B, whose templates have no place for it, the server ends the system message with one line that holds it. It is part of the

@@ -92,6 +92,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                 if 1 < len(seq) <= 4:
                     sampling["think_close_seq"] = ",".join(str(i) for i in seq)
         parser = self.dialect.parser_for_prompt(ids, self.tok, thinking, tools, stream_tools=stream_tools, grammar=spec)
+        parser.calls_guarded = calls_guarded = isinstance(spec, dict) and bool(spec.get("tools"))
         if force and hasattr(parser, "set_forced_opening"):
             parser.set_forced_opening(force)
         # A parser that reads the thinking's end by its token holds no part of a tag back, only text that could begin a
@@ -334,6 +335,13 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     on_taken()               # the engine has the prompt: it is answering it
                                 n += 1
                                 if t in self.stop_ids:
+                                    if getattr(parser, "thought_call", False):
+                                        evs = cut(parser.end_turn())        # a call the thinking dropped is its text
+                                        if lp_channels is not None:
+                                            for item in lp_channels.token(None, "call", parser.state, evs, held_chars=len(hold.text)):
+                                                yield "logprobs", item
+                                        for ev in evs:
+                                            yield "event", ev
                                     if (parser.state == "reasoning" and not closed_early and whole()):
                                         n -= 1              # the end token is not part of the reply
                                         ended_thinking = True
@@ -624,6 +632,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     else:
                                         prompt = prompt + seg + extra
                                     parser = self.dialect.parser(thinking if rewrite else False, tools, stream_tools=stream_tools)
+                                    parser.calls_guarded = calls_guarded
                                     detok, tail = Detokenizer(self.tok, self.marks), ""
                                     if not rewrite:    # the markup note already closed the thinking block
                                         closed_early, force, budget = True, None, None

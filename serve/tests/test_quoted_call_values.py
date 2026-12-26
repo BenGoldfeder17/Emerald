@@ -220,133 +220,17 @@ class QuotedCallValues(unittest.TestCase):
 
     def test_stream_tools_event_by_event_parity_and_linear_scaling(self):
         import time
-        from serve.frontend import Event, ToolCall, _text_kinds, _tool_properties, call_end, param_end
 
         class ReferenceOutputParser(OutputParser):
-            """Pre-optimization reference using flat _buf and direct call_end/param_end on every feed()."""
-
-            def _scan(self, final: bool = False):
-                out = []
-
-                def args(s):
-                    if s:
-                        out.append(Event("tool_args", s, call=self.scall))
-
-                while True:
-                    rest = self._buf[self.sp:]
-                    if self.ss == "name":
-                        a = rest.find("<function=")
-                        b = rest.find(">", a + 10) if a >= 0 else -1
-                        if b < 0:
-                            return out
-                        name = rest[a + 10:b]
-                        self.scall = ToolCall(name=name, arguments={})
-                        self.sdeclared = _tool_properties(self.schemas.get(name))
-                        out.append(Event("tool_start", call=self.scall))
-                        args("{")
-                        self.sp += b + 1
-                        self.ss = "between"
-                    elif self.ss == "between":
-                        stripped = rest.lstrip()
-                        self.sp += len(rest) - len(stripped)
-                        if stripped.startswith("<parameter="):
-                            b = stripped.find(">")
-                            if b < 0:
-                                return out
-                            pname = stripped[11:b]
-                            args(("" if self.sfirst else ",") + json.dumps(pname) + ":")
-                            self.sfirst = False
-                            self.sp += b + 1
-                            self.spname = pname
-                            text, null = _text_kinds(self.sdeclared.get(pname))
-                            if text and not null:
-                                args('"')
-                                self.ss, self.sval_started = "str", False
-                            else:
-                                self.ss = "raw"
-                        elif stripped.startswith("</function>"):
-                            args("}")
-                            self.sp += len("</function>")
-                            self.ss = "done"
-                        else:
-                            return out
-                    elif self.ss == "str":
-                        if not self.sval_started:
-                            if not rest:
-                                return out
-                            if rest[0] == "\n":
-                                self.sp += 1
-                                rest = rest[1:]
-                            self.sval_started = True
-                            self.svstart = self.sp
-                        end = param_end(self._buf[self.svstart:], final=final, name=self.spname) if PARAM_END in rest else -1
-                        end = end - (self.sp - self.svstart) if end >= 0 else end
-                        if end >= 0:
-                            value = rest[:end]
-                            if value.endswith("\n"):
-                                value = value[:-1]
-                            args(json.dumps(value)[1:-1] + '"')
-                            self.sp += end + len(PARAM_END)
-                            self.ss = "between"
-                            continue
-                        safe = rest.find(PARAM_END) if end == -2 else len(rest) - self._hold(rest, (PARAM_END,))
-                        if safe > 0 and rest[safe - 1] == "\n":
-                            safe -= 1
-                        if safe > 0:
-                            args(json.dumps(rest[:safe])[1:-1])
-                            self.sp += safe
-                        return out
-                    elif self.ss == "raw":
-                        prop = self.sdeclared.get(self.spname)
-                        keep_reopen = prop is None or _text_kinds(prop)[0]
-                        end = param_end(rest, final=final, name=self.spname if keep_reopen else None) if PARAM_END in rest else -1
-                        if end < 0:
-                            return out
-                        value = rest[:end]
-                        if value.startswith("\n"):
-                            value = value[1:]
-                        if value.endswith("\n"):
-                            value = value[:-1]
-                        from serve.frontend import _decode_param
-                        args(json.dumps(_decode_param(value, self.sdeclared.get(self.spname)), ensure_ascii=False))
-                        self.sp += end + len(PARAM_END)
-                        self.ss = "between"
-                    else:
-                        return out
+            """The same reader without its shortcuts: every feed looks for the call's end and reads the value from its
+            start, in one flat text."""
 
             def feed(self, delta: str, *, final: bool = False):
-                self._buf += delta
-                out = []
-                while True:
-                    if self.state != "call":
-                        self._call_parts.clear()
-                        return out + super().feed("", final=final)
-                    i = call_end(self._buf, final=final) if CALL_END in self._buf else -1
-                    if self.stream_tools:
-                        if i >= 0:
-                            whole, self._buf = self._buf, self._buf[:i + len(CALL_END)]
-                            out += self._scan(final=True)
-                            out += self._close_scan()
-                            self._buf = whole
-                        else:
-                            out += self._scan(final=final)
-                    if i < 0:
-                        return out
-                    body = self._buf[:i]
-                    self._buf = self._buf[i + len(CALL_END):]
-                    name = body.strip()[len("<function="):].split(">", 1)[0]
-                    try:
-                        call = parse_tool_call(body, self.schemas.get(name))
-                    except ValueError:
-                        out.append(Event("content", CALL_START + body + CALL_END))
-                        self._reset_scan()
-                        self.state, self.lead = "content", True
-                        continue
-                    if self.scall is not None:
-                        call.id = self.scall.id
-                    out.append(Event("tool_call", call=call))
-                    self._reset_scan()
-                    self.state, self.lead = "content", True
+                if self.state == "call":
+                    self.buf = self.buf + delta
+                    self._call_check = self._param_has_end = True
+                    delta = ""
+                return super().feed(delta, final=final)
 
         def sig(evts):
             return [(e.kind, e.text, e.call.name if e.call else None, e.call.arguments if e.call else None)
@@ -354,7 +238,7 @@ class QuotedCallValues(unittest.TestCase):
 
         raw_schema = {"name": "write", "parameters": {"properties": {
             "path": {"type": "string"}, "content": {"type": "string"}, "meta": {"type": "object"},
-            "replace_all": {"type": "boolean"}}}}
+            "replace_all": {"type": "boolean"}}, "required": ["path", "content"]}}
         samples = [
             *[call_text(v) for v in VALUES.values()],
             call_text(VALUES["whole close inside"]) + "\n" + call_text("two"),
@@ -368,6 +252,10 @@ class QuotedCallValues(unittest.TestCase):
             f"{PARAM_START}replace_all>\nfalse\n{PARAM_END}\n{FUNC_END}\n{CALL_END}",
             f"{CALL_START}\nnot a call\n{CALL_END}\nafter",
             f"{CALL_START}\n{FUNC_START}write>\n{PARAM_START}path>\na.txt\n{PARAM_END}\n{FUNC_END}",
+            # tags left out: the last parameter's end, a parameter's end before the next one, the function's end
+            call_text("one").replace(f"one\n{PARAM_END}", "one") + "\n" + call_text("two"),
+            call_text("one").replace(f"probe.txt\n{PARAM_END}", "probe.txt") + "\nafter",
+            call_text(VALUES["quoted call"]).replace(f"{PARAM_END}\n{FUNC_END}\n{CALL_END}", f"{PARAM_END}\n{CALL_END}"),
         ]
         for idx, text in enumerate(samples):
             thinking = "</think>" in text

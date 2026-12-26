@@ -148,6 +148,46 @@ same speed.
 
 ## Chat
 
+### A call with a tag left out
+
+The tool grammar holds the calls of the answer to their form. Nothing holds a call the model writes in its thinking, or any call
+with `"grammar": false`. The server reads such a call the same way whether the reply is streamed or not (`serve/tool_calls.py`,
+`value_end` and `call_span`; Qwen4's calls too):
+
+- `</parameter>` left out: a text ends where its call ends, or at the line of a parameter that the tool requires and the call has
+  nowhere else. Another `<parameter=...>` line is part of the text. A number, a list or an object ends at the first tag outside
+  its strings; a tag inside a string is text. A parameter whose schema does not rule text out (`{}`, only a description, text or
+  list) is read as text unless whole JSON stands before the tag: then it also ends at the line of any parameter that the tool
+  takes and the call has nowhere else.
+- `</function>` or `</tool_call>` left out: the call ends where the next call opens, where the thinking ends, or with the reply.
+- `<parameter=NAME>` left out: the value has no name. After a number or a list it is dropped; after a text it is read as more of
+  that text.
+
+A reply that the token limit cuts gives a call only when the call's own tags are all there but the last. Cascade-3 writes its tags
+as plain text, so a value may quote them: a file that shows two calls in a row, a pattern that holds `</tool_call></think>`. Such a
+value goes on to its own `</parameter>`. It is read as left unclosed only when no whole call comes out otherwise, or when what
+follows is made of whole calls of the offered tools and nothing else; until that is known the text from there on is held back. In the
+answer, with the grammar on, no tag is missing and none of this applies. A call that is damaged and followed by more prose stays
+unfinished.
+
+With the grammar on, a text value cannot hold `</parameter>` directly followed by `</function>` or by `<parameter=` (blanks and
+line breaks between them count as nothing): that is how the end of a value is told. A file that shows a whole call in this form
+cannot be written through a tool that way. Asked for one, Qwen4 left out the last character: `</function` in all six replies.
+
+### A call inside the thinking
+
+A call the model writes before its `</think>` is a call when `</think>`, the end of the reply or another such call follows. When the
+thinking goes on, it is thinking text (`NemotronHParser`; up to 1.3.0 it was sent as a call). In 368 replies of the model
+to prompts with tools, 32 wrote their calls this way, 37 in all. Every one was wanted and ended its reply; none was dropped. We also put 79 wanted calls into a
+recorded thinking that was still open and let the model go on: it ended its reply behind each of them.
+
+The tags are plain text, so a file can hold the end of a call. After a dropped call with a text argument the server therefore cannot
+tell at once that the call was over: the rest of the thinking and the answer then arrive together at the end of the reply, and a
+thinking budget does not count until then. With `logprobs`, the entries of several calls inside one thinking all stand under the
+first of them.
+
+### Thinking and tools
+
 The `nemotronh` dialect (`serve/models/nemotronh.py`) renders the checkpoint's ChatML template with `<think>...</think>`
 reasoning (`enable_thinking`, `preserve_reasoning` mapped to `truncate_history_thinking`) and Qwen3-Coder XML tool calls
 (`<tool_call><function=...><parameter=...>`). With thinking off the model answers for its tools instead of calling them, so

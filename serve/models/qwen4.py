@@ -12,6 +12,7 @@ import json
 from serve import frontend
 from serve.models.qwen import Qwen
 from serve.models.qwen4_encoding import Qwen4ChatEncoder
+from serve.tool_calls import call_span
 
 QWEN4_PROTOCOL = "qwen4"        # the value of the pack's CHAT_PROTOCOL_KEY
 # the control tokens the model's reference parser splits a reply on, by id; the parser reads them as their marks
@@ -116,8 +117,7 @@ class Qwen4Parser(frontend.OutputParser):
     trim_newlines = False
     by_id = True
     think_close, call_open, call_close = MARK["</think>"], MARK["<tool_call>"], MARK["</tool_call>"]
-    holding = False         # self.buf starts with a call of the thinking whose close has not arrived
-    capped = False          # the token cap ended the output: what would have followed a held call is unknown
+    holding = False         # self.buf starts with a call of the thinking whose end has not arrived
 
     # An orphan closing sequence after prose, only when the final tag is an actual control token.
     _orphan = "\n</parameter>\n</function>\n" + call_close
@@ -133,7 +133,7 @@ class Qwen4Parser(frontend.OutputParser):
         if not self.schemas and self.call_open in delta:
             # No tools are offered: keep native call openers as plain text in the active channel.
             delta = delta.replace(self.call_open, TAG_OF[self.call_open])
-        if self.holding and not final and self.call_close not in delta:
+        if self.holding and not final and not self.tags.news.search(delta):
             self._call_parts.append(delta)
             return []
         self.holding = False
@@ -141,7 +141,7 @@ class Qwen4Parser(frontend.OutputParser):
         return [_event_text(e) for e in out]
 
     def finish(self, capped: bool = False) -> list[frontend.Event]:
-        self.capped = capped
+        self.capped = capped        # what would have followed a held call is unknown
         if self.schemas and not self._in_code() and not self.think_open:
             if self.state == "content" and self.buf.rstrip("\r\n") == self._orphan:
                 self.buf = ""
@@ -165,13 +165,14 @@ class Qwen4Parser(frontend.OutputParser):
                 continue
             stop, rest = 0, text
             while rest.startswith(self.call_open):
-                close = text.find(self.call_close, stop)
-                if close < 0:
+                body = rest[len(self.call_open):]
+                span = call_span(body, self.tags, final, self.capped, self.schemas)
+                if span is None:
                     if final:                               # cut inside a call: the base parser settles it
                         return out + super().feed(text, final=True)
-                    self.buf, self.holding = text, True
+                    self.buf, self.holding = text, not self.tags.awaits_name(text)
                     return out
-                stop = close + len(self.call_close)
+                stop = len(text) - len(body) + span[1]
                 rest = text[stop:].lstrip()
             if not rest and not final:
                 self.buf = text

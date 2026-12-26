@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 import re
 
-from serve.tool_calls import (CALL_END, CALL_START, FUNC_START, PARAM_END, THINK_END, THINK_QUOTE_WINDOW, Event,
-                              ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS, _decode_param, _may_reopen, _param_end_info,
-                              _tail, _text_kinds, _tool_properties, call_end, hold_back, parse_tool_call)
+from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START, THINK_END,
+                              THINK_QUOTE_WINDOW, Event, ToolCall, ValueEnd, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS,
+                              _decode_param, _text_kinds, _tool_properties, bare_value, call_span, call_tags, hold_back,
+                              parse_tool_call, required_parameters, value_end)
 
 
 class JsonPrefix:
@@ -332,6 +333,7 @@ class OutputParser(CodeTracker):
         self.openers = (self.call_open,) if self.schemas else ()    # no tools offered: a call is text as written
         # stream_tools: also report a call while it is written ("tool_start", "tool_args" pieces) before "tool_call"
         self.stream_tools = stream_tools
+        self.tags = call_tags(self.call_close, self.call_open, self.think_close)    # an answer's call: _open_call
         self._reset_track()          # code fence, current line, backtick runs, indented-block state, double quotes
         self._reset_scan()
 
@@ -340,15 +342,21 @@ class OutputParser(CodeTracker):
     # by_id: the tags are the Detokenizer's marks of control tokens, so each one is the model's token and text that
     # spells a tag is text: no tag is a mention (quoted or in code), a call opens on its tag and ends on the next close
     by_id = False
+    capped = False              # the token cap ended the output: its end shows nothing about an open call
+    calls_guarded = False       # the tool grammar holds the calls behind the thinking: none of their tags is left out
+    # A call written inside the thinking is held until the output behind it says whether the thinking ends there or
+    # goes on, which makes the call one the model only considered: thinking text.
+    hold_thought_calls = False
+    thought_call = False        # the open call is such a call: nothing of it has gone out (state "call")
 
     _call_parts: list[str] | None = None
-    _call_has_end: bool = False
-    _call_check: bool = False
+    _call_check: bool = False       # a tag arrived that may end the open call: look for its end
     _call_tail: str = ""
-    _call_open_tail: str = ""
     _scan_tail: str | None = None
     _param_has_end: bool = False
     _param_wait_tags: bool = False
+    _param_wait_call: bool = False      # ... and only the end of the call decides, not its next tag
+    _value_check: bool = False          # a tag arrived that may end the open text value: look before more of it goes out
     _param_tail: str = ""
 
     def _reset_scan(self):
@@ -356,18 +364,22 @@ class OutputParser(CodeTracker):
         self.ss = "name"             # name -> between -> str|raw -> ... -> done
         self.scall = None            # the ToolCall being streamed
         self.sfirst = True
+        self.sjson = []              # the pieces of its arguments' JSON sent so far
+        self.sowed = frozenset()     # the parameters the tool requires and the call did not have so far
+        self.sspare = frozenset()    # all it takes and the call did not have
+        self.snext = self.sheld = ()     # their opening tags, and all the tags that can end the value being written
         self.sval_started = False
         self.sdeclared = {}
         self.spname = ""
         self.svstart = 0
         self._call_parts = []
-        self._call_has_end = False
         self._call_check = False
         self._call_tail = ""
-        self._call_open_tail = ""
         self._scan_tail = None
         self._param_has_end = False
         self._param_wait_tags = False
+        self._param_wait_call = False
+        self._value_check = False
         self._param_tail = ""
 
     @property
@@ -383,37 +395,51 @@ class OutputParser(CodeTracker):
         if self._call_parts:
             self._call_parts.clear()
         if self.state == "call":
-            self._call_has_end = self.call_close in value
-            self._call_check = self._call_has_end
-            self._call_tail = _tail(value, self.call_close)
-            self._call_open_tail = _tail(value, self.call_open)
+            self._look_for_end(value)
             self._scan_tail = None
             rem = value[self.sp:]
             self._param_has_end = PARAM_END in rem
             self._param_wait_tags = False
             self._param_tail = rem[-(len(PARAM_END) - 1):]
 
-    def _scan(self, final: bool = False) -> list[Event]:
-        """Advance the streaming view of the call body."""
+    def _value_held(self, rest: str) -> int:
+        """How much of the end of `rest`, a string value still being written, may be the start of what ends it: its
+        `</parameter>`, or the tags behind a value whose `</parameter>` was left out."""
+        m = self.tags.held.search(rest)
+        return max(len(rest) - m.start() if m else 0, self._hold(rest, self.sheld))
+
+    def _value_end(self, at: int, final: bool, closed: bool) -> ValueEnd:
+        """Where the value that starts at self.buf[at] ends (value_end). `closed`: self.buf ends with the call's close."""
+        return value_end(self.buf[at:], self.spname.strip(), self.tags.one() if closed else self.tags,
+                         self.sdeclared.get(self.spname), final=final, ended=(closed or not self.capped) if final else None,
+                         owed=self.sowed, spare=self.sspare, tools=self.schemas, props=self.sdeclared)
+
+    def _scan(self, final: bool = False, closed: bool = False) -> list[Event]:
+        """Advance the streaming view of the call body. `closed`: it is the whole call, up to its close."""
         if not final and self._param_wait_tags:
             return []
         out = []
 
         def args(s):
             if s:
+                self.sjson.append(s)
                 out.append(Event("tool_args", s, call=self.scall))
         while True:
-            if self.ss == "done":
-                return out
             if self.ss == "name":
                 rest = self._scan_tail if self._scan_tail is not None else self.buf[self.sp:]
-                a = rest.find("<function=")
-                b = rest.find(">", a + 10) if a >= 0 else -1
+                a = len(rest) - len(rest.lstrip())
+                if not rest.startswith(FUNC_START, a):
+                    if not FUNC_START.startswith(rest[a:]):          # no call: parse_tool_call refuses it at its end
+                        self.ss, self._scan_tail = "none", None
+                    return out
+                b = rest.find(">", a)
                 if b < 0:
                     return out
-                name = rest[a + 10:b]
+                name = rest[a + len(FUNC_START):b]
+                tool = self.schemas.get(name)
                 self.scall = ToolCall(name=name, arguments={})
-                self.sdeclared = _tool_properties(self.schemas.get(name))
+                self.sdeclared, self.sowed = _tool_properties(tool), required_parameters(tool)
+                self.sspare = frozenset(self.sdeclared)
                 out.append(Event("tool_start", call=self.scall))
                 args("{")
                 self.sp += b + 1
@@ -423,18 +449,27 @@ class OutputParser(CodeTracker):
             elif self.ss == "between":
                 rest = self._scan_tail if self._scan_tail is not None else self.buf[self.sp:]
                 stripped = rest.lstrip()
+                if not stripped.startswith((PARAM_START, FUNC_END)):
+                    # text where a tag was left out is no argument: on to the next tag. The call's close and what
+                    # follows a call are not the scan's: call_span ends the call there
+                    m = self.tags.step.search(stripped)
+                    if m is not None and m.group() in (PARAM_START, FUNC_END):
+                        stripped = stripped[m.start():]
+                    elif m is None and not final:
+                        stripped = stripped[len(stripped) - self._hold(stripped, (PARAM_START, FUNC_END)):]
                 self.sp += len(rest) - len(stripped)
                 if self._scan_tail is not None:
                     self._scan_tail = stripped
-                if stripped.startswith("<parameter="):
+                if stripped.startswith(PARAM_START):
                     b = stripped.find(">")
                     if b < 0:
                         return out
-                    pname = stripped[11:b]
+                    pname = stripped[len(PARAM_START):b]
                     args(("" if self.sfirst else ",") + json.dumps(pname) + ":")
                     self.sfirst = False
                     self.sp += b + 1
                     self.spname = pname
+                    self.sowed, self.sspare = self.sowed - {pname.strip()}, self.sspare - {pname.strip()}
                     after_hdr = stripped[b + 1:]
                     text, null = _text_kinds(self.sdeclared.get(pname))
                     if text and not null:
@@ -443,15 +478,18 @@ class OutputParser(CodeTracker):
                         self._param_has_end = False
                         self._param_wait_tags = False
                         self._scan_tail = after_hdr
+                        self._value_check = not (self.by_id or self.tags.alone) and self.tags.news.search(after_hdr) is not None
+                        self.snext = () if self.tags.guarded else tuple(f"{PARAM_START}{n}>" for n in sorted(self.sowed))
+                        self.sheld = (PARAM_END, FUNC_END, *(() if self.by_id else (self.call_close,)), *self.snext)
                     else:
                         self.ss = "raw"
                         self._scan_tail = None
                         self._param_has_end = PARAM_END in after_hdr
                         self._param_wait_tags = False
                         self._param_tail = after_hdr[-(len(PARAM_END) - 1):]
-                elif stripped.startswith("</function>"):
+                elif stripped.startswith(FUNC_END):
                     args("}")
-                    self.sp += len("</function>")
+                    self.sp += len(FUNC_END)
                     self.ss = "done"
                     self._scan_tail = None
                     self._param_has_end = False
@@ -470,8 +508,9 @@ class OutputParser(CodeTracker):
                             rest = rest[1:]
                         self.sval_started = True
                         self.svstart = self.sp
-                    if PARAM_END not in rest:
-                        safe = len(rest) - self._hold(rest, (PARAM_END,))
+                    tagged = "<" in rest
+                    if not tagged or not self._value_check and PARAM_END not in rest and not any(tag in rest for tag in self.snext):
+                        safe = len(rest) - self._value_held(rest) if tagged else len(rest)
                         if safe > 0 and rest[safe - 1] == "\n":   # maybe the newline before </parameter>
                             safe -= 1
                         if safe > 0:
@@ -490,82 +529,92 @@ class OutputParser(CodeTracker):
                         rest = rest[1:]
                     self.sval_started = True
                     self.svstart = self.sp
-                end, wait_tags = (_param_end_info(buf[self.svstart:], final=final, name=self.spname,
-                                                  close=self.call_close, opener=self.call_open)
-                                  if PARAM_END in rest else (-1, False))
-                end = end - (self.sp - self.svstart) if end >= 0 else end
-                if end >= 0:
-                    value = rest[:end]
+                sent = self.sp - self.svstart
+                found = self._value_end(self.svstart, final, closed)
+                if found.end >= 0:
+                    value = rest[:max(found.end - sent, 0)]
                     if value.endswith("\n"):
                         value = value[:-1]
                     args(json.dumps(value)[1:-1] + '"')
-                    self.sp += end + len(PARAM_END)
+                    self.sp = self.svstart + found.next
                     self.ss = "between"
                     self._param_has_end = False
                     self._param_wait_tags = False
                     self._scan_tail = buf[self.sp:]
                     continue
-                # an undecided </parameter> is held from its start
-                safe = rest.find(PARAM_END) if end == -2 else len(rest) - self._hold(rest, (PARAM_END,))
+                safe = len(rest) - self._value_held(rest)
+                if found.end == -2 and PARAM_END in rest:
+                    safe = rest.find(PARAM_END)      # an undecided </parameter> is held from its start
+                if found.end == -2 and found.next >= 0:     # the call may be over there, or its next parameter start
+                    safe = min(safe, max(found.next - sent, 0))
+                self._value_check = self._value_check and found.end == -2
                 if safe > 0 and rest[safe - 1] == "\n":   # maybe the newline before </parameter>
                     safe -= 1
                 if safe > 0:
                     args(json.dumps(rest[:safe])[1:-1])
                     self.sp += safe
                 rem = buf[self.sp:]
-                self._param_has_end = PARAM_END in rem
-                self._param_wait_tags = bool(not final and end == -2 and wait_tags)
-                self._param_tail = rem[-(len(PARAM_END) - 1):]
+                self._hold_scan(found, rem, final)
                 self._scan_tail = None if self._param_has_end else rem
                 return out
             elif self.ss == "raw":
                 if not final and not self._param_has_end:
                     return out
                 buf = self.buf
-                rest = buf[self.sp:]
-                prop = self.sdeclared.get(self.spname)
-                keep_reopen = _may_reopen(prop, rest)
-                end, wait_tags = (_param_end_info(rest, final=final, name=self.spname if keep_reopen else None,
-                                                  close=self.call_close, opener=self.call_open)
-                                  if PARAM_END in rest else (-1, False))
-                if end < 0:
-                    if not final:
-                        if end == -1:
-                            self._param_has_end = False
-                            self._param_wait_tags = False
-                            self._param_tail = rest[-(len(PARAM_END) - 1):]
-                        elif wait_tags:
-                            self._param_wait_tags = True
-                            self._param_tail = rest[-(len(PARAM_END) - 1):]
+                found = self._value_end(self.sp, final, closed)
+                if found.end < 0:
+                    if not final and (found.end == -1 or found.wait):
+                        self._hold_scan(found, buf[self.sp:], final)
+                        self._param_has_end = found.end != -1
                     return out
-                value = rest[:end]
-                if value.startswith("\n"):
-                    value = value[1:]
-                if value.endswith("\n"):
-                    value = value[:-1]
-                args(json.dumps(_decode_param(value, self.sdeclared.get(self.spname)), ensure_ascii=False))
-                self.sp += end + len(PARAM_END)
+                args(self._raw_json(buf[self.sp:self.sp + found.end]))
+                self.sp += found.next
                 self.ss = "between"
                 self._param_has_end = False
                 self._param_wait_tags = False
                 self._scan_tail = buf[self.sp:]
             else:
-                return out
+                return out                  # done, or no call at all
+
+    def _hold_scan(self, found: ValueEnd, rest: str, final: bool) -> None:
+        """The value goes on with `rest`: what the scan waits for before it reads again."""
+        self._param_has_end = PARAM_END in rest or found.wait == "call"
+        self._param_wait_tags = bool(not final and found.wait)
+        self._param_wait_call = found.wait == "call"
+        self._param_tail = rest[-(len(PARAM_END) - 1):]
+
+    def _raw_json(self, value: str) -> str:
+        """The JSON of a value that is sent whole: read as its schema declares it."""
+        return json.dumps(_decode_param(bare_value(value), self.sdeclared.get(self.spname)), ensure_ascii=False)
 
     def _close_scan(self) -> list[Event]:
-        """Close the JSON of a streamed call that ended without a clean </function>."""
-        out = []
+        """Close the JSON of a streamed call that ended without a clean </function>; self.buf ends with its close."""
         if self.scall is None or self.ss == "done":
-            return out
+            return []
+        rest = self.buf[self.sp:len(self.buf) - len(self.call_close)]
         tail = ""
-        if self.ss == "str":
-            tail += '"'
+        if self.ss == "str":                # nothing in the call ends the value: it is the rest of it
+            tail = json.dumps(rest[:-1] if rest.endswith("\n") else rest)[1:]
         elif self.ss == "raw":
-            tail += json.dumps(self.buf[self.sp:].strip("\n"))
-        tail += "}"
-        out.append(Event("tool_args", tail, call=self.scall))
+            tail = self._raw_json(rest)
         self.ss = "done"
-        return out
+        self.sjson.append(tail + "}")
+        return [Event("tool_args", tail + "}", call=self.scall)]
+
+    def _finished_call(self, body: str) -> ToolCall:
+        """The finished call: the arguments the client was sent while it was written, else read from `body`. A
+        ValueError when it is no call."""
+        name = body.strip()[len(FUNC_START):].split(">", 1)[0]
+        call = parse_tool_call(body, self.schemas.get(name), self.tags)
+        if self.scall is not None:
+            call.id = self.scall.id
+            try:
+                sent = json.loads("".join(self.sjson))
+            except (ValueError, RecursionError):
+                return call
+            if isinstance(sent, dict):
+                call.arguments = sent
+        return call
 
     def _reasoning(self, text: str) -> Event:
         """A reasoning event for text going out; remembers its last characters for the mention check, and tracks its
@@ -621,44 +670,86 @@ class OutputParser(CodeTracker):
     def _hold(self, text: str, tags: tuple[str, ...]) -> int:
         return hold_back(text, tags)
 
-    def _call_end(self, final: bool) -> int:
-        """Where the open call's body ends in self.buf (at its close tag); -1: not yet."""
-        if self.by_id:
-            return self.buf.find(self.call_close)
-        return call_end(self.buf, final=final)
+    def _look_for_end(self, text: str) -> None:
+        """The open call's text so far: whether a tag that may end the call is in it."""
+        self._call_check = self.tags.news.search(text) is not None
+        self._call_tail = self.tags.tail(text)
 
     def _open_call(self, i: int) -> None:
         """Enter the call whose opening tag is at self.buf[i]."""
+        if not (self.think_open or self.thought_call):      # the thinking is over: its end tag ends no call any more
+            self.tags = call_tags(self.call_close, self.call_open, "", False, self.calls_guarded)
         self.buf = self.buf[i + len(self.call_open):]
         self.state = "call"
-        self._call_has_end = self.call_close in self._buf
-        self._call_check = self._call_has_end
-        self._call_tail = _tail(self._buf, self.call_close)
-        self._call_open_tail = _tail(self._buf, self.call_open)
+        self._look_for_end(self._buf)
         self._scan_tail = self._buf
+
+    def _dropped(self, final: bool) -> int | None:
+        """How much of self.buf the thinking dropped: the held call, the calls right behind it and no more, because the
+        thinking goes on after them. 0: it ends there -- `</think>` or the end of the output follows -- so they are
+        calls. None: not known yet. The token cap shows no end: what would have followed is unknown."""
+        text, at = self.buf, 0
+        while True:
+            span = call_span(text[at:], self.tags, final, self.capped, self.schemas)
+            if span is None:                                # the output ends inside a call: settled as any other cut call
+                self._call_check = self.tags.awaits_name(text)
+                return 0 if final else None
+            stop = at + span[1]
+            rest = text[stop:].lstrip()
+            if rest.startswith(self.call_open):
+                name = rest[len(self.call_open):].lstrip()
+                if name.startswith(FUNC_START):
+                    at = len(text) - len(rest) + len(self.call_open)
+                    continue
+                if FUNC_START.startswith(name):
+                    return 0 if final else None
+            if rest.startswith(self.think_close) or final and not rest and not self.capped:
+                return 0
+            if not final and (self.think_close.startswith(rest) or self.call_open.startswith(rest)):
+                return None
+            return stop
+
+    def _settle_thought(self, final: bool) -> list[Event] | None:
+        """Go on with the held call as a call, or as the thinking's text; None while that is not known."""
+        stop = self._dropped(final)
+        if stop is None:
+            return None
+        self.thought_call = False
+        if not stop:
+            self.think_open = True
+            self._reset_track()
+            self._look_for_end(self.buf)
+            self._scan_tail = None
+            return []
+        text = self.call_open + self.buf[:stop]
+        self.state, self.buf = "content" if self.think_open else "reasoning", self.buf[stop:]
+        self._reset_scan()
+        # code the call's values hold is not the thinking's own: only the call's last line stands before what follows
+        self._track(self.call_close)
+        self.rtail = (self.rtail + text)[-THINK_QUOTE_WINDOW:]
+        return [Event("reasoning", text)]
+
+    def end_turn(self) -> list[Event]:
+        """The model ended its turn. A held call the thinking dropped goes out as text here, before finish(), so that the
+        server can close the thinking for an answer; everything else waits for finish()."""
+        return self.feed("", final=True) if self.thought_call and self._dropped(True) else []
 
     def feed(self, delta: str, *, final: bool = False) -> list[Event]:
         if self.state == "call":
             if delta:
-                chunk_end = self._call_tail + delta
-                got_call_end = self.call_close in chunk_end
-                if got_call_end:
-                    self._call_has_end = True
-                    self._call_check = True
-                self._call_tail = _tail(chunk_end, self.call_close)
-                chunk_open = self._call_open_tail + delta
-                got_call_start = self.call_open in chunk_open
-                if self._call_has_end and got_call_start:
-                    self._call_check = True
-                self._call_open_tail = _tail(chunk_open, self.call_open)
+                chunk = self._call_tail + delta
+                news = self.tags.news.search(chunk) is not None
+                self._call_check = self._call_check or news
+                self._call_tail = self.tags.tail(chunk)
+                self._value_check = self._value_check or news and not (self.by_id or self.tags.alone)
                 self._call_parts.append(delta)
-                if self.stream_tools:
+                if self.stream_tools and not self.thought_call:
                     if self._param_wait_tags:
-                        pchunk = self._param_tail + delta
-                        got_param_end = PARAM_END in pchunk
-                        self._param_tail = pchunk[-(len(PARAM_END) - 1):]
-                        if got_param_end or got_call_end or got_call_start:
-                            self._param_wait_tags = False
+                        if not self._param_wait_call:
+                            pchunk = self._param_tail + delta
+                            self._param_tail = pchunk[-(len(PARAM_END) - 1):]
+                            if news or PARAM_END in pchunk:
+                                self._param_wait_tags = False
                     elif self.ss == "raw":
                         if not self._param_has_end:
                             pchunk = self._param_tail + delta
@@ -667,9 +758,7 @@ class OutputParser(CodeTracker):
                             self._param_tail = pchunk[-(len(PARAM_END) - 1):]
                     elif self._scan_tail is not None:
                         self._scan_tail += delta
-                if not self.stream_tools and not final and not self._call_check:
-                    return []
-            elif not self.stream_tools and not final and not self._call_check:
+            if (self.thought_call or not self.stream_tools) and not final and not self._call_check:
                 return []
         else:
             if self._call_parts:
@@ -704,8 +793,10 @@ class OutputParser(CodeTracker):
                         continue
                     if c:
                         out.append(self._reasoning(self.buf[:c]))
-                    self.state, self.lead, self.think_open = "content", False, True
-                    self._reset_track()
+                    self.lead, self.thought_call = False, self.hold_thought_calls
+                    if not self.thought_call:
+                        self.think_open = True
+                        self._reset_track()
                     self._open_call(c)
                     continue
                 if i < 0:
@@ -775,38 +866,32 @@ class OutputParser(CodeTracker):
                 if i and (self.buf[:i].strip() or not self.trim_newlines):
                     out.append(Event("content", self._track(self.buf[:i].rstrip("\n") if self.trim_newlines else self.buf[:i])))
                 self._open_call(i)
-            else:
-                i = self._call_end(final) if self._call_has_end and (final or self._call_check) else -1
-                if i < 0 and not final:
-                    self._call_check = False
-                if self.stream_tools:
-                    if i >= 0:
-                        # scan only the call, closed: its </tool_call> tells a quoted close inside a value
-                        whole = self.buf
-                        self._buf = whole[:i + len(self.call_close)]
-                        self._scan_tail = None
-                        self._param_has_end = True
-                        self._param_wait_tags = False
-                        out += self._scan(final=True)
-                        out += self._close_scan()
-                        self._buf = whole
-                    else:
-                        out += self._scan(final=final)
-                if i < 0:
+            elif self.thought_call:
+                settled = self._settle_thought(final)
+                if settled is None:
                     return out
-                body = self.buf[:i]
-                self._buf = self._buf[i + len(self.call_close):]
-                name = body.strip()[len("<function="):].split(">", 1)[0]
+                out += settled
+            else:
+                span = call_span(self.buf, self.tags, final, self.capped, self.schemas) if final or self._call_check else None
+                if span is None:
+                    if not final:               # look again at the next tag, or at once where a tag is still arriving
+                        self._call_check = self._call_check and self.tags.awaits_name(self.buf)
+                    if self.stream_tools:
+                        out += self._scan(final=final)
+                    return out
+                whole, (end, after) = self.buf, span
+                body = whole[:end]
+                if self.stream_tools:
+                    # scan only the call, closed: its </tool_call> tells a quoted close inside a value
+                    self._buf = body + self.call_close
+                    self._scan_tail = None
+                    out += self._scan(final=True, closed=True)
+                    out += self._close_scan()
+                self._buf = whole[after:]
                 try:
-                    call = parse_tool_call(body, self.schemas.get(name), self.call_close, self.call_open)
+                    out.append(Event("tool_call", call=self._finished_call(body)))
                 except ValueError:
-                    out.append(Event("reasoning" if self.think_open else "content", self.call_open + body + self.call_close))
-                    self._reset_scan()
-                    self.state, self.lead = "content", True
-                    continue
-                if self.scall is not None:
-                    call.id = self.scall.id
-                out.append(Event("tool_call", call=call))
+                    out.append(Event("reasoning" if self.think_open else "content", self.call_open + whole[:after]))
                 self._reset_scan()
                 self.state, self.lead = "content", True
 
@@ -814,20 +899,9 @@ class OutputParser(CodeTracker):
         """End of generation: flush what is held (an unterminated call becomes content; an announced one is left
         unfinished with no "tool_call").  `capped`: the token cap ended the output, so an unterminated call is cut,
         not text, and is dropped as the other dialects' parsers drop one."""
+        self.capped = capped
         out = self.feed("", final=True)
-        if self.state == "call" and self.stream_tools and self.scall is not None:
-            if self.ss == "done":               # only </tool_call> is missing
-                try:
-                    call = parse_tool_call(self.buf, self.schemas.get(self.scall.name), self.call_close,
-                                           self.call_open)
-                    call.id = self.scall.id
-                except ValueError:
-                    call = self.scall
-                out.append(Event("tool_call", call=call))
-            self.buf = ""
-            self._reset_scan()
-            return out
-        if self.state == "call" and capped:
+        if self.state == "call" and (capped or self.stream_tools and self.scall is not None):
             self.buf, self.state = "", "content"
             self._reset_scan()
             return out
