@@ -102,6 +102,10 @@ check that both pages still render.
   the thinking or of the reply follows, with nothing but more calls between. If the model goes on thinking instead ("no, I ask first"),
   the call was only considered and stays part of the thinking. So such a call arrives in one piece when the thinking ends, not word by
   word; calls after the thinking are streamed while they are written. A call at which the token limit ends the thinking is not sent.
+- While the model writes a tool call, its arguments are held to the tool's schema ([`grammar`](configuration/index.md), on by
+  default). The required parameters of a call, and the required keys of a JSON object in it, come in any order, up to six in
+  one place. With seven or more the model has to write them in the order the schema lists them under `properties`. A model
+  that begins with a later one can then write on until the token limit, so keep the required list at six or less where you can.
 - A `json_schema` response format holds the answer to the schema's form, and the model reads the schema too, so that a field's
   description, unit or format counts. Mistral 5 and Muse Glimmer state it where their templates put it; for Qwen4, Cascade-3
   and Qwen3.8-27B, whose templates have no place for it, the server ends the system message with one line that holds it. It is part of the
