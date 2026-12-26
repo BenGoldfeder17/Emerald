@@ -243,12 +243,14 @@ function Test-ServerReads {   # the server's own reader accepts the file, each e
         return $ok
     } finally { Pop-Location; $ErrorActionPreference = "Stop" }
 }
+$script:scripts = [Management.Automation.Language.Parser]::ParseFile((Join-Path (Split-Path -Parent $PSScriptRoot) "common.ps1"), [ref]$null, [ref]$null)
+. ([scriptblock]::Create($script:scripts.Find({ param($x) $x -is [Management.Automation.Language.FunctionDefinitionAst] -and $x.Name -eq "Remove-Held" }, $true).Extent.Text))
 function Remove-Menu {
     if (Test-Path -LiteralPath $menuDir) {
         foreach ($n in "Start Emerald", "Stop Emerald", "Start DeskDive", "Uninstall Emerald") {
-            $l = Join-Path $menuDir "$n.lnk"; if (Test-Path -LiteralPath $l) { Remove-Item -LiteralPath $l -Force }
+            if ($why = Remove-Held (Join-Path $menuDir "$n.lnk")) { throw "'$n' in the test's Start Menu cannot be deleted: $why" }
         }
-        if (@(Get-ChildItem -LiteralPath $menuDir -Force).Count -eq 0) { Remove-Item -LiteralPath $menuDir -Force }
+        if (@(Get-ChildItem -LiteralPath $menuDir -Force).Count -eq 0) { $null = Remove-Held $menuDir }
     }
 }
 function Reset-Tree {   # back to a fresh unzip that already has its Python environment
@@ -933,6 +935,7 @@ Scenario "small-ones" {
 . (Join-Path $PSScriptRoot "scenarios-resume.ps1")
 . (Join-Path $PSScriptRoot "scenarios-helper.ps1")
 . (Join-Path $PSScriptRoot "scenarios-pictures.ps1")
+. (Join-Path $PSScriptRoot "scenarios-held.ps1")
 
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"

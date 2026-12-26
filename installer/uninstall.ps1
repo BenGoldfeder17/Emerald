@@ -70,10 +70,9 @@ function Remove-Safe([string]$Path, [string]$Base, [switch]$Recurse) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
     Assert-Inside $Path $Base
     if ($DryRun) { Say-Dry "delete $Path"; return }
-    try {
-        if ($Recurse) { Remove-Item -LiteralPath $Path -Recurse -Force } else { Remove-Item -LiteralPath $Path -Force }
-        Say-Ok "removed $Path"
-    } catch { Say-Warn "could not remove all of $Path ($($_.Exception.Message)) A program is still using it: close it and delete the rest by hand, or run this again." }
+    $why = Remove-Held $Path -Recurse:$Recurse
+    if (-not $why) { Say-Ok "removed $Path" }
+    else { Say-Warn "could not remove all of $Path ($why) A program is still using it: close it and delete the rest by hand, or run this again." }
 }
 
 # Only this folder's shortcuts, and dead ones: their script is gone, because that folder was moved or deleted.
@@ -91,8 +90,7 @@ if ((Test-Path -LiteralPath $menuDir) -and -not $DryRun) {
     $rest = @(Get-ChildItem -LiteralPath $menuDir -Force)
     if ($rest.Count -eq 0) {
         Assert-Inside $menuDir ([Environment]::GetFolderPath("Programs"))
-        Remove-Item -LiteralPath $menuDir -Force
-        Say-Ok "removed folder $menuDir"
+        if ($why = Remove-Held $menuDir) { Say-Warn "could not remove the empty folder $menuDir ($why)" } else { Say-Ok "removed folder $menuDir" }
     } elseif (@($rest | Where-Object { $_.Name -notin $script:left }).Count -gt 0) {
         Say-Warn "left $menuDir because it holds other files"
     }

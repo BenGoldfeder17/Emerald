@@ -901,10 +901,26 @@ function Get-StateInfo {
     return $null
 }
 
+# Deletes a file or an empty folder (-Recurse: with all in it) that somebody else may hold open for a moment, as Windows does
+# with a new shortcut, or may delete at the same time, as Emerald's other window does with the pid file. Tries for $Seconds and
+# never stops the script: returns "" when it is gone, else why it is not.
+function Remove-Held([string]$Path, [switch]$Recurse, [double]$Seconds = 3) {
+    $until = [DateTime]::UtcNow.AddSeconds($Seconds); $why = ""
+    while (Test-Path -LiteralPath $Path) {
+        try {
+            if ($Recurse -or -not [IO.Directory]::Exists($Path)) { Remove-Item -LiteralPath $Path -Recurse:$Recurse -Force -ErrorAction Stop } else { [IO.Directory]::Delete($Path) }
+        } catch { $why = $_.Exception.Message }
+        if (-not (Test-Path -LiteralPath $Path)) { break }
+        if ([DateTime]::UtcNow -ge $until) { return $(if ($why) { $why } else { "It is still there." }) }
+        Start-Sleep -Milliseconds 200
+    }
+    return ""
+}
+
 # Returns the running server's process when the pid file names a live basalt.exe from THIS folder, else $null.
 function Get-OurServer {
     if (-not (Test-Path -LiteralPath $script:PidFile)) { return $null }
-    $txt = (Get-Content -LiteralPath $script:PidFile -Raw).Trim()
+    try { $txt = [IO.File]::ReadAllText($script:PidFile).Trim() } catch { return $null }      # deleted meanwhile
     $bits = $txt -split '\|'
     if ($bits.Count -lt 2) { return $null }
     $p = Get-Process -Id ([int]$bits[0]) -ErrorAction SilentlyContinue
@@ -929,6 +945,7 @@ function Remove-OldPictures([double]$WaitSeconds = 0, [switch]$DryRun) {
     try {
         # the first of these that is there is the server's (Python's order)
         $temp = @($env:TMPDIR, $env:TEMP, $env:TMP, [IO.Path]::GetTempPath()) | Where-Object { $_ -and [IO.Directory]::Exists($_) } | Select-Object -First 1
+        $temp = [IO.Path]::GetFullPath($temp)      # with backslashes, as the names below have them
         $until = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
         foreach ($d in [IO.Directory]::GetDirectories($temp, "basalt-vision-*")) {
             if ([IO.Path]::GetFileName($d) -cnotmatch '\Abasalt-vision-[a-z0-9_]{8}\z') { continue }

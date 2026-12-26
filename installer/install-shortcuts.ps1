@@ -167,7 +167,9 @@ function Install-Shortcuts($Record) {
     if (-not $enableDeskDive) {
         $p = Join-Path $menuDir "Start DeskDive.lnk"
         if ((Test-Lnk $p @{ Script = "start-deskdive.ps1" }) -or (Get-LnkOwner $p).Kind -eq "gone") {      # or a dead one, of a version that was deleted
-            if ($DryRun) { Say-Dry "remove the shortcut 'Start DeskDive'" } else { Remove-Item -LiteralPath $p -Force; Say-Ok "removed 'Start DeskDive' (DeskDive is off)" }
+            if ($DryRun) { Say-Dry "remove the shortcut 'Start DeskDive'" }
+            elseif ($why = Remove-Held $p) { Say-Warn "'Start DeskDive' could not be removed from the Start Menu ($why) Delete $p by hand, or run this again." }
+            else { Say-Ok "removed 'Start DeskDive' (DeskDive is off)" }
         }
     }
     Set-Autostart (Get-Autostart) $defs[0]

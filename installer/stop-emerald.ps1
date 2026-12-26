@@ -13,7 +13,7 @@ if (-not (Test-Path -LiteralPath $script:PidFile)) {
 $p = Get-OurServer
 if ($p -eq $null) {
     Write-Host "The recorded server is not running any more. Removing the stale pid file."
-    Remove-Item -LiteralPath $script:PidFile -Force
+    $null = Remove-Held $script:PidFile
     $pictures = Remove-OldPictures; if ($pictures) { Write-Host "Removed $pictures." }
     Finish 0
 }
@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Force $script:StateDir | Out-Null
 & taskkill.exe /PID $p.Id /T /F | Out-Null
 if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) { Write-Host "Could not stop it." -ForegroundColor Red; Finish 1 }
 for ($i = 0; $i -lt 30; $i++) { if (-not (Get-Process -Id $p.Id -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 }
-if (Test-Path -LiteralPath $script:PidFile) { Remove-Item -LiteralPath $script:PidFile -Force }
+$null = Remove-Held $script:PidFile      # the server's window does so at the same moment
 # ended at once, it could not delete them itself
 $pictures = Remove-OldPictures 3; if ($pictures) { Write-Host "Removed $pictures." }
 Write-Host "Emerald stopped."

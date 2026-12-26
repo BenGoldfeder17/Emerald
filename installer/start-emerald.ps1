@@ -15,9 +15,9 @@ if ($running -ne $null) {
     Start-Sleep -Seconds 4
     exit 0
 }
-if (Test-Path -LiteralPath $script:PidFile) { Remove-Item -LiteralPath $script:PidFile -Force }   # stale
+$null = Remove-Held $script:PidFile   # stale
 $stopFile = Join-Path $script:StateDir "stop.requested"
-if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile -Force }   # stale
+$null = Remove-Held $stopFile   # stale
 
 $problem = $null
 if (-not (Test-Path -LiteralPath $exe)) { $problem = "bin\basalt.exe is missing." }
@@ -53,11 +53,11 @@ New-Item -ItemType Directory -Force $script:StateDir | Out-Null
 [IO.File]::WriteAllText($script:PidFile, ("{0}|{1}" -f $p.Id, $p.StartTime.ToFileTimeUtc()))
 try { $p.WaitForExit() } finally {
     if (-not $p.HasExited) { try { Stop-Process -Id $p.Id -Force } catch { } }
-    if (Test-Path -LiteralPath $script:PidFile) { Remove-Item -LiteralPath $script:PidFile -Force }
+    $null = Remove-Held $script:PidFile      # Stop Emerald does so at the same moment
     $pictures = Remove-OldPictures 3; if ($pictures) { Write-Host "Removed $pictures." }
 }
 $asked = Test-Path -LiteralPath $stopFile
-if ($asked) { Remove-Item -LiteralPath $stopFile -Force }
+$null = Remove-Held $stopFile
 if ($asked) { Write-Host "Emerald stopped." } else { Write-Host "Emerald stopped (exit code $($p.ExitCode))." }
 if ($p.ExitCode -ne 0 -and -not $asked) {
     if (Test-Refused $null $p.ExitCode) { Write-Host (Get-RefusalAdvice (Get-SmartAppControl)) }
