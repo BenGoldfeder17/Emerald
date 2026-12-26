@@ -96,10 +96,12 @@ def test_both_pages_say_the_same_about_chats_that_are_read_again():
 
 
 def test_the_update_into_a_new_folder_says_what_stays_behind():
-    # -Source brings packs only: neither the choices made in the old folder nor the models that are not picked again
+    # -Source brings packs only. The settings come along with the old file, copied before the installer runs; without it they are chosen
+    # again. The models that are not picked again stay in the old folder
     for name in ("README.md", "installer/INSTALL.txt", "site/install/index.html"):
-        text = re.sub(r"\s+", " ", (ROOT / name).read_text(encoding="utf-8"))
-        assert re.search(r"does not know what you chose in the old.{0,60}If you had the 1M context.{0,300}Change them\?", text), name
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>|[`*]", "", (ROOT / name).read_text(encoding="utf-8")))
+        assert re.search(r"[Cc]opy basalt_config\.json, and deskdive\.toml if there is one, from the old folder into the new one", text), name
+        assert re.search(r"Change them\?.{0,80}1M context.{0,120}idle time again", text), name
         assert re.search(r"Models (?:that )?you did not choose in the new version are only in the old folder and are deleted with it", text), name
 
 

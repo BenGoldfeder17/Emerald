@@ -27,7 +27,9 @@ after `0.11.0`). It is a repair version of 1.3.0. It has no new functions, and n
 page were measured with 1.3.0. What it repairs ([details](#repairs-131)):
 
 - **Chats no longer get stuck.** One message that was too long, half an emoji or thousands of brackets made every later message of a chat
-  fail. A chat that is stuck already goes on after you reload the page.
+  fail. A chat that is stuck already goes on after you reload the page. And after a crash of the engine the server no longer stands still.
+- **An idle laptop no longer writes to its SSD without need.** Long idle chats that did not all fit the disk cache were written again and
+  again until the next request.
 - **More tool calls arrive whole.** When a model leaves out a tag, stray lines end up in a written file [in fewer cases](docs/known-issues.md#tool-tags-in-files).
   A broken call no longer ends in an empty reply, and Cascade-3 no longer sends a call that it decided against while thinking.
 - **Your log and requests stay private.** When Emerald is open to your network without an API key, other devices can no longer read the
@@ -259,12 +261,15 @@ it stopped. When a sign-in page of the network answers instead of a file, the in
 a setting you changed by hand in `basalt_config.json` or `deskdive.toml` stays as you set it; the file it replaces is kept as
 `<name>.bak-<time>`. **To update**, stop Emerald, unzip the new version into a new folder and bring your packs along (`-Source <old folder>\models -Link`, below),
 or unzip it over the old folder and run the installer, which puts your models back into the configuration. Unzipping over it replaces
-`basalt_config.json`: copy that file first if you changed it by hand. The settings of 1.2.0 that the installer puts
-back keep an idle model loaded, so it asks once after how many minutes to unload it (Enter: 30, 0: never).
+`basalt_config.json`: if you changed it by hand, copy it first and put your copy back **before** you run the installer. After it, the
+settings that are new in this version would count as taken out by you; if the installer has already run, make your changes again in the
+new file instead. The settings of 1.2.0 that the installer puts back keep an idle model loaded, so it asks once after how many minutes to
+unload it (Enter: 30, 0: never).
 
-**In a new folder the installer does not know what you chose in the old one.** If you had the 1M context, image input for Muse or Mistral 5,
-video, another size of the conversation cache or another idle time, answer `y` at "Change them?" under "Advanced settings" and choose it
-again. Without that a chat of more than 262,144 tokens no longer fits.
+**In a new folder the installer does not know what you chose in the old one.** Copy `basalt_config.json`, and `deskdive.toml` if there is
+one, from the old folder into the new one **before** you run it. Or answer `y` at "Change them?" under "Advanced settings" and choose the
+1M context, image input for Muse or Mistral 5, video, the size of the conversation cache and the idle time again. Without one of the two a
+chat of more than 262,144 tokens no longer fits.
 
 **After an update into a new folder** the Start Menu belongs to the new version. If the old one started with Windows, the new one does as
 soon as it has a model and its checks pass. When the new version works, delete the old folder in File Explorer; linked packs stay in the
@@ -596,7 +601,8 @@ have what is left of them.
 - Half of an emoji, which programs leave when they cut a text by its length, is read as the replacement character. Thousands of opening
   brackets in a message no longer close the connection without an answer.
 - Several open tabs of the page no longer block each other: a hidden tab lets go of its connections after three seconds.
-- After a crash of the engine, a request from before it can no longer stop or mix up a new one.
+- After a crash of the engine with several requests under way, the whole server could stand still until it was restarted. It goes on now,
+  and a request from before the crash can no longer stop or mix up a new one.
 
 **Tool calls**
 - Qwen4 and Cascade-3: a call in which the model left out a tag has the same arguments streamed and in one piece, and more often the right ones.
@@ -636,6 +642,9 @@ have what is left of them.
   the next question, the start of the model included. It needs [enough free RAM](docs/known-issues.md#long-chat-save), and up to 16 GiB on
   the disk. On laptops with a large GPU share or much RAM the same was repaired for Qwen4, tested with
   small programs only; we have no such laptop.
+- Idle chats that together were larger than the disk cache pushed each other out of it and were written again, in turn, until the next
+  request. In a test with little free RAM 1.3.0 wrote two chats 36 times, 17.9 GiB. Each is written once after its turn now, and the
+  chat used last stays, also when the model is unloaded. A chat whose checkpoint had found no memory was written again and again too.
 - Two Emerald servers that share a folder of saved chats no longer disturb each other. A test with two programs gave 3 damaged chats
   in 895 loads before, and none in 1,276 now.
 
@@ -660,6 +669,7 @@ have what is left of them.
 - If the old version started with Windows, the new one in another folder takes that over. Before, the old one went on starting at sign-in
   while the installer said that Emerald does not start with Windows.
 - The uninstaller names its folder in every question and leaves the shortcuts of an Emerald in another folder.
+- Stop Emerald no longer ends with a red error. In about half of our stops it did, although it had stopped the server.
 - A sign-in page of a hotel or guest network no longer spoils a download that is half done.
 - Unzipped over a folder of 1.2.0, the installer asks once whether an idle model may be unloaded.
 - An `ALL_PROXY` or `HTTP_PROXY` it cannot use no longer switches off the sign-in at a good `HTTPS_PROXY`. When a certificate is not trusted,
