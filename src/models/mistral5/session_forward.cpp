@@ -57,6 +57,10 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
     const int64_t keys = keys_of(pos0 + rows - 1);
     lookups_ += (int64_t) rows * g_.n_used * g_.n_moe;
     bool ok = true;
+    const auto run = [&] {
+        embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+        body(w_, rows, head, keys, true, -1, vhead);
+    };
     try {
         const bk::PdlScope pdl(true, true);   // the window's kernels launch in the shadow of the ones before them
         if (embeds) {
@@ -64,12 +68,11 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
             body(w_, rows, head, keys, true, -1, vhead);
         } else {
             const uint64_t key = single_window_graph_key(keys, ex->all_on_card(), head, rows, vhead, adapted_);
-            auto it = graphs_.find(key);
-            if (it != graphs_.end()) {
-                ok = it->second.launch(stream_, err);
+            cudaError_t refused = cudaSuccess;   // why a graph's step did not run
+            if (auto it = graphs_.find(key); it != graphs_.end()) {
+                ok = it->second.launch(stream_, err, &refused);
             } else if (direct_.insert(key).second || nocapture_.count(key) != 0) {   // a shape's first window runs direct, as does one whose graph found no device memory
-                embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
-                body(w_, rows, head, keys, true, -1, vhead);
+                run();
             } else {
                 // Keep only the active keys bucket's captured graphs so dead past buckets never pin VRAM.
                 bool stale_bucket = false;
@@ -79,23 +82,23 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
                 core::CapturedGraph gr;
                 ok = gr.begin(stream_, err);
                 if (ok) {
-                    embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
-                    body(w_, rows, head, keys, true, -1, vhead);
-                    using Priority = core::CapturedGraph::Priority;
-                    ok = gr.end(stream_, err, Priority::Captured) && gr.launch(stream_, err);
+                    run();
+                    ok = gr.end(stream_, err, core::CapturedGraph::Priority::Captured);
                 }
-                if (ok) {
-                    graphs_.emplace(key, std::move(gr));
-                } else if (gr.status() == cudaErrorMemoryAllocation) {   // the graph found no device memory and nothing ran: run the window direct
-                    (void) cudaGetLastError();
-                    err.clear();
-                    (void) cudaStreamSynchronize(stream_);
-                    evict_graphs();
-                    nocapture_.insert(key);
-                    embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
-                    body(w_, rows, head, keys, true, -1, vhead);
-                    ok = true;
-                }
+                if (!ok) refused = gr.status();
+                else if ((ok = gr.launch(stream_, err, &refused))) graphs_.emplace(key, std::move(gr));
+            }
+            if (!ok && core::graph_without_memory(refused, stream_, "mistral5: a window of " + std::to_string(rows) + " rows", err)) {
+                // nothing of it ran (a window of one row updates the kept state in place: twice would be wrong). The kept
+                // graphs give their memory back; the shapes that found none stay without, or a full card would try them
+                // again at every step (evict_graphs forgets them)
+                std::set<uint64_t> without = std::move(nocapture_), drafts = std::move(ds_nocapture_);
+                without.insert(key);
+                evict_graphs();
+                nocapture_ = std::move(without);
+                ds_nocapture_ = std::move(drafts);
+                run();
+                ok = true;
             }
         }
     } catch (const std::exception& e) {

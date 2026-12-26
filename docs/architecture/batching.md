@@ -47,6 +47,13 @@ Positions and tokens are staged on the card per row, so a captured graph replays
 (which rows belong to which session, and each session's cache addresses) is fixed per composition: the sessions and their
 row counts. A model captures one graph per composition and keeps the most recently used ones: 16 a slot of the start, up to 128 (`BatchShared::graph_cap`), which is what a start that charges for the graphs sets aside.
 
+A graph only saves time. When the card has no memory for one, at the end of its capture or at a launch, nothing of it ran:
+the window runs direct, once, and its composition goes on without a graph. The log says so (`the GPU has no memory for the
+graph`). Mistral 5, Muse Glimmer 1.5 and Cascade-3 do the same for a session's own windows and drafts
+(`core::graph_without_memory`), until the slot's graphs are dropped or, on Mistral 5, a new conversation starts. A test
+build (`-DBASALT_TEST_INJECTION=ON`) refuses every E-th capture and every L-th launch when the environment holds
+`BASALT_TEST_GRAPH_NO_MEMORY=E,L`.
+
 ### Scheduling slots x draft rows
 
 The shared engine schedules; a model only states its cap and its most slots (`ModelAdapter::max_slots`, the segments of one

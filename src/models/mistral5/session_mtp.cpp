@@ -214,10 +214,11 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     const uint64_t key = draft_graph_key(keys, n, m_.experts()->draft_ram_step0());
     try {
         const bk::PdlScope pdl(true, true);
-        auto it = ds_.graphs.find(key);
-        if (it != ds_.graphs.end()) {
-            if (!it->second.launch(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
-        } else if (ds_.direct.insert(key).second) {
+        bool ok = true;
+        cudaError_t refused = cudaSuccess;   // why a graph's step did not run
+        if (auto it = ds_.graphs.find(key); it != ds_.graphs.end()) {
+            ok = it->second.launch(stream_, err, &refused);
+        } else if (ds_.direct.insert(key).second || ds_nocapture_.count(key) != 0) {
             draft_chain(n, keys);
         } else {
             bool stale_bucket = false;
@@ -225,10 +226,21 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
                 if (draft_graph_keys(kv.first) != keys) { stale_bucket = true; break; }
             if (stale_bucket && cudaStreamSynchronize(stream_) == cudaSuccess) evict_graphs(keys);
             core::CapturedGraph gr;
-            if (!gr.begin(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
+            ok = gr.begin(stream_, err);
+            if (ok) {
+                draft_chain(n, keys);
+                ok = gr.end(stream_, err);
+            }
+            if (!ok) refused = gr.status();
+            else if ((ok = gr.launch(stream_, err, &refused))) ds_.graphs.emplace(key, std::move(gr));
+        }
+        if (!ok) {
+            if (!core::graph_without_memory(refused, stream_, "mistral5: a chain of " + std::to_string(n) + " drafts", err))
+                return {model::Status::Error, "mistral5: the drafter: " + err};
+            // the window's graphs stay: if each dropped the other's, a full card would capture again at every step
+            ds_.graphs.erase(key);
+            ds_nocapture_.insert(key);
             draft_chain(n, keys);
-            if (!gr.end(stream_, err) || !gr.launch(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
-            ds_.graphs.emplace(key, std::move(gr));
         }
     } catch (const std::exception& e) {
         return {model::Status::Error, std::string("mistral5: the drafter: ") + e.what()};

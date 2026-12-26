@@ -63,7 +63,8 @@ void disable_sharing(const char* why) {
 }
 
 // What a share asks of the driver, tried once on a page of its own before any conversation depends on it: one page under
-// two addresses, read-only under both, and writable under the first again. Without memory for the page nothing is decided.
+// two addresses, read-only under both, and writable under the first again. Without memory for the page nothing is decided,
+// also when the driver says so only at the page's first access.
 void prove_sharing(uint64_t gran) {
     if (!g_sharing.load() || g_sharing_proved.load()) return;
     bool oom = false;
@@ -79,10 +80,11 @@ void prove_sharing(uint64_t gran) {
                    cudaMemcpy(&ends[1], b + gran - 1, 1, cudaMemcpyDeviceToHost) == cudaSuccess && ends[0] == value && ends[1] == value;
         };
         const char* why = nullptr;
+        oom = false;
         const bool on_a = vmm::map_only(a, gran, h), on_b = on_a && vmm::map_only(b, gran, h);
         if (!on_b) why = "the driver does not map a page a second time";
-        else if (!vmm::set_access(a, gran, false) || !vmm::set_access(b, gran, true) || !holds(0x5a))
-            why = "the driver does not make a shared page read-only";
+        else if (!vmm::set_access(a, gran, false, &oom) || !vmm::set_access(b, gran, true) || !holds(0x5a))
+            why = oom ? nullptr : "the driver does not make a shared page read-only";
         else if (!vmm::set_access(a, gran, true)) why = "the driver does not make a page in use read-only";
         else if (!vmm::set_access(a, gran, false) || !holds(0xa5)) why = "the driver does not make a read-only page writable again";
         (void) cudaGetLastError();
@@ -92,6 +94,7 @@ void prove_sharing(uint64_t gran) {
         if (off_b) (void) vmm::release_range(b, gran);
         if (why == nullptr && (!off_a || !off_b)) why = "the driver kept a shared page mapped";
         if (why != nullptr) disable_sharing(why);
+        else if (oom) g_sharing_proved.store(false);   // the next open tries again
     } else {
         if (a != nullptr) (void) vmm::release_range(a, gran);
         if (b != nullptr) (void) vmm::release_range(b, gran);
@@ -301,11 +304,13 @@ bool ElasticArray::ensure_extents(uint64_t n, uint64_t keep_free, std::string& e
         extents_.push_back({start + done, chunk, std::move(p), false});
         done += chunk;
     }
-    if (!host_vmm_ && !vmm::set_access(base_ + start, n, false)) {
+    if (bool oom = false; !host_vmm_ && !vmm::set_access(base_ + start, n, false, &oom)) {
         undo();
-        unusable_ = true;
-        release_mappings();
-        err = "the array's new backing access could not be set";
+        // the device lacks the memory: the new pages are gone again, as when `create` says so, and a later grow may fit
+        out_of_memory_ = oom && !unusable_;
+        if (!oom) unusable_ = true;
+        if (unusable_) release_mappings();
+        err = out_of_memory_ ? "out of device memory for the array" : "the array's new backing access could not be set";
         return false;
     }
     bool idle = false;
@@ -571,7 +576,8 @@ bool ElasticArray::privatize_from(uint64_t offset, uint64_t keep_free, std::stri
             return false;
         }
         // Copy the whole granule, including live cells before an unaligned rewind.
-        const bool writable = vmm::set_access(tmp_va, gran_, false);
+        bool oom = false;
+        const bool writable = vmm::set_access(tmp_va, gran_, false, &oom);
         const bool copied = writable && cudaMemcpyAsync(tmp_va, base_ + e.off, (size_t) gran_, cudaMemcpyDeviceToDevice,
                                                         (cudaStream_t) stream) == cudaSuccess;
         if ((writable && cudaStreamSynchronize((cudaStream_t) stream) != cudaSuccess) || !vmm::unmap_only(tmp_va, gran_)) {
@@ -583,7 +589,8 @@ bool ElasticArray::privatize_from(uint64_t offset, uint64_t keep_free, std::stri
             return false;
         }
         if (!copied) {
-            err = "cannot initialize copy-on-write page";
+            out_of_memory_ = oom;   // the shared page is still mapped: a later try may fit
+            err = oom ? "out of device memory for copy-on-write page" : "cannot initialize copy-on-write page";
             return false;
         }
         if (!vmm::unmap_only(base_ + e.off, gran_)) {

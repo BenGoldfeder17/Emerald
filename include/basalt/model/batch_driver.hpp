@@ -129,7 +129,15 @@ public:
                 return {Status::Error, who + ": " + err};
             }
         } else if (core::CapturedGraph* g = sh.graphs.find(key)) {
-            if (!g->launch(st, err)) return {Status::Error, who + ": " + err};
+            cudaError_t launched = cudaSuccess;
+            if (!g->launch(st, err, &launched)) {   // without memory for its launch nothing of it ran: the window runs direct
+                if (!core::graph_without_memory(launched, st, who + ": a window of " + std::to_string(w.rows) + " rows for " + std::to_string(n) + " replies", err))
+                    return {Status::Error, who + ": " + err};
+                sh.graphs.erase(key);
+                if (uint8_t* seen = sh.seen.find(key)) *seen = BatchShared::kGraphless;
+                else sh.seen.insert(std::move(key), uint8_t(BatchShared::kGraphless));
+                if (!batch_forward(v, err)) return {Status::Error, who + ": " + err};
+            }
         } else if (uint8_t* seen = sh.seen.find(key); seen == nullptr) {
             sh.seen.insert(std::move(key), uint8_t(BatchShared::kSeenOnce));
             if (!batch_forward(v, err)) return {Status::Error, who + ": " + err};

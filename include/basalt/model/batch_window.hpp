@@ -114,6 +114,10 @@ public:
         cap_ = cap;
         while (entries_.size() > cap_ && evict_oldest()) {}
     }
+    /// The entry of `key` goes, if there is one.
+    void erase(const Key& key) {
+        std::erase_if(entries_, [&](const Entry& e) { return e.key == key; });
+    }
     /// Every entry goes (a session whose conversation left: its graphs' memory with it).
     void clear() { entries_.clear(); }
 

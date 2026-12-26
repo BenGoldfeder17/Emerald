@@ -230,6 +230,7 @@ model::Result Session::kv_back(int64_t positions) {
 void Session::clear_graphs() {
     graphs_.clear();
     direct_.clear();
+    nocapture_.clear();
     split_graphs_.clear();
 }
 

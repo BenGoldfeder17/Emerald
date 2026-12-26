@@ -2,10 +2,14 @@
 #include "basalt/core/graph.hpp"
 #include "basalt/core/window_clock.hpp"
 
+#include "basalt/log.hpp"
 #include "basalt/platform/compiler.hpp"
 
 #include <chrono>
 #include <cstdio>
+#ifdef BASALT_TEST_INJECTION
+#include <cstdlib>
+#endif
 
 namespace basalt::core {
 namespace {
@@ -17,7 +21,36 @@ bool fail(std::string& err, const char* what, cudaError_t e) {
     return false;
 }
 
+#ifdef BASALT_TEST_INJECTION
+// Test builds only: BASALT_TEST_GRAPH_NO_MEMORY=E,L refuses every E-th graph at the end of its capture and every L-th launch as a
+// device without memory does (0: none).
+bool test_refuses(bool at_launch) {
+    static const struct Every {
+        int end = 0, launch = 0;
+        Every() {
+            if (const char* v = std::getenv("BASALT_TEST_GRAPH_NO_MEMORY")) (void) std::sscanf(v, "%d,%d", &end, &launch);
+        }
+    } every;
+    static int ends = 0, launches = 0;   // (one thread runs the windows)
+    const int n = at_launch ? every.launch : every.end;
+    return n > 0 && ++(at_launch ? launches : ends) % n == 0;
+}
+#else
+constexpr bool test_refuses(bool) { return false; }
+#endif
+
 }  // namespace
+
+bool graph_without_memory(cudaError_t status, void* stream, const std::string& who, std::string& err) {
+    if (status != cudaErrorMemoryAllocation) return false;
+    (void) cudaGetLastError();
+    // the steps before it may still run: their graphs are dropped and their buffers read again only once they are through
+    if (const cudaError_t e = cudaStreamSynchronize((cudaStream_t) stream); e != cudaSuccess) return fail(err, "cudaStreamSynchronize", e);
+    basalt::log::warn("basalt graph", "%s: the GPU has no memory for the graph (%s): the step runs without one, slower", who.c_str(),
+                      err.c_str());
+    err.clear();
+    return true;
+}
 
 CapturedGraph& CapturedGraph::operator=(CapturedGraph&& o) noexcept {
     if (this != &o) {
@@ -64,6 +97,7 @@ bool CapturedGraph::end(void* stream, std::string& err, Priority priority) {
 
     e = priority == Priority::Captured ? cudaGraphInstantiateWithFlags(&exec_, graph_, cudaGraphInstantiateFlagUseNodePriority)
                                        : cudaGraphInstantiate(&exec_, graph_, nullptr, nullptr, 0);
+    if (e == cudaSuccess && test_refuses(false)) e = cudaErrorMemoryAllocation;
     if (e != cudaSuccess) { status_ = e; reset(); return fail(err, "cudaGraphInstantiate", e); }
 
     // The completion event is recorded ONCE and reused: `launch` records it again after each replay, which is
@@ -73,11 +107,13 @@ bool CapturedGraph::end(void* stream, std::string& err, Priority priority) {
     return true;
 }
 
-bool CapturedGraph::launch(void* stream, std::string& err) const {
+bool CapturedGraph::launch(void* stream, std::string& err, cudaError_t* launched) const {
+    if (launched) *launched = cudaSuccess;
     if (!exec_) { err = "launch: not recorded"; return false; }
     // replay only: a capture goes through begin/end with the launches of its body, never through here
     window_clock::Timer t(window_clock::Part::launch);
-    cudaError_t e = cudaGraphLaunch(exec_, (cudaStream_t) stream);
+    cudaError_t e = test_refuses(true) ? cudaErrorMemoryAllocation : cudaGraphLaunch(exec_, (cudaStream_t) stream);
+    if (launched) *launched = e;
     if (e != cudaSuccess) return fail(err, "cudaGraphLaunch", e);
     e = cudaEventRecord(done_, (cudaStream_t) stream);
     if (e != cudaSuccess) return fail(err, "cudaEventRecord", e);

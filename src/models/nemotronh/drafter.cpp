@@ -159,27 +159,28 @@ void Session::draft_body(int n, int64_t pos, int64_t min_pos, bool dev) {
 bool Session::draft_launch(int n, int64_t pos, int64_t min_pos, std::string& err) {
     DraftState& ds = *ds_;
     const DraftState::Key key{n, min_pos};
-    if (const core::CapturedGraph* g = ds.graphs.find(key)) return g->launch(stream_, err) && check(err);
-    if (ds.direct.insert(key).second || ds.nocapture.count(key) != 0) {
+    cudaError_t refused = cudaSuccess;   // why a graph's step did not run
+    if (const core::CapturedGraph* g = ds.graphs.find(key)) {
+        if (g->launch(stream_, err, &refused)) return check(err);
+    } else if (ds.direct.insert(key).second || ds.nocapture.count(key) != 0) {
         draft_body(n, pos, min_pos, false);
         return check(err);
+    } else {
+        ds.graphs.make_room();
+        core::CapturedGraph gr;
+        bool ok = gr.begin(stream_, err);
+        if (ok) {
+            draft_body(n, pos, min_pos, true);
+            ok = gr.end(stream_, err);
+        }
+        if (!ok) refused = gr.status();
+        else if (ds.graphs.insert(key, std::move(gr)).launch(stream_, err, &refused)) return check(err);
     }
-    ds.graphs.make_room();
-    core::CapturedGraph gr;
-    bool ok = gr.begin(stream_, err);
-    if (ok) {
-        draft_body(n, pos, min_pos, true);
-        ok = gr.end(stream_, err);
-    }
-    if (!ok) {
-        if (gr.status() != cudaErrorMemoryAllocation) return false;
-        (void) cudaGetLastError();   // no device memory for the graph and nothing ran: this shape stays as launched
-        err.clear();
-        ds.nocapture.insert(key);
-        draft_body(n, pos, min_pos, false);
-        return check(err);
-    }
-    return ds.graphs.insert(key, std::move(gr)).launch(stream_, err) && check(err);
+    if (!core::graph_without_memory(refused, stream_, "nemotronh: a drafter's pass", err)) return false;
+    ds.graphs.erase(key);   // nothing of it ran: this shape stays as launched
+    ds.nocapture.insert(key);
+    draft_body(n, pos, min_pos, false);
+    return check(err);
 }
 
 model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {

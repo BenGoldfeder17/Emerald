@@ -43,18 +43,30 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, s
     const uint64_t key = ((uint64_t) adapted_ << 63) | ((uint64_t) tree << 62) | ((uint64_t) (dma_prefix >> 14) << 40) |
                          ((uint64_t) head << 8) | (uint64_t) rows;
     if (m_.cut().split()) return split_window(rows, head, logits_, key, err, dma_prefix) && check(err);
-    auto it = graphs_.find(key);
-    if (it != graphs_.end()) return it->second.launch(stream_, err) && check(err);
-    if (direct_.insert(key).second) {   // a shape's first window runs direct
+    cudaError_t refused = cudaSuccess;   // why a graph's step did not run
+    if (auto it = graphs_.find(key); it != graphs_.end()) {
+        if (it->second.launch(stream_, err, &refused)) return check(err);
+    } else if (direct_.insert(key).second || nocapture_.count(key) != 0) {   // a shape's first window runs direct
         body(rows, head, logits_, tree, dma_prefix);
         return check(err);
+    } else {
+        core::CapturedGraph gr;
+        bool ok = gr.begin(stream_, err);
+        if (ok) {
+            body(rows, head, logits_, tree, dma_prefix);
+            ok = gr.end(stream_, err);
+        }
+        if (!ok) refused = gr.status();
+        else if (gr.launch(stream_, err, &refused)) {
+            graphs_.emplace(key, std::move(gr));
+            return check(err);
+        }
     }
-    core::CapturedGraph gr;
-    if (!gr.begin(stream_, err)) return false;
+    if (!core::graph_without_memory(refused, stream_, "museglimmer: a window of " + std::to_string(rows) + " rows", err)) return false;
+    // the kept graphs give their memory back; this shape runs direct until the slot drops its graphs (clear_graphs)
+    graphs_.clear();
+    nocapture_.insert(key);
     body(rows, head, logits_, tree, dma_prefix);
-    if (!gr.end(stream_, err)) return false;
-    if (!gr.launch(stream_, err)) return false;
-    graphs_.emplace(key, std::move(gr));
     return check(err);
 }
 

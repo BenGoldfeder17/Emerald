@@ -1,5 +1,6 @@
 // tests/core/elastic_share_refused_test.cpp - core::ElasticArray where the driver refuses what sharing pages needs: both
-// arrays stay as they were, nothing is shared from then on, and the cells can be backed and copied instead. The driver is
+// arrays stay as they were, nothing is shared from then on, and the cells can be backed and copied instead. Where it gives
+// a page its memory only with its access, and has none, the array is out of memory and goes on. The driver is
 // a fake (pages in host memory, mapped at made-up addresses, with an access each): no GPU.
 #include "basalt/core/device.hpp"
 #include "basalt/core/elastic_array.hpp"
@@ -32,6 +33,8 @@ struct Driver {
     // what is refused
     bool no_read_only = false, no_second_mapping = false, no_memory = false;
     int refuse_access_at = 0;   // the n-th set_access from now, once
+    bool access_memory = false;   // that refusal is for lack of memory: the driver gives a page its memory only with its access
+    int keep_mapped = 0;          // this many unmaps from now are refused
     int accesses = 0;
 
     void drop(unsigned long long h) {
@@ -93,6 +96,10 @@ bool map_only(uint8_t* va, uint64_t bytes, unsigned long long h) {
     return true;
 }
 bool unmap_only(uint8_t* va, uint64_t bytes) {
+    if (g.keep_mapped > 0) {
+        --g.keep_mapped;
+        return false;
+    }
     const uint64_t at = (uint64_t) (uintptr_t) va;
     const auto it = g.mapped.find(at);
     if (it == g.mapped.end() || it->second.off != 0 || g.pages[it->second.handle].size() != bytes) return false;
@@ -101,11 +108,13 @@ bool unmap_only(uint8_t* va, uint64_t bytes) {
     g.drop(h);
     return true;
 }
-bool set_access(uint8_t* va, uint64_t bytes, bool read_only) {
+bool set_access(uint8_t* va, uint64_t bytes, bool read_only, bool* out_of_memory) {
+    if (out_of_memory) *out_of_memory = false;
     ++g.accesses;
     const uint64_t from = (uint64_t) (uintptr_t) va;
     if (g.refuse_access_at > 0 && --g.refuse_access_at == 0) {   // it reached the first page before it failed
         g.mapped[from].access = read_only ? 1 : 2;
+        if (out_of_memory) *out_of_memory = g.access_memory;
         return false;
     }
     if (g.no_read_only && read_only) return false;
@@ -198,6 +207,60 @@ void refused_share(const char* name, uint64_t old_pages, void (*refuse)()) {
     if (fails) std::printf("(in: %s)\n", name);
     check(g.pages.empty() && g.mapped.empty(), "everything is given back");
 }
+
+// A driver that makes and maps a page on a full card and answers "out of memory" only when the page gets its access.
+void access_without_memory() {
+    std::string err;
+    for (const bool shareable : {false, true}) {   // a grow: one mapping, or a page at a time
+        ElasticArray::allow_sharing(true);
+        g = Driver{};
+        ElasticArray a;
+        const std::vector<uint8_t> v = text(2 * kGran, 11);
+        check(a.open(8 * kGran, err, 1, shareable) && a.ensure(2 * kGran, 0, err) && write(a, v), "an array of two pages");
+        const size_t pages = g.pages.size();
+        g.refuse_access_at = 1, g.access_memory = true;
+        check(!a.ensure(5 * kGran, 0, err) && a.out_of_memory(), "a grow whose access finds no memory is out of memory");
+        check(a.usable() && a.backed() == 2 * kGran && holds(a, v) && write(a, v), "the array holds its cells and is usable");
+        check(g.pages.size() == pages && g.mapped.size() == 2, "the new pages went back");
+        check(a.ensure(5 * kGran, 0, err) && !a.out_of_memory() && a.backed() == 5 * kGran && holds(a, v) && write(a, text(5 * kGran, 1)),
+              "the same grow works once there is memory");
+        g.refuse_access_at = 1, g.access_memory = false;
+        check(!a.ensure(6 * kGran, 0, err) && !a.out_of_memory() && !a.usable() && a.backed() == 0,
+              "an access refused for another reason leaves the array unusable, as before");
+    }
+    {   // a grow whose pages cannot be taken back either: nothing is certain any more, whatever the reason was
+        ElasticArray::allow_sharing(true);
+        g = Driver{};
+        ElasticArray a;
+        check(a.open(8 * kGran, err, 1) && a.ensure(kGran, 0, err), "an array of one page");
+        g.refuse_access_at = 1, g.access_memory = true, g.keep_mapped = 1;
+        check(!a.ensure(3 * kGran, 0, err) && !a.out_of_memory() && !a.usable(), "a page that stays mapped makes the array unusable");
+    }
+    {   // the copy of a shared page: it stays shared, and a later try makes it
+        ElasticArray::allow_sharing(true);
+        g = Driver{};
+        ElasticArray src, dst;
+        const std::vector<uint8_t> v = text(3 * kGran, 40);
+        check(src.open(4 * kGran, err, 1, true) && dst.open(4 * kGran, err, 1, true) && src.ensure(3 * kGran, 0, err) && write(src, v) &&
+                  dst.share_prefix_from(src, 3 * kGran, err) == 3 * kGran, "two arrays that share three pages");
+        const size_t pages = g.pages.size();
+        g.refuse_access_at = 1, g.access_memory = true;
+        check(!dst.privatize_from(kGran, 0, err) && dst.out_of_memory() && dst.usable(), "a copy whose access finds no memory is out of memory");
+        check(dst.shared_bytes() == 3 * kGran && holds(dst, v) && holds(src, v) && g.pages.size() == pages, "every page is still shared");
+        check(dst.privatize_from(kGran, 0, err) && dst.shared_bytes() == kGran && holds(dst, v), "the copies are made once there is memory");
+        g.refuse_access_at = 1, g.access_memory = false;
+        check(!dst.privatize_from(0, 0, err) && !dst.out_of_memory(), "a copy refused for another reason is not out of memory");
+    }
+    {   // the trial of sharing decides nothing on a card without memory for its page
+        ElasticArray::allow_sharing(true);
+        g = Driver{};
+        g.refuse_access_at = 1, g.access_memory = true;
+        ElasticArray a, b;
+        check(a.open(4 * kGran, err, 1, true) && ElasticArray::sharing_works() && g.mapped.empty(), "a trial whose access finds no memory decides nothing");
+        g.no_read_only = true;
+        check(b.open(4 * kGran, err, 1, true) && !ElasticArray::sharing_works(), "and the next open tries again");
+    }
+}
 }  // namespace
 
 int main() {
@@ -240,6 +303,7 @@ int main() {
         g.no_memory = false;
         check(dst.ensure(4 * kGran, 0, err) && write(dst, a) && holds(dst, a), "and the slot is filled when there is memory");
     }
+    access_without_memory();
     ElasticArray::allow_sharing(true);
     std::printf(fails == 0 ? "elastic_share_refused_test: ok\n" : "elastic_share_refused_test: %d failures\n", fails);
     return fails == 0 ? 0 : 1;

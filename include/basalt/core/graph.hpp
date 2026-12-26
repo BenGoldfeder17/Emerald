@@ -64,8 +64,10 @@ public:
     /// to be replayed happily forever.
     bool end(void* stream, std::string& err, Priority priority = Priority::Launch);
 
-    /// Replay.  Does not synchronise.
-    bool launch(void* stream, std::string& err) const;
+    /// Replay.  Does not synchronise.  `launched`, when given, is the status of the graph's launch alone: cudaErrorMemoryAllocation
+    /// says that the device lacked the memory and that none of its nodes run (measured under Windows' driver: 0 of 60, those
+    /// ahead of the allocation that failed and those of a branch beside it included).  A failure behind the launch leaves it cudaSuccess: the graph runs, and what it does must not be launched a second time.
+    bool launch(void* stream, std::string& err, cudaError_t* launched = nullptr) const;
 
     /// The host loop's wait: poll `done_` until it completes or `timeout_ms` elapses.  Returns false on
     /// timeout, which the caller must treat as a hang and not as "probably fine".  See NOTE 1 above for why
@@ -86,6 +88,12 @@ private:
     size_t nodes_ = 0;
     cudaError_t status_ = cudaSuccess;
 };
+
+/// A graph only saves time: a step whose graph finds no device memory runs its body directly instead.  `status` is a failed
+/// `begin`'s or `end`'s, or a failed launch's own (`launched`).  True when it is for lack of memory: nothing of the graph runs,
+/// `stream` is idle, the runtime's error and `err` are cleared, `who` is logged, and the caller launches the body.  False for
+/// every other failure, `err` as it was.
+bool graph_without_memory(cudaError_t status, void* stream, const std::string& who, std::string& err);
 
 /// Capture-once, replay-many, keyed by `(layer_type, n_tokens)`.
 ///

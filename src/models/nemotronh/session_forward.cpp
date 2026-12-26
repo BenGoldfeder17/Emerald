@@ -49,33 +49,36 @@ bool Session::launch_window(const int32_t* tokens, int rows, int64_t pos0, int h
     const int64_t keys = stage(tokens, rows, pos0, nullptr, slot);
     lookups_ += (int64_t) rows * g_.n_used * g_.n_moe;
     const uint64_t key = ((uint64_t) keys << 16) | ((uint64_t) head << 8) | (uint64_t) rows;
-    if (const core::CapturedGraph* g = graphs_.find(key)) return g->launch(stream_, err) && check(err);
-    if (direct_.insert(key).second || nocapture_.count(key) != 0) {   // a shape's first window runs direct
+    cudaError_t refused = cudaSuccess;   // why a graph's step did not run
+    if (const core::CapturedGraph* g = graphs_.find(key)) {
+        if (g->launch(stream_, err, &refused)) return check(err);
+    } else if (direct_.insert(key).second || nocapture_.count(key) != 0) {   // a shape's first window runs direct
         window_cold_ = true;
         body(rows, head, keys, logits_);
         return check(err);
+    } else {
+        const auto t0 = std::chrono::steady_clock::now();
+        graphs_.make_room();
+        core::CapturedGraph gr;
+        bool ok = gr.begin(stream_, err);
+        if (ok) {
+            body(rows, head, keys, logits_);
+            ok = gr.end(stream_, err);
+        }
+        if (!ok) {
+            refused = gr.status();
+        } else {
+            capture_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (graphs_.insert(key, std::move(gr)).launch(stream_, err, &refused)) return check(err);
+        }
     }
-    const auto t0 = std::chrono::steady_clock::now();
-    graphs_.make_room();
-    core::CapturedGraph gr;
-    bool ok = gr.begin(stream_, err);
-    if (ok) {
-        body(rows, head, keys, logits_);
-        ok = gr.end(stream_, err);
-    }
-    if (!ok) {
-        if (gr.status() != cudaErrorMemoryAllocation) return false;
-        // the graph found no device memory and nothing ran: the kept ones give theirs back and the window runs direct
-        (void) cudaGetLastError();
-        err.clear();
-        graphs_.clear();
-        nocapture_.insert(key);
-        window_cold_ = true;
-        body(rows, head, keys, logits_);
-        return check(err);
-    }
-    capture_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    return graphs_.insert(key, std::move(gr)).launch(stream_, err) && check(err);
+    if (!core::graph_without_memory(refused, stream_, "nemotronh: a window of " + std::to_string(rows) + " rows", err)) return false;
+    // nothing of the graph ran: the kept ones give their memory back and the window runs direct
+    graphs_.clear();
+    nocapture_.insert(key);
+    window_cold_ = true;
+    body(rows, head, keys, logits_);
+    return check(err);
 }
 
 bool Session::check(std::string& err) {
