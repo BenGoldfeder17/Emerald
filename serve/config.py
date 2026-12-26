@@ -981,8 +981,10 @@ def bench_args(path: str, engine_bin: str) -> list[str]:
     for flag, value in (("--gpu", args.gpu), ("--gpu-mode", args.gpu_mode), ("--gpu-share", args.gpu_share)):
         if value is not None:
             out += [flag, value]
-    # (an adapter entry is another model name of the server's: the benchmark runs the model entry)
-    out += [w for group in engine_groups(words) if group[0] != "--adapter" or ",name=" not in group[-1] for w in group]
+    # (an adapter entry is another model name of the server's: the benchmark runs the model entry. Chats saved on disk are
+    # the server's too: the engine refuses their budget without the folder, which only the server adds)
+    out += [w for group in engine_groups(words) if not group[0].startswith(("--conversation-cache-disk-", "--conversation-cache-dir"))
+            and (group[0] != "--adapter" or ",name=" not in group[-1]) for w in group]
     if any(not word or "\0" in word for word in out):
         raise ValueError("empty argument or NUL in an engine argument")
     return out

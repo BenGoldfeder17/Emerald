@@ -150,7 +150,8 @@ int bench_report(const Options& o, const std::vector<std::string>& args, std::ma
 
     std::string rep;
     if (o.format == "md" && do_perf) {
-        rep += fmt("basalt-bench  build %s  power limit %s%s\n\n", BASALT_BENCH_GIT, power.c_str(), lossy.empty() ? "" : "  LOSSY");
+        rep += fmt("basalt-bench  Emerald %s (Basalt %s)  build %s  power limit %s%s\n\n", EMERALD_VERSION, BASALT_VERSION,
+                   BASALT_BENCH_GIT, power.c_str(), lossy.empty() ? "" : "  LOSSY");
         std::vector<std::array<std::string, 4>> cells;
         cells.push_back({"test", "t/s", "accept %", "draft len"});
         for (const Row& r : rows) {

@@ -40,6 +40,7 @@ from serve.config import (  # noqa: E402
     video_tokens,
 )
 from serve import flag_table  # noqa: E402
+from serve.util.config_json import load_config_json  # noqa: E402
 from serve.engine.flags import flag_value  # noqa: E402
 from serve.security import exposed_without_key  # noqa: E402
 from serve.tests.support import built_program, free_port  # noqa: E402
@@ -148,6 +149,21 @@ class ConfigFile(unittest.TestCase):
         with mock.patch("serve.config.engine_flags_of", return_value={"--spec"}):
             with self.assertRaisesRegex(ValueError, "--typo is not an engine flag"):
                 bench_args(path, "basalt")
+
+    def test_bench_leaves_the_saved_chats_alone(self):
+        # the engine refuses a disk budget without the folder, which only the server adds: every shipped file failed
+        every = {"--" + key for key in flag_table.load()["engine"]}
+        named = conf({"models": [{"model": "m.basalt"}], "engine": {
+            "conversation-cache-mib": 7, "conversation-cache-disk-mib": 8192, "conversation-cache-dir": "saved",
+            "conversation-cache-disk-queue-mib": 12288, "conversation-cache-disk-min-tokens": 2048}})
+        shipped = [*ROOT.glob("basalt_config*.json"), ROOT / "installer" / "basalt_config.shipped.json"]
+        one = [str(p) for p in shipped if len(load_config_json(str(p))["models"]) == 1]
+        self.assertGreaterEqual(len(one), 9)
+        for path in [named, *one]:
+            with self.subTest(path=Path(path).name), mock.patch("serve.config.engine_flags_of", return_value=every):
+                words = bench_args(path, "basalt")
+                self.assertEqual([w for w in words if w.startswith(("--conversation-cache-disk-", "--conversation-cache-dir"))], [])
+                self.assertIn("--conversation-cache-mib", words)     # the cache in memory stays
 
     def test_line_comments_in_the_config(self):
         alias = 'https://example.test/a"//b\\'
