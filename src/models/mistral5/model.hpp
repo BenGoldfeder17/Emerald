@@ -319,6 +319,11 @@ private:
     mutable core::SharedKvPool kv_pool_[2];
 };
 
+/// A K/V format by the name --kv gives it.
+constexpr const char* kv_name(KvFmt kv) { return kv == KvFmt::Fp8 ? "fp8" : "int8"; }
+/// The words a conversation on disk carries for its K/V format: none for fp8, the preset since 1.2.0, so that the
+/// conversations saved with it before there were words are still found.
+inline std::string kv_identity_words(KvFmt kv) { return kv == KvFmt::Fp8 ? std::string() : std::string("kv ") + kv_name(kv); }
 /// --draft-vocab FILE (empty: the shipped list; `none`: the whole head), set while the flags are read.
 std::string& draft_vocab_file();
 /// --diag-tensor-link p2p|host (empty: p2p when the cards reach each other), set while the flags are read.

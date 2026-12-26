@@ -1,8 +1,11 @@
 // tests/models/mistral5/places_test.cpp - the places an adapter may change in a Mistral 5 model: each at the index the engine looks
-// it up by, under the names and layer numbers of the three kinds of file, a GGUF's keys and values in its own order. No device.
+// it up by, under the names and layer numbers of the three kinds of file, a GGUF's keys and values in its own order; and the
+// words that tell its conversations on disk apart. No device.
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/places.hpp"
 #include "models/mistral5/session_internal.hpp"
+
+#include "basalt/core/conversation_store.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -62,6 +65,20 @@ int main() {
     const uint64_t without = prompt_work_bytes(g, 512, 4096, true);
     g.adapter_rank = 16;
     check(prompt_work_bytes(g, 512, 4096, true) > without, "only an adapter adds to the scratch");
+    // The bytes of a saved conversation are the same in both K/V formats: only the words of its identity tell them apart. fp8, the
+    // preset since 1.2.0, adds none, so the conversations saved with it before are still found.
+    check(kv_row_bytes(KvFmt::Fp8) == kv_row_bytes(KvFmt::Int8), "a row has the same bytes in fp8 and int8");
+    check(kv_identity_words(KvFmt::Fp8).empty(), "fp8 adds no word");
+    check(kv_identity_words(KvFmt::Int8) == "kv int8", "int8 is named");
+    const auto identity = [](const std::string& extra) {   // as session_engine.cpp puts the store's words together
+        std::string text = "basalt conversation state mistral3 vision_in_engine 0";
+        if (!extra.empty()) text += " " + extra;
+        return basalt::core::conversation_store_hash(text.data(), text.size(), 1);
+    };
+    check(identity(kv_identity_words(KvFmt::Fp8)) != identity(kv_identity_words(KvFmt::Int8)), "two formats, two identities");
+    Mistral5Model model;   // the preset format
+    std::string words = "left over";
+    check(Session(model).disk_identity_extra(words) && words == kv_identity_words(model.kv_fmt()), "a session gives its model's words");
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

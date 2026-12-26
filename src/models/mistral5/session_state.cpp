@@ -499,6 +499,13 @@ model::Result Session::running_restored(int64_t pos, const uint8_t* head) {
     return {};
 }
 
+// An FP8 row and an int8 row have the same bytes: nothing in a conversation's file tells which its cells hold. int8 is
+// named in the store's identity; a file without words counts as fp8 (kv_identity_words).
+bool Session::disk_identity_extra(std::string& out) const {
+    out = kv_identity_words(m_.kv_fmt());
+    return true;
+}
+
 model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) {
     if (positions < 0 || positions > backed_) return {model::Status::Error, "mistral5: positions that were never run"};
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the session stream failed"};
