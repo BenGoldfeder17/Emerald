@@ -364,7 +364,7 @@ function Write-DeskDiveOffer {
     Write-Host "  Moving the mouse or pressing a key pauses it; Esc twice stops it."
     Write-DeskDiveModes "  "
     Write-Host "  It needs a model that can see: Qwen4-35B-A3B, Qwen4 Abliterated, Muse Glimmer 1.5 or Mistral 5 Nano."
-    Write-Host "  Mistral 5 still thinks briefly before every step and needs 5 to 8 s to read each screenshot."
+    Write-Host "  Mistral 5 still thinks briefly before every step and needs 3 to 6 s to read each screenshot."
     Write-Host "  Cascade-3 is text-only and does not work."
 }
 # The text of a new deskdive.toml.

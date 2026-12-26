@@ -37,7 +37,7 @@ else {
 if ($problem -ne $null) { Write-Host "Cannot start: $problem" -ForegroundColor Red; Read-Host "Press Enter to close"; exit 1 }
 
 Set-Location -LiteralPath $root
-Write-Host "Starting Emerald (loading the model takes about 15 to 25 seconds)..."
+Write-Host "Starting Emerald (loading the model takes about 8 to 20 seconds)..."
 Write-Host "The web UI will be at $url/ . Close this window or press Ctrl+C to stop."
 # Through .NET, in this window: Start-Process takes a folder with [ ] in its name for a pattern, and forgets the exit code.
 $start = New-Object Diagnostics.ProcessStartInfo $exe, ('serve --config "' + $Config.Replace('"', '\"') + '"')

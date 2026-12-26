@@ -331,7 +331,8 @@ if ($modelsAsked -and -not $HomeModel -and $served.Count -gt 1) {
     if ($s -ne $null) { $homeItem = $s; $homeChosen = $true }
 }
 if ($enableDeskDive -and $served.Count -gt 1 -and $homeItem -ne $deskDiveItem) {
-    Say-Warn "DeskDive uses $(Get-ServedName $deskDiveItem), which is not the home model: after a pause of 60 s it is unloaded, and the next step waits 7 to 17 s for it."
+    $wait = if ($deskDiveItem.Model -ne $null -and $deskDiveItem.Model.Key -eq "mistral5") { "about 17 s" } else { "6 to 11 s" }   # Mistral 5 is the slow one to load
+    Say-Warn "DeskDive uses $(Get-ServedName $deskDiveItem), which is not the home model: after a pause of 60 s it is unloaded, and the next step waits $wait for it."
 }
 
 # Context and image input per model: what was chosen before, then this run's switches or answers.
