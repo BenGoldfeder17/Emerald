@@ -195,6 +195,31 @@ class BodyTimeout(unittest.TestCase):
             with self.subTest(path=path, size=size):
                 self.assertEqual(got, [want] * 25)
 
+    def test_a_client_that_waits_for_100_continue_is_refused_at_once(self):
+        """It sends nothing of its body before it hears from the server (curl does so with long ones): nothing to drain."""
+        httpd = self.start(5.0, api_key="right")
+        self.addCleanup(self.stop, httpd)
+        for size in (2 << 20, 1000):
+            with self.subTest(size=size), socket.create_connection(httpd.server_address[:2], timeout=10) as s:
+                began = time.monotonic()
+                s.sendall(self.head([b"Authorization: Bearer wrong", b"Content-Length: %d" % size, b"Expect: 100-continue"]))
+                self.assertEqual(self.status(s), 401)
+                self.assertLess(time.monotonic() - began, 1.0)
+
+    def test_a_dropped_body_is_read_in_small_pieces(self):
+        """A read reserves all it asks for, so 300 stalled connections took 300 MB with pieces of 1 MiB."""
+        httpd = self.start(5.0, api_key="right")
+        self.addCleanup(self.stop, httpd)
+        asked, read = [], httpd.RequestHandlerClass._read
+        with mock.patch.object(httpd.RequestHandlerClass, "_read", lambda h, n: asked.append(n) or read(h, n)):
+            for how in (b"Content-Length: 300000", b"Transfer-Encoding: chunked"):
+                body = b"x" * 300000 if how.startswith(b"Content") else b"%x\r\n" % 300000 + b"x" * 300000 + b"\r\n0\r\n\r\n"
+                with self.subTest(how=how), socket.create_connection(httpd.server_address[:2], timeout=10) as s:
+                    s.sendall(self.head([b"Authorization: Bearer wrong", how]) + body)
+                    self.assertEqual(self.status(s), 401)
+        self.assertGreater(len(asked), 8)
+        self.assertLessEqual(max(asked), 64 << 10)
+
     def test_a_stalled_body_holds_a_refusal_for_the_drain_deadline(self):
         """f0dcdc20c (#2612): a refusal drains the body the route will not read, but a body that stops
         arriving holds the refusal only for DRAIN_BODY_S. Patching that constant moves the hold: it is what

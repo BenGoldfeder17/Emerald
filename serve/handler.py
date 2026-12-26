@@ -401,6 +401,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             DRAIN_BODY_S in all, not for the socket's time."""
             if getattr(self, "_body_read", False):
                 return
+            if (self.headers.get("Expect") or "").strip().lower() == "100-continue":
+                self.close_connection = True           # the client holds its body back until it hears from us: this is it
+                return
             timeout = self.connection.gettimeout()
             self.connection.settimeout(DRAIN_BODY_S)
             self.rfile.raw.deadline = time.monotonic() + DRAIN_BODY_S

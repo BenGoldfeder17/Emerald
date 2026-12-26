@@ -73,6 +73,7 @@ _UNREAD_BACKOFF_S = 0.5                             # wait before re-peeking a s
 # authentication and a client has no reason to send them slowly; the per-read deadline (handler.HTTP_BODY_S) alone
 # lets one that sends a byte per read hold its thread for as long as it likes.
 HTTP_HEAD_S = 30.0
+_DROP_PIECE = 64 << 10                              # a read reserves its whole size: what is dropped is read in small pieces
 
 
 class _Deadline(io.RawIOBase):
@@ -171,7 +172,7 @@ def body_reading(shared):
                     raise BadBody(413, f"the request body is larger than {_size_text(limit)}")
                 left = size
                 while left > 0:
-                    piece = self._read(min(left, 1 << 20))
+                    piece = self._read(min(left, 1 << 20 if keep else _DROP_PIECE))
                     if not piece:
                         raise BadBody(400, "the chunked request body ended early")
                     left -= len(piece)
@@ -202,7 +203,7 @@ def body_reading(shared):
             left = self._body_length(limit)
             self._body_read = True
             while left > 0:
-                piece = self._read(min(left, 1 << 20))
+                piece = self._read(min(left, _DROP_PIECE))
                 if not piece:
                     raise BadBody(400, "the request body ended before Content-Length bytes arrived")
                 left -= len(piece)
