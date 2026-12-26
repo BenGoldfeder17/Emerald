@@ -80,9 +80,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         budget_asked = budget           # the request's own budget, before the answer room
         budget_ready = False
         sampling = self.with_defaults(sampling)
-        # A request that runs its thinking at its own temperature needs the tag that ends it: the engine reads the
-        # reply's picks, so the serve sends the token id, or the ordinary tokens that spell it. Apply the model and
-        # launch defaults first so they get the same IDs as an explicit request.
+        # A request that runs its thinking at its own temperature is completed with the tag that ends it (the token
+        # id, or the ordinary tokens that spell it), after the model and launch defaults so that both get the same.
+        # phase_sampling takes these keys off every pass: the server ends the pass at the tag itself.
         if thinking and sampling is not None and sampling.get("thinking_temperature") is not None:
             sampling = dict(sampling)
             if sampling.get("think_close") is None:

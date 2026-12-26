@@ -1,4 +1,5 @@
-"""The `thinking_temperature` request key: the GEN line carries think_temp and think_close only as a pair."""
+"""The `thinking_temperature` request key: the thinking passes are sent as `temperature`, never as an engine-side
+switch, and a GEN line that does carry think_temp and think_close has both."""
 from __future__ import annotations
 
 import sys
@@ -13,7 +14,10 @@ from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.service import Service  # noqa: E402
+from serve.service_think import phase_sampling  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
+
+PHASE_KEYS = ("thinking_temperature", "think_close", "think_close_seq")
 
 
 class ThinkingTemperatureKeys(unittest.TestCase):
@@ -136,6 +140,32 @@ class ThinkingTemperatureKeys(unittest.TestCase):
         text = {kind: "".join(e.text for k, e in events if k == "event" and e.kind == kind) for kind in ("reasoning", "content")}
         self.assertEqual(text, {"reasoning": "plan", "content": "answer"})
 
+    def test_no_engine_line_of_a_phased_request_carries_the_phase_keys(self):
+        # An engine with several requests in one window keeps one thinking phase for all of them (Qwen4), so a
+        # think_temp on one line also draws the requests beside it at that temperature. The passes are told their
+        # temperature instead.
+        template = ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja")
+        for defaults, request, temperatures in (
+            ({}, {"temperature": 0.2, "thinking_temperature": 1.5}, ["temperature=1.5", "temperature=0.2"]),
+            ({}, {"thinking_temperature": 1.5}, ["temperature=1.5", None]),
+            ({}, {"temperature": 0.2, "thinking_temperature": 0}, [None, "temperature=0.2"]),
+            ({"thinking_temperature": 1.5}, {"temperature": 0.2}, ["temperature=1.5", "temperature=0.2"]),
+            ({}, {"temperature": 0.2, "thinking_temperature": 1.5, "think_close": 100, "think_close_seq": "1,2"},
+             ["temperature=1.5", "temperature=0.2"]),
+        ):
+            with self.subTest(defaults=defaults, request=request):
+                tok = ByteTokenizer()
+                # no soft stop, so the thinking and the answer are two passes, each with its own line
+                engine = MockEngine(tok, ["plan</think>wrong", "answer"])
+                svc = Service(engine, tok, template, sampling_defaults=defaults)
+                list(svc.run(tok.encode("prompt"), True, None, 64, request, threading.Event()))
+                lines = [ProcessEngine.sampling_keys(s).split() for _, s in engine.requests]
+                self.assertEqual(len(lines), len(temperatures))
+                for line, temperature in zip(lines, temperatures):
+                    self.assertEqual([k for k in line if k.startswith("think_")], [], line)
+                    self.assertEqual([k for k in line if k.startswith("temperature=")],
+                                     [temperature] if temperature else [], line)
+
     def test_request_and_default_temperature_get_closing_ids(self):
         for defaults, request, expected in (
             ({}, {"thinking_temperature": 0.9}, (0.9, 37, "12,34")),
@@ -153,11 +183,15 @@ class ThinkingTemperatureKeys(unittest.TestCase):
                               "chat_template.jinja"), sampling_defaults=defaults)
                 original = None if request is None else dict(request)
                 with patch.object(svc, "think_close_id", return_value=37), \
-                     patch.object(svc, "think_close_seq", return_value=[12, 34]):
+                     patch.object(svc, "think_close_seq", return_value=[12, 34]), \
+                     patch("serve.service.phase_sampling", wraps=phase_sampling) as passes:
                     list(svc.run(tok.encode("prompt"), True, None, 64, request, threading.Event()))
-                sampling = engine.requests[0][1]
-                self.assertEqual(tuple(sampling[k] for k in ("thinking_temperature", "think_close", "think_close_seq")),
-                                 expected)
+                # the request as Service.run completed it, and the first pass as the engine got it
+                completed = passes.call_args_list[0].args[0]
+                self.assertEqual(tuple(completed[k] for k in PHASE_KEYS), expected)
+                sent = engine.requests[0][1]
+                self.assertEqual(sent["temperature"], expected[0])
+                self.assertEqual([k for k in PHASE_KEYS if k in sent], [])
                 self.assertEqual(request, original)
 
     def test_non_default_dialects_use_their_own_reasoning_close_tag(self):
@@ -183,9 +217,6 @@ class ThinkingTemperatureKeys(unittest.TestCase):
                 self.assertEqual(svc.think_close_id(), want_id)
                 self.assertNotEqual(want_id, ord(">"))
                 self.assertEqual(svc.think_close_seq(), want_seq)
-                if dialect.name != "mistral5":   # Mistral5 starts in content state until [THINK], so phase_sampling omits think_close on pass 0
-                    list(svc.run(tok.encode("prompt"), True, None, 64, {"thinking_temperature": 0.9}, threading.Event()))
-                    self.assertEqual(engine.requests[0][1]["think_close"], want_id)
 
 
 if __name__ == "__main__":

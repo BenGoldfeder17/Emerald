@@ -8,19 +8,19 @@ from serve.prompt import CTX_SLACK, overflow_error
 
 def phase_sampling(sampling, thinking: bool, in_thinking: bool):
     """A pass's sampling and whether it runs at the thinking temperature. A request may run its thinking block at
-    `thinking_temperature` and its answer at `temperature`. A pass that starts inside the block samples at the
-    thinking temperature and keeps the closing tag with it (an engine that reads the reply's picks switches inside
-    the window); the tag also ends the pass, so the next one starts in the answer phase and takes the answer
-    temperature even on a model that cannot switch."""
+    `thinking_temperature` and its answer at `temperature`. A pass that starts inside the block is sent with the
+    thinking temperature as its `temperature`; the closing tag ends the pass, so the next one starts in the answer
+    phase and takes the answer's. The engine is never given the phase keys: Qwen4 keeps one thinking phase for all
+    the requests of a window, so one request's `think_temp` drew its neighbours at that temperature too."""
     pass_sampling = sampling
+    if sampling and ("thinking_temperature" in sampling or "think_close" in sampling):
+        pass_sampling = {k: v for k, v in sampling.items()
+                         if k not in ("thinking_temperature", "think_close", "think_close_seq")}
     think_t = sampling.get("thinking_temperature") if sampling else None
     numeric = isinstance(think_t, (int, float)) and not isinstance(think_t, bool)
     phase_thinking = numeric and float(think_t) >= 0 and thinking and in_thinking
     if phase_thinking:
-        pass_sampling = {**(sampling or {}), "temperature": float(think_t)}
-    elif sampling and ("thinking_temperature" in sampling or "think_close" in sampling):
-        pass_sampling = {k: v for k, v in sampling.items()
-                         if k not in ("thinking_temperature", "think_close", "think_close_seq")}
+        pass_sampling = {**pass_sampling, "temperature": float(think_t)}
     return pass_sampling, phase_thinking
 
 
