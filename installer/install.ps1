@@ -142,7 +142,7 @@ $shippedCfg = Join-Path $PSScriptRoot "basalt_config.shipped.json"
 $pristine = $current -ne $null -and (Test-Path -LiteralPath $shippedCfg) -and $onDiskText -ceq (ConvertTo-PlainJson (Read-Config $shippedCfg))
 if ($pristine -and $generated -ne $null -and -not $ResetConfig) {
     $current = Read-Config $generatedPath
-    Say-Warn "basalt_config.json is the one of the download again, as after unzipping it over this folder. The installed models and the installer's settings are put back; changes you had made by hand are only in a basalt_config.json.bak-<time>, if there is one."
+    Say-Warn "basalt_config.json is the one of the download again, as after unzipping it over this folder. The installed models and the installer's settings are put back; changes you had made by hand are only in a basalt_config.json.bak-<time>, if there is one, or in the copy you made. To have them, make the same changes again in the new basalt_config.json when this run is done. Do not put the old file in its place: the settings that are new in this version are missing in it."
 }
 # Before the first run it stands for what the installer wrote last: its numbers are nobody's choice.
 $firstRun = $pristine -and $generated -eq $null

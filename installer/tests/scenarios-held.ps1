@@ -62,3 +62,54 @@ Scenario "pictures-forward-slashes" {
     }
     Clear-Pictures
 }
+
+# ---- unzipped over an older version without putting the changed file back: what the installer then says to do brings the changes
+# back and leaves what is new in this version
+Scenario "unzipped-over-own-changes" {
+    Install (@("-Models", "muse", "-Context", "1m") + $link) @() @{} 600
+    $queue = "conversation-cache-disk-queue-mib"; $disk = "conversation-cache-disk-mib"
+    # as 1.3.0 wrote it: a smaller cache on the disk, and no size for its queue
+    foreach ($f in (& $cfgFile), (Join-Path $root ".emerald\basalt_config.generated.json")) {
+        $c = [IO.File]::ReadAllText($f) | ConvertFrom-Json
+        foreach ($o in @($c.engine) + @($c.models)) { $o.PSObject.Properties.Remove($queue) }
+        $c.engine.$disk = 8192
+        [IO.File]::WriteAllText($f, ($c | ConvertTo-Json -Depth 8))
+    }
+    Edit-Cfg { param($c) $c.server.port = 8099 }
+    $old = [IO.File]::ReadAllText((& $cfgFile))
+    $room = { $n = if ((Get-Entry "muse").$queue) { (Get-Entry "muse").$queue } else { (Get-Cfg).engine.$queue }; $n -eq 8192 -and (Get-Cfg).engine.$disk -ge 16384 }
+    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile) -Force
+    Install @("-SkipModel", "-NonInteractive") @() @{} 600
+    Check "the new version's sizes are there, the change made by hand is not" ($code -eq 0 -and (& $room) -and (Get-Cfg).server.port -ne 8099)
+    Check "it says to make the changes again, not to put the old file back" ($text -match "make the same changes again in the new basalt_config\.json when this run is done\. Do not put the old file in its place" -and $text -notmatch "put your file back")
+    Edit-Cfg { param($c) $c.server.port = 8099 }
+    Install @("-SkipModel", "-NonInteractive") @() @{} 600
+    Check "made again as it says, they stay, and so does what is new" ($code -eq 0 -and (& $room) -and (Get-Cfg).server.port -eq 8099 -and $text -notmatch "the one of the download again" -and (Test-ServerReads))
+    [IO.File]::WriteAllText((& $cfgFile), $old)
+    Install @("-SkipModel", "-NonInteractive") @() @{} 600
+    Check "the old file in its place would lose what is new, as it says" ($code -eq 0 -and (Get-Cfg).server.port -eq 8099 -and -not (& $room))
+}
+
+# ---- an update as INSTALL.txt describes it: into a new folder, with the settings of the old one copied first; without DeskDive
+Scenario "update-new-folder-settings" {
+    $keep = $script:root; $a = Join-Path $Work "Emerald before"; $b = Join-Path $Work "Emerald after"
+    try {
+        New-Tree $a; New-Tree $b; $script:root = $a
+        Install (@("-Models", "muse", "-DeskDive", "-DeskDiveMode", "step_confirm", "-Context", "1m") + $link) @() @{} 600
+        Edit-Cfg { param($c) $c.server.port = 8099 }
+        $script:root = $b
+        foreach ($f in "basalt_config.json", "deskdive.toml") { Copy-Item -LiteralPath (Join-Path $a $f) -Destination $b -Force }
+        $update = @("-Models", "muse", "-Source", (Join-Path $a "models"), "-Link", "-NonInteractive")
+        Install $update @() @{} 600
+        Check "the port, the context and DeskDive's mode of the old folder are there" ($code -eq 0 -and (Get-Cfg).server.port -eq 8099 -and (Get-Entry "muse").'max-context' -eq 1048576 -and (Get-Toml) -match "step_confirm" -and (Test-ServerReads))
+        Check "DeskDive stays on, and its shortcut is the new folder's" (Test-MenuOf $b @("Start DeskDive"))
+
+        $script:root = $a; Install @("-SkipModel", "-NonInteractive") @() @{} 600      # the menu is the old folder's again
+        $was = Test-MenuOf $a @("Start DeskDive"); $script:root = $b
+        Install ($update + @("-NoDeskDive", "-DryRun")) @() @{} 600
+        Check "a dry run without DeskDive names the old folder's shortcut and leaves it" ($was -and $text -match "would: remove the shortcut 'Start DeskDive' of the Emerald in [^\n]*Emerald before" -and (Test-Link "Start DeskDive"))
+        Install ($update + "-NoDeskDive") @() @{} 600
+        Check "without DeskDive the old folder's 'Start DeskDive' goes, and it is said" ($code -eq 0 -and -not (Test-Link "Start DeskDive") -and $text -match "removed 'Start DeskDive' of the Emerald in [^\n]*Emerald before from the Start Menu" -and (Test-MenuOf $b))
+        Check "the old folder keeps its DeskDive" (Test-Path -LiteralPath (Join-Path $a "deskdive.toml"))
+    } finally { $script:root = $keep }
+}
