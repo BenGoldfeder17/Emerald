@@ -19,7 +19,7 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "chat_template.jinja"
 class Startup(unittest.TestCase):
     """main() over a config of two models: what each entry's checks do, with no engine and no weights."""
 
-    def run_main(self, cfg, plan=None, refused=None, argv=(), listen=None, lazy=True):
+    def run_main(self, cfg, plan=None, refused=None, argv=(), listen=None, lazy=True, arch=None):
         """main() to the end of the registration: (exit code, stderr, the plan calls, the registry). The server's own
         HTTP listener is a stand-in; the loop ends once every model has been checked."""
         import io
@@ -71,7 +71,8 @@ class Startup(unittest.TestCase):
             with mock.patch.object(sys, "argv", args), mock.patch.object(sys, "stderr", err), mock.patch.object(sys, "stdout", sys.stdout), \
                     mock.patch.object(server, "signal"), \
                     mock.patch("serve.engine.modelfile.model_config", side_effect=lambda spec, binary: {
-                        "args": [], "engine_bin": str(eng), "log": None, "tokenizer": tok, "model_name": spec.alias or Path(spec.path).name}), \
+                        "args": [], "engine_bin": str(eng), "log": None, "tokenizer": tok, "model_name": spec.alias or Path(spec.path).name,
+                        **({"arch": arch} if arch else {})}), \
                     mock.patch.object(server, "model_plan", side_effect=plan or (lambda *a: {"devices": "0", "cards": [{"smi": 0}]})) as p, \
                     mock.patch.object(server, "flag_refused", side_effect=refused or (lambda *a: False)), \
                     mock.patch.object(server, "engine_flags_of", return_value={"--kv", "--max-context", "--spec", "--pool-workers"}), \
@@ -103,6 +104,31 @@ class Startup(unittest.TestCase):
             code, err, _, _ = self.run_main({"models": [{"model": "a.basalt"}]})
         self.assertEqual(code, 0, err)
         sweep.assert_called_once_with()
+
+    def test_a_failed_start_tells_no_folder_of_the_configuration(self):
+        import tempfile
+        from serve.util.short_paths import short
+
+        def plan(engine_bin, path, gpu, words, mode=None, share=None):
+            if path.endswith("m.basalt"):
+                raise ValueError(f"cannot open {Path(path).as_posix()}")
+            return {"devices": "0", "cards": []}
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "Ann Lee" / "My Models"          # a space and slashes: known only when main() names it
+            folder.mkdir(parents=True)
+            code, err, _, reg = self.run_main({"models": [{"model": (folder / "m.basalt").as_posix()}, {"model": "a.basalt"}]}, plan)
+        self.assertEqual(code, 0, err)
+        self.assertIn("My Models", err.replace("\\", "/"))   # the start's own window has the whole path
+        self.assertEqual(short(reg.slots[0].error), "m.basalt: cannot open m.basalt")
+
+    def test_the_engine_is_told_its_models_architecture(self):
+        from serve.engine.read_book import ReadBook
+        code, err, _, reg = self.run_main({"models": [{"model": "a.basalt"}]}, arch="museglimmer")
+        self.assertEqual(code, 0, err)
+        engine = reg.slots[0].svc.engine
+        self.assertEqual(engine.arch, "museglimmer")
+        args = ["--kv", "int8"]                                 # what it is for: the size of a chat in the cache
+        self.assertLess(ReadBook(args, engine.arch).size(300000), ReadBook(args, None).size(300000))
 
     def test_every_entry_is_checked_with_its_own_words(self):
         code, _, calls, _ = self.run_main({"engine": {"pool-workers": 8},

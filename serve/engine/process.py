@@ -808,6 +808,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
             # the window the penalties count over: the request's, else llama.cpp's default
             pln = sampling.get("penalty_last_n")
             keys += f" penalty_last_n={int(pln) if _number(pln) else PENALTY_LAST_N_DEFAULT}"
+        # The engine's own switch of the temperature at the thinking's end. No request of the server sets both keys here:
+        # Service.run gives each pass its temperature (service_think.phase_sampling), for on Qwen4 the switch reached the
+        # replies beside this one. The engine still takes the keys, as in Basalt.
         tt = sampling.get("thinking_temperature")
         tc = sampling.get("think_close")
         if _number(tt) and valid_think_close(tc) and float(tt) >= 0.0 and tc >= 0:
