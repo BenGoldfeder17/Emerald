@@ -180,13 +180,8 @@ def body_reading(shared):
                 if self._read(2) != b"\r\n":
                     raise BadBody(400, "malformed chunked request body")
 
-        def _body(self, limit: int | None = None) -> bytes:
-            """The request body, chunked or by Content-Length, at most `limit` (default shared.max_payload) bytes."""
-            self._body_read = True                     # from here the body is not read again: a drain after this
-                                                       # point has nothing left to read
-            limit = shared.max_payload if limit is None else min(limit, shared.max_payload)
-            if self._chunked():
-                return self._read_chunked(limit)
+        def _body_length(self, limit: int) -> int:
+            """The Content-Length of a body of at most `limit` bytes; nothing of the body is read."""
             try:
                 length = int(self.headers.get("Content-Length", 0))
             except ValueError:
@@ -196,6 +191,30 @@ def body_reading(shared):
             if length > limit:
                 self.close_connection = True
                 raise BadBody(413, f"the request body is larger than {_size_text(limit)}")
+            return length
+
+        def _drop_body(self, limit: int) -> None:
+            """Read the body away in pieces, none of it kept; one of more than `limit` bytes stays unread."""
+            if self._chunked():
+                self._body_read = True
+                self._read_chunked(limit, keep=False)
+                return
+            left = self._body_length(limit)
+            self._body_read = True
+            while left > 0:
+                piece = self._read(min(left, 1 << 20))
+                if not piece:
+                    raise BadBody(400, "the request body ended before Content-Length bytes arrived")
+                left -= len(piece)
+
+        def _body(self, limit: int | None = None) -> bytes:
+            """The request body, chunked or by Content-Length, at most `limit` (default shared.max_payload) bytes."""
+            limit = shared.max_payload if limit is None else min(limit, shared.max_payload)
+            if self._chunked():
+                self._body_read = True                 # from here the body is not read again: a drain after this
+                return self._read_chunked(limit)       # point has nothing left to read
+            length = self._body_length(limit)          # (refused for its length: all of it is still to be drained)
+            self._body_read = True
             body = self._read(length)
             if len(body) != length:
                 raise BadBody(400, "the request body ended before Content-Length bytes arrived")

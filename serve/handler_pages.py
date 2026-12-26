@@ -137,6 +137,7 @@ def page_routes(router, shared):
                     self._json(400, {"error": {"message": "invalid Content-Length"}})
                     return False
                 if not 0 <= length <= CONTROL_BODY_MAX:
+                    self._drain_body()
                     self._json(413, {"error": {"message": "control request body is limited to 64 KiB"}})
                     return False
             timeout = self.connection.gettimeout()

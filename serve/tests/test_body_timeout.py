@@ -5,6 +5,7 @@ drains a body it will not read, and handler.DRAIN_BODY_S caps that wait: a stall
 for the drain deadline, not the socket one."""
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 import time
@@ -173,6 +174,26 @@ class BodyTimeout(unittest.TestCase):
             return elapsed
         finally:
             self.stop(httpd)
+
+    def test_the_refusal_of_a_long_body_arrives(self):
+        """A body that is not read away makes Windows reset the connection: with more than 64 KiB in it the client lost the 401 in 9 to
+        30 of 100 tries, and the 413 of a control route too."""
+        httpd = self.start(5.0, api_key="right")
+        self.addCleanup(self.stop, httpd)
+        for path, key, size, want in (("/v1/chat/completions", "wrong", 65537, 401), ("/v1/chat/completions", "wrong", 3 << 20, 401),
+                                      ("/sleep", "right", 65537, 413), ("/unload", "right", 3 << 20, 413)):
+            got = []
+            for _ in range(25):
+                c = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=10)
+                try:
+                    c.request("POST", path, b" " * size, {"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+                    got.append(c.getresponse().status)
+                except OSError as e:
+                    got.append(type(e).__name__)
+                finally:
+                    c.close()
+            with self.subTest(path=path, size=size):
+                self.assertEqual(got, [want] * 25)
 
     def test_a_stalled_body_holds_a_refusal_for_the_drain_deadline(self):
         """f0dcdc20c (#2612): a refusal drains the body the route will not read, but a body that stops

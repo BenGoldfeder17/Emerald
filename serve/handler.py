@@ -103,6 +103,7 @@ TURN_POLL_S = 0.5                           # how soon a request waiting for its
 HTTP_BODY_S = 60.0
 # A refusal's drain holds the connection this long for a body that stops arriving, as _control_body does.
 DRAIN_BODY_S = 2.0
+DRAIN_BODY_MAX = 8 << 20                    # and at most so much of it: a long chat or a picture; none of it is kept
 # Anthropic clients add /v1/messages to their base URL themselves, so a base URL that already ends in /v1 makes them
 # post /v1/v1/messages. These two paths mean the same as the real ones; nothing else is aliased.
 V1_V1_ALIASES = {"/v1/v1/messages": "/v1/messages", "/v1/v1/messages/count_tokens": "/v1/messages/count_tokens"}
@@ -393,18 +394,18 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             return str(e) if router.stopping else f"{e}; the next request restarts it"
 
         def _drain_body(self) -> None:
-            """Read and drop a body this route will not read, up to the control-body cap: a connection closed
-            with unread bytes in its receive buffer is reset on Windows, and the client can lose the answer
-            owed to it; a body above the cap is left unread rather than held. A body already read is not read
-            again, and a body that stops arriving, or drips, holds the refusal for the control-body deadline in all,
-            not the socket's."""
+            """Read and drop a body this route will not read, up to DRAIN_BODY_MAX: a connection closed with unread
+            bytes in its receive buffer is reset on Windows, and the client can lose the answer owed to it (a wrong
+            key looked like a broken connection in 1 to 3 of 10 long chats). A longer body is left unread. A body
+            already read is not read again, and one that stops arriving, or drips, holds the refusal for
+            DRAIN_BODY_S in all, not for the socket's time."""
             if getattr(self, "_body_read", False):
                 return
             timeout = self.connection.gettimeout()
             self.connection.settimeout(DRAIN_BODY_S)
             self.rfile.raw.deadline = time.monotonic() + DRAIN_BODY_S
             try:
-                self._body(limit=CONTROL_BODY_MAX)
+                self._drop_body(DRAIN_BODY_MAX)
             except (BadBody, OSError, ValueError):
                 self.close_connection = True
             finally:
@@ -836,6 +837,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 else:
                     self._json(500, {"error": {"type": "server_error", "message": str(e)}})
             except BadBody as e:
+                self._drain_body()                                # refused for its length: nothing of it is read yet
                 self.close_connection = True
                 if path == "/v1/responses":
                     self._json(e.status, responses_error_body(str(e)))
