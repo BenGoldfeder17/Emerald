@@ -82,7 +82,7 @@ bool Session::yield_idle() {
     return tier->beside_past() > 0;
 }
 
-bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
+bool Session::ensure(int64_t positions, bool& refused, std::string& err, bool last) {
     if (m_.tp2()) return ensure_tp2(positions, refused, err);
     refused = false;
     if (!yield_room(err)) return false;
@@ -106,7 +106,7 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
     // stay closed (KvEnsureState::needs_restore), then copies-only tiers lend part or all of their copies, which take back what the
     // cells leave (restore_tier); when expert homes keep nothing lendable, the only conversation on the card eats into the soft
     // prompt reserve down to free_floor() rather than being refused. Beside others it is refused first, so that the server moves
-    // the idle ones out.
+    // the idle ones out; once none is left (`last`) a running reply takes the reserve beside others too.
     struct Card {
         Session& s;
         core::SharedKvPool& pool;
@@ -152,7 +152,7 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
         }
         bool restore() { return s.prompt_->restore_tier(s.stream_, err, -1, /*grow=*/false); }
     } card{*this, pool, *m_.tier(), positions, err};
-    switch (kv_ensure(card)) {
+    switch (kv_ensure(card, last)) {
         case KvEnsured::Backed: return true;
         case KvEnsured::Failed: return false;
         case KvEnsured::PoolShort: refused = true; [[fallthrough]];
@@ -170,14 +170,20 @@ bool Session::ensure(int64_t positions, bool& refused, std::string& err) {
     return false;
 }
 
-model::Result Session::ensured(int64_t positions) {
+model::Result Session::ensured(int64_t positions, bool last) {
     bool refused = false;
     std::string err;
-    if (ensure(positions, refused, err)) return {};
+    if (ensure(positions, refused, err, last)) return {};
     return {refused ? model::Status::Refused : model::Status::Error, "mistral5: " + err};
 }
 
 model::Result Session::kv_back(int64_t positions) { return ensured(positions); }
+
+// (the tensor pair keeps no prompt reserve apart from its store's: nothing more to give than kv_back tried)
+model::Result Session::kv_back_last(int64_t positions) {
+    if (m_.tp2()) return {model::Status::Refused, {}};
+    return ensured(positions, /*last=*/true);
+}
 
 uint64_t Session::aside_floor() const { return m_.tier()->free_floor() / 2; }
 

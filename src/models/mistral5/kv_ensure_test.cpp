@@ -178,6 +178,20 @@ int main() {
         CHECK(kv_ensure_next_step(st, true, true, false, kPrompt, true) == KvEnsureStep::Refuse);
     }
 
+    // ... unless none of them is idle and the server asks for a running reply once more: the reserve then, but not half of the VRAM
+    // reserve, which stays the lone conversation's.
+    {
+        KvEnsureState st;
+        st.attempt = 1;
+        CHECK(kv_ensure_next_step(st, false, true, false, kPrompt, true, false, true) == KvEnsureStep::DropPromptRoom);
+        CHECK(kv_ensure_next_step(st, true, true, false, kPrompt, true, false, true) == KvEnsureStep::DropPromptRoom);
+        st.yields = 2;
+        CHECK(kv_ensure_next_step(st, false, true, false, kPrompt, true, true, true) == KvEnsureStep::DropPromptRoom);
+        st.keep_prompt = false;
+        CHECK(kv_ensure_next_step(st, false, true, false, kPrompt, true, true, true) == KvEnsureStep::Refuse);
+        CHECK(kv_ensure_next_step(st, false, true, false, kPrompt, false, true, true) == KvEnsureStep::HalfReserve);
+    }
+
     // Lent copies come back after the growth, closed slots do not.
     {
         KvEnsureState st;
@@ -260,6 +274,26 @@ int main() {
         CHECK(!c.grow());
     }
 
+    // Two running replies beside another program that holds 2 GB (the log of 24 December: 1,985 MiB free, 2 MiB asked for, refused
+    // because 1,024 + 3,829 MiB less 2,241 MiB of slots beside the homes were to stay free). Asked once more the reply gets its cells:
+    // the free memory first, then the slots, down to the VRAM reserve and no further.
+    {
+        Card c;
+        c.prompt = 3829 * kMiB;
+        c.row = 83 * kMiB;
+        c.grown = 27 * c.row;
+        c.free = 1985 * kMiB;
+        c.idle = 600 * kMiB;   // the other reply's cells, which nobody can move out
+        CHECK(kv_ensure(c) == KvEnsured::CardShort);
+        CHECK(kv_ensure(c, true) == KvEnsured::Backed);
+        CHECK(c.closed == 0);
+        const uint64_t total = c.free + c.grown;
+        int grown = 0;
+        while (kv_ensure(c, true) == KvEnsured::Backed) ++grown;
+        CHECK(c.free >= c.floor && c.free < c.floor + c.step && c.grown == 0);
+        CHECK((uint64_t) grown == (total - c.floor) / c.step);
+    }
+
     // Inside another session's read: down to the lower floor, and then refused with nothing closed or lent.
     {
         Card c;
@@ -268,6 +302,7 @@ int main() {
         CHECK(c.grow());
         CHECK(c.grow());
         CHECK(kv_ensure(c) == KvEnsured::CardShort);
+        CHECK(kv_ensure(c, true) == KvEnsured::CardShort);
         CHECK(c.open && c.lent == 0);
     }
 

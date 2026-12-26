@@ -49,9 +49,12 @@ inline uint64_t kv_ensure_keep_free(uint64_t free_floor, uint64_t prompt_room, c
 /// reserve is given up. With none left, because a read closed them and another program took the room before they could open again, the
 /// only conversation on the card goes down to half the VRAM reserve, the floor of a window inside another session's read.
 /// `others`: other sessions hold cells of the pool. Then the growth is refused with the reserve whole: the server moves idle
-/// conversations out of VRAM and asks again, and the last conversation left takes the reserve.
+/// conversations out of VRAM and asks again, and the last conversation left takes the reserve. `last`: none is left to move, the others
+/// run or read (ModelSession::kv_back_last): a running reply takes the reserve then too, rather than wait for one of them to end. Half
+/// of the VRAM reserve stays the lone conversation's.
 inline KvEnsureStep kv_ensure_next_step(const KvEnsureState& st, bool frozen, bool has_homes, bool can_partial_lend,
-                                        uint64_t prompt_room, bool others = false, bool in_part = false) {
+                                        uint64_t prompt_room, bool others = false, bool in_part = false,
+                                        bool last = false) {
     if (!frozen && in_part) {
         if (st.yields < 2) return KvEnsureStep::Yield;
         if (st.attempt == 0 && (!st.keep_prompt || prompt_room == 0)) return KvEnsureStep::Shrink;
@@ -62,7 +65,7 @@ inline KvEnsureStep kv_ensure_next_step(const KvEnsureState& st, bool frozen, bo
             if (st.attempt <= 2) return KvEnsureStep::LendAll;
         }
     }
-    if (st.keep_prompt && prompt_room > 0 && !others) return KvEnsureStep::DropPromptRoom;
+    if (st.keep_prompt && prompt_room > 0 && (!others || last)) return KvEnsureStep::DropPromptRoom;
     if (!frozen && in_part && !others && !st.half) return KvEnsureStep::HalfReserve;
     return KvEnsureStep::Refuse;
 }
@@ -79,9 +82,9 @@ enum class KvEnsured { Backed, PoolShort, Broken, CardShort, Failed };
 /// session runs on, or a test's: back(keep_free), shortage(), what the steps ask (aside, aside_floor, free_floor, prompt_room,
 /// copies, in_part and what the slots that close so hold (beside), frozen, has_homes, partial_lend) and what they do
 /// (release_copies, close_prompt, yield, shrink, lend, lend_all, settle, and restore, which takes lent copies back and opens no
-/// grown slot).
+/// grown slot). `last`: kv_ensure_next_step's.
 template <class Card>
-KvEnsured kv_ensure(Card& card) {
+KvEnsured kv_ensure(Card& card, bool last = false) {
     KvEnsureState st;
     const auto end = [&](KvEnsured e) { return st.needs_restore() && !card.restore() ? KvEnsured::Failed : e; };
     for (;;) {
@@ -99,7 +102,8 @@ KvEnsured kv_ensure(Card& card) {
             continue;
         }
         const KvEnsureStep step = aside ? KvEnsureStep::Refuse
-                                        : kv_ensure_next_step(st, card.frozen(), card.has_homes(), card.partial_lend(), prompt_room, why.others, card.in_part());
+                                        : kv_ensure_next_step(st, card.frozen(), card.has_homes(), card.partial_lend(), prompt_room, why.others, card.in_part(),
+                                                              last);
         if (step == KvEnsureStep::Refuse) return end(KvEnsured::CardShort);
         if (step == KvEnsureStep::DropPromptRoom) {
             st.keep_prompt = false;

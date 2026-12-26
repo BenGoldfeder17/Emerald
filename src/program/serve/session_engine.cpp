@@ -182,23 +182,41 @@ bool SessionRuntime::read_window_ready() {
 
 /// A window inside a chunk of a prompt read: only while every running slot's next window has its cells, or the card has them free.
 /// Room that experts, idle conversations or another slot would have to give waits for the chunk's end (chunk_short). A stopped slot
-/// needs none: it ends.
+/// needs none: it ends, whichever other slot lacks room.
 bool SessionRuntime::chunk_window_ready() {
     if (!read_window_ready()) return false;
+    bool stopped = false;
+    chunk_short_ = false;
     for (size_t b = 0; b < bs.size(); ++b) {
         const BSlot& sl = bs[b];
-        if (!sl.active || sl.stop) continue;
-        basalt::model::ModelSession& s = *sessions_[b];
-        chunk_short_ = !slot_ready((int) b) || sl.swapped ||
-                       s.kv_room_wanted(std::min<int64_t>(sl.p + s.max_window(), o.max_context)) > 0;
-        if (chunk_short_) return false;
+        if (!sl.active) continue;
+        if (sl.stop) {
+            stopped = true;
+        } else if (!chunk_short_) {
+            basalt::model::ModelSession& s = *sessions_[b];
+            chunk_short_ = !slot_ready((int) b) || sl.swapped ||
+                           s.kv_room_wanted(std::min<int64_t>(sl.p + s.max_window(), o.max_context)) > 0;
+        }
     }
-    return true;
+    return stopped || !chunk_short_;
 }
 
 /// That window. A slot whose cells are refused all the same waits for the chunk's end too: until then nothing gives room, so no
-/// conversation leaves VRAM for it, no other slot is preempted, and its request does not end.
+/// conversation leaves VRAM for it, no other slot is preempted, and its request does not end. While a slot is known to lack room only
+/// the stopped ones end: a model may take what the others ask for from the experts, whose places the chunk's work names.
 bool SessionRuntime::next_chunk_window() {
+    if (chunk_short_) {
+        stalled_ = true;
+        for (int b = 0; b < (int) bs.size(); ++b) {
+            if (!bs[(size_t) b].active || !bs[(size_t) b].stop || pipeline_slot_inflight(b)) continue;
+            end_slot(b, "cancel");
+            if ((size_t) b < pool_ready_.size()) pool_ready_[(size_t) b] = 1;
+            stalled_ = false;
+        }
+        std::fflush(stdout);
+        sched_note();
+        return true;
+    }
     in_chunk_ = true;
     const struct Leave {
         bool& on;

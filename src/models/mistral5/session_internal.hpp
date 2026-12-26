@@ -230,6 +230,7 @@ public:
 
     // session_state.cpp: the cells from the model's KV pool, the conversation's state for checkpoints and swaps
     model::Result kv_back(int64_t positions) override;
+    model::Result kv_back_last(int64_t positions) override;
     /// What the experts and the cells lack; inside another session's read, which nothing can be lent beside (ensure), the cells alone.
     uint64_t kv_room_wanted(int64_t positions) override;
     uint64_t prompt_room_wanted(int64_t tokens) override;
@@ -333,10 +334,10 @@ private:
     void running_view(core::RunningState& st) const;
     /// The cells of `positions` positions backed (and the state with the first): false with `err`, `refused` when the
     /// pool or the card is short (nothing changed).
-    bool ensure(int64_t positions, bool& refused, std::string& err);
+    bool ensure(int64_t positions, bool& refused, std::string& err, bool last = false);
     bool yield_room(std::string& err);
     bool close_beside(uint64_t bytes, std::string& err);
-    model::Result ensured(int64_t positions);
+    model::Result ensured(int64_t positions, bool last = false);
     /// The device bytes a window leaves free inside another session's read (half the reserve).
     uint64_t aside_floor() const;
     int64_t keys_of(int64_t last) const;

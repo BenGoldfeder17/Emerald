@@ -125,7 +125,8 @@ one allocation granule a step) and maps it as the conversation grows, so address
 a contiguous cache and a row's bits do not change. The model sizes the pool at start from what its weights, the sessions' own
 buffers (rings, small state), the shared scratch and the spare leave: at least one session at the whole context or every
 session at its first granule, whichever is more, spilling experts only below that. The session hooks are `ModelSession::kv_back` (Refused, nothing
-changed, when the pool is short), `kv_trim` and `kv_pool_line`; a model without a pool keeps the defaults and sizes every
+changed, when the pool is short), `kv_back_last` (a running reply once more, with no idle conversation left to move out: the
+room a model keeps for a next prompt), `kv_trim` and `kv_pool_line`; a model without a pool keeps the defaults and sizes every
 session at the whole context.
 
 The session runtime (`session_engine.cpp`) backs a request's prompt and first window before it reads (`admit_room`) and every
@@ -134,7 +135,7 @@ idle first, into the RAM tier (`ConversationCache::put_slot`) or only on disk, e
 answers `BWAIT <slot>` and the server asks again after the next `BDONE`, no admission runs while a slot waits, and a slot
 that cannot grow sits out (`slot_ready`). A request the pool cannot back with nothing running that could give room back
 ends with `ERR context_kv_room` and the pool's own reason (`protocol.hpp`), which the server answers as it answers a prompt
-over the context: a 400. When every running slot waits, the newest ends with finish `room` and keeps its
+over the context: a 400. When every running slot waits and no request reads its prompt, the newest ends with finish `room` and keeps its
 conversation, which the next round parks. Cached KV also gives way to experts: before a session backs cells, while
 `kv_room_wanted` says experts that gave their room to caches (expert copies, an expert tier's slots) want it, or the grow
 would send some back, idle conversations park the same way and `kv_room_take` puts the experts back on the card; a request's

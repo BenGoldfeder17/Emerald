@@ -8,6 +8,7 @@
 // card of its own the CPU computes the experts off it, and its numbers depend on where an expert lies.
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/expert_tier.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/model_format.hpp"
 #include "models/mistral5/model.hpp"
 #include "models/mistral5/prompt.hpp"
@@ -335,6 +336,17 @@ int main() {
                 check(refused, "cells the card lacks inside a read are asked for before");
                 check(asks_outside, "and outside a read the room the experts would have to give");
             }
+        }
+        {   // no read under way, the other session holds cells, and the card has half of a next prompt's room left above the floor
+            writing.kv_trim(beside.pos);
+            size_t free_b = 0, total_b = 0;
+            check(core::gpu_mem_info(&free_b, &total_b) == cudaSuccess && m.prompt_room() > 0, "a next prompt has room kept for it");
+            m.tier()->set_free_floor((int64_t) ((free_b + tier.ext_bytes() - m.prompt_room() / 2) >> 20));
+            const bool refused = writing.kv_back(kContext).status == model::Status::Refused;
+            const model::Result last = writing.kv_back_last(kContext);
+            m.tier()->set_free_floor(floor);
+            check(refused, "a session's cells leave that room alone while the other one holds some");
+            check(last.ok(), "a running reply asked last gets it: " + last.message);
         }
         while (beside.out.size() < alone.out.size()) beside.next();
         check(unlike(beside.out, alone.out) == 0, "and after it");

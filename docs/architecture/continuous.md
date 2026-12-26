@@ -52,8 +52,21 @@ one. It builds on [batched decoding](batching.md): the rounds, the driver and th
   slot leaves, the grace timer resets so the next batch starts fresh. While no slot can run beside a disk write a
   bounded `WAIT <slot> <positions>` heartbeat keeps the server's silence watchdog informed. A swapped slot's tokens are the ones it gives unpreempted: the cells and the state come back as
   they were, and nothing is read again. One whose request is stopped before it
-  resumes leaves its conversation in the RAM tier. Inside a chunk of another request's read nobody is preempted and no
-  request ends for want of room: the slot waits for the chunk's end, where the read can give some back.
+  resumes leaves its conversation in the RAM tier.
+- **A reply without room beside a read.** While another request reads its prompt no running request ends for want of room: it
+  came first, and once the reader runs it is the newest and gives way to one that still has its cells. Inside a chunk nobody is preempted either and
+  no cells come back; the slot waits for the chunk's end, where the read can give some room back, and is asked once there.
+  A preempted one is asked there too, and comes back between two chunks as soon as the pool backs it.
+  A round in which every running slot waits says so (`round_stalled`), and the loops around a read or a disk write stop at it
+  instead of repeating it until their time is up. A stopped request needs no room: it ends at the next turn,
+  before anybody is asked for any, whichever other slot lacks some.
+- **A reply without room beside a read that gave way.** Such a read keeps its part in its slot, and the pool may not move that out.
+  When no slot can run and a reply would end for want of room, the part becomes an idle conversation first: it goes to RAM or
+  disk, and the read continues from there. Only when that is not enough does the newest reply end.
+- **Room kept for a next prompt goes to a running reply last.** A model that keeps such room (Mistral 5) refuses `kv_back`
+  while other sessions hold cells, so that idle conversations leave first. When none is left, `pool_back` with `last_resort` asks
+  `kv_back_last` before a running reply waits or a newer one is preempted for it. An admission does not ask, nor a lone slot's
+  wider window, nor a preempted slot while a prompt is read; a chunk of a read and a disk write are waited out first.
 - **A parked conversation the pool has no room for.** The admission backs the request's own prompt, and the conversation it
   continues can be longer. Where the pool refuses the whole of it and the prompt leaves it at a checkpoint, the cells up
   to there are restored alone. A copy the pool still refuses stays parked, and the prompt is read; one this build cannot

@@ -82,6 +82,13 @@ public:
     bool next_chunk_window();
     /// Whether the last window asked for inside a chunk was held back because a slot lacks room: the slots' turn at the chunk's end is due.
     bool chunk_short() const { return chunk_short_; }
+    /// Whether the last round (next_batch_window, next_chunk_window) ran no window and ended no request, because every running slot
+    /// waits for room. Asked again at once, the next one would do the same: the loops around a read or a write leave it at that.
+    bool round_stalled() const { return stalled_; }
+    /// Whether a running slot's request was stopped and has not ended yet.
+    bool stop_due() const {
+        return std::any_of(bs.begin(), bs.end(), [](const BSlot& sl) { return sl.active && sl.stop; });
+    }
     bool next_batch_window() override;
     bool swap_out(int b);
     bool swap_in(int b);
@@ -91,7 +98,7 @@ public:
     int64_t preempted_total_ = 0, sched_preemptions_ = 0;   // preemptions since the start; as the last INFO line said
     std::string sched_which_;                                // the preempted slots the last INFO line named
     Clock::time_point swapped_room_since_{};                 // every active slot swapped with no room: grace before `room`
-    /// A request reads its prompt while this lives. Preempted slots wait for the read's end, which may give them its room, however long
+    /// A request reads its prompt while this lives. Slots without room wait for the read's end, which may give them its room, however long
     /// it takes: none ends with `room` meanwhile (next_batch_window), and a grace that ran before does not go on after it.
     struct InRead {
         SessionRuntime& rt;
@@ -203,7 +210,7 @@ public:
     bool pool_trim_partials(int b);
     bool release_partials(int b);
     basalt::model::Result pool_admit(int b, int64_t positions);
-    basalt::model::Result pool_back(int b, int64_t positions, bool solo, bool force_yield = false);
+    basalt::model::Result pool_back(int b, int64_t positions, bool solo, bool force_yield = false, bool last_resort = false);
     bool pool_yield(int b, int64_t positions, bool solo, bool& failed);
     bool expire_idle_conversations() override;
     bool pool_yield_read(int b, int64_t tokens);
@@ -244,6 +251,7 @@ private:
     bool in_window_ = false;   ///< next_batch_window runs: a write from a session in it holds every slot (no window nests)
     bool in_chunk_ = false;    ///< ... inside a chunk of another session's read (next_chunk_window)
     bool chunk_short_ = false;
+    bool stalled_ = false;     ///< round_stalled()
     bool in_read_ = false;     ///< a request reads its prompt (InRead)
 };
 

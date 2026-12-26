@@ -73,11 +73,12 @@ void prompt_windows() {
     slots[0].active = false;
     commands = {"BGEN 1 4 3,4", "BSTOP 0"};
     check(!prompt_read_queue(commands, slots) && commands.size() == 2, "during a read with no slot running: no window");
-    // A swapped-out slot cannot decode until KV room returns; only a pending BSTOP needs a round to cancel it.
+    // A swapped-out slot cannot decode until KV room returns. Before a read's first turn only a pending BSTOP needs a round to cancel
+    // it; during the read a round asks whether the room is back (one that finds none ends the turn: round_stalled).
     slots = {{true, false, true}, {false, false, false}};
     commands.clear();
-    check(!prompt_window_queue(commands, slots) && !prompt_read_queue(commands, slots),
-          "swapped-only active slot: no window ready");
+    check(!prompt_window_queue(commands, slots), "swapped-only active slot: no window ready");
+    check(prompt_read_queue(commands, slots), "a swapped-only slot is asked for during a read");
     commands = {"BSTOP 0"};
     check(prompt_window_queue(commands, slots) && slots[0].stop && commands.empty(),
           "a stop for a swapped slot wakes one round to cancel it");
@@ -115,6 +116,25 @@ void prompt_windows() {
     TestClock::time += 12ms;
     check(chunks.chunk_end(ready, next) && windows == 7, "a long window of a chunk's end is not held against the next one");
     check(!chunks.chunk_end(ready, [] { return false; }), "a failed window between chunks ends the read");
+
+    // every running slot waits for room: the round that finds it out is the last one, whatever is left of the time
+    const auto refused = [&] { ++windows; return true; };
+    const auto stalled = [] { return true; };
+    windows = 0;
+    start = TestClock::now();
+    TestClock::time += 100ms;
+    check(prompt_decode_windows(start, ready, refused, stalled) && windows == 1, "slots without room are asked once beside a write");
+    TestClock::time += 100ms;
+    check(chunks.chunk_end(ready, refused, stalled) && windows == 2, "slots without room are asked once between two chunks");
+    TestClock::time += 100ms;
+    check(chunks.take(false, ready, refused, stalled) == basalt::model::OthersTurn::Ran && windows == 3,
+          "slots without room are asked once in a turn inside a chunk");
+    check(chunks.take(false, ready, refused, stalled) == basalt::model::OthersTurn::None && windows == 3, "and not again before the next turn");
+    TestClock::time += 12ms;
+    int left = 3;   // the third round finds no room any more
+    windows = 0;
+    check(prompt_decode_windows(TestClock::now() - 100ms, ready, next, [&] { return --left == 0; }) && windows == 3,
+          "windows run until a round finds no slot with room");
 
     // inside a chunk: a turn after every 60 ms of reading, for half (a read in chunks) or a quarter (one read whole) of that time
     using basalt::model::OthersTurn;
@@ -333,6 +353,9 @@ void prompt_yield() {
     windows = 0;
     check(prompt_first_windows(slots, [] { return false; }, ready, [&] { ++windows; ++slots[2].produced; return true; }) && windows == 64,
           "a KV-stalled admitted slot cannot monopolize control while an older decoder advances");
+    windows = 0;
+    check(prompt_first_windows(slots, [] { return false; }, ready, [&] { ++windows; return true; }, [] { return true; }) && windows == 1,
+          "a KV-stalled admitted slot beside no other that can run is asked once");
     commands = {"BSTOP 1"};
     windows = 0;
     check(prompt_first_windows(slots, [] { return false; }, [&] { return basalt::program::serve::prompt_window_queue(commands, slots); },

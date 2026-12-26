@@ -629,6 +629,9 @@ public:
     /// grows reaches the whole context while the pool has room. Backs the cells of `positions` positions: Refused, with
     /// nothing changed, when the pool is short. A session whose caches are its own, sized at start, has them already.
     virtual Result kv_back(int64_t positions) { (void) positions; return {}; }
+    /// The same for a running reply that kv_back refused with no idle conversation left to give room: a model that keeps room free for
+    /// something else, a next prompt's buffers, gives it now. Refused where it keeps none (the default) or has given it already.
+    virtual Result kv_back_last(int64_t positions) { (void) positions; return {Status::Refused, {}}; }
     /// Gives the pool back the cells past `positions` (0: the conversation left the card).
     virtual void kv_trim(int64_t positions) { (void) positions; }
     /// The pool's figures for the log, empty without a pool: its bytes, what is free and what this session backs.

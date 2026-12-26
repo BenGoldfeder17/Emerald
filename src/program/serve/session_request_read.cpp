@@ -222,7 +222,7 @@ Flow SessionRequest::read_to(int64_t to) {
         mark_first_phase(FirstTokenTiming::Other);
         if (!prompt_first_windows(rt_.bs, [&] { return runtime_.halted(); },
                                   [&] { return first_turn == FirstTurn::read_windows ? rt_.read_window_ready() : rt_.prompt_window_ready(); },
-                                  [&] { return rt_.next_batch_window(); })) return Flow::error;
+                                  [&] { return rt_.next_batch_window(); }, [&] { return rt_.round_stalled(); })) return Flow::error;
         if (!rt_.drain_split_pipeline()) return Flow::error;
         mark_first_phase(FirstTokenTiming::Slots);
         if (runtime_.halted()) { cancelled = true; return Flow::quit; }
@@ -358,7 +358,7 @@ Flow SessionRequest::read_to(int64_t to) {
     bool failed = false;   // a window beside the read failed: its ERR is out
     const auto others_turn = [&](bool idle) {
         const basalt::model::OthersTurn t = turns.take(idle, [&] { return rt_.chunk_window_ready(); },
-                                                       [&] { return rt_.next_chunk_window(); });
+                                                       [&] { return rt_.next_chunk_window(); }, [&] { return rt_.round_stalled(); });
         failed = failed || t == basalt::model::OthersTurn::Failed;
         return t;
     };
@@ -370,13 +370,14 @@ Flow SessionRequest::read_to(int64_t to) {
     // the running slots' windows between two parts of the read
     const auto slots_turn = [&] {
         // they had their turns, and the prompt path stays open for the next part; a slot that waits for room gets it only here
-        if (turns.inside && rt_.session().prefill_between_rows() > 0 && !rt_.chunk_short()) {
+        // (known before its last window inside, or refused there)
+        if (turns.inside && rt_.session().prefill_between_rows() > 0 && !rt_.chunk_short() && rt_.pool_waiting() == 0) {
             turns.inside = false;
             return Flow::proceed;
         }
         mark_first_phase(FirstTokenTiming::Other);
         if (!turns.chunk_end([&] { return rt_.read_window_ready(); },
-                             [&] { return rt_.next_batch_window(); })) return Flow::error;
+                             [&] { return rt_.next_batch_window(); }, [&] { return rt_.round_stalled(); })) return Flow::error;
         if (!rt_.drain_split_pipeline()) return Flow::error;
         mark_first_phase(FirstTokenTiming::Slots);
         if (runtime_.halted()) { cancelled = true; return Flow::quit; }
@@ -678,17 +679,33 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     };
     std::optional<Join> join(std::in_place, worker, credit);
     basalt::model::beside_waiting().store(false);
+    // when a round found every running slot without room: the chunk runs on unpaced, and they are asked again now and then, at once
+    // for a stop, which needs no room
+    std::optional<Clock::time_point> stalled;
+    constexpr auto kAskAgain = std::chrono::milliseconds(100);
     while (!done.load(std::memory_order_acquire)) {
         if (!failed && rt_.read_window_ready()) {
+            if (stalled && !rt_.stop_due() && Clock::now() - *stalled < kAskAgain) {
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+                continue;
+            }
             // the next round once the chunk has spent most of this step's share (or waits for credit): its last slices
-            // overlap the round
-            if (!basalt::model::beside_waiting().load(std::memory_order_acquire) &&
+            // overlap the round. A stop does not wait for that: the share is without end while nothing decodes
+            if (!stalled && !rt_.stop_due() && !basalt::model::beside_waiting().load(std::memory_order_acquire) &&
                 credit.load(std::memory_order_acquire) > basalt::model::step_tokens(rt_.last_round_rows) / 4) {
                 std::this_thread::sleep_for(std::chrono::microseconds(50));
                 continue;
             }
             if (!rt_.next_batch_window()) failed = true;
-            credit.fetch_add(basalt::model::step_tokens(rt_.last_round_rows));
+            if (!failed && rt_.round_stalled()) {
+                stalled = Clock::now();
+                credit.store(INT64_MAX / 2);
+            } else if (stalled) {   // they run again: the steps are paced from here on
+                stalled.reset();
+                credit.store(basalt::model::step_tokens(rt_.last_round_rows));
+            } else {
+                credit.fetch_add(basalt::model::step_tokens(rt_.last_round_rows));
+            }
             basalt::core::progress_beat();
         } else {
             credit.store(INT64_MAX / 2);   // nothing decodes: the chunk runs on unpaced

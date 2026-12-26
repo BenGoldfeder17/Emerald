@@ -3,6 +3,8 @@
 // the back fits, next_batch_window offers the pool to a younger swapped slot even when an older one cannot fit, and a
 // swapped slot that cannot resume ends its request with `room` after its grace instead of spinning silently. A drained
 // batch resets that grace so the next swapped batch gets its own and a pending PFREE inside it can still free room.
+// A reply that runs is offered the room a model keeps for a next prompt once no idle conversation is left; an admission is not.
+// While another request reads its prompt no reply without room ends, swapped or not, and a round without work is short.
 #include "session_runtime.hpp"
 
 #include <chrono>
@@ -27,6 +29,11 @@ struct Shared {
     int room_take_calls = 0;
     int parks_needed = 0;
     int small_limit = 0;   // >0: kv_back fits only up to this many positions
+    int last_limit = 0;    // >0: kv_back_last fits up to this many
+    int last_calls = 0;
+    int parks_at_last = 0;
+    int windows = 0;
+    bool no_windows = false;   // a window fails: the round ends once every slot has asked for its room
     std::vector<int> restore_calls;
 };
 
@@ -35,7 +42,12 @@ struct FakeSession final : basalt::model::ModelSession {
     int slot = 0;
 
     FakeSession(Shared* s, int b) : sh(s), slot(b) {}
-    basalt::model::Result decode_window(const basalt::model::DecodeRequest&) override { return {}; }
+    basalt::model::Result decode_window(const basalt::model::DecodeRequest&) override {
+        ++sh->windows;
+        return sh->no_windows ? basalt::model::Result{basalt::model::Status::Error, "a window that fails"} : basalt::model::Result{};
+    }
+    basalt::model::Result running_state(int64_t, bool, basalt::core::RunningState&) override { return {}; }
+    basalt::model::Result save_cells(std::vector<basalt::core::ConversationKv>&, int64_t) override { return {}; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest&) override { return {}; }
     basalt::model::Result kv_back(int64_t positions) override {
         ++sh->kv_back_calls;
@@ -44,6 +56,11 @@ struct FakeSession final : basalt::model::ModelSession {
                                                 : basalt::model::Result{basalt::model::Status::Refused, "no room"};
         return sh->parks >= sh->parks_needed ? basalt::model::Result{}
                                             : basalt::model::Result{basalt::model::Status::Refused, "no room"};
+    }
+    basalt::model::Result kv_back_last(int64_t positions) override {
+        ++sh->last_calls;
+        sh->parks_at_last = sh->parks;
+        return positions <= sh->last_limit ? basalt::model::Result{} : ModelSession::kv_back_last(positions);
     }
     void kv_trim(int64_t positions) override {
         if (positions == 0) ++sh->parks;
@@ -72,18 +89,23 @@ struct Harness {
     std::unique_ptr<SessionRuntime> rt;
     std::shared_ptr<Shared> sh = std::make_shared<Shared>();
 
-    explicit Harness(int slots) {
+    /// `windows`: the slots can run windows of 1 row, else a round that reaches one is outside this harness.
+    explicit Harness(int slots, bool windows = false) {
         opts.batch = slots;
         opts.max_context = 4096;
         opts.conversation_cache_mib = 0;
         opts.conversation_cache_slots = 0;
         opts.conversation_cache_min_tokens = 1000;   // keep=false: park drops without touching the RAM/disk tier
         opts.conversation_idle_seconds = 1;
-        started.model = std::make_unique<FakeModel>();
+        opts.suffix_draft = 0;
+        auto model = std::make_unique<FakeModel>();
+        model->d.n_vocab = 64, model->d.n_embd = 4;
+        started.model = std::move(model);
         for (int b = 0; b < slots; ++b)
             started.sessions.push_back(std::make_unique<FakeSession>(sh.get(), b));
         rt = std::make_unique<SessionRuntime>(opts, model_file, err, started);
         rt->bs.resize((size_t) slots);
+        if (windows) CHECK(rt->init_before_input() == 0);
     }
 
     void idle(int b) {
@@ -95,6 +117,13 @@ struct Harness {
         sl.ids = {1, 2};
         sl.idle_busy = -20.0;
         sl.idle_wall = Clock::now() - std::chrono::seconds(20);
+    }
+
+    void running(int b, int64_t p) {
+        swapped(b, p);
+        rt->bs[(size_t) b].swapped = false;
+        rt->bs[(size_t) b].x = 9;
+        rt->bs[(size_t) b].max_new = 100;
     }
 
     void swapped(int b, int64_t p) {
@@ -272,6 +301,146 @@ void test_a_read_in_progress_ends_no_swapped_slot() {
     CHECK(!h.rt->bs[0].active);
 }
 
+// The same for a reply that still has its cells and is refused the next ones between two parts of the read: it came first.
+void test_a_read_in_progress_ends_no_reply_without_room() {
+    Harness h(3);
+    h.running(0, 1000);
+    h.running(1, 1000);
+    h.sh->small_limit = 500;
+    {
+        const SessionRuntime::InRead in_read(*h.rt);
+        for (int i = 0; i < 3; ++i) CHECK(h.rt->next_batch_window());
+        CHECK(h.rt->bs[0].active && h.rt->bs[1].active);
+        h.rt->bs[1].stop = true;                          // a stop needs no room
+        CHECK(h.rt->next_batch_window());
+        CHECK(h.rt->bs[0].active && !h.rt->bs[1].active);
+        CHECK(h.rt->pool_waiting() == 1);
+    }
+    CHECK(h.rt->next_batch_window());                     // no read is under way and nothing can give room: as before
+    CHECK(!h.rt->bs[0].active);
+}
+
+void test_the_last_room_goes_to_a_running_reply_after_the_idle_ones() {
+    Harness h(3);
+    h.running(0, 1000);
+    h.idle(1);
+    h.sh->parks_needed = 100;                             // kv_back alone never fits
+    h.sh->last_limit = 2000;
+    CHECK(h.rt->pool_back(0, 1001, true).status == basalt::model::Status::Refused);
+    CHECK(h.sh->last_calls == 0 && h.sh->parks == 1);     // a plain back moves the idle one out and asks for no more
+    h.idle(1);
+    CHECK(h.rt->pool_back(0, 1001, true, false, /*last_resort=*/true).ok());
+    CHECK(h.sh->last_calls == 1 && h.sh->parks == 2 && h.sh->parks_at_last == 2);   // the idle one leaves first
+    const auto r = h.rt->pool_back(0, 3000, true, false, true);
+    CHECK(r.status == basalt::model::Status::Refused && r.message == "no room");   // the refusal keeps its reason
+    h.sh->last_calls = 0;
+    CHECK(h.rt->pool_admit(2, 100).status == basalt::model::Status::Refused);
+    CHECK(h.sh->last_calls == 0);                         // an admission waits, as before
+}
+
+void test_the_last_room_brings_a_swapped_slot_back() {
+    Harness h(2);
+    h.swapped(0, 1000);
+    h.sh->parks_needed = 100;
+    h.sh->last_limit = 2000;
+    {   // the room a prompt being read may still need is not offered to a whole conversation
+        const SessionRuntime::InRead in_read(*h.rt);
+        CHECK(h.rt->next_batch_window());
+        CHECK(h.sh->last_calls == 0 && h.sh->restore_calls.empty() && h.rt->bs[0].active);
+    }
+    CHECK(h.rt->next_batch_window());
+    CHECK(h.sh->restore_calls == std::vector<int>{0});
+}
+
+// Between two parts of a read a refused reply takes it as well, and the newer one is not swapped out for it.
+void test_the_last_room_comes_before_a_preemption() {
+    Harness h(2, true);
+    h.running(0, 1000);
+    h.running(1, 100);
+    h.sh->no_windows = true;
+    h.sh->parks_needed = 100;
+    h.sh->last_limit = 2000;
+    const SessionRuntime::InRead in_read(*h.rt);
+    CHECK(!h.rt->next_batch_window());
+    CHECK(h.sh->windows == 1);
+    CHECK(h.rt->preempted_total_ == 0 && h.sh->last_calls == 2);
+}
+
+// A stopped reply ends without asking for its next cells: no idle conversation leaves VRAM for it, no newer reply is swapped out,
+// and the room kept for a next prompt stays.
+void test_a_stopped_reply_asks_for_no_room() {
+    for (const int slots : {1, 2}) {
+        Harness h(3, true);
+        for (int b = 0; b < slots; ++b) h.running(b, 1000 - 900 * b);
+        h.idle(2);
+        h.rt->bs[0].stop = true;
+        h.sh->no_windows = true;
+        h.sh->small_limit = 500;                          // the newer one has its room, the stopped one has not
+        h.sh->last_limit = 2000;
+        CHECK(h.rt->next_batch_window() == (slots == 1));
+        CHECK(!h.rt->bs[0].active && h.rt->bs[1].active == (slots == 2) && !h.rt->bs[1].swapped);
+        CHECK(h.rt->preempted_total_ == 0 && h.rt->bs[2].cached && h.sh->parks == 0 && h.sh->last_calls == 0);
+        CHECK(h.sh->windows == slots - 1);
+    }
+    // its room serves the other reply in the same round
+    Harness h(2, true);
+    h.running(0, 1000);
+    h.running(1, 1000);
+    h.rt->bs[1].stop = true;
+    h.sh->no_windows = true;
+    h.sh->parks_needed = 1;
+    CHECK(!h.rt->next_batch_window());
+    CHECK(h.rt->bs[0].active && !h.rt->bs[1].active && h.sh->windows == 1);
+    CHECK(h.rt->preempted_total_ == 0 && h.sh->parks == 1 && h.sh->last_calls == 0);
+}
+
+// A read that gave way holds cells nobody may move out. Before a reply ends for want of room that part becomes an idle conversation.
+void test_a_paused_read_gives_its_room_before_a_reply_ends() {
+    for (const bool swapped : {false, true}) {
+        Harness h(3, true);
+        const auto paused = [&] {
+            h.idle(1);
+            h.rt->bs[1].partial = true;
+            h.rt->bs[1].partial_prompt.assign(200, 1);
+        };
+        if (swapped) h.swapped(0, 1000);
+        else h.running(0, 1000);
+        paused();
+        h.sh->no_windows = true;
+        h.sh->parks_needed = 1;                           // its cells are what is missing
+        h.rt->swapped_room_since_ = Clock::now() - std::chrono::seconds(10);
+        CHECK(h.rt->next_batch_window());
+        CHECK(h.rt->bs[0].active && !h.rt->bs[1].partial && !h.rt->round_stalled());
+        (void) h.rt->next_batch_window();
+        CHECK((swapped || h.sh->parks == 1) && !h.rt->bs[1].cached);   // (this harness restores no cells: a swapped one ends after its offer)
+        CHECK(swapped ? h.sh->restore_calls == std::vector<int>{0} : h.rt->bs[0].active && h.sh->windows == 1);
+    }
+    Harness h(3, true);                                   // beside a read that is under way it keeps its part, and the reply waits
+    h.running(0, 1000);
+    h.idle(1);
+    h.rt->bs[1].partial = true;
+    h.sh->parks_needed = 100;
+    {
+        const SessionRuntime::InRead in_read(*h.rt);
+        CHECK(h.rt->next_batch_window());
+        CHECK(h.rt->bs[0].active && h.rt->bs[1].partial);
+    }
+    for (int i = 0; i < 2; ++i) CHECK(h.rt->next_batch_window());
+    CHECK(!h.rt->bs[0].active);                           // that part was not enough either: it ends, as before
+}
+
+// The grace is a wait, not two seconds of asking without a pause.
+void test_the_grace_does_not_spin() {
+    Harness h(1);
+    h.swapped(0, 1000);
+    h.sh->small_limit = 500;
+    const auto until = Clock::now() + std::chrono::milliseconds(60);
+    int rounds = 0;
+    for (; Clock::now() < until; ++rounds) CHECK(h.rt->next_batch_window());
+    CHECK(rounds >= 1 && rounds <= 20);
+    CHECK(h.rt->bs[0].active && h.rt->bs[0].swapped);
+}
+
 }  // namespace
 
 int main() {
@@ -284,6 +453,13 @@ int main() {
     test_new_batch_gets_a_fresh_grace_after_the_previous_batch_drains();
     test_release_inside_the_grace_offers_the_swapped_slots_again();
     test_a_read_in_progress_ends_no_swapped_slot();
+    test_a_read_in_progress_ends_no_reply_without_room();
+    test_the_last_room_goes_to_a_running_reply_after_the_idle_ones();
+    test_the_last_room_brings_a_swapped_slot_back();
+    test_the_last_room_comes_before_a_preemption();
+    test_a_stopped_reply_asks_for_no_room();
+    test_a_paused_read_gives_its_room_before_a_reply_ends();
+    test_the_grace_does_not_spin();
     if (g_fail) return 1;
     std::printf("resume_yield_test: ok\n");
     return 0;

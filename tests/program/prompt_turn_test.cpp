@@ -5,6 +5,7 @@
 #include "session_runtime.hpp"
 
 #include "basalt/core/conversation_cache.hpp"
+#include "basalt/model/beside.hpp"
 
 #include "basalt/platform/refused.hpp"
 
@@ -12,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <new>
 #include <string>
@@ -45,7 +47,16 @@ struct Log {
     int windows = 0;
     bool short_inside = false;        // the card has no room for the writer's next cells inside a call ...
     bool says_so = false;             // ... and its session says so before (kv_room_wanted)
-    int refused = 0;
+    bool short_between = false;       // ... nor before the read's first call and between two of them
+    bool short_beside = false;        // ... nor beside a chunk on a thread of its own
+    bool lends_last = false;          // the card has room kept for a next prompt, and gives it a reply that asks last
+    int only = 0;                     // the one writer that lacks room (0: all)
+    bool in_read = false;             // the read's request is under way
+    int refused = 0, refused_between = 0, lent = 0, lent_inside = 0;
+    int brought_back = 0;             // cells of a swapped slot copied back while the read was in a call
+    bool keeps = false;               // the sessions can give a swapped slot its cells and state back
+    std::function<void(int, int)> on_step;   // (call, step), before the step
+    std::function<void(int)> on_beside;      // (step), on the chunk's own thread
     std::atomic<int> beside{0};       // chunks on a thread of their own that are under way
     int threw = 0;                    // ... or had begun when a window of the writer was refused memory
 };
@@ -56,6 +67,9 @@ struct FakeSession final : basalt::model::ModelSession {
     int steps = 0;                    // the pieces of 30 ms of a call
     int between = 0;                  // the parts beside running slots (0: the grid's, with a turn between two)
     bool asks = true;                 // it lets the windows in
+    bool last_idle = false;           // it waits for the SSD at the last step of a call: a turn at once
+    int64_t first_turn = 1000;        // from here on a read gives slots admitted just now their first windows
+    int slot = 0;
     FakeSession(Log& l, bool w) : log(l), writer(w) {}
 
     int prefill_window_rows() const override { return 16; }
@@ -64,22 +78,39 @@ struct FakeSession final : basalt::model::ModelSession {
     int prefill_beside_rows() const override { return beside_rows; }
     int prefill_between_rows() const override { return between; }
     int prefill_rest_rows() const override { return 2; }
-    int64_t prefill_first_turn_rows() const override { return 1000; }
+    int64_t prefill_first_turn_rows() const override { return first_turn; }
     size_t running_bytes() const override { return 16; }
-    uint64_t kv_room_wanted(int64_t) override { return writer && log.reading && log.short_inside && log.says_so ? 1 : 0; }
+    uint64_t kv_room_wanted(int64_t) override { return no_room() && log.reading && log.says_so ? 1 : 0; }
+    bool no_room() const {
+        if (!writer || (log.only != 0 && slot != log.only)) return false;
+        if (log.beside.load() > 0) return log.short_beside;
+        return log.reading ? log.short_inside : log.in_read && log.short_between;
+    }
     basalt::model::Result kv_back(int64_t) override {
-        if (!writer || !log.reading || !log.short_inside) return {};
+        if (!no_room()) return {};
         ++log.refused;
+        if (!log.reading) ++log.refused_between;
         return {basalt::model::Status::Refused, "a test's card is full"};
     }
+    basalt::model::Result kv_back_last(int64_t positions) override {
+        if (!log.lends_last) return ModelSession::kv_back_last(positions);
+        ++(log.reading ? log.lent_inside : log.lent);
+        return {};
+    }
     basalt::model::Result save_cells(std::vector<basalt::core::ConversationKv>&, int64_t) override { return {}; }
+    basalt::model::Result restore_cells(const std::vector<basalt::core::ConversationKv>&, int64_t) override {
+        if (log.reading) ++log.brought_back;
+        if (log.keeps) return {};
+        return {basalt::model::Status::Error, "a test keeps no cells"};
+    }
     basalt::model::Result set_logit_bias(const float*) override { return {}; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest& r) override {
         if (r.beside) {
             ++log.beside;
             for (int i = 0; i < 20; ++i) {
+                if (log.on_beside) log.on_beside(i);
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                basalt::model::beside_credit().store(0);   // it has spent its share: a window is due
+                basalt::model::beside_take(basalt::model::kStepTokens / 4);   // (as a real chunk spends its share)
             }
             --log.beside;
             if (no_memory) throw std::bad_alloc();
@@ -90,10 +121,11 @@ struct FakeSession final : basalt::model::ModelSession {
         log.turns.push_back(0), log.inside.push_back(0), log.behind.push_back(0);
         log.reading = true;
         for (int i = 0; i < steps; ++i) {
+            if (log.on_step) log.on_step((int) log.parts.size() - 1, i);
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
             if (!asks || !r.others_turn) continue;
             ++log.turns.back();
-            if (r.others_turn(false) == basalt::model::OthersTurn::Failed) {
+            if (r.others_turn(last_idle && i + 1 == steps) == basalt::model::OthersTurn::Failed) {
                 log.ended_early = true;
                 break;
             }
@@ -102,6 +134,7 @@ struct FakeSession final : basalt::model::ModelSession {
         return {};
     }
     basalt::model::Result running_state(int64_t, bool, basalt::core::RunningState&) override {
+        if (log.keeps && writer) return {};
         return {basalt::model::Status::NotImplemented, "a test keeps no state"};
     }
     basalt::model::Result decode_window(const basalt::model::DecodeRequest& r) override {
@@ -157,6 +190,7 @@ struct Harness {
         started.sessions.push_back(std::move(r));
         for (int b = 1; b < opts.batch; ++b) {
             auto w = std::make_unique<FakeSession>(log, true);
+            w->slot = b;
             if (b == 1) writer = w.get();
             started.sessions.push_back(std::move(w));
         }
@@ -179,7 +213,10 @@ struct Harness {
         rt->admit_max_new = 1;
         rt->line = "GEN 1 " + ids;
         SessionRequest req(*rt);
-        return req.execute();
+        log.in_read = true;
+        const Flow flow = req.execute();
+        log.in_read = false;
+        return flow;
     }
 };
 
@@ -263,6 +300,84 @@ int main() {
         CHECK(h.read(41) == Flow::next);
         CHECK(!h.rt->bs[1].active && h.log.windows == 0 && h.log.refused == 0);
     }
+    for (const bool says_so : {true, false}) {   // ... also when it is another reply that has no room, and that one waits on
+        Harness h(2);
+        h.reader->steps = 24, h.reader->between = 64;
+        h.log.short_inside = true, h.log.says_so = says_so, h.log.only = 1;
+        h.rt->in_lines = {"BSTOP 2"};
+        int ended = -1;
+        h.log.on_step = [&](int, int i) { if (ended < 0 && !h.rt->bs[2].active) ended = i; };
+        CHECK(h.read(41) == Flow::next);
+        CHECK(ended > 0 && ended <= 12);
+        CHECK(h.rt->bs[1].active && !h.rt->bs[1].swapped && sum(h.log.inside) == 0);
+        CHECK(says_so == (h.log.refused == 0));   // nothing is asked of a card that says it has no room
+    }
+    {   // ... or one that was swapped out: it does not come back in the middle of another session's pass
+        Harness h(2);
+        h.reader->steps = 24, h.reader->between = 64;
+        h.rt->bs[1].swapped = true;
+        h.rt->in_lines = {"BSTOP 2"};
+        int ended = -1;
+        h.log.on_step = [&](int, int i) { if (ended < 0 && !h.rt->bs[2].active) ended = i; };
+        CHECK(h.read(41) == Flow::next);
+        CHECK(ended > 0 && ended <= 12 && h.log.brought_back == 0);
+        CHECK(h.rt->bs[1].active && h.rt->bs[1].swapped);
+    }
+    for (const bool stop : {true, false}) {   // a reply that runs short at the last turn of a part has its turn behind that part, a stop or not
+        Harness h(2);
+        h.reader->steps = 2, h.reader->between = 64, h.reader->last_idle = true;
+        h.log.only = 1, h.log.says_so = stop;
+        h.log.on_step = [&](int part, int i) {
+            h.log.short_inside = part == 0 && i == 1;
+            if (!h.log.short_inside) return;
+            if (stop) h.rt->in_lines.push_back("BSTOP 2");
+            else h.rt->bs[2].active = false;
+        };
+        CHECK(h.read(64 + 64 + 2 + 1) == Flow::next);
+        CHECK(h.log.behind.size() == 2 && h.log.behind[0] >= 1);
+        CHECK(h.rt->bs[1].active && !h.rt->bs[2].active);
+    }
+    for (const int writers : {1, 2})
+        for (const bool says_so : {true, false}) {   // no room between two parts either: the replies wait for the read, asked once behind its part
+            Harness h(writers);
+            h.reader->steps = 12, h.reader->between = 64;
+            h.log.short_inside = h.log.short_between = true, h.log.says_so = says_so;
+            CHECK(h.read(64 + 64 + 2 + 1) == Flow::next);
+            CHECK(h.log.parts == Spans({{0, 64}, {64, 130}}) && h.log.windows == 0);
+            CHECK(h.log.refused_between == writers);
+            for (int b = 1; b <= writers; ++b) CHECK(h.rt->bs[(size_t) b].active && !h.rt->bs[(size_t) b].swapped);
+            CHECK(h.rt->next_batch_window() && h.log.windows == writers);   // the read is over, and gave its room back
+        }
+    {   // no room between two parts but what the card keeps for a next prompt: the replies take it there, and never inside a part
+        Harness h(2);
+        h.reader->steps = 12, h.reader->between = 64;
+        h.log.short_inside = h.log.short_between = h.log.lends_last = true;
+        CHECK(h.read(64 + 64 + 2 + 1) == Flow::next);
+        CHECK(h.log.lent >= 2 && h.log.lent_inside == 0 && h.log.behind[0] >= 2 && sum(h.log.inside) == 0);
+        CHECK(h.rt->bs[1].active && h.rt->bs[2].active && h.rt->preempted_total_ == 0);
+    }
+    for (const int room_from : {0, 1, 9}) {   // the only reply is swapped out: it is asked behind each part, and comes back once there is room
+        Harness h(1);
+        h.reader->steps = 4, h.reader->between = 64;
+        h.rt->bs[1].swapped = h.log.keeps = true;
+        h.log.on_step = [&](int part, int) { h.log.short_inside = h.log.short_between = part < room_from; };
+        CHECK(h.read(3 * 64 + 2 + 1) == Flow::next);
+        CHECK(h.log.parts.size() == 3 && h.log.brought_back == 0);
+        CHECK(h.rt->bs[1].active && h.rt->bs[1].swapped == (room_from == 9));
+        for (int part = 0; part < 3; ++part) {
+            CHECK((part == room_from) == (h.log.behind[(size_t) part] > 0 && h.log.inside[(size_t) part] == 0));
+            CHECK((part > room_from) == (h.log.inside[(size_t) part] > 0));
+        }
+        CHECK(h.log.refused == h.log.refused_between && h.log.refused <= 2 * std::min(room_from, 3));   // (a question asks the pool twice)
+    }
+    {   // the first windows a read owes a slot admitted just before it: without room one question, not one a round
+        Harness h(1);
+        h.reader->steps = 2, h.reader->between = 64, h.reader->first_turn = 10;
+        h.rt->bs[1].produced = 1;
+        h.log.short_inside = h.log.short_between = h.log.says_so = true;
+        CHECK(h.read(64 + 64 + 2 + 1) == Flow::next);
+        CHECK(h.rt->bs[1].active && h.log.windows == 0 && h.log.refused_between == 2);
+    }
     {   // a read that gave way and goes on keeps the states of the read it was: its rows count from where it first began
         Harness h(1);
         h.reader->steps = 1, h.reader->asks = false;
@@ -276,6 +391,21 @@ int main() {
         CHECK(h.log.parts.size() >= 3 && h.log.parts[2].first == 32);
         for (const int64_t from : h.log.tail_from) CHECK(from == 0);
     }
+    {   // a reply that lacks room while a read is paused goes on, and the read continues from its part
+        Harness h(1);
+        h.reader->steps = 1, h.reader->asks = false;
+        h.rt->in_lines = {"BYIELD 0"};
+        CHECK(h.read(49, 46) == Flow::next);
+        CHECK(h.rt->bs[0].partial && h.rt->bs[0].ids.size() == 16);
+        h.log.in_read = h.log.short_between = true;   // (a program took the memory)
+        const int before = h.log.windows;
+        CHECK(h.rt->next_batch_window());
+        CHECK(h.rt->bs[1].active && h.log.windows == before);
+        h.log.short_between = false;
+        CHECK(h.rt->next_batch_window() && h.log.windows > before);
+        CHECK(h.read(49, 46) == Flow::next);
+        CHECK(h.log.parts.size() >= 2 && h.log.parts[1].first == 16);
+    }
     for (const int refused : {-1, 0, 1}) {   // a chunk beside the windows: nobody, the reader or the writer is refused an allocation
         Harness h(1);
         h.reader->beside_rows = 1;
@@ -285,6 +415,45 @@ int main() {
         CHECK(basalt::platform::with_host_memory([&] { flow = h.read(17); }) == (refused < 0));   // else the engine says so and stops (run_requests)
         CHECK(refused >= 0 || (flow == Flow::next && h.log.windows > 0));
         CHECK(h.log.beside == 0 && h.log.threw == (refused == 1));   // the chunk's thread has ended
+    }
+    for (const bool stop : {false, true}) {   // no room beside such a chunk: the reply waits for its end, asked now and then; a stop needs no room
+        Harness h(1);
+        h.reader->beside_rows = 1;
+        h.log.short_beside = true;
+        std::atomic<int> ended{-1};
+        h.log.on_beside = [&](int i) {   // (a look at the slot from the chunk's thread)
+            if (ended < 0 && !std::atomic_ref<bool>(h.rt->bs[1].active).load()) ended = i;
+            if (!stop || i != 8) return;   // (it was asked once, and is known to lack room)
+            const std::lock_guard<std::mutex> lk(h.rt->in_mu);
+            h.rt->in_lines.push_back("BSTOP 1");
+        };
+        CHECK(h.read(17) == Flow::next);
+        CHECK(h.log.refused >= 1 && h.log.refused <= 12);
+        CHECK(h.rt->bs[1].active == !stop && (ended > 8) == stop);
+    }
+
+    {   // ... also while every reply is swapped out, and the chunk runs on unpaced
+        Harness h(2);
+        h.reader->beside_rows = 1;
+        h.rt->bs[1].swapped = h.rt->bs[2].swapped = true;
+        std::atomic<int> ended{-1};
+        h.log.on_beside = [&](int i) {
+            if (ended < 0 && !std::atomic_ref<bool>(h.rt->bs[2].active).load()) ended = i;
+            if (i != 2) return;
+            const std::lock_guard<std::mutex> lk(h.rt->in_mu);
+            h.rt->in_lines.push_back("BSTOP 2");
+        };
+        CHECK(h.read(17) == Flow::next);
+        CHECK(ended > 2 && ended <= 12);
+        CHECK(h.rt->bs[1].active && h.rt->bs[1].swapped && !h.rt->bs[2].active);
+    }
+
+    {   // ... and one that is swapped out comes back beside such a chunk
+        Harness h(1);
+        h.reader->beside_rows = 1;
+        h.rt->bs[1].swapped = h.log.keeps = true;
+        CHECK(h.read(17) == Flow::next);
+        CHECK(h.rt->bs[1].active && !h.rt->bs[1].swapped && h.log.windows > 0);
     }
 
     if (g_fail) {

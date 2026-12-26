@@ -25,9 +25,16 @@ inline bool prompt_yield_queue(std::deque<std::string>& lines, int slot) {
     return false;
 }
 
+/// The loops below run a round (`next`) while one is `ready` and their time lasts. A round can also find that every running slot waits
+/// for room and do nothing (`stalled`, asked after it: SessionRuntime::round_stalled). Only the work beside or an ending slot changes
+/// that, so the loop ends there: repeated until its time is up it would hold the read or the write for nothing.
+struct NeverStalled {
+    bool operator()() const { return false; }
+};
+
 /// Admission can defer a short prompt's tail. Newly admitted slots get a bounded turn before a parked read resumes.
-template <class Slots, class Halted, class Ready, class Next>
-bool prompt_first_windows(Slots& slots, Halted halted, Ready ready, Next next) {
+template <class Slots, class Halted, class Ready, class Next, class Stalled = NeverStalled>
+bool prompt_first_windows(Slots& slots, Halted halted, Ready ready, Next next, Stalled stalled = {}) {
     std::vector<bool> newly_admitted;
     for (const auto& s : slots) newly_admitted.push_back(s.active && s.produced <= 1);
     for (int round = 0; round < 64 && !halted(); ++round) {
@@ -38,6 +45,7 @@ bool prompt_first_windows(Slots& slots, Halted halted, Ready ready, Next next) {
         }
         if (!first || !ready()) return true;
         if (!next()) return false;
+        if (stalled()) return true;
     }
     return true;
 }
@@ -93,13 +101,12 @@ bool prompt_window_queue(std::deque<std::string>& lines, std::vector<Slot>& slot
 /// request's command is taken once the read is done either way, so holding the windows for it stalls the running slots
 /// for the rest of the read. The leading stops apply first, also those behind a BYIELD, which waits for the end of the
 /// read's part, and a CACHE CLEAR, which waits for the read's: else a stopped slot wrote on, unread, until then. No
-/// admission passes them while a prompt is read, so a stop cannot reach the slot's next request. True while a slot runs.
+/// admission passes them while a prompt is read, so a stop cannot reach the slot's next request. True while a slot runs, a
+/// swapped-out one too: the reply it was swapped out for may have ended, and nobody else asks for its room until the read is over.
 template <class Slot>
 bool prompt_read_queue(std::deque<std::string>& lines, std::vector<Slot>& slots) {
     (void) apply_leading_stops(lines, slots, [](const std::string& cmd) { return cmd.rfind("BYIELD ", 0) == 0 || cmd == "CACHE CLEAR"; });
-    for (const Slot& s : slots)
-        if (s.active && (!s.swapped || s.stop)) return true;
-    return false;
+    return std::any_of(slots.begin(), slots.end(), [](const Slot& s) { return s.active; });
 }
 
 /// The sampler counter of a window whose first `forced` rows are prompt rows: the sampler adds the row, so row `forced`
@@ -114,14 +121,14 @@ inline bool tail_in_first_window(int64_t at, int64_t turn_at, int64_t to, int64_
 
 /// Beside work of another kind on the serving thread, run at least one ready window. Start another while less than half that work's time
 /// has elapsed.
-template <class Clock, class Ready, class Next>
-bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready ready, Next next) {
+template <class Clock, class Ready, class Next, class Stalled = NeverStalled>
+bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready ready, Next next, Stalled stalled = {}) {
     const auto start = Clock::now();
     const auto budget = (start - chunk_start) / 2;
     do {
         if (!ready()) break;
         if (!next()) return false;
-    } while (Clock::now() - start < budget);
+    } while (!stalled() && Clock::now() - start < budget);
     return true;
 }
 
@@ -140,8 +147,8 @@ struct ReadTurns {
     Duration over{};       ///< what the turns took past their share
     bool inside = false;   ///< a turn ran inside this chunk
 
-    template <class Ready, class Next>
-    Turn take(bool idle, Ready ready, Next next) {
+    template <class Ready, class Next, class Stalled = NeverStalled>
+    Turn take(bool idle, Ready ready, Next next, Stalled stalled = {}) {
         const auto start = Clock::now();
         const Duration budget = (start - since) / share - over;
         if (!idle && (start - since < every || budget <= Duration::zero())) return Turn::None;
@@ -152,26 +159,26 @@ struct ReadTurns {
             since += Clock::now() - start;
             return Turn::Ran;
         }
-        return windows(start, budget, ready, next) ? Turn::Ran : Turn::Failed;
+        return windows(start, budget, ready, next, stalled) ? Turn::Ran : Turn::Failed;
     }
     /// False when a window failed.
-    template <class Ready, class Next>
-    bool chunk_end(Ready ready, Next next) {
+    template <class Ready, class Next, class Stalled = NeverStalled>
+    bool chunk_end(Ready ready, Next next, Stalled stalled = {}) {
         if (!inside) over = Duration::zero();
         const auto start = Clock::now();
-        const bool ok = windows(start, (start - since) / 2 - over, ready, next);
+        const bool ok = windows(start, (start - since) / 2 - over, ready, next, stalled);
         if (!inside) over = Duration::zero();
         inside = false;
         return ok;
     }
 
 private:
-    template <class Ready, class Next>
-    bool windows(std::chrono::time_point<Clock> start, Duration budget, Ready ready, Next next) {
+    template <class Ready, class Next, class Stalled>
+    bool windows(std::chrono::time_point<Clock> start, Duration budget, Ready ready, Next next, Stalled stalled) {
         do {
             if (!ready()) break;
             if (!next()) return false;
-        } while (Clock::now() - start < budget);
+        } while (!stalled() && Clock::now() - start < budget);
         since = Clock::now();
         over = std::clamp(since - start - budget, Duration::zero(), std::max(every, Duration::zero()));
         return true;

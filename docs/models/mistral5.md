@@ -187,7 +187,8 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   the experts off the card (two layers' copies ahead), as DeepSeek41 and ERNIE55 do for their homes, and
   elastic KV growth tries to leave that room free above `--vram-reserve-mib` (less what an open prompt's buffers already
   hold), shrinking cached copies first, and uses that room down to `--vram-reserve-mib` rather than refusing a
-  conversation when no borrowable copies remain;
+  conversation when no borrowable copies remain. Beside other conversations a running reply does so once no idle one is left to move
+  out: beside a program that holds GPU memory it writes on, and the next long prompt is read in narrower chunks or decode windows;
   16,384-row chunks run when more free memory is available. On a card where the reserve does not fit beside every
   expert, fewer experts keep VRAM homes and the rest move to RAM or the file tier; `--expert-cache` still caps the homes
   exactly. A card holding only copies keeps no such room: a prompt borrows the copies.

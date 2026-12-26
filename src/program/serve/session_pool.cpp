@@ -318,8 +318,11 @@ bool SessionRuntime::release_partials(int b) {
 /// read that gave way has not reached (pool_trim_partials). Refused when none is left to go; an error when a window
 /// beside one's write failed (pool_park). `force_yield`: a preempted slot resumes (it needs the cells, not the experts'
 /// room): if the pool already backs it no idle conversation moves; otherwise eligible idle conversations leave one at a
-/// time, stopping as soon as the back fits, before the short path offers every idle conversation.
-basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool solo, bool force_yield) {
+/// time, stopping as soon as the back fits, before the short path offers every idle conversation. `last_resort`: for a reply
+/// that runs. With no idle conversation left the model gives it the room it keeps for a next prompt (ModelSession::kv_back_last)
+/// before the reply waits, or a newer one is preempted for it. An admission, and a window wider than a reply needs, leave that room
+/// alone; so does a window inside a read's chunk or beside a disk write, where idle conversations could not be asked (pool_idle).
+basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool solo, bool force_yield, bool last_resort) {
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
     bool failed = false;
     basalt::model::Result r;
@@ -382,6 +385,10 @@ basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool s
             if (r.ok()) s.kv_room_take();
             return r;
         }
+    }
+    if (last_resort && !in_chunk_ && !disk.writing_here()) {
+        basalt::model::Result last = s.kv_back_last(positions);
+        if (last.status != basalt::model::Status::Refused || !last.message.empty()) return last;
     }
     return r;
 }

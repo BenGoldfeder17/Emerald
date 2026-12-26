@@ -169,9 +169,10 @@ bool SessionRuntime::write_beside(basalt::core::ConversationSource& src, std::st
         const auto t0 = Clock::now();
         try {   // (the store takes an allocation failure for its own write's: one in a window ends the request)
             failed = !prompt_decode_windows(seg, [&] { return read_window_ready(); }, [&] {
-                ++windows;
-                return next_batch_window();
-            });
+                const bool ok = next_batch_window();
+                windows += !round_stalled();
+                return ok;
+            }, [&] { return round_stalled(); });
         } catch (const std::bad_alloc&) {
             failed = true;
         }
