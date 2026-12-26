@@ -33,7 +33,7 @@ its shipped settings use: int8 for Qwen4 and Muse, FP8 for Mistral 5.
 `tools/accuracy_gate.py` scores every model with the new version, keeps the rows, and compares them with the kept rows of the version
 before. A part passes when its mean KLD is at most 1% higher. If it is more than 1% and more than two paired standard errors higher, it
 is worse, and the version waits until the cause is known. In between the result is "unclear": it does not pass, and somebody has to
-look, because a loss of a few percent can hide there. The abliterated model may not move in either direction. Every version is also
+look, because a loss of a few percent can hide there. The abliterated model may not move by more than 1% in either direction. Every version is also
 held against a fixed one, 1.3.0, so that small losses do not add up unseen. A part with no earlier run, or with one made with other
 options, does not pass.
 

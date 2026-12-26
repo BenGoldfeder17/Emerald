@@ -474,7 +474,8 @@ Basalt refuses settings that would leave the machine without memory, and never s
   the reserve. A running request stops with an error only when RAM is critical (under 1 GiB free, or half the reserve when smaller,
   or below the reserve under memory pressure: on Linux, tasks stalling on memory per `/proc/pressure/memory`; on Windows,
   which keeps no such reading, below the reserve for 10 s straight). The stop names what grew since the engine was ready:
-  other programs, or the engine's own RAM (then lower `--resident-budget-gib`). `--ram-reserve-mib 0` turns the guard off.
+  other programs, or the engine's own RAM (then lower `--resident-budget-gib`). `--ram-reserve-mib 0` turns the guard off; the save when
+  the engine ends then keeps no RAM free either (a conversation that has to be copied first still needs room for the copy).
 - On Windows the commit charge (RAM plus page file) has a limit too, and GPU memory counts against it. See
   [Windows limitations](platforms.md#windows-limitations) for what the engine does near it. Let Windows manage the page
   file's size and leave room on its drive.
