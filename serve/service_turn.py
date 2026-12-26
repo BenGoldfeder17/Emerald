@@ -29,9 +29,11 @@ class ServiceTurn:
             self.status["queued"] -= 1
             self.waiting.pop(id(wait_key), None)
 
-    def _wait_turn(self, cancel, wait_key, turn, beat):
+    def _wait_turn(self, cancel, wait_key, turn, beat, par):
         """Wait for the request's turn, yielding ("ping", None) keep-alives; the FIFO's release is registered on `turn`.
-        False when it was cancelled while queued (already unqueued, `turn` closed)."""
+        False when it was cancelled while queued (already unqueued, `turn` closed). `par`: the request saw batch slots.
+        It keeps to that and takes no FIFO here: an engine that is being started again has no slots for a moment, and
+        the request waits for that start on the same FIFO."""
         try:
             open_gate = yield from self._vram_gate(cancel, beat)   # a queued VRAM resize goes first
         except BaseException:                        # the consumer closed us at a ping: no longer queued
@@ -40,7 +42,7 @@ class ServiceTurn:
         if not open_gate:                            # cancelled while queued
             self._unqueue(wait_key)
             return False
-        if getattr(self.engine, "batch", 0):         # batch slots run requests concurrently, so no fifo
+        if par or getattr(self.engine, "batch", 0):  # batch slots run requests concurrently, so no fifo
             return True
         # A request waiting for the single turn sends a keep-alive now and then, so a client with a stream idle
         # timeout does not abort a healthy queued request; one that left while queued gives its place up.

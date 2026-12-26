@@ -11,6 +11,8 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
+from serve.engine import lifeline
+from serve.service_turn import ServiceTurn
 from serve.tests import test_parallel
 
 REAL_POPEN = subprocess.Popen
@@ -168,6 +170,40 @@ class RestartWaiters(unittest.TestCase):
         self.assertFalse(self.engine.alive())
         with self.assertRaises(EngineDied):
             self.engine._send("STOP")
+
+    def test_a_restart_between_a_requests_two_steps(self):
+        """The engine is started again after a request saw its slots and before it waited for its turn. While it starts
+        there are no slots, and the request must not queue for the single turn as well: it held it against itself."""
+        self.start(4)
+        between, waited, real_turn, real_popen = threading.Event(), [], ServiceTurn._wait_turn, lifeline.popen
+
+        def held_turn(service, *args):
+            if not between.is_set():
+                between.set()
+                deadline = time.time() + 20
+                while self.engine.batch and time.time() < deadline:
+                    time.sleep(0.001)
+                waited.append(self.engine.batch)
+            return (yield from real_turn(service, *args))
+
+        def slow_start(*args, **kw):
+            time.sleep(0.5)
+            return real_popen(*args, **kw)
+
+        out = {}
+        with mock.patch.object(ServiceTurn, "_wait_turn", held_turn), mock.patch.object(lifeline, "popen", slow_start):
+            held = threading.Thread(target=self.post, args=("held", out, "held"), daemon=True)
+            held.start()
+            self.assertTrue(between.wait(20))
+            self.kill()
+            starter = threading.Thread(target=self.post, args=("starter", out, "starter"), daemon=True)
+            starter.start()
+            for th in (held, starter):
+                th.join(20)
+        self.assertEqual(waited, [0])                                 # the request did look during the start
+        self.assertEqual(out, {"held": ("ok", "ok, done."), "starter": ("ok", "ok, done.")})
+        self.assertFalse(self.svc.fifo.locked())
+        self.clean()
 
     def refused(self, slots):
         """The engine refuses a request up front (ERR, then idle): the server answers at once instead of draining a
