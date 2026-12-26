@@ -36,6 +36,10 @@ jobs:
       - name: Write the known issues into the pages
         run: python3 tools/site_known_issues.py
 
+      # A gap such as @@SHA256-OF-1.3.1@@ is filled when the archive is final. Until then the old site stays.
+      - name: No page has a gap
+        run: "! grep -rn '@@' site"
+
       - name: Set up Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d   # v6.0.0
 

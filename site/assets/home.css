@@ -56,7 +56,12 @@
 .is-broken :is(.replay__bar, .lane__pick label, .cells, .with-blocks) { display: none; }
 .is-broken .js-off { display: inline; }
 
-/* 1.2.0 beside 1.0.0: bars on one scale, 0 to 900 tok/s. The light end of a bar is the spread of the runs. */
+/* What a new version repairs: six short notes above the bars. */
+.repairs { margin-top: 0; }
+.since__head { margin-top: var(--s8); }
+.since__lead { margin-block: var(--s2) var(--s6); max-width: 62ch; }
+
+/* An older version beside a newer one: bars on one scale (--max). The light end of a bar is the spread of the runs. */
 .since { display: grid; }
 .since > div { display: grid; grid-template-columns: 252px minmax(0, 1fr); gap: var(--s2) var(--s5); padding-block: var(--s5); border-top: 1px solid var(--line); }
 .since > div:last-child { border-bottom: 1px solid var(--line); }
@@ -283,5 +288,8 @@
   .ends { grid-template-columns: 1fr; }
   .steps li { grid-template-columns: 32px 1fr; }
 }
-@media (max-width: 359px) { .where .switch { display: grid; grid-template-columns: 1fr 1fr; } }
+@media (max-width: 359px) {
+  .where .switch { display: grid; grid-template-columns: 1fr 1fr; }
+  .second .cells { --b: 8px; } .second .cells i { width: 8px; } .second .cells .part { width: calc(8px * var(--p)); }
+}
 @media (forced-colors: active) { .since i, .chart td > span::before, .times div::after, .pass i { forced-color-adjust: none; } }

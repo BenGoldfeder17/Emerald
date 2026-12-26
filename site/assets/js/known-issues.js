@@ -18,7 +18,7 @@ function topicsOf(el) {
   for (const [name, word] of Object.entries(MODELS)) if (word.test(rest) || (every && !word.test(without))) found.add(name);
   const named = Object.values(MODELS).some((word) => word.test(rest));
   // The title counts here as well: "Installing can fail behind a proxy" affects "company networks".
-  if (/\binstall(er|ing)\b/i.test(`${title} ${rest}`)) found.add("Installer");
+  if (/\b(un)?install(er|ing)\b/i.test(`${title} ${rest}`)) found.add("Installer");
   if (!named && /\b(laptops?|computers?|company|networks?|driver|folder|page file)\b/i.test(rest)) found.add("Laptop, network");
   if (/\b(agents?|JSON|tools?|requests?|reply|replies|API|servers|conversations at once)\b|_/i.test(rest)) found.add("Agents, API");
   return found.size ? found : found.add(REST);

@@ -13,7 +13,7 @@
 <meta property="og:site_name" content="Emerald">
 <meta property="og:url" content="https://bengoldfeder17.github.io/Emerald/">
 <meta property="og:title" content="Emerald: local AI for RTX Spark laptops">
-<meta property="og:description" content="Large language models on the laptop's own GPU, for your editor, your scripts and your browser. Version 1.3.0.">
+<meta property="og:description" content="Large language models on the laptop's own GPU, for your editor, your scripts and your browser. Version 1.3.1.">
 <meta property="og:image" content="https://bengoldfeder17.github.io/Emerald/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -42,7 +42,7 @@
       <a href="known-issues/">Known issues</a>
       <a href="https://github.com/BenGoldfeder17/Emerald">GitHub</a>
     </nav>
-    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.0/emerald-v1.3.0-windows-arm64.zip"><span>Download Emerald 1.3.0</span></a>
+    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.1/emerald-v1.3.1-windows-arm64.zip"><span>Download Emerald 1.3.1</span></a>
     <details class="menu">
       <summary class="btn"><span class="menu__shut">Menu</span><span class="menu__open">Close</span></summary>
       <nav aria-label="Menu">
@@ -65,10 +65,10 @@
       <h1>Local AI for RTX&nbsp;Spark laptops</h1>
       <p class="lead">Emerald runs large language models on your laptop's own GPU. Your editor, your scripts and your browser reach them through OpenAI- and Anthropic-compatible APIs. It is free and open source.</p>
       <div class="btn-row">
-        <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.0/emerald-v1.3.0-windows-arm64.zip"><span>Download Emerald&nbsp;1.3.0</span></a>
+        <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.1/emerald-v1.3.1-windows-arm64.zip"><span>Download Emerald&nbsp;1.3.1</span></a>
         <a class="btn" href="install/"><span>Read the install guide</span></a>
       </div>
-      <p class="small">A 112&nbsp;MB zip. The installer then downloads the models you pick.</p>
+      <p class="small">A zip of about 112&nbsp;MB. The installer then downloads the models you pick.</p>
       <p class="small on-phone" data-copy-link="https://bengoldfeder17.github.io/Emerald/">Emerald runs on the laptop. To go on there, open <b>bengoldfeder17.github.io/Emerald</b>.</p>
     </div>
     <!-- The picture is the same object in the pose the script starts from. -->
@@ -78,7 +78,7 @@
     <button class="stone-button" type="button" data-stone-button hidden><svg viewBox="0 0 12 12" aria-hidden="true"><path class="i-stop" d="M2 2h3v8H2zM7 2h3v8H7z"/><path class="i-play" d="M3 1v10l7-5z"/></svg><span>Stop turning</span></button>
     <dl class="needs">
       <div><dt>Laptop</dt><dd>RTX Spark with the N1X chip. <a class="link" href="#runs">Owners' runs on Asus and MSI</a></dd></div>
-      <div><dt>Memory</dt><dd>Tested with 64&nbsp;GB. <a class="link" href="known-issues/#other-laptops">32, 96 and 128&nbsp;GB: not tested with 1.3.0</a></dd></div>
+      <div><dt>Memory</dt><dd>Tested with 64&nbsp;GB. <a class="link" href="known-issues/#other-laptops">32, 96 and 128&nbsp;GB: not tested with this version</a></dd></div>
       <div><dt>System</dt><dd>Windows 11 on Arm, a current NVIDIA driver</dd></div>
       <div><dt>Disk</dt><dd>19.3 to 59.2&nbsp;GB for each model</dd></div>
       <div><dt>Not needed</dt><dd>Compiler, Python, CUDA toolkit, administrator rights</dd></div>
@@ -203,9 +203,38 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
 <section class="section band" id="since">
   <div class="wrap">
     <div class="head">
-      <h2>What is new in 1.3.0</h2>
-      <p>27 of the 55 known issues of 1.2.0 are gone, and most of the others got smaller. You notice it first where you had to wait: these are the seconds until the first word of the answer, on the same laptop.</p>
+      <h2>What is new in 1.3.1</h2>
+      <p>A repair version of 1.3.0. It has no new functions, and the speeds on this page were measured with 1.3.0. The <a class="link" href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.1">release notes</a> list the repairs, and the install guide says <a class="link" href="install/#update">how to update</a>.</p>
     </div>
+    <div class="notes repairs">
+      <div>
+        <h3>Chats go on</h3>
+        <p>One message that was too long, or that held half an emoji, made every later message of a chat fail. Now only that message fails, or none. Muse now saves very long chats (1M context) as well, <a class="link" href="known-issues/#long-chat-save">while enough RAM is free</a>. They then go on after a restart without being read again.</p>
+      </div>
+      <div>
+        <h3>More tool calls arrive whole</h3>
+        <p>When a model leaves out a tag, stray lines end up in a written file <a class="link" href="known-issues/#tool-tags-in-files">in fewer cases</a>, and a broken call no longer ends in an empty reply. Cascade-3 no longer sends a call that it decided against while thinking.</p>
+      </div>
+      <div>
+        <h3>Your log stays private</h3>
+        <p>When you open Emerald to your network without an API key, other devices can no longer read the log, the last requests or the settings. They can still <a class="link" href="known-issues/#open-network">use the models and control the server</a>.</p>
+      </div>
+      <div>
+        <h3>Full memory costs less</h3>
+        <p>When Windows or the GPU has no memory left, the running replies are lost <a class="link" href="known-issues/#memory-limit">in fewer cases</a>. Mistral&nbsp;5 keeps writing when another program takes 2.5&nbsp;GB of GPU memory; one of two replies stood still for 28&nbsp;s before.</p>
+      </div>
+      <div>
+        <h3>Pictures and documents</h3>
+        <p>Qwen4 can read black writing on a transparent picture. Dates in Excel files arrive as dates, and turned pages of a scanned PDF arrive upright. Encoded pictures no longer pile up in Windows' temp folder.</p>
+      </div>
+      <div>
+        <h3>Some replies change</h3>
+        <p>Those about transparent pictures with Qwen4, those to programs that send earlier thinking back as <code>reasoning</code>, and those with <code>seed: -1</code>, which now means a random seed.</p>
+      </div>
+    </div>
+
+    <h3 class="since__head" id="since-130">What 1.3.0 brought</h3>
+    <p class="since__lead">27 of the 55 known issues of 1.2.0 went, and most of the others got smaller. You notice it first where you had to wait: these are the seconds until the first word of the answer, on the same laptop.</p>
     <!-- --from and --to are the shortest and the longest time in seconds, --max the end of the scale. -->
     <dl class="since" style="--max:16.5">
       <div class="first"><dt>Mistral&nbsp;5 reads a new document<small class="small">About 8,500 tokens.</small></dt>
@@ -221,7 +250,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
     <div class="since__foot">
       <p>Mistral&nbsp;5 now writes with 2 to 3 CPU cores instead of about 14. The installer checks your driver, your GPU's memory and the page file before it downloads anything.</p>
       <p>New text comes faster on all five models: new code at 251&nbsp;tok/s with Qwen4 (1.2.0: 221), 127 with Cascade-3 (88), 93 with Muse (87) and 59 with Mistral&nbsp;5 (40). A long JSON list with rows of one form comes at 1,011&nbsp;tok/s from Qwen4 instead of 323: Emerald proposes the next rows, and the model checks them. You can now change the settings on Emerald's own page.</p>
-      <p>Some answers change: Muse no longer thinks when thinking is turned off, models now read the JSON schema they are held to, and more of a PDF, Word or Excel file reaches them. The <a class="link" href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0">release notes</a> have the details.</p>
+      <p>Some answers change: Muse no longer thinks when thinking is turned off, models now read the JSON schema they are held to, and more of a PDF, Word or Excel file reaches them. The <a class="link" href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0">release notes of 1.3.0</a> have the details.</p>
       <p>Against 1.0.0, files come back more than twice as fast: that version returned an edited file at 345 to 357&nbsp;tok/s. <a class="link" href="#replay" data-pair="old cpp qwen4 cpp">Play both versions in the replay</a></p>
     </div>
   </div>
@@ -267,7 +296,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
     <div class="notes">
       <div>
         <h3>How it was measured</h3>
-        <p>HP OmniBook X 14 with 64&nbsp;GB of memory, of which the GPU's share is 36.5&nbsp;GiB. 25 December 2026, on AC power, with the settings the installer writes and thinking turned off in the request; Muse was set to <code>low</code>, and Mistral&nbsp;5 has no off switch and still thinks briefly. The mean of two runs each.</p>
+        <p>HP OmniBook X 14 with 64&nbsp;GB of memory, of which the GPU's share is 36.5&nbsp;GiB. Emerald 1.3.0, 25 December 2026, on AC power, with the settings the installer writes and thinking turned off in the request; Muse was set to <code>low</code>, and Mistral&nbsp;5 has no off switch and still thinks briefly. The mean of two runs each.</p>
         <p>The edited files have about 200 lines and get three edits. The new document has about 8,500&nbsp;tokens. "GPU memory" is what a model needs; the two Qwen4 also keep a lookup table in memory that is free, up to 10.7&nbsp;GiB, and Mistral&nbsp;5 uses up to 34.9&nbsp;GiB while it writes.</p>
       </div>
       <div>
@@ -346,13 +375,13 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       </article>
       <article>
         <h3>It does not read twice</h3>
-        <p>What the model has read of a conversation is kept on the GPU, in RAM and on disk. A follow-up question in the same chat starts at once, because only the question is new. A new chat about the same document usually goes on from a point near its end. A document of 193,475&nbsp;tokens takes Qwen4 29.2&nbsp;s, once.</p>
+        <p>What the model has read of a conversation is kept on the GPU, in RAM and on disk. A follow-up question in the same chat starts at once, because only the question is new. A new chat about the same document usually goes on from a point near its end. A text of 193,475&nbsp;tokens, made of copies of one document, takes Qwen4 29.2&nbsp;s, once.</p>
         <figure class="how__figure">
           <dl class="times" style="--max:10.0">
             <div style="--v:10.0"><dt>A 70,415-token document</dt><dd>10.0&nbsp;s</dd></div>
             <div style="--v:0.11"><dt>The next question about it</dt><dd>0.11&nbsp;s</dd></div>
           </dl>
-          <figcaption>Qwen4, time until the answer starts.</figcaption>
+          <figcaption>Qwen4, time until the answer starts. The long text is made of copies of one document; a new document of about 71,000&nbsp;tokens took 10.3&nbsp;s.</figcaption>
         </figure>
       </article>
       <article>
@@ -451,7 +480,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       <figure class="screen" aria-label="The model menu of the installer">
         <figcaption><span>Install Emerald.cmd</span></figcaption>
         <pre><code><span class="go">Emerald installer</span>
-  folder: C:\Emerald\emerald-v1.3.0-windows-arm64
+  folder: C:\Emerald\emerald-v1.3.1-windows-arm64
 
 <span class="hi">Select which tested models to install for Emerald:</span>
 <span class="item">[1] Qwen4-35B-A3B (Standard NVFP4)</span><span class="sub">Size: 34.4&nbsp;GB, plus 11.5&nbsp;GB written at the first start  |  DeskDive: YES</span><span class="sub dim">35B-A3B MoE - fast default chat &amp; coding, image input, 262K ctx or 1M</span><span class="item">[2] Qwen4-35B-A3B Abliterated (SC117 NVFP4)</span><span class="sub dim">...</span><span class="item">[3] Muse Glimmer 1.5 30B (Meta NVFP4)</span><span class="sub dim">...</span><span class="item">[4] Mistral 5 Nano Preview 95B-A7B (MXFP4)</span><span class="sub dim">...</span><span class="item">[5] Nemotron-Labs Cascade-3 30B A3B (NVFP4, local convert)</span><span class="sub dim">...</span>
@@ -556,12 +585,13 @@ for part in answer:
   <div class="wrap state">
     <div>
       <h2>Known issues</h2>
-      <p>The faults we work on next. The full list also has the limits of 1.3.0 and what has not been tested.</p>
+      <p>The faults we work on next. The full list also has the limits of 1.3.1 and what has not been tested.</p>
       <!-- known-issues-top:start -->
 <ul class="ki-top">
-  <li><a href="known-issues/#memory-limit">Emerald can still stop when Windows runs out of RAM plus page file</a><p>Windows counts GPU memory against RAM plus page file. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load. A refusal while Emerald saves a conversation or reads a picture no longer stops it, but one in the reply&#x27;s own work still ends the engine, which is then started again. We tested this with simulated refusals only.</p></li>
+  <li><a href="known-issues/#memory-limit">Emerald can still stop when Windows runs out of RAM plus page file</a><p>Windows counts GPU memory against RAM plus page file. It is built that way. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load. While Emerald runs, a refusal usually costs only the one save, picture, video or long prompt that needed the memory, and the other replies go on. A refusal inside a reply&#x27;s own work still ends the engine. The engine is then started again, and all running replies are lost. We tested this with small test programs that Windows refused memory, not with a laptop that had really run out.</p></li>
+  <li><a href="known-issues/#video-holds-others">While Emerald reads a video or many pictures, the other replies stand still</a><p>Before the model can read them, pictures and videos are converted, and nothing else runs meanwhile. A clip of one minute took 32 seconds with Muse. 44 scanned pages took 32 seconds with Qwen4, 82 with Mistral 5 and 88 with Muse. Since 1.3.1 a request with more than about 57 such pages is read in groups, and other requests get their turn between two groups; a group can take about two minutes. A new request hears nothing in that time. We read in the code that a request also hears nothing while it waits for a model that is being loaded. A program that gives up after 30 or 60 seconds of silence then ends its request.</p></li>
   <li><a href="known-issues/#thinking-temperature"><code>thinking_temperature</code> also reaches the first words of the answer</a><p>This setting gives the thinking a temperature of its own. The change to the answer&#x27;s temperature comes some words late. A one-line answer of Mistral 5 was the same for six seeds at an answer temperature of 2.5, because all of it still had the temperature of the thinking.</p></li>
-  <li><a href="known-issues/#streamed-arguments">A streamed tool call can end with other arguments than it showed</a><p>These models write a call between tags. When a model leaves a tag out, the arguments that were already sent can differ from those of the finished call. We saw this only in made-up replies from which one line in ten had been removed; how often a model leaves a tag out was not measured.</p></li>
+  <li><a href="known-issues/#muse-tool-results">Muse can take the result of one tool for that of another</a><p>The results are matched to the calls by their order. A result that comes after a missing one gets the wrong tool&#x27;s name. In our test, without the model, the time of day arrived as the result of the mail tool.</p></li>
 </ul>
 <!-- known-issues-top:end -->
       <p class="after"><a class="link" href="known-issues/">See all known issues</a> <a class="link" href="https://github.com/BenGoldfeder17/Emerald/issues">Report a problem</a></p>
@@ -572,7 +602,7 @@ for part in answer:
       <ul class="tests">
         <li><b>Same text as 1.2.0.</b> Qwen4 and Cascade-3 gave it in 9 of 13 requests. The others are held to a JSON schema, which the models now read. Muse and Mistral&nbsp;5 word most replies differently.</li>
         <li><b>Four at once.</b> At temperature&nbsp;0, four requests gave the text each gives alone, on all five models, also while other programs kept the CPU busy.</li>
-        <li><b>Long documents.</b> Three conversations of 193,000&nbsp;tokens answered together with Qwen4 in 5.5&nbsp;s. With the 1M setting it read 949,417&nbsp;tokens in 194&nbsp;s.</li>
+        <li><b>Long documents.</b> Three conversations of 193,000&nbsp;tokens answered together with Qwen4 in 5.5&nbsp;s. With the 1M setting it read 949,417&nbsp;tokens in 194&nbsp;s. These long texts are copies of one document.</li>
         <li><b>The programs and the installer.</b> 3,349 tests of the server, 930 of the tools and 664 checks of the installer, none failed.</li>
       </ul>
     </div>
@@ -595,14 +625,14 @@ for part in answer:
 <footer class="foot">
   <div class="wrap">
     <div class="foot__get">
-      <h2>Emerald&nbsp;1.3.0 for Windows 11 on Arm</h2>
-      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.0/emerald-v1.3.0-windows-arm64.zip"><span>Download Emerald&nbsp;1.3.0</span></a>
+      <h2>Emerald&nbsp;1.3.1 for Windows 11 on Arm</h2>
+      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.1/emerald-v1.3.1-windows-arm64.zip"><span>Download Emerald&nbsp;1.3.1</span></a>
     </div>
     <nav class="foot__links" aria-label="Footer">
       <a href="install/">Install guide</a>
       <a href="models/">Models</a>
       <a href="known-issues/">Known issues</a>
-      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0">Release notes</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.1">Release notes</a>
       <a href="https://github.com/BenGoldfeder17/Emerald">Source on GitHub</a>
       <a href="https://github.com/BenGoldfeder17/Emerald/discussions">Questions</a>
     </nav>

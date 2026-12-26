@@ -112,8 +112,8 @@ leaves RAM is written whatever the size; the size only says how many are kept.
 The screen stays on while a model is loaded: with the screen off, the graphics
 driver moves GPU memory away. In a new installation the model is therefore unloaded
 after 30 minutes without a request, and the screen can turn off again. The next
-request loads it, and its answer waits for that. A configuration made by an earlier
-version has no such time: there the model stays loaded until you stop Emerald. When
+request loads it, and its answer waits for that. A configuration made by 1.2.0 or
+older has no such time: there the model stays loaded until you stop Emerald. When
 you run the installer again to update, it asks about this once (Enter: 30 minutes,
 0: keep the model loaded). With -NonInteractive or -SkipModel it asks nothing and
 changes nothing. To set or change the time later, run this in Terminal in the
@@ -131,13 +131,20 @@ To update: unzip the new version into a new folder and bring your models along w
 -Source and -Link (below), or unzip it over the old folder and run the installer:
 it puts your models back into the configuration. Unzipping over it replaces
 basalt_config.json: copy that file first if you changed it by hand.
+In a new folder the installer does not know what you chose in the old one. If you had
+the 1M context, image input for Muse or Mistral 5, video, another size of the
+conversation cache or another idle time, answer y at "Change them?" under "Advanced
+settings" and choose it again. Without that a chat of more than 262,144 tokens no
+longer fits.
 After an update into a new folder the Start Menu belongs to the new version. If the
 old one started with Windows, the new one does so now, and the installer says so. As
 long as the new one has no model, or a check of it fails, Windows goes on starting the
 old one; the next run of the new installer that finds it ready changes that.
 To get rid of the old folder: stop the old Emerald, check that the new one works, and
 delete the old folder in File Explorer. Packs that were linked (-Link) stay in the new
-folder. Do not run the uninstaller of the old folder when that is 1.3.0 or older: it
+folder. Models that you did not choose in the new version are only in the old folder and
+are deleted with it: to keep one, run the new installer again with the same -Source and
+-Link and choose it too. Do not run the uninstaller of the old folder when that is 1.3.0 or older: it
 would remove the new version's shortcuts as well (then run the new installer again).
 To stop Emerald from starting with Windows: press the Windows key and R, type
 shell:startup, press Enter, and delete "Start Emerald" there. Or switch it off under

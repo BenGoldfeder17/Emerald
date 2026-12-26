@@ -1,5 +1,6 @@
 """tools/site_known_issues.py: the list's Markdown, its markup, the markers, --check."""
 import pathlib
+import re
 import tempfile
 import unittest
 
@@ -74,6 +75,40 @@ class KnownIssues(unittest.TestCase):
             home.write_text("no markers", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "one pair of markers"):
                 ki.main(["--root", d])
+
+
+class RealList(unittest.TestCase):
+    """docs/known-issues.md itself."""
+
+    def setUp(self):
+        groups = ki.parse((ki.ROOT / "docs/known-issues.md").read_text(encoding="utf-8"))
+        self.rows = {i["id"]: dict(i["rows"]) for g in groups for i in g["issues"]}
+
+    def test_the_stuck_gpu_clock_has_an_entry(self):
+        self.assertIn("slow-gpu-clock", self.rows)
+        self.assertIn("hibernate", self.rows["slow-gpu-clock"]["Until then"])
+
+    def test_advice_to_hibernate_says_to_stop_emerald_first(self):
+        """The entry lid says not to put the laptop to sleep with a model loaded; no other entry may say otherwise."""
+        for key, rows in self.rows.items():
+            advice = rows.get("Until then", "")
+            if "hibernate" in advice:
+                with self.subTest(key):
+                    self.assertRegex(advice, r"(?s)Stop Emerald.*hibernate")
+
+    def test_the_filter_for_the_installer_finds_the_entries_about_it(self):
+        script = (ki.ROOT / "site/assets/js/known-issues.js").read_text(encoding="utf-8")
+        word = re.search(r'if \(/(.+)/i\.test\(.*found\.add\("Installer"\)', script)[1]
+        groups = ki.parse((ki.ROOT / "docs/known-issues.md").read_text(encoding="utf-8"))
+        titles = {i["id"]: i["title"] for g in groups for i in g["issues"] if "installer" in i["id"]}
+        self.assertIn("old-uninstaller", titles)
+        self.assertEqual([key for key, title in titles.items() if not re.search(word, f"{title} {self.rows[key]['Affects']}", re.I)], [])
+
+    def test_every_entry_says_what_to_do_until_then(self):
+        self.assertEqual([key for key, rows in self.rows.items() if not rows.get("Until then")], [])
+
+    def test_cascade_3_making_up_results_with_thinking_has_an_entry(self):
+        self.assertIn("also with its usual thinking", self.rows["cascade3-follow-up"]["Affects"])
 
 
 if __name__ == "__main__":
