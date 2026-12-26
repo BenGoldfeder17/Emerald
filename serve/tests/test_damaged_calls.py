@@ -3,6 +3,7 @@ and they are the ones the model meant wherever the text says which. Both readers
 tokens (Qwen4) and as plain text (Cascade-3). No engine, no pack."""
 import contextlib
 import io
+import itertools
 import json
 import random
 import unittest
@@ -15,7 +16,7 @@ from serve.handler import serve
 from serve.models.nemotronh import NemotronH, NemotronHParser
 from serve.models.qwen4 import MARK, Qwen4, Qwen4Parser
 from serve.service import Service
-from serve.tests.test_cut_tool_calls import TEMPLATE, Engine, Tok
+from serve.tests.test_cut_tool_calls import TEMPLATE, Engine, Tok, qwen_call, reply
 
 PROPS = {"path": {"type": "string"}, "content": {"type": "string"}, "note": {"type": ["string", "null"]},
          "mode": {"type": "integer"}, "tags": {"type": "array"}}
@@ -435,8 +436,11 @@ class ThreeApis(unittest.TestCase):
         """The server's grammar holds the calls of an answer (the default), and its reader knows."""
         value = "x\n</function>\n</tool_call>\n<tool_call>\n<function=write>\n<parameter=content>\ny"
         reply = f"ok</think><tool_call>\n<function=write>\n<parameter=content>\n{value}\n</parameter>\n</function>\n</tool_call>"
-        self.everywhere({"a file": reply}, {"content": value}, (NemotronH(),),
-                        {"name": "write", "parameters": {"type": "object", "properties": PROPS, "required": ["content"]}})
+        tool = {"name": "write", "parameters": {"type": "object", "properties": PROPS, "required": ["content"]}}
+        self.everywhere({"a file": reply}, {"content": value}, (NemotronH(),), tool)
+        # ... and so does the reader of the second try, after a reply that ended in no call
+        self.everywhere({"a second try": "ok</think><tool_call>\nno call\n</tool_call>"}, {"content": value}, (NemotronH(),), tool,
+                        again=reply.removeprefix("ok</think>"))
 
     def test_one_call_whichever_way_it_is_asked(self):
         self.everywhere(self.REPLIES, {"path": "a.py", "content": "x = 1"}, (Qwen4(), NemotronH()))
@@ -446,15 +450,38 @@ class ThreeApis(unittest.TestCase):
         reply = {"header alone": "ok\n<tool_call>\n<function=write>\n</think>\n\nThe folder is empty."}
         self.everywhere(reply, None, (Qwen4(), NemotronH()))
 
-    def everywhere(self, replies, arguments, dialects, tool=TOOLS[0]):
-        """`arguments`: of the one call; None: there is none."""
+    def ends_thinking(self, thought, stream, api, name):
+        """The turn ends inside `thought`: the server closes the thinking, and the client gets the model's answer."""
+        with self.subTest(model=name, api=api, stream=stream, thought=thought), contextlib.redirect_stdout(io.StringIO()):
+            answer, got, finish, _ = reply(name, api, stream, thought + "<|im_end|>", 3000, after=["It is four.<|im_end|>"])
+            self.assertEqual((answer.strip(), got), ("It is four.", []))
+            self.assertEqual(finish, {"chat": "stop", "anthropic": "end_turn", "responses": "completed:"}[api])
+
+    def test_a_turn_that_ends_after_a_call_the_thinking_dropped(self):
+        """With and without the call's own end, the thinking went on behind it: no call, and the reply is not empty."""
+        body, close = qwen_call()
+        for name, api, stream, end in itertools.product(("qwen4", "nemotronh"), ("chat", "anthropic", "responses"), (True, False),
+                                                        (close, "")):
+            self.ends_thinking("I could look.\n" + body + end + "\nNo, I know it already.", stream, api, name)
+
+    def test_a_turn_that_ends_inside_a_call_of_the_thinking(self):
+        """Nothing of the call has gone out, so no client is left with a call that never ends, or with its markup as the answer."""
+        body, close = qwen_call()
+        for name, api, stream in itertools.product(("qwen4", "nemotronh"), ("chat", "anthropic", "responses"), (True, False)):
+            for cut in (body[:body.index("</param") + 5], body[:body.index("<param")], body[:body.index("<param")] + "no, I ask."):
+                self.ends_thinking("I could look.\n" + cut, stream, api, name)
+                self.ends_thinking("I could look.\n" + body + close + "\nno, better:\n" + cut, stream, api, name)
+
+    def everywhere(self, replies, arguments, dialects, tool=TOOLS[0], again=None):
+        """`arguments`: of the one call; None: there is none. `again`: what the model writes when it is asked a second time."""
         finish = {"chat": "tool_calls", "messages": "tool_use", "responses": "completed"}
         if arguments is None:
             finish = {"chat": "stop", "messages": "end_turn", "responses": "completed"}
         for dialect in dialects:
             for name, reply in replies.items():
                 tok = Tok(["<think>", "</think>", "<tool_call>", "</tool_call>", "</s>"])
-                svc = Service(Engine(tok.encode(reply + "<|im_end|>", parse_special=True)), tok,
+                first, *more = (tok.encode(s + "<|im_end|>", parse_special=True) for s in (reply, again) if s is not None)
+                svc = Service(Engine(first, [*more, first] * 6 if more else ()), tok,
                               dialect.template("") if dialect.name == "qwen4" else TEMPLATE, dialect=dialect)
                 with contextlib.redirect_stdout(io.StringIO()):
                     httpd = serve(svc, port=0)

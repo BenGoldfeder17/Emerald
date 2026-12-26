@@ -85,6 +85,16 @@ class Text(unittest.TestCase):
                             said, listed = self.texts(name, reply, tools, limit, stop)
                             self.assertEqual({k: listed[k] for k in said}, said)
 
+    def test_text_behind_a_call(self):
+        """The line breaks between a call and the answer's next text are in no text: they are listed with the call."""
+        for name, reply in (("qwen4", XML + "\nHello."), ("qwen4", XML + "\n\n Hello."), ("nemotronh", XML + "\n<tool_call> opens one."),
+                            ("nemotronh", "<tool_call>\n<function=get_weather>\n</function>\n</tool_call>\n<tool_call> opens one."),
+                            ("mistral5", CALL + "\nHello.")):
+            with self.subTest(model=name, reply=reply):
+                lead, end = ("[THINK]ok[/THINK]", "</s>") if name == "mistral5" else ("ok</think>", "<|im_end|>")
+                said, listed = self.texts(name, lead + "Look." + reply + end, TOOLS, 500)
+                self.assertEqual({k: listed[k] for k in said}, said)
+
     def test_the_whole_reply(self):
         for name, (_, _, plain, calls, markup) in FAMILIES.items():
             with self.subTest(model=name):
@@ -92,6 +102,26 @@ class Text(unittest.TestCase):
                 listed = self.texts(name, calls, TOOLS, 500)[1]
                 self.assertEqual(listed["content"].strip(), "Look.")
                 self.assertTrue(listed["tool"].strip().startswith(markup), listed["tool"])
+
+    def test_a_call_the_thinking_dropped_is_listed_whole(self):
+        thought = "hm\n" + XML.replace("\n</tool_call>", "") + "\nno, I ask."
+        for name in ("qwen4", "nemotronh"):
+            with self.subTest(model=name):
+                said, listed = self.texts(name, thought + "</think>Look.<|im_end|>", TOOLS, 500)
+                self.assertEqual(said, {"reasoning": thought, "content": "Look."})
+                self.assertEqual({k: listed[k] for k in said}, said)
+
+    def test_a_call_the_thinking_ends_on_is_listed_whole(self):
+        for name, end, answer in (("nemotronh", "", ""), ("qwen4", "", ""), ("qwen4", "</think>", ""), ("qwen4", "\n</think>Look.", "Look.")):
+            with self.subTest(model=name, end=end):
+                said, listed = self.texts(name, "hm\n" + XML + end + "<|im_end|>", TOOLS, 500)
+                self.assertEqual(said, {"reasoning": "hm\n", "content": answer})
+                self.assertEqual({k: listed[k] for k in said}, said)
+                self.assertEqual(listed["tool"].strip(), XML)
+        # Cascade-3 knows the end of a text value only at the next call: the answer between the two is still its own
+        said, listed = self.texts("nemotronh", "hm\n" + XML + "</think>Look." + XML + "<|im_end|>", TOOLS, 500)
+        self.assertEqual(said, {"reasoning": "hm\n", "content": "Look."})
+        self.assertEqual({k: listed[k] for k in said}, said)
 
     def test_a_json_answer_after_the_thinking(self):
         value = '{"kind": "spam"}'

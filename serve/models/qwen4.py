@@ -163,17 +163,13 @@ class Qwen4Parser(frontend.OutputParser):
                 out += super().feed(self.call_open)
                 text = text[len(self.call_open):]
                 continue
-            stop, rest = 0, text
-            while rest.startswith(self.call_open):
-                body = rest[len(self.call_open):]
-                span = call_span(body, self.tags, final, self.capped, self.schemas)
-                if span is None:
-                    if final:                               # cut inside a call: the base parser settles it
-                        return out + super().feed(text, final=True)
-                    self.buf, self.holding = text, not self.tags.awaits_name(text)
-                    return out
-                stop = len(text) - len(body) + span[1]
-                rest = text[stop:].lstrip()
+            run = self._calls_in_a_row(text, final)
+            if run is None:
+                if final:                                   # cut inside a call: the base parser settles it
+                    return out + super().feed(text, final=True)
+                self.buf, self.holding = text, not self.tags.awaits_name(text)
+                return out
+            stop, rest = run
             if not rest and not final:
                 self.buf = text
                 return out
@@ -181,6 +177,29 @@ class Qwen4Parser(frontend.OutputParser):
                 return out + super().feed(text, final=final)
             out.append(self._reasoning(text[:stop]))
             text = text[stop:]
+
+    def _calls_in_a_row(self, text: str, final: bool) -> tuple[int, str] | None:
+        """Where the calls `text` starts with end, and the text behind them; None when one of them is not over."""
+        stop, rest = 0, text
+        while rest.startswith(self.call_open):
+            body = rest[len(self.call_open):]
+            span = call_span(body, self.tags, final, self.capped, self.schemas)
+            if span is None:
+                return None
+            stop = len(text) - len(body) + span[1]
+            rest = text[stop:].lstrip()
+        return stop, rest
+
+    def end_turn(self) -> list[frontend.Event]:
+        """As the base parser's, for the call held here: one without its `</tool_call>`, which the thinking went on after or
+        which breaks off."""
+        if self.state != "reasoning" or not self.buf.startswith(self.call_open):
+            return []
+        if call_span(self.buf[len(self.call_open):], self.tags, True, False, self.schemas) is None:
+            text, self.buf, self.holding = self.buf, "", False
+            return [_event_text(self._reasoning(text))]
+        run = self._calls_in_a_row(self.buf, True)
+        return self.feed("", final=True) if run is not None and run[1] else []
 
 
 class Qwen4(Qwen):

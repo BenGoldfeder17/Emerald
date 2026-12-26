@@ -123,9 +123,13 @@ class Channels:
         it and its events: the entries whose channel is now known, as (channel, entry, call index or None)."""
         shows = [ev for ev in evs if ev.text or ev.kind in ("tool_start", "tool_call")]
         if state0 == "reasoning" and state1 != "reasoning":
-            entry = None                                 # the thinking's close: in neither text
-            if not any(ev.kind == "reasoning" and ev.text for ev in evs):
-                self.pending.clear()                     # (held pieces of the tag)
+            on_call = bool(shows) and shows[0].kind in ("tool_start", "tool_call")     # it ends on a call, whose entries wait
+            if not (on_call and held_chars):             # else the token is part of the text held behind the close
+                if on_call and entry is not None:
+                    self._drop_tag(entry)
+                elif not on_call and not any(ev.kind == "reasoning" and ev.text for ev in evs):
+                    self.pending.clear()                 # (held pieces of the tag)
+                entry = None                             # the thinking's close: in neither text
         elif state0 not in _FRAMING_STATES and state1 in _FRAMING_STATES:
             if state0 in ("content", "literal_call") and not any(ev.kind == "content" and ev.text for ev in evs):
                 self._drop_tag(entry)
@@ -161,7 +165,7 @@ class Channels:
         held = self.drop_tail(held_chars) if held_chars else []
         opens_call = state1 == "call" != state0 or any(ev.kind == "tool_start" for ev in shows)
         rest = self._after_shown(shows) if shows[0].kind == "content" and opens_call else []
-        out = self._flush(shows[0].kind)
+        out = self._breaks_behind_call(shows) + self._flush(shows[0].kind)
         self.pending = rest                              # the opener of a call that let go of the answer's last text
         if rest and any(ev.kind != "content" for ev in shows):
             out += self._flush("tool_start")
@@ -181,7 +185,7 @@ class Channels:
                 self.frame.clear()
             if shows[0].kind == "content":
                 self._after_shown(shows)
-            return self._flush(shows[0].kind)
+            return self._breaks_behind_call(shows) + self._flush(shows[0].kind)
         self.frame.clear()
         if dropped_call and self.last != ("tool", self.calls):
             self.pending.clear()
@@ -190,6 +194,16 @@ class Channels:
             return self._flush("tool_call", self.last[1])  # a call's closing markup after its event
         self.pending.clear()
         return []
+
+    def _breaks_behind_call(self, shows) -> list[tuple]:
+        """The line breaks between a finished call and the answer's text behind it, which the parser drops: the call's."""
+        if shows[0].kind != "content" or self.last is None or self.last[0] != "tool" or shows[0].text.startswith("\n"):
+            return []
+        n = 0
+        while n < len(self.pending) and not self.pending[n]["token"].strip("\n"):
+            n += 1
+        out, self.pending = self.pending[:n], self.pending[n:]
+        return [("tool", e, self.last[1]) for e in out]
 
     def _after_shown(self, shows) -> list[dict]:
         """Take the waiting entries after the ones that spell the answer text of `shows` off the list, and return them."""

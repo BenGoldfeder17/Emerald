@@ -38,11 +38,14 @@ class Tok(ByteTokenizer):
 class Engine:
     max_context = 200000
 
-    def __init__(self, ids):
-        self.ids = ids
+    def __init__(self, ids, after=()):
+        self.ids, self.after = ids, list(after)         # `after`: what the model writes in the passes behind the first
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, **more):
-        yield from self.ids[:max_new]
+        now = self.ids[:max_new]
+        if self.after:
+            self.ids = self.after.pop(0)
+        yield from now
 
 
 def qwen_call():
@@ -69,10 +72,10 @@ def family(name):
     return dialect, tok, "ok</think>" + ANSWER + "\n" + body, close + "<|im_end|>", close + "\n" + body
 
 
-def reply(name, api, stream, script, cap):
+def reply(name, api, stream, script, cap, after=()):
     """What a client of `api` gets: (answer text, [(arguments text, marked whole)], finish reason, everything)."""
     dialect, tok = family(name)[:2]
-    svc = Service(Engine(tok.encode(script, parse_special=True)), tok, TEMPLATE, dialect=dialect)
+    svc = Service(Engine(tok.encode(script, parse_special=True), [tok.encode(s, parse_special=True) for s in after]), tok, TEMPLATE, dialect=dialect)
     # no thinking budget: it closes the thinking with a second engine pass, which a scripted engine cannot continue
     req, ids, cancel = {"stream": stream, "reasoning_budget_tokens": -1}, tok.encode("hi"), threading.Event()
     if api == "chat":

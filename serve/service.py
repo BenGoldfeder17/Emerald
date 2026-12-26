@@ -35,6 +35,11 @@ from serve.service_finish import ServiceFinish
 UNOPENED = ("between", "header")
 
 
+def lp_state(parser) -> str:
+    """The parser's state as the log probabilities see it: a call of the thinking that is still held is thinking."""
+    return "reasoning" if getattr(parser, "thought_call", False) else parser.state
+
+
 def unopened(parser) -> bool:
     """No block, or message, of the reply is open yet, or none but the reply's text that may still open its thinking."""
     return parser.state in UNOPENED or getattr(parser, "may_open", False)
@@ -344,10 +349,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     on_taken()               # the engine has the prompt: it is answering it
                                 n += 1
                                 if t in self.stop_ids:
-                                    if getattr(parser, "thought_call", False):
+                                    if hasattr(parser, "end_turn") and parser.buf:
+                                        lp0 = lp_state(parser)
                                         evs = cut(parser.end_turn())        # a call the thinking dropped is its text
                                         if lp_channels is not None:
-                                            for item in lp_channels.token(None, "call", parser.state, evs, held_chars=len(hold.text)):
+                                            for item in lp_channels.token(None, lp0, lp_state(parser), evs, held_chars=len(hold.text)):
                                                 yield "logprobs", item
                                         for ev in evs:
                                             yield "event", ev
@@ -383,7 +389,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 thinking_n += parser.state == "reasoning"
                                 piece = detok.push(t)
                                 tail = (tail + piece)[-2:]
-                                state0 = parser.state
+                                state0, lp0 = parser.state, lp_state(parser)
                                 evs = cut(parser.feed(piece))
                                 if retry_call and call_start is None and parser.state == "call":
                                     call_start = len(raw_ids) - 1
@@ -407,7 +413,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     # belongs to that next call even if this one fell back to text.
                                     if retry_call and evs and state0 == parser.state == "call" and lp is not None:
                                         held += len(lp["token"])
-                                    for item in lp_channels.token(lp, state0, parser.state, evs, held_chars=held):
+                                    for item in lp_channels.token(lp, lp0, lp_state(parser), evs, held_chars=held):
                                         if defer:
                                             rejected.append(("logprobs", item))
                                         else:
@@ -704,12 +710,12 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             n += 1
                             raw_ids.append(t)
                             thinking_n += parser.state == "reasoning"
-                            state0 = parser.state
+                            lp0 = lp_state(parser)
                             evs = cut(parser.feed(detok.push(t)))
                             if not answered and any(ev.kind in ("content", "tool_start", "tool_call") for ev in evs):
                                 answered = True
                             if lp_channels is not None:       # written by the server: no entry of its own
-                                for item in lp_channels.token(None, state0, parser.state, evs, held_chars=len(hold.text)):
+                                for item in lp_channels.token(None, lp0, lp_state(parser), evs, held_chars=len(hold.text)):
                                     yield "logprobs", item
                             self._note(n, evs, st, rate)
                             for ev in evs:

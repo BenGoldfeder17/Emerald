@@ -721,6 +721,11 @@ class OutputParser(CodeTracker):
             self._look_for_end(self.buf)
             self._scan_tail = None
             return []
+        return self._drop_thought(stop)
+
+    def _drop_thought(self, stop: int) -> list[Event]:
+        """The held call, self.buf up to `stop`, is the thinking's text."""
+        self.thought_call = False
         text = self.call_open + self.buf[:stop]
         self.state, self.buf = "content" if self.think_open else "reasoning", self.buf[stop:]
         self._reset_scan()
@@ -730,9 +735,13 @@ class OutputParser(CodeTracker):
         return [Event("reasoning", text)]
 
     def end_turn(self) -> list[Event]:
-        """The model ended its turn. A held call the thinking dropped goes out as text here, before finish(), so that the
-        server can close the thinking for an answer; everything else waits for finish()."""
-        return self.feed("", final=True) if self.thought_call and self._dropped(True) else []
+        """The model ended its turn. A held call the thinking dropped, or one that breaks off here, goes out as text before
+        finish(), so that the server can close the thinking for an answer; everything else waits for finish()."""
+        if not self.thought_call:
+            return []
+        if call_span(self.buf, self.tags, True, False, self.schemas) is None:
+            return self._drop_thought(len(self.buf))
+        return self.feed("", final=True) if self._dropped(True) else []
 
     def feed(self, delta: str, *, final: bool = False) -> list[Event]:
         if self.state == "call":
