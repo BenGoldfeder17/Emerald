@@ -13,7 +13,8 @@ fixed. Flags passed after the tool's options replace these defaults.
                              [--gpu 0 ...]
   python3 tools/ppl_gate.py --report DIR/rows.tsv          # summary of a finished run
   python3 tools/ppl_gate.py --base-stats base.kld          # what the base says alone: llama.cpp's perplexity
-  python3 tools/ppl_gate.py --diff A/rows.tsv B/rows.tsv   # row by row: identical rows, largest NLL/KLD change
+  python3 tools/ppl_gate.py --diff A/rows.tsv B/rows.tsv   # row by row: identical rows, largest NLL/KLD change, and
+                                                           #   the mean KLD of A minus B with its paired error
   python3 tools/ppl_gate.py --model F --base B --out D --architecture other --chunks 1 --repeat 2
       # one chunk scored twice in the same process: the spread between the passes answers in a minute whether a
       #   reused session restarts its recurrent state for every request (a nat says it does not)
@@ -28,8 +29,16 @@ import sys
 import time
 from pathlib import Path
 
-ENGINE_BIN = Path(__file__).resolve().parents[1] / "bin" / "basalt"
 SHUTDOWN_TIMEOUT_S = 60
+
+
+def default_engine(root: Path) -> Path:
+    """The engine built in `root`: bin/basalt.exe where it exists (Windows), otherwise bin/basalt."""
+    exe = root / "bin" / "basalt.exe"
+    return exe if exe.is_file() else root / "bin" / "basalt"
+
+
+ENGINE_BIN = default_engine(Path(__file__).resolve().parents[1])
 
 
 def _max_or_nan(vals) -> float:
@@ -184,11 +193,35 @@ def carryover(rows_path: str, repeat: int) -> str:
             f"previous one's caches")
 
 
+def load_rows(path: str) -> dict[tuple[str, str], list[str]]:
+    with open(path) as fh:
+        return {(f[0], f[1]): f for f in (l.rstrip("\n").split("\t") for l in fh) if len(f) >= 10}
+
+
+def chunk_mean(chunks: dict[str, list[float]]) -> tuple[float, float]:
+    """The mean over all rows and its standard error with whole chunks as the sample, because rows of one chunk are not
+    independent. One chunk has no error: nan."""
+    n, m = sum(len(v) for v in chunks.values()), len(chunks)
+    if n == 0:
+        return math.nan, math.nan
+    mean = sum(sum(v) for v in chunks.values()) / n
+    if m < 2:
+        return mean, math.nan
+    spread = sum((sum(v) - mean * len(v)) ** 2 for v in chunks.values())
+    return mean, math.sqrt(m / (m - 1) * spread) / n
+
+
+def paired_kld(pa: str, pb: str) -> tuple[float, float]:
+    """Mean KLD of A minus B over their common rows, and its paired standard error (chunk_mean)."""
+    a, b = load_rows(pa), load_rows(pb)
+    chunks: dict[str, list[float]] = {}
+    for k in a.keys() & b.keys():
+        chunks.setdefault(k[0], []).append(float(a[k][5]) - float(b[k][5]))
+    return chunk_mean(chunks)
+
+
 def diff(pa: str, pb: str) -> str:
-    def load(p):
-        with open(p) as fh:
-            return {(f[0], f[1]): f for f in (l.rstrip("\n").split("\t") for l in fh) if len(f) >= 10}
-    a, b = load(pa), load(pb)
+    a, b = load_rows(pa), load_rows(pb)
     keys = sorted(set(a) & set(b), key=lambda k: (int(k[0]), int(k[1])))
     if not keys:
         return "no common rows"
@@ -199,17 +232,21 @@ def diff(pa: str, pb: str) -> str:
     dn = _max_or_nan(abs(float(a[k][3]) - float(b[k][3])) for k in keys)
     dk = _max_or_nan(abs(float(a[k][5]) - float(b[k][5])) for k in keys)
     first = next((k for k in keys if not row_same(k)), None)
+    mean, se = paired_kld(pa, pb)
+    chunks = len({k[0] for k in keys})
     return (f"rows {len(keys)}: identical {same} ({100.0 * same / len(keys):.2f}%), same top-1 {top}, "
             f"max |dNLL| {dn:.6f}, max |dKLD| {dk:.6f}, first difference "
-            f"{'none' if first is None else 'chunk %s pos %s' % first}")
+            f"{'none' if first is None else 'chunk %s pos %s' % first}\n"
+            f"mean KLD A-B {mean:+.6f} +- {se:.6f} (paired, {chunks} chunk{'s' if chunks != 1 else ''})")
 
 
 def gpu_count() -> int:
+    """How many cards nvidia-smi lists. An RTX Spark N1X lists its NPU among them, which takes no model."""
     try:
         out = subprocess.run(["nvidia-smi", "--list-gpus"], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return 0
-    return sum(1 for line in out.splitlines() if line.startswith("GPU "))
+    return sum(1 for line in out.splitlines() if line.startswith("GPU ") and "NVIDIA NPU" not in line)
 
 
 def gpu_ids(args: list[str]) -> int:
@@ -344,7 +381,7 @@ def main() -> int:
     ap.add_argument("--architecture", choices=("qwen4exp", "inkling2", "other"),
                     help="model architecture; selects architecture-specific measurement controls")
     ap.add_argument("--engine-bin", default=str(ENGINE_BIN) if ENGINE_BIN.is_file() else None,
-                    help="the engine binary (default: bin/basalt in the repo)")
+                    help="the engine binary (default: bin/basalt or bin/basalt.exe in the repo)")
     ap.add_argument("--base")
     ap.add_argument("--out")
     ap.add_argument("--chunks", type=int, default=0, help="the first N chunks (0: all)")

@@ -167,7 +167,7 @@ experts are not bit-identical to an x86 build. EXL3's NEON path follows the scal
 
 ## Limits
 
-- Windows on Arm's quality is not measured.
+- Emerald's accuracy on Windows on Arm was measured on the RTX Spark N1X: [accuracy of each version](precision/emerald-releases.md).
 - Windows on Arm: with the display off (Modern Standby) the driver moves the GPU's memory out to RAM and the page file, and a
   running engine stalls. While serving on an integrated GPU under Windows, Basalt holds a system and display wake request to
   prevent idle display sleep; closing the lid or sleeping the machine manually still interrupts serving. The request lasts as long

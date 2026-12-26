@@ -191,18 +191,13 @@ export LD_LIBRARY_PATH="$(dirname "$(ls /usr/lib/wsl/drivers/nv_dispi.inf_amd64_
 - A display-attached GPU can hit the driver's timeout (TDR). Raise `TdrDelay` under `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers`.
 - A card that drives the desktop has VRAM that moves between starts, so greedy output can differ run to run. Pin `expert-cache` and raise
   `vram-reserve-mib` for reproducible output.
-- Quality is not measured on Windows, and there are no headline benchmark numbers for it. Report Windows problems as issues labelled `windows`.
-- CI has no card, so it never runs a `gpu`-labelled test and sees none of the ones that fail everywhere. On the Windows-on-Arm machine
-  the archive is built for, the CPU suite passes in full, and the GPU suite's failures are these: three tests weigh output against
-  hashes recorded on another machine from inputs drawn with `std::normal_distribution`, whose numbers belong to the standard
-  library, and `prefill_mmq_mxfp4_test`'s gate/up check on IQ2_XS and IQ2_S sits at 1.5e-5 against its 1e-5 tolerance; neither is
-  re-recorded or retuned from one machine. `gqa_attn_parity`'s frozen hashes have a set for each library's draws and take the MSVC
-  one on this machine, so its difference is not the draws: the runs that read the int8 cache answer the recorded bits and the ones
-  that read the fp16 cache do not. What looked like an engine failure here was the check's own: `dense_tc_parity`'s
-  swiglu-down uploaded its weights and its gate and up with `cudaMemcpy`, which is the legacy stream, and launched them on
-  the non-blocking stream the file uses everywhere else, so a pageable copy still in flight raced the launch; the file's
-  other two launch sites put a device synchronize first for that reason. #2085 queued the three copies on the launch's own
-  stream and the check passes; no engine path was involved.
+- Emerald's accuracy on Windows was measured on the RTX Spark N1X: [accuracy of each version](precision/emerald-releases.md).
+  The x64 build's was not. Report Windows problems as issues labelled `windows`.
+- CI has no card, so it never runs a `gpu`-labelled test. On the Windows-on-Arm laptop the archive is built for, the C++ tests
+  of Emerald 1.3.0 gave: on the CPU 229 passed and 1 skipped (one of the 229 only after its test was repaired: it
+  was quicker than the clock it read), on the GPU 239 passed and 15 skipped. Of the 15, ten need a second card, three a model file that was
+  not given to them, and two a property that the driver does not report on this laptop: memory shared with the CPU, or an
+  allocation that fails when the card is full. The one on the CPU needs a Muse Glimmer pack in STQ format.
 
 ## Building on Windows
 
@@ -269,4 +264,4 @@ after each header change.
 The CPU expert kernels are compiled by MSVC on Windows and GCC on Linux, AVX2 and AVX-512 on x86-64 and NEON on Arm64. On one
 commit, `expert_parity` and `pool_test` give 0 failures on both, and the pool output matches the serial run bit for bit.
 
-Greedy tokens can differ across the builds. One build matches itself run to run, so the difference is the host compiler's CPU expert code. Quality of the Windows build has not been run ([quality](precision/quality-suite.md)).
+Greedy tokens can differ across the builds. One build matches itself run to run, so the difference is the host compiler's CPU expert code. Accuracy on Windows was measured on Arm64 only ([figures](precision/emerald-releases.md)).

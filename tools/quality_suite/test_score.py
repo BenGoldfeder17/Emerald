@@ -1,6 +1,8 @@
 """Tests for tools/quality_suite: the scorer's KLD, top-1 and PPL on a toy reference with known values, the Basalt rows
 reader, the role masks (Gemma 4, Qwen4) and the smoke slice. CPU only; vLLM is not needed."""
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,7 +13,8 @@ import numpy as np
 from safetensors import safe_open
 from safetensors.numpy import load_file, save_file
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 import common  # noqa: E402
 import score  # noqa: E402
 
@@ -301,6 +304,71 @@ class ScorerTest(unittest.TestCase):
         self.assertEqual(res["single"]["info"]["n_rows"], 3)
         self.assertAlmostEqual(res["paired"]["top1"]["A"], 1.0)
         self.assertAlmostEqual(res["paired"]["top1"]["B"], 2 / 3)
+
+
+class BasaltScoreTest(unittest.TestCase):
+    """basalt_score.py against a scripted engine that writes down how it was started."""
+
+    ENGINE = """import sys
+args = sys.argv[1:]
+print(" ".join(args), file=sys.stderr, flush=True)
+print("READY", flush=True)
+out = args[args.index("--ppl-out") + 1]
+for line in sys.stdin:
+    if line.startswith("QUIT"):
+        break
+    ids = line.split()[-1].split(",")
+    with open(out, "a", newline="\\n") as f:
+        f.writelines(f"{i} {t} -0.5 0.0 10:-0.5\\n" for i, t in enumerate(ids[1:]))
+    print("DONE", flush=True)
+"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = self.dir = Path(self.tmp.name)
+        write_reference(d / "ref.safetensors")
+        (d / "engine.py").write_text(self.ENGINE)
+        if os.name == "nt":
+            self.engine = d / "engine.cmd"
+            self.engine.write_text(f'@"{sys.executable}" "{d / "engine.py"}" %*\n')
+        else:
+            self.engine = d / "engine.sh"
+            self.engine.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{d / "engine.py"}" "$@"\n')
+            self.engine.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def score(self, *more):
+        d = self.dir
+        return subprocess.run([sys.executable, str(HERE / "basalt_score.py"), "--pack", str(d / "engine.py"), "--ref", str(d / "ref.safetensors"),
+                               "--out", str(d / "out"), "--engine", str(self.engine), *more], capture_output=True, text=True, timeout=60)
+
+    def test_options_after_the_dashes_go_to_the_engine(self):
+        r = self.score("--top", "8", "--", "--spec", "0", "--kv", "fp8", "--diag-tier-frozen")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        started = (self.dir / "out" / "engine.log").read_text().splitlines()[0]
+        self.assertTrue(started.endswith("--spec 0 --kv fp8 --diag-tier-frozen"), started)
+        self.assertIn("--prompt-cache 0", started)
+        self.assertEqual((self.dir / "out" / "convs.txt").read_text(), "0 1")
+        self.assertEqual(len((self.dir / "out" / "conv_0000.txt").read_text().splitlines()), 3)
+
+    def test_an_option_the_tool_sets_itself_is_refused(self):
+        r = self.score("--", "--prompt-cache", "4096")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--prompt-cache", r.stderr)
+        self.assertFalse((self.dir / "out").exists())
+
+    def test_the_default_engine_is_the_built_one(self):
+        tools = self.dir / "tree" / "tools"
+        (tools / "quality_suite").mkdir(parents=True)
+        for f in ("ppl_gate.py", "quality_suite/basalt_score.py", "quality_suite/common.py"):
+            shutil.copy(HERE.parent / f, tools / f)
+        (self.dir / "tree" / "bin").mkdir()
+        (self.dir / "tree" / "bin" / "basalt.exe").touch()
+        r = subprocess.run([sys.executable, str(tools / "quality_suite" / "basalt_score.py"), "--help"], capture_output=True, text=True,
+                           timeout=60, env={**os.environ, "COLUMNS": "1000"})
+        self.assertIn(str(Path("tree") / "bin" / "basalt.exe"), r.stdout)
 
 
 class RolesTest(unittest.TestCase):

@@ -356,6 +356,41 @@ class TestPplGate(unittest.TestCase):
             rep3 = ppl.summary(str(p3))
             self.assertIn("PPL nan +/- nan", rep3)
 
+    def test_gpu_count_leaves_out_an_npu(self):
+        # The two lines of an RTX Spark N1X laptop: nvidia-smi lists its NPU like a card.
+        n1x = ("GPU 0: NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (UUID: GPU-00000000-0000-0000-0000-000000000000)\n"
+               "GPU 1: NVIDIA NPU (UUID: DLA-00000000-0000-0000-0000-000000000000)\n")
+        two = ("GPU 0: NVIDIA GeForce RTX 5090 (UUID: GPU-00000000-0000-0000-0000-000000000000)\n"
+               "GPU 1: NVIDIA GeForce RTX 5090 (UUID: GPU-00000000-0000-0000-0000-000000000001)\n")
+        for listing, cards in ((n1x, 1), (two, 2)):
+            done = subprocess.CompletedProcess([], 0, stdout=listing)
+            with mock.patch.object(subprocess, "run", return_value=done):
+                self.assertEqual(ppl.gpu_count(), cards)
+
+    def test_default_engine_takes_the_windows_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir = Path(d) / "bin"
+            bin_dir.mkdir()
+            self.assertEqual(ppl.default_engine(Path(d)), bin_dir / "basalt")   # neither: the name to report
+            (bin_dir / "basalt").touch()
+            self.assertEqual(ppl.default_engine(Path(d)), bin_dir / "basalt")
+            (bin_dir / "basalt.exe").touch()
+            self.assertEqual(ppl.default_engine(Path(d)), bin_dir / "basalt.exe")
+
+    def test_diff_gives_the_paired_kld_difference(self):
+        with tempfile.TemporaryDirectory() as d:
+            pa, pb = Path(d) / "a.tsv", Path(d) / "b.tsv"
+            # Chunk means of A minus B: 0.02, 0.04 and 0.06, so the mean is 0.04 and its error 0.02 / sqrt(3).
+            pa.write_text("".join(self._row(c, p, 1.0, 1.0, 0.1 + 0.02 * (c + 1) + (0.01 if p else -0.01))
+                                  for c in range(3) for p in range(2)))
+            pb.write_text("".join(self._row(c, p, 1.0, 1.0, 0.1) for c in range(3) for p in range(2)))
+            mean, se = ppl.paired_kld(str(pa), str(pb))
+            self.assertAlmostEqual(mean, 0.04)
+            self.assertAlmostEqual(se, 0.02 / 3 ** 0.5)
+            self.assertIn("mean KLD A-B +0.040000 +- 0.011547 (paired, 3 chunks)", ppl.diff(str(pa), str(pb)))
+            pa.write_text(self._row(0, 0, 1.0, 1.0, 0.2))                       # one chunk says nothing about its error
+            self.assertIn("mean KLD A-B +0.100000 +- nan (paired, 1 chunk)", ppl.diff(str(pa), str(pb)))
+
     def test_run_early_err_exits_promptly_and_closes_log(self):
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)

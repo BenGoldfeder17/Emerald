@@ -121,7 +121,7 @@ on `--serve` teacher-forces the whole stream (ids 0 to N are the prompt and ever
 same protocol and save per-conversation row files:
 
 ```sh
-python3 tools/quality_suite/basalt_score.py --pack PACK.basalt --ref ref.safetensors --out DIR [--smoke]
+python3 tools/quality_suite/basalt_score.py --pack PACK.basalt --ref ref.safetensors --out DIR [--smoke] [-- ENGINE OPTIONS]
 python3 tools/quality_suite/score.py ref.safetensors --basalt DIR/conv_*.txt [--smoke]
 ```
 
@@ -188,3 +188,6 @@ conversations per kind (no long ones) to try the settings and the speed.
 A change to numerics is judged by the bar in [contributing](../../CONTRIBUTING.md): the full-set assistant-row KLD and top-1 are the
 same or better than the previous build's, within the error bar (use the paired mode). Report the KLD, top-1 and PPL ratio with their
 error bars, the reference file's model and checksum, and the command.
+
+Emerald holds every new version against the one before it with one command, `tools/accuracy_gate.py`: it scores each model, keeps
+the rows and compares them pair by pair ([how, and the figures](emerald-releases.md)).

@@ -1,19 +1,28 @@
 """Score a Basalt pack against the reference through the engine's `score=N score_top=K` serve mode.
   basalt_score.py --pack FILE.basalt --ref ref.safetensors --out DIR [--smoke] [--top 256] [--engine BIN] [--gpu 0]
+                  [-- ENGINE OPTIONS]
 Starts `basalt --serve --ppl-out DIR/rows.txt`, sends one `GEN 1 score=0 score_top=K <ids>` per conversation (the
 whole stream is teacher-forced, so every reference row exists), splits the rows file per conversation by byte offset
 and writes DIR/conv_NNNN.txt. Conversations longer than --max-context are skipped. Then: score.py REF --basalt
-DIR/conv_*.txt [--smoke], which scores the conversations the file names give."""
+DIR/conv_*.txt [--smoke], which scores the conversations the file names give. What follows `--` goes to the engine as it
+is, for example `-- --spec 0 --kv fp8`."""
 import argparse, os, subprocess, sys, time
 from pathlib import Path
 from safetensors.numpy import load_file
 from common import smoke_convs
+sys.path.insert(1, str(Path(__file__).resolve().parents[1]))
+from ppl_gate import ENGINE_BIN
+argv, engine_args = sys.argv[1:], []
+if "--" in argv: argv, engine_args = argv[:argv.index("--")], argv[argv.index("--") + 1:]
+OWN = ("--serve", "--model", "--gpu", "--max-context", "--prompt-cache", "--ppl-out")   # options this tool gives the engine itself
 ap = argparse.ArgumentParser()
 ap.add_argument("--pack", required=True); ap.add_argument("--ref", required=True); ap.add_argument("--out", required=True)
 ap.add_argument("--smoke", action="store_true"); ap.add_argument("--top", type=int, default=256)
-ap.add_argument("--engine", default=str(Path(__file__).resolve().parents[2] / "bin" / "basalt"), help="the basalt binary (default: bin/basalt in the repo)"); ap.add_argument("--gpu", default="0")
+ap.add_argument("--engine", default=str(ENGINE_BIN), help="the basalt binary (default: %(default)s)"); ap.add_argument("--gpu", default="0")
 ap.add_argument("--max-context", type=int, default=5120); ap.add_argument("--ppl-t", type=int, default=16); ap.add_argument("--limit", type=int)
-a = ap.parse_args()
+a = ap.parse_args(argv)
+for flag in engine_args:
+    if flag.split("=")[0] in OWN: ap.error(f"{flag} is set by this tool and cannot follow --")
 for what, path in (("--pack", a.pack), ("--ref", a.ref), ("--engine", a.engine)):
     if not os.path.isfile(path): ap.error(f"{what} {path}: no such file")
 t = load_file(a.ref); off, ro, toks = t["conv_off"], t["row_off"], t["tokens"]
@@ -24,7 +33,7 @@ rows = os.path.join(a.out, "rows.txt")
 if os.path.exists(rows): os.remove(rows)
 log = open(os.path.join(a.out, "engine.log"), "w")
 eng = subprocess.Popen([a.engine, "--serve", "--model", a.pack, "--gpu", a.gpu, "--max-context", str(a.max_context),
-                        "--prompt-cache", "0", "--ppl-out", rows], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
+                        "--prompt-cache", "0", "--ppl-out", rows, *engine_args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
 for line in eng.stdout:
     if line.startswith("READY"): break
 else: sys.exit("engine exited before READY; see " + log.name)
