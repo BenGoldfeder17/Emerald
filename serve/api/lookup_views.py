@@ -21,6 +21,8 @@ from __future__ import annotations
 import json
 import re
 
+from serve.util.text import read_json, whole_text
+
 REQUEST_KEY = "_lookup_views"   # in the request dict handed to the engine
 MIN_CHARS = 200                 # shorter strings are not worth a source
 MAX_CHARS = 512 << 10           # of all views together: the newest texts first (the engine tokenizes them per request)
@@ -108,13 +110,13 @@ def views_of(messages, prediction=None, mode: str = "json") -> str:
     _texts(messages, texts)
     for t in texts:
         if t.lstrip()[:1] in ("{", "["):
+            extracted: list = []
             try:
-                v = json.loads(t)
-            except ValueError:
+                v = read_json(t)
+                _strings(v, extracted)              # a JSON value's strings, as the raw text they spell
+            except (ValueError, RecursionError):    # no JSON, or nested too deeply to look for strings in it
                 v = None
             if v is not None:
-                extracted: list = []
-                _strings(v, extracted)              # a JSON value's strings, as the raw text they spell
                 for s in extracted:
                     out.append(s)
                     un = _strip_line_numbers(s)
@@ -150,4 +152,4 @@ def views_of(messages, prediction=None, mode: str = "json") -> str:
     kept.sort()                                     # in the order they stood
     head = [t for i, t in kept if i < n_pred]
     rest = [t for i, t in kept if i >= n_pred][::-1]
-    return "\n\n".join(head + rest)
+    return whole_text("\n\n".join(head + rest))

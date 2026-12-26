@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import io
-import json
 import re
 import select
 import selectors
@@ -11,6 +10,7 @@ import threading
 import time
 
 from serve.engine.process import WakeEvent
+from serve.util.text import read_json
 
 
 def _client_gone(sock) -> bool:
@@ -56,7 +56,7 @@ def _checked_max_tokens(req: dict, *keys: str) -> int:
 def _json_object(body: bytes) -> dict:
     """A request body as a JSON object: the body's own JSON error (a ValueError, its message as it was) or
     "send a JSON object" for JSON that is not an object."""
-    req = json.loads(body)
+    req = read_json(body)
     if not isinstance(req, dict):
         raise ValueError("send a JSON object")
     return req

@@ -24,6 +24,7 @@ from serve import frontend
 from serve.frontend import Event, ToolCall
 from serve.models import Dialect
 from serve.prompt import PromptText
+from serve.util.text import read_json
 
 BOS = "<|begin_of_text|>"
 START = "<|start|>"
@@ -566,7 +567,7 @@ class _Renderer:
                     fn = dict(c.get("function") or {})
                     if isinstance(fn.get("arguments"), str):
                         try:
-                            fn["arguments"] = json.loads(fn["arguments"] or "{}")
+                            fn["arguments"] = read_json(fn["arguments"] or "{}")
                         except ValueError:
                             pass
                     calls.append(dict(c, function=fn))

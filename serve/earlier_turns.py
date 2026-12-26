@@ -3,7 +3,10 @@ request, so one picture, video or document that is gone (a file deleted, a link 
 fail every later message. What the turn being asked holds keeps its refusal."""
 from __future__ import annotations
 
+import json
+
 from serve.engine.image_source import POLICY, ImageRefused
+from serve.util.text import nests_past
 
 LATE = "_late_system"       # in a message that was the system's (frontend.place_late_system)
 
@@ -42,6 +45,20 @@ def refusal_of(item) -> ValueError | None:
     """The refusal a document's item holds (a client's own JSON can name the key, never hold the error)."""
     e = item.get(REFUSED) if isinstance(item, dict) else None
     return e if isinstance(e, ValueError) else None
+
+
+DEEP = 250          # nesting every template can walk (Muse Glimmer's and Cascade-3's give up at about 330 levels)
+
+
+def flat_arguments(messages: list[dict]) -> list[dict]:
+    """The conversation with the arguments of a call that nest too deeply for a template as text, in the form every other
+    argument that is no object has (frontend._checked_tool_call)."""
+    def flat(call):
+        fn = call.get("function") or {}
+        if not nests_past(fn.get("arguments"), DEEP):
+            return call
+        return {**call, "function": {**fn, "arguments": {"arguments": json.dumps(fn["arguments"], ensure_ascii=False)}}}
+    return [{**m, "tool_calls": [flat(c) for c in m["tool_calls"]]} if m.get("tool_calls") else m for m in messages]
 
 
 def settle_documents(messages: list[dict], text_of) -> list[dict]:

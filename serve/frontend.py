@@ -29,6 +29,7 @@ from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_
                               _is_string_choice_union, _param_end_info, _starts_json_object, _string_object_union, _tail, _text_kinds,
                               _tool_properties, _union_variants, call_end, forced_call, hold_back, param_end, parse_tool_call,
                               tool_choice_of)
+from serve.util.text import read_json
 
 
 # ------------------------------------------------------------------------------------------------ template
@@ -141,7 +142,7 @@ def budget_effort(tokens) -> dict:
     low, up to 8192 medium, else high."""
     try:
         n = int(tokens)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):      # OverflowError: 1e999 reads as infinity
         return {}
     return {"reasoning_effort": "low" if n <= 2048 else "medium" if n <= 8192 else "high"}
 
@@ -772,6 +773,8 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
         if role == "tool":
             out["_call_id"] = m.get("tool_call_id")
         rc = m.get("reasoning_content")
+        if rc is None and isinstance(m.get("reasoning"), str):      # the newer name; any other value of it is no thinking
+            rc = m["reasoning"]
         if rc is not None:
             if not isinstance(rc, str):
                 raise ValueError("reasoning_content must be a string")
@@ -788,8 +791,8 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
                     # a call the model left unparsable (cut off, unescaped) is history like any other: it goes to
                     # the template as written, beside the client's error result, so the model sees what it sent
                     try:
-                        args = json.loads(args) if args.strip() else {}
-                    except json.JSONDecodeError:
+                        args = read_json(args) if args.strip() else {}
+                    except ValueError:
                         pass
                 calls.append(_checked_tool_call(
                     {"function": {"name": fn.get("name"), "arguments": args}, "_call_id": c.get("id")},

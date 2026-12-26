@@ -12,6 +12,7 @@ import uuid
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, logprobs_part
 from serve.frontend import Event
 from serve.service import Service
+from serve.util.text import read_json
 
 
 def checked_return_progress(req: dict) -> bool:
@@ -169,7 +170,7 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
 
 def _is_json(text: str) -> bool:
     try:
-        json.loads(text)
+        read_json(text)
         return True
     except ValueError:
         return False

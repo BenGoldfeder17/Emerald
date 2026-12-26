@@ -1,7 +1,8 @@
 """One bounded snapshot publisher for all UI clients; no per-client queues or engine work."""
-import json
 import threading
 import time
+
+from serve.util.text import json_bytes
 
 MAX_STREAMS = 8                                         # of each kind: a client that may edit the config, and any other
 
@@ -48,7 +49,7 @@ class UIState:
                 if key != previous or time.monotonic() >= deadline:
                     data = self.router.metrics(self.router.shown(), include_slots=True, combined=True) if self.router.services \
                         else self.router.starting_frame()
-                    pack = lambda d: b"event: state\ndata: " + json.dumps(d, ensure_ascii=False).encode() + b"\n\n"
+                    pack = lambda d: b"event: state\ndata: " + json_bytes(d) + b"\n\n"
                     frame, config = pack(data), getattr(getattr(self.router, "shared", None), "config_text", None)
                     edit_frame = pack({**data, "config_restart": True}) if config is not None and config.pending() else frame
                     with self.cv:

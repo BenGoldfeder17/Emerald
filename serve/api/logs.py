@@ -1,10 +1,10 @@
 """Bounded, authenticated-by-the-caller SSE access to the server's log ring."""
-import json
 import selectors
 import time
 from urllib.parse import parse_qs, urlsplit
 
 from serve.handler_body import _client_gone
+from serve.util.text import json_bytes
 
 
 def stream_logs(handler, logs):
@@ -32,7 +32,7 @@ def stream_logs(handler, logs):
         while not handler.server.log_stop.is_set():
             data = logs.snapshot(after, limit, instance)
             if initial or data["lines"] or data["reset"]:
-                handler.wfile.write(b"event: logs\ndata: " + json.dumps(data, ensure_ascii=False).encode() + b"\n\n")
+                handler.wfile.write(b"event: logs\ndata: " + json_bytes(data) + b"\n\n")
                 handler.wfile.flush()
                 after, instance = data["next"], data["instance_id"]
                 initial, heartbeat = False, time.monotonic()

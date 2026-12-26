@@ -28,6 +28,7 @@ from serve.startup import RETRY_AFTER_S
 from serve.service_core import QUEUE_BEAT_S
 from serve.service import Service
 from serve.util.short_paths import short
+from serve.util.text import json_bytes, whole_text
 from serve.util.ui_state import stream_state
 from serve.handler_body import BadBody, _json_object, body_reading
 from serve.handler_chat import ChatRoutes
@@ -343,12 +344,12 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             path = request_path(self.path)
             err = obj.get("error") if isinstance(obj.get("error"), dict) else {"message": str(obj)}
             if path == "/v1/messages":
-                data = b"event: error\ndata: " + json.dumps({"type": "error", "error": err}, ensure_ascii=False).encode() + b"\n\n"
+                data = b"event: error\ndata: " + json_bytes({"type": "error", "error": err}) + b"\n\n"
             elif path == "/v1/responses":
-                data = b"event: error\ndata: " + json.dumps({"type": "error", "code": err.get("code"), "message": err.get("message")},
-                                                            ensure_ascii=False).encode() + b"\n\n"
+                data = b"event: error\ndata: " + json_bytes(
+                    {"type": "error", "code": err.get("code"), "message": err.get("message")}) + b"\n\n"
             else:
-                data = b"data: " + json.dumps({"error": err}, ensure_ascii=False).encode() + b"\n\ndata: [DONE]\n\n"
+                data = b"data: " + json_bytes({"error": err}) + b"\n\ndata: [DONE]\n\n"
             self.wfile.write(data)
             self.wfile.flush()
 
@@ -375,7 +376,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.monitor.json(code, obj)
             if self.sse_open:
                 return self._stream_error(obj)
-            body = json.dumps(obj, ensure_ascii=False).encode()
+            body = json_bytes(obj)
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self._cors()
@@ -806,7 +807,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         text = req.get("prompt")
                         if not isinstance(text, str):
                             raise ValueError("prompt: a string")
-                        self._json(200, {"results": [{"value": len(self.svc.tok.encode(text, parse_special=True))}]})
+                        self._json(200, {"results": [{"value": len(self.svc.tok.encode(whole_text(text), parse_special=True))}]})
                     elif path == "/v1/messages":
                         self._anthropic(req)
                     elif path == "/v1/messages/count_tokens":
@@ -837,6 +838,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(e.status, responses_error_body(str(e)))
                 else:
                     self._json(e.status, {"error": {"type": "invalid_request_error", "message": str(e)}})
+            except RecursionError:
+                self._json(400, responses_error_body("the request is nested too deeply to read"))
             except ValueError as e:
                 if path == "/v1/responses":
                     self._json(400, responses_error_body(str(e)))

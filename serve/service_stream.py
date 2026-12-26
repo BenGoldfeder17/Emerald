@@ -20,7 +20,7 @@ from typing import Iterator
 from serve.prompt import CTX_SLACK, PromptText
 from serve.protocol import InputStream, StreamingInput, StreamCancelled, StreamTimeout
 from serve.service_core import QUEUE_BEAT_S
-from serve.util.text import stop_strings
+from serve.util.text import stop_strings, whole_text
 
 INPUT_BEAT_S = QUEUE_BEAT_S      # a session waiting for its next input chunk keeps the stream alive this often
 ENDED = ("cancel", "error", "disconnect")     # a chunk that ends this way ends the session
@@ -78,7 +78,7 @@ class ServiceStream:
                 ids_so_far = list(prompt) if not index else [*ids_so_far, *prompt]
                 prompt_obj, _, cap = self._fit(ids_so_far, {}, cap)
             else:
-                context = prompt if not index else context + prompt
+                context = whole_text(prompt) if not index else context + whole_text(prompt)
                 # Only the engine knows the length of the accumulated text after tokenization.
                 unset = cap <= 0
                 if unset:

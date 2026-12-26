@@ -816,7 +816,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
             if valid_think_close_seq(seq):
                 keys += f" think_close_seq={seq}"
         seed = sampling.get("seed")
-        if _number(seed) and seed == int(seed):
+        if _number(seed) and seed == int(seed) and seed != -1:      # -1: a random seed, as llama.cpp's clients mean it
             keys += f" seed={int(seed)}"
         # the horde/koboldcpp filters and the dynamic temperature + smoothing (the engine refuses a list
         # filter or a dynamic temperature on the wide path; config.checked_sampling validates the ranges)

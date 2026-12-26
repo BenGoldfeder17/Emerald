@@ -38,6 +38,7 @@ from serve.api.logprobs import MAX_TOP as MAX_TOP_LOGPROBS, REQUEST_KEY as LOGPR
 from serve.earlier_turns import settle_documents
 from serve.frontend import (IMAGE_PARTS, VIDEO_PARTS, Event, _parts_of, effort_kwargs, place_late_system, stable_tool_order,
                             text_or_items)
+from serve.util.text import read_json
 
 ENCRYPTED_PREFIX = "basalt.r1:"                   # our own reasoning replay strings; others' are ignored
 COMPACTION_ITEMS = ("compaction", "context_compaction")
@@ -190,7 +191,7 @@ def _arguments(raw, param) -> dict:
     if not isinstance(raw, str):
         raise ResponsesError("function_call arguments must be a JSON string", param)
     try:
-        value = json.loads(raw)
+        value = read_json(raw)
     except ValueError:
         return {"arguments": raw}
     return value if isinstance(value, dict) else {"arguments": value}
@@ -202,7 +203,7 @@ def _search_arguments(raw) -> dict:
         return raw
     if isinstance(raw, str):
         try:
-            value = json.loads(raw)
+            value = read_json(raw)
         except ValueError:
             return {"query": raw}
         return value if isinstance(value, dict) else {"query": raw}

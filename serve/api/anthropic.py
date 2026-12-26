@@ -8,6 +8,7 @@ from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, logprobs_part
 from serve.frontend import Event
 from serve.prompt import tokens_known
 from serve.service import Service
+from serve.util.text import read_json
 
 
 _EVENT_BLOCK_KIND = {
@@ -205,7 +206,7 @@ def anthropic_collect(events) -> dict:
                         json_parts.clear()
                         has_json = False
                     try:
-                        blocks[-1]["input"] = json.loads(raw or "{}")
+                        blocks[-1]["input"] = read_json(raw or "{}")
                     except ValueError:             # a call the output ended inside: it has no input to give
                         blocks.pop()
         elif name == "content_block_start":

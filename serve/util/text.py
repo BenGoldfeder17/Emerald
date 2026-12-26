@@ -2,10 +2,58 @@
 from __future__ import annotations
 
 import codecs
+import json
 import re
 
 
 IM_END = "<|im_end|>"
+
+_LONE_HALF = re.compile("[\ud800-\udfff]")
+
+
+def whole_text(text: str) -> str:
+    """`text` with each lone half of a UTF-16 pair as U+FFFD, one character for one, so offsets into it hold. JSON can spell
+    half an emoji (a program that cut its text by length sends one), and no UTF-8 text can hold it."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return _LONE_HALF.sub("\ufffd", text)
+    return text
+
+
+def json_bytes(obj) -> bytes:
+    """A reply as JSON in UTF-8, half an emoji in it as U+FFFD (whole_text): a request's words come back in some replies, and
+    a model can write such an escape."""
+    text = json.dumps(obj, ensure_ascii=False)
+    try:
+        return text.encode()
+    except UnicodeEncodeError:
+        return whole_text(text).encode()
+
+
+def nests_past(value, levels: int) -> bool:
+    """Whether the lists and objects of a decoded JSON value nest more than `levels` deep."""
+    level = [value]
+    for _ in range(levels + 1):
+        level = [x for v in level if isinstance(v, (dict, list)) for x in (v.values() if isinstance(v, dict) else v)]
+        if not level:
+            return False
+    return True
+
+
+READ_LEVELS = 900           # nesting a value the model writes may have: Python's own limit is near 1,000, and a reply nests it deeper
+
+
+def read_json(text: str, levels: int = 0, **kw):
+    """json.loads, but nesting too deep for Python's reader (about 1,000 levels), or past `levels` when given, is a
+    ValueError like everything else in a text that is no JSON: who reads such a text has a use for it as it is."""
+    try:
+        value = json.loads(text, **kw)
+    except RecursionError:
+        raise ValueError("JSON nested too deeply") from None
+    if levels and text.count("[") + text.count("{") > levels and nests_past(value, levels):
+        raise ValueError("JSON nested too deeply")
+    return value
 
 
 THINK_CLOSE_MAX = (1 << 31) - 1   # the engine stores the closing token IDs as int32_t

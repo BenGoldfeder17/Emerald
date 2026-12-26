@@ -18,7 +18,7 @@ when the defaults raise the penalty with all three of `top_k`, `top_p` and `min_
 | `repetition_penalty` | > 0 | Multiplicative penalty on tokens in the window. `1` is off. |
 | `presence_penalty`, `frequency_penalty` | number | Flat, and count-based, penalties. `0` is off. |
 | `penalty_last_n` | 0..4096 | Window for the penalties (default 64). |
-| `seed` | integer | Fixes the draw for a reproducible sampled reply on Qwen4-35B-A3B; on Flash-Next the same seeded request repeats run to run for the same session history (the same requests in the same order, one at a time; see [adaptive tier](adaptive.md)). Without one, a request with `top_k` 1 to 64 on a model with a block drafter (Qwen4-35B-A3B) draws its drafts and keeps them by speculative sampling: the same distribution, more drafts kept, but the text then depends on the windows the draft policy picks. |
+| `seed` | integer | `-1` is a random draw, as in llama.cpp, also where the settings name a seed. Any other number fixes the draw for a reproducible sampled reply on Qwen4-35B-A3B; on Flash-Next the same seeded request repeats run to run for the same session history (the same requests in the same order, one at a time; see [adaptive tier](adaptive.md)). Without one, a request with `top_k` 1 to 64 on a model with a block drafter (Qwen4-35B-A3B) draws its drafts and keeps them by speculative sampling: the same distribution, more drafts kept, but the text then depends on the windows the draft policy picks. |
 | `tfs` | [0, 1] | Tail-free sampling (koboldcpp's `sample_tail_free`): cut the list where its normalized second-derivative mass passes `tfs`. `0` or `1` is off. Needs `top_k` 1..64. |
 | `typical` | [0, 1] | Locally typical sampling: keep the smallest set of tokens whose shifted score holds `typical` of the mass. `0` or `1` is off. Needs `top_k` 1..64. |
 | `top_a` | [0, 1] | Keep tokens with p >= `top_a` * p_max². `0` is off. Needs `top_k` 1..64. |
@@ -31,6 +31,8 @@ when the defaults raise the penalty with all three of `top_k`, `top_p` and `min_
 
 Also read: `max_tokens` / `max_completion_tokens` (`0` or `-1` = the rest of the context), `stop`, `reasoning_effort`,
 `enable_thinking`, `reasoning_budget_tokens` (`0` = no thinking budget). Anthropic's `thinking.budget_tokens` is the same budget.
+On the chat endpoint the thinking of an earlier assistant message is read from `reasoning_content` or, when that is absent or null,
+from `reasoning`, the name newer clients and gateways send. The model then sees it in the prompt as its template puts it there.
 
 llama.cpp clients also work: `POST /tokenize` (`content`, `parse_special`) and `/detokenize` (`tokens`) use the model's tokenizer, `/props` reports `chat_template_caps` for the model (tool calls, parallel calls, reasoning effort,
 system role, preserve reasoning), `chat_template_kwargs.preserve_reasoning` keeps earlier turns' thinking in the prompt, and

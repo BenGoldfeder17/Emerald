@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 from serve.frontend import tool_choice_of
+from serve.util.text import whole_text
 
 REQUEST_KEY = "_grammar"        # in the request dict handed to the engine
 GPROMPT_KEY = "_gprompt"        # token count of the original prompt when generated/forced tokens follow it
@@ -129,6 +130,10 @@ def engine_key(spec: dict | None) -> str:
     if not spec:
         return ""
     text = json.dumps(spec, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    if "\\ud" in text:                                # whole emojis, or half of one: no text of the model's can match that
+        plain = json.dumps(spec, ensure_ascii=False)
+        if (whole := whole_text(plain)) is not plain:
+            text = json.dumps(json.loads(whole), separators=(",", ":"))
     return " grammar=" + text.replace(" ", "\\u0020")
 
 

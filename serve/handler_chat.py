@@ -1,7 +1,6 @@
 """The chat routes: OpenAI chat completions, the Responses API and Anthropic messages."""
 from __future__ import annotations
 
-import json
 import time
 import uuid
 from contextlib import closing
@@ -22,7 +21,7 @@ from serve.prompt import ContextOverflow, primed
 from serve.service import _debug_req
 from serve.api.structured import anthropic_format, check_format
 from serve.util.short_paths import short
-from serve.util.text import stop_strings
+from serve.util.text import json_bytes, stop_strings
 from serve.handler_body import _checked_max_tokens, _clean_log_token
 
 
@@ -81,7 +80,7 @@ class ChatRoutes:
                 if c is None:
                     self.wfile.write(b": keep-alive\n\n")      # SSE comment
                 else:
-                    self.wfile.write(b"data: " + json.dumps(c, ensure_ascii=False).encode() + b"\n\n")
+                    self.wfile.write(b"data: " + json_bytes(c) + b"\n\n")
                 self.wfile.flush()
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
@@ -164,8 +163,7 @@ class ChatRoutes:
         last = time.monotonic()
 
         def send(e):
-            self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " +
-                             json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+            self.wfile.write(f"event: {e['type']}\n".encode() + b"data: " + json_bytes(e) + b"\n\n")
 
         try:
             self._sse()
@@ -322,8 +320,7 @@ class ChatRoutes:
                     self.wfile.write(b": keep-alive\n\n")
                 else:
                     name, e = item
-                    self.wfile.write(f"event: {name}\n".encode() + b"data: " +
-                                     json.dumps(e, ensure_ascii=False).encode() + b"\n\n")
+                    self.wfile.write(f"event: {name}\n".encode() + b"data: " + json_bytes(e) + b"\n\n")
                 self.wfile.flush()
         except OSError:
             cancel.set()

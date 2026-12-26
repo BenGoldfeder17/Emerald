@@ -111,6 +111,9 @@ check that both pages still render.
   and Qwen3.8-27B, whose templates have no place for it, the server ends the system message with one line that holds it. It is part of the
   prompt: it counts as input tokens, and a request that adds, drops or changes the schema in a running conversation reads that
   conversation again. A `json_object` format states nothing on Qwen4, Cascade-3, Qwen3.8-27B and Muse Glimmer: say in your message what you want.
+- Half of an emoji in a request (a program that cuts text by its length can leave one) is read as `U+FFFD`, the replacement character,
+  and a reply that repeats the request's words holds that. The arguments of an earlier call that nest too deeply for the model's
+  template are put into the prompt as text. A request whose own JSON nests about 1,000 levels deep or more cannot be read: 400.
 - The three routes answer on both listeners of `--web-port`, as `/health` does: the API's documentation belongs
   to the API's port.
 

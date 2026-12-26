@@ -8,6 +8,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from serve.util.text import READ_LEVELS, read_json
+
 
 # ------------------------------------------------------------------------------------------------ output parser
 @dataclass
@@ -710,7 +712,7 @@ def _python_words(value: str, schema) -> object:
         word = json.loads(_PYTHON_WORDS[value.strip()])
         return word if any(v is word for v in enum) else value
     try:
-        decoded = json.loads(_json_words(value))
+        decoded = read_json(_json_words(value), READ_LEVELS)
     except ValueError:
         return value
     return decoded if _JSON_KINDS[type(decoded)] in kinds else value
@@ -724,7 +726,7 @@ def _decode_param(value: str, schema) -> object:
     if text:
         return None if null and value.strip() == "null" else value
     try:
-        decoded = json.loads(value)
+        decoded = read_json(value, READ_LEVELS)
     except ValueError:
         return _python_words(value, schema)
     if _string_object_union(schema) and not isinstance(decoded, (dict, str)):
@@ -871,12 +873,12 @@ def _tool_properties(tool: dict | None) -> dict:
 def _whole_json(value: str) -> bool:
     """The text is a JSON value from its start to its end (Python's True, False and None count)."""
     try:
-        json.loads(value)
+        read_json(value)
         return True
     except ValueError:
         pass
     try:
-        json.loads(_json_words(value))
+        read_json(_json_words(value))
         return True
     except ValueError:
         return False

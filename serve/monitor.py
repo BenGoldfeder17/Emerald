@@ -112,13 +112,20 @@ def _offered(tools) -> list:
     return out
 
 
+def _shown(value, **kw) -> str:
+    """`value` as JSON for the page; what cannot be shown must not fail the request."""
+    try:
+        return json.dumps(value, ensure_ascii=False, **kw)
+    except (TypeError, ValueError):
+        return repr(value)
+    except RecursionError:
+        return "(nested too deeply to show)"
+
+
 def _argument_text(value) -> str:
     if isinstance(value, str):
         return value
-    try:
-        return json.dumps(value, ensure_ascii=False, indent=2)
-    except (TypeError, ValueError):
-        return repr(value)
+    return _shown(value, indent=2)
 
 
 class Monitor:
@@ -132,11 +139,7 @@ class Monitor:
 
     # ------------------------------------------------------------------ lifecycle
     def begin(self, path: str, req: dict):
-        try:
-            raw = json.dumps(req, ensure_ascii=False, indent=2)
-        except (TypeError, ValueError):
-            raw = repr(req)
-        text, cut = _truncate(raw)
+        text, cut = _truncate(_shown(req, indent=2))
         fmt = req.get("response_format")
         record = {"id": uuid.uuid4().hex[:12], "path": path, "model": req.get("model") or self.svc.model,
                   "started_at": time.time(), "finished_at": None, "state": "queued",
@@ -350,11 +353,7 @@ class Monitor:
         record = getattr(self.trace, "record", None)
         if record is None:
             return
-        try:
-            raw = json.dumps(obj, ensure_ascii=False)
-        except (TypeError, ValueError):
-            raw = repr(obj)
-        body, cut = _truncate(raw)
+        body, cut = _truncate(_shown(obj))
         error = None
         if code >= 400 and isinstance(obj, dict):
             detail = obj.get("error")

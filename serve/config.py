@@ -682,7 +682,7 @@ def _num(v):
     if isinstance(v, bool):
         return False
     if isinstance(v, int):
-        return True
+        return abs(v) < 1 << 1023                       # more is a number no float can hold
     return isinstance(v, float) and math.isfinite(v)
 
 

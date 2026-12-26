@@ -23,6 +23,7 @@ import re
 from serve import frontend
 from serve.frontend import Event, ToolCall
 from serve.models import Dialect
+from serve.util.text import READ_LEVELS, read_json
 
 BOS, EOS = "<s>", "</s>"
 INST, INST_END = "[INST]", "[/INST]"
@@ -86,7 +87,7 @@ def _tool(t: dict) -> dict:
 def _arguments(a):
     if isinstance(a, str):
         try:
-            return json.loads(a)
+            return read_json(a)
         except ValueError:
             return a
     return a
@@ -290,8 +291,8 @@ class Mistral5Parser:
         marked = "".join(self._args).strip()
         raw = _unmark(marked)
         try:
-            args = json.loads(raw, parse_float=_finite_number, parse_constant=_finite_number,
-                              object_pairs_hook=_unique_object)
+            args = read_json(raw, READ_LEVELS, parse_float=_finite_number, parse_constant=_finite_number,
+                             object_pairs_hook=_unique_object)
         except ValueError:
             args = None
         # A missing quote can swallow another call header and accidentally form valid JSON.

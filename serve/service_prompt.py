@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from serve.api.grammar import tool_grammar_enabled
-from serve.earlier_turns import NOT_READ, NOUN, OMITTED, asked_from, by_policy, left_out
+from serve.earlier_turns import NOT_READ, NOUN, OMITTED, asked_from, by_policy, flat_arguments, left_out
 from serve.engine.errors import EngineStarting, ModelBusy
 from serve.frontend import (EFFORT_TIERS, ToolsWithDeferred, effort_kwargs, forced_call, images_of, joined_text_parts,
                             mark_format, mark_think_literals, media_of, text_or_items, unmark_think_literals, with_schema)
@@ -15,6 +15,7 @@ from serve.prompt import CTX_SLACK, PromptText, log_shortening, overflow_error, 
 from serve.engine.image_source import VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, _unlink_quietly
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
+from serve.util.text import whole_text
 
 
 # what an earlier picture that cannot be read becomes in the prompt
@@ -65,7 +66,7 @@ class ServicePrompt:
 
         offered, force = forced_call(choice, tools, opening)
         prompt_tools = _DisabledTools(tools) if tools and offered is None else tools
-        return prompt_tools, offered, force
+        return prompt_tools, offered, force and whole_text(force)       # the prompt names the tool that way too
 
     def template_args(self, kwargs) -> dict:
         """The request's template kwargs as the model's template takes them."""
@@ -146,6 +147,15 @@ class ServicePrompt:
         return history + tail + full[len(mine):]
 
     def render_text(self, messages, tools, kwargs) -> tuple[str, list, list]:
+        """_rendered, for whatever a chat holds: half of an emoji becomes U+FFFD, for no such text can go to the engine, and
+        call arguments nested too deeply for the template are rendered as text."""
+        try:
+            prompt, plain, cuts = self._rendered(messages, tools, kwargs)
+        except RecursionError:
+            prompt, plain, cuts = self._rendered(flat_arguments(messages), tools, kwargs)
+        return whole_text(prompt), plain, cuts
+
+    def _rendered(self, messages, tools, kwargs) -> tuple[str, list, list]:
         """(prompt, plain, cuts): the rendered prompt, the character spans in it where special-token text stays plain
         text, and the offsets where tokenizing starts afresh. A template of segments (a model's own encoder) says both:
         its data segments are text, and each segment is tokenized on its own as the model's tokenizer does. Otherwise
