@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -17,6 +18,7 @@ from serve.config import settings_view
 from serve.config_edit import ConfigEditor
 from serve.config_text import ConfigText
 from serve.engine.errors import EngineDied, EngineStartError, EngineStuck, GpuBusy
+from serve.frontend import Event, ToolCall
 from serve.handler_pages import CONFIG_ROUTES
 from serve.router import Router
 from serve.security import CONTROL_ROUTES, PRIVATE_PATHS, PRIVATE_READS
@@ -166,6 +168,21 @@ class OtherDevices(Server):
                 self.assertEqual(code, 200)
                 for secret in ("my private question", "a log line", "someone"):
                     self.assertNotIn(secret, text)
+
+    def test_the_name_of_a_call_being_written_stays_here(self):
+        """It is text of the reply, whatever the model writes there; only /status, closed to other devices, shows it."""
+        self.start()
+        self.svc.status.update(busy=True, started=time.time())
+        self.svc._note(5, [Event("tool_start", call=ToolCall(name="ask_doctor_miller", arguments={}))])
+        for peer in (PHONE, None):
+            for path in ("/metrics", "/metrics?format=prometheus", "/api/state/stream", "/slots", "/health", "/v1/status", "/props"):
+                with self.subTest(path=path, peer=peer):
+                    code, text = self.call("GET", path, peer=peer)
+                    self.assertEqual(code, 200)
+                    self.assertNotIn("miller", text)
+        self.assertEqual(json.loads(self.call("GET", "/metrics", peer=PHONE)[1])["live"]["phase"], "writing a tool call")
+        self.assertIn("ask_doctor_miller", self.call("GET", "/status")[1])
+        self.assertEqual(self.call("GET", "/status", peer=PHONE)[0], 403)
 
     def test_the_controls_answer_other_devices_as_before(self):
         self.start()

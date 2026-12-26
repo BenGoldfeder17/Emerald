@@ -500,7 +500,8 @@ class ServicePrompt:
                 elif ev.kind == "content":
                     s["phase"] = "answering"
                 elif ev.kind == "tool_start":
-                    s["phase"], s["tool"] = f"writing a tool call: {ev.call.name}", ev.call.name
+                    # the phase is among the figures every device reads; the name is the model's text, for /status alone
+                    s["phase"], s["tool"] = "writing a tool call", ev.call.name
                 elif ev.kind == "tool_call":
                     s["phase"] = "tool call complete"
                 s["tail"] = ((s.get("tail") or "") + (ev.text or ""))[-600:]
