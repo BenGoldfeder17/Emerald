@@ -44,8 +44,7 @@ $start = New-Object Diagnostics.ProcessStartInfo $exe, ('serve --config "' + $Co
 $start.WorkingDirectory = $root; $start.UseShellExecute = $false
 try { $p = [Diagnostics.Process]::Start($start) }
 catch {
-    $code = $null; for ($x = $_.Exception; $x -ne $null; $x = $x.InnerException) { if ($x -is [ComponentModel.Win32Exception]) { $code = $x.NativeErrorCode } }
-    $sac = Get-SmartAppControl
+    $code = (Get-StartError $_.Exception).Code; $sac = Get-SmartAppControl
     Write-Host "Cannot start: bin\basalt.exe does not start ($($_.Exception.Message))" -ForegroundColor Red
     if ((Test-Refused $code $null) -or $sac -eq 1) { Write-Host (Get-RefusalAdvice $sac) }
     Read-Host "Press Enter to close"; exit 1

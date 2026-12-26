@@ -159,6 +159,7 @@ public static class P {
         var wrong = new List<string>((Environment.GetEnvironmentVariable("EMERALD_TEST_ENGINE") ?? "").Split(';'));
         string all = string.Join(" ", a);
         if (wrong.Contains("dll-missing")) return unchecked((int) 0xC0000135);
+        if (wrong.Contains("dll-refused")) return unchecked((int) 0xC0E90002);      // a rule of Windows ended it
         if (all.Contains("self-check")) { Console.WriteLine("stub deskdive: " + all); return wrong.Contains("deskdive") ? 1 : 0; }
         if (a.Length > 1 && a[0] == "config") {
             if (!wrong.Contains("config-check")) return 0;

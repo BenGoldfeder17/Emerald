@@ -345,6 +345,13 @@ function Get-SmartAppControl {
 # program that was ended for a file it loads (0xC0E90002, 0xC0000428).
 function Test-Refused($Code, $Exit) { return ($Code -in 4551, 4556, 4557, 4558, 4559, 1260, 577) -or ($Exit -in -1058471934, -1073740760) }
 
+# Why Windows did not start a program, out of what was thrown: Code and Text ($null and the message when Windows gave no number).
+function Get-StartError([Exception]$Thrown) {
+    $r = @{ Code = $null; Text = $Thrown.Message }
+    for ($x = $Thrown; $x -ne $null; $x = $x.InnerException) { if ($x -is [ComponentModel.Win32Exception]) { $r.Code = $x.NativeErrorCode; $r.Text = $x.Message } }
+    return $r
+}
+
 # What a refusal means and what can be done. Nothing here goes round a rule.
 function Get-RefusalAdvice($SmartAppControl) {
     $who = if ($SmartAppControl -eq 1) { "Smart App Control is on: it" } else { "A policy of this computer (often a company's) or Smart App Control" }
@@ -360,7 +367,7 @@ function Get-DoctorReport([string[]]$ArgList) {
     $r = @{ Exit = $null; Code = $null; Lines = @(); Report = $null; Checks = @() }
     try { $all = @(& $exe doctor --json @ArgList 2>&1); $r.Exit = $LASTEXITCODE }
     catch {
-        for ($x = $_.Exception; $x -ne $null; $x = $x.InnerException) { if ($x -is [ComponentModel.Win32Exception]) { $r.Code = $x.NativeErrorCode } }
+        $r.Code = (Get-StartError $_.Exception).Code
         $r.Lines = @($_.Exception.Message); return $r
     }
     $text = @($all | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] }) -join "`n"

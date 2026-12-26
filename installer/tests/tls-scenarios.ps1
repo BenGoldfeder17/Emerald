@@ -59,9 +59,21 @@ Scenario "tls-uv" {
 
         Install-Python "nobody" ""
         Check "when nobody knows it, the installer names the certificate and what to do" ($code -eq 1 -and -not $script:built -and (& $script:certAdvice) -and (Test-Plain))
+        $asked = [regex]::Match($text, "certificate that (\S+) answered with").Groups[1].Value
+        Check "and the site that answered with it" ($asked -and (Get-Proxied) -match "TLS $([regex]::Escape($asked)) refused")
     }
     Install-Python "other-failure" (New-UvStandIn "" "error: no route to host") @{ HTTPS_PROXY = ""; HTTP_PROXY = "" }
     Check "another failure is not tried again and does not speak of certificates" ($code -eq 1 -and (Get-UvAsked).Count -eq 1 -and $text -match "no route to host" -and $text -match "Check your internet connection" -and $text -notmatch "certificate" -and (Test-Plain))
+}
+
+# uv fetches from more than one site: the advice names the one that uv named, not always the package server.
+Scenario "tls-names-the-site" {
+    foreach ($c in @(@("Python itself", "error: Failed to download https://github.com/astral-sh/python.tar.gz: invalid peer certificate: UnknownIssuer", "github\.com"),
+            @("an index with a password", "error: Failed to fetch https://me:s3cret@packages.example:8443/simple/: invalid peer certificate: UnknownIssuer", "packages\.example"),
+            @("no address", "error: invalid peer certificate: UnknownIssuer", "the package server"))) {
+        Install-Python "names" (New-UvStandIn "" $c[1]) @{ HTTPS_PROXY = ""; HTTP_PROXY = "" }
+        Check "$($c[0]): the advice names the site" ($code -eq 1 -and (& $script:certAdvice) -and $text -match "certificate that $($c[2]) answered with" -and (Test-Plain))
+    }
 }
 
 # One request to a site of Windows Update, whose root certificate is in Windows and in no other list.

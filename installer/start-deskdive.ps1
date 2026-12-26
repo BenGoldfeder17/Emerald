@@ -62,10 +62,16 @@ elseif ($mode -eq "standard") {
 Write-Host ""
 
 Set-Location -LiteralPath $root
-if ($Run) {
-    & $dd --config $cfgPath run --text-only
-} else {
-    & $dd --config $cfgPath ui
+try {
+    if ($Run) { & $dd --config $cfgPath run --text-only } else { & $dd --config $cfgPath ui }
 }
-if ($LASTEXITCODE -ne 0) { [void](Read-Host "Press Enter to close") }
+catch {
+    $why = Get-StartError $_.Exception; $sac = Get-SmartAppControl
+    $rule = if ((Test-Refused $why.Code $null) -or $sac -eq 1) { " " + (Get-RefusalAdvice $sac) }
+    Stop-Here "bin\deskdive.exe does not start ($($why.Text.TrimEnd('.'))).$rule"
+}
+if ($LASTEXITCODE -ne 0) {
+    if (Test-Refused $null $LASTEXITCODE) { Write-Host "Windows ended DeskDive. $(Get-RefusalAdvice (Get-SmartAppControl))" }
+    [void](Read-Host "Press Enter to close")
+}
 exit $LASTEXITCODE

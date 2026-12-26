@@ -161,6 +161,29 @@ Scenario "proxy-uv" {
         }
     }
 }
+# An ALL_PROXY that nothing here can use, beside a proxy that wants the Windows sign-in. From the internet, a few KB: the page of one
+# package on PyPI, asked for by uv and by curl, which know that sign-in only through the relay.
+Scenario "proxy-useless-all-proxy" {
+    $t = Join-Path $Work "proxy-useless.ps1"
+    [IO.File]::WriteAllText($t, @'
+param([string]$Installer, [string]$Folder)
+. (Join-Path $Installer "common.ps1"); . (Join-Path $Installer "proxy.ps1")
+$ErrorActionPreference = "Continue"
+[IO.File]::WriteAllText("$Folder\one.in", "iniconfig`n")
+Invoke-Uv "uv" @("pip", "compile", "--no-cache", "--no-deps", "$Folder\one.in")
+Write-Output "uv = $LASTEXITCODE"
+Invoke-ThroughProxy { & curl.exe -q -sS --max-time 60 -o NUL https://pypi.org/simple/iniconfig/ 2>&1; Write-Output "curl = $LASTEXITCODE" }
+Write-Output "afterwards = $env:ALL_PROXY"
+'@)
+    foreach ($kind in "ntlm", "negotiate") {
+        With-Proxy $kind {
+            $e = New-ProxyEnv; $e.ALL_PROXY = "socks5://127.0.0.1:1"
+            Invoke-Script $t @("-Installer", (Join-Path $script:root "installer"), "-Folder", $Work) @() $e
+            Check "${kind}: uv and curl are signed in by the relay" ($text -match "uv = 0" -and $text -match "curl = 0" -and [regex]::Matches((Get-Proxied), "CONNECT pypi\.org:443 200 $kind").Count -ge 2)
+            Check "${kind}: no word about a setting that plays no part, and it is back afterwards" ($text -notmatch "WARN|is not used" -and $text -match "afterwards = socks5://127\.0\.0\.1:1")
+        }
+    }
+}
 Scenario "proxy-rules" {
     $t = Join-Path $Work "proxy-rules.ps1"
     [IO.File]::WriteAllText($t, @'
@@ -186,12 +209,20 @@ Show "other proxy" ($r.GetCredential([Uri]"http://winproxy:3128/", "NTLM").UserN
 foreach ($h in "one.example", "x.one.example", "notone.example", "x.two.example", "two.example", "y.three.example", "four.example", "four.example:8443", "ONE.example:99") { Show "no $h" (Way $r "https://$h/") }
 $r = New-Object Emerald.ProxyRoute "http://corp:8080", "", "", "*", $windows
 Show "no all" (Way $r "https://a.example/")
+# a variable that plays no part for https is passed over: Problem would keep the relay, and with it the Windows sign-in, away from uv
+$socks = "socks5://x:1"
+foreach ($c in @(@("all beside https", "corp:8080", "", $socks), @("http beside https", "corp:8080", $socks, ""), @("http alone", "", $socks, ""), @("http, all good", "", $socks, "all:1"), @("all alone", "", "", $socks), @("https, all good", $socks, "", "all:1"))) {
+    $r = New-Object Emerald.ProxyRoute $c[1], $c[2], $c[3], "", $windows
+    Show $c[0] "$(Way $r 'https://a.example/') $(Way $r 'http://a.example/') [$(($r.Problem -split ' ')[0])]"
+}
 foreach ($bad in "socks5://me:s3cret@corp:1080", "https://corp:443", "http://me:s3cret@") { $r = New-Object Emerald.ProxyRoute $bad, "", "", "", $windows; Show "bad" "$(Way $r 'https://a.example/') $($r.Problem)" }
 '@)
     Invoke-Script $t @("-Installer", (Join-Path $script:root "installer")) @() @{ HTTPS_PROXY = ""; HTTP_PROXY = ""; NO_PROXY = "" }
     foreach ($want in "without a scheme = corp:8080", "http has its own = winproxy:3128", "this computer = direct", "all = all:1 all:1", "windows = winproxy:3128", "windows signs in = True",
         "none = direct", "name = DOM|me|a@b:c/", "message = corp:8080 (from HTTPS_PROXY)", "other proxy = False", "no one.example = direct", "no x.one.example = direct", "no notone.example = corp:8080",
         "no x.two.example = direct", "no two.example = direct", "no y.three.example = direct", "no four.example = corp:8080", "no four.example:8443 = direct", "no ONE.example:99 = direct", "no all = direct",
+        "all beside https = corp:8080 winproxy:3128 []", "http beside https = corp:8080 winproxy:3128 []", "http alone = winproxy:3128 winproxy:3128 []", "http, all good = all:1 all:1 []",
+        "all alone = winproxy:3128 winproxy:3128 [ALL_PROXY]", "https, all good = all:1 all:1 [HTTPS_PROXY]",
         "bad = winproxy:3128 HTTPS_PROXY names a proxy that is reached by socks5://", "bad = winproxy:3128 HTTPS_PROXY names a proxy that is reached by https://", "bad = winproxy:3128 HTTPS_PROXY is not an address") {
         Check $want ($text.Contains($want))
     }

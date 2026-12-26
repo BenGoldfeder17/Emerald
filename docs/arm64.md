@@ -104,10 +104,10 @@ share of 36.5 GB, while another program held the rest of the GPU's memory. About
 | Qwen4-35B-A3B, both variants | 12 GB | 28 GB | A part of the experts runs from RAM or the SSD. A short answer was written at 48 tokens/s with 12 GB, 117 with 16 GB, 191 with 24 GB and 206 with 32 GB |
 | Muse Glimmer 1.5 | 23.5 GB | 24.5 GB | The installer sets 131,072 tokens of context instead of 262,144 |
 | Mistral 5 Nano | 16 GB | 32 GB, an estimate: its published speeds are from 36.5 GB, where about half of its experts are on the GPU | More experts come from the SSD: 5 tokens/s with 16 GB, 14 with 24 GB |
-| Cascade-3 | 12 GB | 24 GB | A part of the experts runs from RAM: 67 tokens/s with 16 GB, 76 with 20 GB, 81 with 24 GB |
+| Cascade-3 | 12 GB by the engine's own plan; started here with 16 GB and more | 24 GB | A part of the experts runs from RAM: 67 tokens/s with 16 GB, 76 with 20 GB, 81 with 24 GB |
 
-These are single runs beside other work, not benchmarks. The least share of Cascade-3 is from the engine's own
-plan of a start (`--gpu-plan`, which says 8.5 GB); it was started here with 16 GB and more. For Mistral 5, 16 GB is the least that was tried.
+These are single runs beside other work, not benchmarks. The engine's own plan of a start is `--gpu-plan`, which says 8.5 GB for
+Cascade-3. For Mistral 5, 16 GB is the least that was tried.
 
 From a share of 48 GB on, or with more than 40 GB of RAM beside it, the installer writes other settings than on a 64 GB laptop. They are
 worked out from the sizes in the engine's plan and were not tried on such a laptop:

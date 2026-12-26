@@ -571,7 +571,7 @@ else {
         Invoke-Uv $uv $uvArgs
         # not after a proxy or a certificate refused: a second try signs in again, and too many wrong passwords lock an account
         if ($LASTEXITCODE -ne 0 -and -not $script:ProxyRefused -and -not $script:CertRefused) { Invoke-UvWithOtherPython $uv $uvArgs }
-        if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice "https://files.pythonhosted.org/" } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again.$UvHint" }) }
+        if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice $script:CertUrl } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again.$(Get-UnusedProxyHint)$UvHint" }) }
     } finally { Pop-Location }
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
     [IO.File]::WriteAllText($stampFile, $stamp)
@@ -619,7 +619,7 @@ foreach ($item in $modelPlan) {
         Move-OtherAside $dest
         if ($act -eq "link") {
             try {
-                New-Item -ItemType HardLink -Path $dest -Target $srcFile | Out-Null
+                New-HardLink $dest $srcFile
                 Say-Ok "hard-linked $srcFile (no extra disk space)"
             } catch {
                 Say-Warn "hard link failed ($($_.Exception.Message)); copying instead"
@@ -633,7 +633,7 @@ foreach ($item in $modelPlan) {
             if (-not (Confirm-Pack $tmp $dest $m "delete")) { exit 1 }
         } elseif (-not (Confirm-Pack $dest $dest $m "unlink")) { exit 1 }
         if ($linkTable -and $act -eq "link") {
-            try { New-Item -ItemType HardLink -Path ($dest + ".ngram") -Target $table | Out-Null; Say-Ok "hard-linked its table copy too (saves 11.5 GB and writing it at the first start)" }
+            try { New-HardLink ($dest + ".ngram") $table; Say-Ok "hard-linked its table copy too (saves 11.5 GB and writing it at the first start)" }
             catch { Say-Warn "the table copy $table could not be linked ($($_.Exception.Message)); the first start writes a new one" }
         }
         continue

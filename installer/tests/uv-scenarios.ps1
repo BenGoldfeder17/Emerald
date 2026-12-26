@@ -46,13 +46,21 @@ Scenario "uv-newer-fails" {
         Check "when a newer uv fails, the message offers the installer's own" ($code -eq 1 -and $text -match "FAIL\][^\n]*uv sync[^\n]*-ForceDownloadUv")
         Install @("-SkipModel", "-NonInteractive") @() @{ PATH = "$(New-FakeUv 'fails-tested' "0.13.8 $($script:arm)");$env:PATH" }
         Check "when the tested uv fails, it does not" ($code -eq 1 -and $text -match "FAIL\][^\n]*uv sync" -and $text -notmatch "ForceDownloadUv")
+        Install @("-SkipModel", "-NonInteractive") @() @{ PATH = "$(New-FakeUv 'fails-proxy' "0.13.8 $($script:arm)");$env:PATH"; HTTPS_PROXY = ""; HTTP_PROXY = ""; ALL_PROXY = "socks5://me:s3cret@127.0.0.1:1" }
+        Check "with an ALL_PROXY that only uv goes by, both messages say so" ($code -eq 1 -and $text -match "WARN\] ALL_PROXY[^\n]*uv, curl and huggingface_hub[^\n]*still use it" -and $text -match "FAIL\][^\n]*uv sync[^\n]*uv goes by the variable ALL_PROXY\." -and $text -notmatch "s3cret")
     } finally { [IO.File]::WriteAllText($stampFile, $stamp) }
 }
 # A computer whose only Python is one for x64 (first on PATH, none in the registry, none that uv brought). In a tree of its
-# own, because the stub runs from the other one's environment. From the internet: Python for Arm, about 20 MB.
+# own, because the stub runs from the other one's environment. From the internet: both Pythons, about 20 MB each. The one for x64
+# goes into the scratch folder as well: `uv python install` makes the links of every Python in its folder anew, and in this user's own
+# folder every program that starts through one at that moment, or after a link could not be made again, finds no Python.
 Scenario "uv-x64-python" {
-    & uv python install --quiet cpython-3.13-windows-x86_64
-    $x64 = "$(& uv python find --no-project cpython-3.13-windows-x86_64)"
+    $old = $env:UV_PYTHON_INSTALL_DIR
+    try {
+        $env:UV_PYTHON_INSTALL_DIR = Join-Path $Work "uv-python-x64"
+        & uv python install --quiet --no-bin --no-registry cpython-3.13-windows-x86_64
+        $x64 = @(Get-ChildItem -LiteralPath $env:UV_PYTHON_INSTALL_DIR -Directory -Filter "cpython-3.13.*")[0].FullName + "\python.exe"
+    } finally { $env:UV_PYTHON_INSTALL_DIR = $old }
     $e = @{ UV_PYTHON_INSTALL_DIR = (Join-Path $Work "uv-no-python"); UV_PYTHON_NO_REGISTRY = "1"
         PATH = "$(Split-Path -Parent $x64);$(Split-Path -Parent (Get-Command uv).Source);$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0" }
     $keep = $script:root; $script:root = Join-Path $Work "uv-x64-tree"
@@ -61,7 +69,8 @@ Scenario "uv-x64-python" {
         $py = Join-Path $script:root ".venv\Scripts\python.exe"; $stampFile = Join-Path $script:root ".emerald\venv.stamp"
         $kind = { "$(& $py -I -c "import sysconfig, numpy, huggingface_hub; print(sysconfig.get_platform())")" }
         New-Item -ItemType Directory -Force (Join-Path $script:root ".emerald") | Out-Null
-        & uv sync --quiet --project $script:root --python cpython-3.13-windows-x86_64 --locked --group installer      # as 1.2.0 could leave it
+        try { $env:UV_PYTHON_INSTALL_DIR = $e.UV_PYTHON_INSTALL_DIR; & uv sync --quiet --project $script:root --python $x64 --locked --group installer }      # as 1.2.0 could leave it
+        finally { $env:UV_PYTHON_INSTALL_DIR = $old }
         Copy-Item -LiteralPath (Join-Path $keep ".emerald\venv.stamp") -Destination $stampFile
         Check "(the environment to begin with is one for x64)" ((& $kind) -eq "win-amd64")
 

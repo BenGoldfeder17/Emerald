@@ -96,7 +96,7 @@ function Add-DoctorProblem([string]$Id, [string]$Message) {
     $again = "then run the installer again."
     $means = "Emerald does not start until this is put right."
     $do = "Put right what the line above names, $again"
-    $Message = $Message -replace '(: (run `uv sync`|download a CUDA|stop what holds it|set "port" under|give another with)|, or name an interpreter).*$', ''      # advice for somebody else
+    $Message = $Message -replace '(: (run `uv sync|download a CUDA|stop what holds it|set "port" under|give another with)|, or name an interpreter).*$', ''      # advice for somebody else
     switch ($Id) {
         "driver" { $means = "Emerald cannot use the GPU."; $Message = Get-DriverFault $Message; $do = "Install the current NVIDIA driver ($($script:MinDriver) or newer, from $($script:DriverUrl)), restart Windows, $again" }
         "gpu"    { $means = "Emerald runs only on the GPU of an RTX Spark (N1X) laptop, and it did not find that one." ; $do = "Install the current NVIDIA driver ($($script:MinDriver) or newer, from $($script:DriverUrl)), restart Windows, $again" }

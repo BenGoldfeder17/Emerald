@@ -126,7 +126,7 @@ class LongReadClocks(unittest.TestCase):
         self.assertIsInstance(short["error"], EngineDied)
         self.assertIsInstance(long["error"], EngineDied)
         self.assertFalse(self.engine.alive())
-        self.assertIn("lost step", str(self.engine.silent_note))
+        self.assertIn("did not answer in time", str(self.engine.silent_note))
 
 
 if __name__ == "__main__":

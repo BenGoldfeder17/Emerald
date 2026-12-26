@@ -16,6 +16,18 @@ Scenario "link-other-drive" {
     } finally { & subst.exe "${letter}:" /D }
 }
 
+# Windows PowerShell 5.1 reads [ ] in the file a hard link is made from as a pattern
+Scenario "link-odd-folder" {
+    foreach ($name in "packs [old]", "packs ``[a-z]`` x") {
+        Reset-Tree
+        $d = Join-Path $Work $name; New-Item -ItemType Directory -Force $d | Out-Null
+        foreach ($f in $names["qwen4"], ($names["qwen4"] + ".ngram")) { Copy-Item -LiteralPath (Join-Path $packs $f) -Destination $d }
+        Install @("-Models", "qwen4", "-Source", $d, "-Link", "-NonInteractive")
+        $links = @(foreach ($f in $names["qwen4"], ($names["qwen4"] + ".ngram")) { @(& fsutil.exe hardlink list (Join-Path $root "models\$f")).Count })
+        Check "-Link from '$name': the pack and its table are links, not copies" ($code -eq 0 -and "$links" -eq "2 2" -and $text -match "hard-linked[^\n]*NVFP4\.basalt" -and $text -notmatch "copying|could not be linked")
+    }
+}
+
 # ---- everything once in a folder with spaces, parentheses, and non-code-page Unicode, then uninstall
 Scenario "odd-path-and-uninstall" {
     $keep = $script:root

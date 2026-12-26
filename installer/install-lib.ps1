@@ -245,6 +245,10 @@ function Get-VenvKind([string]$Python) {
     $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     try { return "$(& $Python -I -c 'import sysconfig; print(sysconfig.get_platform(), sysconfig.get_python_version())' 2>$null)".Trim() } catch { return "" } finally { $ErrorActionPreference = $old }
 }
+# Windows PowerShell 5.1 reads -Target as a pattern: without this a folder with [ ] in its name is not found.
+function New-HardLink([string]$Path, [string]$Target) {
+    New-Item -ItemType HardLink -Path $Path -Target ([Management.Automation.WildcardPattern]::Escape($Target.Replace('`', '``'))) | Out-Null
+}
 function Test-Running([string]$Exe) { try { [IO.File]::Open($Exe, "Open", "ReadWrite", "None").Close(); return $false } catch { return $true } }
 
 # ---------------------------------------------------------------- basalt_config.json

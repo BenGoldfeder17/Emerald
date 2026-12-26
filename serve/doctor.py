@@ -33,8 +33,36 @@ DISK_WARN_BYTES = 10 << 30                  # less free space than this where th
 PROBLEMS = 3                                # the exit code that says the problems were named; src/program/cli/doctor_run.cpp
 
 
+def windows_on_arm() -> bool:
+    """True on Windows on Arm, for a Python for x64 too: Windows emulates that one, and much of what it can ask tells it that
+    the machine is an x64 one."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    program, machine = ctypes.c_ushort(), ctypes.c_ushort()
+    try:
+        asked = ctypes.WinDLL("kernel32").IsWow64Process2(ctypes.c_void_p(-1), ctypes.byref(program), ctypes.byref(machine))
+    except (OSError, AttributeError):
+        return False
+    return bool(asked) and machine.value == 0xAA64          # IMAGE_FILE_MACHINE_ARM64
+
+
+def sync_command() -> str:
+    """What builds .venv. On Windows on Arm a plain `uv sync` takes a Python for x64 when it finds no other."""
+    return "uv sync --python cpython-3.13-windows-aarch64 --locked --group installer" if windows_on_arm() else "uv sync"
+
+
 def sync_fix(root: Path = ROOT) -> str:
-    return f"run `uv sync` in {root} (uv: {UV_URL})"
+    return f"run `{sync_command()}` in {root} (uv: {UV_URL})"
+
+
+def emulated_python() -> str | None:
+    """What to say of an interpreter for x64 on Windows on Arm, or None. It works, so it is no problem that stops a start."""
+    import sysconfig
+    if not windows_on_arm() or sysconfig.get_platform() == "win-arm64":
+        return None
+    return ("this is a Python for x64, which Windows emulates on this computer, so the server is slower: "
+            f"stop the server and {sync_fix()}, which builds .venv anew with a Python for Arm")
 
 
 def locked_versions(lock_text: str) -> dict[str, str]:
@@ -189,7 +217,9 @@ def python_checks(argv: list[str], models_dir: str | None) -> tuple[list[dict], 
     disk = None
     if not problems:
         packages = "the packages uv.lock names" if externally_managed() else "the packages uv.lock pins"
-        add("python", True, f"Python {sys.version.split()[0]} ({sys.executable}) with {packages}")
+        emulated = emulated_python()
+        add("python", True, f"Python {sys.version.split()[0]} ({sys.executable}) with {packages}" + (f"; {emulated}" if emulated else ""),
+            warn=emulated is not None)
         try:
             for id_, ok, text in settings_checks(argv):
                 add(id_, ok, text)

@@ -113,6 +113,49 @@ class Packages(unittest.TestCase):
             self.assertTrue(doctor.externally_managed())
 
 
+class Architecture(unittest.TestCase):
+    """A Python for x64 on Windows on Arm runs, emulated: a warning with the command that builds .venv for Arm."""
+
+    def warning(self, arm: bool, platform: str) -> str | None:
+        with mock.patch.object(doctor, "windows_on_arm", return_value=arm), \
+                mock.patch("sysconfig.get_platform", return_value=platform):
+            return doctor.emulated_python()
+
+    def test_a_python_for_x64_on_arm(self):
+        for platform in ("win-amd64", "win32"):
+            line = self.warning(True, platform)
+            self.assertIn("emulates", line)
+            self.assertIn("stop the server", line)
+            self.assertIn("`uv sync --python cpython-3.13-windows-aarch64 --locked --group installer`", line)
+
+    def test_nothing_to_say(self):
+        self.assertIsNone(self.warning(True, "win-arm64"))
+        self.assertIsNone(self.warning(False, "win-amd64"))
+        self.assertIsNone(self.warning(False, "linux-x86_64"))
+
+    def test_the_fix_for_missing_packages_asks_for_the_python_of_the_machine(self):
+        for arm in (True, False):
+            with mock.patch.object(doctor, "windows_on_arm", return_value=arm):
+                line = doctor.package_problem({"numpy": "2.5.3"}, {}.get)
+            self.assertEqual("--python cpython-3.13-windows-aarch64" in line, arm, line)
+
+    def test_it_is_the_python_check_as_a_warning(self):
+        for line, status in (("a Python for x64", "warn"), (None, "ok")):
+            with mock.patch.object(doctor, "environment_problems", return_value=[]), \
+                    mock.patch.object(doctor, "emulated_python", return_value=line):
+                checks, _ = doctor.python_checks(["--port", str(free_port())], None)
+            self.assertEqual([c["status"] for c in checks if c["id"] == "python"], [status])
+            self.assertEqual(line is not None, "a Python for x64" in checks[0]["message"])
+
+    @unittest.skipUnless(os.name == "nt", "asks Windows")
+    def test_what_windows_says_of_this_machine(self):
+        import winreg                                # what the installer reads: the machine's own, whatever runs here
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment") as key:
+            own = winreg.QueryValueEx(key, "PROCESSOR_ARCHITECTURE")[0]
+        self.assertEqual(doctor.windows_on_arm(), own == "ARM64")
+
+
 class Settings(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -126,6 +169,9 @@ class Settings(unittest.TestCase):
         # environment line does not depend on the machine the suite runs on
         wanted = doctor.locked_versions((ROOT / "uv.lock").read_text(encoding="utf-8"))
         patch = mock.patch.object(doctor, "installed_version", lambda name: wanted.get(name))
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(doctor, "emulated_python", return_value=None)      # nor on its architecture
         patch.start()
         self.addCleanup(patch.stop)
 

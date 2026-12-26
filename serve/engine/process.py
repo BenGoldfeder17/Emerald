@@ -867,7 +867,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
 
     def _mark_silent(self, run=None) -> None:
         run = self._run if run is None else run
-        run.silent_note = "the engine and the server lost step (engine_silence_s, 0 = wait forever)"
+        run.silent_note = "the engine did not answer in time, so the server ended it; the next request starts it again"
         run.ended = True
 
     @staticmethod

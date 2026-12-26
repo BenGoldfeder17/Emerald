@@ -542,7 +542,8 @@ class SilentEngine(unittest.TestCase):
         self.assertLess(time.monotonic() - t0, 5)
         engine.proc.kill.assert_called_once()
         self.assertFalse(engine.alive())                          # the next request restarts it
-        self.assertIn("lost step", engine.death_note())
+        self.assertIn("did not answer in time", engine.death_note())
+        self.assertNotIn("engine_silence", engine.death_note())   # no name of an inner setting for a user to look for
         self.assertNotIn("STOP", engine.proc.stdin.getvalue())    # nothing is listening: no STOP, no drain
 
     def test_prompt_chunks_set_the_wait(self):

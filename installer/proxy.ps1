@@ -17,6 +17,7 @@ $script:ProxyRoute = $null       # an Emerald.ProxyRoute when a proxy is in use
 $script:ProxyLooked = $false
 $script:ProxyRefused = $false    # a proxy did not let us in (HTTP 407)
 $script:CertRefused = $false     # a site answered with a certificate that is not trusted here
+$script:CertUrl = ""             # and which one, when uv met it and said so
 $script:PageAnswered = $false    # something else than the file came with a status of success, twice
 $script:ReleasePage = "https://github.com/BenGoldfeder17/Emerald/releases"
 $script:ProxyCode = @'
@@ -39,12 +40,14 @@ public sealed class ProxyRoute : IWebProxy, ICredentials {
     readonly Named https, http;
     readonly IWebProxy windows;
     readonly List<Regex> direct = new List<Regex>();
-    public string Problem = "";      // a variable that is set and cannot be used
+    public string Problem = "";      // a variable that is set for https, the kind of address every download has, and cannot be used
 
     public ProxyRoute(string httpsProxy, string httpProxy, string allProxy, string noProxy, IWebProxy windowsProxy) {
-        Named all = Read("ALL_PROXY", allProxy);
+        // An unusable HTTP_PROXY, or such an ALL_PROXY beside a good HTTPS_PROXY, plays no part for https and is passed over.
+        Named all = Read("ALL_PROXY", allProxy); string allProblem = Problem;
+        http = Read("HTTP_PROXY", httpProxy) ?? all; Problem = "";
         https = Read("HTTPS_PROXY", httpsProxy) ?? all;
-        http = Read("HTTP_PROXY", httpProxy) ?? all;
+        if (https == null && Problem == "") Problem = allProblem;
         windows = windowsProxy;
         foreach (string item in (noProxy ?? "").Split(new char[] { ',', ' ', ';' }, StringSplitOptions.RemoveEmptyEntries)) {
             if (item == "*") { direct.Add(new Regex("")); continue; }
@@ -398,8 +401,14 @@ function Get-ProxyRoute {
         if ($windows -ne $null) { $windows.Credentials = [Net.CredentialCache]::DefaultCredentials }
         return $null
     }
-    if ($script:ProxyRoute.Problem) { Say-Warn "$($script:ProxyRoute.Problem). It is not used." }
+    if ($script:ProxyRoute.Problem) { Say-Warn "$($script:ProxyRoute.Problem). The installer's own downloads go without it; uv, curl and huggingface_hub, which it starts for some others, still use it." }
     return $script:ProxyRoute
+}
+# For the message when uv failed: the variable that uv goes by and the installer does not. "" without one.
+function Get-UnusedProxyHint {
+    if ($script:ProxyRoute -eq $null -or -not $script:ProxyRoute.Problem) { return "" }
+    $name = ($script:ProxyRoute.Problem -split ' ')[0]
+    return " uv goes by the variable $name. When that proxy does not work, remove the variable (in this PowerShell window: Remove-Item Env:$name) and run the installer again."
 }
 
 function Get-ProxyName([string]$Url) { if ($script:ProxyRoute -ne $null) { return $script:ProxyRoute.Name([Uri]$Url) } else { return "" } }
@@ -437,10 +446,10 @@ function Invoke-ThroughProxy([scriptblock]$Run) {
     }
 }
 
-# What to do about a site whose certificate is not trusted.
+# What to do about a site whose certificate is not trusted. $Url "": nobody said which.
 function Get-CertificateAdvice([string]$Url) {
     return @"
-This computer does not trust the certificate that $(([Uri]$Url).Host) answered with.
+This computer does not trust the certificate that $(if ($Url) { ([Uri]$Url).Host } else { 'the package server' }) answered with.
        Some company networks and security programs open encrypted connections and sign them again with a certificate of their
        own. It has to be installed in Windows as a trusted root certificate, and here it is not. Ask whoever runs the network
        (or see the settings of the security program), or install over another network. A wrong date has the same effect: this
@@ -495,16 +504,18 @@ function Get-PageAdvice([string]$What, [string]$Part = "") {
 # Runs uv with the certificates of Windows. When they do not fit, once more with uv's own list, for a Windows that does
 # not know the certificate of the package server (it fetches rare root certificates from Microsoft, which some networks
 # block). SSL_CERT_FILE and SSL_CERT_DIR replace every list in uv: they are used first, and left out the second time.
-# uv.lock holds the packages' hashes, so no list can let a wrong package in. Sets $LASTEXITCODE and CertRefused.
+# uv.lock holds the packages' hashes, so no list can let a wrong package in. Sets $LASTEXITCODE, CertRefused and CertUrl.
 function Invoke-Uv([string]$Uv, [string[]]$Arguments) {
     $ErrorActionPreference = "Continue"      # uv writes all it says to stderr
     $names = "UV_SYSTEM_CERTS", "UV_NATIVE_TLS", "SSL_CERT_FILE", "SSL_CERT_DIR"; $old = @{}      # UV_NATIVE_TLS: the first one's name in older versions
     foreach ($k in $names) { $old[$k] = [Environment]::GetEnvironmentVariable($k) }
-    $said = @{ Certificate = $false }; $script:CertRefused = $false
+    $said = @{ Certificate = $false; Site = ""; Refused = "" }; $script:CertRefused = $false; $script:CertUrl = ""
     $run = {
         & $Uv @Arguments 2>&1 | ForEach-Object {
             $line = "$_"; if ($line -eq "System.Management.Automation.RemoteException") { $line = "" }      # an empty line
-            if ($line -match "invalid peer certificate") { $said.Certificate = $true }
+            # uv names the address first and the certificate last; only the host is kept, never a name and password before it
+            if ($line -match 'https?://(?:[^\s/@`]*@)?([A-Za-z0-9.-]+)') { $said.Site = "https://$($Matches[1])/" }
+            if ($line -match "invalid peer certificate") { $said.Certificate = $true; $said.Refused = $said.Site }
             Write-Host $line
         }
     }
@@ -521,7 +532,7 @@ function Invoke-Uv([string]$Uv, [string[]]$Arguments) {
         }
         $said.Certificate = $false
         Invoke-ThroughProxy $run
-        $script:CertRefused = ($LASTEXITCODE -ne 0 -and $said.Certificate)
+        $script:CertRefused = ($LASTEXITCODE -ne 0 -and $said.Certificate); $script:CertUrl = $said.Refused
     } finally { foreach ($k in $names) { [Environment]::SetEnvironmentVariable($k, $old[$k]) } }
 }
 

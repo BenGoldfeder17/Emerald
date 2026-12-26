@@ -57,6 +57,27 @@ Scenario "start-refused" {
     }
     Check "no pid file is left" (-not (Test-Path -LiteralPath (Join-Path $root ".emerald\emerald.pid")))
 }
+# The real deskdive.exe is never started here: in its place stands a file that is no program, or the stand-in.
+Scenario "start-refused-deskdive" {
+    Install (@("-Models", "qwen4", "-DeskDive") + $link)
+    Edit-Cfg { param($c) $c.server.port = $StubPort }
+    [IO.File]::WriteAllText((Join-Path $serveDir "models.json"), '["Qwen4-35B-A3B"]')
+    $start = Join-Path $root "installer\start-deskdive.ps1"
+    Use-Program "deskdive.exe" { param($p) [IO.File]::WriteAllText($p, "not a program") } {
+        Invoke-Script $start @() @("") @{ EMERALD_TEST_SAC = "1" }
+        Check "Start DeskDive says that deskdive.exe did not start, and why" ($code -eq 1 -and $text -match "Cannot start DeskDive: bin\\deskdive\.exe does not start \([^\n]+\)")
+        Check "with Smart App Control on, it names it" ($text -match "Smart App Control is on" -and $text -match "IT department")
+        Check "no raw error of PowerShell" (Test-Plain)
+        Invoke-Script $start @() @("") @{ EMERALD_TEST_SAC = "0" }
+        Check "another cause: the reason alone, nothing about a rule" ($code -eq 1 -and $text -match "does not start \(" -and $text -notmatch "Smart App Control|IT department")
+    }
+    Use-Program "deskdive.exe" { param($p) Copy-Item -LiteralPath $script:stubExe -Destination $p } {
+        Invoke-Script $start @() @("") @{ EMERALD_TEST_ENGINE = "dll-refused" }
+        Check "ended by a rule of Windows: the exit code stays and the advice is there" ($code -eq -1058471934 -and $text -match "IT department")
+        Invoke-Script $start @() @("")
+        Check "a start that goes well says nothing of the kind" ($code -eq 0 -and $text -match "stub engine: --config \S+deskdive\.toml ui" -and $text -notmatch "IT department")
+    }
+}
 Scenario "constrained-language" {
     # what PowerShell does to a script under an application control policy
     $script:runNo++
