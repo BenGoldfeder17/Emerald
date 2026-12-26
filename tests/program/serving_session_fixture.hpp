@@ -29,6 +29,7 @@ struct Session final : basalt::model::ModelSession {
     bool copying, eligible = true, sharing_prefixes = true;
     Status copy_status = Status::Ok, restore_status = Status::Ok;
     int refuse_backs = 0;
+    int64_t refuse_reads_from = -1;   // no room for a prompt chunk from this position on
     int64_t max_restore_positions = -1;
     std::function<void()> on_restore, on_read, on_save;
     std::vector<int32_t> cells;
@@ -48,6 +49,7 @@ struct Session final : basalt::model::ModelSession {
         return {};
     }
     Result prefill_chunk(const basalt::model::PrefillRequest& r) override {
+        if (refuse_reads_from >= 0 && r.pos >= refuse_reads_from) return {Status::Refused, "injected read refusal"};
         counts.full_reads += r.pos == 0;
         counts.read_tokens += r.n_tokens;
         auto result = feed(r.tokens, r.n_tokens, r.pos);
@@ -107,6 +109,23 @@ struct Session final : basalt::model::ModelSession {
             std::memcpy(out, reinterpret_cast<const uint8_t*>(cells.data()) + offset, n);
             return true;
         });
+        ++counts.captured;
+        return {};
+    }
+    Result cells_source(std::vector<basalt::core::ConversationKvSource>& kv, int64_t positions) override {
+        if (positions < 0 || (size_t) positions > cells.size()) return {Status::Error, "missing source cells"};
+        kv.clear();
+        basalt::core::ConversationKvSource source;
+        source.cells = positions;
+        source.heads = 1;
+        source.head_dim = 2;
+        source.page_size = 1;
+        source.parts[0].size = (uint64_t) positions * sizeof(int32_t);
+        source.parts[0].read = [this](uint64_t offset, uint8_t* out, uint64_t n) {
+            std::memcpy(out, reinterpret_cast<const uint8_t*>(cells.data()) + offset, (size_t) n);
+            return true;
+        };
+        kv.push_back(std::move(source));
         ++counts.captured;
         return {};
     }

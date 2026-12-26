@@ -829,10 +829,12 @@ int Runtime::run_requests() {
 
 // Whether the disk tier needs no new copy of a conversation: it is short (below the disk's minimum, which
 // --conversation-cache-disk-min-tokens sets, or below --conversation-cache-min-tokens when that is higher),
-// or all its checkpoints are restorable. With no checkpoints, a recent copy of the live prefix suffices.
+// or all its checkpoints are restorable. With no checkpoints, a recent copy of the live prefix suffices, or the
+// conversation itself, which best() never finds: it leaves the prompt one token to read.
 bool Runtime::disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, uint64_t adapter) {
     if ((int64_t) ids.size() < std::max<int64_t>(disk_min_floor(), o.conversation_cache_min_tokens)) return true;
     if (!cks.empty()) return disk.holds_checkpoints(cks, adapter);
+    if (disk.holds(ids, imgs, adapter)) return true;
     const auto m = disk.best(ids.data(), ids.size(), imgs, adapter);
     return m.tokens > 0 && m.tokens + kDiskStaleTokens >= (int64_t) ids.size();
 }

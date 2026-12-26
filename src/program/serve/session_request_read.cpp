@@ -571,6 +571,12 @@ Flow SessionRequest::read_to(int64_t to) {
         }
         if (r.status == basalt::model::Status::Refused) {   // no room for this prompt: the engine serves on
             rt_.session().end_prompt();
+            if (!in_slot && !runtime_.live_ok && runtime_.o.prompt_cache > 0) {   // (a slot of its own gives its cells back)
+                runtime_.ckd_finish();
+                keep_stopped_prompt();
+                runtime_.solo_idle_busy = runtime_.busy_now();
+                runtime_.solo_idle_wall = Clock::now();
+            }
             // beside running slots the room comes back when one ends: the admission waits for it (BWAIT, as admit_room's)
             if (runtime_.admit_slot >= 0 && rt_.batch_running()) {
                 basalt::log::info("basalt serve", "a request of %lld tokens waits for room at %lld (%s)", (long long) n,

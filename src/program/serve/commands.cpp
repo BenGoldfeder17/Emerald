@@ -235,16 +235,20 @@ Flow Runtime::dispatch() {
             idle_work([&] { some = slot_session(0).yield_idle(); });
             return some;
         };
+        size_t spills = 0;   // each conversation once at most in an idle spell, as before a SLEEP
         std::string pe;
         while (!asleep && !got && (disk.enabled() || parking || park_wait_ms > 0)) {
             const int r = next_idle_line(park_wait_ms > 0 ? park_wait_ms : 1000);
             if (r < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
             got = r == 1;
-            while (!got && !(got = try_next_line(line)) && disk.enabled()) {
+            bool behind = false;   // the last one was asked for while another was still being written, whose room it may need
+            while (!got && !(got = try_next_line(line)) && disk.enabled() && spills <= bs.size()) {
                 const BusyScope busy_scope("spill to disk");
                 size_t written = 0;
+                behind = disk.queued_bytes() > 0;
                 idle_work([&] { written = spill_to_disk(false, 1); });
                 if (written == 0) break;
+                ++spills;
             }
             if (got) break;
             if (parking || park_wait_ms > 0) {
@@ -263,7 +267,7 @@ Flow Runtime::dispatch() {
             // check, kept its KV until something else arrived.  A candidate that is ripe and still not taken (both
             // tiers refused it) gives no reason to stay awake: due is 0, and the wait ends.
             if (!parking) {
-                if ((park_wait_ms = park_wait_ms_for(next_park_due())) == 0) break;
+                if ((park_wait_ms = park_wait_ms_for(next_park_due())) == 0 && !behind) break;
             }
         }
         // with --conversation-idle-seconds the wait wakes now and then, so an abandoned conversation expires on a quiet engine

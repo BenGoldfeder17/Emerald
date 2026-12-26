@@ -239,6 +239,9 @@ protected:
     Flow read_prompt();
     virtual Flow decode() = 0;
     bool leave_in_slot();
+    /// The conversation of a prompt read that ended early is its last complete checkpoint: mounted, it is the live one
+    /// again.  Its cells had no owner otherwise, and no park could give their room to a running reply.
+    void keep_stopped_prompt();
     Flow complete();
     template <class B> Flow decode_loop(B& b);
     virtual bool parse_begin() { return true; }

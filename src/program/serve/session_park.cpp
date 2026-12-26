@@ -9,6 +9,7 @@ namespace basalt::program::serve {
 size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
     ckd_finish();   // a turn checkpoint's state may still be on its way to the host
     size_t written = 0;
+    bool stored_one = false;   // the last conversation asked for was stored or queued
     const auto alone = [](auto&& save) {   // memory refused for one conversation does not cost the ones after it
         if (!basalt::platform::with_host_memory(save))
             basalt::log::warn("basalt serve", "conversation cache: a conversation is not written to disk: %s", kHostRefused);
@@ -44,6 +45,7 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
                                                "disk write", se, true, nullptr, &refused_before);
             if (refused_out != nullptr) *refused_out = refused_before;
             if (stored) {
+                stored_one = true;
                 // between requests the caller goes on while one was written: only what it will not find to write again
                 if (at_exit || disk_has(ids, imgs, cks, adapter)) ++written;
                 if (!at_exit)
@@ -80,24 +82,54 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
             write_from_session(nullptr);
             return;
         }
-        if (disk.put(std::move(image), cap)) ++written;
+        if (disk.put(std::move(image), cap)) ++written, stored_one = true;
+    };
+    // Idle conversations over the budget push one another out of the folder.  Each is written once after its turn, so
+    // that they do not take turns for as long as the engine is idle; one the writer thread failed to write may go again.
+    bool refused = false;
+    const auto once = [&](SpillNote& note, double since, auto&& save) {
+        const size_t failed = disk.stats().dropped;
+        if (!at_exit && note.since == since && note.failed == failed) return;
+        stored_one = false;
+        save();
+        if (stored_one) note = {since, failed};
+        else refused = true;
     };
     const RestoreActive restore_active{*this};
     const bool slot0_cached = o.batch > 0 && !bs.empty() && bs[0].cached;
-    if (live_ok && !live.empty() && !slot0_cached)
+    // The solo conversation (-1) and the slots', the one used last at the end: over the budget what was written first
+    // leaves the folder.  Found one by one, since a list would ask for memory that may be refused here.
+    const auto idle_since = [&](int b) { return b >= 0 ? bs[(size_t) b].idle_busy : solo_idle_busy; };
+    const auto is_idle = [&](int b) {
+        if (b < 0) return live_ok && !live.empty() && !slot0_cached;
+        const BSlot& sl = bs[(size_t) b];
+        return sl.cached && !sl.active && !sl.partial;
+    };
+    std::pair<double, int> asked{-1, -1};
+    while (written < limit) {
+        std::optional<std::pair<double, int>> next;
+        for (int b = -1; b < (int) bs.size(); ++b)
+            if (const std::pair<double, int> at{idle_since(b), b}; is_idle(b) && at > asked && (!next || at < *next)) next = at;
+        if (!next) break;
+        asked = *next;
+        const int b = asked.second;
+        const bool behind = !at_exit && disk.queued_bytes() > 0;
+        refused = false;
         alone([&] {
-            if (disk_has(live, live_imgs, checks, adapter_cached)) return;
-            set_active(0);
-            spill(live, live_imgs, checks, adapter_cached);
+            const auto save = [&](SpillNote& note, const auto& ids, const auto& imgs, const auto& cks, uint64_t adapter) {
+                if (disk_has(ids, imgs, cks, adapter)) return;
+                once(note, asked.first, [&] {
+                    set_active(std::max(b, 0));
+                    spill(ids, imgs, cks, adapter);
+                });
+            };
+            if (b < 0) return save(solo_spilled, live, live_imgs, checks, adapter_cached);
+            BSlot& sl = bs[(size_t) b];
+            save(sl.spilled, sl.ids, sl.imgs, sl.checks, sl.adapter);
         });
-    for (int b = 0; b < (int) bs.size() && written < limit; ++b) {
-        BSlot& sl = bs[(size_t) b];
-        if (!sl.cached || sl.active || sl.partial) continue;
-        alone([&] {
-            if (disk_has(sl.ids, sl.imgs, sl.checks, sl.adapter)) return;
-            set_active(b);
-            spill(sl.ids, sl.imgs, sl.checks, sl.adapter);
-        });
+        // It may only lack the room of the one being written.  The ones used later wait for it: written now, they would
+        // leave the folder again when it is asked once more.
+        if (behind && refused) break;
     }
     if (at_exit) disk.flush();
     // the disk tier's figures leave the engine on report_conversations()'s line and nowhere else: a conversation

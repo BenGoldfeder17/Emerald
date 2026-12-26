@@ -105,6 +105,13 @@ struct DecodeTiming {
     double verify_ms{}, launch_ms{}, host_ms{}, emit_ms{};
 };
 
+// An idle conversation's write to the disk tier: the idle spell it was made in (BSlot::idle_busy), and how many writes
+// had failed by then.
+struct SpillNote {
+    double since = -1;
+    size_t failed = 0;
+};
+
 // The stay-awake sync's steps over the Runtime's own state (stay_awake_sync.hpp): the predicate's flag, the asleep
 // flag and the guard itself.
 struct StayAwakeSyncSteps {
@@ -644,6 +651,7 @@ public:
         bool cached = false;           ///< idle, and its sessions still hold `ids`
         double idle_busy = 0;          ///< the busy clock (busy_now) when it last became idle holding `ids`
         double park_noted = -1;        ///< the idle_busy whose stay in VRAM for want of RAM was logged
+        SpillNote spilled;             ///< its write to the disk tier while the engine was idle
         Clock::time_point idle_wall{}; ///< the wall clock when it last became idle (idle_expired)
         uint64_t adapter = 0;          ///< the adapter `ids` were read with (0 for decode-only: prompt & checkpoints stay neutral)
         uint64_t decode_adapter = 0;   ///< active decode adapter when decode_only is true (0 otherwise)
@@ -859,6 +867,7 @@ public:
     bool solo_busy{};                    ///< a request reads or decodes in the solo session
     double solo_idle_busy{};             ///< the busy clock when the solo conversation last became idle
     double solo_park_noted = -1;         ///< as BSlot::park_noted
+    SpillNote solo_spilled;              ///< as BSlot::spilled
     Clock::time_point solo_idle_wall{};  ///< as BSlot::idle_wall
     /// Wall seconds idle conversation `b` (a batch slot, -1: the solo session's) has had no turn (idle_expiry.hpp).
     double idle_wall_s(int b) const { return idle_wall_seconds(b >= 0 ? bs[(size_t) b].idle_wall : solo_idle_wall, Clock::now()); }
