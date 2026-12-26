@@ -32,7 +32,9 @@ const CHAT_MD = (() => {
 })();
 function chatRender(src, copyLabel = "Copy code") {
   CHAT_MD.copyLabel = copyLabel;
-  return CHAT_MD.parse(String(src ?? "").replace(/\r\n?/g, "\n"));
+  const text = String(src ?? "").replace(/\r\n?/g, "\n");
+  // the reader recurses into nested markup and gives up on a few thousand '>' or '1. ' in one line: that message as it is
+  try { return CHAT_MD.parse(text); } catch { return `<pre class="raw">${chatEsc(text)}</pre>`; }
 }
 // a reply's thinking and its answer: the stream's reasoning_content, else a leading <think> block in the text
 function chatSplit(m) {
@@ -223,13 +225,25 @@ const SALTY_MAX_ROUNDS = 6;
 const SALTY_LAST_ROUND = "Tool budget used up. Answer the question now from the tool results above, without calling any tools. If something is still unknown, say so.";
 // what the request offers: nothing with Salty off
 const chatTools = on => on ? SALTY_TOOLS : undefined;
+// the messages of each turn that failed: the question, its rounds of tools and the reply that did not come
+function chatLost(msgs) {
+  const lost = new Set();
+  let turn = [], reply = null;
+  const end = () => { if (reply && reply.failed) for (const m of turn) lost.add(m); turn = []; reply = null; };
+  for (const m of msgs) { if (m.role === "user") end(); turn.push(m); if (m.role === "assistant") reply = m; }
+  end();
+  return lost;
+}
 // the conversation as sent. Off: user and assistant text only, so no tool call or result is ever orphaned. On: the one system
-// message, then every turn in OpenAI format; a call without all its results (a stopped round) is sent as plain text.
+// message, then every turn in OpenAI format; a call without all its results (a stopped round) is sent as plain text. A turn
+// that failed is left out, and so is a reply with neither words nor calls: nobody wrote it.
 function chatMessages(msgs, on) {
   const out = on ? [{ role: "system", content: SALTY_PROMPT }] : [];
+  const lost = chatLost(msgs);
   let allowedToolIds = null;
   for (let i = 0; i < msgs.length; i++) {
     const m = msgs[i];
+    if (lost.has(m)) continue;
     if (m.role === "user") {
       allowedToolIds = null;
       out.push({ role: "user", content: m.content });
@@ -241,7 +255,7 @@ function chatMessages(msgs, on) {
         allowedToolIds = new Set(calls.map(c => c.id));
       } else {
         allowedToolIds = null;
-        if (calls.length && !m.content) continue;
+        if (!m.content) continue;
         out.push({ role: "assistant", content: m.content || "" });
       }
     } else if (m.role === "tool") {
@@ -276,7 +290,11 @@ async function chatRun({ msgs, on, stream, exec, max = SALTY_MAX_ROUNDS, capText
     if (last) sent.push({ role: "system", content: SALTY_LAST_ROUND });
     try { res = await stream(m, sent, last); }
     catch (e) {
-      if (e && e.name === "AbortError") m.stopped = true; else m.error = failText ? failText(e) : String(e && e.message || e);
+      if (e && e.name === "AbortError") m.stopped = true;
+      else {
+        m.error = failText ? failText(e) : String(e && e.message || e);
+        if (!m.content) m.failed = true;                        // no reply at all: the turn is not sent again (chatMessages)
+      }
       return "stopped";
     }
     const calls = on && res && res.finish === "tool_calls" ? res.calls || [] : [];
@@ -358,13 +376,19 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p);
   const KEY = "basalt.chat";
   const get = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
-  const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) { /* private mode */ } };
+  const put = (k, v) => { try { sessionStorage.setItem(k, v); return true; } catch (_) { return false; /* private mode, or full */ } };
   let S = { msgs: [], think: true, ctx: false, open: false, draft: "" };
   try { Object.assign(S, JSON.parse(get(KEY) || "{}")); } catch (_) { /* a damaged copy starts fresh */ }
   if (!Array.isArray(S.msgs)) S.msgs = [];
   S.ctx = S.ctx === true;
   S.open = false;                                 // a load or refresh never opens the drawer
-  const save = () => put(KEY, JSON.stringify(S));
+  // a tab's storage holds about 5 million characters, a few attempts at a text that is too long: when it is full, the failed turns
+  // stay out of the stored copy, then the draft too, so that a reload still finds everything that was answered
+  function save() {
+    if (put(KEY, JSON.stringify(S))) return;
+    const lost = chatLost(S.msgs), msgs = S.msgs.filter(m => !lost.has(m));
+    if (!put(KEY, JSON.stringify({ ...S, msgs }))) put(KEY, JSON.stringify({ ...S, msgs, draft: "" }));
+  }
   let root, log, ta, ctl = null, streaming = false, streamingSalty = false;
   let sending = "";       // the model a reply under way goes to: every round of it names this one, whatever loads meanwhile
   let picking = false;    // the header's model menu is open
@@ -423,10 +447,10 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     + `<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 .8l3.6 2.1v4.2L5 9.2 1.4 7.1V2.9z"/></svg>`.repeat(3) + `</span>`;
   const turnCache = new WeakMap();
   const localeSig = () => `${BTI18N.lang || ""}\0${BTI18N.tag || ""}\0${t("chat.copyCode")}\0${t("chat.thinking")}\0${t("chat.worked")}\0${t("chat.stopped")}\0${t("chat.tvState")}\0${t("chat.tvSearch")}\0${t("chat.tvRead")}\0${t("chat.tsError")}\0${t("chat.statTokens", { n: "0" })}\0${t("chat.statIn", { n: "0" })}\0${t("chat.statOut", { n: "0" })}\0${t("chat.statRate", { n: "0" })}\0${t("chat.statTtft", { n: "0" })}`;
-  function turnSnapshot(g, loc) {
+  function turnSnapshot(g, loc, lost) {
     const first = S.msgs[g[0]];
     if (g.length === 1 && first.role === "user") {
-      return { user: true, idx: g[0], content: first.content, loc, numFn: BTI18N.num };
+      return { user: true, idx: g[0], content: first.content, lost, loc, numFn: BTI18N.num };
     }
     const lastIdx = g[g.length - 1], items = [];
     for (let k = 0; k < g.length; k++) {
@@ -449,10 +473,10 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         calls: csnap,
       });
     }
-    return { user: false, loc, numFn: BTI18N.num, items };
+    return { user: false, lost, loc, numFn: BTI18N.num, items };
   }
-  function turnMatches(snap, g, loc) {
-    if (snap.loc !== loc || snap.numFn !== BTI18N.num) return false;
+  function turnMatches(snap, g, loc, lost) {
+    if (snap.lost !== lost || snap.loc !== loc || snap.numFn !== BTI18N.num) return false;
     const first = S.msgs[g[0]];
     if (snap.user) return g.length === 1 && first.role === "user" && snap.idx === g[0] && snap.content === first.content;
     const items = snap.items;
@@ -477,8 +501,9 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     }
     return true;
   }
-  function renderTurn(g, first, lastIdx, live) {
-    if (first.role === "user") return `<div class="cm u"><div class="bb">${chatRender(first.content, t("chat.copyCode"))}</div></div>`;
+  function renderTurn(g, first, lastIdx, live, lost) {
+    const failed = lost ? " failed" : "";                     // greyed: this turn is no longer sent
+    if (first.role === "user") return `<div class="cm u${failed}"><div class="bb">${chatRender(first.content, t("chat.copyCode"))}</div></div>`;
     const asst = g.filter(i => S.msgs[i].role === "assistant");
     const tooled = asst.some(i => (S.msgs[i].tool_calls || []).length);
     // the answer is the body of the last round that called no tools; with tools, everything before it folds into one Working block
@@ -492,7 +517,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       const name = pending ? pending.function.name : "think";
       const verb = t({ think: "chat.tpThink", live_state: "chat.tpState", search_docs: "chat.tpSearch", read_doc: "chat.tpRead", suggest_config: "chat.tpConfig" }[name] || "chat.tpThink");
       const err = m && m.error ? `<p class="er">${chatEsc(m.error)}</p>` : "";
-      return `<div class="cm a"><div class="bb"><div class="tch wkl"><span class="ti">${TICON[name] || TICON.think}</span>`
+      return `<div class="cm a${failed}"><div class="bb"><div class="tch wkl"><span class="ti">${TICON[name] || TICON.think}</span>`
         + `<span class="tv">${chatEsc(verb)}</span>${HEXRUN()}</div>${err}</div></div>`;
     }
     const thinkRow = (i, m, sp, run) => `<div class="tc${m.open ? " open" : ""}"><button type="button" class="tch" data-th="${i}" aria-expanded="${!!m.open}">`
@@ -529,19 +554,19 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       h = wk + h;
     }
     if (!live && tail) st = statLine(tail.stats);
-    return `<div class="cm a${cards ? " wc" : ""}">${h ? `<div class="bb">${h}</div>` : ""}${st ? `<div class="st">${chatEsc(st)}</div>` : ""}</div>`;
+    return `<div class="cm a${cards ? " wc" : ""}${failed}">${h ? `<div class="bb">${h}</div>` : ""}${st ? `<div class="st">${chatEsc(st)}</div>` : ""}</div>`;
   }
-  function msgHtml(g, loc) {
-    const first = S.msgs[g[0]];
+  function msgHtml(g, loc, gone) {
+    const first = S.msgs[g[0]], lost = gone.has(first);
     const lastIdx = g[g.length - 1], live = first.role !== "user" && streaming && lastIdx === S.msgs.length - 1;
     if (live) turnCache.delete(first);
     else if (loc !== undefined) {
       const hit = turnCache.get(first);
-      if (hit && turnMatches(hit.snap, g, loc)) return hit.html;
+      if (hit && turnMatches(hit.snap, g, loc, lost)) return hit.html;
     }
-    const html = renderTurn(g, first, lastIdx, live);
+    const html = renderTurn(g, first, lastIdx, live, lost);
     if (!live && loc !== undefined) {
-      const snap = turnSnapshot(g, loc);
+      const snap = turnSnapshot(g, loc, lost);
       if (snap) turnCache.set(first, { snap, html });
       else turnCache.delete(first);
     }
@@ -566,13 +591,22 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     });
     while (log.children.length > parts.length) log.lastElementChild.remove();
   }
+  // the log stays at its end while a reply grows, until the reader scrolls up by any amount; close to the end again, it follows again
+  let atEnd = true, wasTop = 0;
+  const left = () => log.scrollHeight - log.scrollTop - log.clientHeight;
+  function scrolled() {
+    const up = log.scrollTop < wasTop;
+    wasTop = log.scrollTop;
+    atEnd = left() <= 1 || !up && (atEnd || left() < 60);
+  }
   function draw(follow = true) {
     cancelAnimationFrame(frame);
     frame = requestAnimationFrame(() => {
-      const near = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-      const loc = S.msgs.length ? localeSig() : "";
-      patch(S.msgs.length ? turns().map(g => msgHtml(g, loc)) : [`<p class="nil">${chatEsc(t("chat.empty"))}</p>`]);
-      if (follow && near) log.scrollTop = log.scrollHeight;
+      const loc = S.msgs.length ? localeSig() : "", lost = chatLost(S.msgs);
+      if (left() <= 1) atEnd = true;
+      patch(S.msgs.length ? turns().map(g => msgHtml(g, loc, lost)) : [`<p class="nil">${chatEsc(t("chat.empty"))}</p>`]);
+      if (!follow) atEnd = left() < 60;                 // a row was opened or shut: the reader stays with it
+      else if (atEnd) log.scrollTop = log.scrollHeight;
       usage(); buddy();
       if (typeof BTConfig !== "undefined") BTConfig.cards();
     });
@@ -656,7 +690,8 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function usage() {
     const el = root && root.querySelector(".cu"); if (!el) return;
     const max = chatSnapshotInput(BTBar.snapshot(), null, "").ctx;
-    let used = S.msgs.reduce((a, m) => a + chatTokens(m.content) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(S.draft || "");
+    const lost = chatLost(S.msgs);
+    let used = S.msgs.reduce((a, m) => lost.has(m) ? a : a + chatTokens(m.content) + (m.tool_calls || []).reduce((n, c) => n + chatTokens(c.function.arguments), 0), 0) + chatTokens(S.draft || "");
     if (on()) used += saltyTokens;
     el.textContent = max ? `~${kfmt(used)} / ${kfmt(max)}` : used ? `~${kfmt(used)}` : "";
   }
@@ -764,15 +799,18 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     sending = model;
     S.msgs.push({ role: "user", content: text });
     ta.value = ""; S.draft = ""; resize();
-    streaming = true; ctl = new AbortController();
+    streaming = true; atEnd = true; ctl = new AbortController();            // the log goes to the message just sent
     const signal = ctl.signal, salty = on();
     streamingSalty = salty;
     chrome(); draw();
-    await chatRun({ msgs: S.msgs, on: salty, max: SALTY_MAX_ROUNDS,
+    const msgs = S.msgs;
+    await chatRun({ msgs, on: salty, max: SALTY_MAX_ROUNDS,
       stream: (m, messages, last) => { draw(); return streamOnce(m, messages, signal, last ? undefined : chatTools(salty)); },
       exec: c => runTool(c, signal), change: () => draw(),
       capText: t("chat.toolsCap"), failText: e => t("chat.failed", { error: e.message }) });
     streaming = false; streamingSalty = false; ctl = null;
+    // a failed turn's text goes back into the field, unless the chat was cleared or something else is typed there by now
+    if (msgs === S.msgs && msgs[msgs.length - 1].failed && !ta.value) { ta.value = S.draft = text; resize(); }
     save(); chrome(); draw();
   }
 
@@ -796,6 +834,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     document.body.append(root);
     BTI18N.apply(root);
     log = root.querySelector(".clog"); ta = root.querySelector("textarea");
+    log.addEventListener("scroll", scrolled, { passive: true });
     ta.value = S.draft || "";
     ta.addEventListener("input", () => { S.draft = ta.value; save(); resize(); usage(); });
     ta.addEventListener("keydown", e => {
@@ -844,6 +883,8 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   // an interrupted stream in a stored copy is a stopped reply, and a save cut off by a reload can be pressed again
   S.msgs.forEach(m => { if (m.card && m.card.state === "saving") m.card.state = "open"; });
   S.msgs.forEach(m => { if (m.role === "assistant" && !m.stats && !m.error && !m.stopped && !m.content && !m.reasoning) m.stopped = true; });
+  // a copy stored by 1.3.0 does not mark a turn that failed: an error and nothing else (at the tool limit there are figures)
+  S.msgs.forEach(m => { if (m.role === "assistant" && m.error && !m.content && !m.stats && !m.tool_calls) m.failed = true; });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", build); else build();
   return { toggle: () => setOpen(!S.open), isOpen: () => !!S.open, busy: () => streaming, state: () => S, sync, auth, change, apply: applyCard, applied,
     focus: m => log.querySelector(`[data-cf="${S.msgs.indexOf(m)}"]`)?.focus({ preventScroll: true }),

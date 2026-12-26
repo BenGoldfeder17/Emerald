@@ -169,6 +169,51 @@ assert.deepEqual(lp.msgs.slice(2).map(m => [m.tool_call_id, m.content]), [["c1",
 lp = await run(() => ({ throw: new Error("boom") }));
 assert.equal(lp.msgs[1].error, "boom");
 
+/* ---- a turn that failed is left out of what is sent next ---- */
+// one conversation: each question is run through the loop, then the request the next question would send is returned
+const talk = async (turns, opts = {}) => {
+  const msgs = [];
+  for (const [question, ...rounds] of turns) {
+    msgs.push({ role: "user", content: question });
+    let i = 0;
+    await chatRun({ msgs, on: opts.on !== false, capText: "CAP", max: opts.max,
+      stream: async m => { const r = rounds[Math.min(i++, rounds.length - 1)]; m.content += r.text || ""; m.reasoning += r.think || ""; if (r.throw) throw r.throw; return r; },
+      exec: async c => `result of ${c.id}` });
+  }
+  const next = opts => chatMessages(msgs.concat({ role: "user", content: "hi" }), opts).filter(m => m.role !== "system");
+  return { msgs, on: next(true), off: next(false) };
+};
+const brief = sent => sent.map(m => [m.role, m.content || (m.tool_calls || []).map(c => c.id).join()]);
+const tools = id => ({ finish: "tool_calls", calls: [call(id, "live_state", {})] }), fail = () => ({ throw: new Error("too long") });
+const stop = () => ({ throw: Object.assign(new Error("a"), { name: "AbortError" }) });
+let tk = await talk([["big", fail()]]);
+assert.equal(tk.msgs[1].failed, true);
+assert.deepEqual([brief(tk.on), brief(tk.off)], [[["user", "hi"]], [["user", "hi"]]], "a request that failed at once is not sent again");
+tk = await talk([["a", { text: "A" }], ["big", tools("c1"), fail()]]);
+assert.deepEqual(brief(tk.on), [["user", "a"], ["assistant", "A"], ["user", "hi"]], "nor is one that failed after a tool round, tool results included");
+assert.deepEqual(brief(tk.off), brief(tk.on));
+tk = await talk([["big", { think: "hm", ...fail() }]]);
+assert.deepEqual(brief(tk.on), [["user", "hi"]], "thinking alone is no reply");
+tk = await talk([["q", { text: "half a", ...fail() }]]);
+assert.ok(!tk.msgs[1].failed);
+assert.deepEqual(brief(tk.on), [["user", "q"], ["assistant", "half a"], ["user", "hi"]], "a reply that broke after some text stays");
+tk = await talk([["long question", tools("c1"), tools("c2"), tools("c3")]], { max: 2 });
+assert.equal(tk.msgs.at(-1).error, "CAP"); assert.ok(!tk.msgs.at(-1).failed, "the tool limit is not a failure");
+assert.deepEqual(brief(tk.on), [["user", "long question"], ["assistant", "c1"], ["tool", "result of c1"], ["assistant", "c2"], ["tool", "result of c2"], ["user", "hi"]],
+  "a turn at the tool limit keeps its question and results; only the empty last message goes");
+assert.deepEqual(brief(tk.off), [["user", "long question"], ["user", "hi"]]);
+tk = await talk([["q", stop()]]);
+assert.ok(tk.msgs[1].stopped && !tk.msgs[1].failed);
+assert.deepEqual(brief(tk.on), [["user", "q"], ["user", "hi"]], "a reply stopped before its first word is not sent as an empty message");
+
+// markup nested too deep for the Markdown reader is shown as the text it is
+for (const src of [">".repeat(20000), "1. ".repeat(20000), "> ".repeat(20000) + "<b>x</b>"]) {
+  const out = chatRender(src);
+  assert.ok(out.startsWith('<pre class="raw">') && out.endsWith("</pre>"), src.slice(0, 12));
+  assert.equal(out.slice(17, -6), src.replace(/>/g, "&gt;").replace(/</g, "&lt;"), "all of it, escaped");
+}
+assert.ok(chatRender("> q").includes("<blockquote>"), "and the next message is read as Markdown again");
+
 // the tool results as text
 assert.equal(chatSearchText({ results: [{ path: "a.md", heading: "H", snippet: "s" }] }), "a.md#H\ns");
 assert.match(chatSearchText({ results: [] }), /No matching/);
@@ -817,6 +862,121 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     h.ctx.BTChat.sync();                                   // the picked model unloaded
     assert.equal(stored(), "", "the pick gives way to the default");
     assert.match(pk.innerHTML, /<span>Alpha<\/span>/, "and the header follows");
+  }
+
+  // a reply grows: the log stays at its end until the reader scrolls up, by however little; back near the end it follows again
+  {
+    const enc = new TextEncoder();
+    let step = null, end = null, top = 0;
+    const h = bootChat({ btLock: { key: () => "" }, onFetch: async url => url.startsWith("api/docs/search") ? { ok: true, status: 200, json: async () => ({ results: [] }) }
+      : { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise(res => { end = () => res({ done: true }); step = () => res({ value: enc.encode('data: {"choices":[{"delta":{"content":"more "}}]}\n\n'), done: false }); }) }) } } });
+    const told = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
+    Object.defineProperty(h.log, "scrollTop", { get: () => top, set(v) { const was = top; top = Math.max(0, Math.min(v, h.log.scrollHeight - h.log.clientHeight)); if (top !== was) this.dispatch("scroll"); } });
+    h.ctx.BTChat.toggle(); h.ta.value = "q"; h.click(["data-send"]); await told(); h.flushRaf();
+    const grow = async () => { step(); await told(); h.log.scrollHeight += 20; h.flushRaf(); return top; };      // the text of one frame, 20 px of it
+    assert.equal(await grow(), 20, "follows");
+    h.log.scrollTop = 15; assert.equal(await grow(), 15, "5 px up is enough to stay there");
+    h.log.scrollTop = 10; assert.equal(await grow(), 10, "slowly further up");
+    h.log.scrollTop = 30; assert.equal(await grow(), 80, "down near the end: it follows again");
+    end(); await told(); h.flushRaf();
+    h.log.scrollTop = 40; h.ta.value = "next"; h.click(["data-send"]); await told(); h.flushRaf();
+    assert.equal(top, 80, "a message sent brings its own end into view");
+    assert.equal(await grow(), 100, "and the reply after it");
+  }
+
+  // a failed turn in the drawer: greyed with its error, the text back in the field, left out of the next request
+  {
+    const bodies = [], answers = [];
+    const enc = new TextEncoder();
+    const h = bootChat({ btLock: { key: () => "" }, onFetch: async (url, o) => {
+      if (!o || o.method !== "POST") return { ok: true, status: 200, json: async () => ({ results: [] }) };
+      bodies.push(JSON.parse(o.body));
+      return answers.shift()();
+    } });
+    const no = () => ({ ok: false, status: 400, json: async () => ({ error: { message: "prompt too long" } }) });
+    const yes = () => { let done = false; return { ok: true, status: 200, body: { getReader: () => ({ read: async () => done ? { done: true }
+      : (done = true, { value: enc.encode('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'), done: false }) }) } }; };
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); h.flushRaf(); };
+    const send = async text => { if (text !== undefined) h.ta.value = text; h.click(["data-send"]); await settle(); };
+    const S = () => h.ctx.BTChat.state(), used = () => h.aside.querySelector(".cu").textContent;
+    h.ctx.BTChat.toggle(); h.flushRaf();
+    answers.push(yes); await send("a");
+    const before = used();
+    let refuse;
+    answers.push(() => new Promise(res => { refuse = res; }));
+    await send("x".repeat(4000));                                                            // drawn while the request is out
+    assert.match(h.html()[2], /^<div class="cm u">/);
+    refuse(no()); await settle();
+    assert.deepEqual([h.ta.value.length, S().draft.length], [4000, 4000], "the text is back in the field");
+    assert.match(h.html()[2], /^<div class="cm u failed">/);
+    assert.match(h.html()[3], /^<div class="cm a failed">.*<p class="er">/s);
+    assert.match(h.html()[0], /^<div class="cm u">/, "the turn before is as it was");
+    h.ta.value = ""; S().draft = "";
+    h.ctx.BTChat.toggle(); h.ctx.BTChat.toggle(); h.flushRaf();
+    assert.equal(used(), before, "a turn that is left out does not count against the context");
+    answers.push(yes); await send("hi");
+    assert.deepEqual(bodies[2].messages.map(m => m.content), ["a", "ok", "hi"]);
+    assert.equal(h.ta.value, "", "a reply that came leaves the field empty");
+    assert.match(h.html()[2], /^<div class="cm u failed">/, "the failed turn stays on the page");
+    // something typed while the reply was on its way is not written over
+    let fail;
+    answers.push(() => new Promise((_, rej) => { fail = rej; }));
+    h.ta.value = "lost"; h.click(["data-send"]); await settle();
+    h.ta.value = "typed meanwhile"; fail(new Error("gone")); await settle();
+    assert.equal(h.ta.value, "typed meanwhile");
+    // a chat that was cleared meanwhile gets nothing back
+    answers.push(() => new Promise((_, rej) => { fail = rej; }));
+    h.ta.value = "cleared"; h.click(["data-send"]); await settle();
+    h.click(["data-new"]); fail(new Error("gone")); await settle();
+    assert.deepEqual([h.ta.value, S().msgs.length], ["", 0]);
+  }
+
+  // a drawer whose requests fail for a question of 1,000 characters or more and are answered below that; `say` sends one
+  const enc = new TextEncoder();
+  function talkingChat(opts) {
+    const bodies = [];
+    const h = bootChat({ btLock: { key: () => "" }, ...opts, onFetch: async (url, o) => {
+      if (!o || o.method !== "POST") return { ok: true, status: 200, json: async () => ({ results: [] }) };
+      const body = JSON.parse(o.body), asked = body.messages.at(-1).content;
+      bodies.push(body.messages.map(m => m.content));
+      if (body.messages.some(m => m.content.length >= 1000)) return { ok: false, status: 400, json: async () => ({ error: { message: "prompt too long" } }) };
+      const parts = [{ value: enc.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: `re ${asked}` }, finish_reason: "stop" }] })}\n\n`), done: false }];
+      return { ok: true, status: 200, body: { getReader: () => ({ read: async () => parts.shift() || { done: true } }) } };
+    } });
+    const say = async text => { h.ta.value = text; h.ta.dispatch("input"); h.click(["data-send"]); for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); h.flushRaf(); };
+    h.ctx.BTChat.toggle(); h.flushRaf();
+    return { ...h, bodies, say, msgs: () => h.ctx.BTChat.state().msgs };
+  }
+
+  // the browser's storage is full: the failed turns leave the stored copy first, so a reload keeps what was answered
+  {
+    let kept = null;
+    const sessionStorage = { getItem: k => k === "basalt.chat" ? kept : null, setItem(k, v) { if (v.length > 10000) throw new Error("QuotaExceededError"); kept = v; } };
+    const h = talkingChat({ sessionStorage }), texts = () => JSON.parse(kept).msgs.map(m => m.content.length > 99 ? m.content.length : m.content);
+    await h.say("a");
+    await h.say("x".repeat(3000));
+    assert.deepEqual(texts(), ["a", "re a", 3000, ""], "with room the failed turn is stored too");
+    for (const n of [2900, 2800, 2700]) await h.say("x".repeat(n));
+    assert.deepEqual([texts(), JSON.parse(kept).draft.length], [["a", "re a"], 2700], "the text of the last attempt is stored as the draft");
+    await h.say("b"); await h.say("c");
+    assert.equal(h.msgs().length, 14, "the page still shows every turn");
+    const again = talkingChat({ sessionStorage });
+    assert.deepEqual([[...again.msgs().map(m => m.content)], again.ta.value], [["a", "re a", "b", "re b", "c", "re c"], ""]);
+    // a text too long to be stored at all costs no answer either
+    await again.say("d"); await again.say("x".repeat(20000));
+    assert.deepEqual([texts().slice(-2), JSON.parse(kept).draft], [["d", "re d"], ""]);
+  }
+
+  // a chat that 1.3.0 left stuck, its failed turns without a mark: they are left out after a reload; a turn at the tool limit stays
+  {
+    const no = { role: "assistant", content: "", reasoning: "", stats: null, error: "Failed: prompt too long" };
+    const cap = [{ role: "user", content: "q" }, { role: "assistant", content: "", tool_calls: [call("c1", "live_state", {})], stats: { tokens: 3 } },
+      { role: "tool", tool_call_id: "c1", content: "r" }, { role: "assistant", content: "", reasoning: "", stats: { tokens: 3 }, error: "limit" }];
+    const broke = { role: "assistant", content: "half", reasoning: "", stats: null, error: "Failed: gone" };
+    const h = talkingChat({ initialMsgs: [...cap, { role: "user", content: "p" }, broke, { role: "user", content: "x".repeat(2000) }, no, { role: "user", content: "hi" }, { ...no }] });
+    assert.deepEqual(h.html().map(x => x.includes(" failed")), [false, false, false, false, true, true, true, true]);
+    await h.say("b");
+    assert.deepEqual([h.bodies, h.msgs().at(-1).content], [[["q", "p", "half", "b"]], "re b"]);
   }
 }
 

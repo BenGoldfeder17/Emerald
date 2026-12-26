@@ -31,6 +31,11 @@ Chat in the top bar opens a drawer on the right, a test bench for the loaded mod
 closes the drawer. The conversation and both toggles are kept for the browser tab, so a reload keeps them and a new tab starts
 fresh.
 
+- **A message that fails:** a request the server refuses or cannot finish before any reply text, for example one that is
+  too long for the context, is left out of what is sent from then on, with its tool rounds. It stays on the page, greyed,
+  with the reason, and your text goes back into the field. A reply that broke after some text stays in the conversation;
+  one of Salty's that broke in a later round before any text goes whole, with what he wrote and looked up in the rounds before. When the
+  browser's storage for the tab is full (about 5 million characters), a reload brings back the conversation without the failed messages.
 - **Thinking on or off:** sends `enable_thinking` to the chat template; off also sends `reasoning_effort: "none"`. A reply's
   thinking folds into a Thinking row above the answer.
 - **Salty on or off:** the console's assistant (below). Off, a request carries no system message and no tools, only the
