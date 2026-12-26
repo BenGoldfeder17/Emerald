@@ -35,5 +35,5 @@
     "conversation-cache-disk-min-tokens": 2048,
     "gpu-wait": "lazy"
   },
-  "server": { "host": "127.0.0.1", "port": 8080, "home-model": "Qwen4-35B-A3B" }
+  "server": { "host": "127.0.0.1", "port": 8080, "network-control": false, "home-model": "Qwen4-35B-A3B" }
 }

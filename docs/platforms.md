@@ -104,8 +104,10 @@ docker run -d --name basalt --runtime=nvidia -e NVIDIA_VISIBLE_DEVICES=0 \
 
 The key is in `secrets/api_key`, readable by uid 1000. The folder is mounted rather than the file, since a runtime may not
 create a file's mount point in a read-only root. Inside a container a client comes over its network and counts as another
-device, as a rule your own browser too: without a key the console there shows no log, no requests and no settings
-([who sees what](console.md#who-sees-what-without-an-api-key)). `--pids-limit` counts threads, and the CPU expert pool runs one per physical
+device, as a rule your own browser too: without a key the console there shows no log, no requests and no settings, and it cannot
+load, unload or pause a model ([who sees what](console.md#who-sees-what-without-an-api-key)). Set a key, or put
+`"network-control": true` under `"server"` in `/data/basalt_config.json` and restart the container: every device that reaches the
+server then has the controls. `--pids-limit` counts threads, and the CPU expert pool runs one per physical
 core: raise it on a machine with very many cores.
 
 Benchmark and quality numbers describe native runs, not the container.

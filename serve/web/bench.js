@@ -86,7 +86,8 @@ const BTBench = (typeof document === "undefined") ? null : (function () {
     const phase = run && run.active ? t("bench.measuring") : "";
     const act = run && run.active ? `<button type="button" class="btn q" id="bn-cancel">${esc(t("bench.cancel"))}</button>`
       : `<button type="button" class="btn" id="bn-run"${r ? "" : ' aria-disabled="true"'}>${esc(t("bench.run"))}</button>`;
-    const msg = run && run.msg ? t(run.msg.key, run.msg.params) : !r ? t("bench.noModel") : run && run.active ? phase : "";
+    const shut = typeof BTBar !== "undefined" && BTBar.closed();      // the menu loads nothing on this device, a chat message does
+    const msg = run && run.msg ? t(run.msg.key, run.msg.params) : !r ? t(shut ? "ui.chatLoads" : "bench.noModel") : run && run.active ? phase : "";
     return `<div class="bnp" role="dialog" aria-modal="true" aria-label="${esc(t("topbar.bench"))}" tabindex="-1">`
       + `<div class="bh"><h2>${esc(t("bench.title"))}</h2><button type="button" class="xb" id="bn-close" aria-label="${esc(t("topbar.close"))}">${ICON_CLOSE}</button></div>`
       + `<dl class="bm"><dt>${esc(t("bench.model"))}</dt><dd>${esc(rig.model || "-")}</dd><dt>${esc(t("bench.gpu"))}</dt><dd>${esc(rig.gpu || "-")}</dd></dl>`

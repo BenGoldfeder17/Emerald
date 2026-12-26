@@ -167,6 +167,8 @@ window.BASALT_LOCALES.en = {
   "ui.live": "Live",
   "ui.disconnectedRetrying": "Disconnected; retrying",
   "ui.thisComputerOnly": "Only the computer the server runs on sees this, opened as localhost or 127.0.0.1. Other devices see it when the server is started with an API key.",
+  "ui.controlsClosed": "Only the computer the server runs on can do this, opened as localhost or 127.0.0.1. Other devices can too when network-control is true in the server's config, or with an API key.",
+  "ui.chatLoads": "No model is loaded. A message in the chat loads one.",
   "support.monthlyOrOneTime": "monthly or one-time",
   "support.oneTime": "one-time",
   "pricing.input": "Input",

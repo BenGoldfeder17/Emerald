@@ -167,6 +167,8 @@ window.BASALT_LOCALES.ko = {
   "ui.live": "연결됨",
   "ui.disconnectedRetrying": "끊김 · 재시도 중",
   "ui.thisComputerOnly": "서버가 실행 중인 컴퓨터에서 localhost 또는 127.0.0.1로 열었을 때만 보입니다. 다른 기기에서는 서버를 API 키로 시작하면 보입니다.",
+  "ui.controlsClosed": "서버가 실행 중인 컴퓨터에서 localhost 또는 127.0.0.1로 열었을 때만 할 수 있습니다. 다른 기기에서는 서버 설정의 network-control이 true이거나 API 키가 있으면 할 수 있습니다.",
+  "ui.chatLoads": "로드된 모델이 없습니다. 채팅에서 메시지를 보내면 모델이 로드됩니다.",
   "support.monthlyOrOneTime": "정기 또는 1회 후원",
   "support.oneTime": "1회 후원",
   "pricing.input": "입력",

@@ -167,6 +167,8 @@ window.BASALT_LOCALES.zh = {
   "ui.live": "实时",
   "ui.disconnectedRetrying": "连接断开；重试中",
   "ui.thisComputerOnly": "仅在运行服务器的电脑上通过 localhost 或 127.0.0.1 打开时可见。用 API 密钥启动服务器后，其他设备也能看到。",
+  "ui.controlsClosed": "只有在运行服务器的电脑上通过 localhost 或 127.0.0.1 打开时才能执行此操作。若服务器配置中的 network-control 设为 true，或使用 API 密钥，其他设备也可以。",
+  "ui.chatLoads": "还没有加载模型。在聊天中发送一条消息即可加载。",
   "support.monthlyOrOneTime": "按月或一次性",
   "support.oneTime": "一次性",
   "pricing.input": "输入",

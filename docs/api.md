@@ -14,8 +14,10 @@ check that both pages still render.
   `/v1/trace`, `/v1/cache/clear`, `/v1/answer_now`), with the llama.cpp and KoboldCpp compatibility routes
   (`/apply-template`, `/api/v1/generate`, `/api/extra/generate/stream`, `/api/extra/tokencount`).
 - Without an API key, `/status` and the page's log, request monitor and settings answer only the computer the server runs on, and
-  `/props` leaves out `model_path` for other devices; the controls answer every device
-  ([who sees what](console.md#who-sees-what-without-an-api-key)).
+  `/props` leaves out `model_path` for other devices ([who sees what](console.md#who-sees-what-without-an-api-key)).
+- Without an API key the controls (all of them but `/v1/answer_now`) answer only that computer too: another device gets `403`,
+  `error.type` `forbidden` with `error.code` `network-control`, and nothing changes. `"network-control": true` [lets other devices
+  control the server](console.md#letting-other-devices-control-the-server); with an API key, whoever has the key may.
 - `POST /v1/cache/clear` answers `200` once the caches are empty and `202` with `"status": "queued"` when the engine is busy with a
   long read or reply: they are emptied when it has ended ([emptying the conversation
   cache](running.md#emptying-the-conversation-cache-post-v1cacheclear)).

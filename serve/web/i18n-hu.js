@@ -167,6 +167,8 @@ window.BASALT_LOCALES.hu = {
   "ui.live": "Élő",
   "ui.disconnectedRetrying": "Kapcsolat megszakadt; újrapróbálkozás",
   "ui.thisComputerOnly": "Ezt csak az a számítógép látja, amelyen a szerver fut, localhost vagy 127.0.0.1 címen megnyitva. Más eszközök akkor látják, ha a szerver API-kulccsal indul.",
+  "ui.controlsClosed": "Ezt csak azon a számítógépen lehet megtenni, amelyen a szerver fut, localhost vagy 127.0.0.1 címen megnyitva. Más eszközökön akkor lehet, ha a konfigurációban a network-control értéke true, vagy API-kulccsal.",
+  "ui.chatLoads": "Nincs betöltött modell. Egy üzenet a csevegésben betölt egyet.",
   "support.monthlyOrOneTime": "havonta vagy egyszeri",
   "support.oneTime": "egyszeri",
   "pricing.input": "Bemenet",

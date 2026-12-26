@@ -17,7 +17,7 @@ from serve.api.documents import sources as document_sources
 from serve.engine.beat import Beat
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
-from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
+from serve.security import (CONTROL_REFUSED, frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
                             peer_of, refusal, remote_reason)
 from serve.live import AnswerNowRefused
 from serve.monitor import clear as clear_monitor, gather
@@ -414,10 +414,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         def _authorized(self) -> bool:
             """Whether this client may use this route: with the API key; where there is none, all but what `refusal` names."""
             if not shared.api_key:
-                why = refusal(request_path(self.path), self.client_address, self.headers)
+                why = refusal(request_path(self.path), self.client_address, self.headers, shared.network_control)
                 if why:
                     self._drain_body()
-                    self._json(403, {"error": {"type": "forbidden", "message": why}})
+                    mark = {"code": "network-control"} if why == CONTROL_REFUSED else {}     # the page explains that setting for this one alone
+                    self._json(403, {"error": {"type": "forbidden", **mark, "message": why}})
                 return not why
             auth = self.headers.get("Authorization", "")
             given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")

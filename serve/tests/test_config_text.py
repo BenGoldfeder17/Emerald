@@ -60,6 +60,9 @@ class Text(unittest.TestCase):
         self.assertEqual(self.problems("8080", '"x"')[0][0], 3)
         self.assertEqual([line for line, _ in self.problems('"kv": "fp8"', '"port": 1,\n"nonsense-key": 1')], [5, 6])
         self.assertEqual(self.problems('"kv": "fp8"', '"kv": "fp8",\n"kv": "int8"'), [(6, "kv: already set in this block")])
+        # the start reads both spellings as one setting and the last one wins: whoever reads the first would be wrong
+        for second in ("network_control", "--network-control", "Network-Control"):
+            self.assertEqual(self.problems('"port": 8080', f'"port": 8080, "network-control": false,\n"{second}": true'), [(4, f"{second}: already set in this block")])
 
     def test_a_setting_that_is_gone_is_a_warning_and_the_file_is_saved(self):
         old = TEXT.replace('"kv": "fp8"', '"kv": "fp8",\n    "relaxed-drafting": true').replace('"alias": "a"', '"alias": "a", "cvec_mode": "add"')

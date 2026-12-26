@@ -67,6 +67,7 @@ function drawList() {
   $("#n-all").textContent = records.length || "";
   $("#n-active").textContent = records.filter(live).length || "";
   $("#n-error").textContent = records.filter(r => r.state === "error").length || "";
+  drawClear();
   const rows = $("#rows"), list = shown();
   if (!list.length) {
     set(rows, `<p class="mon-none">${footErr?.refused ? esc(BTI18N.t('ui.thisComputerOnly')) : records.length ? esc(BTI18N.t('monitor.index.noRequestMatches')) : esc(BTI18N.t('monitor.index.noRequestsYet'))}</p>`);
@@ -225,6 +226,9 @@ function drawDetail() {
 }
 
 let footErr = null, footDrawn = false;   // footDrawn: until a poll has answered the footer says "Connecting", from the static markup
+// Clear all is a control: not offered on a device the server refuses them (the state says so), nor where the list itself is refused
+const drawClear = () => { $("#clear").hidden = !!footErr?.refused || (typeof BTBar !== "undefined" && BTBar ? BTBar.snapshot() : null)?.controls === false; };
+
 function drawFoot(err) {                  // a refusal is said in the list
   footErr = err || null; footDrawn = true;
   $("#foot").textContent = err ? (err.refused ? "" : err.message) : BTI18N.t(inFlight ? 'monitor.footer.lineInFlight' : 'monitor.footer.line', { n: records.length, total: capacity, inFlight });
@@ -306,7 +310,7 @@ $("#clear").addEventListener("click", async () => {
   try {
     const r = await fetch("api/monitor/clear", { method: "POST", headers: { ...headers(), "Content-Type": "application/json" }, body: "{}" });
     if (r.status === 401) { BTLock.show(!!apiKey()); return; }
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    if (!r.ok) { const j = await r.json().catch(() => null); throw new Error(BTBar.refusal(r, j) || j?.error?.message || `HTTP ${r.status}`); }
   } catch (err) { drawFoot(err); return; }
   records = []; selected = null; detail = null; ++pullSeq; unfolded.clear();
   $("#read").classList.remove("open");
@@ -349,6 +353,6 @@ function stop() {
 }
 function unlocked() { refresh(); }
 // a state from the stream: the list redraws when the model names come or go
-function state() { if (several() !== many) drawList(); }
+function state() { drawClear(); if (several() !== many) drawList(); }
 return { start, stop, unlocked, state };
 })();

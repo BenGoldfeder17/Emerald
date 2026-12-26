@@ -853,9 +853,8 @@ process.stdout.write(JSON.stringify(ctx.out));
                          ["Experts 20.0 GiB", "Other 40.0 GiB", "Available 4.0 GiB"])
         self.assertIn("<dt>Page cache</dt><dd>16.0", o["hwHtml"])
 
-    def test_pricing_dialog_save_button_submits_form(self):
-        if not NODE:
-            self.skipTest("needs node")
+    def pricing(self, before="", after="", answer="{ ok: true, status: 200, json: async () => ({}) }"):
+        """The prices dialog opened, filled in and saved: `before` and `after` are script around it, `answer` the server's."""
         script = HARNESS.split("const input =")[0] + r"""
 const created = [];
 const posts = [];
@@ -864,10 +863,12 @@ const inputs = { "#p-in": { value: "2.5", focus() {}, placeholder: "" }, "#p-out
   "#p-cw": { value: "", placeholder: "" }, "#p-ch": { value: "0.5", placeholder: "" } };
 const form = { onsubmit: null };
 const msgEl = { textContent: "", className: "" };
-const resetBtn = { textContent: "", setAttribute() {}, classList: { contains: () => false, add() {}, remove() {} } };
+const armed = new Set();
+const resetBtn = { textContent: "", setAttribute(k, v) { this[k] = v; }, classList: { contains: c => armed.has(c), add: c => armed.add(c), remove: c => armed.delete(c) } };
+const saveBtn = {};
 const dlg = {
   id: "", className: "", innerHTML: "",
-  addEventListener() {}, showModal() { dlgState.shown++; }, close() { dlgState.closed++; },
+  addEventListener() {}, showModal() { dlgState.shown++; this.open = true; }, close() { dlgState.closed++; this.open = false; },
 };
 ctx.document.body = { append(x) { created.push(x); } };
 ctx.document.createElement = tag => tag === "dialog" ? dlg : el();
@@ -876,15 +877,17 @@ ctx.document.querySelector = sel => {
   if (sel === "#p-form") return form;
   if (sel === "#p-msg") return msgEl;
   if (sel === "#p-reset") return resetBtn;
+  if (sel === "#p-form .price-save") return saveBtn;
   if (inputs[sel]) return inputs[sel];
   return el();
 };
 ctx.fetch = async (path, opts) => {
   posts.push({ path, method: opts && opts.method, body: opts && opts.body ? JSON.parse(opts.body) : null });
-  return { ok: true, status: 200, json: async () => ({}) };
+  return ANSWER;
 };
 vm.runInNewContext(fs.readFileSync(process.argv.slice(2).find(p => p.endsWith("app.js")).replace(/app\.js$/, "topbar.js"), "utf8") + "\n" + fs.readFileSync(process.argv.slice(2).find(p => p.endsWith("app.js")).replace(/app\.js$/, "lock.js"), "utf8") + "\n" + unwrapApp(process.argv[2]) + `
   globalThis.run = async () => {
+    BEFORE
     openPricing();
     let prevented = false;
     inputs["#p-in"].value = "3.25";
@@ -893,17 +896,60 @@ vm.runInNewContext(fs.readFileSync(process.argv.slice(2).find(p => p.endsWith("a
     inputs["#p-ch"].value = "0.75";
     form.onsubmit({ preventDefault() { prevented = true; } });
     for (let i = 0; i < 10; i++) await Promise.resolve();
-    return { html: dlg.innerHTML, shown: dlgState.shown, closed: dlgState.closed, prevented, posts };
-  };`, Object.assign(ctx, { inputs, form, dlg, posts, dlgState }));
+    AFTER
+    return { html: dlg.innerHTML, shown: dlgState.shown, closed: dlgState.closed, prevented, posts, message: msgEl.textContent,
+             off: [resetBtn, saveBtn].map(b => !!(b.hidden && b.disabled)) };
+  };`, Object.assign(ctx, { inputs, form, dlg, posts, dlgState, msgEl, resetBtn, saveBtn }));
 ctx.run().then(o => process.stdout.write(JSON.stringify(o)));
-"""
+""".replace("BEFORE", before).replace("AFTER", after).replace("ANSWER", answer)
         with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
             f.write(script)
         self.addCleanup(os.unlink, f.name)
         r = subprocess.run([NODE, f.name, str(ROOT / "serve" / "web" / "app.js")],
                            capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        o = json.loads(r.stdout)
+        return json.loads(r.stdout)
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_the_prices_on_a_device_that_may_not_change_them(self):
+        """No Save, no Reset and the reason where the state says so; the same after a refusal the page did not expect."""
+        closed = "Only the computer the server runs on can do this, opened as"
+        o = self.pricing(before='BTBar.update({ controls: false, live: {}, models: [] });')
+        self.assertEqual((o["shown"], o["off"], o["message"][:len(closed)]), (1, [True, True], closed))
+        no = '{ ok: false, status: 403, json: async () => ({ error: { type: "forbidden", code: "network-control", message: "the words of the server" } }) }'
+        o = self.pricing(answer=no)
+        self.assertEqual((o["closed"], o["off"], o["message"][:len(closed)]), (0, [True, True], closed))
+        for other in (no.replace("403", "400").replace("forbidden", "x"), no.replace('code: "network-control", ', "")):     # the second: the Origin or Host check
+            o = self.pricing(answer=other)
+            self.assertEqual((o["off"], o["message"]), ([False, False], "the words of the server"))
+        o = self.pricing(before='BTBar.update({ live: {}, models: [] });')
+        self.assertEqual((o["closed"], o["off"], o["message"]), (1, [False, False], ""))
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_the_reason_stays_when_reset_was_armed_before_the_refusal(self):
+        """The armed Reset takes its question back after 4 s, and took the refusal of the Save pressed meanwhile with it."""
+        no = '{ ok: false, status: 403, json: async () => ({ error: { type: "forbidden", code: "network-control", message: "x" } }) }'
+        o = self.pricing(answer=no, before="""
+    const timers = new Map(); setTimeout = f => { timers.set(timers.size + 1, f); return timers.size; }; clearTimeout = n => { timers.delete(n); };
+    const show = dlg.showModal; dlg.showModal = function () { show.call(this); $("#p-reset").onclick(); };""",
+                         after='if (resetBtn.classList.contains("armed")) throw new Error("still armed"); for (const f of timers.values()) f();')
+        self.assertEqual(o["off"], [True, True])
+        self.assertTrue(o["message"].startswith("Only the computer the server runs on can do this"), o["message"])
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_an_open_prices_dialog_follows_the_setting(self):
+        """The owner switches it and restarts while the dialog is open on another device; the server is away in between."""
+        off, on = "{ controls: false, live: {}, models: [] }", "{ live: {}, models: [] }"
+        hear = "for (const m of [%s]) { BTBar.update(m); state(m); }"
+        said = "Only the computer the server runs on can do this"
+        for first, heard, shut in ((off, "null", True), (off, f"null, {on}", False), (on, f"null, {off}", True), (on, on, False), (off, off, True)):
+            with self.subTest(first=first, heard=heard):
+                o = self.pricing(before=f"BTBar.update({first}); dlg.close = () => {{}};", after=hear % heard)
+                self.assertEqual((o["off"], o["message"].startswith(said)), ([shut, shut], shut))
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_pricing_dialog_save_button_submits_form(self):
+        o = self.pricing()
         self.assertIn('<button type="submit" class="price-save"', o["html"])
         self.assertNotIn('<button type="button" class="price-save"', o["html"])
         self.assertTrue(o["prevented"])

@@ -40,6 +40,16 @@ function makeEl(id = "") {
   };
 }
 
+// the top bar's own reading of a refusal, which this page shares
+const realRefusal = (() => {
+  const c = { window: {} };
+  vm.runInNewContext(web("i18n-en.js"), c);
+  const strings = c.window.BASALT_LOCALES.en.strings;
+  const ctx = { BTI18N: { t: k => strings[k] || k, onChange() {}, names: {}, lang: "en" }, BTLock: { key: () => "" }, document: { addEventListener() {} }, window: { addEventListener() {} } };
+  vm.runInNewContext(web("topbar.js") + "\nglobalThis.BTBar = BTBar;", ctx);
+  return ctx.BTBar.refusal;
+})();
+
 function bootMonitor({ fetchImpl, i18nOverride, bar } = {}) {
   const els = new Map();
   const getEl = sel => {
@@ -480,6 +490,40 @@ const reqRecord = (id, extra = {}) => ({
     assert.match(m.getEl("#rows").innerHTML, /data-id="a1"/);
     assert.ok(timers > 0, "and the poll goes on");
     m.view.stop();
+  }
+
+  /* ---- 6. Clear all: not offered where the state says that the controls refuse this device; a refusal is said in the page's language ---- */
+  {
+    let controls = false, words = { ok: false, status: 403, json: async () => ({ error: { type: "forbidden", code: "network-control", message: "the server's own words" } }) };
+    const m = bootMonitor({ bar: { snapshot: () => ({ controls }), refusal: realRefusal }, fetchImpl: async url => url === "api/monitor/clear" ? words
+      : okJson({ requests: [reqRecord("a1")], capacity: 10, in_flight: 0 }) });
+    m.view.start();
+    await flush();
+    assert.equal(m.getEl("#clear").hidden, true);
+    controls = undefined;
+    m.view.state({});
+    assert.equal(m.getEl("#clear").hidden, false, "and back with the next state");
+    m.getEl("#clear").dispatch("click", {});
+    await flush();
+    assert.match(m.getEl("#foot").textContent, /^Only the computer the server runs on can do this/);
+    assert.match(m.getEl("#rows").innerHTML, /data-id="a1"/, "the list stays");
+    // refused for another reason (a proxy that changes the Host), also with the key: the server's words, or the status without any
+    words = { ok: false, status: 403, json: async () => ({ error: { message: "only from the server's own page" } }) };
+    m.getEl("#clear").dispatch("click", {});
+    await flush();
+    assert.equal(m.getEl("#foot").textContent, "only from the server's own page");
+    words = { ok: false, status: 403, json: async () => { throw new Error("no JSON"); } };
+    m.getEl("#clear").dispatch("click", {});
+    await flush();
+    assert.equal(m.getEl("#foot").textContent, "HTTP 403");
+    m.view.stop();
+    // the setting is on, the list still belongs to the server's computer: nothing is cleared that is not shown
+    const other = bootMonitor({ bar: { snapshot: () => ({}), refusal: realRefusal }, fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ error: { type: "forbidden", message: "x" } }) }) });
+    other.view.start();
+    await flush();
+    other.view.state({});
+    assert.equal(other.getEl("#clear").hidden, true);
+    other.view.stop();
   }
 
   console.log("Web monitor: passed");

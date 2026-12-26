@@ -55,7 +55,7 @@ from serve.models import dialect_for  # noqa: E402
 from serve.ports import check_port  # noqa: E402
 from serve.handler import listen_socket, serve  # noqa: E402
 from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file, api_key_of,  # noqa: E402
-                            exposed_without_key, lan_addresses, origins_of, url_host)
+                            exposed_text, exposed_without_key, lan_addresses, origins_of, url_host)
 from serve.router import Router  # noqa: E402
 from serve.startup import Registry, Shared  # noqa: E402
 from serve.service_sleep import meminfo_mib  # noqa: E402
@@ -626,6 +626,7 @@ def main() -> int:
         return 2
     shared.max_payload = a.max_payload_mib << 20
     shared.health_loading_503 = a.health_loading == "503"
+    shared.network_control = a.network_control
     if a.api_key_file:
         if a.api_key:
             print("[server] error: give --api-key or --api-key-file, not both", file=sys.stderr)
@@ -700,7 +701,7 @@ def main() -> int:
         if not ips:
             print(tagged("network", f"port={port}"), flush=True)
     if any(exposed_without_key(host, shared.api_key) for host, _, _ in listeners):
-        print(tagged("warning", "no api key, open to the network (--api-key KEY)"), flush=True)
+        print(tagged("warning", exposed_text(shared.network_control, a.host, web_host if split else None)), flush=True)
 
     def announcer(s: Service, m):
         first_load, said_video = [True], [False]

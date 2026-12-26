@@ -62,7 +62,7 @@ assert.equal(benchTimings({}, 1000), null);
 const vm = require("node:vm");
 (async () => {
   const benchSrc = fs.readFileSync(path.join(__dirname, "../web/bench.js"), "utf8");
-  async function runBenchAuth({ btLock, sessionStorage, window, urls = [] }) {
+  async function runBenchAuth({ btLock, sessionStorage, window, urls = [], BTBar, rig = {}, shown = [] }) {
     const authHeaders = [];
     const hostChildren = [];
     const makeNode = (tag = "div") => {
@@ -119,9 +119,11 @@ const vm = require("node:vm");
     };
     if (btLock !== undefined) ctx.BTLock = btLock;
     if (window !== undefined) ctx.window = window;
+    if (BTBar !== undefined) ctx.BTBar = BTBar;
     vm.runInNewContext(benchSrc + "\nglobalThis.BTBench = BTBench;", ctx);
-    ctx.BTBench.open(() => ({ ready: true, busy: false, model: "m", gpu: "g", cpu: "c", build: "b" }), true);
+    ctx.BTBench.open(() => ({ ready: true, busy: false, model: "m", gpu: "g", cpu: "c", build: "b", ...rig }), true);
     const host = hostChildren.at(-1);
+    shown.push(host);
     host.querySelector("#bn-run").onclick();
     for (let i = 0; i < 40; i++) await Promise.resolve();
     return authHeaders;
@@ -147,6 +149,13 @@ const vm = require("node:vm");
   await runBenchAuth({ btLock: { key: () => "k" }, sessionStorage: throwingStorage, window: { BT_API_ORIGIN: "http://box.lan:9080/" }, urls });
   assert.equal(urls.length, 4);
   assert.ok(urls.every(u => u === "http://box.lan:9080/v1/chat/completions"), urls.join(","));
+
+  // nothing to run against: pick a model in the menu, but not on a device that may not load one
+  for (const [closed, key] of [[true, "ui.chatLoads"], [false, "bench.noModel"]]) {
+    const shown = [];
+    await runBenchAuth({ btLock: { key: () => "" }, sessionStorage: throwingStorage, BTBar: { closed: () => closed }, rig: { ready: false, model: "" }, shown });
+    assert.ok(shown.at(-1).innerHTML.includes(`role="status">${key}</p>`), shown.at(-1).innerHTML);
+  }
 
   console.log("test_web_bench: ok");
 })().catch(e => { console.error(e); process.exit(1); });

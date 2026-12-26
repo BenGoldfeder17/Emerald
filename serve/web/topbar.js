@@ -114,6 +114,12 @@ const BTBar = (function () {
   const ACT = () => ({ "v1/load": [t("ui.loadingEllipsis"), t("ui.loadFailed")], "v1/unload": [t("ui.unloading"), t("ui.unloadFailed")],
                        "sleep": [t("ui.goingToSleep"), t("ui.sleepFailed")], "wake": [t("ui.wakingUp"), t("ui.wakeFailed")] });
 
+  // the server refuses this device its controls, and the state says so: none is offered here, and a line says why
+  const closed = () => !!M && M.controls === false;
+  // the refusal that network-control lifts, in the page's language: the server's own words for it are for programs. "" for any other
+  // answer, whose words say what is wrong (a 403 also comes from the check of the page's Origin and Host, where the setting does not help)
+  const refusal = (r, j) => r.status === 403 && ((j && j.error) || {}).code === "network-control" ? t("ui.controlsClosed") : "";
+
   function control(path, id) {
     if (pending) return;
     const p = pending = { path, id, ok: false };
@@ -121,7 +127,7 @@ const BTBar = (function () {
     fetch(path, { method: "POST", headers: { "Content-Type": "application/json", ...(key() ? { Authorization: `Bearer ${key()}` } : {}) },
                   body: JSON.stringify({ model: id }) })   // every control names its model
       .then(async r => {
-        if (!r.ok) throw new Error(await r.json().then(j => (j.error || {}).message, () => null) || `HTTP ${r.status}`);
+        if (!r.ok) throw new Error(await r.json().then(j => refusal(r, j) || (j.error || {}).message, () => null) || `HTTP ${r.status}`);
         p.ok = true;           // the next reading of the models list settles it
       })
       .catch(e => { if (pending === p) pending = null; failed = { path, message: e.message, until: Date.now() + 8000 }; render(); });
@@ -163,19 +169,20 @@ const BTBar = (function () {
 
   // a model row's two icon buttons, each orange (on) while its state holds, its tooltip the action a click takes: power (loaded:
   // Unload, which asks for its check first; else Load) and sleep (asleep: Wake up; else Sleep, off while not loaded). While the
-  // model serves, Unload and Sleep are off with the reason; while any load or control is in flight, every icon is off.
+  // model serves, Unload and Sleep are off with the reason; while any load or control is in flight, and on a device the
+  // server refuses its controls, every icon is off.
   // A failed load can be tried again; a model the start-up checks refused can't, so its Load is off
   function rowView(m, v) {
     const st = m.status.value, loaded = st === "loaded", asleep = loaded && !!m.asleep;
     const pend = pending && pending.id === m.id ? pending.path : null, held = !!v.busy, busy = loaded && rowBusy(m, v.live || {});
-    const why = busy ? t("models.requestRunningOrQueued") : "";
+    const shut = closed(), why = shut ? t("ui.controlsClosed") : busy ? t("models.requestRunningOrQueued") : "";
     const word = (path, label) => pend === path ? ACT()[path][0] : label;
-    const power = loaded ? { act: "unrow", on: true, off: held || busy, title: why || word("v1/unload", t("topbar.unload")) }
-      : { act: "rload", on: false, off: held || !(st === "unloaded" || (st === "failed" && !startupFailed().some(f => f.model === m.id))),
-          title: st === "loading" ? t("ui.loading") : word("v1/load", t("ui.load")) };
+    const power = loaded ? { act: "unrow", on: true, off: shut || held || busy, title: why || word("v1/unload", t("topbar.unload")) }
+      : { act: "rload", on: false, off: shut || held || !(st === "unloaded" || (st === "failed" && !startupFailed().some(f => f.model === m.id))),
+          title: why || (st === "loading" ? t("ui.loading") : word("v1/load", t("ui.load"))) };
     // a model parked in RAM wakes through a load, which swaps it in beside the others
-    const sleep = asleep ? { act: "rwake", on: true, off: held || busy, title: why || (pend === "v1/load" || pend === "wake" ? ACT().wake[0] : t("topbar.wakeModel")) }
-      : { act: "rsleep", on: false, off: held || !loaded || busy, title: loaded ? why || word("sleep", t("topbar.sleepModel")) : t("topbar.sleepModel") };
+    const sleep = asleep ? { act: "rwake", on: true, off: shut || held || busy, title: why || (pend === "v1/load" || pend === "wake" ? ACT().wake[0] : t("topbar.wakeModel")) }
+      : { act: "rsleep", on: false, off: shut || held || !loaded || busy, title: why || (loaded ? word("sleep", t("topbar.sleepModel")) : t("topbar.sleepModel")) };
     return { power, sleep };
   }
 
@@ -255,7 +262,9 @@ const BTBar = (function () {
         + `<button type="button" class="tx${cp ? " ok" : ""}" data-k="rcopy:${esc(m.id)}" data-act="rcopy" data-id="${esc(m.id)}" title="${esc(t("topbar.copyModelTitle"))}" aria-label="${esc(`${m.id}, ${t("topbar.copyModelTitle")}`)}">`
         + `<span class="nm"><span>${esc(m.id)}</span><i class="ci">${cp ? ICO.check : ICO.copy}</i></span>${line}</button>${power}${ib(m.id, r.sleep, ICO.sleep)}</div>`;
     }).join("");
-    return pp(" mdl r", rows, t("topbar.models"), "dialog");
+    // with nothing loaded the way to a model is said too: a chat message loads one from here as well
+    const chat = v.none && v.models.some(m => m.status.value === "unloaded") ? ` ${t("ui.chatLoads")}` : "";
+    return pp(" mdl r", rows + (closed() ? `<p class="shut">${esc(t("ui.controlsClosed") + chat)}</p>` : ""), t("topbar.models"), "dialog");
   }
   function morePop(v) {
     const langs = Object.keys(BTI18N.names).map(c => `<button type="button" class="mi lng" role="menuitemradio" aria-checked="${c === BTI18N.lang}" data-k="l:${c}" data-lang="${c}">`
@@ -391,5 +400,5 @@ const BTBar = (function () {
     const m = (M.models || []).find(x => x.status.value === "loaded" && !x.asleep);
     return m ? m.id : (M.engine || {}).model || "";
   }
-  return { init, update, setPage, rig, follow, control, model, snapshot: () => M, copy: copyText, refresh: () => render(), settle, rowView, state: () => ({ pending, failed: failed && { ...failed, text: `${ACT()[failed.path][1]}: ${failed.message}` } }) };
+  return { init, update, setPage, rig, follow, control, closed, refusal, model, snapshot: () => M, copy: copyText, refresh: () => render(), settle, rowView, state: () => ({ pending, failed: failed && { ...failed, text: `${ACT()[failed.path][1]}: ${failed.message}` } }) };
 })();

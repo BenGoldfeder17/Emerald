@@ -13,7 +13,8 @@ the icons: Chat, Share, the cogwheel and the `...` menu.
 - **The model control** names the model, with its state as the colour of its outline; its menu lists every configured model with a power icon (load or
   unload) and a sleep icon ([start-up](running.md#start-up)). Each row has a facts line, the context, the cards and an icon
   for image or video input, with the KV type and slots in its tooltip; click the name to copy it. Unload and Sleep are off, with
-  the reason, while the model has a request running or queued. With several loaded, the control counts them.
+  the reason, while the model has a request running or queued. With several loaded, the control counts them. On a device that
+  [may not control the server](#letting-other-devices-control-the-server) both icons are off, and a line under the models says why.
 - **The cogwheel** opens the [config editor](#the-config-editor). A yellow arrow beside it says that the config file sets something
   the server did not start with; it goes with the next restart, or when the file is changed back.
 - **`...`:** the server's address, with a copy button, and the language, one of the console's languages. The choice
@@ -100,7 +101,8 @@ the file, and nothing is written until you press Save there.
   same permissions. Several changes in a row keep the version from before the first of them, and an edit you make by hand in
   between is what the next change keeps. If the server does not start with a change, put that file back.
 - **What can change:** every setting of a model or of `engine`, the models themselves (add one, from the model files beside
-  yours or a path you give; rename, move to another file, remove) and the ordinary `server` settings. A value has to be of the
+  yours or a path you give; rename, move to another file, remove) and the ordinary `server` settings, also whether
+  [other devices may control the server](#letting-other-devices-control-the-server). A value has to be of the
   setting's kind, a card has to be one the machine has, and a wrong name is answered with the closest real one.
 - **What Salty can't change:** who may use the server (API keys, hosts, CORS, image access), programs, files that get written
   over, and debug or diagnostic flags: the flags marked `by_hand` in `data/flags.toml`. He tells you where to set those
@@ -111,7 +113,7 @@ the file, and nothing is written until you press Save there.
   request that carries a proxy's headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via`).
 - **Behind a proxy or a port forward, set an API key.** Many of them hide the real client: a plain `proxy_pass`, `ssh -R`,
   `netsh portproxy`, a TCP tunnel or some container networks make a visitor from outside look like a browser on this computer.
-  **Without a key such a visitor can do everything the console can:** read the settings, the logs and the request monitor, change the config file,
+  **Without a key such a visitor can do everything the console can**, whatever `network-control` says: read the settings, the logs and the request monitor, change the config file,
   load and unload models, use the model.
 - **No config file, or one the server cannot write:** the card shows what to add to the command line or the file.
 
@@ -135,7 +137,8 @@ things stand. The X, Escape or a click outside closes the editor, after a questi
   server uses the new one at its next start.
 - **Who can edit:** whoever can apply Salty's changes. What Salty can't change, the flags marked `by_hand` in
   `data/flags.toml`, the editor can't change either, for anybody, with an API key or without: who may use the server, programs, files that get
-  written over, debug and diagnostic flags. Change these in the file itself, with a text editor. A value that may be a secret shows
+  written over, debug and diagnostic flags. Change these in the file itself, with a text editor. `network-control` is not one of
+  them: who can open the editor controls the server already. A value that may be a secret shows
   as dots, and a save keeps it.
 - <a id="network-paths"></a>**Network paths:** the editor takes no new path on another computer, for anybody: not for a model, its
   adapters, draft vocabulary or expert profile, the n-gram table (`ple-file`), nor the folders for saved chats
@@ -207,16 +210,15 @@ device that reaches it. What it answers depends on where the request comes from:
 | | The computer the server runs on | Another device |
 |---|---|---|
 | The chat, the models' APIs, the docs, the live figures, model names and why a model did not start | yes | yes |
-| Load, unload, sleep, wake, pause, the prices and totals, clearing the request list and the conversation cache | yes | **yes** |
+| Load, unload, sleep, wake, pause, lend GPU memory, write a trace, the prices and totals, clearing the request list and the conversation cache | yes | no, `403`, unless [`network-control`](#letting-other-devices-control-the-server) is on |
 | The log, the recent requests with their texts (`/api/monitor`, `/status`) and the settings (`/api/salty/config`) | yes | no, `403` |
 | Reading and changing the config file | yes | no, `403` |
 
-**So another device can still pause the server, unload the model or empty the saved chats.** Set an API key when that matters:
-then only whoever has the key gets any of this.
+With an API key the table does not apply: whoever has the key gets all of it, and nobody else gets any.
 
 - **"The computer the server runs on"** means a browser or program there that uses `localhost` or `127.0.0.1`. Opened under the
-  computer's network name or address, or through a proxy that adds its headers, the console counts as another device. Its Logs tab
-  and its Requests page then say so.
+  computer's network name or address, or through a proxy that adds its headers, the console counts as another device. Its Logs tab,
+  its Requests page, the model menu and the prices then say so.
 - **A page of another site** gets none of the page's data, on this computer either: a browser says which site a request comes
   from (`Sec-Fetch-Site`). Links to the console work from anywhere. Browsers leave that out for a plain network address such as
   `http://192.168.1.5:8080`: another site's page cannot read an answer there either, but it can take up the other devices' live streams.
@@ -227,6 +229,26 @@ then only whoever has the key gets any of this.
   visible tab holds two, so three windows of the console visible side by side can still make each other wait.
 - **Folders:** when a model does not start or load, the reason that clients and the page get names the file without its folder. The
   log has the whole path.
+
+### Letting other devices control the server
+
+Without an API key, only the computer the server runs on has the controls: it loads, unloads, pauses and clears. A control that
+another device sends changes nothing, and its answer says why. Another device can still use the models: a request for another
+installed model loads it, and the one loaded before may have to make room. There are two ways to allow the controls:
+
+- **The setting:** `"network-control": true` under `"server"` in the config file. Then **every** device that reaches the server has the
+  controls. To change it, open the console on the server's computer as `localhost`, click the cogwheel, change `false` to `true` and
+  save; or change the file with a text editor. It takes effect when the server starts again. On the command line it is
+  `--network-control` or `--no-network-control`, and that wins over the file.
+- **An API key:** then only whoever has the key controls the server, and only they use it. The setting changes nothing.
+
+The setting opens the controls only: the log, the requests and the settings stay with this computer or the key's holder. The start's
+warning about a server without a key says which of the two holds. With `--web-port` the controls are on the page's port alone.
+
+- **`host` as a network address:** with `"host": "192.168.1.5"` nothing answers at `localhost`, and this computer counts as another
+  device too. To control the server there, use `"host": "0.0.0.0"`, the setting or a key.
+- **With `"allowed-host": "*"`:** do not switch the setting on without a key. Any name reaches the server then, and a page of
+  another site, open in a browser that reaches the server, could control it under a name of its own.
 
 ## The Requests page
 

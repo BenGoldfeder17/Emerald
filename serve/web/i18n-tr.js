@@ -167,6 +167,8 @@ window.BASALT_LOCALES.tr = {
   "ui.live": "Canlı",
   "ui.disconnectedRetrying": "Bağlantı kesildi; yeniden deneniyor",
   "ui.thisComputerOnly": "Bu yalnızca sunucunun çalıştığı bilgisayarda, localhost veya 127.0.0.1 olarak açıldığında görünür. Diğer cihazlar, sunucu bir API anahtarıyla başlatılırsa görür.",
+  "ui.controlsClosed": "Bu yalnızca sunucunun çalıştığı bilgisayarda, localhost veya 127.0.0.1 olarak açıldığında yapılabilir. Diğer cihazlar, sunucunun yapılandırmasında network-control true ise ya da bir API anahtarıyla yapabilir.",
+  "ui.chatLoads": "Model yüklenmedi. Sohbette gönderilen bir mesaj modeli yükler.",
   "support.monthlyOrOneTime": "aylık ya da tek seferlik",
   "support.oneTime": "tek seferlik",
   "pricing.input": "Girdi",

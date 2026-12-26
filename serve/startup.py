@@ -25,6 +25,7 @@ class Shared:
     def __init__(self, logs):
         self.logs = logs
         self.api_key = ""
+        self.network_control = False                  # without a key: whether other devices may load, unload, pause and clear
         self.image_sources = ImageSources()
         self.cors_origins: list[str] = []
         self.session_headers: tuple[str, ...] = ()

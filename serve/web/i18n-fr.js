@@ -167,6 +167,8 @@ window.BASALT_LOCALES.fr = {
   "ui.live": "En direct",
   "ui.disconnectedRetrying": "Déconnecté, nouvelle tentative",
   "ui.thisComputerOnly": "Visible seulement sur l'ordinateur où tourne le serveur, ouvert avec localhost ou 127.0.0.1. Les autres appareils le voient si le serveur est démarré avec une clé d'API.",
+  "ui.controlsClosed": "Possible seulement sur l'ordinateur où tourne le serveur, ouvert avec localhost ou 127.0.0.1. Les autres appareils le peuvent aussi si sa configuration met network-control à true, ou avec une clé d'API.",
+  "ui.chatLoads": "Aucun modèle n'est chargé. Un message dans le chat en charge un.",
   "support.monthlyOrOneTime": "mensuel ou ponctuel",
   "support.oneTime": "ponctuel",
   "pricing.input": "Entrée",

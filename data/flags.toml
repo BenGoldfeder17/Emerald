@@ -578,6 +578,11 @@ api-key.doc = {type = "string", default = "none", text = "Require this key on `/
 api-key-file.flag = {value = "FILE", default = "", scope = "command-line", by_hand = true}
 api-key-file.help = "read that key from the first line of FILE, which keeps it out of the process list; command line only"
 api-key-file.doc = {type = "path", default = "none", text = "Read that key from the first line of this file, which keeps it out of the process list. Not with `api-key`. Command line only."}
+# by_hand = false on purpose: the settings screen opens only for this computer or the key's holder, who control the server
+# already, so the switch gives them nothing new. What says who may use the server (host, api-key, allowed-host) stays by hand.
+network-control.flag = {action = "on-off", default = false, by_hand = false}
+network-control.help = "without an API key: let every device that reaches the server load, unload, pause and clear, as the computer it runs on can; off (the default), other devices can only use the models. With an API key it changes nothing: whoever has the key may do all of it"
+network-control.doc = {type = "switch (`--no-network-control`)", default = "off", text = "Without an API key: `true` lets every device that reaches the server load, unload, pause and clear; `false` keeps that to the computer the server runs on, and other devices can only use the models. With an API key it changes nothing. [who sees what](../console.md#who-sees-what-without-an-api-key)"}
 allowed-host.flag = {value = "NAME", action = "append", by_hand = true}
 allowed-host.help = "also answer to this Host name (repeatable; \"*\" turns the check off)"
 allowed-host.doc = {type = "string, repeatable", default = "none", text = "Also answer to this `Host` name; `\"*\"` turns the check off."}

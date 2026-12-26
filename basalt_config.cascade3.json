@@ -19,5 +19,5 @@
     "conversation-cache-disk-mib": 8192,
     "gpu-wait": "lazy"
   },
-  "server": { "host": "127.0.0.1", "port": 8080 }
+  "server": { "host": "127.0.0.1", "port": 8080, "network-control": false }
 }

@@ -826,6 +826,7 @@ function openPricing() {
   sinceNow = false;
   const reset = $("#p-reset"); resetLabel(reset, 'pricing.resetTotals'); reset.classList.remove("armed");
   priceMsg("");
+  priceShut(priceClosed = BTBar.closed());
   drawPricing();
   pricePreview();
   d.showModal();
@@ -842,6 +843,18 @@ function priceMsg(say, kind = "") {
   m.textContent = !say ? "" : say.key ? BTI18N.t(say.key, say.params) : say.text;
   m.className = "price-msg" + (kind ? " " + kind : "");
 }
+// a device the server refuses its controls: neither Save nor Reset, and the reason beside Cancel
+let priceClosed = false;     // as the state said it last
+function priceShut(shut) {
+  for (const s of ["#p-reset", "#p-form .price-save"]) { const b = $(s); b.hidden = b.disabled = shut; }
+  if (shut) { disarmReset('pricing.resetTotals'); priceMsg({ key: 'ui.controlsClosed' }); }
+  else if (priceSay && priceSay.key === 'ui.controlsClosed') priceMsg("");
+}
+function disarmReset(key) { const b = $("#p-reset"); clearTimeout(b._t); b.classList.remove("armed"); resetLabel(b, key); }
+function priceFailed(r, d) {
+  if (BTBar.refusal(r, d)) return priceShut(true);
+  priceMsg(d.error?.message ? { text: d.error.message } : { key: 'ui.errorStatus', params: { status: r.status } }, "err");
+}
 // what the open dialog shows of the totals and the date: redrawn on a language switch with the rest
 function drawPricing() {
   const t = lastTotals || {};
@@ -857,7 +870,7 @@ async function savePricing() {
   try {
     const r = await fetch("api/pricing", { method: "POST", headers: authHeaders(), body: JSON.stringify(body) });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) return priceMsg(d.error?.message ? { text: d.error.message } : { key: 'ui.errorStatus', params: { status: r.status } }, "err");
+    if (!r.ok) return priceFailed(r, d);
     $("#pricing-dlg").close();
   } catch (e) { priceMsg({ text: e.message }, "err"); }
 }
@@ -870,11 +883,11 @@ async function resetTotals() {
     clearTimeout(b._t); b._t = setTimeout(() => { b.classList.remove("armed"); resetLabel(b, 'ui.resetTotals'); priceMsg(""); }, 4000);
     return;
   }
-  clearTimeout(b._t); b.classList.remove("armed"); resetLabel(b, 'ui.resetTotals');
+  disarmReset('ui.resetTotals');
   try {
     const r = await fetch("api/totals-reset", { method: "POST", headers: authHeaders(), body: "{}" });
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) return priceMsg(d.error?.message ? { text: d.error.message } : { key: 'ui.errorStatus', params: { status: r.status } }, "err");
+    if (!r.ok) return priceFailed(r, d);
     priceMsg({ key: 'ui.totalsReset' }, "ok");
     lastTotals = { ...(lastTotals || {}), requests: 0, prompt: 0, reused: 0, written: 0, since: Date.now() / 1000 };
     sinceNow = true; drawPricing(); pricePreview();
@@ -934,7 +947,14 @@ function stop() {
   saver(false);
 }
 // the shell's state stream, while shown: null when the server is locked or offline
-function state(data) { M = data; if (data) scheduleDraw(); }
+function state(data) {
+  M = data;
+  if (!data) return;
+  scheduleDraw();
+  if (BTBar.closed() === priceClosed) return;
+  priceClosed = !priceClosed;                    // the setting was switched and the server restarted: an open dialog follows
+  if ($("#pricing-dlg")?.open) priceShut(priceClosed);
+}
 // the key was accepted: the log stream starts over with it
 function unlocked() { connectLogs(); }
 return { start, stop, state, unlocked, confirm };

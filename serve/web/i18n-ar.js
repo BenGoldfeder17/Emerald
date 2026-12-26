@@ -167,6 +167,8 @@ window.BASALT_LOCALES.ar = {
   "ui.live": "مباشر",
   "ui.disconnectedRetrying": "انقطع الاتصال، جارٍ إعادة المحاولة",
   "ui.thisComputerOnly": "لا يظهر هذا إلا على الحاسوب الذي يعمل عليه الخادم عند فتحه عبر localhost أو 127.0.0.1. تراه الأجهزة الأخرى إذا شُغّل الخادم بمفتاح API.",
+  "ui.controlsClosed": "لا يمكن فعل هذا إلا على الحاسوب الذي يعمل عليه الخادم عند فتحه عبر localhost أو 127.0.0.1. وتستطيعه الأجهزة الأخرى إذا ضُبط network-control على true في إعداداته، أو بمفتاح API.",
+  "ui.chatLoads": "لا يوجد نموذج محمّل. إرسال رسالة في المحادثة يحمّل نموذجًا.",
   "support.monthlyOrOneTime": "شهريًا أو مرة واحدة",
   "support.oneTime": "مرة واحدة",
   "pricing.input": "الإدخال",

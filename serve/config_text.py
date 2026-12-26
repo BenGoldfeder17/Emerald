@@ -196,9 +196,11 @@ class _Lines:
 
     def _add(self, name: str, at: int, start: int) -> None:
         keys: dict[str, int] = {}
+        names = set()                                   # a start reads max_context and max-context as one setting, too
         for key, i, *_ in _Block(self.blank, start).members if self.blank[start] == "{" else ():
-            if key in keys:
+            if config_name(key) in names:
                 self.twice.append((self.line(i), key))
+            names.add(config_name(key))
             keys[key] = self.line(i)
         self.blocks[name] = (self.line(at), keys)
 

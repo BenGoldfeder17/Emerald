@@ -10,6 +10,8 @@ serves /openapi.json.
 """
 from __future__ import annotations
 
+from serve.security import CONTROL_ROUTES
+
 OPENAPI = "3.1.0"
 
 
@@ -298,7 +300,7 @@ def _paths() -> dict:
             out.update(extra)
         return out
 
-    return {
+    paths = {
         "/v1/chat/completions": {"post": post(
             "Chat", "createChatCompletion", "one answer, streamed or not", "ChatRequest",
             {"responses": {"200": {"description": "the completion, or `text/event-stream` chunks under `stream`",
@@ -401,6 +403,13 @@ def _paths() -> dict:
         "/apply-template": {"post": post("Compat", "applyTemplate", "render the chat template without generating",
                                          "ChatRequest")},
     }
+    for path in CONTROL_ROUTES & set(paths):
+        op = paths[path]["post"]
+        op["description"] = ("Without an API key only the computer the server runs on may call it; `network-control` in the config "
+                             "file opens it to other devices.")
+        op["responses"]["403"] = {**_err(), "description": "no API key is set, and the request comes from another device or from a page "
+                                                           "of another site"}
+    return paths
 
 
 def spec(version: str | None = None) -> dict:

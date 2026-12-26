@@ -79,7 +79,7 @@ class Paths(unittest.TestCase):
         """A setting with its own `by_hand = false` in data/flags.toml looks like a path or an address and is open to the page."""
         table = flag_table.load()
         marked = {k for section in ("engine", "server") for k, e in table[section].items() if flag_table.facts(e).get("by_hand") is False}
-        self.assertEqual(marked - {"port", "web-port"}, set(NETWORK_KEYS), "a new path setting belongs into config_edit.NETWORK_KEYS")
+        self.assertEqual(marked - {"port", "web-port", "network-control"}, set(NETWORK_KEYS), "a new path setting belongs into config_edit.NETWORK_KEYS")
 
 
 class Config(unittest.TestCase):

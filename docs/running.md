@@ -20,8 +20,8 @@ if it comes back in time, and end with an error if not.
 On Windows or Linux send `POST /pause` with `{"unload":true}`. New inference and load requests receive 503.
 Check `unload` even on HTTP 200. A `busy` value means previously admitted work may still use GPU resources.
 Wait for outstanding requests to drain and retry until `unloaded` or `not loaded`. Remain paused throughout
-external GPU use. Send `POST /wake` with `{}` to resume admission. Weights reload on demand. Without an API key every device
-that reaches the server can send these.
+external GPU use. Send `POST /wake` with `{}` to resume admission. Weights reload on demand. Without an API key a program on another
+machine gets `403` for these: give the server a key, or [let other devices control it](console.md#letting-other-devices-control-the-server).
 Unloading discards live engine state.
 
 ## Concurrent requests
@@ -368,7 +368,7 @@ powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleM
 
 ### External GPU ownership: `POST /sleep` and `POST /wake`
 
-Send an empty JSON object (`{}`) to hold every loaded model (a model name sleeps one instead, below), with `Content-Type: application/json` and the configured API key. These controls use
+Send an empty JSON object (`{}`) to hold every loaded model (a model name sleeps one instead, below), with `Content-Type: application/json` and the configured API key. Without a key they answer [this computer only](console.md#letting-other-devices-control-the-server). These controls use
 same-origin/trusted-origin checks as `/load`. `/sleep` checkpoints the current model through the same Linux driver
 suspend path as idle sleep and stops its vision sidecar. `200 {"status": "asleep"}` confirms that both have released
 their VRAM. Its process, RAM and conversations remain. Repeated sleep/wake calls are idempotent.
@@ -416,7 +416,7 @@ the reserve and the answer lists each one's in `models`.
 
 With `--trace-ring`, the engine keeps its last seconds of trace events in RAM. `POST /v1/trace` with a JSON body (`{}`;
 like the other control routes it needs `Content-Type: application/json`, else `415`) asks for a dump and answers
-`200 {"path": FILE}` (for another device without a key, the file's name alone): the JSON file opens in [ui.perfetto.dev](https://ui.perfetto.dev).
+`200 {"path": FILE}` (for another device without a key, where [it may ask](console.md#letting-other-devices-control-the-server), the file's name alone): the JSON file opens in [ui.perfetto.dev](https://ui.perfetto.dev).
 
 ```bash
 curl -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8080/v1/trace

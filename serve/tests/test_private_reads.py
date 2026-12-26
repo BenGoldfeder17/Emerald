@@ -1,5 +1,5 @@
 """Without an API key only this computer reads what others wrote: the log, the last requests, the settings view. Other
-devices keep the chat, the figures and the controls; their live streams have places of their own; a page of another site
+devices keep the chat and the figures (the controls: test_network_control.py); their live streams have places of their own; a page of another site
 opens none of the page's data; and no error names a folder."""
 from __future__ import annotations
 
@@ -19,9 +19,8 @@ from serve.config_edit import ConfigEditor
 from serve.config_text import ConfigText
 from serve.engine.errors import EngineDied, EngineStartError, EngineStuck, GpuBusy
 from serve.frontend import Event, ToolCall
-from serve.handler_pages import CONFIG_ROUTES
 from serve.router import Router
-from serve.security import CONTROL_ROUTES, PRIVATE_PATHS, PRIVATE_READS
+from serve.security import PRIVATE_READS
 from serve.startup import FAILED, READY, Registry, Shared
 from serve.tests.test_startup import MSGS, service
 from serve.util.logbuf import LogBuffer
@@ -73,7 +72,7 @@ class Server(unittest.TestCase):
         self.shared.logs.add("srv", "a log line")
 
     def open(self, method, path, body=None, peer=None, **headers):
-        """The connection and its response, the headers read."""
+        """The connection and its response, the headers read. A header given as None is left out, the Host too."""
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         self.addCleanup(c.close)
         c.connect()
@@ -84,7 +83,11 @@ class Server(unittest.TestCase):
         if body is not None:
             data = json.dumps(body).encode()
             send = {"Content-Type": "application/json", **send}
-        c.request(method, path, data, {k: v for k, v in send.items() if v is not None})
+        c.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+        for k, v in {**send, **({"Content-Length": len(data)} if data is not None else {})}.items():
+            if v is not None:
+                c.putheader(k, v)
+        c.endheaders(data)
         return c, c.getresponse()
 
     def call(self, method, path, body=None, peer=None, **headers):
@@ -93,7 +96,7 @@ class Server(unittest.TestCase):
         try:
             if "event-stream" in (r.getheader("Content-Type") or "") and method == "GET":
                 return r.status, (r.readline() + r.readline()).decode()
-            return r.status, r.read().decode()
+            return r.status, r.read().decode(errors="replace")
         finally:
             c.close()
 
@@ -102,13 +105,9 @@ class Server(unittest.TestCase):
 
 
 class OtherDevices(Server):
-    def test_the_list_names_the_reading_routes_and_the_controls_stay_open(self):
-        """The controls are named too, so that one line closes them; as long as that is not decided they are open."""
+    def test_the_list_names_the_reading_routes(self):
+        """Every route and its side: test_network_control.py."""
         self.assertEqual(PRIVATE_READS, {p.split("?")[0].rstrip("/") for p in READS})
-        self.assertEqual(PRIVATE_PATHS, PRIVATE_READS)
-        own = set(CONFIG_ROUTES) | {"/api/salty/propose", "/api/salty/save"}         # their own rule: may_save
-        self.assertEqual(CONTROL_ROUTES, set(handler.OWN_PAGE_ROUTES) - own)
-        self.assertLess(PRIVATE_READS | CONTROL_ROUTES, handler.WEB_PATHS)
 
     def test_reading_from_another_device_without_a_key(self):
         self.start()
@@ -127,7 +126,7 @@ class OtherDevices(Server):
     def test_what_looks_like_another_device(self):
         """This computer under its network name, through a proxy that says so, and a request without a Host."""
         self.start()
-        for headers in ({"Host": LAN_HOST}, {"X_Forwarded_For": "8.8.8.8"}, {"Via": "1.1 proxy"}):
+        for headers in ({"Host": LAN_HOST}, {"Host": None}, {"X_Forwarded_For": "8.8.8.8"}, {"Via": "1.1 proxy"}):
             for path in READS:
                 with self.subTest(path=path, **headers):
                     self.assertEqual(self.call("GET", path, **headers)[0], 403)
@@ -184,20 +183,8 @@ class OtherDevices(Server):
         self.assertIn("ask_doctor_miller", self.call("GET", "/status")[1])
         self.assertEqual(self.call("GET", "/status", peer=PHONE)[0], 403)
 
-    def test_the_controls_answer_other_devices_as_before(self):
-        self.start()
-        bodies = {"/api/pricing": {"cost_input_per_million": 5}, "/v1/vram": {"reserve_mib": None}}
-        for path in sorted(CONTROL_ROUTES - {"/pause", "/wake"}) + ["/pause", "/wake"]:
-            with self.subTest(path=path):
-                code, text = self.call("POST", path, bodies.get(path, {}), PHONE)
-                self.assertNotIn(code, (401, 403, 404), text)
-        self.assertEqual(self.call("POST", "/pause", {}, PHONE), (200, '{"status": "paused"}'))
-        self.assertEqual(self.chat()[0], 503)
-        self.assertEqual(self.call("POST", "/wake", {}, PHONE)[0], 200)
-        self.assertEqual(self.chat()[0], 200)
-
     def test_a_folder_stays_out_of_an_answer_to_another_device(self):
-        self.start()
+        self.start(network_control=True)                    # the two controls whose answer names a file
         self.svc.engine.model_path = FOLDER + "\\a.basalt"
         self.assertNotIn("model_path", json.loads(self.call("GET", "/props", peer=PHONE)[1]))
         self.assertEqual(json.loads(self.call("GET", "/props")[1])["model_path"], FOLDER + "\\a.basalt")

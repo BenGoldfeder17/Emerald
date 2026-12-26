@@ -16,7 +16,7 @@ class UIState:
         self.own_clients = threading.BoundedSemaphore(MAX_STREAMS)      # other devices cannot take these
         self.version = 0
         self.frame = None
-        self.edit_frame = None                          # the same for a client that may edit the config: with config_restart
+        self.edit_frame = None                          # for a client that may edit the config: with config_restart, never `controls`
         self.worker = None
 
     def start(self):
@@ -50,8 +50,11 @@ class UIState:
                     data = self.router.metrics(self.router.shown(), include_slots=True, combined=True) if self.router.services \
                         else self.router.starting_frame()
                     pack = lambda d: b"event: state\ndata: " + json_bytes(d) + b"\n\n"
-                    frame, config = pack(data), getattr(getattr(self.router, "shared", None), "config_text", None)
-                    edit_frame = pack({**data, "config_restart": True}) if config is not None and config.pending() else frame
+                    shared = getattr(self.router, "shared", None)
+                    config = getattr(shared, "config_text", None)
+                    edit_frame = pack({**data, "config_restart": True} if config is not None and config.pending() else data)
+                    # the other clients are devices without a key (`edits` below), so security.may_control is the setting alone
+                    frame = pack({**data, "controls": False} if shared is not None and not shared.network_control else data)
                     with self.cv:
                         self.frame, self.edit_frame = frame, edit_frame
                         self.version += 1
@@ -76,7 +79,8 @@ class UIState:
 
 def stream_state(handler, state, edits: bool = False):
     """`edits`: this client may change the config file (this computer or the key's holder). It hears that the file waits for a
-    restart, and its stream has a place among its own kind."""
+    restart, and its stream has a place among its own kind. Any other one hears `controls: false` where the controls refuse it,
+    so that its page offers none."""
     places = state.own_clients if edits else state.clients
     if not places.acquire(blocking=False):
         handler._json(503, {"error": {"message": f"Too many UI streams (maximum {MAX_STREAMS})"}})

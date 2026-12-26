@@ -277,6 +277,7 @@ assert.match(chatProposalText({ ...prop, pack: { gib: 3, cards: [] } }), /The mo
 assert.match(chatLiveState("S", { command_line: [], cards: [{ index: 0, name: "RTX 5090", gib: 32 }, { index: 1, name: "RTX 5060 Ti", gib: null }] }),
   /^S\n\nCards a gpu setting can name, used or not: 0 RTX 5090 \(32 GiB\), 1 RTX 5060 Ti\n/);
 assert.match(SALTY_PROMPT, /API key: only on the command line, with --api-key or --api-key-file, never in the config file\. host, .* in the config file under "server", or on the command line/);
+assert.match(SALTY_PROMPT, /network-control .*suggest_config can change it/);      // the server takes it from his card (test_network_control.py)
 // the loop keeps the card beside the tool's text, and only the text is sent
 lp = await run(i => i ? { finish: "stop", text: "ok" } : { finish: "tool_calls", calls: [call("c1", "suggest_config", {})] }, { result: { content: "told", card: { p: prop, state: "open" } } });
 assert.equal(lp.msgs[2].content, "told"); assert.equal(lp.msgs[2].card.state, "open");

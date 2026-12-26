@@ -318,26 +318,55 @@ def may_edit(client_address, headers, api_key: str) -> bool:
 
 # What shows the log, the texts of the last requests or the settings: without an API key only this machine reads them.
 PRIVATE_READS = frozenset({"/api/monitor", "/status", "/api/logs", "/api/logs/stream", "/api/salty/config"})
-# What controls the server or changes its figures. Without a key these answer every device that reaches the server. Whether they
-# should is a decision of its own; `PRIVATE_PATHS = PRIVATE_READS | CONTROL_ROUTES` would close them in the same way.
+# What controls the server or changes its figures: without an API key only this machine, and other devices too with
+# `network-control` (may_control). Every route and its side stand in serve/tests/test_network_control.py.
 CONTROL_ROUTES = frozenset({
     "/load", "/unload", "/v1/load", "/v1/unload", "/models/load", "/models/unload", "/sleep", "/wake", "/pause", "/v1/vram", "/v1/trace",
     "/v1/cache/clear", "/api/monitor/clear", "/api/pricing", "/api/totals-reset",
 })
-PRIVATE_PATHS = PRIVATE_READS
 # The data behind the page. A browser fetches any address for any site's page; that page cannot read the answer, but it would
 # hold one of the few places of a live stream. The page itself is not here: a link to it works from anywhere.
 OWN_PAGE_READS = PRIVATE_READS | {"/api/state/stream", "/api/docs/search", "/api/docs/read"}
 PRIVATE_REFUSED = ("without an API key this can be used only on the computer the server runs on, opened as localhost or "
                    "127.0.0.1; for other devices start the server with an API key (--api-key or --api-key-file)")
+CONTROL_REFUSED = ("other devices can use the models but not control this server: without an API key only the computer it runs on, opened as "
+                   "localhost or 127.0.0.1, may load, unload, pause, clear or change prices. To let other devices do it, set "
+                   "\"network-control\": true under \"server\" in the config file and restart the server, or start it with an API key "
+                   "(--api-key or --api-key-file)")
 OTHER_SITE_REFUSED = "a page of another site may not use this without an API key"
 
 
-def refusal(path: str, client_address, headers) -> str:
+def may_control(client_address, headers, api_key: str, network_control: bool) -> bool:
+    """Whether a client that passed the API key check may use CONTROL_ROUTES: whoever has the key and, where there is none, this
+    machine; `network_control` (the setting) opens them to every device that reaches the server, and opens nothing else."""
+    return network_control or may_edit(client_address, headers, api_key)
+
+
+def exposed_text(network_control: bool, host: str, web_host: str | None = None) -> str:
+    """The start's warning for a server that other devices reach without a key: one line, with what they can do. `host` is where
+    the models' APIs listen, `web_host` where the page and the controls do when they have a port of their own (--web-port)."""
+    text = "no api key, open to the network (--api-key KEY): other devices can " + (
+        "use the models and see the figures" if exposed_without_key(host, "") else "see the figures")
+    page, option = (host, "--host") if web_host is None else (web_host, "--web-host")
+    if not exposed_without_key(page, ""):
+        return text + ", not control the server"        # in both positions: the port of the controls answers this computer only
+    if network_control:
+        return text + ", and also control the server: load, unload, pause, clear (--no-network-control stops that)"
+    bound = page.strip("[]").lower()
+    if bound in ("", "0.0.0.0", "::", "localhost") or loopback_peer(bound):
+        return text + ", not control the server (--network-control lets them)"
+    # one network address: nothing answers at localhost, and this computer's own page comes from that address (_elsewhere)
+    return text + (f", not control the server, and this computer cannot either: the page answers only at {page} "
+                   f"({option} 0.0.0.0 lets this computer, --network-control every device)")
+
+
+def refusal(path: str, client_address, headers, network_control: bool = False) -> str:
     """Why a server without an API key does not answer this request for `path`; "" when it does."""
     if path in OWN_PAGE_READS and any(v.strip().lower() not in ("same-origin", "none") for v in headers.get_all("Sec-Fetch-Site") or []):
         return OTHER_SITE_REFUSED
-    return PRIVATE_REFUSED if path in PRIVATE_PATHS and not may_edit(client_address, headers, "") else ""
+    if path in CONTROL_ROUTES and not may_control(client_address, headers, "", network_control):
+        return CONTROL_REFUSED
+    return PRIVATE_REFUSED if path in PRIVATE_READS and not may_edit(client_address, headers, "") else ""
 
 
 def may_save(client_address, headers, api_key: str) -> bool:
