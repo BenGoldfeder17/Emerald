@@ -312,7 +312,7 @@ function Save-HelperFile($Helper, $File) {
     $hash = @{}
     try { Get-Download "$($script:HubUrl)/$($Helper.Repo)/resolve/$($Helper.Revision)/$($File.Name)" $dest $File.Size -KeepPart -HashOut $hash }
     catch {
-        if ($script:ProxyRefused -or $script:CertRefused) { throw }
+        if ($script:ProxyRefused -or $script:CertRefused -or $script:PageAnswered) { throw }
         if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt 0) { throw "its download was cut off ($($_.Exception.Message)); what arrived is kept" }
         Say-Warn "direct download failed ($($_.Exception.Message)); trying huggingface_hub"
         if ((Save-FromHub $Helper.Repo $File.Name $Helper.Revision $part) -ne 0) {

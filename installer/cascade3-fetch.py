@@ -63,6 +63,14 @@ PROXY_REFUSED = ("the proxy refused the sign-in (HTTP 407). Set the variable HTT
 NOT_TRUSTED = ("this computer does not trust the certificate that the server answered with. A company network or a security program "
                "that opens encrypted connections has to have its own certificate installed in Windows. Ask whoever runs it, or "
                "use another network, and run this again. A wrong date on this computer has the same effect.")
+PAGE_ANSWERED = ("a page of the network answered instead of the file ({}). Open any page in your browser, sign in, and run this again. "
+                 "When no sign-in page appears, the network may block the address: use another one. What arrived is kept.")
+OTHER_ANSWERED = ("the server sent something else than the expected file ({}). The file may have been replaced there: look for a newer "
+                  "Emerald. Or the network answers in its place: open any page in your browser, and if you have to sign in there, do "
+                  "so and run this again. What arrived is kept.")
+# What curl says about the answer after its own messages: the server's code, the proxy's to the request for a tunnel, the length,
+# the place in the file and the kind of what came.
+ANSWER = "<%{http_code}><%{http_connect}><%header{content-length}><%header{content-range}><%{content_type}>"
 
 
 class Stop(Exception):
@@ -110,8 +118,8 @@ def revision_files(repo: str, revision: str, folder: pathlib.Path) -> list[dict]
     try:
         try:
             tree = read_json(url)
-        except OSError as e:                # a 403 is asked once more, as for a file
-            if not re.search(r"(?<![\w-])403(?![\w-])", str(e)):
+        except OSError as e:                # a 403 or 511 is asked once more, as for a file
+            if not re.search(r"(?<![\w-])(403|511)(?![\w-])", str(e)):
                 raise
             say(f"the file list was refused ({e}); asking once more")
             time.sleep(RETRY_SECONDS)
@@ -136,6 +144,10 @@ def revision_files(repo: str, revision: str, folder: pathlib.Path) -> list[dict]
             raise Stop(3, PROXY_REFUSED) from None
         if isinstance(getattr(e, "reason", e), ssl.SSLCertVerificationError):
             raise Stop(3, NOT_TRUSTED) from None
+        if re.search(r"(?<![\w-])511(?![\w-])", str(e)):      # Network Authentication Required: the status made for sign-in pages
+            raise Stop(3, PAGE_ANSWERED.format("HTTP 511")) from None
+        if isinstance(e, json.JSONDecodeError):
+            raise Stop(3, PAGE_ANSWERED.format("no file list")) from None
         raise Stop(3, f"the file list of {repo} at {revision[:12]} could not be read from {ENDPOINT} ({e}). "
                       "Check the connection and run this again.") from None
     names = [f["path"] for f in files]
@@ -263,6 +275,39 @@ def size_of(path: pathlib.Path) -> int:
         return 0
 
 
+def came(length: str, kind: str) -> str:
+    """What an answer says that it is, for a message."""
+    return (kind.split(";")[0].strip() or "something without a type") + (f", {length} bytes" if length else "")
+
+
+def is_page(what: str) -> bool:
+    """Whether to call it a page of the network: what comes as text. Anything else is only not the expected file."""
+    return re.match(r"text/|application/([a-z.+-]*\+)?(xhtml|json|xml)\b|HTTP 511", what, re.IGNORECASE) is not None
+
+
+def is_text(path: pathlib.Path) -> bool:
+    """Whether a file begins as plain text. No shard does: its first 8 bytes are a number."""
+    with open(path, "rb") as s:
+        head = s.read(1024)
+    return bool(head) and not re.search(rb"[\x00-\x08\x0e-\x1a\x1c-\x1f]", head)
+
+
+def wrong_answer(code: str, length: str, place: str, kind: str, pos: int, size: int) -> str:
+    """What came, in words, when an answer with a status of success is not the file from `pos` on: a sign-in or block page of the
+    network, say. A 200 with the whole file instead of its rest is right. "" for the file, and when nothing tells: a whole
+    file without its length, which `fetch` judges by its bytes."""
+    if code not in ("200", "206"):
+        return ""
+    html = kind.lower().startswith(("text/html", "application/xhtml"))
+    if code == "206" and (m := re.fullmatch(r"\s*bytes\s+(\d+)-\d+/(\d+|\*)\s*", place)):
+        wrong = int(m[1]) != pos or m[2] not in (str(size), "*")
+    elif length.strip().isdigit():
+        wrong = int(length) != (size - pos if code == "206" else size)
+    else:
+        wrong = html or code == "206"               # a part that says neither its place nor its length
+    return came(length, kind) if wrong else ""
+
+
 def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress, hasher_factory=None) -> str | None:
     """The bytes of one file into `part`, going on from the ones an earlier run left there. When starting from byte 0
     with `hasher_factory`, hashes bytes in flight and returns the hex digest so `check()` need not re-read the file from
@@ -275,6 +320,7 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
     failures, best, whole, proxy = 0, size_of(part), False, proxy_environment(url)
     h = hasher_factory() if hasher_factory is not None and best == 0 else None
     hashed, refused = 0, 0
+    again = False                                   # the next request is for the whole file, whose bytes up to `pos` are here
     while (pos := size_of(part)) < size:
         if pos != hashed:
             h = None
@@ -283,12 +329,22 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
         # file's hash is checked). The bytes come through a pipe: when this process is ended, curl ends too, and no other
         # program writes the file.
         cmd = [curl, "-q", "--fail", "--location", "--silent", "--show-error", "--connect-timeout", "30", "--speed-limit", "1000",
-               "--speed-time", "60", "--ssl-revoke-best-effort", "--continue-at", str(pos), "--output", "-",
-               "--write-out", "%{stderr}<%{http_code}><%{http_connect}>", url]
-        full = None
+               "--speed-time", "60", "--ssl-revoke-best-effort", "--continue-at", str(0 if again else pos), "--output", "-",
+               "--write-out", "%{stderr}" + ANSWER, url]
+        full, skip, other = None, pos if again else 0, False        # other: it does not begin like what is here
         with open(part, "ab", buffering=0) as out, subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=proxy) as p:
             try:
-                while b := memoryview(p.stdout.read(CHUNK)):
+                if skip:
+                    first = p.stdout.read(min(skip, CHUNK))
+                    with open(part, "rb") as s:
+                        other = s.read(len(first)) != first
+                    if other and len(first) == min(skip, CHUNK):    # a shorter one has ended, and curl says what it was
+                        p.kill()
+                    skip -= len(first)
+                while not other and (b := memoryview(p.stdout.read(min(skip, CHUNK) or CHUNK))):
+                    if skip:
+                        skip -= len(b)
+                        continue
                     progress.add(len(b))
                     if h is not None:
                         h.update(b)
@@ -303,21 +359,46 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
                 p.kill()
                 raise
             why = p.stderr.read().decode("utf-8", "replace")
-        status = re.search(r"<(\d+)><(\d+)>", why)      # the server's answer, and the proxy's to the request for a tunnel
-        why = re.sub(r"<\d+>", "", why).strip()
+        status = re.search(r"<(\d+)><(\d+)><(.*?)><(.*?)><(.*?)>", why)      # ANSWER
+        why = (why[:status.start()] + why[status.end():] if status else why).strip()
         end = size_of(part)
-        if status and "407" in status.groups():
+        page = wrong_answer(status[1], status[3], status[4], status[5], pos, size) if status else ""
+        open_end = bool(status) and status[1] == "200" and not status[3].strip()          # a whole file without its length, or a page
+        if other:
+            page = page or (came(status[3], status[5]) if status else "something else than what is here")
+        elif open_end and not pos and end and not page:
+            if is_text(part) if name.endswith(".safetensors") else p.returncode == 0 and end != size:
+                page = came("", status[5])
+        if status and "511" in status.groups()[:2]:             # Network Authentication Required: the status made for sign-in pages
+            page = "HTTP 511"
+        if page and end > pos:                      # its bytes go again (when the rest was asked for and the whole came, curl wrote none)
+            os.truncate(part, pos)
+            progress.add(pos - end)
+            if pos == 0:
+                h, hashed = hasher_factory() if hasher_factory is not None else None, 0
+        if status and "407" in status.groups()[:2]:
             raise Stop(3, f"{name}: {PROXY_REFUSED}")
         if p.returncode == 60:
             raise Stop(3, f"{name}: {NOT_TRUSTED}")
+        if p.returncode == 33 and open_end and not page:
+            say(f"  {name}: the whole file comes again; going on behind the {gb(pos)} that are here")
+            again = whole = True                    # refused stays as it is: a page answers the same way
+            continue
+        again = False
         # A 403, from the server or from a proxy asked for a tunnel, may be a signed address that ran out or a passing
-        # refusal: asked once more, as install.ps1 does for its downloads. Two in a row end it.
-        refused = refused + 1 if status and "403" in status.groups() else 0
+        # refusal: asked once more, as install.ps1 does for its downloads. Two in a row end it. So it is with a page.
+        refused = refused + 1 if page or (status and "403" in status.groups()[:2]) else 0
+        if page and refused >= 2:
+            if not size_of(part):
+                part.unlink(missing_ok=True)
+            raise Stop(3, f"{name}: {(PAGE_ANSWERED if is_page(page) else OTHER_ANSWERED).format(page)}" + (
+                f" If it is the same over another network, what is here may be damaged: delete {part} and run this again." if other else ""))
         if refused >= 2 or (status and status[1] in ("401", "404", "410")):
             raise Stop(3, f"{name}: the server refused it (HTTP {403 if refused else status[1]}). What is here is kept; "
                           "run this again to go on from there.")
         if refused:
-            say(f"  {name}: refused (HTTP 403); asking once more")
+            what = f"{'a page of the network' if is_page(page) else 'something else'} answered instead of the file ({page})"
+            say(f"  {name}: {what if page else 'refused (HTTP 403)'}; asking once more")
             time.sleep(RETRY_SECONDS)
             continue
         if full or shutil.disk_usage(part.parent).free < 2 * CHUNK:
@@ -337,7 +418,8 @@ def fetch(curl: str, url: str, part: pathlib.Path, size: int, progress: Progress
                               + ("The server, or a proxy before it, does not send a file from the middle, so each cut-off starts "
                                  "it again." if whole else "What is here is kept; run this again to go on from there.")
                               + " Behind a proxy that Windows does not know, set the HTTPS_PROXY variable first.")
-            time.sleep(min(60.0, RETRY_SECONDS * 2 ** failures))
+            if failures:                            # one that brought new bytes is followed by the next at once
+                time.sleep(min(60.0, RETRY_SECONDS * 2 ** failures))
     return h.hexdigest() if h is not None and hashed == size and size_of(part) == size else None
 
 

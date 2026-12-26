@@ -18,9 +18,11 @@ function With-Proxy([string]$SignIn, [scriptblock]$Body, [string]$Name = "", [st
     $http = $(if ($Inspect) { "https" } else { "http" })
     $p = Start-Process -FilePath (Join-Path $script:root ".venv\Scripts\python.exe") -ArgumentList $a -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $logs "proxy.err")
     $file = Join-Path $script:root "installer\install.ps1"; $was = [IO.File]::ReadAllText($file)
+    $cublas = Join-Path $script:root "installer\install-cublas.ps1"; $cublasWas = [IO.File]::ReadAllText($cublas)
     $aside = Join-Path $Work "cublas-aside"
     try {
-        [IO.File]::WriteAllText($file, $was.Replace("http://127.0.0.1:$StubPort", "${http}://hub.test:$StubPort").Replace("https://developer.download.nvidia.com/compute/cuda/redist/", "${http}://nvidia.test:$StubPort/"))
+        [IO.File]::WriteAllText($file, $was.Replace("http://127.0.0.1:$StubPort", "${http}://hub.test:$StubPort"))
+        [IO.File]::WriteAllText($cublas, $cublasWas.Replace("https://developer.download.nvidia.com/compute/cuda/redist/", "${http}://nvidia.test:$StubPort/"))
         if ($NoCublas) {
             New-Item -ItemType Directory -Force $aside | Out-Null
             Get-ChildItem -LiteralPath (Join-Path $script:root "bin") -Filter "cublas*.dll" | Move-Item -Destination $aside -Force
@@ -34,7 +36,7 @@ function With-Proxy([string]$SignIn, [scriptblock]$Body, [string]$Name = "", [st
         & $Body
     } finally {
         & taskkill.exe /PID $p.Id /T /F | Out-Null
-        [IO.File]::WriteAllText($file, $was)
+        [IO.File]::WriteAllText($file, $was); [IO.File]::WriteAllText($cublas, $cublasWas)
         if (Test-Path -LiteralPath $aside) { Get-ChildItem -LiteralPath $aside | Move-Item -Destination (Join-Path $script:root "bin") -Force }
     }
 }

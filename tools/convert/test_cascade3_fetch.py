@@ -44,11 +44,45 @@ out.write_text("".join(f"{n} {hashlib.sha256((ck / n).read_bytes()).hexdigest()}
 class Hub(http.server.BaseHTTPRequestHandler):
     """`files`: name -> bytes. `cut`: name -> how many bytes to send before the connection is closed, once for each entry
     of the list. `refuse`: name (or "list") -> the answers to its next requests, a code to refuse with or None to serve.
-    `ranges`: whether parts of a file are served."""
+    `ranges`: whether parts of a file are served. `wrong`: name (or "list") -> what answers its next requests instead of the
+    file, with a status of success: "page", a web page as a network's sign-in page; "page-open", the same without its length;
+    "bare", one without any header; "plain", one that is named text/plain, without its length; "binary", something else than the
+    file, without its length; "other", a part of a file of another size; "start" and "total", a part of the right length that says
+    it is from another place, or of a file of another size; "open", the file without its length; "moved", a page that sends on to the file,
+    as the hub does for large ones; None, the file."""
     protocol_version = "HTTP/1.1"
 
     def log_message(self, *a):
         pass
+
+    def instead(self, kind, b, m):
+        page = b"<html><body>Sign in to this network</body></html>"
+        if kind == "moved":
+            self.send_response(302)
+            self.send_header("Location", self.path)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Range", "bytes 1-2/3")
+            self.send_header("Content-Length", str(len(page)))
+            self.end_headers()
+            return self.wfile.write(page)
+        if kind == "other":
+            start = int(m[1]) if m else 0
+            return self.reply(206, b"next", None, f"bytes {start}-{start + 3}/{start + 4}")
+        if kind in ("start", "total"):
+            start, more = int(m[1]) if m else 0, 7 if kind == "total" else 0
+            return self.reply(206, b"\0" * (len(b) - start), None, f"bytes {start + 7 - more}-{len(b) - 1}/{len(b) + more}")
+        if kind == "bare":
+            self.close_connection = True
+            return self.wfile.write(b"HTTP/1.0 200 OK\r\n\r\n" + page)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8" if kind.startswith("page") else
+                         "text/plain" if kind == "plain" else "application/octet-stream")
+        if kind == "page":
+            self.send_header("Content-Length", str(len(page)))
+        else:
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(b if kind == "open" else b"\0\1\2\3" * 2_000_000 if kind == "binary" else page)
 
     def do_GET(self):
         s = self.server
@@ -59,6 +93,8 @@ class Hub(http.server.BaseHTTPRequestHandler):
                 return self.send_error(503)
             if code := (s.refuse.get("list") or [None]).pop(0):
                 return self.send_error(code)
+            if kind := (s.wrong.get("list") or [None]).pop(0):
+                return self.instead(kind, b"", None)
             tree = [{"type": "directory", "path": "scripts", "size": 0, "oid": "0"},
                     {"type": "file", "path": "scripts/x.json", "size": 3, "oid": "0"},
                     {"type": "file", "path": "safety.md", "size": 3, "oid": "0"}]
@@ -75,6 +111,8 @@ class Hub(http.server.BaseHTTPRequestHandler):
             return self.send_error(code)
         b, start = s.files[name], 0
         m = re.fullmatch(r"bytes=(\d+)-", self.headers.get("Range") or "")
+        if kind := (s.wrong.get(name) or [None]).pop(0):
+            return self.instead(kind, b, m)
         if m and s.ranges:
             start = int(m[1])
         cut = s.cut.get(name)
@@ -111,6 +149,7 @@ class Cascade3FetchTest(unittest.TestCase):
         self.hub = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hub)
         self.hub.files, self.hub.listed = dict(files), dict(files)
         self.hub.cut, self.hub.refuse, self.hub.asked, self.hub.ranges, self.hub.down = {}, {}, [], True, False
+        self.hub.wrong = {}
         threading.Thread(target=self.hub.serve_forever, daemon=True).start()
         self.addCleanup(self.hub.server_close)
         self.addCleanup(self.hub.shutdown)
@@ -202,6 +241,109 @@ class Cascade3FetchTest(unittest.TestCase):
         code, _, err = self.run_it()
         self.assertEqual(code, 3, err)
         self.assertLess(len(self.asked_for(SHARDS[1])), 12)
+
+    def test_a_page_of_the_network_keeps_what_arrived(self):
+        """A sign-in page with a status of success, for a file that is partly here: asked once more, then it stops."""
+        part = self.folder / (SHARDS[1] + ".part")
+        self.hub.handle_error = lambda *a: None         # curl ends a connection whose answer does not begin where it asked
+        for kind in "page", "page-open", "other", "start", "total":
+            with self.subTest(kind=kind):
+                self.hub.cut = {SHARDS[1]: [300_000]}
+                self.hub.wrong = {SHARDS[1]: [None, kind, kind]}
+                self.hub.asked.clear()
+                code, _, err = self.run_it()
+                self.assertEqual(code, 3, err)
+                self.assertIn("a page of the network answered" if kind.startswith("page") else "something else than the expected file", err)
+                self.assertIn("run this again", err)
+                self.assertEqual(self.asked_for(SHARDS[1]), [None, "bytes=300000-", "bytes=300000-"])
+                self.assertEqual(part.read_bytes(), self.hub.files[SHARDS[1]][:300_000])
+                self.assertEqual(self.run_it()[0], 0)
+                self.assertEqual(self.pack.read_text(), self.expected_pack())
+                self.pack.unlink()
+
+    def test_a_page_that_does_not_say_what_it_is_keeps_what_arrived(self):
+        """Without a length or a name nothing but its bytes tells it from the file: the whole answer is asked for, and it has to
+        begin like what is here."""
+        part = self.folder / (SHARDS[1] + ".part")
+        self.hub.handle_error = lambda *a: None
+        for kind in "bare", "plain", "binary":
+            with self.subTest(kind=kind):
+                self.hub.cut = {SHARDS[1]: [300_000]}
+                self.hub.wrong = {SHARDS[1]: [None] + [kind] * 4}
+                self.hub.asked.clear()
+                with mock.patch.object(F, "CHUNK", 100_000):
+                    code, _, err = self.run_it()
+                self.assertEqual(code, 3, err)
+                self.assertIn("a page of the network answered" if kind == "plain" else "something else than the expected file", err)
+                self.assertIn(f"delete {part}", err)
+                self.assertEqual(self.asked_for(SHARDS[1]), [None, "bytes=300000-", None, "bytes=300000-", None])
+                self.assertEqual(part.read_bytes(), self.hub.files[SHARDS[1]][:300_000])
+                self.assertEqual(self.run_it()[0], 0)
+                self.assertEqual(self.pack.read_text(), self.expected_pack())
+                self.pack.unlink()
+
+    def test_the_status_for_sign_in_pages_is_a_page(self):
+        """HTTP 511, Network Authentication Required."""
+        self.hub.refuse = {"list": [511], SHARDS[1]: [None, 511, None, 511, 511]}
+        self.hub.cut = {SHARDS[1]: [300_000, 100_000]}
+        code, _, err = self.run_it()
+        self.assertEqual(code, 3)
+        self.assertIn("a page of the network answered", err)
+        self.assertEqual(len(self.asked_for(SHARDS[1])), 5)
+        self.assertEqual((self.folder / (SHARDS[1] + ".part")).stat().st_size, 400_000)
+        (self.folder / F.LISTING).unlink()
+        self.hub.refuse = {"list": [511, 511]}
+        code, _, err = self.run_it()
+        self.assertEqual(code, 3)
+        self.assertIn("a page of the network answered", err)
+
+    def test_the_whole_file_without_its_length_goes_on_behind_what_is_here(self):
+        self.hub.handle_error = lambda *a: None
+        self.hub.cut = {SHARDS[1]: [300_000, 100_000]}
+        self.hub.wrong = {SHARDS[1]: [None, "open", "bare", None, "open", "open"]}      # a page in between, then the file
+        with mock.patch.object(F, "CHUNK", 70_000), mock.patch.object(F, "hash_file", side_effect=AssertionError("read again")):
+            code, out, err = self.run_it()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.asked_for(SHARDS[1]), [None, "bytes=300000-", None, "bytes=300000-", "bytes=400000-", None])
+        self.assertIn("something else answered instead of the file", out)
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+
+    def test_a_page_before_the_first_byte_does_not_get_into_the_file(self):
+        self.hub.handle_error = lambda *a: None         # curl ends a connection whose answer does not begin where it asked
+        for kind in "page", "page-open", "other", "bare", "plain":
+            with self.subTest(kind=kind):
+                self.hub.wrong = {SHARDS[0]: [kind], SHARDS[1]: [None, kind], F.REQUIRED[0]: [kind]}
+                self.hub.cut = {SHARDS[1]: [300_000]}
+                with mock.patch.object(F, "hash_file", side_effect=AssertionError("read again")) if kind != "other" else \
+                        contextlib.nullcontext():
+                    code, out, err = self.run_it()
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn("something else answered" if kind in ("other", "bare") else "a page of the network", out)
+                self.assertEqual(self.pack.read_text(), self.expected_pack())
+                self.pack.unlink()
+        self.hub.wrong = {SHARDS[0]: ["page", "page"]}
+        self.assertEqual(self.run_it()[0], 3)
+        self.assertFalse((self.folder / (SHARDS[0] + ".part")).exists())
+
+    def test_a_file_without_its_length_is_no_page(self):
+        self.hub.handle_error = lambda *a: None         # curl ends a connection whose answer does not begin where it asked
+        self.hub.wrong = {SHARDS[0]: ["open"], SHARDS[1]: [None, "open"], SHARDS[2]: ["moved", "open"]}
+        self.hub.cut = {SHARDS[1]: [300_000]}
+        code, _, err = self.run_it()
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.pack.read_text(), self.expected_pack())
+
+    def test_a_page_instead_of_the_file_list(self):
+        self.hub.wrong = {"list": ["page"]}
+        code, _, err = self.run_it()
+        self.assertEqual(code, 3)
+        self.assertIn("a page of the network answered", err)
+
+    def test_no_pause_after_a_connection_that_brought_something(self):
+        self.hub.cut = {SHARDS[1]: [100_000, 100_000, 0, 0, 100_000]}
+        with mock.patch.object(F.time, "sleep") as sleep:
+            self.assertEqual(self.run_it()[0], 0)
+        self.assertEqual([round(c.args[0], 3) for c in sleep.call_args_list], [0.02, 0.04])
 
     def test_the_proxy_windows_is_set_to_use(self):
         proxy = {"http": f"http://127.0.0.1:{self.hub.server_port}"}

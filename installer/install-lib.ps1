@@ -9,6 +9,7 @@ function Test-Hub {
     $want = @($script:ModelCatalog | Where-Object { $_.Kind -eq "pack" } | ForEach-Object { @{ Name = $_.Key; Url = "https://huggingface.co/$($_.Repo)/resolve/$($_.Revision)/$($_.FileName)"; Size = $_.Size } })
     foreach ($m in $script:ModelCatalog) { if ($m.Helper -ne $null) { foreach ($f in $m.Helper.Files) { $want += @{ Name = "$($m.Key), helper model"; Url = "$($script:HubUrl)/$($m.Helper.Repo)/resolve/$($m.Helper.Revision)/$($f.Name)"; Size = $f.Size } } } }
     $want += @{ Name = "FFmpeg (-WithVideo)"; Url = $script:FFmpeg.Url; Size = $script:FFmpeg.Size }
+    $want += @{ Name = "cuBLAS, NVIDIA's package on PyPI"; Url = $script:CublasWheel.Url; Size = $script:CublasWheel.Size }
     $bad = 0
     foreach ($w in $want) {
         Say-Do "checking $($w.Url)"

@@ -76,6 +76,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { Write-Host
 . (Join-Path $PSScriptRoot "install-cache.ps1")
 . (Join-Path $PSScriptRoot "install-resume.ps1")
 . (Join-Path $PSScriptRoot "install-shortcuts.ps1")
+. (Join-Path $PSScriptRoot "install-cublas.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -94,12 +95,6 @@ $generatedPath = Join-Path $script:StateDir "basalt_config.generated.json"
 $uvVersion = "0.13.8"
 $uvUrl = "https://github.com/astral-sh/uv/releases/download/$uvVersion/uv-aarch64-pc-windows-msvc.zip"
 $uvSha = "59e6d919bed1f72035e622a7c930058f08a8931c4c78ceaf9f56e7fb74dd2c48"
-
-# Pinned cuBLAS archive SHA-256 for CUDA 13.4.2 (libcublas 13.8.0.4 windows-arm64), checked alongside NVIDIA's manifest.
-$redistBase = "https://developer.download.nvidia.com/compute/cuda/redist/"
-$pinnedCublasSha = @{
-    "13.4.2" = "ec79698528f64361a370d1b0254a927e369b57525831fadcb2cdb7732d8ab621"
-}
 
 Write-Host ""
 Write-Host "Emerald installer" -ForegroundColor Green
@@ -515,51 +510,8 @@ if ($fatal) {
 
 Save-Begun $PSBoundParameters      # install-resume.ps1: a run that is cut off from here on can go on with these choices
 
-# ---------------------------------------------------------------- 2. cuBLAS
-Write-Host ""
-Write-Host "Step 2: NVIDIA cuBLAS libraries" -ForegroundColor Cyan
-$dlls = @("cublas64_13.dll", "cublasLt64_13.dll")
-$missing = @($dlls | Where-Object { -not (Test-Path -LiteralPath (Join-Path $bin $_)) -or ((Get-Item -LiteralPath (Join-Path $bin $_)).Length -lt 1MB) })
-if ($missing.Count -eq 0) { Say-Ok "already done: both DLLs are in bin\" }
-else {
-    Say-Do ("missing: " + ($missing -join ", "))
-    if ($DryRun) { Say-Dry "read ${redistBase}redistrib_$CublasVersion.json, download the libcublas windows-arm64 archive (~150 MB), verify SHA-256, copy $($dlls -join ' and ') into bin\" }
-    else {
-        $m = Get-WebJson "${redistBase}redistrib_$CublasVersion.json" (Join-Path $dlDir "redistrib.json")
-        $e = $m.libcublas.'windows-arm64'
-        if ($e -eq $null) { throw "the NVIDIA manifest has no libcublas windows-arm64 entry" }
-        $expectedSha = $e.sha256
-        if ($pinnedCublasSha.ContainsKey($CublasVersion) -and ($expectedSha -ine $pinnedCublasSha[$CublasVersion])) {
-            throw "NVIDIA manifest SHA-256 ($expectedSha) does not match pinned SHA-256 for CUDA $CublasVersion ($($pinnedCublasSha[$CublasVersion]))."
-        }
-        Say-Do ("manifest redistrib_{0}.json: libcublas {1}, sha256 {2}" -f $CublasVersion, $m.libcublas.version, $expectedSha)
-        $zip = Join-Path $dlDir (Split-Path -Leaf $e.relative_path)
-        $okZip = $false
-        if (Test-Path -LiteralPath $zip) {
-            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ieq $expectedSha) { $okZip = $true; Say-Ok "archive already downloaded and verified" }
-            else { Remove-Item -LiteralPath $zip -Force }
-        }
-        if (-not $okZip) {
-            Say-Do ("downloading {0:N0} MB (resumes if cut off)" -f ([int64]$e.size / 1MB))
-            Save-Download ($redistBase + $e.relative_path) $zip ([int64]$e.size)
-            $h = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-            if ($h -ine $expectedSha) { Remove-Item -LiteralPath $zip -Force; throw "SHA-256 of the cuBLAS archive does not match expected value ($h). The file was deleted; run the installer again." }
-            Say-Ok "SHA-256 matches NVIDIA's manifest and pinned hash"
-        }
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $za = [IO.Compression.ZipFile]::OpenRead($zip)
-        try {
-            foreach ($d in $missing) {
-                $ent = $za.Entries | Where-Object { $_.Name -ieq $d -and $_.FullName -match 'arm64' } | Select-Object -First 1
-                if ($ent -eq $null) { $ent = $za.Entries | Where-Object { $_.Name -ieq $d } | Select-Object -First 1 }
-                if ($ent -eq $null) { throw "$d is not in the archive" }
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($ent, (Join-Path $bin $d), $true)
-                Say-Ok ("extracted {0} ({1:N0} MB)" -f $d, ($ent.Length / 1MB))
-            }
-        } finally { $za.Dispose() }
-        Remove-Item -LiteralPath $zip -Force
-    }
-}
+# ---------------------------------------------------------------- 2. cuBLAS, and FFmpeg
+Install-Cublas     # install-cublas.ps1
 Install-Video      # video.ps1
 
 # ---------------------------------------------------------------- 3. python
@@ -751,7 +703,7 @@ foreach ($item in $modelPlan) {
     $dlHash = @{}
     try { Get-Download ($url + $m.FileName) $dest $m.Size -KeepPart -HashOut $dlHash }
     catch {
-        if ($script:ProxyRefused -or $script:CertRefused) { Stop-Install $_.Exception.Message }
+        if ($script:ProxyRefused -or $script:CertRefused -or $script:PageAnswered) { Stop-Install $_.Exception.Message }
         # huggingface_hub starts the file from the beginning, so it only steps in when nothing arrived the plain way.
         if ((Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -gt 0) { Stop-Install "The download was cut off ($($_.Exception.Message)). What arrived is kept; run the installer again to go on." }
         Say-Warn "direct download failed ($($_.Exception.Message)); trying huggingface_hub"

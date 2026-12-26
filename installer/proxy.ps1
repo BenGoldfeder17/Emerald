@@ -17,6 +17,8 @@ $script:ProxyRoute = $null       # an Emerald.ProxyRoute when a proxy is in use
 $script:ProxyLooked = $false
 $script:ProxyRefused = $false    # a proxy did not let us in (HTTP 407)
 $script:CertRefused = $false     # a site answered with a certificate that is not trusted here
+$script:PageAnswered = $false    # something else than the file came with a status of success, twice
+$script:ReleasePage = "https://github.com/BenGoldfeder17/Emerald/releases"
 $script:ProxyCode = @'
 using System;
 using System.Collections.Generic;
@@ -383,7 +385,7 @@ function Get-ProxyRoute {
     $script:ProxyLooked = $true
     $windows = [Net.WebRequest]::DefaultWebProxy
     $used = [bool]($env:HTTPS_PROXY -or $env:HTTP_PROXY -or $env:ALL_PROXY)
-    foreach ($u in "https://developer.download.nvidia.com/", "https://github.com/", "https://pypi.org/", "https://huggingface.co/") {
+    foreach ($u in "https://files.pythonhosted.org/", "https://developer.download.nvidia.com/", "https://github.com/", "https://pypi.org/", "https://huggingface.co/") {
         if ($used -or $windows -eq $null) { break }
         try { $p = $windows.GetProxy([Uri]$u); $used = ($p -ne $null -and $p -ne [Uri]$u) } catch { }
     }
@@ -444,6 +446,50 @@ This computer does not trust the certificate that $(([Uri]$Url).Host) answered w
        (or see the settings of the security program), or install over another network. A wrong date has the same effect: this
        computer's says $((Get-Date).ToString("yyyy-MM-dd")). What is downloaded already is kept.
 "@
+}
+
+# What an answer says that it is, for a message.
+function Get-AnswerName($Resp) {
+    $type = ([string]$Resp.ContentType -split ';')[0].Trim(); $len = [int64]$Resp.ContentLength
+    return "$(if ($type) { $type } else { "something without a type" })$(if ($len -ge 0) { ", $len bytes" }), from $($Resp.ResponseUri.Host)"
+}
+# A network's sign-in or block page comes with a status of success. What tells it from the file: a length or a place that is not
+# the file's, or HTML where no length is given. $Have: the bytes that are here, so the rest was asked for; $Size: the file's, 0
+# when it is not known. Returns what came, in words, or "" for the file. A 200 with the whole file instead of its rest is right.
+# One without a length that is not named HTML is still open: some proxies that scan downloads answer so, and some pages do.
+# Read-Start then goes by its first bytes.
+function Get-WrongAnswer($Resp, [int64]$Have, [int64]$Size) {
+    $len = [int64]$Resp.ContentLength; $html = [string]$Resp.ContentType -match '^\s*(text/html|application/xhtml)'
+    $rest = [int]$Resp.StatusCode -eq 206
+    if ($Size -le 0) { $wrong = $html }
+    elseif ($rest -and [string]$Resp.Headers["Content-Range"] -match '^\s*bytes\s+(\d+)-\d+/(\d+|\*)\s*$') { $wrong = $Matches[1] -ne "$Have" -or $Matches[2] -notin "$Size", "*" }
+    elseif ($len -ge 0) { $wrong = $len -ne $(if ($rest) { $Size - $Have } else { $Size }) }
+    else { $wrong = $html -or $rest }      # a part that says neither its place nor its length
+    if ($wrong) { return (Get-AnswerName $Resp) } else { return "" }
+}
+# The first bytes of a whole file whose length nobody said, into $Buf: Count of them. Wrong: they are not the file's. With $Have
+# bytes of it in $Part they have to be the same as there. From the first byte on, a file that fits into $Buf (the helper model's
+# config.json, which is text) is read to its end and has to have its $Size; a larger one (packs, archives) must not begin as
+# plain text, because all of those have bytes in their head that no text has.
+function Read-Start($In, [byte[]]$Buf, [string]$Part, [int64]$Have, [int64]$Size) {
+    $small = $Size -lt $Buf.Length      # with room for one byte more, which tells a longer answer
+    $want = if ($Have -gt 0) { [int][Math]::Min($Have, $Buf.Length) } elseif ($small) { [int]$Size + 1 } else { 1024 }; $n = 0
+    while ($n -lt $want -and ($r = $In.Read($Buf, $n, $want - $n)) -gt 0) { $n += $r }
+    if ($n -eq 0) { return @{ Count = 0; Wrong = $false } }
+    if ($Have -le 0 -and $small) { return @{ Count = $n; Wrong = $n -ne $Size } }
+    if ($Have -le 0) { return @{ Count = $n; Wrong = [Text.Encoding]::GetEncoding(28591).GetString($Buf, 0, $n) -notmatch '[\x00-\x08\x0E-\x1A\x1C-\x1F]' } }
+    $old = New-Object byte[] $n; $new = New-Object byte[] $n; [Array]::Copy($Buf, $new, $n)
+    $f = [IO.File]::OpenRead($Part)
+    try { $at = 0; while ($at -lt $n -and ($r = $f.Read($old, $at, $n - $at)) -gt 0) { $at += $r } } finally { $f.Close() }
+    return @{ Count = $n; Wrong = -not [Linq.Enumerable]::SequenceEqual($old, $new) }
+}
+# What comes as text is taken for a page of the network. Anything else is only not the expected file: it may have been replaced.
+function Test-PageName([string]$What) { return $What -match '^(text/|application/([a-z.+-]*\+)?(xhtml|json|xml)\b|HTTP 511)' }
+# $Part: the begun file, when what came was compared with it.
+function Get-PageAdvice([string]$What, [string]$Part = "") {
+    $damaged = if ($Part) { " If it is the same over another network, what is here may be damaged: delete $Part and run the installer again." } else { "" }
+    if (Test-PageName $What) { return "A page of the network answered instead of the file ($What). Open any page in your browser, sign in, and run the installer again. When no sign-in page appears, the network may block the address: use another one. What arrived is kept.$damaged" }
+    return "The server sent something else than the expected file ($What). The file may have been replaced there: look for a newer Emerald on $($script:ReleasePage). Or the network answers in its place: open any page in your browser, and if you have to sign in there, do so and run the installer again. What arrived is kept.$damaged"
 }
 
 # Runs uv with the certificates of Windows. When they do not fit, once more with uv's own list, for a Windows that does

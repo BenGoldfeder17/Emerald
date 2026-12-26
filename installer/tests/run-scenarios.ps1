@@ -11,9 +11,9 @@
 #   -StubEngine    use a stand-in for basalt.exe (fast; `doctor` and `config check` then prove nothing)
 #   -KeepWork      leave the scratch folder
 #
-# The scratch copy is changed in four ways: Windows' Startup folder becomes one in the scratch folder, Hugging Face's
-# address becomes the stub's, the model catalog gets the placeholders' sizes and hashes unless a scenario asks for
-# the real ones, and a scenario can change what the installer finds out about the computer (Install-On in scenarios-computer.ps1). The installer itself has no test hook.
+# The scratch copy is changed in five ways: Windows' Startup folder becomes one in the scratch folder, Hugging Face's
+# address becomes the stub's, a download that was cut off waits less before the next try, the model catalog gets the
+# placeholders' sizes and hashes unless a scenario asks for the real ones, and a scenario can change what the installer finds out about the computer (Install-On in scenarios-computer.ps1). The installer itself has no test hook.
 # Exit code: 0 when every check passed, 1 when one failed, 2 when the test could not run.
 param(
     [Parameter(Mandatory = $true)][string]$Tree,
@@ -121,6 +121,7 @@ if (`$env:EMERALD_TEST_SIZES -ne "real") {
         }
     }
 }
+`$script:RetrySeconds = 0.2      # the pauses between two tries of a download; download-waits looks at the real ones
 if (`$env:EMERALD_TEST_HELPER) { . ([scriptblock]::Create([IO.File]::ReadAllText(`$env:EMERALD_TEST_HELPER))) }      # scenarios-helper.ps1
 if (`$env:EMERALD_TEST_PORT) { `$script:DefaultPort = [int]`$env:EMERALD_TEST_PORT }      # scenarios-port.ps1
 if (`$env:EMERALD_TEST_SAC) { function Get-SmartAppControl { return [int]`$env:EMERALD_TEST_SAC } }      # scenarios-signing.ps1
@@ -912,6 +913,7 @@ Scenario "small-ones" {
     Check "a misspelt switch is refused" ($code -ne 0)
 }
 . (Join-Path $PSScriptRoot "scenarios-paths.ps1")
+. (Join-Path $PSScriptRoot "scenarios-download.ps1")
 . (Join-Path $PSScriptRoot "scenarios-shortcuts.ps1")
 . (Join-Path $PSScriptRoot "scenarios-idle.ps1")
 . (Join-Path $PSScriptRoot "proxy-scenarios.ps1")

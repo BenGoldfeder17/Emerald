@@ -522,9 +522,13 @@ function Test-BasaltMagic([string]$FilePath) {
 # Resumable download: writes <Dest>.part, continues with an HTTP Range request after a cut-off, retries, then renames.
 # -KeepPart leaves the .part name, for a file that only gets its own name once its hash is right.
 # A proxy (proxy.ps1) that refuses the sign-in ends it at once: asking again does not help, and may lock the user's account.
-# So does a certificate that Windows does not trust.
+# So does a certificate that Windows does not trust. An answer with a status of success that is not the file (Get-WrongAnswer in
+# proxy.ps1) is looked at before anything is written: it is asked for once more, like after a 403, and what is here stays.
+# After an attempt that brought new bytes the next one follows at once, else after 3 s, 6 s, 12 s, up to 30 s.
 # -HashOut (optional hashtable): when starting from byte 0, computes SHA-256 in flight and stores it under "sha256".
-function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [switch]$KeepPart, [hashtable]$HashOut = $null) {
+# -Tries: how many attempts in a row may bring nothing.
+$script:RetrySeconds = 3
+function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [switch]$KeepPart, [hashtable]$HashOut = $null, [int]$Tries = 8) {
     $part = $Dest + ".part"
     $dir = Split-Path -Parent $Dest
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
@@ -533,7 +537,7 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
         $have0 = (Get-Item -LiteralPath $part).Length
         if ($ExpectedSize -gt 0 -and $have0 -gt $ExpectedSize) { Remove-Item -LiteralPath $part -Force; $have0 = 0 }
     }
-    $attempt = 0; $refused = 0; $last = ""; $best = $have0; $sha = $null; $hashed = [int64]0
+    $attempt = 0; $refused = 0; $best = $have0; $sha = $null; $hashed = [int64]0; $whole = $false      # $whole: ask from the first byte
     if ($HashOut -ne $null -and $have0 -eq 0) { $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider }
     $route = Get-ProxyRoute; $by = Get-ProxyName $Url
     if ($by) { Say-Do "through the proxy $by" }
@@ -547,8 +551,7 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
                 if ($sha -ne $null) { $sha.Dispose(); $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider; $hashed = 0 }
             }
             if ($sha -ne $null -and $have -ne $hashed) { $sha.Dispose(); $sha = $null }
-            $attempt++
-            if ($attempt -gt 8) { throw "download failed after 8 attempts$(if ($by) { ", through the proxy $by" }): $Url ($last)" }
+            $attempt++; $last = "the connection ended early"
             $resp = $null; $fs = $null; $in = $null; $ok = $false
             try {
                 $req = [Net.HttpWebRequest]::Create($Url)
@@ -556,11 +559,24 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
                 $req.Timeout = 60000
                 $req.ReadWriteTimeout = 60000
                 if ($route -ne $null) { $req.Proxy = $route }
-                if ($have -gt 0) { $req.AddRange([int64]$have) }
-                $resp = $req.GetResponse(); $refused = 0
-                $mode = [IO.FileMode]::Create
+                if ($have -gt 0 -and -not $whole) { $req.AddRange([int64]$have) }
+                $resp = $req.GetResponse(); $buf = New-Object byte[] (1MB); $n = 0; $differs = ""
+                $wrong = Get-WrongAnswer $resp $have $ExpectedSize
+                $blind = -not $wrong -and $ExpectedSize -gt 0 -and $resp.ContentLength -lt 0 -and [int]$resp.StatusCode -ne 206      # the whole file, or a page: its first bytes tell
+                if ($blind) {
+                    $in = $resp.GetResponseStream(); $start = Read-Start $in $buf $part $have $ExpectedSize; $n = $start.Count
+                    if ($start.Wrong) { $wrong = Get-AnswerName $resp; if ($have -gt 0) { $differs = $part } }
+                }
+                if ($wrong) {
+                    $refused++
+                    if ($refused -ge 2) { $script:PageAnswered = $true; throw (Get-PageAdvice $wrong $differs) }
+                    throw (New-Object Net.WebException "$(if (Test-PageName $wrong) { "a page of the network" } else { "something else" }) answered instead of the file: $wrong")
+                }
+                $refused = 0; $whole = $false
+                $mode = [IO.FileMode]::Create; $skip = [int64]0      # $skip: so many bytes of the answer are here already
                 if ($have -gt 0) {
                     if ([int]$resp.StatusCode -eq 206) { $mode = [IO.FileMode]::Append; Say-Do ("resuming at {0:N0} MB" -f ($have / 1MB)) }
+                    elseif ($blind) { $mode = [IO.FileMode]::Append; $skip = $have; Say-Do ("the whole file comes again; going on behind the {0:N0} MB that are here" -f ($have / 1MB)) }
                     else {
                         $have = 0
                         if ($HashOut -ne $null) {
@@ -570,17 +586,18 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
                     }
                 }
                 $fs = New-Object IO.FileStream($part, $mode, [IO.FileAccess]::Write)
-                $in = $resp.GetResponseStream()
-                $buf = New-Object byte[] (1MB)
+                if (-not $blind) { $in = $resp.GetResponseStream(); $n = $in.Read($buf, 0, $buf.Length) }
                 $total = $have; $clock = [Diagnostics.Stopwatch]::StartNew()      # Get-Date after every 16 KB would cost more than the hash
-                while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-                    $fs.Write($buf, 0, $n); $total += $n
-                    if ($sha -ne $null) { [void]$sha.TransformBlock($buf, 0, $n, $null, 0); $hashed += $n }
+                while ($n -gt 0) {
+                    $here = 0; if ($skip -gt 0) { $here = [int][Math]::Min($skip, $n); $skip -= $here; $n -= $here }
+                    $fs.Write($buf, $here, $n); $total += $n
+                    if ($sha -ne $null) { [void]$sha.TransformBlock($buf, $here, $n, $null, 0); $hashed += $n }
                     if ($clock.ElapsedMilliseconds -ge 5000) {
                         $clock.Restart()
                         if ($ExpectedSize -gt 0) { Write-Host ("      {0:N0} / {1:N0} MB" -f ($total / 1MB), ($ExpectedSize / 1MB)) }
                         else { Write-Host ("      {0:N0} MB" -f ($total / 1MB)) }
                     }
+                    $n = $in.Read($buf, 0, $buf.Length)
                 }
                 $ok = $true
             } catch [Net.WebException] {
@@ -588,18 +605,13 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
                 $code = if ($r -ne $null) { [int]$r.StatusCode } else { 0 }
                 if ($code -eq 407) { $script:ProxyRefused = $true; throw (Get-ProxyAdvice $Url) }
                 if ($_.Exception.Status -eq [Net.WebExceptionStatus]::TrustFailure) { $script:CertRefused = $true; throw (Get-CertificateAdvice $Url) }
-                if ($code -eq 403) { $refused++ }      # a proxy or a signed address that ran out may answer one of these: asked once more
+                if ($code -in 403, 511) { $refused++ }      # a proxy or a signed address that ran out may answer one of these: asked once more
+                if ($code -eq 511 -and $refused -ge 2) { $script:PageAnswered = $true; throw (Get-PageAdvice "HTTP 511, from $($r.ResponseUri.Host)") }      # the status made for sign-in pages
                 if ($code -in 401, 404, 410 -or $refused -ge 2) { throw "download refused (HTTP $code): $Url" }
-                if ($code -eq 416) {
-                    if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
-                    if ($HashOut -ne $null) {
-                        if ($sha -ne $null) { $sha.Dispose() }
-                        $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider; $hashed = 0
-                    }
-                } else { Say-Warn ("download interrupted ({0}); retrying" -f $_.Exception.Message); Start-Sleep -Seconds 3 }
+                if ($code -eq 416) { $whole = $true }      # what is here stays until the whole file really comes
             } catch [IO.IOException] {
                 $last = $_.Exception.Message
-                Say-Warn ("download interrupted ({0}); retrying" -f $_.Exception.Message); Start-Sleep -Seconds 3
+                if ($_.Exception.HResult -in -2147024784, -2147024857) { throw "there is no room left on $([IO.Path]::GetPathRoot($part)): $last" }      # waiting does not help
             } finally {
                 if ($in -ne $null) { $in.Close() }
                 if ($fs -ne $null) { $fs.Close() }
@@ -608,7 +620,14 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
             if ($ok -and $ExpectedSize -le 0) { break }
             $now = [int64]0
             if (Test-Path -LiteralPath $part) { $now = (Get-Item -LiteralPath $part).Length }
-            if ($now -gt $best) { $attempt = 0; $best = $now }      # only past high-water mark counts as progress
+            if ($now -gt $best) {      # only past high-water mark counts as progress
+                $attempt = 0; $best = $now
+                if ($now -ne $ExpectedSize) { Say-Warn "download interrupted ($last); retrying" }
+                continue
+            }
+            if ($attempt -ge $Tries) { throw "download failed after $Tries attempts$(if ($by) { ", through the proxy $by" }): $Url ($last)" }
+            $wait = [Math]::Min(30, $script:RetrySeconds * [Math]::Pow(2, $attempt - 1))
+            Say-Warn "download interrupted ($last); retrying in $wait s"; Start-Sleep -Milliseconds ($wait * 1000)
         }
         if ($sha -ne $null -and (Test-Path -LiteralPath $part) -and $hashed -eq (Get-Item -LiteralPath $part).Length) {
             [void]$sha.TransformFinalBlock((New-Object byte[] 0), 0, 0)

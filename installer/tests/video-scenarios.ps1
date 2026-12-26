@@ -90,12 +90,14 @@ Scenario "video-refusal-ends-there" {
             Check "its certificate is not trusted, then uv fails: the same" ($code -eq 1 -and $text -match "WARN\][^\n]*does not trust the certificate" -and $text -match "FAIL\][^\n]*uv sync")
         }
     } finally { [IO.File]::WriteAllText($stampFile, $stamp) }
-    Reset-Video
-    Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $serveDir
-    [IO.File]::WriteAllText((Join-Path $serveDir "$($script:ffZip).faults"), "407")
-    [IO.File]::WriteAllText((Join-Path $serveDir ($names["muse"] + ".refuse")), "emerald-installer")
-    Install @("-Models", "muse", "-WithVideo", "-NonInteractive") -Seconds 300
-    Check "a pack that does not come the plain way is still tried with huggingface_hub" ($code -eq 0 -and $text -match "refused the sign-in" -and $text -match "trying huggingface_hub" -and (Test-Pack "muse"))
+    foreach ($c in @(@("407", "refused the sign-in"), @("page page", "page of the network answered"))) {
+        Reset-Video
+        Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $serveDir
+        [IO.File]::WriteAllText((Join-Path $serveDir "$($script:ffZip).faults"), ($c[0] -replace ' ', "`n"))
+        [IO.File]::WriteAllText((Join-Path $serveDir ($names["muse"] + ".refuse")), "emerald-installer")
+        Install @("-Models", "muse", "-WithVideo", "-NonInteractive") -Seconds 300
+        Check "a pack that does not come the plain way is still tried with huggingface_hub ($($c[1]))" ($code -eq 0 -and $text -match "WARN\][^\n]*$($c[1])" -and $text -match "trying huggingface_hub" -and (Test-Pack "muse"))
+    }
 }
 Scenario "video-question" {
     Reset-Video

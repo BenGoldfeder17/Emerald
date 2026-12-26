@@ -148,6 +148,24 @@ Scenario "helper-download" {
     Install-C3
     Check "the next run goes on from there" ((Test-Whole) -and $text -match "resuming at" -and (Get-Requests) -match "model\.safetensors 206" -and (Get-C3) -eq $script:after -and (Test-Tidy))
     Set-Pack120
+    [IO.File]::WriteAllText((Join-Path $serveDir "model.safetensors.faults"), "cut:100000`npage`npage`n")
+    Install-C3
+    Check "a page of the network answers: the installation is whole, what arrived is kept, and the note says to sign in" ((Test-Whole) -and (Test-Said "A page of the network answered[^\n]*sign in") -and $text -notmatch "trying huggingface_hub" -and (Get-Item -LiteralPath (Join-Path (& $script:hDir) "model.safetensors.part")).Length -eq 100000)
+    Install-C3
+    Check "after signing in the next run goes on" ((Test-Whole) -and $text -match "resuming at" -and (Get-C3) -eq $script:after -and (Test-Tidy))
+    foreach ($f in "config.json", "model.safetensors") {      # the first is text, and so small that it is read whole before it counts
+        Set-Pack120
+        [IO.File]::WriteAllText((Join-Path $serveDir "$f.faults"), "open`nopen")
+        Install-C3
+        Check "$f without its length, as some proxies send it: the helper gets into the pack" ((Test-Whole) -and $text -notmatch "answered instead of the file" -and (Get-C3) -eq $script:after -and (Test-Tidy))
+    }
+    foreach ($c in @(@("plain", "A page of the network answered"), @("binary", "The server sent something else than the expected file"))) {
+        Set-Pack120
+        [IO.File]::WriteAllText((Join-Path $serveDir "config.json.faults"), "$($c[0])`n$($c[0])")
+        Install-C3
+        Check "'$($c[0])', without a length and not of the size of config.json: refused, and nothing of it stays" ((Test-Whole) -and (Test-Said $c[1]) -and (Get-C3) -eq $script:before -and -not (Test-Path -LiteralPath (Join-Path (& $script:hDir) "config.json.part")))
+    }
+    Set-Pack120
     foreach ($f in "config.json", "model.safetensors") { Remove-Item -LiteralPath (Join-Path $serveDir $f) -Force }
     Install-C3
     Check "a page that is gone: the installation is whole all the same" ((Test-Whole) -and (Test-Said "could not be downloaded") -and (Get-C3) -eq $script:before)

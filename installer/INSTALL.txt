@@ -269,6 +269,17 @@ If something goes wrong:
    installed in Windows, which such networks usually do on their computers. When
    it is not, the installer says that this computer does not trust the
    certificate. Then ask whoever runs the network.
+ - "A page of the network answered instead of the file": in a hotel, on a train or
+   in a guest network a sign-in page often comes first. Open any page in your
+   browser, sign in, and run the installer again: the downloads go on where they
+   stopped. When no such page appears, the network may block the address, so use
+   another one.
+ - "The server sent something else than the expected file": the file may have been
+   replaced there, and a newer Emerald knows the new one. Or a page of the network
+   came in its place: open any page in your browser to see whether you have to sign in.
+ - "download interrupted ...; retrying": a connection that ends early is normal,
+   and the installer goes on inside the file. When nothing arrives any more it
+   tries for about two minutes, then stops. What arrived is kept for the next run.
  - Missing MSVCP140.dll or VCRUNTIME140.dll: install Microsoft's Visual C++
    Redistributable for ARM64 (https://aka.ms/vc14/vc_redist.arm64.exe).
  - What is known not to work yet: docs\known-issues.md
