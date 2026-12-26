@@ -7,13 +7,16 @@ For Qwen4 and Muse the original is the unrounded one (BF16). Mistral 5 has none:
 
 Every figure here was measured with the engine of the published archive on one RTX Spark N1X laptop (64 GB, Windows 11 on Arm).
 
-| Model | Text | Scored tokens | 1.3.0: mean KLD | Same first choice | Perplexity against the original |
+| Model | Text | Scored tokens | Mean KLD, 1.3.0 and 1.3.1 | Same first choice | Perplexity against the original |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Qwen4-35B-A3B | program code | 16,376 | 0.02579 | 95.73% | x1.005 |
 | Qwen4-35B-A3B | Wikipedia (wikitext-2) | 16,376 | 0.05796 | 90.39% | x1.005 |
 | Qwen4-35B-A3B | chats, short set | 13,288 | 0.0576 | 94.51% | x1.044 |
 | Muse Glimmer 1.5 30B | chats, short set | 20,894 | 0.0511 | 93.32% | x1.070 |
 | Mistral 5 Nano | chats, short set | 26,133 | 0.0054 | 97.16% | x1.006 |
+
+1.3.1 changed nothing here: all 125,819 rows of the check, the abliterated model included, are those of 1.3.0, bit for bit (measured
+with its release candidate, whose engine is built from the same source).
 
 Compare a figure only with the same row of another version. The models have different references and different texts, so the table
 does not rank them, and the short set gives other figures than the whole one: Muse has 0.0511 on the short set and 0.0492 on all
@@ -35,10 +38,10 @@ held against a fixed one, 1.3.0, so that small losses do not add up unseen. A pa
 options, does not pass.
 
 ```sh
-python tools/accuracy_gate.py --settings gate.json --label 1.3.1 --tree DIR
+python tools/accuracy_gate.py --settings gate.json --label VERSION --tree DIR
 ```
 
-`DIR` is a checkout or an unpacked archive with its `bin/`. The settings file names the models, the references and the options; its
+`VERSION` names the run, and `DIR` is a checkout or an unpacked archive with its `bin/`. The settings file names the models, the references and the options; its
 form is described at the top of the script. All parts take about 17 minutes on the laptop. To see that the check can fail, it was
 given the rows of a Qwen4 file with 4-bit dense matrices, which had been rejected: it was stopped on all three texts (+0.0042, +0.0096 and +0.0126).
 
