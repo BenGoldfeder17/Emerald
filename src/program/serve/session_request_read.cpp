@@ -2,6 +2,7 @@
 // the read of its windows.
 #include "session_runtime.hpp"
 #include "prompt_window.hpp"
+#include "basalt/platform/helper_thread.hpp"
 
 #include <optional>
 
@@ -653,32 +654,36 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     std::atomic<bool> done{false};
     basalt::model::Result res;
     std::exception_ptr thrown;
-    std::thread worker([&] {   // (a session makes its own card current for a prompt read, on any thread)
+    const auto read = [&] {   // (a session makes its own card current for a prompt read, on any thread)
         try {
             res = ses.prefill_chunk(req);
         } catch (...) {
             thrown = std::current_exception();
         }
         done.store(true, std::memory_order_release);
-    });
+    };
+    std::thread worker;
+    const bool aside = basalt::platform::with_host_memory([&] { worker = basalt::platform::start_helper([&] { read(); }); });
+    if (!aside) basalt::log::warn("basalt serve", "no memory for a helper thread: the running replies wait while a part of a prompt is read");
     basalt::model::batch_capture_held().store(true);
     struct Release {
         ~Release() { basalt::model::batch_capture_held().store(false); }
     } release;
     // each step: the running slots' round first, then the chunk takes the step's budget (model::step_tokens)
     auto& credit = basalt::model::beside_credit();
-    credit.store(basalt::model::step_tokens(rt_.last_round_rows));
+    credit.store(aside ? basalt::model::step_tokens(rt_.last_round_rows) : INT64_MAX / 2);
     struct Join {
         std::thread& worker;
         std::atomic<int64_t>& credit;
         ~Join() {
             credit.store(INT64_MAX / 2);   // the rest of the chunk waits for no window
-            worker.join();
+            if (worker.joinable()) worker.join();
             credit.store(0);
         }
     };
     std::optional<Join> join(std::in_place, worker, credit);
     basalt::model::beside_waiting().store(false);
+    if (!aside) read();   // here, with nothing beside it: the same rows
     // when a round found every running slot without room: the chunk runs on unpaced, and they are asked again now and then, at once
     // for a stop, which needs no room
     std::optional<Clock::time_point> stalled;

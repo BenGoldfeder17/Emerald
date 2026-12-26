@@ -2,6 +2,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "basalt/protocol.hpp"
+#include "input_reader.hpp"
 #include "state.hpp"
 #include "basalt_git.h"
 #include "basalt_version.h"
@@ -179,9 +180,11 @@ bool Runtime::capture_admit_shedding(uint64_t need, basalt::core::ConversationFl
 size_t Runtime::hand_spilled() {
     size_t handed = 0;
     for (auto& sc : conversations->take_spilled())
-        if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.adapter) &&
-            disk.put(std::move(sc), disk_queue_cap()))
-            ++handed;
+        (void) basalt::platform::with_host_memory([&] {   // (one refused does not take the others along)
+            if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.adapter) &&
+                disk.put(std::move(sc), disk_queue_cap()))
+                ++handed;
+        });
     return handed;
 }
 
@@ -313,6 +316,17 @@ bool Runtime::try_next_line(std::string& out) {
     return true;
 }
 
+void Runtime::hand_over(std::string&& to_main) {
+    while (!basalt::platform::with_host_memory([&] {
+        std::lock_guard<std::mutex> lk(in_mu);
+        in_lines.push_back(std::move(to_main));   // (refused, it leaves the line as it was)
+        in_cv.notify_one();
+    })) {
+        if (reader_stop_.load()) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+}
+
 int Runtime::init_protocol() {
 
     text_tokenizer_note = "this pack has no tokenizer tables this engine can read";
@@ -349,70 +363,43 @@ int Runtime::init_protocol() {
     stdin_lost.store(false);   // set once at EOF: the peer is gone, so no request keeps running
 
     in_eof = false;
+    // Places for the lines on their way to the main loop, so that handing one over needs no memory: the queue keeps the
+    // places of the lines taken out of it where a block holds one line (MSVC). hand_over waits for one otherwise.
+    for (int i = 0; i < kLinesReady; ++i) in_lines.emplace_back();
+    for (int i = 0; i < kLinesReady; ++i) in_lines.pop_back();
+    {   // the first word a process takes out of a string stream sets up its locale, which ends the process when refused
+        std::istringstream first("0");
+        std::string word;
+        first >> word;
+    }
     // stdin is read on its own thread, so a STOP line reaches a request that is still running (the client went
     // away, or pressed Esc): the flag is checked between prompt chunks and between verify windows.
     reader_stop_.store(false);
-    reader_ = std::thread([&] {
+    const auto read_input = [this] {
         // read(2) on the descriptor, not std::cin: glibc's exit() flushes every stdio stream and waits for
         // stdin's lock, which getline holds while it waits for input - an engine ending on an error (every
         // std::exit) would hang in exit(), and the server would wait for it forever
-        std::string l, buf;
-        char chunk[4096];
-        // the next bytes of stdin, waited for in slices so that the runtime's end stops this thread before its state
-        // goes; -2 when it has
-        auto read_some = [&]() -> std::ptrdiff_t {
+        // The bytes are waited for in slices so that the runtime's end stops this thread before its state goes.
+        // A command the host has no memory for is answered with that, and the next one is read (input_reader.hpp).
+        using Got = InputReader::Got;
+        InputReader input([&](char* to, size_t n) -> std::ptrdiff_t {
             while (!basalt::platform::pipe_wait_readable(0, 100))
                 if (reader_stop_.load()) return -2;
-            return (std::ptrdiff_t) basalt::platform::pipe_read(0, chunk, sizeof chunk);
-        };
-        auto getline_fd = [&](std::string& out) -> bool {
-            for (;;) {
-                const size_t nlpos = buf.find('\n');
-                if (nlpos != std::string::npos) {
-                    out.assign(buf, 0, nlpos);
-                    buf.erase(0, nlpos + 1);
-                    return true;
-                }
-                const std::ptrdiff_t n = read_some();
-                if (n == -2) return false;
-                if (n < 0 && errno == EINTR) continue;
-                if (n <= 0) {
-                    if (buf.empty()) return false;
-                    out.swap(buf);
-                    buf.clear();
-                    return true;
-                }
-                buf.append(chunk, (size_t) n);
-            }
-        };
-        // exactly n raw bytes: what the line reader already holds, then the pipe
-        auto read_exact = [&](size_t n, std::string& out) -> bool {
-            while (buf.size() < n) {
-                const std::ptrdiff_t got = read_some();
-                if (got == -2) return false;
-                if (got < 0 && errno == EINTR) continue;
-                if (got <= 0) return false;
-                buf.append(chunk, (size_t) got);
-            }
-            out.assign(buf, 0, n);
-            buf.erase(0, n);
-            return true;
-        };
+            return (std::ptrdiff_t) basalt::platform::pipe_read(0, to, n);
+        });
         // PROMPT <nbytes> [plain=a:b,...] [cut=c,...] + nbytes of text: the same, held by handle and answered at once
         // "PROMPT <handle> <n>" (or "PROMPT ERR <why>"); the main loop never sees it.  PROMPTI [img] <ids> likewise.
         // GENT/SGENT/BGENT <...> <max_new> [k=v ...] <nbytes> [plain=a:b,...] [cut=c,...] + nbytes of UTF-8: tokenize
         // here (`plain` byte spans are text; pre-tokenizing starts afresh at each `cut` byte offset) and hand the main
-        // loop the matching GEN/SGEN/BGEN line, with "@<seq>" where the ids would be.  False: the input ends inside the
-        // payload.
-        auto take_text = [&](const std::string& head_line, std::string& line_out) -> bool {
+        // loop the matching GEN/SGEN/BGEN line, with "@<seq>" where the ids would be.
+        auto run_text = [&](const std::string& head_line, const std::string& payload, std::string& line_out) {
             std::vector<std::string> tk;
             {
                 std::istringstream is(head_line);
                 for (std::string w; is >> w;) tk.push_back(w);
             }
-            const size_t lead = tk[0] == "PROMPT" ? 1 : tk[0] == "GENT" ? 2 : 3;   // the command, [the slot,] max_new
+            const size_t lead = text_lead(tk[0]);
             std::string head = tk[0] == "PROMPT" ? tk[0] : tk[0].substr(0, tk[0].size() - 1);
-            long long nbytes = -1;
             std::string plain_text, cut_text;
             bool sp = true;   // sp=0: tokenize the payload as plain text (no special tokens; the raw-completion API)
             for (size_t i = 1; i < tk.size(); ++i) {
@@ -421,20 +408,8 @@ int Runtime::init_protocol() {
                 else if (tk[i].rfind("cut=", 0) == 0) cut_text = tk[i].substr(4);
                 else if (tk[i] == "sp=0") sp = false;
                 else if (tk[i].find('=') != std::string::npos) head += " " + tk[i];
-                else if (nbytes < 0) {
-                    char* nb_end = nullptr;
-                    errno = 0;
-                    const long long parsed = std::strtoll(tk[i].c_str(), &nb_end, 10);
-                    if (nb_end != tk[i].c_str() && *nb_end == '\0' && errno == 0) nbytes = parsed;
-                }
             }
-            if (tk.size() < lead || nbytes < 0 || nbytes > (1LL << 31)) {
-                line_out = "ERR_GENT bad header: GENT <max_new> [k=v ...] <nbytes> [plain=a:b,...] [cut=c,...]";
-                return true;
-            }
-            std::string payload;
-            if (!read_exact((size_t) nbytes, payload)) { line_out = "ERR_GENT the prompt text was cut short"; return false; }
-            if (!text_tokenizer_note.empty()) { line_out = "ERR_GENT " + text_tokenizer_note; return true; }
+            if (!text_tokenizer_note.empty()) { line_out = "ERR_GENT " + text_tokenizer_note; return; }
             std::vector<basalt::program::Tokenizer::Span> spans;
             for (size_t p = 0; p < plain_text.size();) {
                 char* e1 = nullptr;
@@ -452,7 +427,7 @@ int Runtime::init_protocol() {
                 const unsigned long long c = std::strtoull(cut_text.c_str() + p, &e, 10);
                 if (e == cut_text.c_str() + p || (!cuts.empty() && c <= cuts.back()) || c > payload.size()) {
                     line_out = "ERR_GENT bad cut list: ascending byte offsets into the text";
-                    return true;
+                    return;
                 }
                 cuts.push_back((size_t) c);
                 p = (size_t) (e - cut_text.c_str());
@@ -460,29 +435,63 @@ int Runtime::init_protocol() {
             }
             std::vector<int32_t> tids;
             std::string terr;
-            bool encoded = false;
-            if (!basalt::platform::with_host_memory([&] { encoded = text_tokenizer.encode(payload, sp, spans, cuts, tids, terr); }))
-                terr = kHostRefused;
-            if (!encoded) { line_out = "ERR_GENT tokenizer: " + terr; return true; }
-            if (tids.empty()) { line_out = "ERR_GENT empty prompt"; return true; }
+            if (!text_tokenizer.encode(payload, sp, spans, cuts, tids, terr)) { line_out = "ERR_GENT tokenizer: " + terr; return; }
+            if (tids.empty()) { line_out = "ERR_GENT empty prompt"; return; }
             if (tk[0] == "PROMPT") {
                 const size_t n = tids.size();
                 const uint64_t handle = hold_prompt({std::move(tids), false});
-                std::printf("PROMPT %llu %zu\n", (unsigned long long) handle, n);
+                std::printf("PROMPT %llu %zu\n", (unsigned long long) handle, n);   // (the last: nothing here is refused after it)
                 std::fflush(stdout);
                 line_out.clear();
-                return true;
+                return;
             }
             std::lock_guard<std::mutex> lk(gent_mu);
             const uint64_t seq = ++gent_seq;
+            line_out = head + " @" + std::to_string(seq);
             gent_ids[seq] = std::move(tids);
             constexpr size_t kGentIdsMax = 256;
             while (gent_ids.size() > kGentIdsMax) gent_ids.erase(gent_ids.begin());   // cap unclaimed requests
-            line_out = head + " @" + std::to_string(seq);
+        };
+        const auto answer = [](std::string& line_out, const char* text) {   // `text`, or the refusal without memory for it
+            if (!basalt::platform::with_host_memory([&] { line_out = text; })) line_out = kRefusedRun;
+        };
+        // The same with the text read behind the line, or dropped where it finds no memory.  False: the input ends inside it.
+        auto take_text = [&](const std::string& head_line, std::string& line_out) -> bool {
+            const long long nbytes = payload_bytes(head_line.c_str(), text_lead(head_line.substr(0, head_line.find(' '))));
+            if (nbytes < 0 || nbytes > (1LL << 31)) {
+                answer(line_out, "ERR_GENT bad header: GENT <max_new> [k=v ...] <nbytes> [plain=a:b,...] [cut=c,...]");
+                return true;
+            }
+            std::string payload;
+            const Got got = input.bytes((size_t) nbytes, payload);
+            if (got == Got::ended) { answer(line_out, "ERR_GENT the prompt text was cut short"); return false; }
+            if (got == Got::refused || !basalt::platform::with_host_memory([&] { run_text(head_line, payload, line_out); })) {
+                std::string().swap(payload);
+                line_out = kRefusedRun;
+            }
             return true;
         };
-        while (getline_fd(l)) {
+        // The answer to a command the host had no memory for, from whoever answers it.  False: where the next command begins
+        // is not known.
+        const auto refuse = [&](const std::string& name) {
+            const bool text = text_lead(name) > 0;
+            if (name.empty() || (text && input.refused_text() < 0)) return false;
+            const bool more = !text || input.drop((size_t) input.refused_text());
+            if (name == "PROMPT" || name == "PROMPTI" || name == "PHEAD") {
+                std::printf("%s ERR %s\n", name == "PHEAD" ? "PHEAD" : "PROMPT", kHostRefused);
+                std::fflush(stdout);
+            } else {
+                hand_over(kRefusedRun);
+            }
+            return more;
+        };
+        std::string l;
+        for (Got got; (got = input.line(l)) != Got::ended;) {
             if (!l.empty() && l.back() == '\r') l.pop_back();
+            if (got == Got::refused) {
+                if (!refuse(l)) throw std::bad_alloc();
+                continue;
+            }
             if (l == "STOP") { stop_req.store(true); continue; }
             if (l == "TRACE") {   // a flight-recorder dump on request: the recorder's ticket is taken here (its
                 // calls are thread-safe), the one answer line comes from the command thread; a TRACE while one
@@ -496,17 +505,18 @@ int Runtime::init_protocol() {
                 } else trace_state_.store(2);
             }
             if (l.rfind("PROMPTI", 0) == 0) {
-                take_prompt_ids(l);
+                if (!basalt::platform::with_host_memory([&] { take_prompt_ids(l); })) (void) refuse("PROMPTI");
                 continue;
             }
             if (l.rfind("PHEAD ", 0) == 0) {
-                prompt_heads(l);
+                if (!basalt::platform::with_host_memory([&] { prompt_heads(l); })) (void) refuse("PHEAD");
                 continue;
             }
             // (with slots a part read may wait for this prompt, whatever the main loop does; without, the line that runs the
             // prompt may still be queued ahead of this one, so it keeps its place)
             if (l.rfind("PFREE ", 0) == 0 && o.batch > 0) {
-                prompt_free_input(l);
+                if (!basalt::platform::with_host_memory([&] { prompt_free_input(l); }))
+                    hand_over(std::move(l));   // (the main loop frees it then)
                 continue;
             }
             if (l.rfind("GENT ", 0) == 0 || l.rfind("SGENT ", 0) == 0 || l.rfind("BGENT ", 0) == 0 ||
@@ -515,7 +525,8 @@ int Runtime::init_protocol() {
                 std::string rewritten;
                 const bool framed = take_text(l, rewritten);
                 if (prompt && !rewritten.empty()) {   // refused: said at once, like the answer
-                    std::printf("PROMPT ERR %s\n", rewritten.rfind("ERR_GENT ", 0) == 0 ? rewritten.c_str() + 9 : rewritten.c_str());
+                    std::printf("PROMPT ERR %s\n", rewritten == kRefusedRun ? kHostRefused
+                                                   : rewritten.rfind("ERR_GENT ", 0) == 0 ? rewritten.c_str() + 9 : rewritten.c_str());
                     std::fflush(stdout);
                     rewritten.clear();
                 }
@@ -523,18 +534,20 @@ int Runtime::init_protocol() {
                     if (!framed) break;
                     continue;
                 }
-                l = rewritten;
+                l = std::move(rewritten);
                 if (!framed) {   // the input ended inside the payload: report it
-                    std::lock_guard<std::mutex> lk(in_mu);
-                    in_lines.push_back(l);
-                    in_cv.notify_one();
+                    hand_over(std::move(l));
                     break;
                 }
             }
-            std::lock_guard<std::mutex> lk(in_mu);
-            in_lines.push_back(l);
-            in_cv.notify_one();
+            hand_over(std::move(l));
         }
+    };
+    reader_ = std::thread([this, read_input] {
+        basalt::platform::ready_for_refusals();
+        // An exception that leaves a thread aborts the process, and every reply that runs is lost with it.
+        if (!basalt::platform::with_host_memory(read_input))
+            basalt::log::error("basalt serve", "the engine cannot read its input any more: %s; it stops", kHostRefused);
         stdin_lost.store(true);
         stop_req.store(true);
         std::lock_guard<std::mutex> lk(in_mu);

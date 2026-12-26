@@ -552,8 +552,12 @@ bool Engine::xq_advance(bool wait) {
             auto copies = [this, pw, timing] {
                 const auto& lay2 = basalt::kernels::cpu::expert_layout();
                 std::vector<uint32_t> ord;   // layer order: a layer's word goes up right after its own copies
+                if (!basalt::platform::with_host_memory([&] { ord.reserve(xq.size()); })) {   // no memory for it: none is copied
+                    std::fill(xq_copy_ok.begin(), xq_copy_ok.end(), 0);
+                    xq_word_failed = pw != nullptr;
+                }
                 for (uint32_t i = 0; i < (uint32_t) xq.size(); ++i)
-                    if (!xq[i].p2p) ord.push_back(i);
+                    if (!xq[i].p2p && xq_copy_ok[i]) ord.push_back(i);
                 std::stable_sort(ord.begin(), ord.end(), [&](uint32_t a, uint32_t b) { return xq[a].layer < xq[b].layer; });
                 uint64_t copied = 0;
                 for (size_t k = 0; k < ord.size(); ++k) {

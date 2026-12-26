@@ -88,6 +88,7 @@ void Runtime::prompt_free_input(const std::string& cmd) {
     const uint64_t handle = std::strtoull(cmd.c_str() + 6, nullptr, 10);
     {
         std::lock_guard<std::mutex> lk(gent_mu);
+        if (handle != 0) freed_partial_owners_.emplace_back(handle, 0);   // first: all that may need memory
         const auto it = prompts.find(handle);
         uint64_t replacement = 0;
         if (it != prompts.end()) {
@@ -97,14 +98,15 @@ void Runtime::prompt_free_input(const std::string& cmd) {
             if (again != prompts.end()) replacement = again->first;
             prompts.erase(it);
         }
-        if (handle != 0) freed_partial_owners_.emplace_back(handle, replacement);
+        if (handle != 0) freed_partial_owners_.back().second = replacement;
     }
     std::lock_guard<std::mutex> lk(in_mu);
     in_cv.notify_one();
 }
 
 void Runtime::drain_partial_releases() {
-    std::vector<std::pair<uint64_t, uint64_t>> released;
+    std::vector<std::pair<uint64_t, uint64_t>>& released = drained_partial_owners_;
+    released.clear();
     {
         std::lock_guard<std::mutex> lk(gent_mu);
         if (freed_partial_owners_.empty()) return;

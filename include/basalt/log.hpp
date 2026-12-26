@@ -12,6 +12,7 @@
 // stderr out of the engine sources.
 #pragma once
 
+#include <algorithm>
 #include <cstdarg>
 #include <cstdio>
 #include <new>
@@ -26,10 +27,11 @@ enum class Level { info, warning, error };
 
 namespace detail {
 
-inline void write_all(const std::string& s) {
-    std::fwrite(s.data(), 1, s.size(), stderr);
+inline void write_all(const char* s, size_t n) {
+    std::fwrite(s, 1, n, stderr);
     std::fflush(stderr);
 }
+inline void write_all(const std::string& s) { write_all(s.data(), s.size()); }
 
 inline std::string format(const char* fmt, std::va_list ap) {
     std::va_list again;
@@ -50,13 +52,44 @@ inline std::string format(const char* fmt, std::va_list ap) {
     return out;
 }
 
+inline const char* mark(Level level) {
+    return level == Level::warning ? ": warning: " : level == Level::error ? ": error: " : ": ";
+}
+
+// Writes `<head><sep><text>` and `end`. A line of up to a KB needs no memory. A longer one whose memory is refused is
+// cut there: the log is what tells why an allocation failed, so nothing may fail for it. The cut line is written after
+// the catch block, never in it: a catch block runs on top of the stack of the throw, and Windows ends a process
+// (0xC00000FD) whose stack needs one more page when it has none left to give.
+inline void write_line(const char* head, const char* sep, const char* end, const char* fmt, std::va_list ap) {
+    std::va_list again;
+    va_copy(again, ap);
+    char buf[1024];
+    constexpr int kRoom = (int) sizeof buf - 1;   // (the end of a line takes the place of the text's last 0)
+    const int before = std::clamp(std::snprintf(buf, sizeof buf, "%s%s", head, sep), 0, kRoom);
+    int text = std::vsnprintf(buf + before, sizeof buf - (size_t) before, fmt, ap);
+    if (text < 0) text = std::snprintf(buf + before, sizeof buf - (size_t) before, "%s", fmt);
+    size_t n = (size_t) before + (size_t) std::max(text, 0);
+    bool whole = false;
+    if (n > (size_t) kRoom) {
+        try {
+            write_all(std::string(head) + sep + format(fmt, again) + end);
+            whole = true;
+        } catch (const std::bad_alloc&) {
+        }
+        n = (size_t) kRoom;
+    }
+    if (!whole) {
+        if (*end != '\0') buf[n++] = *end;
+        write_all(buf, n);
+    }
+    va_end(again);
+}
+
 }  // namespace detail
 
 /// The line `<tag>: [warning: |error: ]<text>` without its newline.
 inline std::string line(Level level, const char* tag, const std::string& text) {
-    std::string out = tag;
-    out += level == Level::warning ? ": warning: " : level == Level::error ? ": error: " : ": ";
-    return out + text;
+    return std::string(tag) + detail::mark(level) + text;
 }
 
 /// The line `info`, `warn` and `error` write, with its newline.
@@ -74,17 +107,7 @@ inline std::string render(Level level, const char* tag, const char* fmt, ...) {
 }
 
 inline void emit_v(Level level, const char* tag, const char* fmt, std::va_list ap) {
-    std::va_list again;
-    va_copy(again, ap);
-    try {
-        detail::write_all(render_v(level, tag, fmt, ap));
-    } catch (const std::bad_alloc&) {   // no memory for the line: it goes out in pieces, and nothing fails for it
-        std::fprintf(stderr, "%s: %s", tag, level == Level::warning ? "warning: " : level == Level::error ? "error: " : "");
-        std::vfprintf(stderr, fmt, again);
-        std::fputc('\n', stderr);
-        std::fflush(stderr);
-    }
-    va_end(again);
+    detail::write_line(tag, detail::mark(level), "\n", fmt, ap);
 }
 
 inline void info(const char* tag, const char* fmt, ...) BASALT_PRINTF_FORMAT(2, 3);
@@ -116,7 +139,7 @@ inline void error(const char* tag, const char* fmt, ...) {
 inline void raw(const char* fmt, ...) {
     std::va_list ap;
     va_start(ap, fmt);
-    detail::write_all(detail::format(fmt, ap));
+    detail::write_line("", "", "", fmt, ap);
     va_end(ap);
 }
 

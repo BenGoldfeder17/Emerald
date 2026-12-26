@@ -2,6 +2,7 @@
 #include "basalt/core/copy_crew.hpp"
 
 #include "basalt/platform/compiler.hpp"
+#include "basalt/platform/refused.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -59,12 +60,22 @@ void CopyCrew::run(const std::vector<Copy>& copies) {
     uint64_t from = 0;   // of copies[at]
     while (at < copies.size()) {
         pieces_.clear();
-        for (; at < copies.size() && pieces_.size() < kMaxPieces;) {
-            const Copy& c = copies[at];
-            const uint64_t n = std::min(kPiece, c.bytes - from);
-            if (n > 0) pieces_.push_back({c.dst + from, c.src + from, n});
-            from += n;
-            if (from >= c.bytes) ++at, from = 0;
+        const size_t first = at;
+        const uint64_t first_from = from;
+        if (!platform::with_host_memory([&] {
+                for (; at < copies.size() && pieces_.size() < kMaxPieces;) {
+                    const Copy& c = copies[at];
+                    const uint64_t n = std::min(kPiece, c.bytes - from);
+                    if (n > 0) pieces_.push_back({c.dst + from, c.src + from, n});
+                    from += n;
+                    if (from >= c.bytes) ++at, from = 0;
+                }
+            })) {   // no memory for the list: the caller copies what is left alone
+            for (at = first, from = first_from; at < copies.size(); ++at, from = 0) {
+                const Copy& c = copies[at];
+                if (c.bytes > from) std::memcpy(c.dst + from, c.src + from, (size_t) (c.bytes - from));
+            }
+            return;
         }
         const uint32_t n = (uint32_t) pieces_.size();
         if (n == 0) return;

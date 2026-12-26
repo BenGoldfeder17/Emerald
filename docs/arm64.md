@@ -115,9 +115,9 @@ worked out from the sizes in the engine's plan and were not tried on such a lapt
 | Setting | 64 GB laptop | Larger |
 | --- | --- | --- |
 | `max-running` | 4 | 8 where eight conversations of 262,144 tokens fit beside the whole model: Muse and Cascade-3 from 48 GB and Qwen4 from 60 GB, each with 24 GB of RAM or more. It takes 0.7 to 1.6 GB of RAM. Mistral 5 stays at 4 |
-| `conversation-cache-mib` | 2048 | 4096 from 40 GB of RAM, 8192 from 56 GB |
+| `conversation-cache-mib` | 2048 | 4096 from 40 GB of RAM, 8192 from 56 GB, and then `conversation-cache-disk-queue-mib` is 8192 as well |
 | `resident-budget-gib` (experts in RAM) | 6 | 12 from 40 GB of RAM, 24 from 56 GB |
-| `-Context 1m` for Qwen4 | `nvfp4` K/V, table on the SSD | `int8` K/V, and the engine places the table, from 60 GB |
+| `-Context 1m` for Qwen4 | `nvfp4` K/V, table on the SSD, a write queue of 12288 MiB | `int8` K/V, a queue of 16384 MiB, and the engine places the table, from 60 GB |
 
 The context stays at 262,144 tokens unless you ask for 1M. Settings you changed yourself stay. `basalt_config.128gb.json` has the 1M settings
 for Qwen4 as a file of its own.

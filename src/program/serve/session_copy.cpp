@@ -56,7 +56,7 @@ bool SessionRuntime::copy_from_slot(int b, const ConvCheckpoint* at, std::string
     conversations->limit_reuse(0);
     (void) basalt::platform::with_host_memory([&] { (void) hand_spilled(); });   // what the room for it had pushed out
     basalt::platform::release_free_heap();
-    e = kHostRefused;
+    basalt::platform::set_text(e, kHostRefused);
     return false;
 }
 

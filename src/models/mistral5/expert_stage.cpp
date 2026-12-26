@@ -31,6 +31,8 @@ std::unique_ptr<ExpertStage> ExpertStage::make(int n_expert, uint64_t slot_bytes
     s->want_.reserve((size_t) n_expert);
     s->held_.reserve((size_t) slots);
     s->copies_.reserve((size_t) slots);
+    s->at_.reserve((size_t) slots);
+    s->bytes_.reserve((size_t) slots);   // so that fill, on the doorbell's thread, never allocates
     s->crew_.start(helpers);
     return s;
 }

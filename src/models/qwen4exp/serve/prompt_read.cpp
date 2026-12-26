@@ -4,6 +4,8 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/kernels/tp_allreduce.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/platform/helper_thread.hpp"
+#include "basalt/platform/refused.hpp"
 #include "prompt_read.hpp"
 #include "slot_read.hpp"
 #include "tp_prompt_coord.hpp"
@@ -182,12 +184,16 @@ bool Engine::begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist) {
     job.recorded.store(0, std::memory_order_relaxed);
     job.done.store(false, std::memory_order_relaxed);
     job.windows = 0;
-    try {
-        job.worker = std::thread([this, blobs = std::move(blobs)] {
-            copy_loan_batches(blobs);
+    const auto start = [&] {
+        job.worker = basalt::platform::start_helper([this, blobs = std::move(blobs)] {
+            if (!basalt::platform::with_host_memory([&] { copy_loan_batches(blobs); })) {   // (it allocates to word a failed copy)
+                loan_return_.copy_error = "no host memory";   // (short enough to need none itself)
+                (void) cudaStreamSynchronize(loan_return_.stream);   // its unfenced copies
+            }
             loan_return_.done.store(true, std::memory_order_release);
         });
-    } catch (const std::system_error&) {
+    };
+    if (!basalt::platform::with_host_memory(start)) {
         job.state.clear();
         return false;
     }

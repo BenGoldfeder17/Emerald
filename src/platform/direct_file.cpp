@@ -4,6 +4,7 @@
 
 #include "basalt/log.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/refused.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -13,7 +14,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
+#include <new>
 #include <exception>
 #include <mutex>
 #include <thread>
@@ -101,6 +102,34 @@ struct DirectThreadEvent {
     }
 };
 thread_local DirectThreadEvent tls_sync_event;
+
+/// A queue in a ring that `reserve` makes room in: only that allocates.
+template <class T>
+class Ring {
+public:
+    size_t size() const { return n_; }
+    bool empty() const { return n_ == 0; }
+    size_t room() const { return at_.size() - n_; }
+    void reserve(size_t n) {
+        if (n <= at_.size()) return;
+        std::vector<T> more(std::max(n, 2 * at_.size()));
+        for (size_t i = 0; i < n_; ++i) more[i] = at_[(head_ + i) % at_.size()];
+        at_.swap(more);
+        head_ = 0;
+    }
+    void push(const T& v) { at_[(head_ + n_++) % at_.size()] = v; }
+    T pop() {
+        const T v = at_[head_];
+        head_ = (head_ + 1) % at_.size();
+        --n_;
+        return v;
+    }
+    void clear() { head_ = n_ = 0; }
+
+private:
+    std::vector<T> at_;
+    size_t head_ = 0, n_ = 0;
+};
 }  // namespace
 
 struct DirectFile::Impl {
@@ -110,37 +139,35 @@ struct DirectFile::Impl {
     HANDLE port = nullptr;
     std::atomic<uint64_t> size{0};
     std::mutex mu;                      // guards everything below
-    std::deque<Req*> free_reqs;
+    std::vector<Req*> free_reqs;
     std::vector<Req*> all_reqs;
-    std::deque<Completion> immediate;   // completions ready to hand out: a read that hit end of file or failed
+    Ring<Completion> immediate;         // completions ready to hand out: a read that hit end of file or failed
                                         // without a port packet, a wake, and any that did not fit the last wait
-    std::deque<Pending> queue;          // submitted, not yet issued
-    size_t inflight = 0;                // reads whose completion packet has not been retrieved yet
+    Ring<Pending> queue;                // submitted, not yet issued
+    size_t inflight = 0;                // reads being issued, or whose completion packet has not been retrieved yet
     std::condition_variable cv;
     bool stop = false;
     std::vector<std::thread> pool;
 
-    Req* take() {
-        if (free_reqs.empty()) {
-            Req* r = new Req();
-            all_reqs.push_back(r);
-            return r;
-        }
-        Req* r = free_reqs.front();
-        free_reqs.pop_front();
-        return r;
+    /// Everything `more` reads need on their way through the pool and `wait`, taken before they are queued (`mu` held):
+    /// neither the issuing threads nor a waiter allocate, so neither can be refused. False when the host has no memory.
+    bool make_room(size_t more) {
+        constexpr size_t kPackets = 64;   // one batch of wait's may be wakes, which carry no request
+        return with_host_memory([&] {
+            const size_t queued = queue.size() + more;
+            queue.reserve(queued);
+            immediate.reserve(immediate.size() + queued + inflight + kPackets);
+            const size_t reqs = all_reqs.size() + (queued > free_reqs.size() ? queued - free_reqs.size() : 0);
+            all_reqs.reserve(reqs);
+            free_reqs.reserve(reqs);
+            while (all_reqs.size() < reqs) {
+                all_reqs.push_back(new Req());
+                free_reqs.push_back(all_reqs.back());
+            }
+        });
     }
 
-    void issue(const Pending& p) {
-        Req* r;
-        {
-            std::lock_guard<std::mutex> lk(mu);
-            r = take();
-            // Counted before the read starts: a read that finishes at once can have its packet retrieved by a
-            // waiter before this thread would get the chance to record it, and a count that goes past zero leaves
-            // close() waiting for a packet that has already been taken.
-            ++inflight;
-        }
+    void issue(const Pending& p, Req* r) {
         std::memset(&r->ov, 0, sizeof r->ov);
         r->ov.Offset = (DWORD) (p.offset & 0xFFFFFFFFull);
         r->ov.OffsetHigh = (DWORD) (p.offset >> 32);
@@ -153,7 +180,7 @@ struct DirectFile::Impl {
                 --inflight;   // a read the kernel never took produces no packet
                 // at or past end of file: a zero-byte completion; anything else: a failed one
                 const bool eof = e == ERROR_HANDLE_EOF;
-                immediate.push_back(Completion{p.tag, 0, eof, eof ? 0u : (uint32_t) e});
+                immediate.push(Completion{p.tag, 0, eof, eof ? 0u : (uint32_t) e});
                 PostQueuedCompletionStatus(port, 0, NUDGE_KEY, nullptr);   // tell a waiter the buffer has work
                 return;
             }
@@ -192,10 +219,15 @@ struct DirectFile::Impl {
         for (;;) {
             cv.wait(lk, [&] { return stop || !queue.empty(); });
             if (stop && queue.empty()) return;
-            const Pending p = queue.front();
-            queue.pop_front();
+            const Pending p = queue.pop();
+            Req* const r = free_reqs.back();   // (make_room: one for every read queued or under way)
+            free_reqs.pop_back();
+            // Counted before the read starts: a read that finishes at once can have its packet retrieved by a
+            // waiter before this thread would get the chance to record it, and a count that goes past zero leaves
+            // close() waiting for a packet that has already been taken.
+            ++inflight;
             lk.unlock();
-            issue(p);
+            issue(p, r);
             lk.lock();
         }
     }
@@ -323,6 +355,7 @@ bool DirectFile::finish_open(const std::string& path, std::string& err, int work
     }
     const int n = workers == 0 ? 16 : workers;
     try {
+        if (!impl_->make_room((size_t) n)) throw std::bad_alloc();
         impl_->pool.reserve(n);
         for (int i = 0; i < n; ++i) impl_->pool.emplace_back([this] { impl_->worker(); });
     } catch (const std::exception& e) {
@@ -353,6 +386,11 @@ bool DirectFile::is_open() const { return impl_->file != INVALID_HANDLE_VALUE; }
 bool DirectFile::bypasses_cache() const { return is_open() && impl_->no_buffering; }
 uint64_t DirectFile::size() const { return impl_->size.load(std::memory_order_acquire); }
 
+bool DirectFile::reserve(size_t reads) {
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    return impl_->make_room(reads);
+}
+
 bool DirectFile::submit(uint64_t offset, void* buffer, uint32_t length, uint64_t tag, std::string& err) {
     const ReadRequest req{offset, buffer, length, tag};
     return submit_batch(&req, 1, err) == 1;
@@ -368,8 +406,12 @@ size_t DirectFile::submit_batch(const ReadRequest* reqs, size_t count, std::stri
     if (accepted == 0) return 0;
     {
         std::lock_guard<std::mutex> lk(impl_->mu);
+        if (!impl_->make_room(accepted)) {
+            err = "no host memory";   // (short enough to need none itself)
+            return 0;
+        }
         for (size_t i = 0; i < accepted; ++i)
-            impl_->queue.push_back(Pending{reqs[i].offset, reqs[i].buffer, reqs[i].length, reqs[i].tag});
+            impl_->queue.push(Pending{reqs[i].offset, reqs[i].buffer, reqs[i].length, reqs[i].tag});
     }
     if (accepted == 1) impl_->cv.notify_one();
     else impl_->cv.notify_all();
@@ -491,10 +533,7 @@ int DirectFile::wait(Completion* out, int max, int timeout_ms) {
     for (;;) {
         {
             std::lock_guard<std::mutex> lk(impl_->mu);
-            while (n < max && !impl_->immediate.empty()) {
-                out[n++] = impl_->immediate.front();
-                impl_->immediate.pop_front();
-            }
+            while (n < max && !impl_->immediate.empty()) out[n++] = impl_->immediate.pop();
         }
         if (n > 0 || !is_open()) return n;   // hand out whatever is ready rather than waiting to fill `max`
         DWORD t = INFINITE;
@@ -516,7 +555,8 @@ int DirectFile::wait(Completion* out, int max, int timeout_ms) {
                 if (entries[i].lpCompletionKey == WAKE_KEY) {
                     Completion w{WAKE_TAG, 0, true};
                     if (n < max) out[n++] = w;
-                    else impl_->immediate.push_back(w);
+                    // (short of room it holds plenty already, so the next wait returns at once without this one)
+                    else if (impl_->immediate.room() > impl_->queue.size() + impl_->inflight) impl_->immediate.push(w);
                 }
                 continue;
             }
@@ -534,7 +574,7 @@ int DirectFile::wait(Completion* out, int max, int timeout_ms) {
                 c.os_error = GetOverlappedResult(impl_->file, &r->ov, &b, FALSE) ? 0u : (uint32_t) GetLastError();
             }
             if (n < max) out[n++] = c;
-            else impl_->immediate.push_back(c);
+            else impl_->immediate.push(c);
             impl_->free_reqs.push_back(r);
             --impl_->inflight;
         }

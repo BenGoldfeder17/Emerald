@@ -205,6 +205,7 @@ private:
     friend struct ConversationStoreFixture;   // loses the read buffers for the test of a read that has none
     struct Entry;
     struct Job;
+    bool put_image(SavedConversation&& image, uint64_t queue_cap);   ///< put, which survives its refused allocations
     struct PartFile {                        ///< a block or state file: its size and the conversations that use it
         uint64_t bytes = 0;
         int refs = 0;

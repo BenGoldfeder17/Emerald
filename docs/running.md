@@ -290,17 +290,32 @@ they were made with, and checked by hash; a bad file is deleted. The folder is c
 write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
 A model that goes to sleep writes its conversations first.
 
-The disk budget and the write queue have separate limits. `--conversation-cache-disk-queue-mib` (default 4096)
+The disk budget and the write queue have separate limits. The budget holds for every way of writing: a conversation larger than it
+is never saved, and is read again after an unload, a model change or a restart. `--conversation-cache-disk-queue-mib` (default 4096)
 caps the RAM held by all queued snapshots, including the one being written. A whole snapshot must fit in the
-queue and in free RAM above the guard. The writer releases that RAM after the write. For example, a million
-Qwen4-35B-A3B tokens with int8 KV take about 12 GiB. A queue of 16384 MiB can hold one such snapshot if enough
-RAM and disk space are available. The limit reserves no memory.
+queue and in free RAM above the guard. The writer releases that RAM after the write. The limit reserves no memory.
+
+Only a model that can write from its session saves a conversation over the queue's cap: the two Qwen4 on one GPU, not Muse Glimmer,
+Mistral 5 or Cascade-3. So for those the queue has to hold the longest conversation, and for every model it should be no smaller than
+`--conversation-cache-mib`, because what leaves the RAM tier passes through it. (One that is still parked in RAM when the engine ends
+is written whatever the cap, unless that is 0.)
+
+| 1,048,576 tokens | One saved conversation, about | `basalt_config.*.json` | Disk budget, MiB | Queue, MiB |
+|---|---|---|---|---|
+| Qwen4, `nvfp4` | 7.5 GiB | `long-context` | 32768 | 12288 |
+| Qwen4, `int8` | 12.5 GiB | `128gb` | 32768 | 16384 |
+| Muse Glimmer, `int8` | 7.2 GiB | `muse.long-context` | 16384 | 8192 |
+
+A model that cannot write from its session needs free RAM for all of the conversation at the save, beside `--ram-reserve-mib` (4 GiB in
+the presets) and 1 GiB more; the 1 GiB is not asked for when the engine ends. So a Muse conversation of 1,048,576 tokens is saved while
+about 12.5 GiB of RAM are free, or 11.5 GiB at an unload; one of 656,000 tokens needs about 9.5 or 8.5 GiB. With less it is not saved, the log
+says `disk write refused` with the figures, and after the unload it is read again.
 
 Zero disables queueing; a supported session still writes directly over the queue cap unless `image` mode is forced ([configuration](configuration/index.md#conversation-cache)).
 To disable disk caching, set `--conversation-cache-disk-mib 0`. Check the log for the limit that prevented a save.
 
-Qwen3.8-Flash-Next writes a conversation whose whole image free RAM does not admit, or whose image is more than the RAM tier's whole
-budget could ever hold, to the disk tier from the session a few MiB at a time, and reads one that does not fit whole in free RAM with
+Qwen4-35B-A3B and Qwen3.8-Flash-Next write a conversation whose whole image free RAM does not admit, or whose image is more than the
+RAM tier's whole budget could ever hold, to the disk tier from the session a few MiB at a time, and read one that does not fit whole in free RAM with
 its K/V going from the files straight into the session: neither needs RAM for the whole conversation, only for the write buffer or the
 running states (a layer split copies whole images as before). `--conversation-cache-park-mode` chooses the route: `auto` (the default)
 is those two cases, `stream` takes it for every park the disk tier will accept so the RAM tier keeps only what streaming cannot, and

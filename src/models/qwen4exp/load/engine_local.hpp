@@ -25,6 +25,7 @@
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/platform/compiler.hpp"
+#include "basalt/platform/helper_thread.hpp"
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/core/spin_wait.hpp"
@@ -76,7 +77,7 @@ public:
         }
     }
     void run(std::function<void()> fn) {
-        if (!th_.joinable()) th_ = std::thread([this] { loop(); });
+        if (!th_.joinable()) th_ = basalt::platform::start_helper([this] { loop(); });
         {
             std::lock_guard<std::mutex> lk(m_);
             fn_ = std::move(fn);

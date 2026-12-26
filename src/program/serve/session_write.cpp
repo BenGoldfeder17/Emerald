@@ -38,7 +38,7 @@ bool SessionRuntime::capture(basalt::core::SavedConversation& image, const std::
     image = {};
     basalt::platform::release_free_heap();
     state_refused = true;
-    e = kHostRefused;
+    basalt::platform::set_text(e, kHostRefused);
     return false;
 }
 
@@ -135,7 +135,7 @@ bool SessionRuntime::write_from_session(const std::vector<int32_t>& ids, const s
         // no window runs in this write, so nothing trims the checkpoints `src` points at: checks_read is write_beside's
         return disk.write(src, e, [] { basalt::core::progress_beat(); });
     } catch (const std::bad_alloc&) {
-        e = "allocation failed";
+        basalt::platform::set_text(e, "allocation failed");
         return false;
     }
 }

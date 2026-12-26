@@ -357,6 +357,7 @@ Two config files beside `basalt_config.json`, both checked with `basalt config c
 | `reasoning-effort` | `low` | see below |
 | `idle-unload` | 1800 | the screen stays on while a model is loaded: after 30 minutes without a request it leaves, see [running](../running.md#the-screen-and-an-idle-model-windows-on-arm) |
 | `conversation-cache-mib` / `-disk-mib` | 2048 / 8192 | as `basalt_config.json`; a finished turn's conversation is kept for the next |
+| `conversation-cache-disk-mib` / `-disk-queue-mib` (the 1M file only) | 16384 / 8192 | a conversation of 1,048,576 tokens takes about 7.2 GiB on disk, and Muse writes it through the queue: with the default queue of 4,096 MiB one above about 560,000 tokens could be lost |
 | `vram-reserve-mib`, `ram-reserve-mib` | 1024, 4096 | as `basalt_config.json` |
 | `prompt-a16` (the 1M file only) | `all` | see below |
 

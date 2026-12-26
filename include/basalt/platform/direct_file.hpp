@@ -64,8 +64,12 @@ public:
     uint64_t size() const;
     static constexpr uint32_t alignment() { return 4096; }
 
-    /// Queue one read. Returns false (and sets `err`) if the request could not be queued; a queued request
-    /// always produces exactly one completion.
+    /// Takes the memory that `reads` more reads under way at once need beside their buffers, so that a `submit` of
+    /// them is not refused for want of it later. False when the host has none now.
+    bool reserve(size_t reads);
+
+    /// Queue one read. Returns false (and sets `err`) if the request could not be queued, also when the host refused
+    /// it memory; a queued request always produces exactly one completion.
     bool submit(uint64_t offset, void* buffer, uint32_t length, uint64_t tag, std::string& err);
 
     /// Queue a batch of reads in one submission; returns how many leading requests were accepted (all `count` on

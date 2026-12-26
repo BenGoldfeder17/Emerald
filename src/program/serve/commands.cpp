@@ -369,8 +369,8 @@ Flow Runtime::dispatch() {
         prompt_command(line);
         return Flow::next;
     }
-    if (line.rfind("ERR_GENT ", 0) == 0) {
-        std::printf("ERR %s\n", line.c_str() + 9);
+    if (line == kRefusedRun || line.rfind("ERR_GENT ", 0) == 0) {
+        std::printf("ERR %s\n", line == kRefusedRun ? kHostRefused : line.c_str() + 9);
         std::fflush(stdout);
         return Flow::next;
     }

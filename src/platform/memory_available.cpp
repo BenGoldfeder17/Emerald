@@ -3,6 +3,8 @@
 // RAM guard.
 #include "memory_internal.hpp"
 
+#include "basalt/platform/refused.hpp"
+
 namespace basalt::platform {
 
 namespace {
@@ -287,9 +289,12 @@ bool read_host_available_memory(HostMemory& m, const std::string& meminfo_arg, c
     return true;
 }
 
-// The RAM guard's reading; false when neither the accounting files nor the OS give one.
+// The RAM guard's reading; false when neither the accounting files nor the OS give one.  The guard is what sees the memory
+// run out, so a refused allocation costs it no more than this reading.
 bool guard_memory(HostMemory& m) {
-    if (read_host_available_memory(m, "", "", "")) return true;
+    bool read = false;
+    if (!with_host_memory([&] { read = read_host_available_memory(m, "", "", ""); })) return false;
+    if (read) return true;
     m = os_memory();
     return m.available > 0;
 }
@@ -361,6 +366,7 @@ struct MemoryWatchdog {
             stop = false;
         }
         thread = std::thread([this, floor_bytes] {
+            ready_for_refusals();
             for (;;) {
                 {
                     std::lock_guard<std::mutex> lk(wait_mu);
@@ -370,7 +376,10 @@ struct MemoryWatchdog {
                 const HostMemory now = sample_memory(&sample);
                 const LoadStop why = load_stop(now, floor_bytes);
                 if (why == LoadStop::Commit) {
-                    basalt::log::error("basalt", "%s", commit_exhausted_message(" while loading").c_str());
+                    std::string text;   // (its memory may be refused too)
+                    if (!with_host_memory([&] { text = commit_exhausted_message(" while loading"); }))
+                        set_text(text, "commit charge used up while loading");
+                    basalt::log::error("basalt", "%s", text.c_str());
                     std::fflush(basalt::log::stream());
                     hard_exit(1);
                 }
@@ -561,7 +570,8 @@ void guard_judge(const HostMemory& hm, bool known) {
                           (unsigned long long) (hm.commit_available >> 20),
                           (unsigned long long) (hm.physical().available >> 20));
     if (sample.commit) {
-        if (was != RamLevel::Critical) basalt::log::warn("basalt", "%s", ram_low_text(avail, floor, true).c_str());
+        if (was != RamLevel::Critical)   // (ram_low_text's words, without its string: there may be no memory for one)
+            basalt::log::warn("basalt", "commit charge used up (%llu MiB free, RAM plus page file)", mib);
         g_judged = level;
         return;
     }
@@ -628,6 +638,7 @@ void start_ram_guard(uint64_t floor_bytes) {
         uint64_t avail_after = 0;   // the reading right after the last give-back
         auto last_reclaim = std::chrono::steady_clock::now();
 #endif
+        ready_for_refusals();
         for (;;) {
             const uint64_t epoch = g_guard_epoch.sample();
             if (RamGuardEpoch::paused(epoch)) {

@@ -17,6 +17,7 @@
 #include <sstream>
 #include <thread>
 
+#include "basalt/platform/helper_thread.hpp"
 #include "basalt/platform/refused.hpp"
 #include "basalt/vision/ffmpeg_api.hpp"
 
@@ -367,7 +368,7 @@ public:
         // (the threads the host does not give are done without, but not without one)
         if (!basalt::platform::with_host_memory([&] {
                 threads_.reserve((size_t) workers);
-                for (int t = 0; t < std::min(workers, n_); ++t) threads_.emplace_back([this] { run(); });
+                for (int t = 0; t < std::min(workers, n_); ++t) threads_.push_back(basalt::platform::start_helper([this] { run(); }));
             }) && threads_.empty())
             throw std::bad_alloc();
     }

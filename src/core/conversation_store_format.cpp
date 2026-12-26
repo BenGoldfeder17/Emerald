@@ -3,6 +3,7 @@
 
 #include "basalt/log.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/helper_thread.hpp"
 #include "basalt/platform/refused.hpp"
 #include "basalt/platform/system.hpp"
 
@@ -16,7 +17,6 @@
 #include <functional>
 #include <limits>
 #include <new>
-#include <system_error>
 #include <thread>
 
 
@@ -371,12 +371,11 @@ bool hash_srcs(const Srcs& srcs, Aligned& stage, std::vector<uint64_t>& hashes) 
                 if (t.joinable()) t.join();
         }
     } pool;
-    try {
+    // the blocks are taken as they come, so a thread the host does not give leaves its share to the others
+    (void) basalt::platform::with_host_memory([&] {
         pool.threads.reserve(n_threads - 1);
-        for (size_t t = 1; t < n_threads; ++t) pool.threads.emplace_back(work);
-    } catch (const std::system_error&) {
-    } catch (const std::bad_alloc&) {
-    }
+        for (size_t t = 1; t < n_threads; ++t) pool.threads.push_back(basalt::platform::start_helper([&work] { work(); }));
+    });
     work();
     return true;
 }
@@ -592,7 +591,7 @@ Read read_parts(const std::vector<Source>& files, const std::vector<Part>& parts
     // the pieces are taken as they come, so a thread the host does not give leaves its share to the others
     (void) basalt::platform::with_host_memory([&] {
         pool.threads.reserve((size_t) n_threads - 1);
-        for (int t = 1; t < n_threads; ++t) pool.threads.emplace_back(work, t);
+        for (int t = 1; t < n_threads; ++t) pool.threads.push_back(basalt::platform::start_helper([&work, t] { work(t); }));
     });
     work(0);
     pool.join();

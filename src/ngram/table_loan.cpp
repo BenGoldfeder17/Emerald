@@ -2,6 +2,7 @@
 #include "basalt/ngram/table_loan.hpp"
 
 #include "basalt/log.hpp"
+#include "basalt/platform/refused.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -342,17 +343,21 @@ void TableLoan::let_prompts_read() {
 
 void TableLoan::run() {
     ops_.enter();
+    platform::ready_for_refusals();
     while (!stop_) {
+        char why[160] = "";   // (said after the catch block: platform/refused.hpp)
         try {
             turn();
+            continue;
         } catch (const std::exception& e) {   // most likely no RAM: the table is the first thing to do without
-            if (Clock::now() >= others_until_)
-                basalt::log::warn("basalt ple", "filling free GPU memory with the n-gram table stops for %.0f s (%s): the rows that are not "
-                                  "there come from the SSD", o_.others_calm_s, e.what());
-            others_until_ = Clock::now() + seconds(o_.others_calm_s);
-            std::unique_lock<std::mutex> lk(run_mu_);
-            run_cv_.wait_for(lk, kLook, [this] { return stop_.load(); });
+            std::strncpy(why, e.what(), sizeof why - 1);
         }
+        if (Clock::now() >= others_until_)
+            basalt::log::warn("basalt ple", "filling free GPU memory with the n-gram table stops for %.0f s (%s): the rows that are not "
+                              "there come from the SSD", o_.others_calm_s, why);
+        others_until_ = Clock::now() + seconds(o_.others_calm_s);
+        std::unique_lock<std::mutex> lk(run_mu_);
+        run_cv_.wait_for(lk, kLook, [this] { return stop_.load(); });
     }
 }
 

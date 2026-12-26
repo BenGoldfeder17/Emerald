@@ -5,8 +5,10 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/trace_recorder.hpp"
 #include "basalt/platform/cpu.hpp"
+#include "basalt/platform/helper_thread.hpp"
 #include "basalt/platform/process.hpp"
 
+#include <array>
 #include <new>
 #include <system_error>
 #include <tuple>
@@ -157,7 +159,7 @@ void Runtime::set_park_prefault_target(int64_t positions, bool exact, int slot) 
         try {
             park_prefault_ = std::make_shared<basalt::core::ConversationPrefault>(std::move(sizes), conversations->prefault_counter());
             if (!park_prefault_worker_.joinable())
-                park_prefault_worker_ = std::thread([this] { run_park_prefault(); });
+                park_prefault_worker_ = basalt::platform::start_helper([this] { run_park_prefault(); });
         } catch (const std::bad_alloc&) {
             finish_park_prefault(false);
             return;
@@ -192,7 +194,7 @@ void Runtime::set_park_prefault_target(int64_t positions, bool exact, int slot) 
     try {
         if (!park_prefault_) park_prefault_ = std::make_shared<basalt::core::ConversationPrefault>(base);
         if (!park_prefault_worker_.joinable())
-            park_prefault_worker_ = std::thread([this] { run_park_prefault(); });
+            park_prefault_worker_ = basalt::platform::start_helper([this] { run_park_prefault(); });
     } catch (const std::bad_alloc&) {
         finish_park_prefault(false);
         return;
@@ -459,13 +461,14 @@ bool Runtime::ckd_inflight(const void* key) const {
 
 void Runtime::ckd_finish() {
     // every card's key first: a failed part belongs to whichever checkpoint its bytes were saved into
-    std::vector<const void*> keys;
-    if (const void* dst = ckd.pending()) keys.push_back(dst);
-    if (const void* dst = ckd_peer.pending()) keys.push_back(dst);
-    for (int i = 0; i < ckd_further_n; ++i) if (const void* dst = ckd_further[i].pending()) keys.push_back(dst);
+    std::array<const void*, 2 + kFurtherCkpt> keys{};   // (no memory of its own: what is on its way has to land)
+    size_t n_keys = 0;
+    if (const void* dst = ckd.pending()) keys[n_keys++] = dst;
+    if (const void* dst = ckd_peer.pending()) keys[n_keys++] = dst;
+    for (int i = 0; i < ckd_further_n; ++i) if (const void* dst = ckd_further[i].pending()) keys[n_keys++] = dst;
     std::string ce;
     bool ok = true;
-    const bool any = !keys.empty();
+    const bool any = n_keys > 0;
     if (ckd.pending() != nullptr) ok = ckd.finish(ce);
     if (ckd_peer.pending()) {
         const basalt::core::OnDevice on(ckd_peer_dev);
@@ -484,7 +487,7 @@ void Runtime::ckd_finish() {
     for (std::vector<ConvCheckpoint>* ch : chains)
         ch->erase(std::remove_if(ch->begin(), ch->end(),
                                  [&](const ConvCheckpoint& k) {
-                                     return std::find(keys.begin(), keys.end(), k.state_a.data()) != keys.end();
+                                     return std::find(keys.begin(), keys.begin() + n_keys, k.state_a.data()) != keys.begin() + n_keys;
                                  }), ch->end());
 }
 

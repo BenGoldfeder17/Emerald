@@ -130,6 +130,8 @@ public:
     Runtime(basalt::program::CommonOptions& options, basalt::core::ModelFile& file, std::string& error, const int64_t& vocab,
             std::optional<basalt::program::grammar::PackVocab>& vocab_tables)
         : o(options), model_file(file), err(error), n_vocab(vocab), grammar_vocab(vocab_tables) {
+        freed_partial_owners_.reserve(kFreedReady);
+        drained_partial_owners_.reserve(kFreedReady);
         gaps.configure(basalt::core::diagnostics().gap_warnings, basalt::core::diagnostics().gap_warnings_bar_ms,
                         basalt::core::diagnostics().gap_warnings_all);
     }
@@ -380,6 +382,9 @@ public:
     /// failing the request, and the conversation is read again when it returns.
     bool state_refused = false;
     static constexpr const char* kHostRefused = "the host refused an allocation";
+    /// The line of a command the input thread was refused memory for, as it reaches the main loop, which says kHostRefused.
+    /// Short enough for a std::string to hold without memory.
+    static constexpr const char* kRefusedRun = "ERR_GENT";
     /// Says once per reason that a conversation goes on without its checkpoint or parked copy.
     void note_state_refused(const char* what, const std::string& why);
     /// Past the pool (check_pool x check_bytes, or more checkpoints than the chains hold), the least recently used
@@ -596,6 +601,8 @@ public:
     /// PMATCH <handle> and direct PFREE <handle> on the main loop.
     void prompt_command(const std::string& line);
     std::vector<std::pair<uint64_t, uint64_t>> freed_partial_owners_{};   ///< guarded by gent_mu: {freed_handle, replacement}
+    std::vector<std::pair<uint64_t, uint64_t>> drained_partial_owners_{};  ///< the main loop's side of it: the two change places
+    static constexpr size_t kFreedReady = 256;   ///< places taken at the start, so a PFREE asks for no memory
     std::atomic<bool> stop_req{};
     std::atomic<bool> stdin_lost{};
     std::thread reader_{};
@@ -603,6 +610,10 @@ public:
     std::mutex in_mu{};
     std::condition_variable in_cv{};
     std::deque<std::string> in_lines{};
+    /// `to_main` to the main loop, in the order of the input. Without memory for its place it waits until the main loop has
+    /// taken a line out, and is lost only when the runtime ends meanwhile.
+    void hand_over(std::string&& to_main);
+    static constexpr int kLinesReady = 64;   ///< the lines that may wait for the main loop without asking for memory
     bool in_eof{};
     std::mutex ram_stop_mu{};
     std::string ram_stop_reason{};

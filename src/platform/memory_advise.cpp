@@ -53,26 +53,25 @@ void advise_willneed(const void* const* addrs, const uint64_t* sizes, size_t n) 
     // ahead of the access replaces those faults with large background reads. The entries of one PrefetchVirtualMemory
     // call are read side by side; a call per window would serialize them, so the windows of every range gather into
     // one ask, flushed in bounded batches to keep the reads in flight - and the memory they hold - bounded.
+    // The asks stand on the stack: this runs on threads that must not fail for want of memory, and it is only a hint.
     const uintptr_t pg = page_bytes();
-    std::vector<WIN32_MEMORY_RANGE_ENTRY> entries;
+    WIN32_MEMORY_RANGE_ENTRY entries[kMaxPrefetchEntries];
+    size_t held = 0;
     for (size_t i = 0; i < n; ++i) {
         const uint8_t* p = (const uint8_t*) addrs[i];
         const uint64_t bytes = sizes[i];
         if (p == nullptr || bytes == 0) continue;
         const uintptr_t end = (uintptr_t) p + bytes;
         for (uintptr_t a = (uintptr_t) p & ~(pg - 1); a < end; a += kPrefetchStep) {
-            WIN32_MEMORY_RANGE_ENTRY entry{};
-            entry.VirtualAddress = (PVOID) a;
-            entry.NumberOfBytes = (SIZE_T) std::min<uintptr_t>(kPrefetchStep, end - a);
-            entries.push_back(entry);
-            if (entries.size() >= kMaxPrefetchEntries) {
-                (void) PrefetchVirtualMemory(GetCurrentProcess(), (ULONG) entries.size(), entries.data(), 0);
-                entries.clear();
+            entries[held].VirtualAddress = (PVOID) a;
+            entries[held].NumberOfBytes = (SIZE_T) std::min<uintptr_t>(kPrefetchStep, end - a);
+            if (++held == kMaxPrefetchEntries) {
+                (void) PrefetchVirtualMemory(GetCurrentProcess(), (ULONG) held, entries, 0);
+                held = 0;
             }
         }
     }
-    if (!entries.empty())
-        (void) PrefetchVirtualMemory(GetCurrentProcess(), (ULONG) entries.size(), entries.data(), 0);
+    if (held > 0) (void) PrefetchVirtualMemory(GetCurrentProcess(), (ULONG) held, entries, 0);
 }
 
 void advise_willneed(int fd, uint64_t offset, uint64_t bytes) {

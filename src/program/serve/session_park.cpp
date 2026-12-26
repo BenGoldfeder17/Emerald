@@ -9,14 +9,25 @@ namespace basalt::program::serve {
 size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
     ckd_finish();   // a turn checkpoint's state may still be on its way to the host
     size_t written = 0;
+    const auto alone = [](auto&& save) {   // memory refused for one conversation does not cost the ones after it
+        if (!basalt::platform::with_host_memory(save))
+            basalt::log::warn("basalt serve", "conversation cache: a conversation is not written to disk: %s", kHostRefused);
+    };
     if (at_exit)
-        while (conversations->size() > 0) {
-            basalt::core::SavedConversation s = conversations->take(conversations->size() - 1);
-            if (disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.adapter)) continue;
-            disk.flush();   // each alone in the writer's queue, so none is lost to the ones ahead of it
-            if (disk.put(std::move(s), disk_queue_cap())) ++written;
-        }
-    const auto floor = basalt::core::ConversationFloor::combine(
+        while (conversations->size() > 0)
+            alone([&] {
+                // the oldest first: over its budget the disk tier drops what was written first
+                basalt::core::SavedConversation s = conversations->take(0);
+                if (disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.adapter)) return;
+                disk.flush();   // each alone in the writer's queue, so none is lost to the ones ahead of it
+                // its RAM is taken already: the queue's cap does not turn it away (0, no queue, still does)
+                const uint64_t cap = disk_queue_cap();
+                const uint64_t room = cap > 0 ? std::max<uint64_t>(cap, s.bytes()) : 0;
+                if (disk.put(std::move(s), room)) ++written;
+            });
+    // At the engine's end only the RAM guard's floor: the image is held until it is written, and after that all of the
+    // engine's memory is free. Between requests the usual one, a GiB above it.
+    const auto floor = at_exit ? guard_park_floor() : basalt::core::ConversationFloor::combine(
         basalt::core::ConversationFloor::exact((uint64_t) o.conversation_cache_min_free_mib << 20), disk_floor);
     const auto spill = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, uint64_t adapter) {
         if (at_exit) disk.flush();   // one image in RAM at a time
@@ -56,7 +67,7 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
         }
         if (!disk.fits(snapshot, cap)) return;   // no copy the writer drops
         if (!disk.takes(snapshot, cap)) return;   // nor one its queue refuses now (the next idle spell asks again)
-        if (!admit_parking(snapshot, floor, "disk write", ids.size(), snapshot)) return;
+        if (!admit_parking(snapshot, floor, "disk write", ids.size(), snapshot, /*shed=*/at_exit)) return;
         basalt::core::SavedConversation image;
         std::string se;
         if (!capture(image, ids, imgs, cks, adapter, se)) {
@@ -73,20 +84,25 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
     };
     const RestoreActive restore_active{*this};
     const bool slot0_cached = o.batch > 0 && !bs.empty() && bs[0].cached;
-    if (live_ok && !live.empty() && !slot0_cached && !disk_has(live, live_imgs, checks, adapter_cached)) {
-        set_active(0);
-        spill(live, live_imgs, checks, adapter_cached);
-    }
+    if (live_ok && !live.empty() && !slot0_cached)
+        alone([&] {
+            if (disk_has(live, live_imgs, checks, adapter_cached)) return;
+            set_active(0);
+            spill(live, live_imgs, checks, adapter_cached);
+        });
     for (int b = 0; b < (int) bs.size() && written < limit; ++b) {
         BSlot& sl = bs[(size_t) b];
-        if (!sl.cached || sl.active || sl.partial || disk_has(sl.ids, sl.imgs, sl.checks, sl.adapter)) continue;
-        set_active(b);
-        spill(sl.ids, sl.imgs, sl.checks, sl.adapter);
+        if (!sl.cached || sl.active || sl.partial) continue;
+        alone([&] {
+            if (disk_has(sl.ids, sl.imgs, sl.checks, sl.adapter)) return;
+            set_active(b);
+            spill(sl.ids, sl.imgs, sl.checks, sl.adapter);
+        });
     }
     if (at_exit) disk.flush();
     // the disk tier's figures leave the engine on report_conversations()'s line and nowhere else: a conversation
     // this wrote from the session is otherwise counted in the store and absent from every figure outside it.
-    if (written > 0) report_conversations();
+    if (written > 0) (void) basalt::platform::with_host_memory([&] { report_conversations(); });
     return written;
 }
 
@@ -119,6 +135,31 @@ std::vector<std::pair<double, int>> SessionRuntime::idle_slots(int exclude_sessi
 double SessionRuntime::next_park_due() const {
     return park_due_after(idle_slots(-1, /*any=*/true), busy_now(), kParkAfterBusy);
 }
+
+bool SessionRuntime::put_parked_slot(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
+                                     std::vector<ConvCheckpoint>& cks, bool merge_solo, size_t keep, size_t& bytes,
+                                     basalt::core::ConversationCache::LockFigures* lock) {
+    const bool put = basalt::platform::with_host_memory([&] {
+        image.checkpoints = std::move(cks);
+        if (merge_solo) {
+            merge_prefix_checkpoints(
+                solo_checks(), image.checkpoints, ids, imgs,
+                [this](const std::vector<ImgKey>& m, int64_t l) { return imgs_below(m, l); },
+                [](const int32_t* a, size_t n_ids, const int32_t* d) {
+                    return basalt::core::conversation_ids_equal(a, n_ids, d);
+                });
+        }
+        bytes = image.bytes();
+        const auto figures = conversations->put_slot(std::move(image), keep);
+        if (lock) *lock = figures;
+    });
+    if (put || image.live.ids.empty()) return true;   // (the tier took the image and was refused something after that)
+    cks = std::move(image.checkpoints);
+    // (what the solo chain had handed over by then goes with the slot's)
+    if (merge_solo) std::erase_if(solo_checks(), [](const ConvCheckpoint& c) { return c.ids.empty(); });
+    return false;
+}
+
 // Move an idle elastic-KV session's conversation out of VRAM (to RAM, or disk if already stored) and trim its KV to base.
 bool SessionRuntime::park_idle_slot(int b) {
     ckd_finish();
@@ -160,7 +201,11 @@ bool SessionRuntime::park_idle_slot(int b) {
                    capture_admit_shedding(cell_est + park_prefault_inflight_bytes(), floor, &ram_why);
         }
         if (!fits) return RamPark::Refused;
-        try {
+        const auto no_memory = [&] {
+            basalt::log::warn("basalt serve", "%s's idle conversation stays in VRAM: allocation failed", who.c_str());
+            return RamPark::Abort;
+        };
+        const auto take = [&]() -> RamPark {
             basalt::core::SavedConversation image;
             const std::vector<ConvCheckpoint> none;
             std::string se;
@@ -175,28 +220,16 @@ bool SessionRuntime::park_idle_slot(int b) {
                 return RamPark::Abort;
             }
             if (!slot_park_fits(image.bytes(), cks, merge_solo)) return RamPark::Refused;
-            image.checkpoints = std::move(cks);
-            if (merge_solo) {
-                merge_prefix_checkpoints(
-                    solo_checks(), image.checkpoints, ids, imgs,
-                    [this](const std::vector<ImgKey>& m, int64_t l) { return imgs_below(m, l); },
-                    [](const int32_t* a, size_t n_ids, const int32_t* d) {
-                        return basalt::core::conversation_ids_equal(a, n_ids, d);
-                    });
-            }
-            bytes = image.bytes();
-            conversations->put_slot(std::move(image), std::max<size_t>(bs.size(), 1));
-            for (auto& sc : conversations->take_spilled())
-                if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.adapter)) disk.put(std::move(sc), disk_queue_cap());
+            if (!put_parked_slot(image, ids, imgs, cks, merge_solo, std::max<size_t>(bs.size(), 1), bytes)) return no_memory();
+            (void) hand_spilled();
             // the park's evictions and sheds freed host memory the allocator holds; hand it to the OS once
             // for the round, so an idle engine's RSS follows the parked set down without waiting for the
             // RAM guard's shed to notice (#2568)
             release_park_heap();
             return RamPark::Stored;
-        } catch (const std::bad_alloc&) {
-            basalt::log::warn("basalt serve", "%s's idle conversation stays in VRAM: allocation failed", who.c_str());
-            return RamPark::Abort;
-        }
+        };
+        RamPark r = RamPark::Abort;
+        return basalt::platform::with_host_memory([&] { r = take(); }) ? r : no_memory();
     };
     bool to_ram = false;
     if (!stream_park) {

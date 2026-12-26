@@ -4,6 +4,7 @@
 #include "basalt/log.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/platform/refused.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -43,6 +44,7 @@ bool FileReads::open(const std::string& path, int fd, std::string& err, bool map
             err = "cannot allocate the file read buffers";
             return false;
         }
+        (void) direct_.reserve(kDepth);   // (what it cannot have now, a read asks for again)
     } else {
         basalt::log::warn("basalt", "file experts read through the file cache: %s", why.c_str());
     }
@@ -112,6 +114,7 @@ void FileReads::complete(const Blob& blob, bool ok) {
 
 void FileReads::run() {
     constexpr uint64_t kPrefetchAheadBytes = 64ull << 20;
+    platform::ready_for_refusals();
     std::unique_lock<std::mutex> lk(mu_);
     for (;;) {
         cv_.wait(lk, [&] { return quit_ || !queue_.empty(); });
@@ -121,34 +124,42 @@ void FileReads::run() {
         working_ = true;
         // Prefetch the immutable mapped pack ranges ahead of b.fence() (and bounded lookahead across queued layers) so
         // NVMe reads overlap with the running GPU window instead of stalling after the late layers' events land.
+        // It is a hint: a batch the host has no memory to list is read without it.
         std::vector<const void*> pre_at;
         std::vector<uint64_t> pre_n;
         bool b_prefetched = b.prefetched;
         if (view_) {
             uint64_t total = 0;
             const auto add = [&](const std::vector<Blob>& blobs) {
+                if (!platform::with_host_memory([&] {
+                        pre_at.reserve(pre_at.size() + blobs.size());
+                        pre_n.reserve(pre_n.size() + blobs.size());
+                    }))
+                    return false;
                 for (const Blob& bl : blobs) {
                     if (bl.off > view_bytes_ || bl.bytes > view_bytes_ - bl.off) continue;
                     pre_at.push_back(view_ + bl.off);
                     pre_n.push_back(bl.bytes);
                     total += bl.bytes;
                 }
+                return true;
             };
-            if (!b.prefetched) {
-                add(b.blobs);
-                b_prefetched = true;
-            }
+            if (!b.prefetched) b_prefetched = add(b.blobs);
             for (Batch& q : queue_) {
                 if (total >= kPrefetchAheadBytes) break;
                 if (q.prefetched) continue;
-                add(q.blobs);
+                if (!add(q.blobs)) break;
                 q.prefetched = true;
             }
         }
         lk.unlock();
         if (!pre_at.empty()) platform::advise_willneed(pre_at.data(), pre_n.data(), pre_at.size());
         if (b.fence) b.fence();
-        const bool ok = view_ ? read_view(b.blobs, b_prefetched) : direct_.is_open() ? read_direct(b.blobs) : read_buffered(b.blobs);
+        bool ok = false;
+        const bool ran = platform::with_host_memory([&] {
+            ok = view_ ? read_view(b.blobs, b_prefetched) : direct_.is_open() ? read_direct(b.blobs) : read_buffered(b.blobs);
+        });
+        ok = ok && ran;   // (none of the three needs memory it cannot do without; one that did has lost its batch)
         lk.lock();
         ok_ = ok_ && ok;   // until wait reports it
         working_ = false;
@@ -161,17 +172,22 @@ void FileReads::run() {
 bool FileReads::read_view(const std::vector<Blob>& blobs, bool prefetched) {
     bool ok = true;
     if (!prefetched) {
-        std::vector<const void*> at;
-        std::vector<uint64_t> n;
-        for (const Blob& b : blobs) {
-            if (b.off > view_bytes_ || b.bytes > view_bytes_ - b.off) continue;
-            at.push_back(view_ + b.off);
-            n.push_back(b.bytes);
-        }
-        if (!at.empty()) platform::advise_willneed(at.data(), n.data(), at.size());
+        (void) platform::with_host_memory([&] {   // (a hint, as in run)
+            std::vector<const void*> at;
+            std::vector<uint64_t> n;
+            at.reserve(blobs.size());
+            n.reserve(blobs.size());
+            for (const Blob& b : blobs) {
+                if (b.off > view_bytes_ || b.bytes > view_bytes_ - b.off) continue;
+                at.push_back(view_ + b.off);
+                n.push_back(b.bytes);
+            }
+            if (!at.empty()) platform::advise_willneed(at.data(), n.data(), at.size());
+        });
     }
     std::vector<std::pair<uint64_t, uint64_t>> spans;
-    spans.reserve(blobs.size());
+    // without memory for the list each blob's pages go back by themselves
+    const bool listed = platform::with_host_memory([&] { spans.reserve(blobs.size()); });
     for (const Blob& b : blobs) {
         if (b.off > view_bytes_ || b.bytes > view_bytes_ - b.off) {
             complete(b, false);
@@ -180,7 +196,8 @@ bool FileReads::read_view(const std::vector<Blob>& blobs, bool prefetched) {
         }
         std::memcpy(b.dst, view_ + b.off, b.bytes);
         complete(b, true);
-        if (b.bytes > 0) spans.emplace_back(b.off, b.off + b.bytes);
+        if (b.bytes > 0 && listed) spans.emplace_back(b.off, b.off + b.bytes);
+        else if (b.bytes > 0) (void) platform::drop_mapped_view(view_, view_bytes_, b.off, b.bytes);
     }
     if (!spans.empty()) {
         std::sort(spans.begin(), spans.end());
@@ -218,22 +235,26 @@ bool FileReads::read_direct(const std::vector<Blob>& blobs) {
         size_t pending = 0;
         bool ok = true;
     };
-    std::vector<Progress> progress(blobs.size());
+    std::vector<Progress> progress;
     pieces_.clear();
-    for (size_t i = 0; i < blobs.size(); ++i) {
-        const Blob& b = blobs[i];
-        if (b.bytes == 0) { complete(b, true); continue; }
-        const uint64_t end = b.off + b.bytes;
-        for (uint64_t at = b.off / kAlign * kAlign; at < end; at += kPiece) {
-            const uint64_t lo = std::max(at, b.off), hi = std::min(at + kPiece, end);
-            const uint64_t stop = (hi + kAlign - 1) / kAlign * kAlign;
-            uint8_t* dst = b.dst + (lo - b.off);
-            // the O_DIRECT contract holds: land the piece in its slot, no staging copy
-            const bool direct = at == lo && stop == hi && (reinterpret_cast<uintptr_t>(dst) % kAlign) == 0;
-            pieces_.push_back({at, (uint32_t) (stop - at), (uint32_t) (lo - at), (uint32_t) (hi - lo), dst, direct, i});
-            ++progress[i].pending;
+    const bool cut = platform::with_host_memory([&] {
+        progress.resize(blobs.size());
+        for (size_t i = 0; i < blobs.size(); ++i) {
+            const Blob& b = blobs[i];
+            if (b.bytes == 0) { complete(b, true); continue; }
+            const uint64_t end = b.off + b.bytes;
+            for (uint64_t at = b.off / kAlign * kAlign; at < end; at += kPiece) {
+                const uint64_t lo = std::max(at, b.off), hi = std::min(at + kPiece, end);
+                const uint64_t stop = (hi + kAlign - 1) / kAlign * kAlign;
+                uint8_t* dst = b.dst + (lo - b.off);
+                // the O_DIRECT contract holds: land the piece in its slot, no staging copy
+                const bool direct = at == lo && stop == hi && (reinterpret_cast<uintptr_t>(dst) % kAlign) == 0;
+                pieces_.push_back({at, (uint32_t) (stop - at), (uint32_t) (lo - at), (uint32_t) (hi - lo), dst, direct, i});
+                ++progress[i].pending;
+            }
         }
-    }
+    });
+    if (!cut) return read_buffered(blobs);   // no memory for the list of pieces: one blob after another, through the cache
     bool ok = true;
     const auto landed = [&](const Piece& p, bool success) {
         Progress& b = progress[p.blob];

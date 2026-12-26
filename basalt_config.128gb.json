@@ -16,7 +16,8 @@
     "vram-reserve-mib": 1024,
     "ram-reserve-mib": 4096,
     "conversation-cache-mib": 8192,
-    "conversation-cache-disk-mib": 8192,
+    "conversation-cache-disk-mib": 32768,
+    "conversation-cache-disk-queue-mib": 16384,
     "gpu-wait": "lazy",
     "spec": 64
   },

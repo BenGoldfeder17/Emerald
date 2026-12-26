@@ -8,6 +8,8 @@
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/log.hpp"
+#include "basalt/platform/helper_thread.hpp"
+#include "basalt/platform/refused.hpp"
 #include "basalt/platform/system.hpp"
 #include <algorithm>
 #include <thread>
@@ -139,7 +141,7 @@ bool Prefill::Run::Chunk::start_stream() {
     chunk_stager_done.st = stream_all ? m.stager.get() : nullptr;
     peer_async = remote_device >= 0 && m.peer_stage.setup(remote_device, (size_t) MAXBLOB());
     if (threaded_issue) {
-        issuer = std::thread([this] {
+        const auto issue = [this] {
             const core::OnDevice od(m.device);
             PinnedCopyDecision pinned_copy;
             std::string issue_error;
@@ -179,6 +181,9 @@ bool Prefill::Run::Chunk::start_stream() {
                 if (!skip) ++iss_streamed;
                 copies.publish(idx + 1);
             }
+        };
+        issuer = platform::start_helper([this, issue] {
+            if (!platform::with_host_memory(issue)) copies.fail("no host memory");   // (it allocates to word a failed copy)
         });
     }
     return true;

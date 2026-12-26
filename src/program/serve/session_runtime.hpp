@@ -126,6 +126,11 @@ public:
     size_t spill_to_disk(bool at_exit, size_t limit) override;
     std::vector<std::pair<double, int>> idle_slots(int exclude_session, bool any) const;
     bool park_idle_slot(int b);
+    /// A parked slot's image into the RAM tier, with the slot's checkpoints and, `merge_solo`, what the solo chain holds of the
+    /// conversation (`keep`: ConversationCache::put_slot). False when the host refused that memory: the slot has its checkpoints again.
+    bool put_parked_slot(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
+                         std::vector<ConvCheckpoint>& cks, bool merge_solo, size_t keep, size_t& bytes,
+                         basalt::core::ConversationCache::LockFigures* lock = nullptr);
     void park_idle_for(int exclude_session, int64_t kv_need);
     bool park_idle_engine(std::string&) override;
     double next_park_due() const override;
@@ -258,6 +263,7 @@ private:
 class SessionRequest final : public Request {
 public:
     explicit SessionRequest(SessionRuntime& runtime) : Request(runtime), rt_(runtime) {}
+    basalt::model::Result read_beside(basalt::model::PrefillRequest& pr, bool& failed);
 
     static constexpr bool kSpeculates = true;
     /// Before each decode window, the model's upkeep a batch round runs before its windows (an adaptive expert tier follows
@@ -434,7 +440,6 @@ private:
     Flow set_sampling() override;
     Flow read_to(int64_t to) override;
     Flow read_windows(int64_t to, int fw);
-    basalt::model::Result read_beside(basalt::model::PrefillRequest& pr, bool& failed);
     bool yield_admission();
     Flow slot_bind() override { rt_.set_active(slot_b); return Flow::proceed; }
     void slot_init(BSlot& sl) override;

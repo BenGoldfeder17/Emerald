@@ -273,6 +273,7 @@ struct EngineCfg {
     std::string cache_dir;
     int64_t disk_mib = 1024;
     int64_t queue_mib = 256;
+    int64_t ram_mib = 0;
     ParkMode mode = ParkMode::Auto;
     bool can_stream = true;
     size_t head_dim = 32;
@@ -290,7 +291,7 @@ struct EngineInstance {
     explicit EngineInstance(const EngineCfg& cfg) {
         opts.max_context = 4096;
         opts.prompt_cache = 1;
-        opts.conversation_cache_mib = 0;
+        opts.conversation_cache_mib = cfg.ram_mib;
         opts.conversation_cache_min_free_mib = 0;
         opts.ram_reserve_mib = 0;
         opts.conversation_cache_disk_min_tokens = 1;
@@ -310,7 +311,7 @@ struct EngineInstance {
 
         rt = std::make_unique<SessionRuntime>(opts, model_file, err, started);
         rt->policy.emplace(1, 0.03, false, false);
-        rt->conversations.emplace(0, 4);
+        rt->conversations.emplace((size_t) cfg.ram_mib << 20, 4);
         rt->solo_slot = rt->admit_slot = -1;
         rt->check_pool = 4;
         rt->check_bytes = sess->running_bytes();
@@ -588,6 +589,98 @@ void test_post_capture_vector_capacity_fallback_and_restart(const std::string& b
     CHECK(image1.follow_reply == cold.follow_reply);
 }
 
+// A chat the RAM tier holds leaves with the engine even where the write queue is smaller than it: its RAM is taken already.
+// A model that cannot stream, a 1 MiB queue, a chat of ~1.55 MiB; a second chat has sent it to RAM.
+void test_parked_in_ram_over_the_queue_cap_and_restart(const std::string& base_dir) {
+    const auto first_prompt = make_tokens(1024, 211), other_prompt = make_tokens(64, 5), extra128 = make_tokens(128, 33);
+    const std::string dir = base_dir + "-ram";
+    EngineCfg cfg;
+    cfg.cache_dir = dir;
+    cfg.can_stream = false;
+    cfg.ram_mib = 64;
+    for (const int64_t queue : {(int64_t) 1, (int64_t) 0}) {   // 0 turns the queue off, for these as well
+        remove_dir(dir);
+        cfg.queue_mib = queue;
+        std::vector<int32_t> follow = first_prompt;
+        {
+            EngineInstance e(cfg);
+            const auto reply = e.run_gen(32, first_prompt);
+            follow.insert(follow.end(), reply.begin(), reply.end());
+            follow.insert(follow.end(), extra128.begin(), extra128.end());
+            e.run_gen(4, other_prompt);
+            CHECK(e.rt->conversations->size() == 1 && e.rt->conversations->bytes() > (1u << 20));
+            e.quit();
+        }
+        EngineInstance again(cfg);
+        again.run_gen(4, follow);
+        CHECK(again.sess->restore_calls == (queue > 0 ? 1 : 0));
+        CHECK(again.sess->last_restored_pos == (queue > 0 ? 1023 : 0));
+        again.quit();
+    }
+    remove_dir(dir);
+}
+
+// The chats the disk tier holds of `chats`, by a store of its own.
+std::vector<bool> on_disk(const std::string& dir, int64_t disk_mib, const std::vector<std::vector<int32_t>>& chats) {
+    basalt::core::ConversationStore store;
+    std::string err;
+    CHECK(store.open(dir, kIdentity, (uint64_t) disk_mib << 20, err));
+    std::vector<bool> out;
+    for (const auto& ids : chats) out.push_back(store.best(ids.data(), ids.size(), {}, /*adapter=*/0).tokens + 1 >= (int64_t) ids.size());
+    return out;
+}
+
+// Two chats wait in RAM when the engine ends and the disk budget holds one of them: it is the one used last.
+void test_the_newest_parked_chat_stays_in_a_small_budget(const std::string& base_dir) {
+    const auto older = make_tokens(1100, 211), newer = make_tokens(560, 97), live = make_tokens(40, 41);   // ~1.7, ~0.9 MiB
+    const std::string dir = base_dir + "-order";
+    EngineCfg cfg;
+    cfg.cache_dir = dir;
+    cfg.can_stream = false;
+    cfg.ram_mib = 64;
+    cfg.disk_mib = 2;
+    for (const int64_t queue : {(int64_t) 1, (int64_t) 256}) {   // the older one over the write queue, and within it
+        remove_dir(dir);
+        cfg.queue_mib = queue;
+        {
+            EngineInstance e(cfg);
+            for (const auto& ids : {older, newer, live}) e.run_gen(4, ids);
+            CHECK(e.rt->conversations->size() == 2);
+            e.quit();
+        }
+        const auto kept = on_disk(dir, cfg.disk_mib, {older, newer});
+        CHECK(!kept[0] && kept[1]);
+    }
+    remove_dir(dir);
+}
+
+// The save at the engine's end asks only for the RAM the guard keeps, not for the GiB more that a save between two requests
+// leaves free; and never for less.
+void test_the_last_save_asks_for_the_guards_floor(const std::string& base_dir) {
+    const auto chat = make_tokens(1100, 211);
+    const std::string dir = base_dir + "-floor";
+    constexpr uint64_t kGiB = 1ull << 30, kGuard = 4 * kGiB;
+    struct Case { uint64_t free; bool at_exit, kept; };
+    for (const Case& c : {Case{kGuard + kGiB / 2, true, true}, Case{kGuard + kGiB / 2, false, false},
+                          Case{kGuard + 2 * kGiB, false, true}, Case{kGuard + 1024, true, false}}) {
+        remove_dir(dir);
+        EngineCfg cfg;
+        cfg.cache_dir = dir;
+        cfg.can_stream = false;
+        {
+            EngineInstance e(cfg);
+            e.run_gen(4, chat);
+            e.rt->guard_floor = kGuard;
+            e.rt->disk_floor = basalt::core::ConversationFloor::from_reserve(kGuard, kGiB);   // as start_guard sets it
+            e.rt->host_memory = [&c] { return std::optional(basalt::platform::commit_limited_memory(c.free, 64 * kGiB)); };
+            CHECK(e.rt->spill_to_disk(c.at_exit, SIZE_MAX) == (c.kept ? 1u : 0u));
+            e.rt->disk.flush();
+        }
+        CHECK(on_disk(dir, cfg.disk_mib, {chat})[0] == c.kept);
+    }
+    remove_dir(dir);
+}
+
 }  // namespace
 
 int main() {
@@ -598,6 +691,9 @@ int main() {
 
     test_pre_capture_queue_cap_spill_and_restart(base_dir);
     test_post_capture_vector_capacity_fallback_and_restart(base_dir);
+    test_parked_in_ram_over_the_queue_cap_and_restart(base_dir);
+    test_the_newest_parked_chat_stays_in_a_small_budget(base_dir);
+    test_the_last_save_asks_for_the_guards_floor(base_dir);
 
     if (g_fail) {
         std::printf("session_spill_test: FAIL (%d failures)\n", g_fail);

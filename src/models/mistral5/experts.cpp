@@ -12,6 +12,7 @@
 #include "basalt/platform/compiler.hpp"
 #include "basalt/platform/cpu.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/platform/refused.hpp"
 #include "models/mistral5/expert_stage.hpp"
 #include "models/mistral5/model.hpp"
 #include "models/mistral5/peer_direct.hpp"
@@ -213,7 +214,9 @@ struct TierExperts::Impl {
         }
     }
 
+    // Nothing here allocates while it runs well: there is no answer to a refusal but the end of the engine.
     void serve() {
+        platform::ready_for_refusals();
         // Stay off the main device: switching away from it can block behind a launch waiting for our merge.
         if (auto* peer = tier->peer()) {
             if (const cudaError_t ce = cudaSetDevice(peer->device()); ce != cudaSuccess) {

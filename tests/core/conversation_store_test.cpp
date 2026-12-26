@@ -534,6 +534,7 @@ int main() {
     the_writers_are_told_apart(dir + "-tellers", id);
     cleared_store(dir + "-cleared", id);
     failed_write_keeps_stored(dir + "-failed", id);
+    index_leaves_the_loads_buffers(dir + "-index-buffers", id);
     index_before_name(dir + "-index", id);
     failed_allocation_in_load(dir + "-allocload", id);
     failed_allocation_in_writer(dir + "-allocwrite", id);

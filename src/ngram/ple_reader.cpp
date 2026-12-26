@@ -5,6 +5,7 @@
 #include "basalt/log.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/platform/refused.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -188,6 +189,7 @@ struct Job {
 
 struct TicketState {
     uint32_t pending = 0;  // jobs not yet completed
+    bool refused = false;  // the host had no memory for some of its jobs: collect says so once the others are done
     std::vector<std::pair<uint32_t, uint8_t*>> split;  // rows read in two parts: cached from `dst` on collect
 };
 
@@ -259,7 +261,7 @@ struct PleReader::Impl {
 
     void record_latency(double us) {
         stats.read_us_sum += us;
-        if (stats.read_us.size() < LATENCY_RING) stats.read_us.push_back((float) us);
+        if (stats.read_us.size() < LATENCY_RING) (void) platform::with_host_memory([&] { stats.read_us.push_back((float) us); });
         else stats.read_us[ring_pos++ % LATENCY_RING] = (float) us;
     }
 
@@ -449,7 +451,17 @@ struct PleReader::Impl {
         return true;
     }
 
+    /// What the worker needs beside the buffers, taken once: `submit_queued`, `finish` and the file's reads then
+    /// allocate nothing, on a thread where a refusal would end the engine.
+    void make_room() {
+        sending.reserve(max_inflight);
+        batch_reqs.reserve(max_inflight);
+        batch_idx.reserve(max_inflight);
+        if (!file.reserve(max_inflight)) throw std::bad_alloc();
+    }
+
     void worker_loop() {
+        platform::ready_for_refusals();
         std::unique_lock<std::mutex> lk(mu);
         for (;;) {
             // Idle: wait for work. While rows are being asked for, the wait ends in time for a keep-alive read.
@@ -457,7 +469,9 @@ struct PleReader::Impl {
                 const double now = now_us();
                 const double due = keepalive_due(now);
                 if (due < 0) cv_work.wait(lk);
-                else if (now >= due) queue_keepalive();
+                else if (now >= due) {
+                    if (!platform::with_host_memory([&] { queue_keepalive(); })) keep_us = 0;   // the SSD may sleep
+                }
                 else cv_work.wait_for(lk, std::chrono::microseconds(std::max<int64_t>(1000, (int64_t) (due - now))));
             }
             if (stop && !busy()) break;
@@ -547,6 +561,7 @@ bool PleReader::open(const std::string& path, uint64_t table_offset, uint64_t n_
     for (uint32_t s = max_inflight; s-- > 0;) impl_->free_slots.push_back(s);
     try {
         impl_->cache.init(cache_rows, row_bytes);
+        impl_->make_room();
     } catch (const std::bad_alloc&) {
         err = "PleReader: cannot allocate row cache index";
         close();
@@ -770,21 +785,24 @@ PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_
         }
         first_batch = false;
         // after a read failed the reader takes no more work: these pages count as done (collect reports it)
-        const bool failed = !m.error.empty();
-        if (failed) {
-            ts.pending -= std::min<uint32_t>(ts.pending, (uint32_t) n_batch);
-        } else {
-            for (size_t p = p0; p < p1; ++p) {
+        const bool failed = !m.error.empty() || ts.refused;
+        size_t p = failed ? p1 : p0;
+        // The reads queued before a refusal land in the caller's buffer, so it is told at collect, when they are done.
+        ts.refused = !platform::with_host_memory([&] {
+            for (; p < p1; ++p) {
                 const uint32_t a = start[order[p]], b = start[order[p] + 1];
-                Job& j = m.queue.emplace_back();
+                Job j;
                 j.ticket = id;
                 j.offset = parts[a].page;
                 j.uses.reserve(b - a);
                 for (uint32_t i = a; i < b; ++i) j.uses.push_back(parts[i].use);
+                m.queue.push_back(std::move(j));
             }
-        }
+        }) || ts.refused;
+        const size_t undone = failed ? n_batch : p1 - p;
+        ts.pending -= std::min<uint32_t>(ts.pending, (uint32_t) undone);
         const bool any = !failed && n_batch > 0;
-        if (failed) m.signal_done();
+        if (undone > 0) m.signal_done();
         lk.unlock();
         if (any) {
             m.cv_work.notify_one();
@@ -840,6 +858,11 @@ bool PleReader::collect(Ticket t, std::string& err, bool spin) {
     if (!m.error.empty()) {   // the ticket's reads are done: it goes, as on success
         err = m.error;
         m.tickets.erase(it);
+        return false;
+    }
+    if (it->second.refused) {
+        m.tickets.erase(it);
+        platform::set_text(err, "PleReader: the host refused the memory for a read");
         return false;
     }
     for (const auto& [row, dst] : it->second.split) m.cache.insert(row, dst);

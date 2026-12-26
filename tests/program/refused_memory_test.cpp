@@ -1,6 +1,8 @@
 // tests/program/refused_memory_test.cpp - a host allocation refused in the serving core (Windows refuses one once RAM plus
 // page file is used up): a park, a checkpoint, a preemption, a restore and a picture are given up, and the engine serves
 // on (CPU only; the refusals are injected).
+#include "input_reader.hpp"
+#include "program/serving_session_fixture.hpp"
 #include "session_runtime.hpp"
 
 #include "basalt/core/conversation_cache.hpp"
@@ -28,7 +30,12 @@ int g_fail = 0;
 
 // The next allocation of `g_refuse` bytes (up to 64 more, which a library adds to align a large block) is refused.
 std::atomic<size_t> g_refuse{0};
+std::atomic<size_t> g_refuse_over{0};   // every allocation of that many bytes or more, until it is 0 again
+thread_local long t_nth = -1, t_seen = 0;   // this thread's allocation number `t_nth` is refused, whatever its size
+thread_local bool t_all = false;            // or every one
 void* take(size_t n) {
+    if (t_all || (t_nth >= 0 && t_seen++ == t_nth)) throw std::bad_alloc();
+    if (const size_t over = g_refuse_over.load(); over != 0 && n >= over) throw std::bad_alloc();
     size_t want = g_refuse.load();
     if (want != 0 && n >= want && n < want + 64 && g_refuse.compare_exchange_strong(want, 0)) throw std::bad_alloc();
     if (void* p = std::malloc(n != 0 ? n : 1)) return p;
@@ -331,6 +338,186 @@ void picture(const std::filesystem::path& dir) {
     CHECK(h.sess->decode_calls == 1);
 }
 
+// A command the input thread has no memory for is read to its end, so the one after it begins where it begins.
+void input_in_step() {
+    using Got = InputReader::Got;
+    const std::string much(300000, '7');
+    const std::string in = "PROMPT 50000\n" + std::string(50000, 'p') + "one\n" +
+                           "PROMPTI 1," + much + "\ntwo\n" +
+                           "GENT 4 temperature=0 7 plain=0:1," + much + "\npayloadthree\n" +   // the length comes before what is lost
+                           "PROMPT 0\nfour\n" +
+                           "BGENT 1 4 grammar=" + much + " 7\npayloadlost\n";                   // and here behind it
+    size_t at = 0, piece = 1;
+    InputReader input([&](char* to, size_t n) -> std::ptrdiff_t {
+        n = std::min({n, in.size() - at, piece = piece % 4099 + 61});
+        std::memcpy(to, in.data() + at, n);
+        at += n;
+        return (std::ptrdiff_t) n;
+    });
+    std::string l, text;
+    CHECK(input.line(l) == Got::whole && l == "PROMPT 50000");
+    g_refuse_over = 40000;
+    CHECK(payload_bytes(l.c_str(), text_lead("PROMPT")) == 50000 && input.bytes(50000, text) == Got::refused && text.empty());
+    CHECK(input.line(l) == Got::whole && l == "one");
+    CHECK(input.line(l) == Got::refused && l == "PROMPTI" && input.refused_text() == -1);
+    CHECK(input.line(l) == Got::whole && l == "two");
+    CHECK(input.line(l) == Got::refused && l == "GENT" && input.refused_text() == 7 && input.drop(7));
+    CHECK(input.line(l) == Got::whole && l == "three");
+    CHECK(input.line(l) == Got::whole && l == "PROMPT 0" && input.bytes(0, text) == Got::whole && text.empty());
+    CHECK(input.line(l) == Got::whole && l == "four");
+    CHECK(input.line(l) == Got::refused && l == "BGENT" && input.refused_text() == -1);   // (the engine then ends in order)
+    g_refuse_over = 0;
+    CHECK(payload_bytes("GENT 4 temperature=0.5 12 plain=3:4", 2) == 12 && payload_bytes("SGENT 1 4 12", 3) == 12);
+    CHECK(payload_bytes("GENT 4", 2) == -1 && payload_bytes("GENT 4 -3", 2) == -1 && payload_bytes("PROMPT 12x sp=0", 1) == -1);
+}
+
+// `work` with its first allocation refused, then with its second alone, and so on through all of them; `check` after each. What
+// leaves `work` is refused_out.
+bool refused_out = false;
+void each_refused(const std::function<std::function<void()>()>& prepare, const std::function<void(long)>& check) {
+    for (long nth = 0, seen = 0; nth <= seen; ++nth) {
+        const std::function<void()> work = prepare();
+        t_seen = 0;
+        t_nth = nth;
+        refused_out = !basalt::platform::with_host_memory(work);
+        t_nth = -1;
+        seen = t_seen;
+        check(nth);
+    }
+}
+
+std::vector<int32_t> chat(int seed, int n = 3000) {
+    std::vector<int32_t> ids;
+    for (int i = 0; i < n; ++i) ids.push_back(1 + i * (seed + 3) % 190);
+    return ids;
+}
+
+using serving_session_test::Fixture;
+
+void idle_chat(Fixture& f, int b, const std::vector<int32_t>& ids) {
+    CHECK(f.sessions[(size_t) b]->feed(ids.data(), (int) ids.size(), 0).ok());
+    auto& sl = f.runtime->bs[(size_t) b];
+    sl.cached = true;
+    sl.ids = ids;
+    sl.p = (int64_t) ids.size();
+}
+
+ConvCheckpoint checkpoint_of(const std::vector<int32_t>& ids, size_t n) {
+    ConvCheckpoint c;
+    c.ids.assign(ids.begin(), ids.begin() + (std::ptrdiff_t) n);
+    c.state_a.resize(16);
+    return c;
+}
+
+void enough_ram(Runtime& rt) {
+    rt.host_memory = [] { return std::optional(basalt::platform::commit_limited_memory(20ull << 30, 40ull << 30)); };
+}
+
+// The park of a slot's idle chat, refused at any point: the chat is whole in the slot or in the RAM tier, its checkpoints with it.
+// Slot 0 takes along what the solo chain holds of it.
+void slot_park(bool pool) {
+    const std::vector<int32_t> ids = chat(0);
+    for (const int b : {1, 0}) {
+        std::unique_ptr<Fixture> f;
+        int stayed = 0, left = 0;
+        each_refused(
+            [&]() -> std::function<void()> {
+                f = std::make_unique<Fixture>(false, 4u << 20, 2);
+                enough_ram(*f->runtime);
+                idle_chat(*f, b, ids);
+                f->runtime->bs[(size_t) b].checks.push_back(checkpoint_of(ids, 1000));
+                if (b == 0) f->runtime->checks.push_back(checkpoint_of(ids, 500));
+                return [&f, b, pool] { (void) (pool ? f->runtime->pool_park(b, /*yield=*/true) : f->runtime->park_idle_slot(b)); };
+            },
+            [&](long nth) {
+                Runtime& rt = *f->runtime;
+                const auto holds = [](const std::vector<ConvCheckpoint>& cks, size_t n) {
+                    return std::any_of(cks.begin(), cks.end(), [&](const ConvCheckpoint& c) { return c.ids.size() == n && c.state_a.size() == 16; });
+                };
+                const auto& sl = rt.bs[(size_t) b];
+                const bool slot = sl.cached && sl.ids == ids;
+                bool whole = slot && holds(sl.checks, 1000) && (b != 0 || holds(sl.checks, 500) || holds(rt.checks, 500));
+                for (auto& s : rt.conversations->size() > 0 ? std::vector<size_t>{0} : std::vector<size_t>{}) {
+                    const auto image = rt.conversations->take(s);
+                    whole = whole || (image.live.ids == ids && holds(image.checkpoints, 1000) && (b != 0 || holds(image.checkpoints, 500)));
+                }
+                const bool husks = std::any_of(rt.checks.begin(), rt.checks.end(), [](const ConvCheckpoint& c) { return c.ids.empty(); });
+                if (!whole || husks) std::printf("slot %d, allocation %ld refused%s\n", b, nth, slot ? ", the chat stays in its slot" : "");
+                CHECK(whole && !husks);
+                ++(slot ? stayed : left);
+            });
+        CHECK(stayed > 0 && left > 0);
+    }
+}
+
+// The engine ends with a chat in the RAM tier and two in idle slots. One refusal costs one chat at most, and with every
+// allocation refused the engine still ends in order.
+void last_save(const std::filesystem::path& dir) {
+    const std::vector<std::vector<int32_t>> chats = {chat(1), chat(2), chat(5)};
+    std::unique_ptr<Fixture> f;
+    const auto prepare = [&] {
+        std::error_code ec;
+        f.reset();
+        std::filesystem::remove_all(dir, ec);
+        std::filesystem::create_directories(dir);
+        f = std::make_unique<Fixture>(false, 8u << 20, 3);
+        f->options.conversation_cache_disk_min_tokens = 1;
+        f->options.conversation_cache_disk_queue_mib = 64;
+        enough_ram(*f->runtime);
+        std::string err;
+        CHECK(f->runtime->disk.open(dir.string(), 7, 1ull << 30, err));
+        idle_chat(*f, 1, chats[0]);
+        idle_chat(*f, 2, chats[1]);
+        CHECK(f->runtime->conversations->put(f->image(chats[2])));
+    };
+    const auto kept = [&] {
+        f->runtime->disk.flush();
+        int n = 0;
+        for (const auto& ids : chats) n += f->runtime->disk.holds(ids, {}, 0);
+        return n;
+    };
+    int most = 0;
+    each_refused(
+        [&]() -> std::function<void()> {
+            prepare();
+            return [&f] { f->runtime->spill_to_disk(/*at_exit=*/true, SIZE_MAX); };
+        },
+        [&](long nth) {
+            const int n = kept();
+            if (refused_out || n < 2) std::printf("allocation %ld refused: %d of 3 chats on disk%s\n", nth, n, refused_out ? ", and the save was left" : "");
+            CHECK(!refused_out && n >= 2);
+            most = std::max(most, n);
+        });
+    CHECK(most == 3);
+    prepare();
+    t_all = true;
+    refused_out = !basalt::platform::with_host_memory([&] { f->runtime->spill_to_disk(true, SIZE_MAX); });
+    t_all = false;
+    CHECK(!refused_out);
+}
+
+// A request that ends frees its prompt on the input thread, whatever memory there is; the slot that waited for it hears of it.
+void prompt_free() {
+    Fixture f(false, 1u << 20, 2);
+    Runtime& rt = *f.runtime;
+    for (int round = 0; round < 3; ++round) {
+        std::vector<std::string> lines;
+        for (int i = 0; i < 12; ++i) lines.push_back("PFREE " + std::to_string(f.hold(chat(i, 20))));
+        auto& sl = rt.bs[1];
+        sl.partial = true;
+        sl.partial_owner = std::strtoull(lines.back().c_str() + 6, nullptr, 10);
+        sl.ids = chat(11, 20);
+        t_all = true;
+        const bool freed = basalt::platform::with_host_memory([&] {
+            for (const std::string& l : lines) rt.prompt_free_input(l);
+        });
+        t_all = false;
+        CHECK(freed && rt.prompts.empty());
+        rt.drain_partial_releases();
+        CHECK(!sl.partial);
+    }
+}
+
 }  // namespace
 
 void* operator new(std::size_t n) { return taker(n); }
@@ -346,7 +533,9 @@ int main() {
         {"a park", park}, {"an idle park", idle_park}, {"a checkpoint", checkpoint}, {"a preemption", preempt},
         {"a restore from RAM", restore_from_ram}, {"a shared start", [&] { shared_start((dir / "shared").string()); }},
         {"a restore from disk", [&] { restore_from_disk((dir / "store").string()); }},
-        {"a picture", [&] { picture(dir); }},
+        {"a picture", [&] { picture(dir); }}, {"a command", input_in_step},
+        {"a slot's park", [] { slot_park(false); }}, {"a slot's park for the pool", [] { slot_park(true); }},
+        {"the last save", [&] { last_save(dir / "last"); }}, {"a prompt's end", prompt_free},
     };
     for (const auto& c : cases) {
         const int before = g_fail;
@@ -356,7 +545,9 @@ int main() {
             std::printf("FAIL %s: %s reached the serve loop, which ends the engine\n", c.what, e.what());
             ++g_fail;
         }
-        g_refuse = 0;
+        g_refuse = g_refuse_over = 0;
+        t_nth = -1;
+        t_all = false;
         std::printf("%s without memory: %s\n", c.what, g_fail == before ? "ok" : "FAILED");
     }
     std::filesystem::remove_all(dir, ec);

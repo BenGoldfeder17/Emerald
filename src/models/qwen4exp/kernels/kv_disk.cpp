@@ -15,6 +15,7 @@
 #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
 #include "basalt/platform/compiler.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/refused.hpp"
 #include "basalt/platform/system.hpp"
 
 namespace basalt::kernels {
@@ -727,6 +728,7 @@ void KvDiskBacking::latch_error(const std::string& msg) {
 void KvDiskBacking::worker_loop() {
     constexpr auto kYieldEvery = std::chrono::microseconds(50);
     constexpr auto kSpinBeforeSleep = std::chrono::milliseconds(200);
+    platform::ready_for_refusals();
     uint64_t handled_seq = 0;
     uint32_t idle_spins = 0;
     auto idle_since = std::chrono::steady_clock::now();
@@ -751,7 +753,8 @@ void KvDiskBacking::worker_loop() {
         std::atomic_thread_fence(std::memory_order_acquire);
         const uint32_t layer = h_doorbell_->layer;
         const uint32_t count = h_doorbell_->miss_count;
-        handle_read_batch(layer, count);
+        if (!platform::with_host_memory([&] { handle_read_batch(layer, count); }))   // (it allocates to word an error)
+            latch_error("no host memory");   // (short enough to need none itself)
         handled_seq = req;
         std::atomic_thread_fence(std::memory_order_release);
         h_doorbell_->done_seq = req;

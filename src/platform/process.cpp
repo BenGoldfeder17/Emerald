@@ -2,7 +2,10 @@
 #include "basalt/platform/process.hpp"
 
 #include "basalt/core/progress.hpp"
+#include "basalt/platform/compiler.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/helper_thread.hpp"
+#include "basalt/platform/refused.hpp"
 #include "basalt/platform/system.hpp"
 
 #include <algorithm>
@@ -15,6 +18,7 @@
 #include <cstring>
 #include <exception>
 #include <string>
+#include <typeinfo>
 #include <vector>
 
 #if defined(_WIN32)
@@ -29,6 +33,10 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#endif
+
+#if defined(_WIN32)
+extern "C" void** __cdecl __current_exception();   // the C++ runtime's place for the record of a thread's exception
 #endif
 
 namespace basalt::platform {
@@ -550,18 +558,56 @@ void write_crash_backtrace() noexcept {
 #endif
 }
 
+#if defined(_WIN32)
+// What a C++ exception says, read from the record of its throw: std::current_exception copies the object, which takes
+// memory, and here there may be none. The name of its type when it is no std::exception; nullptr for another record.
+// The layouts are those of the compiler's <ehdata.h>, whose tables hold offsets into the module that threw.
+const char* cxx_exception_text(const EXCEPTION_RECORD* r) noexcept {
+    struct Throw { uint32_t attributes; int32_t unwind, forward, types; };
+    struct Types { int32_t n, at[1]; };
+    struct Type { uint32_t properties; int32_t name, member, table, base; };
+    struct Name { const void* table; void* spare; char text[1]; };
+    if (r == nullptr || r->ExceptionCode != 0xE06D7363u || r->NumberParameters < 4) return nullptr;
+    const auto* object = (const uint8_t*) r->ExceptionInformation[1];
+    const auto* thrown = (const Throw*) r->ExceptionInformation[2];
+    const ULONG_PTR module = r->ExceptionInformation[3];
+    if (object == nullptr || thrown == nullptr || module == 0) return nullptr;
+    const auto* types = (const Types*) (module + (uint32_t) thrown->types);
+    const char* first = nullptr;
+    for (int32_t i = 0; i < types->n; ++i) {
+        const auto* type = (const Type*) (module + (uint32_t) types->at[i]);
+        const char* name = ((const Name*) (module + (uint32_t) type->name))->text;
+        if (first == nullptr) first = name;
+        if (type->table < 0 && std::strcmp(name, typeid(std::exception).raw_name()) == 0)   // (no virtual base)
+            return ((const std::exception*) (object + type->member))->what();
+    }
+    return first;
+}
+
+const char* exception_in_flight() noexcept { return cxx_exception_text((const EXCEPTION_RECORD*) *__current_exception()); }
+#endif
+
+void put_exception(CrashBuf& b) noexcept {
+#if defined(_WIN32)
+    const char* what = exception_in_flight();
+    b.puts(what != nullptr ? what : "unknown exception");
+#else
+    try {
+        if (const std::exception_ptr ep = std::current_exception()) std::rethrow_exception(ep);
+        b.puts("unknown exception");
+    } catch (const std::exception& e) {
+        b.puts(e.what());   // inside the catch: the object rethrown can be a copy that ends with it
+    } catch (...) {
+        b.puts("unknown exception");
+    }
+#endif
+}
+
 void on_terminate() noexcept {
     if (!g_crash_logged.exchange(true, std::memory_order_relaxed)) {
         CrashBuf b;
         b.puts("basalt crash: error: unhandled exception (");
-        try {
-            if (const std::exception_ptr ep = std::current_exception()) std::rethrow_exception(ep);
-            b.puts("unknown exception");
-        } catch (const std::exception& e) {
-            b.puts(e.what());   // inside the catch: the object rethrown can be a copy that ends with it
-        } catch (...) {
-            b.puts("unknown exception");
-        }
+        put_exception(b);
         b.putc(')');
         append_crash_stage(b, true);
         b.putc('\n');
@@ -603,6 +649,11 @@ LONG WINAPI on_win_exception(EXCEPTION_POINTERS* ep) noexcept {
             b.put_hex((uint64_t) r->ExceptionInformation[1]);
             b.putc(')');
         }
+        if (const char* what = cxx_exception_text(r)) {
+            b.puts(" (");
+            b.puts(what);
+            b.putc(')');
+        }
         append_crash_stage(b, true);
         b.putc('\n');
         write_crash_line(b);
@@ -611,10 +662,29 @@ LONG WINAPI on_win_exception(EXCEPTION_POINTERS* ep) noexcept {
     return EXCEPTION_CONTINUE_SEARCH;   // the system's own crash handling and the exit status stay as they were
 }
 
+// The abort inside on_win_abort: the C++ runtime makes a thread's record of its exceptions when it is first asked for it,
+// and aborts when the host refuses it that memory.
+void on_win_abort_again(int) noexcept {
+    CrashBuf b;
+    b.puts("basalt crash: error: SIGABRT (an exception on a thread with no host memory left)");
+    append_crash_stage(b, true);
+    b.putc('\n');
+    write_crash_line(b);
+}
+
+// Also what an exception ends in that leaves a helper thread: the terminate handler is each thread's own here, and
+// install_crash_handler sets the main thread's.
 void on_win_abort(int) noexcept {
     if (!g_crash_logged.exchange(true, std::memory_order_relaxed)) {
+        (void) std::signal(SIGABRT, on_win_abort_again);
+        const char* what = exception_in_flight();
         CrashBuf b;
         b.puts("basalt crash: error: SIGABRT");
+        if (what != nullptr) {
+            b.puts(", unhandled exception (");
+            b.puts(what);
+            b.putc(')');
+        }
         append_crash_stage(b, true);
         b.putc('\n');
         write_crash_line(b);
@@ -673,6 +743,34 @@ void install_crash_handler() {
     sa.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) (void) sigaction(sig, &sa, nullptr);
 #endif
+}
+
+#if defined(_WIN32)
+namespace {
+// A frame this large has its pages touched from the top down, as the system wants a stack to grow, and they stay.
+BASALT_NOINLINE void touch_stack() noexcept {
+    volatile char pages[64 << 10];
+    for (size_t i = sizeof pages; i >= 4096; i -= 4096) pages[i - 1] = 0;
+}
+}  // namespace
+#endif
+
+void ready_for_refusals() {
+#if defined(_WIN32)
+    touch_stack();
+    (void) *__current_exception();   // makes the thread's record
+#endif
+}
+
+bool room_for_a_thread() noexcept {
+#if defined(_WIN32)
+    // Measured: a thread's start, ready_for_refusals and the heap's growth for its records take up to 152 KB.
+    constexpr size_t kRoom = 192 << 10;
+    void* const room = VirtualAlloc(nullptr, kRoom, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (room == nullptr) return false;
+    (void) VirtualFree(room, 0, MEM_RELEASE);
+#endif
+    return true;
 }
 
 void set_env(const std::string& name, const std::string& value) {

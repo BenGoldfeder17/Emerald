@@ -2,6 +2,7 @@
 #include "cpu_pool.hpp"
 
 #include "basalt/platform/compiler.hpp"
+#include "basalt/platform/helper_thread.hpp"
 
 #include <algorithm>
 #include <array>
@@ -127,7 +128,8 @@ private:
             const int id = worker_count_;
             auto slot = std::make_unique<WorkerSlot>();
             slots_[static_cast<size_t>(id)] = std::move(slot);
-            workers_[static_cast<size_t>(id)] = std::thread([this, id] { worker_loop(id); });
+            // (a refusal in its shard goes to the caller, as one of its start does)
+            workers_[static_cast<size_t>(id)] = basalt::platform::start_helper([this, id] { worker_loop(id); });
             ++worker_count_;
         }
     }

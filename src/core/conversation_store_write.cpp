@@ -4,6 +4,7 @@
 
 #include "basalt/log.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/refused.hpp"
 #include "basalt/platform/system.hpp"
 
 #include <algorithm>
@@ -98,7 +99,14 @@ void ConversationStore::drop_previous_locked(const Entry& fresh, bool keep_file)
     }
 }
 
-bool ConversationStore::put(SavedConversation&& image, uint64_t queue_cap) try {
+bool ConversationStore::put(SavedConversation&& image, uint64_t queue_cap) {
+    bool took = false;
+    if (!platform::with_host_memory([&] { took = put_image(std::move(image), queue_cap); }))
+        basalt::log::warn("basalt serve", "conversation cache: a conversation is not written to disk: allocation failed");
+    return took;
+}
+
+bool ConversationStore::put_image(SavedConversation&& image, uint64_t queue_cap) {
     if (!open_ || !image.stage_images.empty()) return false;
     const Checks checks = refs_of(image.checkpoints);
     if (!storable(image.live.ids, image.live.imgs, checks)) return false;
@@ -154,9 +162,6 @@ bool ConversationStore::put(SavedConversation&& image, uint64_t queue_cap) try {
     cv_.notify_all();
     drop_previous_locked(e, false);
     return true;
-} catch (const std::bad_alloc&) {
-    basalt::log::warn("basalt serve", "conversation cache: a conversation is not written to disk: allocation failed");
-    return false;
 }
 
 uint64_t ConversationStore::write_bytes(size_t tokens) {
@@ -347,11 +352,12 @@ bool ConversationStore::write(const ConversationSource& src, std::string& error,
     if (!ok) error = "conversation store: " + why;
     return ok;
 } catch (const std::bad_alloc&) {
-    error = "conversation store: allocation failed";
+    platform::set_text(error, "conversation store: allocation failed");
     return false;
 }
 
 void ConversationStore::writer() {
+    platform::ready_for_refusals();
     // Favor foreground reads while allowing saves to progress on a busy drive.
     platform::low_priority_thread_io();
     for (;;) {

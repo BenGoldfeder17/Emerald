@@ -191,26 +191,15 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
         basalt::core::SavedConversation image;
         std::string e;
         if (capture(image, ids, imgs, {}, adapter, e) && slot_park_fits(image.bytes(), cks, merge_solo)) {
-            // (without memory for the tier's own books the conversation leaves by the ways below, its checkpoints gone)
-            to_ram = basalt::platform::with_host_memory([&] {
-                image.checkpoints = std::move(cks);
-                if (merge_solo) {
-                    merge_prefix_checkpoints(
-                        solo_checks(), image.checkpoints, ids, imgs,
-                        [this](const std::vector<ImgKey>& m, int64_t l) { return imgs_below(m, l); },
-                        [](const int32_t* a, size_t n_ids, const int32_t* d) {
-                            return basalt::core::conversation_ids_equal(a, n_ids, d);
-                        });
-                }
-                bytes = image.bytes();
-                const auto lock = conversations->put_slot(std::move(image), bs.size());
-                if (lock.skipped)
-                    basalt::log::warn("basalt serve", "KV pool: %s's parked conversation page-locked %llu MiB of the %llu MiB asked; %llu MiB skipped (the lock cap or the OS refused it)",
-                                      who.c_str(), (unsigned long long) (lock.locked >> 20),
-                                      (unsigned long long) ((lock.locked + lock.skipped) >> 20),
-                                      (unsigned long long) (lock.skipped >> 20));
-                (void) hand_spilled();
-            });
+            // (without memory for the tier's own books the conversation leaves by the ways below, its checkpoints with it)
+            basalt::core::ConversationCache::LockFigures lock;
+            to_ram = put_parked_slot(image, ids, imgs, cks, merge_solo, bs.size(), bytes, &lock);
+            if (lock.skipped)
+                basalt::log::warn("basalt serve", "KV pool: %s's parked conversation page-locked %llu MiB of the %llu MiB asked; %llu MiB skipped (the lock cap or the OS refused it)",
+                                  who.c_str(), (unsigned long long) (lock.locked >> 20),
+                                  (unsigned long long) ((lock.locked + lock.skipped) >> 20),
+                                  (unsigned long long) (lock.skipped >> 20));
+            (void) hand_spilled();
             if (!to_ram)
                 basalt::log::warn("basalt serve", "KV pool: %s's idle conversation is not kept in RAM: %s", who.c_str(), kHostRefused);
             release_park_heap();

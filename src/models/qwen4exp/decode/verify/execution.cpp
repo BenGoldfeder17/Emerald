@@ -9,6 +9,8 @@
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/platform/compiler.hpp"
+#include "basalt/platform/helper_thread.hpp"
+#include "basalt/platform/refused.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -57,7 +59,7 @@ struct Verifier::PleAsync {
     std::thread thr;
 
     PleAsync() {
-        thr = std::thread([this] {
+        thr = basalt::platform::start_helper([this] {
             std::unique_lock<std::mutex> lk(mu);
             for (;;) {
                 cv_go.wait(lk, [&] { return stop || busy; });
@@ -70,7 +72,11 @@ struct Verifier::PleAsync {
                 lk.unlock();
                 const Clock::time_point tp = Clock::now();
                 std::string e;
-                const bool res = tb->gather_batch(r, nt, dst, e, /*spin=*/false);
+                bool res = false;
+                if (!basalt::platform::with_host_memory([&] { res = tb->gather_batch(r, nt, dst, e, /*spin=*/false); })) {
+                    res = false;
+                    e = "no host memory";   // (short enough to need none itself)
+                }
                 std::atomic_thread_fence(std::memory_order_seq_cst);
                 basalt::platform::store_fence();
                 // Always raise flag8 so ple_s_ never hangs; on failure run_end sees ok==false and discards window.

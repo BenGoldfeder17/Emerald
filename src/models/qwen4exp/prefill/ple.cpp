@@ -12,6 +12,7 @@
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/log.hpp"
+#include "basalt/platform/helper_thread.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstring>
@@ -278,8 +279,10 @@ bool Prefill::Run::Chunk::ple_land(bool side) {
         m.warm.stop.store(false, std::memory_order_relaxed);
         const auto consts = m.ss->ple.consts;
         auto* const table = m.ss->ple.table;
-        if (table != nullptr) {
+        // only a warm-up: without memory for its thread it is left out
+        if (table != nullptr && basalt::platform::room_for_a_thread()) (void) basalt::platform::with_host_memory([&] {
             m.warm.fut = std::async(std::launch::async, [&m = m, consts, table] {
+                basalt::platform::ready_for_refusals();
                 try {
                     constexpr size_t kSlice = 2048;   // tokens per request, so the reader is shared with the chunk reads
                     const std::vector<int64_t>& w = m.warm.tok;
@@ -297,9 +300,9 @@ bool Prefill::Run::Chunk::ple_land(bool side) {
                         }
                         if (!table->warm_rows(rows.data(), b - a, e)) return;
                     }
-                } catch (const std::exception&) {}   // only a warm-up: the later read fetches what is missing
+                } catch (const std::exception&) {}   // the later read fetches what is missing
             });
-        }
+        });
     }
     owner.stats_.ms_ple += ms_since(tp);
     return true;
