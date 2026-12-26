@@ -23,7 +23,9 @@ from serve.service import Service
 from serve.util.text import ByteTokenizer
 
 ROOT = Path(__file__).resolve().parents[2]
-TOOLS = [{"name": "bash", "parameters": {"properties": {"command": {"type": "string"}}}}]
+TOOLS = [{"name": "bash", "parameters": {"properties": {"command": {"type": "string"}}}},
+         {"name": "read_file", "parameters": {"properties": {"path": {"type": "string"}}}}]
+NAMES = tuple(t["name"] for t in TOOLS)
 CALL = ("<tool_call>\n<function=bash>\n<parameter=command>\ncd /tmp && ls -la\n</parameter>\n</function>\n"
         "</tool_call>")
 DEAD = "<tool_call>\nnot-a-call\n</tool_call>"
@@ -32,6 +34,28 @@ DSML = "\uff5cDSML\uff5c"
 DSML_BLOCK = (f"<tool_call><{DSML}tool_calls>\n<{DSML}invoke name=\"bash\">\n"
               f"<{DSML}parameter name=\"command\" string=\"true\">ls</{DSML}parameter>\n"
               f"</{DSML}invoke>\n</{DSML}tool_calls>")
+
+# lines that start with the tag and speak about it, and the text of an answer that goes on behind them
+ABOUT = ("<tool_call> opens a call.", "<tool_call>: the opening tag", "<tool_call> opens. The other one closes.", "<tool_call> - opens it", "<tool_call>, then the name",
+         "  <tool_call> is the start", "<tool_call>\uff1a\u5f00\u59cb", "<tool_call> \u8868\u793a\u5f00\u59cb", "<tool_call>...")
+PARAGRAPHS = "\n\n" + "Behind it stands the function with its parameters. " * 40 + "\n\nThat is all."
+# such lines that only the reply's end tells from a call: one word, no blank behind the tag, a mark that a call may have as well
+ABOUT_AT_END = ("<tool_call> opens", "<tool_call> start.", "<tool_call> Tag", "<tool_call>s are the blocks that hold a call.", "<tool_call>'s job is to open a call.",
+                "<tool_call>opens a call and more", '<tool_call> "opens" a call.', "<tool_call> [opening tag] starts a call.", "<tool_call> takes {json} behind it.",
+                "<tool_call> name=value follows it.", "<tool_call> and <function=NAME> open a call.", "<tool_call> <- opens a call", "<tool_call>  <!-- opens a call -->",
+                "<tool_call>** opens it", "<tool_call>\nThis tag opens a call.", "<tool_call>\n\n- opens a call", "<tool_call> bashing is no tool", "<tool_call> call it the opening tag")
+# a call to a tool of the request, written in words: open, and with its closer
+WORDED = tuple(f"<tool_call>{gap}{said}" for gap in (" ", "\n", "") for said in (
+    "bash ls -la /home", "bash command=ls -la", "bash: ls -la", 'bash with {"command": "ls"}', "read_file README.md now", 'call bash(command="ls")', "function: bash\ncommand: ls",
+    "**bash** ls", '```json\n{"name": "bash", "arguments": {"command": "ls"}}\n```', 'nosuch {"command": "ls"}', 'nosuch(command="ls")', '["bash", {"command": "ls"}]'))
+# openers whose line may be a call the model wrote wrong or has not ended
+CALL_LIKE = ("<tool_call>", "<tool_call>bash", "<tool_call> bash", "<tool_call>bash ls -la", '<tool_call>{"name": "bash"', '<tool_call> bash {"command": "ls"',
+             '<tool_call>"name": "bash"', '<tool_call>[{"name": "bash"', "<tool_call> <function=bash>", "<tool_call>\nbash\nls -la", '<tool_call> bash(command="ls -la"')
+
+
+def feed(hold, text, size):
+    """What the hold sends when `text` arrives in pieces of `size` characters."""
+    return [e for i in range(0, len(text), size) for e in hold.push([Event("content", text[i:i + size])])]
 
 
 class Tail(unittest.TestCase):
@@ -61,6 +85,20 @@ class Tail(unittest.TestCase):
         self.assertIn("`nosuch`", tool_retry_note("rejected", ["nosuch"], ["bash"]))
 
 
+    def test_a_line_about_the_tag_is_no_call(self):
+        dead = "<tool_call>\n<function=nosuch>\n</function>\n</tool_call>"
+        for text, want in (*((lead + tag + PARAGRAPHS, None) for lead, tag in itertools.product(("", "The tags:\n"), ABOUT)),
+                           ("<tool_call>\nThis tag opens a call.", None),
+                           ("<tool_call> opens a call.\n\n" + dead, (27, "unreadable")),       # a call behind such a line
+                           ("<tool_call>\nThis tag opens a call.\n\n<function=nosuch>\n</function>", (36, "unreadable")),
+                           ("<tool_call>\nnot a call\n</tool_call>", (0, "unreadable")),        # a block around words
+                           *((lead + tag + tail, None) for lead, tag, tail in itertools.product(("", "The tags:\n"), ABOUT_AT_END, ("", PARAGRAPHS))),
+                           *((call + "\n</tool_call>", (0, "unreadable")) for call in WORDED),
+                           *((call, (0, "cut_off")) for call in (*CALL_LIKE, *WORDED))):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(dead_markup_tail(text, NAMES), want)
+
+
 class Hold(unittest.TestCase):
     def test_an_opener_at_a_line_start_is_held_until_the_reply_goes_on(self):
         hold = ToolMarkupHold(armed=True)
@@ -83,6 +121,30 @@ class Hold(unittest.TestCase):
                 hold = ToolMarkupHold(armed=True)
                 sent = "".join(e.text for e in hold.push([Event("content", text)]))
                 self.assertEqual((hold.text, sent + hold.text), (held, text))
+
+    def test_a_line_about_the_tag_goes_out_as_it_is_written(self):
+        for about, size in itertools.product(ABOUT, (1, 3, 7, 1000)):
+            with self.subTest(about=about, size=size):
+                hold, reply = ToolMarkupHold(True, NAMES), "The tags:\n" + about + PARAGRAPHS
+                sent = "".join(e.text for e in feed(hold, reply, size))
+                self.assertEqual((sent, hold.text), (reply, ""))
+                self.assertEqual("".join(e.text for e in feed(hold, "\n" + CALL, size)), "\n")    # the next line may be a call
+                self.assertEqual(hold.text, CALL)
+        for call, size in itertools.product((*CALL_LIKE, CALL, *WORDED, *(w + "\n</tool_call>" for w in WORDED)), (1, 3, 7, 1000)):
+            with self.subTest(call=call, size=size):
+                hold = ToolMarkupHold(True, NAMES)
+                self.assertEqual((feed(hold, call, size), hold.text), ([], call))
+
+    def test_what_is_text_and_what_is_a_call_does_not_depend_on_the_pieces(self):
+        for reply in (*(a + tail for a, tail in itertools.product((*ABOUT, *ABOUT_AT_END), ("", PARAGRAPHS))), *CALL_LIKE, *WORDED, *(w + "\n</tool_call>" for w in WORDED)):
+            ends = set()
+            for size in (1, 2, 3, 5, 11, 1000):
+                hold = ToolMarkupHold(True, NAMES)
+                sent = "".join(e.text for e in feed(hold, reply, size))
+                self.assertEqual(sent + hold.text, reply)
+                ends.add(dead_markup_tail(hold.text, NAMES) if hold.held else None)
+            with self.subTest(reply=reply[:40]):
+                self.assertEqual(len(ends), 1, ends)
 
     def test_an_unarmed_hold_sends_everything(self):
         hold = ToolMarkupHold(armed=False)
@@ -237,6 +299,39 @@ class Retry(unittest.TestCase):
         self.assertEqual(len(engine.prompts), 1)
         self.assertIn("unread_tool_markup", done)
         self.assertIn(done["unread_tool_markup"]["reason"], ("fence", "unreadable"))
+
+    def test_an_answer_that_ends_by_naming_the_tag_is_no_call(self):
+        # inside a line, with nothing behind it that begins a call: the text, whole, and no second run
+        for reply, stream in itertools.product(("The tag that opens a call is <tool_call>", "1. <tool_call>", "It is <tool_call>\n",
+                                                "a <tool_call> and then <tool_call>"), (False, True)):
+            with self.subTest(reply=reply, stream=stream):
+                engine, text, calls, done, _ = self.run_reply([reply, "SECOND"], stream_tools=stream)
+                self.assertEqual((len(engine.prompts), text.rstrip("\n"), calls, done["finish"]), (1, reply.rstrip("\n"), [], "stop"))
+                self.assertNotIn("tool_markup_retry", done)
+                self.assertNotIn("unread_tool_markup", done)
+
+    def test_an_answer_about_the_tag_is_sent_whole(self):
+        # a line that starts with the tag and goes on as plain text, however much follows: the text, and no second run.
+        # Qwen4 writes the tag as its token or as ordinary text; Cascade-3's is text
+        from serve.models.nemotronh import NemotronH
+        from serve.models.qwen4 import Qwen4
+        from serve.tests.test_cut_tool_calls import TEMPLATE, Tok
+        replies = [lead + about + tail for lead, about, tail in itertools.product(("", "The tags:\n"), (*ABOUT, *ABOUT_AT_END), ("", PARAGRAPHS))
+                   if about.isascii()]      # Tok breaks other characters; the hold's own test has them
+        for dialect, reply, token, stream in itertools.product((Qwen4(), NemotronH()), replies, (False, True), (False, True)):
+            with self.subTest(model=dialect.name, reply=reply[:40], token=token, stream=stream):
+                tok = Tok(["<think>", "</think>", "<tool_call>", "</tool_call>", "</s>"])
+                engine = MockEngine(tok, "x", max_context=200000)
+                engine.scripts = [tok.encode(reply, parse_special=token) + tok.encode("<|im_end|>", parse_special=True),
+                                  tok.encode("SECOND<|im_end|>", parse_special=True)]
+                svc = Service(engine, tok, dialect.template("") if dialect.name == "qwen4" else TEMPLATE, dialect=dialect)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    out = list(svc.run(tok.encode("hi"), False, TOOLS, 20000, {}, threading.Event(), stream_tools=stream))
+                text = "".join(e.text or "" for kind, e in out if kind == "event" and e.kind == "content")
+                self.assertEqual((engine.turns, text), (1, reply))
+                done = next(x for kind, x in out if kind == "done")
+                self.assertNotIn("tool_markup_retry", done)
+                self.assertNotIn("unread_tool_markup", done)
 
     def test_empty_retry_restores_dsml_as_text_once(self):
         for stream, prefix, closer in itertools.product((False, True), ("", "Checking."), ("", "</tool_call>")):

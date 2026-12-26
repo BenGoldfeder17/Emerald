@@ -16,6 +16,15 @@ from serve.frontend import CALL_END, CALL_START, FUNC_END, FUNC_START, Event
 TOOL_RETRY_MIN_ROOM = 64        # output tokens the retry needs after its note
 _OPENER = re.compile(r"<tool_call>|<function=")
 _DSML = "<\uff5cDSML\uff5c"
+# What stands on the line of a `<tool_call>` the answer writes about, as in "<tool_call> opens a call" or "<tool_call>: the tag":
+# a mark or a letter that begins neither a call nor a tool's name, or a word with more words behind it.
+_PROSE = re.compile(r"""[ \t]*(?:[^\s\w<{\["'`*]|(?=[^\x00-\x7f])\S|(?<=[ \t])\w[^\s<>{}()\[\]="]*[ \t]+[^\s<{\["'`*])""")
+# its start: not known yet which of the two it is
+_PROSE_OR_NAME = re.compile(r'[ \t]*|[ \t]+\w[^\s<>{}()\[\]="]*[ \t]*')
+_PROSE_WITHIN = 80              # characters behind the tag that are looked at for it
+# What a call begins with behind the tag, however wrong: a tag, JSON, a code fence, or a name with its arguments right behind it.
+_CALL_BEGINS = re.compile(r"""\s*(?:<(?![-!=\s])|\{|\[\s*[{"]|```|["'`]?[\w.-]+(?:\(|["'`]?\s*[:=,]?\s*\{\s*["}]))""")
+_LEAD = re.compile(r"""\s*["'`*]*(?:call|use|run|invoke|function|tool|name)\b["'`*]*\s*[:=]?\s*["'`*]*""", re.IGNORECASE)   # before a tool's name
 _CLOSE_TAIL = max(len(CALL_END), len(FUNC_END)) - 1
 
 
@@ -83,17 +92,45 @@ def _last_opener(text: str, needle: str, start: int, end: int) -> int:
     return -1
 
 
+def _names_a_tool(behind: str, tools) -> bool:
+    """Whether the text behind a `<tool_call>` begins with a tool the request offers, as a call written in words does:
+    `bash ls -la`, `bash: ls`, `call bash`, "function: bash"."""
+    lead = _LEAD.match(behind)
+    for rest in {behind.lstrip("\"'`* \t\r\n"), behind[lead.end():] if lead else ""}:
+        if any(rest.startswith(name) and not re.match(r"[\w-]", rest[len(name):len(name) + 1]) for name in tools):
+            return True
+    return False
+
+
+def _clear_prose(behind: str, tools) -> bool:
+    """Whether the start of a line behind a `<tool_call>` shows already that the answer writes about the tag."""
+    if _PROSE.match(behind) is None or _LEAD.match(behind) or _names_a_tool(behind, tools):
+        return False
+    first = behind.lstrip(" \t")[:1]
+    return first.isascii() or not any(name.startswith(first) for name in tools)
+
+
+def _names_the_tag(text: str, at: int, end: int, tools=()) -> bool:
+    """True when the `<tool_call>` at `at` is one the answer writes about: up to `end` words follow that begin neither like a
+    call nor with the name of a tool, and no closer (a closed block around words is a call that cannot be read, unless
+    the tag's own line says otherwise)."""
+    behind = text[at + len(CALL_START):end]
+    if not behind.strip() or _CALL_BEGINS.match(behind) or _names_a_tool(behind, tools):
+        return False
+    return CALL_END not in behind or _clear_prose(behind[:_PROSE_WITHIN], tools)
+
+
 def markup_names(text: str) -> list[str]:
     """The tool names written in `<function=NAME>` openers of a piece of text."""
     return [m.group(1).strip() for m in re.finditer(r"<function=([^<>\n]+?)>", text)]
 
 
-def dead_markup_tail(text: str) -> tuple[int, str] | None:
+def dead_markup_tail(text: str, tools=()) -> tuple[int, str] | None:
     """The tool-call markup a reply's text ends in: (where the run of blocks at the end starts, why it is no call), or
     None when the text does not end in one.  A block opens with `<tool_call>` (or a bare `<function=`) at the start of a
     line; the reason is "cut_off" (no closer), "unreadable" (it closed and the parser read no call), or "fence" (a code
     fence the reply left open around it, so the parser took it for an example).  Text after a block's closer means the
-    reply went on: None."""
+    reply went on, and so do words about the tag: None.  `tools`: the names the request offers, which tell the two apart."""
     s = text.rstrip()
     start, reason, end = None, None, len(s)
     while True:
@@ -101,9 +138,10 @@ def dead_markup_tail(text: str) -> tuple[int, str] | None:
             break
         iw = _last_opener(s, CALL_START, 0, end)
         ib = _last_opener(s, FUNC_START, iw + 1, end)
-        bare = ib >= 0 and (iw < 0 or s.find(CALL_END, iw, ib) >= 0)
+        named = iw >= 0 and _names_the_tag(s, iw, end, tools)
+        bare = ib >= 0 and (iw < 0 or named or s.find(CALL_END, iw, ib) >= 0)
         i = ib if bare else iw
-        if i < 0:
+        if i < 0 or named and not bare:
             break
         closer = FUNC_END if bare else CALL_END
         k = s.find(closer, i, end)
@@ -141,11 +179,13 @@ def tool_retry_note(reason: str, names: list[str], declared: list[str]) -> str:
 
 class ToolMarkupHold:
     """The answer's text from a tool-call opener at the start of a line is held back until the reply goes on past the
-    block (then it goes out as it is) or ends in it (then the server may write the reply's end again, once, in place of
-    it).  Disarmed it holds nothing; it always keeps the text it sent, for the done line's report."""
+    block, or on the opener's line with words about the tag (then it goes out as it is), or ends in it (then the server
+    may write the reply's end again, once, in place of it).  Disarmed it holds nothing; it always keeps the text it sent,
+    for the done line's report."""
 
-    def __init__(self, armed: bool):
+    def __init__(self, armed: bool, tools=()):
         self.armed = armed
+        self.tools = tuple(tools)          # the names a call may begin with
         self.held: list[Event] = []
         self._text_parts: list[str] = []
         self._close_tail = ""
@@ -157,6 +197,7 @@ class ToolMarkupHold:
         self._tick_run = 0                 # trailing backtick count carried across chunk boundaries
         self._probing = False              # possible <tool_call> held until confirmed as line-start or DSML
         self._probe_line_start = False     # True when the probed opener began at a line start
+        self._opened = False               # the held opener is no `<tool_call>` the answer only writes about
         self.calls = False                 # a tool call came out: the reply does not end in dead markup
 
     @property
@@ -178,6 +219,11 @@ class ToolMarkupHold:
         else:
             self._text_parts.clear()
             self._close_tail = ""
+
+    @property
+    def mention(self) -> bool:
+        """The held text is a `<tool_call>` inside a line, and no call has begun behind it: at the reply's end it is text."""
+        return self._probing and not self._probe_line_start
 
     def _send(self, ev: Event) -> Event:
         if ev.text:
@@ -235,6 +281,7 @@ class ToolMarkupHold:
         self.closed = False
         self._probing = False
         self._probe_line_start = False
+        self._opened = False
         self._text_parts.clear()
         self._close_tail = ""
 
@@ -275,11 +322,21 @@ class ToolMarkupHold:
                     out.append(self._send(Event("content", held[:nxt])))
                     text = held[nxt:]
                     continue
+            if not self._opened:
+                held = self.text
+                behind = held[len(CALL_START):][:_PROSE_WITHIN]
+                if held.startswith(CALL_START) and _clear_prose(behind, self.tools):     # the tag is text, and on behind it
+                    self._clear_held()
+                    out.append(self._send(Event("content", CALL_START)))
+                    text = held[len(CALL_START):]
+                    continue
+                self._opened = (not held.startswith(CALL_START) or len(behind) == _PROSE_WITHIN
+                                or _PROSE_OR_NAME.fullmatch(behind) is None)
             if not self.closed:                         # until a closer arrives the block is open: held, no scan
                 near = self._close_tail + text
                 self.closed = CALL_END in near or FUNC_END in near
                 self._close_tail = near[-_CLOSE_TAIL:]
-            if self.closed and text.strip() and dead_markup_tail(self.text) is None:
+            if self.closed and text.strip() and dead_markup_tail(self.text, self.tools) is None:
                 out += self.release()                   # text after the block: the reply goes on
             return
 
