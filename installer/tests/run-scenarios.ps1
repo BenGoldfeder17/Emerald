@@ -56,6 +56,9 @@ if ((Test-Path -LiteralPath $Tree -PathType Leaf)) {
     $src = (Get-ChildItem -LiteralPath (Join-Path $Work "zip") -Directory | Select-Object -First 1).FullName
 } else { $src = (Resolve-Path -LiteralPath $Tree).Path }
 
+# the scripts delete what servers left in the temp folder: here in one of the test's own, never in the user's
+$env:TMPDIR = ""; $env:TEMP = $env:TMP = Join-Path $Work "temp"; New-Item -ItemType Directory -Force $env:TEMP | Out-Null
+
 function New-HardLinkOrCopy([string]$From, [string]$To) {
     if ([IO.Path]::GetPathRoot($From) -ieq [IO.Path]::GetPathRoot($To)) { New-Item -ItemType HardLink -Path $To -Target $From | Out-Null }
     else { Copy-Item -LiteralPath $From -Destination $To }
@@ -929,6 +932,7 @@ Scenario "small-ones" {
 . (Join-Path $PSScriptRoot "scenarios-answers.ps1")
 . (Join-Path $PSScriptRoot "scenarios-resume.ps1")
 . (Join-Path $PSScriptRoot "scenarios-helper.ps1")
+. (Join-Path $PSScriptRoot "scenarios-pictures.ps1")
 
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"

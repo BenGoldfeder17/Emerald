@@ -915,3 +915,47 @@ function Get-OurServer {
     } catch { return $null }
     return $p
 }
+
+# The folders with encoded pictures that servers left in the temp folder because they were ended at once, as Stop Emerald and a
+# closed window do. The same rule as at the server's start (serve\engine\workdir.py): a server holds server.lock open in its
+# folder while it lives, so who gets that file alone knows that the server has ended. A folder without the file is of 1.3.0 or
+# older and goes after three days without a write. Never through a link, never another name, never a folder with anything in it
+# but the files a server makes (a user may have a folder basalt-vision-pictures). A folder still held is tried again for
+# $WaitSeconds, since a server just ended lets go a moment later. Returns the sentence to print, "" when nothing was removed;
+# never stops the script.
+function Remove-OldPictures([double]$WaitSeconds = 0, [switch]$DryRun) {
+    $folders = 0; $bytes = [int64]0
+    try {
+        # the first of these that is there is the server's (Python's order)
+        $temp = @($env:TMPDIR, $env:TEMP, $env:TMP, [IO.Path]::GetTempPath()) | Where-Object { $_ -and [IO.Directory]::Exists($_) } | Select-Object -First 1
+        $until = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
+        foreach ($d in [IO.Directory]::GetDirectories($temp, "basalt-vision-*")) {
+            if ([IO.Path]::GetFileName($d) -cnotmatch '\Abasalt-vision-[a-z0-9_]{8}\z') { continue }
+            $lock = Join-Path $d "server.lock"; $claim = $null
+            try {
+                $all = @($d) + @([IO.Directory]::GetFileSystemEntries($d))
+                if (@($all | Where-Object { [IO.File]::GetAttributes($_) -band [IO.FileAttributes]::ReparsePoint }).Count -gt 0) { continue }
+                $files = @($all | Select-Object -Skip 1)
+                if (@($files | Where-Object { [IO.Directory]::Exists($_) -or ($_ -ne $lock -and [IO.Path]::GetExtension($_) -cnotin ".sve", ".img", ".part", ".vid") }).Count -gt 0) { continue }
+                if ($files -contains $lock) {
+                    while ($claim -eq $null) {
+                        try { $claim = New-Object IO.FileStream($lock, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None) }
+                        catch { if ([DateTime]::UtcNow -ge $until -or -not [IO.File]::Exists($lock)) { break }; Start-Sleep -Milliseconds 200 }
+                    }
+                    if ($claim -eq $null) { continue }
+                } elseif (@($all | Where-Object { [IO.File]::GetLastWriteTimeUtc($_) -gt [DateTime]::UtcNow.AddDays(-3) }).Count -gt 0) { continue }
+                $size = [int64]0; $left = $false
+                foreach ($f in $files) {
+                    if ($f -eq $lock) { continue }
+                    try { $n = (New-Object IO.FileInfo($f)).Length; if (-not $DryRun) { [IO.File]::Delete($f) }; $size += $n } catch { $left = $true }
+                }
+                if ($claim -ne $null) { $claim.Close(); $claim = $null }
+                if ($left) { continue }                       # the lock file stays, so the next start or stop finds the folder again
+                if (-not $DryRun) { [IO.File]::Delete($lock); [IO.Directory]::Delete($d) }      # the folder only when it is empty
+                $folders++; $bytes += $size
+            } catch { } finally { if ($claim -ne $null) { $claim.Close() } }
+        }
+    } catch { }
+    if ($folders -eq 0) { return "" }
+    return "{0} folder{1} with encoded pictures in the temp folder, {2:N1} MB" -f $folders, $(if ($folders -gt 1) { "s" } else { "" }), ($bytes / 1MB)
+}

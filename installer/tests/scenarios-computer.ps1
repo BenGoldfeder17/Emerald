@@ -142,7 +142,8 @@ $script:stubEngineCode = @'
 // a stand-in for basalt.exe and deskdive.exe in run-scenarios.ps1. It answers `doctor` in both forms (lines
 // and --json) and `config check`. EMERALD_TEST_ENGINE names what is wrong, separated by ";": the id of a doctor check
 // (driver, gpu, cublas, python, port), config-check, deskdive, dll-missing, no-report or crash-with-config; plan-no,
-// plan-busy (other programs hold the GPU's memory), serve-fails (`serve` ends with 1), serve-stays (it runs for two minutes) and plan-none for what --gpu-plan answers.
+// plan-busy (other programs hold the GPU's memory), serve-fails (`serve` ends with 1), serve-stays (it runs for two minutes), serve-pictures
+// (it waits for the Python program that EMERALD_TEST_SERVER names, as basalt.exe waits for its server) and plan-none for what --gpu-plan answers.
 using System;
 using System.Collections.Generic;
 
@@ -176,6 +177,11 @@ public static class P {
         }
         if (a.Length > 0 && a[0] == "serve" && wrong.Contains("serve-fails")) { Console.Error.WriteLine("stub serve: failed"); return 1; }
         if (a.Length > 0 && a[0] == "serve" && wrong.Contains("serve-stays")) { System.Threading.Thread.Sleep(120000); return 0; }
+        if (a.Length > 0 && a[0] == "serve" && wrong.Contains("serve-pictures")) {
+            var s = new System.Diagnostics.ProcessStartInfo(".venv\\Scripts\\python.exe", "\"" + Environment.GetEnvironmentVariable("EMERALD_TEST_SERVER") + "\"");
+            s.UseShellExecute = false;
+            using (var p = System.Diagnostics.Process.Start(s)) { p.WaitForExit(); return p.ExitCode; }
+        }
         if (a.Length == 0 || a[0] != "doctor") { Console.WriteLine("stub engine: " + all); return 0; }
         if (wrong.Contains("no-report")) { Console.WriteLine("stub engine: " + all); return 0; }
         if (wrong.Contains("crash-with-config") && all.Contains("--config")) { Console.Error.WriteLine("stub engine: crash"); return 1; }

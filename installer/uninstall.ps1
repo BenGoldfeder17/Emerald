@@ -1,7 +1,8 @@
 # uninstall.ps1 - removes what install.ps1 added: Start Menu shortcuts, .venv, downloaded uv and installer state
 # (.emerald), deskdive.toml, and in bin\ the two cuBLAS DLLs and FFmpeg's libraries where the installer fetched them. Asks before deleting model packs or leftover downloads.
-# Never deletes anything outside this folder and the Start Menu / Startup shortcuts it made. The shortcuts of an Emerald in
-# another folder stay, also when they have the same names (after an update into a new folder).
+# Never deletes anything outside this folder but the Start Menu / Startup shortcuts it made and the encoded pictures that servers
+# left in the temp folder (Remove-OldPictures in common.ps1). The shortcuts of an Emerald in another folder stay, also when they
+# have the same names (after an update into a new folder).
 param(
     [switch]$KeepModel,
     [switch]$RemoveModel,
@@ -24,7 +25,7 @@ if (-not $StartMenuName) { if ($state -ne $null -and $state.startMenuName) { $St
 if ($StartMenuName -match '[\\/:]' -or $StartMenuName -match '^\.+$') { Say-Fail "bad Start Menu folder name"; exit 1 }
 
 Write-Host "This removes the Emerald in $root"
-Write-Host "What goes: its shortcuts ('$StartMenuName' in the Start Menu), its Python environment, the downloaded uv, deskdive.toml, and the cuBLAS and FFmpeg libraries it downloaded."
+Write-Host "What goes: its shortcuts ('$StartMenuName' in the Start Menu), its Python environment, the downloaded uv, deskdive.toml, the cuBLAS and FFmpeg libraries it downloaded, and the encoded pictures its servers left in the temp folder."
 
 $modelsDir = Join-Path $root "models"
 $modelFiles = @()
@@ -110,6 +111,9 @@ if ($doRemoveModel) {
         else { Remove-Safe $p $modelsDir }
     }
 }
+
+$pictures = Remove-OldPictures 0 -DryRun:$DryRun
+if ($pictures -and $DryRun) { Say-Dry "delete $pictures" } elseif ($pictures) { Say-Ok "removed $pictures" }
 
 # State folder last (holds the uv copy and the install record).
 Remove-Safe $script:StateDir $root -Recurse

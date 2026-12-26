@@ -54,6 +54,7 @@ New-Item -ItemType Directory -Force $script:StateDir | Out-Null
 try { $p.WaitForExit() } finally {
     if (-not $p.HasExited) { try { Stop-Process -Id $p.Id -Force } catch { } }
     if (Test-Path -LiteralPath $script:PidFile) { Remove-Item -LiteralPath $script:PidFile -Force }
+    $pictures = Remove-OldPictures 3; if ($pictures) { Write-Host "Removed $pictures." }
 }
 $asked = Test-Path -LiteralPath $stopFile
 if ($asked) { Remove-Item -LiteralPath $stopFile -Force }
