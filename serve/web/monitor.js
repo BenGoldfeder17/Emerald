@@ -49,6 +49,7 @@ async function get(path) {
   const r = await fetch(path, { cache: "no-store", headers: headers() });
   if (r.status === 401) { BTLock.show(!!apiKey()); throw new Error(BTI18N.t('monitor.serverNeedsApiKey')); }
   const body = await r.json();
+  if (r.status === 403 && body.error?.type === "forbidden") throw Object.assign(new Error(BTI18N.t('ui.thisComputerOnly')), { refused: true });
   if (!r.ok) throw new Error(body.error?.message ?? `HTTP ${r.status}`);
   BTLock.hide();
   return body;
@@ -68,7 +69,7 @@ function drawList() {
   $("#n-error").textContent = records.filter(r => r.state === "error").length || "";
   const rows = $("#rows"), list = shown();
   if (!list.length) {
-    set(rows, `<p class="mon-none">${records.length ? esc(BTI18N.t('monitor.index.noRequestMatches')) : esc(BTI18N.t('monitor.index.noRequestsYet'))}</p>`);
+    set(rows, `<p class="mon-none">${footErr?.refused ? esc(BTI18N.t('ui.thisComputerOnly')) : records.length ? esc(BTI18N.t('monitor.index.noRequestMatches')) : esc(BTI18N.t('monitor.index.noRequestsYet'))}</p>`);
     return;
   }
   set(rows, list.map(r => {
@@ -224,9 +225,9 @@ function drawDetail() {
 }
 
 let footErr = null, footDrawn = false;   // footDrawn: until a poll has answered the footer says "Connecting", from the static markup
-function drawFoot(err) {
+function drawFoot(err) {                  // a refusal is said in the list
   footErr = err || null; footDrawn = true;
-  $("#foot").textContent = err ? err.message : BTI18N.t(inFlight ? 'monitor.footer.lineInFlight' : 'monitor.footer.line', { n: records.length, total: capacity, inFlight });
+  $("#foot").textContent = err ? (err.refused ? "" : err.message) : BTI18N.t(inFlight ? 'monitor.footer.lineInFlight' : 'monitor.footer.line', { n: records.length, total: capacity, inFlight });
 }
 
 /* ---------- data ---------- */
@@ -254,10 +255,14 @@ async function refresh() {
     records = m.requests; capacity = m.capacity; inFlight = m.in_flight;
     if (selected && !records.some(r => r.id === selected)) { selected = null; detail = null; }
     if (!picked && records.length) { picked = true; if (!phone()) selected = records[0].id; }
-    drawList(); drawFoot();
+    drawFoot(); drawList();
     if (selected && (!detail || live(detail))) await pull(selected); else drawDetail();
     if (!active || mine !== round) return;
-  } catch (err) { if (!active || mine !== round) return; drawFoot(err); }
+  } catch (err) {
+    if (!active || mine !== round) return;
+    drawFoot(err);
+    if (err.refused) { records = []; selected = null; detail = null; drawList(); drawDetail(); return; }   // asked again when the page is opened again
+  }
   timer = setTimeout(refresh, records.some(live) ? 700 : 2000);
 }
 

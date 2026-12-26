@@ -1,6 +1,7 @@
 """The server's own routes: /props, the control bodies, the console's pages, logs and events, model lookups."""
 from __future__ import annotations
 
+import ntpath
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -110,7 +111,7 @@ def page_routes(router, shared):
                      "modalities": {"vision": svc.vision is not None, "video": svc.video_on()},
                      "models_autoload": hasattr(svc.engine, "restart"),
                      "is_sleeping": not svc.loaded(), "chat_template_caps": dict(svc.dialect.caps)}
-            if getattr(svc.engine, "model_path", None):
+            if getattr(svc.engine, "model_path", None) and may_edit(self.client_address, self.headers, shared.api_key):
                 props["model_path"] = svc.engine.model_path
             build = router.build()
             version = build["version"] if build else None
@@ -120,6 +121,10 @@ def page_routes(router, shared):
             props["basalt"] = {"version": str(version) if version else None,
                                "capabilities": list(CAPABILITIES) + (["video"] if svc.video_on() else [])}
             self._json(200, props)
+
+        def _shown_path(self, path) -> str:
+            """A file this server wrote, for the answer that names it: another device without a key gets its name alone."""
+            return str(path) if may_edit(self.client_address, self.headers, shared.api_key) else ntpath.basename(str(path))
 
         def _control_body(self) -> bool:
             """Read the unused body before replying so the client sees no TCP reset."""
@@ -239,9 +244,9 @@ def page_routes(router, shared):
             if not view:
                 return self._json(409, {"error": {"message": "this server's settings are not known"}})
             editor = getattr(shared, "config_editor", None)
-            # what is on this machine beside those settings: the file as it is now, model files, cards
-            full = editor and may_edit(self.client_address, self.headers, shared.api_key)
-            self._json(200, editor.view(view) if full else view)
+            # with what is on this machine beside those settings: the file as it is now, model files, cards. Who may not see
+            # that does not get here (security.PRIVATE_READS)
+            self._json(200, editor.view(view) if editor else view)
 
         def _salty_change(self, path: str, req: dict) -> None:
             """POST /api/salty/propose {target, changes or remove}: what a change to the config file would do, with nothing written.

@@ -45,12 +45,12 @@ from serve.session_dates import SessionDates
 from serve.service_sleep import available_ram_mib
 from serve.startup import FAILED, READY, REGISTER_WAIT_S, STARTING, pick_named
 from serve.util.console import tagged
+from serve.util.short_paths import short
 
 WAITING, GRANTED, FAILED, LEFT = "waiting", "granted", "failed", "left"
 UNKNOWN_NAMES_MAX = 64      # the distinct unknown model names the home model's log line is printed for
 PARK_BUSY_WAIT_S = 3.0      # a model's last request may still be closing its books when its turn ends
 GUARD_BEAT_S = 2.0          # how often the RAM floor is checked while models are parked
-
 
 POOL_SESSION_LIMIT = 1024
 POOL_PREFIX_LIMIT = 16
@@ -677,7 +677,7 @@ class Router(RouterTurns, RouterStatus):
             try:
                 rows.append({"model": svc.model, **self._vram_of(svc, reserve_mib)})
             except (ValueError, EngineDied) as e:      # the shown model's answer stands; this one says why it did not apply
-                rows.append({"model": svc.model, "status": "error", "error": str(e)})
+                rows.append({"model": svc.model, "status": "error", "error": short(e)})
         return {**result, "models": rows}
 
     def _vram_of(self, svc, reserve_mib) -> dict:
@@ -705,7 +705,7 @@ class Router(RouterTurns, RouterStatus):
                 except (ValueError, EngineDied, TimeoutError) as e:
                     if r is active and not others:
                         raise
-                    rows.append({"model": r.model, "status": "error", "error": str(e)})
+                    rows.append({"model": r.model, "status": "error", "error": short(e)})
                     continue
                 rows.append({"model": r.model, "status": "ok", **got})
                 for k in totals:
@@ -887,7 +887,7 @@ class Router(RouterTurns, RouterStatus):
                 if failure is None:
                     self._took_turn(head)
                 else:
-                    self.errors[id(head)] = str(failure)
+                    self.errors[id(head)] = short(failure)
                     self._fail_batch(head, load_failure(head.model, failure))
                 self.swap = None
                 self.cv.notify_all()

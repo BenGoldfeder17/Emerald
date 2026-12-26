@@ -435,7 +435,7 @@ class Lifecycle(unittest.TestCase):
                 ("missing_cwd", str(existing_bin), missing_cwd, None,
                  NotADirectoryError(20, "The directory name is invalid"), ["no-such-cwd"], ["existing-basalt.exe"]),
                 ("dir_bin_with_missing_cwd", d, missing_cwd, None,
-                 PermissionError(13, "Access is denied"), [repr(d)], ["no-such-cwd"]),
+                 PermissionError(13, "Access is denied"), [Path(d).name + "'"], ["no-such-cwd"]),
                 ("custom_env_path_missing_cwd", bare_bin.name, missing_cwd, {"PATH": str(path_dir)},
                  NotADirectoryError(20, "The directory name is invalid"), ["no-such-cwd"], [bare_bin.name]),
                 ("custom_env_empty_path", bare_bin.name, missing_cwd, {"PATH": ""},

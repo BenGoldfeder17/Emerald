@@ -105,7 +105,7 @@ the file, and nothing is written until you press Save there.
   one on the same network too, is refused with a message that says so, for reading the file as well as for changing it. So is a
   request that carries a proxy's headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via`).
 - **Behind a proxy or a port forward, set an API key.** Many of them hide the real client: a plain `proxy_pass`, `ssh -R`,
-  `netsh portproxy`, a TCP tunnel or a container network makes a visitor from outside look like a browser on this computer.
+  `netsh portproxy`, a TCP tunnel or some container networks make a visitor from outside look like a browser on this computer.
   **Without a key such a visitor can do everything the console can:** read the settings, the logs and the request monitor, change the config file,
   load and unload models, use the model.
 - **No config file, or one the server cannot write:** the card shows what to add to the command line or the file.
@@ -187,6 +187,32 @@ as `.prev.json`. The same prices can be set at start, where the command line win
 
 If access to the totals file is denied, the server warns once and tries again after each completed request.
 The next successful save includes the counts accumulated while the file was unavailable.
+
+## Who sees what without an API key
+
+A server that listens beyond this computer (`host` `0.0.0.0`) and has no [API key](configuration/index.md#server) answers every
+device that reaches it. What it answers depends on where the request comes from:
+
+| | The computer the server runs on | Another device |
+|---|---|---|
+| The chat, the models' APIs, the docs, the live figures, model names and why a model did not start | yes | yes |
+| Load, unload, sleep, wake, pause, the prices and totals, clearing the request list and the conversation cache | yes | **yes** |
+| The log, the recent requests with their texts (`/api/monitor`, `/status`) and the settings (`/api/salty/config`) | yes | no, `403` |
+| Reading and changing the config file | yes | no, `403` |
+
+**So another device can still pause the server, unload the model or empty the saved chats.** Set an API key when that matters:
+then only whoever has the key gets any of this.
+
+- **"The computer the server runs on"** means a browser or program there that uses `localhost` or `127.0.0.1`. Opened under the
+  computer's network name or address, or through a proxy that adds its headers, the console counts as another device. Its Logs tab
+  and its Requests page then say so.
+- **A page of another site** gets none of the page's data, on this computer either: a browser says which site a request comes
+  from (`Sec-Fetch-Site`). Links to the console work from anywhere. Browsers leave that out for a plain network address such as
+  `http://192.168.1.5:8080`: another site's page cannot read an answer there either, but it can take up the other devices' live streams.
+- **Live view:** eight streams at once for this computer or the key's holders, and eight for all other devices together, so
+  they cannot crowd out your own page.
+- **Folders:** when a model does not start or load, the reason that clients and the page get names the file without its folder. The
+  log has the whole path.
 
 ## The Requests page
 

@@ -21,6 +21,7 @@ from serve.api.responses import ResponsesError
 from serve.prompt import ContextOverflow, primed
 from serve.service import _debug_req
 from serve.api.structured import anthropic_format, check_format
+from serve.util.short_paths import short
 from serve.util.text import stop_strings
 from serve.handler_body import _checked_max_tokens, _clean_log_token
 
@@ -188,7 +189,7 @@ class ChatRoutes:
                 generation.close()
 
     def _responses_failed(self, asm, status, message, code, send):
-        e = asm.failed(message, code)
+        e = asm.failed(short(message), code)
         self.svc.monitor.json(status, e["response"])     # not _json: this API's own failure event goes out
         try:
             send(e)

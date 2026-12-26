@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 from serve.engine.image_source import ImageSources
 from serve.security import LOOPBACK_NAMES
+from serve.util.short_paths import short
 
 REGISTER_WAIT_S = 60.0      # how long a request waits for its model's registration before a 503
 RETRY_AFTER_S = 5           # the Retry-After of that 503
@@ -58,7 +59,8 @@ class Slot:
     name: str                                   # the id /v1/models lists: the alias, else the model file's name
     file: str                                   # the model file's name, a request route too
     state: str = STARTING
-    error: str | None = None
+    error: str | None = None                    # why it failed, without folders: every client can read it
+    why: str | None = None                      # the same in full, for the log
     svc: object | None = None
     names: list[str] = field(default_factory=list)
     max_context: int = 0
@@ -88,7 +90,8 @@ class Registry:
 
     def failed(self, index: int, why: str) -> None:
         with self.cv:
-            self.slots[index].state, self.slots[index].error = FAILED, why
+            slot = self.slots[index]
+            slot.state, slot.error, slot.why = FAILED, short(why), why
             self.cv.notify_all()
 
     def finish(self) -> None:

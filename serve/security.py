@@ -311,8 +311,33 @@ def may_edit(client_address, headers, api_key: str) -> bool:
     network is not trusted without a key: the file names folders and models, and checking it opens them.
     A proxy that adds no header of its own, or a TCP forward, on this machine cannot be told from a browser here. That is why the
     settings that run a program or open the server (`by_hand`) are changed by no page, key or not, and why the docs ask for
-    a key wherever something is put in front of the server."""
+    a key wherever something is put in front of the server.
+    Basalt since its #4152 trusts a private network here; Emerald does not, and a merge keeps this rule (`refusal` rests on it)."""
     return bool(api_key) or not _elsewhere(client_address, headers)
+
+
+# What shows the log, the texts of the last requests or the settings: without an API key only this machine reads them.
+PRIVATE_READS = frozenset({"/api/monitor", "/status", "/api/logs", "/api/logs/stream", "/api/salty/config"})
+# What controls the server or changes its figures. Without a key these answer every device that reaches the server. Whether they
+# should is a decision of its own; `PRIVATE_PATHS = PRIVATE_READS | CONTROL_ROUTES` would close them in the same way.
+CONTROL_ROUTES = frozenset({
+    "/load", "/unload", "/v1/load", "/v1/unload", "/models/load", "/models/unload", "/sleep", "/wake", "/pause", "/v1/vram", "/v1/trace",
+    "/v1/cache/clear", "/api/monitor/clear", "/api/pricing", "/api/totals-reset",
+})
+PRIVATE_PATHS = PRIVATE_READS
+# The data behind the page. A browser fetches any address for any site's page; that page cannot read the answer, but it would
+# hold one of the few places of a live stream. The page itself is not here: a link to it works from anywhere.
+OWN_PAGE_READS = PRIVATE_READS | {"/api/state/stream", "/api/docs/search", "/api/docs/read"}
+PRIVATE_REFUSED = ("without an API key this can be used only on the computer the server runs on, opened as localhost or "
+                   "127.0.0.1; for other devices start the server with an API key (--api-key or --api-key-file)")
+OTHER_SITE_REFUSED = "a page of another site may not use this without an API key"
+
+
+def refusal(path: str, client_address, headers) -> str:
+    """Why a server without an API key does not answer this request for `path`; "" when it does."""
+    if path in OWN_PAGE_READS and any(v.strip().lower() not in ("same-origin", "none") for v in headers.get_all("Sec-Fetch-Site") or []):
+        return OTHER_SITE_REFUSED
+    return PRIVATE_REFUSED if path in PRIVATE_PATHS and not may_edit(client_address, headers, "") else ""
 
 
 def may_save(client_address, headers, api_key: str) -> bool:

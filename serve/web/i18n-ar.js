@@ -166,6 +166,7 @@ window.BASALT_LOCALES.ar = {
   "ui.apiKeyRequired": "مفتاح API مطلوب",
   "ui.live": "مباشر",
   "ui.disconnectedRetrying": "انقطع الاتصال، جارٍ إعادة المحاولة",
+  "ui.thisComputerOnly": "لا يظهر هذا إلا على الحاسوب الذي يعمل عليه الخادم عند فتحه عبر localhost أو 127.0.0.1. تراه الأجهزة الأخرى إذا شُغّل الخادم بمفتاح API.",
   "support.monthlyOrOneTime": "شهريًا أو مرة واحدة",
   "support.oneTime": "مرة واحدة",
   "pricing.input": "الإدخال",

@@ -12,6 +12,7 @@ from serve.api.grammar import grammar_spec, unenforced
 from serve.config import more_samplers_on
 from serve.service_core import Outcome, RamShort
 from serve.util.lazy import Lazy
+from serve.util.short_paths import short
 
 WAKE_SETTLE_S = 15.0    # after a sleep of the computer: no idle unload while the display and the driver come back
 
@@ -274,7 +275,8 @@ class ServiceLoad:
         """The queued and the last applied resize, for /v1/status."""
         with self.vram_cv:
             return {"pending": dict(self.vram_queued) if self.vram_queued is not None else None,
-                    "applied": dict(self.vram_applied) if self.vram_applied else None, "error": self.vram_error}
+                    "applied": dict(self.vram_applied) if self.vram_applied else None,
+                    "error": short(self.vram_error) if self.vram_error else None}
 
     def trace(self) -> dict:
         """POST /v1/trace: a flight recorder dump of the running engine (--trace-ring), also while a request

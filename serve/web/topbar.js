@@ -22,7 +22,8 @@ function bestRead(best, reqs) {
   return top ? { tok_s: readRate(top), id: top.id, read_tokens: readOf(top), time: top.time, recent: true } : null;
 }
 
-/* ---- a streamed endpoint (server-sent state or logs): one connection, retried every 2 s, key in the headers, never in the URL ---- */
+/* ---- a streamed endpoint (server-sent state or logs): one connection, retried every 2 s, key in the headers, never in the URL. A
+   server that refuses this device (403 in its own form, not a proxy's page) is asked again only when the stream is opened again ---- */
 function stream(path, receive, status, getKey) {
   let controller = null, retry = null, stopped = false, paused = false;
   function cancel() {
@@ -39,6 +40,7 @@ function stream(path, receive, status, getKey) {
       const r = await fetch(path(), { signal: own.signal, cache: "no-store", headers: key ? { Authorization: `Bearer ${key}` } : {} });
       if (own.signal.aborted) return;
       if (r.status === 401) { status("locked"); return; }
+      if (r.status === 403 && await r.json().then(j => j.error.type === "forbidden", () => false)) { if (!own.signal.aborted) status("refused"); return; }
       if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
       reader = r.body.getReader();
       const decoder = new TextDecoder(), parse = createLogParser(data => { receive(data); status("live"); });
@@ -359,7 +361,7 @@ const BTBar = (function () {
   // the server is locked or offline). Opens it; the returned function opens it again, e.g. once a key is accepted.
   function follow(onState) {
     const connect = stream(() => "api/state/stream", data => { BTLock.hide(); update(data); if (onState) onState(data); },
-      s => { if (s === "locked" || s === "offline") { if (s === "locked") BTLock.show(!!key()); else BTLock.hide(); update(null, s === "locked"); if (onState) onState(null); } }, key);
+      s => { if (s === "locked" || s === "offline" || s === "refused") { if (s === "locked") BTLock.show(!!key()); else BTLock.hide(); update(null, s === "locked"); if (onState) onState(null); } }, key);
     connect();
     return connect;
   }

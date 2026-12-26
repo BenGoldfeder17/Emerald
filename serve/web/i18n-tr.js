@@ -166,6 +166,7 @@ window.BASALT_LOCALES.tr = {
   "ui.apiKeyRequired": "API anahtarı gerekli",
   "ui.live": "Canlı",
   "ui.disconnectedRetrying": "Bağlantı kesildi; yeniden deneniyor",
+  "ui.thisComputerOnly": "Bu yalnızca sunucunun çalıştığı bilgisayarda, localhost veya 127.0.0.1 olarak açıldığında görünür. Diğer cihazlar, sunucu bir API anahtarıyla başlatılırsa görür.",
   "support.monthlyOrOneTime": "aylık ya da tek seferlik",
   "support.oneTime": "tek seferlik",
   "pricing.input": "Girdi",

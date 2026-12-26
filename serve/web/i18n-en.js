@@ -166,6 +166,7 @@ window.BASALT_LOCALES.en = {
   "ui.apiKeyRequired": "API key required",
   "ui.live": "Live",
   "ui.disconnectedRetrying": "Disconnected; retrying",
+  "ui.thisComputerOnly": "Only the computer the server runs on sees this, opened as localhost or 127.0.0.1. Other devices see it when the server is started with an API key.",
   "support.monthlyOrOneTime": "monthly or one-time",
   "support.oneTime": "one-time",
   "pricing.input": "Input",

@@ -166,6 +166,7 @@ window.BASALT_LOCALES.hu = {
   "ui.apiKeyRequired": "API-kulcs szükséges",
   "ui.live": "Élő",
   "ui.disconnectedRetrying": "Kapcsolat megszakadt; újrapróbálkozás",
+  "ui.thisComputerOnly": "Ezt csak az a számítógép látja, amelyen a szerver fut, localhost vagy 127.0.0.1 címen megnyitva. Más eszközök akkor látják, ha a szerver API-kulccsal indul.",
   "support.monthlyOrOneTime": "havonta vagy egyszeri",
   "support.oneTime": "egyszeri",
   "pricing.input": "Bemenet",

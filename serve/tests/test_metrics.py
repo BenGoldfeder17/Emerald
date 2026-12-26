@@ -281,12 +281,12 @@ class Http(unittest.TestCase):
         state = self.httpd.ui_state
         self.assertIsNone(state.worker)
         for _ in range(8):
-            self.assertTrue(state.clients.acquire(blocking=False))
+            self.assertTrue(state.own_clients.acquire(blocking=False))        # whoever has the key is of this kind
         try:
             self.assertEqual(self.call("/api/state/stream", headers={"Authorization": "Bearer secret"})[0], 503)
         finally:
             for _ in range(8):
-                state.clients.release()
+                state.own_clients.release()
         req = urllib.request.Request(self.base + "/api/state/stream", headers={"Authorization": "Bearer secret"})
         with urllib.request.urlopen(req, timeout=3) as r:
             self.state_event(r)

@@ -166,6 +166,7 @@ window.BASALT_LOCALES.ko = {
   "ui.apiKeyRequired": "API 키 필요",
   "ui.live": "연결됨",
   "ui.disconnectedRetrying": "끊김 · 재시도 중",
+  "ui.thisComputerOnly": "서버가 실행 중인 컴퓨터에서 localhost 또는 127.0.0.1로 열었을 때만 보입니다. 다른 기기에서는 서버를 API 키로 시작하면 보입니다.",
   "support.monthlyOrOneTime": "정기 또는 1회 후원",
   "support.oneTime": "1회 후원",
   "pricing.input": "입력",

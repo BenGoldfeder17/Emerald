@@ -191,7 +191,7 @@ class OverHttp(unittest.TestCase):
         self.start()
         for host in (f"127.0.0.1:{self.port}", f"localhost:{self.port}", f"[::1]:{self.port}",
                      f"192.168.1.20:{self.port}"):
-            self.assertEqual(self.req("GET", "/status", host=host)[0], 200, host)
+            self.assertEqual(self.req("GET", "/metrics", host=host)[0], 200, host)
 
     def test_oversized_port_does_not_crash_handler(self):
         self.start()
@@ -212,11 +212,11 @@ class OverHttp(unittest.TestCase):
 
     def test_allowed_hosts_and_wildcard(self):
         self.start(allowed_hosts=["host.example.com", ".home.arpa"])
-        self.assertEqual(self.req("GET", "/status", host="host.example.com")[0], 200)
-        self.assertEqual(self.req("GET", "/status", host="nas.home.arpa:8095")[0], 200)
-        self.assertEqual(self.req("GET", "/status", host="evil.example.com")[0], 403)
+        self.assertEqual(self.req("GET", "/metrics", host="host.example.com")[0], 200)
+        self.assertEqual(self.req("GET", "/metrics", host="nas.home.arpa:8095")[0], 200)
+        self.assertEqual(self.req("GET", "/metrics", host="evil.example.com")[0], 403)
         self.svc.allowed_hosts = ["*"]
-        self.assertEqual(self.req("GET", "/status", host="evil.example.com")[0], 200)
+        self.assertEqual(self.req("GET", "/metrics", host="evil.example.com")[0], 200)
 
     def test_refusal_names_both_ways_out(self):
         self.start()
@@ -238,7 +238,7 @@ class OverHttp(unittest.TestCase):
 
     def test_a_trusted_origin_s_host_is_allowed(self):
         self.start(trusted_origins=["https://host.example.com"])
-        self.assertEqual(self.req("GET", "/status", host="host.example.com")[0], 200)
+        self.assertEqual(self.req("GET", "/metrics", host="host.example.com")[0], 200)
 
     # --- Origin on /v1 without an API key
     def test_curl_and_sdks_without_origin(self):

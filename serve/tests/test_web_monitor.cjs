@@ -462,5 +462,25 @@ const reqRecord = (id, extra = {}) => ({
     m.view.stop();
   }
 
+  /* ---- 5. another device without a key is refused: the list says why, the poll ends, and opening the page again asks again ---- */
+  {
+    let asked = 0, timers = 0, code = 403;
+    const m = bootMonitor({ fetchImpl: async () => { asked++; return code === 200 ? okJson({ requests: [reqRecord("a1")], capacity: 10, in_flight: 0 })
+      : { ok: false, status: code, json: async () => ({ error: { type: "forbidden", message: "the server's own words" } }) }; } });
+    m.ctx.setTimeout = () => { timers++; return 1; };
+    m.view.start();
+    await flush();
+    assert.match(m.getEl("#rows").innerHTML, /Only the computer the server runs on sees this/);
+    assert.equal(m.getEl("#foot").textContent, "");
+    assert.deepEqual([asked, timers], [1, 0], "a refusal is not asked again by itself");
+    m.view.stop();
+    code = 200;
+    m.view.start();
+    await flush();
+    assert.match(m.getEl("#rows").innerHTML, /data-id="a1"/);
+    assert.ok(timers > 0, "and the poll goes on");
+    m.view.stop();
+  }
+
   console.log("Web monitor: passed");
 })().catch(e => { console.error(e); process.exit(1); });

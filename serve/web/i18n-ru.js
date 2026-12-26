@@ -166,6 +166,7 @@ window.BASALT_LOCALES.ru = {
   "ui.apiKeyRequired": "Нужен API-ключ",
   "ui.live": "Онлайн",
   "ui.disconnectedRetrying": "Нет связи; переподключение",
+  "ui.thisComputerOnly": "Это видно только на компьютере, где работает сервер, по адресу localhost или 127.0.0.1. Другие устройства увидят это, если запустить сервер с API-ключом.",
   "support.monthlyOrOneTime": "ежемесячно или разово",
   "support.oneTime": "разово",
   "pricing.input": "Ввод",

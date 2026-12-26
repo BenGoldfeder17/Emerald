@@ -166,6 +166,7 @@ window.BASALT_LOCALES.zh = {
   "ui.apiKeyRequired": "需要 API 密钥",
   "ui.live": "实时",
   "ui.disconnectedRetrying": "连接断开；重试中",
+  "ui.thisComputerOnly": "仅在运行服务器的电脑上通过 localhost 或 127.0.0.1 打开时可见。用 API 密钥启动服务器后，其他设备也能看到。",
   "support.monthlyOrOneTime": "按月或一次性",
   "support.oneTime": "一次性",
   "pricing.input": "输入",

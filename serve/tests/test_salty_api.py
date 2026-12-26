@@ -518,8 +518,8 @@ class Changes(unittest.TestCase):
                 self.kept_out(**self.from_lan(host=host))
             self.kept_out(Host=self.LAN, Origin=f"http://{self.LAN}")              # this computer, under its address on the network
 
-    def test_what_another_device_is_shown_of_the_settings(self):
-        """/api/salty/config, which 1.3.0 had: the settings the server started with, not what else is on this computer."""
+    def test_the_settings_are_shown_to_this_computer_only(self):
+        """/api/salty/config: the settings the server started with and what else is on this computer."""
         self.start_all()
         self.path.write_text(CONFIG.replace("fp8", "int8"))
         (self.path.parent / "spare.basalt").write_bytes(b"x")
@@ -529,7 +529,11 @@ class Changes(unittest.TestCase):
                     urllib.request.urlopen(f"http://{self.own}/api/salty/config", timeout=10) as r:
                 return json.loads(r.read())
         self.assertTrue({"config_on_disk", "packs"} <= view().keys())
-        self.assertFalse({"config_on_disk", "packs", "cards"} & view("192.168.1.20").keys())
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            view("192.168.1.20")
+        self.assertEqual(e.exception.code, 403)
+        self.assertEqual(list(json.loads(e.exception.read())), ["error"])
+        e.exception.close()
 
     def test_a_proxy_on_the_private_network(self):
         self.start_all()

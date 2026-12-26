@@ -66,6 +66,7 @@ from serve.util.loglevel import ERR, WARN, LevelReader                     # noq
 from serve.util.console import LEGEND, tagged  # noqa: E402
 from serve.util.lazy import Lazy  # noqa: E402
 from serve.util.parallel import parallel_map  # noqa: E402
+from serve.util.short_paths import know as know_folders  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
 
 
@@ -733,6 +734,7 @@ def main() -> int:
             checked = model_settings(ap, sys.argv[1:], refused)
         except ValueError as e:
             return give_up(f"--config: {e}")
+        know_folders(str(ROOT), *(word for m, _, *flags in checked for word in (*vars(m).values(), *sum(flags, []))))
         try:
             known = engine_flags_of(engine_bin) if engine_bin else None
         except ValueError as e:
@@ -845,7 +847,7 @@ def main() -> int:
         registry.failed(index, why)
 
     def no_models() -> None:
-        reasons = " | ".join(slot.error for slot in registry.slots if slot.error)
+        reasons = " | ".join(slot.why for slot in registry.slots if slot.why)
         give_up(f"no model passed its checks: {reasons}")
 
     def give_up(why) -> None:

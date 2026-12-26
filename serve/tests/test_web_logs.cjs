@@ -334,4 +334,39 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
   assert.equal((listeners.get("visibilitychange") || new Set()).size, 0, "stop() unregisters visibilitychange");
 }
 
-console.log("Log SSE parser and web log handler: passed");
+// A stream the server refuses (403 in its own form: another device without a key) says so and is not tried again by itself; a proxy's
+// 403, or any other failure, is tried again.
+(async () => {
+  const replies = { refused: { status: 403, json: async () => ({ error: { type: "forbidden", message: "only here" } }) },
+    proxy: { status: 403, json: async () => { throw new SyntaxError("<html>"); } }, busy: { status: 503, json: async () => ({ error: { message: "Too many" } }) } };
+  const flush = () => new Promise(r => setImmediate(r));
+  for (const [name, reply] of Object.entries(replies)) {
+    let asked = 0, retries = 0;
+    const own = new Map(), el = sel => { if (!own.has(sel)) own.set(sel, makeEl()); return own.get(sel); };
+    const c = vm.createContext({ ...ctx, document: { ...ctx.document, querySelector: el }, fetch: async () => { asked++; return { ok: false, body: null, ...reply }; },
+      setTimeout(fn, ms) { if (ms === 2000) retries++; return 1; }, AbortController });
+    vm.runInContext(page() + `
+      globalThis.connectLogs = connectLogs;
+      globalThis.words = () => ({ status: $("#log-status").textContent, pane: $("#log").children.map(x => x.textContent).join() });
+      globalThis.heard = [];
+      globalThis.connectState = BTBar.follow(d => heard.push(d));`, c);
+    await flush();
+    const before = retries;
+    assert.deepEqual([...c.heard], [null], `${name}: the state stream's view hears that nothing comes`);
+    asked = 0;
+    c.connectLogs();
+    await flush();
+    const words = c.words();
+    assert.equal(asked, 1);
+    if (name === "refused") {
+      assert.deepEqual([before, retries], [0, 0], "a refusal is final until the stream is opened again");
+      assert.equal(words.status, "Locked");
+      assert.match(words.pane, /Only the computer the server runs on sees this/);
+    } else {
+      assert.deepEqual([before, retries], [1, 2], `${name}: tried again`);
+      assert.equal(words.status, "Disconnected; retrying");
+      assert.doesNotMatch(words.pane, /Only the computer/);
+    }
+  }
+  console.log("Log SSE parser and web log handler: passed");
+})().catch(e => { console.error(e); process.exit(1); });

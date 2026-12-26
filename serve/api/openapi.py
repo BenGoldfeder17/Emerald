@@ -368,7 +368,9 @@ def _paths() -> dict:
         "/slots": {"get": {"tags": ["Server"], "summary": "the request slots' rows", "operationId": "slots",
                            "responses": {"200": {"description": "the rows"}}}},
         "/status": {"get": {"tags": ["Server"], "summary": "the newest request's state and rate", "operationId": "status",
-                            "responses": {"200": {"description": "the state"}, "401": _err()}}},
+                            "description": "It shows the running answer's last words: without an API key only the computer "
+                                           "the server runs on gets it.",
+                            "responses": {"200": {"description": "the state"}, "401": _err(), "403": _err()}}},
         "/v1/status": {"get": {"tags": ["Server"], "summary": "the loaded models, queue and engine status",
                                "operationId": "v1Status",
                                "responses": {"200": {"description": "the status"}, "401": _err()}}},

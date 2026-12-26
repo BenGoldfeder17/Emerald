@@ -752,8 +752,8 @@ const connectLogs = stream(() => "api/logs/stream" + (lastLog === null ? "" :
   lastLog = data.next;
   if (!logCount && !reset) clearLog('ui.noLogLinesYet');
   if (reset && !fresh.length && !data.dropped) draw();
-}, state => { logConn = state; drawLogStatus(); }, apiKey);
-const drawLogStatus = () => text($("#log-status"), { connecting: BTI18N.t('ui.connecting'), locked: BTI18N.t('ui.apiKeyRequired'),
+}, state => { logConn = state; if (state === "refused") clearLog('ui.thisComputerOnly'); drawLogStatus(); }, apiKey);
+const drawLogStatus = () => text($("#log-status"), { connecting: BTI18N.t('ui.connecting'), locked: BTI18N.t('ui.apiKeyRequired'), refused: BTI18N.t('ui.locked'),
   live: BTI18N.t('ui.live'), offline: BTI18N.t('ui.disconnectedRetrying') }[logConn]);
 
 /* ---- pricing dialog ---- */

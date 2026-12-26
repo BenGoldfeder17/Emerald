@@ -166,6 +166,7 @@ window.BASALT_LOCALES.es = {
   "ui.apiKeyRequired": "Falta la clave API",
   "ui.live": "En vivo",
   "ui.disconnectedRetrying": "Desconectado; reintentando",
+  "ui.thisComputerOnly": "Solo se ve en el ordenador donde corre el servidor, abierto como localhost o 127.0.0.1. Los demás dispositivos lo ven si el servidor se inicia con una clave API.",
   "support.monthlyOrOneTime": "mensual o única",
   "support.oneTime": "única",
   "pricing.input": "Entrada",

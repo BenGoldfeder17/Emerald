@@ -17,7 +17,7 @@ from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
 from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
-                            peer_of, remote_reason)
+                            peer_of, refusal, remote_reason)
 from serve.live import AnswerNowRefused
 from serve.monitor import clear as clear_monitor, gather
 from serve.prompt import ContextOverflow
@@ -26,6 +26,7 @@ from serve.session_dates import session_date_kw
 from serve.startup import RETRY_AFTER_S
 from serve.service_core import QUEUE_BEAT_S
 from serve.service import Service
+from serve.util.short_paths import short
 from serve.util.ui_state import stream_state
 from serve.handler_body import BadBody, _json_object, body_reading
 from serve.handler_chat import ChatRoutes
@@ -354,6 +355,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self._json(503, {"error": {"type": "server_error", "message": str(e)}}, {"Retry-After": str(RETRY_AFTER_S)})
 
         def _json(self, code, obj, headers=None):
+            if code >= 500 and isinstance(obj.get("error"), dict) and isinstance(obj["error"].get("message"), str):
+                obj = {**obj, "error": {**obj["error"], "message": short(obj["error"]["message"])}}   # no folder in a failure of ours
             if getattr(self, "svc", None) is not None:
                 self.svc.monitor.json(code, obj)
             if self.sse_open:
@@ -392,8 +395,13 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.connection.settimeout(timeout)
 
         def _authorized(self) -> bool:
+            """Whether this client may use this route: with the API key; where there is none, all but what `refusal` names."""
             if not shared.api_key:
-                return True
+                why = refusal(request_path(self.path), self.client_address, self.headers)
+                if why:
+                    self._drain_body()
+                    self._json(403, {"error": {"type": "forbidden", "message": why}})
+                return not why
             auth = self.headers.get("Authorization", "")
             given = auth[7:].strip() if auth.lower().startswith("bearer ") else self.headers.get("x-api-key", "")
             if key_matches(given, shared.api_key):
@@ -700,7 +708,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         shown.requests_done = 0
                         shown.totals_since = time.time()
                         shown._save_totals()
-                    self._json(200, {"status": "reset", "previous": str(prev) if prev else None})
+                    self._json(200, {"status": "reset", "previous": self._shown_path(prev) if prev else None})
                     return
                 if path == "/v1/answer_now":
                     rid = req.get("request_id")
@@ -723,13 +731,14 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return
                 if path == "/v1/trace":                      # a flight recorder dump (--trace-ring), also mid-decode
                     try:
-                        self._json(200, router.trace())
+                        out = router.trace()
+                        self._json(200, {**out, "path": self._shown_path(out["path"])} if out.get("path") else out)
                     except TimeoutError as e:
                         self._json(504, {"error": {"type": "server_error", "message": str(e)}})
                     except EngineDied as e:
                         self._json(503, {"error": {"type": "server_error", "message": str(e)}})
                     except ValueError as e:
-                        self._json(409, {"error": {"type": "server_error", "message": str(e)}})
+                        self._json(409, {"error": {"type": "server_error", "message": short(e)}})
                     return
                 if path == "/v1/cache/clear":                # empty the conversation cache's RAM and disk tiers
                     try:
@@ -739,7 +748,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     except EngineDied as e:
                         self._json(503, {"error": {"type": "server_error", "message": str(e)}})
                     except ValueError as e:
-                        self._json(409, {"error": {"type": "server_error", "message": str(e)}})
+                        self._json(409, {"error": {"type": "server_error", "message": short(e)}})
                     return
                 requested = req.get("model")
                 # llama.cpp's tokenizer and template routes name no model: the shown one's tokenizer, as /props describes it
