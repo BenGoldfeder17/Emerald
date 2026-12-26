@@ -6,7 +6,7 @@ import re
 
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START, THINK_END,
                               THINK_QUOTE_WINDOW, Event, ToolCall, ValueEnd, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS,
-                              _decode_param, _text_kinds, _tool_properties, bare_value, call_span, call_tags, hold_back,
+                              _decode_param, _text_kinds, _tool_properties, bare_value, broken_off, call_span, call_tags, hold_back,
                               parse_tool_call, required_parameters, value_end)
 
 
@@ -881,6 +881,12 @@ class OutputParser(CodeTracker):
                     return out
                 whole, (end, after) = self.buf, span
                 body = whole[:end]
+                if self.think_open and self.scall is None and broken_off(whole, span):
+                    out.append(Event("reasoning", self.call_open + body))
+                    self._buf = whole[after:]
+                    self._reset_scan()
+                    self.state, self.lead = "content", True
+                    continue
                 if self.stream_tools:
                     # scan only the call, closed: its </tool_call> tells a quoted close inside a value
                     self._buf = body + self.call_close

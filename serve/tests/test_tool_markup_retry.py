@@ -6,13 +6,18 @@ inside the fence and sent it as text, so the agent's loop stopped with the marku
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import itertools
+import json
 import threading
 import unittest
+import urllib.request
 from pathlib import Path
 
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate, Event
+from serve.handler import serve
 from serve.markup import ToolMarkupHold, dead_markup_tail, markup_names, tool_retry_note
 from serve.service import Service
 from serve.util.text import ByteTokenizer
@@ -21,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLS = [{"name": "bash", "parameters": {"properties": {"command": {"type": "string"}}}}]
 CALL = ("<tool_call>\n<function=bash>\n<parameter=command>\ncd /tmp && ls -la\n</parameter>\n</function>\n"
         "</tool_call>")
+DEAD = "<tool_call>\nnot-a-call\n</tool_call>"
 STRAY = ("the reply text is:\n```\n```python\ncode\n```\n<tool_call>...\n```\nso the call is read.\n\n" + CALL)
 DSML = "\uff5cDSML\uff5c"
 DSML_BLOCK = (f"<tool_call><{DSML}tool_calls>\n<{DSML}invoke name=\"bash\">\n"
@@ -67,6 +73,16 @@ class Hold(unittest.TestCase):
         out = hold.push([Event("content", "example:\n```xml\n" + CALL + "\n```\nDone.")])
         self.assertEqual(hold.held, [])
         self.assertIn(CALL, "".join(e.text or "" for e in out))
+
+    def test_a_tag_right_behind_prose_is_held_with_the_call_on_its_next_line(self):
+        for text, held in (("Look.<tool_call>\n<function=bash>\n", "<tool_call>\n<function=bash>\n"),
+                           ("Look. <tool_call> \n\n  <function=bash>", "<tool_call> \n\n  <function=bash>"),
+                           ("Write `<tool_call>\n<function=bash>", "<function=bash>"),       # in a code span: the line behind it alone
+                           ("Write <tool_call><function=bash> to call.", ""), ("Look.<tool_call>\nnothing", "")):
+            with self.subTest(text=text):
+                hold = ToolMarkupHold(armed=True)
+                sent = "".join(e.text for e in hold.push([Event("content", text)]))
+                self.assertEqual((hold.text, sent + hold.text), (held, text))
 
     def test_an_unarmed_hold_sends_everything(self):
         hold = ToolMarkupHold(armed=False)
@@ -139,7 +155,7 @@ class Hold(unittest.TestCase):
 
 
 class Retry(unittest.TestCase):
-    def run_reply(self, scripts, max_tokens=2000, tools=None, stream_tools=True):
+    def run_reply(self, scripts, max_tokens=2000, tools=None, stream_tools=True, sampling=None):
         class Rec(MockEngine):
             def __init__(self, tok, sc):
                 super().__init__(tok, sc, max_context=200000)
@@ -153,7 +169,7 @@ class Retry(unittest.TestCase):
         engine = Rec(tok, scripts)
         svc = Service(engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
         evs, done = [], None
-        for kind, x in svc.run(tok.encode("hi"), False, tools if tools is not None else TOOLS, max_tokens, {},
+        for kind, x in svc.run(tok.encode("hi"), False, tools if tools is not None else TOOLS, max_tokens, sampling or {},
                                threading.Event(), stream_tools=stream_tools):
             if kind == "event":
                 evs.append(x)
@@ -221,6 +237,89 @@ class Retry(unittest.TestCase):
         self.assertEqual(len(engine.prompts), 1)
         self.assertIn("unread_tool_markup", done)
         self.assertIn(done["unread_tool_markup"]["reason"], ("fence", "unreadable"))
+
+    def test_empty_retry_restores_dsml_as_text_once(self):
+        for stream, prefix, closer in itertools.product((False, True), ("", "Checking."), ("", "</tool_call>")):
+            with self.subTest(stream=stream, prefix=prefix, closer=closer):
+                reply = prefix + DSML_BLOCK + closer
+                engine, text, calls, done, _ = self.run_reply([reply, ""], stream_tools=stream)
+                self.assertEqual(len(engine.prompts), 2)
+                self.assertEqual((text, calls, done["finish"]), (reply, [], "stop"))
+
+    def test_a_retry_of_blanks_alone_restores_the_text(self):
+        for retry, stream in itertools.product(("\n\n", " \n"), (False, True)):
+            with self.subTest(retry=retry, stream=stream):
+                engine, text, calls, done, _ = self.run_reply([DEAD, retry], stream_tools=stream)
+                self.assertEqual(len(engine.prompts), 2)
+                self.assertEqual((text, calls, done["finish"]), (retry + DEAD, [], "stop"))
+
+    def test_what_a_stop_string_holds_back_stays_with_the_text_it_ends(self):
+        for dead, stop in ((DEAD, ">\n\nX"), (DEAD + "\n", "\nObservation:")):
+            for (retry, want), stream in itertools.product((("", dead), ("It is 4.", "It is 4."), (" \n", " \n" + dead)), (False, True)):
+                with self.subTest(dead=dead, retry=retry, stream=stream):
+                    engine, text, calls, done, _ = self.run_reply(["Hi.\n" + dead, retry], stream_tools=stream, sampling={"stop": [stop]})
+                    self.assertEqual((len(engine.prompts), text, calls, done["finish"]), (2, "Hi.\n" + want, [], "stop"))
+
+    def test_a_call_behind_prose_is_replaced_with_its_opening_tag(self):
+        # Cascade-3's parser takes the line breaks before a call away: its `<tool_call>` stands right behind the text
+        from serve.models.nemotronh import NemotronH
+        from serve.tests.test_cut_tool_calls import TEMPLATE, Tok
+        cut = "<tool_call>\n<function=bash>\n<parameter=command>\nls"
+        for retry, want in (("Done.", "Let me look.Done."), ("", "Let me look." + cut)):
+            with self.subTest(retry=retry):
+                tok = Tok(["<think>", "</think>", "</s>"])
+                engine = MockEngine(tok, "x", max_context=200000)
+                engine.scripts = [tok.encode(s + "<|im_end|>", parse_special=True) for s in ("Let me look.\n\n" + cut, retry)]
+                svc = Service(engine, tok, TEMPLATE, dialect=NemotronH())
+                with contextlib.redirect_stdout(io.StringIO()):
+                    out = list(svc.run(tok.encode("hi"), False, TOOLS, 2000, {}, threading.Event(), stream_tools=False))
+                text = "".join(e.text or "" for kind, e in out if kind == "event" and e.kind == "content")
+                self.assertEqual((engine.turns, text), (2, want))
+
+    def test_the_restored_text_reaches_every_api(self):
+        # Qwen4 (its tags are control tokens) and Cascade-3 (plain text), after a thinking of their own
+        from serve.models.nemotronh import NemotronH
+        from serve.models.qwen4 import Qwen4
+        from serve.tests.test_cut_tool_calls import TEMPLATE, Tok
+
+        def shown(e):
+            """The answer text in one event of a stream, whichever API sent it."""
+            if "choices" in e:
+                return "".join(c["delta"].get("content") or "" for c in e["choices"])
+            delta = e.get("delta")
+            return delta.get("text", "") if isinstance(delta, dict) else delta if e["type"] == "response.output_text.delta" else ""
+
+        ask = {"model": "m", "max_tokens": 2000, "messages": [{"role": "user", "content": "go"}], "reasoning_budget_tokens": -1}
+        tool = {"name": "bash", "parameters": {"type": "object", "properties": {}}}
+        paths = {"/v1/chat/completions": {**ask, "tools": [{"type": "function", "function": tool}]},
+                 "/v1/messages": {**ask, "tools": [{"name": "bash", "input_schema": tool["parameters"]}]},
+                 "/v1/responses": {"model": "m", "input": "go", "tools": [{"type": "function", **tool}], "reasoning_budget_tokens": -1}}
+        for dialect, (path, body), stream in itertools.product((Qwen4(), NemotronH()), paths.items(), (False, True)):
+            with self.subTest(model=dialect.name, path=path, stream=stream):
+                tok = Tok(["<think>", "</think>", "<tool_call>", "</tool_call>", "</s>"])
+                engine = MockEngine(tok, "x", max_context=200000)
+                engine.scripts = [tok.encode(s + "<|im_end|>", parse_special=True) for s in ("ok</think>\n\n" + DEAD, "")]
+                svc = Service(engine, tok, dialect.template("") if dialect.name == "qwen4" else TEMPLATE, dialect=dialect)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    httpd = serve(svc, port=0)
+                    try:
+                        request = urllib.request.Request(f"http://127.0.0.1:{httpd.server_address[1]}{path}",
+                                                         json.dumps({**body, "stream": stream}).encode(),
+                                                         {"Content-Type": "application/json"})
+                        with urllib.request.urlopen(request, timeout=20) as r:
+                            raw = r.read().decode()
+                    finally:
+                        httpd.shutdown()
+                        httpd.server_close()
+                self.assertEqual(engine.turns, 2)
+                if stream:
+                    text = "".join(shown(json.loads(x[6:])) for x in raw.split("\n") if x.startswith("data: {"))
+                else:
+                    out = json.loads(raw)
+                    text = (out["choices"][0]["message"]["content"] if "choices" in out else
+                            "".join(p.get("text", "") for i in out.get("output", [out]) if i.get("type") == "message"
+                                    for p in i["content"]))
+                self.assertEqual(text.strip(), DEAD)
 
     def test_qwen4_dsml_after_prose_or_newline_is_retried_with_or_without_closer(self):
         from serve.models.qwen4 import MARK, Qwen4

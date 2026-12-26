@@ -4,7 +4,8 @@ A reply can end in `<tool_call>` markup the parser read as text: a name that is 
 inside a code fence the reply left open.  The client then gets markup where it expected a call, and an agent loop stops
 there.  The hold below keeps the answer's text from such an opener until the reply shows whether it was a call, so the
 reply's end can be written again in place of it (`tool_retry_note`), and the tail is named in the request's done line
-when it cannot be.
+when it cannot be. If the retry stops or reaches its token limit without an answer or a call, the server sends
+the original tail as text.
 """
 from __future__ import annotations
 
@@ -211,8 +212,8 @@ class ToolMarkupHold:
             if self._in_code_span_at(text, at):
                 continue
             after = text[at + len(CALL_START):].lstrip()
-            if after.startswith(_DSML):
-                return at, False, False
+            if after.startswith(_DSML) or (after.startswith(FUNC_START) and _line_start(text, text.index(FUNC_START, at))):
+                return at, False, False         # its call follows (Cascade-3's parser takes the line breaks before the tag away)
             if _DSML.startswith(after):
                 return at, True, False
         max_p = min(len(CALL_START) - 1, len(text))

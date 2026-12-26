@@ -18,8 +18,8 @@ from serve.prompt import CLIP_KEY, CTX_SLACK, REPLY_KEY, PromptText
 from serve.markup import TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, markup_names, tool_retry_note
 from serve.util.text import IM_END, Detokenizer, StopMatcher, stop_strings
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
-from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, QUOTE_CONTINUE_MAX, RATE_SAMPLES, ServiceCore, WRAP_SOFT_MAX,
-                                WRAP_SOFT_MIN, pass_effective)
+from serve.service_core import (AGAIN_CLOSES, AGAIN_MAX, KEEPALIVE_S, KV_GROW_ERR, QUOTE_CONTINUE_MAX, RATE_SAMPLES,
+                                ServiceCore, WRAP_SOFT_MAX, WRAP_SOFT_MIN, pass_effective)
 from serve.service_load import ServiceLoad
 from serve.service_status import ServiceStatus
 from serve.service_prompt import ServicePrompt, continued_reply
@@ -117,11 +117,15 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         answered = False                               # any content or tool event emitted (for block-structured dialects)
         call_start = None                              # first buffered call in this reply, across passes
         rejected = []                                  # earlier rejected calls and their logprobs, in wire order
+        fallback = []                                  # original text and logprobs until the retry answers
         stop_list = stop_strings(sampling)
         stops = StopMatcher(stop_list) if stop_list else None
 
         def cut(evs):
             """The events with the answer text cut at a stop string, and the answer's own call markup held back."""
+            if fallback and any(ev.kind in ("tool_start", "tool_call") or (ev.kind == "content" and (ev.text or "").strip())
+                                for ev in evs):
+                fallback.clear()
             if stops is None:
                 return hold.push(evs)
             out = []
@@ -228,7 +232,13 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     # answer now stops an engine that takes `stop_soon` at its own pace (see the pass below)
                     soft_stops = "stop_soon" in inspect.signature(self.engine.generate).parameters
                     closed_early = False                # the thinking was already closed once
-                    thinking_closed, reopen_closes = False, 0
+                    thinking_closed = False             # the server closed the thinking: what opens after it is `again`
+                    again_n, again_room, again_closes = 0, None, 0  # its tokens, their allowance, how often it was closed
+
+                    def again() -> bool:
+                        """Inside thinking that opened again after the server closed it (a dialect with a reopened_lead)."""
+                        return (thinking_closed and bool(self.dialect.reopened_lead) and parser.state == "reasoning"
+                                and parser.recipient == "self")
                     quoted, quoted_n, marker = False, 0, ""   # the answer ended inside a quote: its marker is text
                     pt_settled = False                  # the engine's PT line was applied to the total cap
                     notified = False                    # `on_taken` has run: the engine has a token
@@ -305,7 +315,6 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         resumed = False                 # stopped for answer now, but not at a point to close: go on
                         ended_thinking = False          # the turn ended inside the thinking
                         opens = False                   # the thinking is over: write the forced call's opening
-                        forced_answer_lead = None       # overrides answer_lead_for(tools) when reopened thinking is closed
                         try:
                             # a held-back tool argument can leave the stream silent for long: ping after a quiet spell
                             last_out = beat.at      # the client's silence goes on from one pass to the next
@@ -342,7 +351,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                                 yield "logprobs", item
                                         for ev in evs:
                                             yield "event", ev
-                                    if (parser.state == "reasoning" and not closed_early and whole()):
+                                    if (parser.state == "reasoning" and whole() and (not closed_early or (
+                                            again() and not parser.spoke and again_closes < AGAIN_CLOSES))):
                                         n -= 1              # the end token is not part of the reply
                                         ended_thinking = True
                                         break
@@ -449,14 +459,16 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                             wrap = reopened = True   # a second thinking block with nothing said: close it, write the call
                                             break
                                         was_thinking = True
-                                if (thinking_closed and reopen_closes < 2 and parser.state == "reasoning"
-                                        and not parser.buf and not detok.pending()
-                                        and self.dialect.answer_lead_for(None) != self.dialect.answer_lead_for(tools)):
-                                    wrap = looped = True
-                                    loop_reason = "reopened after closing"
-                                    forced_answer_lead = self.dialect.answer_lead_for(None)
-                                    reopen_closes += 1
-                                    break
+                                # no other limit holds it: a small share of the room left, once a reply. Behind text for the
+                                # user without tools it has none: closed there, an announcement would stay without its answer
+                                if again() and (tools or not parser.spoke):
+                                    if again_room is None:
+                                        again_room = min(AGAIN_MAX, (max_new - n) // 4)
+                                    again_n += 1
+                                    if again_n >= again_room and again_closes < AGAIN_CLOSES and whole():
+                                        wrap = looped = True
+                                        loop_reason = f"opened again after its close and took {again_n} tokens"
+                                        break
                                 if one_call and any(ev.kind == "tool_call" for ev in evs):
                                     finish = "stop"         # no second call after a forced one
                                     break
@@ -586,6 +598,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             # markup that is no call is written again, once, in place of it.
                             deferred_evs = cut(parser.finish() if buffered else parser.finish(capped=pass_hit_cap))
                             parser_done = True
+                            if stops is not None and stops.hit is None and stops.held:
+                                # the end of the output, held as the start of a stop string, belongs to the text before it
+                                deferred_evs += hold.push([Event("content", stops.flush())])
                             rewrite = parser.call_retry_prompt if buffered and not hold.calls else None
                             dead = dead_markup_tail(hold.text) if hold.held and not hold.calls else None
                             if rewrite or dead is not None:
@@ -600,28 +615,33 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                                             + "\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
                                                             parse_special=True)
                                 if room_left - len(extra) >= TOOL_RETRY_MIN_ROOM:
+                                    # Send the progress now. Keep the rejected tail as text until the retry replaces it.
                                     if rewrite:
-                                        discarded = [ev for channel, ev in rejected if channel == "event"]
-                                        rejected.clear()
-                                        retry_evs, dropped = [], "".join(ev.text or "" for ev in discarded + deferred_evs)
+                                        fallback, rejected = rejected, []
+                                        retry_evs, held_evs = [], deferred_evs
                                     else:
                                         retry_evs = deferred_evs + hold.split(dead[0])
-                                        dropped = hold.drop()
+                                        held_evs = [Event("content", hold.drop())]
+                                    tail_chars = sum(len(ev.text or "") for ev in held_evs)
+                                    held_chars = tail_chars + sum(len(ev.text or "") for channel, ev in fallback if channel == "event")
                                     if lp_channels is not None:
+                                        # an entry before the tail with nothing shown is the blank after the thinking: in no text
+                                        held_lp = lp_channels.drop_tail(tail_chars)
                                         if retry_evs:
-                                            lp_channels.drop_tail(len(dropped))
                                             for item in lp_channels.finish(retry_evs):
                                                 yield "logprobs", item
+                                        fallback.extend(("logprobs", ("content", entry, None)) for entry in held_lp)
                                         lp_channels.pending.clear()
                                         lp_channels.frame.clear()
+                                    fallback.extend(("event", ev) for ev in held_evs)
                                     for ev in retry_evs:
                                         yield "event", ev
                                     deferred_evs = []
                                     hold.armed = False          # one retry: its own reply goes out as it is written
-                                    markup_retried = {"reason": kind, "chars": len(dropped), "names": names[:3]}
+                                    markup_retried = {"reason": kind, "chars": held_chars, "names": names[:3]}
                                     print(f"[server] the reply ended in tool-call markup that is no call ({kind}"
                                           + (f": {', '.join(names[:3])}" if names else "")
-                                          + f"; {len(dropped)} characters held back): writing the reply's end again"
+                                          + f"; {held_chars} characters held back): writing the reply's end again"
                                           " once", flush=True)
                                     eos_dropped = max(0, (n - n_pass0) - len(seg))
                                     # the note replaces any uncounted EOS with its leading turn marker
@@ -641,16 +661,32 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             break
                         if not (wrap or opens or ended_thinking or resumed or quoted) or cancel.is_set():
                             break
+                        # "answer now" stays set and asks at the first token of every later thought: the text so far may be an
+                        # announcement, so the answer behind it still gets its chance as often as a second thought is closed
+                        if (ended_thinking or asked and again_closes >= AGAIN_CLOSES) and again() and parser.spoke and not tools:
+                            finish = "stop"         # it has its answer: behind any header Muse writes it once more
+                            if asked:
+                                print(f"[server] answer now: the reply ends with the text it has, after {thinking_n} tokens"
+                                      " of thinking", flush=True)
+                            break
                         # budget reached or turn ended in thinking: close it and continue; the next prompt extends this
                         # one, so the engine keeps its prefix
                         forced_here = bool(force) and (ended_thinking or wrap)
+                        lead = self.dialect.answer_lead_for(tools)
+                        answer_opened = False           # the server writes the answer's own header
+                        if (ended_thinking or wrap) and again():
+                            # with tools the model names the next message itself: once, and always where the reply has a call
+                            # or text for the user already
+                            answer_opened = not force and not parser.spoke and (not tools or again_closes > 0)
+                            if answer_opened:
+                                lead = self.dialect.reopened_lead
+                            again_closes += 1
                         if ended_thinking:
                             closed_early = True
                             thinking_closed = True
                         elif wrap:
                             budget = None
                             thinking_closed = True
-                        lead = forced_answer_lead if forced_answer_lead is not None else self.dialect.answer_lead_for(tools)
                         extra, close_n, force, stop = self._continuation(
                             ended_thinking=ended_thinking, wrap=wrap, resumed=resumed, quoted=quoted, force=force,
                             room_left=room_left, parser=parser, tail=tail, n=n, thought=thought, thinking_n=thinking_n,
@@ -701,6 +737,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     sampling = {**(sampling or {}), GRAMMAR_KEY: dict(sampling[GRAMMAR_KEY], think=False)}
                             else:
                                 gprompt0 = None
+                                if answer_opened and sampling[GRAMMAR_KEY].get("kind") in ("json_object", "json_schema"):
+                                    # the header its grammar waits for is written: it holds the value from here, and no call
+                                    held = {k: v for k, v in sampling[GRAMMAR_KEY].items() if k not in ("tools", "parallel")}
+                                    sampling = {**sampling, GRAMMAR_KEY: dict(held, think=False)}
                             if gprompt0 is not None and 0 < gprompt0 < len(prompt):
                                 sampling = {**(sampling or {}), GPROMPT_KEY: gprompt0}
                             elif sampling and GPROMPT_KEY in sampling:
@@ -747,6 +787,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                 yield "logprobs", item
         for ev in last_evs:
             yield "event", ev
+        if fallback and finish in ("stop", "length"):
+            print(f"[server] the second try wrote no answer and no call: sending the {markup_retried['chars']} characters "
+                  "held back", flush=True)
+            yield from fallback
         # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}

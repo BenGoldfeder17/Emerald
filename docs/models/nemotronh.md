@@ -181,6 +181,9 @@ thinking goes on, it is thinking text (`NemotronHParser`; up to 1.3.0 it was sen
 to prompts with tools, 32 wrote their calls this way, 37 in all. Every one was wanted and ended its reply; none was dropped. We also put 79 wanted calls into a
 recorded thinking that was still open and let the model go on: it ended its reply behind each of them.
 
+A call that stops behind its header or inside its name, with no argument, no `</function>` and no `</tool_call>`, asks for nothing.
+Where the thinking ends or the next call opens right there, it is thinking text; the calls beside it and the answer arrive.
+
 The tags are plain text, so a file can hold the end of a call. After a dropped call with a text argument the server therefore cannot
 tell at once that the call was over: the rest of the thinking and the answer then arrive together at the end of the reply, and a
 thinking budget does not count until then. With `logprobs`, the entries of several calls inside one thinking all stand under the

@@ -471,7 +471,14 @@ def _call_span(text: str, tags: CallTags, final: bool, capped: bool, tools: dict
     if not text.startswith(FUNC_START, pos):        # not in the call format: up to the first close
         at = -1 if FUNC_START.startswith(text[pos:]) else text.find(tags.close)
         return (at, at + len(tags.close)) if at >= 0 else None
-    name, pos = text.find(">", pos), text.find(">", pos) + 1
+    name = text.find(">", pos)
+    if tags.think_end and any(t[0] in text[pos + 1:name if name >= 0 else len(text)] for t in (tags.think_end, tags.opener)):
+        cut = tags.bound.search(text, pos)              # a call of the thinking that stops inside its own name
+        if cut is not None and (name < 0 or cut.start() < name):
+            return cut.start(), cut.end() if cut.group() == tags.close else cut.start()
+        if not final and tags.awaits_name(text):
+            return None
+    pos = name + 1
     if not pos:
         return None
     props = _tool_properties((tools or {}).get(text[_skip_space(text, 0) + len(FUNC_START):name]))
@@ -505,6 +512,13 @@ def _call_span(text: str, tags: CallTags, final: bool, capped: bool, tools: dict
         cut = rest is None and tags.close.startswith(text[pos:].strip())    # the output ended inside the close
         return pos, len(text) if cut else pos
     return None
+
+
+def broken_off(text: str, span: tuple[int, int]) -> bool:
+    """Whether the call `text` starts with, which ends at `span`, stopped behind its header: no argument, no `</function>`
+    and no close. In the thinking the model gave such a call up: it asked for nothing."""
+    body = text[:span[0]]
+    return span[0] == span[1] and body.lstrip().startswith(FUNC_START) and PARAM_START not in body and FUNC_END not in body
 
 
 def call_end(text: str, final: bool = False) -> int:

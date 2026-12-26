@@ -1,6 +1,7 @@
 // tests/program/grammar_guard_replies_test.cpp - grammar_guard_test cases: whole Muse Glimmer replies that the server's parser
 // reads as well (tests/data/museglimmer/replies.json, serve/tests/test_museglimmer_dialect.py): split headers, quoted tags and
-// calls that are cut. The file says how each ends on both sides (CPU only).
+// calls that are cut. The file says how each ends on both sides. And the JSON answer behind a header the server wrote, when the
+// thinking opened again (reopened.json, serve/tests/test_muse_reopened_thinking.py) (CPU only).
 #include "grammar_guard_fixture.hpp"
 
 #include "schema_internal.hpp"
@@ -72,15 +73,71 @@ std::string ending(Replies& r, const std::vector<int32_t>& reply) {
     return refused(more) >= 0 ? "call" : "text";
 }
 
-}  // namespace
-
-void guard_replies_cases() {
-    std::ifstream in(std::string(BASALT_TEST_DATA) + "/museglimmer/replies.json", std::ios::binary);
+JsonValue file_of(const char* name) {
+    std::ifstream in(std::string(BASALT_TEST_DATA) + "/museglimmer/" + name, std::ios::binary);
     std::stringstream content;
     content << in.rdbuf();
     std::string err;
     JsonValue file;
     CHECK(JsonReader::parse(content.str(), file, err));
+    return file;
+}
+
+// The answer's header stands in the prompt: `closed`, the request as the server sends it then, holds the value from its first
+// token, with no other message and no call before or after it.
+void reopened_cases() {
+    const JsonValue file = file_of("reopened.json");
+    const JsonValue *cases = file.get("cases"), *wrong = file.get("refused");
+    CHECK(cases != nullptr && cases->items.size() >= 3 && wrong != nullptr && !wrong->items.empty());
+    if (cases == nullptr || wrong == nullptr) return;
+    const ToolForm saved_tool = tool_form();
+    const ReplyForm saved_reply = reply_form();
+    ToolForm form = atem_form();
+    form.trigger_pattern = "<\\|message\\|>\\n?(<atem:function_calls>)";
+    ReplyForm reply;
+    reply.answer_header = " to=user<|message|>";
+    set_tool_form(form);
+    set_reply_form(reply);
+    Replies r;
+    std::string err;
+    const auto answer = r.ids(pieces_of(text_at(file, "answer"), file));
+    std::vector<std::vector<int32_t>> refused;
+    for (const JsonValue& w : wrong->items) refused.push_back(r.ids(pieces_of(w.s, file)));
+    const std::vector<int32_t> opened = {2, 4, r.id(" to="), r.id("user"), 0};   // <|start|>assistant to=user<|message|>
+    CHECK(r.load(err));
+    const auto scan = [&](const JsonValue& request, size_t n_prompt, const std::vector<int32_t>& t) {
+        const std::vector<int64_t> prompt(opened.begin(), opened.begin() + (ptrdiff_t) n_prompt);
+        Guard g(r.pv);
+        CHECK(g.begin(request.dump(), prompt.data(), prompt.size(), err) && g.on());
+        return g.scan(t.data(), (int) t.size(), 0);
+    };
+    for (const JsonValue& c : cases->items) {
+        const JsonValue &sent = *c.get("sent"), &closed = *c.get("closed");
+        CHECK(scan(closed, opened.size(), answer) == -1);
+        for (const auto& t : refused) {   // each one's last token, or an earlier one
+            const int at = scan(closed, opened.size(), t);
+            if (at < 0) std::printf("%s: accepted %s\n", text_at(c, "name").c_str(), r.vocab[(size_t) t.back()].c_str());
+            CHECK(at >= 0);
+        }
+        // the request as it was waits for a header that does not come any more: any text would pass
+        CHECK(scan(sent, opened.size(), {r.id("q"), 3}) == -1);
+        // behind a close that leaves the header to the model it still holds the value
+        std::vector<int32_t> own(opened.begin() + 2, opened.end());
+        own.insert(own.end(), answer.begin(), answer.end());
+        CHECK(scan(sent, 2, own) == -1);
+        own[3] = r.id("q");
+        CHECK(scan(sent, 2, own) == 3);
+    }
+    set_tool_form(saved_tool);
+    set_reply_form(saved_reply);
+}
+
+}  // namespace
+
+void guard_replies_cases() {
+    reopened_cases();
+    const JsonValue file = file_of("replies.json");
+    std::string err;
     const JsonValue* list = file.get("replies");
     CHECK(list != nullptr && !list->items.empty());
     if (list == nullptr) return;

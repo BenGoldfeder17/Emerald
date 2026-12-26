@@ -45,9 +45,15 @@ its own system turn after the effort/tools turn when none leads); off by default
 Turning it on, or changing it within a conversation, changes the first system turn, so a stored conversation or its
 checkpoint misses once and the prompt is read again.
 
-When the server closes the thinking itself, the usage says why in `reasoning_wrap_up`: `budget` (the token budget was reached) or
-`loop` (a repeated token or code block). It is in `usage.completion_tokens_details` on the chat endpoint, in `usage.output_tokens_details` on
-`/v1/responses` and in `usage` on the Messages endpoint, and is absent when the thinking ended on its own. It adds no text to the reply.
+When the server closes the thinking itself, the usage says why it did so first in `reasoning_wrap_up`: `budget` (the token budget was
+reached) or `loop` (a repeated token, the code-block limit, or thinking that opened again after the server had closed it). It is in
+`usage.completion_tokens_details` on the chat endpoint, in `usage.output_tokens_details` on `/v1/responses` and in `usage` on the Messages
+endpoint, and is absent when the thinking ended on its own. It adds no text to the reply.
+
+Muse Glimmer can start thinking again after the server closed its thinking. This second thinking gets a quarter of the tokens the reply
+has left, at most 128, for the whole reply. Then the server opens the answer. With tools the model may first choose once more
+between a call and an answer. Once a reply without tools holds text for the user, its later thinking has no such limit, because
+that text may be an announcement ("Let me check.") with the answer still to come; `max_tokens` and answer now still end it.
 
 A conversation whose last message is the assistant's own text (no tool calls), with thinking off, is a prefill: the reply goes on
 from that text, as llama.cpp's server and Anthropic's Messages API continue it. With thinking on, or on a template whose thinking

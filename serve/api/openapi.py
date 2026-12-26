@@ -15,7 +15,8 @@ OPENAPI = "3.1.0"
 
 # Why the server closed the thinking itself; absent when it ended on its own
 _WRAP_UP = {"type": "string", "enum": ["budget", "loop"],
-            "description": "why the server closed the thinking: the token budget, or a repeated token or code block"}
+            "description": "why the server first closed the thinking: the token budget, or a loop (a repeated token, the code-block "
+                           "limit, or thinking that opened again after the server had closed it)"}
 
 
 def _ref(name: str) -> dict:

@@ -525,14 +525,18 @@ class ToolMarkupHoldLogprobs(unittest.TestCase):
 
     TOOLS = [{"name": "ping", "description": "d", "parameters": {"type": "object", "properties": {}}}]
 
-    def _run_service(self, scripts, stream=False):
+    def _run_service(self, scripts, stream=False, thinking=False, **more):
         from pathlib import Path
         from serve.frontend import ChatTemplate
         from serve.service import Service
         from serve.util.text import ByteTokenizer
 
+        class RawBytes(ByteTokenizer):
+            def token_bytes(self, tid):
+                return bytes([tid]) if tid < 256 else self.decode([tid]).encode()
+
         root = Path(__file__).resolve().parents[2]
-        tok = ByteTokenizer()
+        tok = RawBytes()
         queue = list(scripts)
         prompts = []
 
@@ -548,8 +552,8 @@ class ToolMarkupHoldLogprobs(unittest.TestCase):
                     yield t
 
         svc = Service(LpEngine(), tok, ChatTemplate.from_file(root / "serve/chat_template.jinja"))
-        req = {"stream": stream, logprobs.REQUEST_KEY: 1}
-        chunks = openai_chunks(svc, req, tok.encode("hi"), False, self.TOOLS, 2000, threading.Event())
+        req = {"stream": stream, logprobs.REQUEST_KEY: 1, **more}
+        chunks = openai_chunks(svc, req, tok.encode("hi"), thinking, self.TOOLS, 2000, threading.Event())
         out = list(chunks) if stream else openai_collect(chunks)
         return out, prompts
 
@@ -576,6 +580,37 @@ class ToolMarkupHoldLogprobs(unittest.TestCase):
                 self.fail(f"unexpected empty-delta chunk carrying content logprobs: {c}")
             seen.append((txt, lps))
         self.assertIn("<tool", [t for t, _ in seen])
+
+    def test_retry_keeps_dsml_logprobs_only_with_the_original_text(self):
+        from serve.tests.test_tool_markup_retry import DSML_BLOCK
+
+        prefix = "<tool_call>\nprose\n"
+        for retry in ("", "ok"):
+            with self.subTest(retry=retry):
+                out, prompts = self._run_service([prefix + DSML_BLOCK, retry])
+                self.assertEqual(len(prompts), 2)
+                choice = out["choices"][0]
+                text = prefix + (retry or DSML_BLOCK)
+                self.assertEqual(choice["message"]["content"], text)
+                raw = bytes(b for e in choice["logprobs"]["content"] for b in e["bytes"])
+                self.assertEqual(raw, text.encode())
+
+    def test_restored_text_after_a_thinking_has_no_entry_of_the_blank_before_it(self):
+        dead = "<tool_call>\nnot-a-call\n</tool_call>"
+        out, prompts = self._run_service(["ok</think>\n\n" + dead, ""], thinking=True)
+        self.assertEqual(len(prompts), 2)
+        choice = out["choices"][0]
+        self.assertEqual((choice["message"]["reasoning_content"], choice["message"]["content"]), ("ok", dead))
+        self.assertEqual("".join(e["token"] for e in choice["logprobs"]["content"]), dead)
+
+    def test_a_stop_string_that_holds_the_end_back_changes_no_entry(self):
+        dead = "<tool_call>\nnot-a-call\n</tool_call>"
+        for retry in ("", "It is 4."):
+            with self.subTest(retry=retry):
+                out, prompts = self._run_service(["Hi.\n" + dead, retry], stop=[">\n\nX"])
+                choice, text = out["choices"][0], "Hi.\n" + (retry or dead)
+                self.assertEqual((len(prompts), choice["message"]["content"]), (2, text))
+                self.assertEqual("".join(e["token"] for e in choice["logprobs"]["content"]), text)
 
     def test_dead_markup_retry_drops_dead_tokens_and_keeps_prose_logprobs(self):
         call = "<tool_call>\n<function=ping>\n</function>\n</tool_call>"

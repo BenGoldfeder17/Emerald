@@ -56,6 +56,8 @@ EFFORTS = {"low": 8, "medium": 32, "high": 256, "xhigh": 512}
 _INVOKE_HEAD = re.compile(r'<atem:invoke\b[^>]*?\bname="([^"]+)">')
 _PARAM_HEAD = re.compile(r'<atem:parameter\b[^>]*?\bname="([^"]+)"[^>]*?>')
 _CALL_TAG = re.compile(_INVOKE_HEAD.pattern + "|" + _PARAM_HEAD.pattern + "|" + INVOKE_END)
+_ASKS_MORE = ("required", "minProperties", "$ref", "$dynamicRef", "allOf", "anyOf", "oneOf", "not", "if", "enum", "const",
+              "dependentRequired", "dependentSchemas", "dependencies")
 _INVOKE_START = "<atem:invoke"
 _PARAM_START = "<atem:parameter"
 _RECIPIENT = r"[A-Za-z_][A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*"
@@ -126,6 +128,17 @@ def _partial_tag(s: str, tag: str) -> bool:
     return tag.startswith(s) or (s.startswith(tag) and ">" not in s)
 
 
+def _may_be_empty(schema) -> bool:
+    """Whether a tool's parameters surely allow a call with none: a schema that says it in a roundabout way does not count."""
+    if not schema:
+        return True
+    if not isinstance(schema, dict) or schema.get("type", "object") not in ("object", ["object", "null"], ["null", "object"]):
+        return False
+    props = schema.get("properties") or {}
+    return (not any(schema.get(key) for key in _ASKS_MORE) and isinstance(props, dict)
+            and not any(isinstance(p, dict) and p.get("required") is True for p in props.values()))
+
+
 def _unattr(s: str) -> str:
     """A name as the template's esc_attr wrote it, back to its text."""
     return (s.replace("&quot;", '"').replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">")
@@ -165,7 +178,8 @@ class GlimmerParser:
     """The reply's messages. `state` is "header" (a message's header is arriving), "reasoning" or "content" (a text
     message's body) or "call" (a tool message's body). Fed the Detokenizer's marks for the framing tokens
     (MuseGlimmer.marked_controls): the same characters written as ordinary text are text, so a message that quotes a
-    marker keeps it. A call is announced with its first argument (or its end), and its arguments are sent as they come."""
+    marker keeps it. A call is announced with its first argument (or its end), and its arguments are sent as they come. The
+    text of a call that ended before that is given at the reply's end, if the reply has no answer and no call by then."""
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = True):
         self.state = "header"
@@ -176,15 +190,26 @@ class GlimmerParser:
         self.json_answer = False            # a JSON format: the answer is the value alone, so an update is not part of it
         self._prev_word = False
         self.header_prefix = ""   # the initial prompt already ends in <|start|>assistant
+        self.addressed = False              # the current header names its recipient with `to=`
+        self.forced = ""                    # the one tool the request asks for: no other gets a call without arguments
+        self.spoke = False                  # a call was announced, or the user got text (an update is none)
+        self.lost: list[str] = []           # streamed: what tool messages held whose call was never announced
+        self.empty = ""                     # the tool an empty message named: its call goes out unless the next message is to it
         self._reset_call()
+
+    def set_forced_opening(self, opening: str) -> None:
+        self.forced = opening.partition("to=")[2].split(MESSAGE)[0].strip()
 
     def message_prefix(self) -> str:
         """Finish a truncated header before inserting the required tool recipient."""
+        self.empty = ""                     # the call the server opens now takes the place of an empty message's
         if not self.buf:
             return self.header_prefix
         if ROLE.startswith(self.buf):
             return ROLE[len(self.buf):]
-        # A recipient was already started. Close its empty message and open a fresh one for the call.
+        # A recipient was already started. Close its empty message and open a fresh one for the call. Its name is forgotten:
+        # the message the server closes here is no call.
+        self.buf = ""
         return MESSAGE + EOM + START + ROLE
 
     def _reset_call(self) -> None:
@@ -199,6 +224,7 @@ class GlimmerParser:
         self.block_called = False
         self.after_calls = False
         self.started = False
+        self.unsent: list[str] = []         # the message's text so far, while nothing of the reply was shown
 
     def _args(self, out: list, piece: str) -> None:
         if piece and self.stream_tools and self.call is not None:
@@ -210,6 +236,7 @@ class GlimmerParser:
         if not self.started:
             out.append(Event("tool_start", call=self.call))
             self._args(out, "{")
+            self.spoke = True
         self._args(out, "}")
         out.append(Event("tool_call", call=ToolCall(name=self.call.name, arguments=self.args, id=self.call.id)))
         self.call = None
@@ -229,14 +256,47 @@ class GlimmerParser:
         self.raw = ""
         self.started = False
 
+    def _emit_call(self, out: list, name: str, args: dict) -> None:
+        call = ToolCall(name=name, arguments=args)
+        if self.stream_tools:
+            out.append(Event("tool_start", call=call))
+            out.append(Event("tool_args", _json(args), call=call))
+        out.append(Event("tool_call", call=call))
+        self.spoke = True
+
+    def _no_call(self, out: list, body: str) -> None:
+        """A message to a tool that names no call. An empty one is how the model calls a tool that needs no arguments."""
+        tool = self.tools.get(self.recipient) if self.addressed and self.forced in ("", self.recipient) else None
+        if tool is not None and not body.strip() and _may_be_empty(tool.get("parameters")):
+            self.empty = self.recipient
+            if self.forced:                 # the one call the request asks for
+                self._empty_call(out)
+        elif body:
+            out.append(Event("content", body))
+
+    def _empty_call(self, out: list, recipient: str = "") -> None:
+        """The call of an empty message, once the reply goes on to another `recipient` or ends. A message to the same tool
+        takes its place: the model began its call again."""
+        name, self.empty = self.empty, ""
+        if name and name != recipient:
+            self._emit_call(out, name, {})
+
+    def _end_tool_text(self, out: list, rest: str, capped: bool = False) -> None:
+        """A streamed message to a tool ends, `rest` its last text. `capped`: by the token cap, so what it wrote is dropped."""
+        if self.call is not None:
+            self._close_cut(out, rest)
+        if capped:
+            return
+        if not self.block_called:
+            self._no_call(out, rest)
+        elif not self.spoke:
+            self.lost.append("".join(self.unsent) + rest)
+
     def _end_message(self, out: list) -> bool:
         i, n = self._end()
         if i < 0:
             return False
-        if self.call is not None:
-            self._close_cut(out, self.buf[:i].replace(M_MESSAGE, MESSAGE))
-        elif not self.block_called and self.buf[:i]:
-            out.append(Event("content", self.buf[:i].replace(M_MESSAGE, MESSAGE)))
+        self._end_tool_text(out, self.buf[:i].replace(M_MESSAGE, MESSAGE))
         self.buf, self.state = self.buf[i + n:], "header"
         self._reset_call()
         self.header_prefix = START + ROLE
@@ -254,14 +314,17 @@ class GlimmerParser:
             stray = min((i for i in (b.find(M_EOM), b.find(M_EOT)) if i >= 0), default=-1)
             if stray >= 0 or len(b) > 512:
                 self.state, self.recipient = "content", "user"
+                self._empty_call(out)
                 return True
             return False
         head = b[:at].strip()
         if head.startswith(ROLE):
             head = head[len(ROLE):].strip()
-        recipient = head[3:].split(_CONSTRAIN, 1)[0].strip() if head.startswith("to=") else head
+        self.addressed = head.startswith("to=")
+        recipient = head[3:].split(_CONSTRAIN, 1)[0].strip() if self.addressed else head
         self.buf = b[at + 1:]
         self.recipient = recipient
+        self._empty_call(out, recipient)
         self._prev_word = False
         if recipient == "self" or recipient == "commentary" and self.json_answer:
             self.state = "reasoning"
@@ -288,35 +351,34 @@ class GlimmerParser:
         i, n = min(ends)
         return i, (0 if n < 0 or self.buf.startswith(M_START, i) else n)
 
+    def _say(self, out: list, text: str) -> None:
+        out.append(Event(self.state, text.replace(M_MESSAGE, MESSAGE)))
+        if self.state == "content" and self.recipient != "commentary" and text.strip():
+            self.spoke = True
+
     def _text(self, out: list) -> bool:
         i, n = self._end()
-        kind = self.state
         if i >= 0:
             if i:
-                out.append(Event(kind, self.buf[:i].replace(M_MESSAGE, MESSAGE)))
+                self._say(out, self.buf[:i])
             self.buf, self.state, self._prev_word = self.buf[i + n:], "header", False
             self.header_prefix = START + ROLE
             return True
         keep = _bare_tail(self.buf, self._prev_word)
         if len(self.buf) > keep:
             chunk = self.buf[:len(self.buf) - keep]
-            out.append(Event(kind, chunk.replace(M_MESSAGE, MESSAGE)))
+            self._say(out, chunk)
             self._prev_word = _is_word(chunk[-1])
             self.buf = self.buf[len(self.buf) - keep:]
         return False
 
     def _emit_calls(self, out: list, body: str) -> None:
         calls = parse_calls(body, self.tools)
-        if calls is None:                   # a message to a tool with no call in it: text
-            if body:
-                out.append(Event("content", body))
+        if calls is None:                   # a message to a tool with no call in it
+            self._no_call(out, body)
             return
         for name, args in calls:
-            call = ToolCall(name=name, arguments=args)
-            if self.stream_tools:
-                out.append(Event("tool_start", call=call))
-                out.append(Event("tool_args", _json(args), call=call))
-            out.append(Event("tool_call", call=call))
+            self._emit_call(out, name, args)
 
     def _call(self, out: list) -> bool:
         if not self.stream_tools:
@@ -392,7 +454,7 @@ class GlimmerParser:
             if not self.started:
                 out.append(Event("tool_start", call=self.call))
                 self._args(out, "{")
-                self.started = True
+                self.started = self.spoke = True
             self._args(out, ("" if self.first else ",") + _json(self.key) + ":")
             self.first = False
             if self.text_value:
@@ -422,7 +484,10 @@ class GlimmerParser:
             if self.state == "header":
                 more = self._header(out)
             elif self.state == "call":
+                before = self.buf
                 more = self._call(out)
+                if self.state == "call" and self.stream_tools and not self.spoke and len(self.buf) < len(before):
+                    self.unsent.append(before[:len(before) - len(self.buf)].replace(M_MESSAGE, MESSAGE))
             else:
                 more = self._text(out)
             if not more:
@@ -432,19 +497,17 @@ class GlimmerParser:
         """End of generation: the message in flight ends here. A tool message whose invoke is whole is still a call.
         `capped`: the token cap ended the output, so a call it cut, and a header it cut, are dropped, not text."""
         out: list[Event] = []
+        self._empty_call(out)
         rest = self.buf.replace(M_MESSAGE, MESSAGE)
         if self.state == "call":
-            if self.stream_tools and self.call is not None:
-                self._close_cut(out, rest)
-            elif self.stream_tools:
-                if rest and not self.block_called and not capped:
-                    out.append(Event("content", rest))
+            if self.stream_tools:
+                self._end_tool_text(out, rest, capped)
             elif not capped or parse_calls(rest, self.tools):
                 self._emit_calls(out, rest)
             self._reset_call()
         elif self.state in ("reasoning", "content"):
             if rest:
-                out.append(Event(self.state, rest))
+                self._say(out, rest)
         elif self.buf.strip() and M_MESSAGE not in self.buf:
             text = self.buf
             if text.startswith(M_START):
@@ -454,6 +517,10 @@ class GlimmerParser:
             cut_head = capped and ("to=".startswith(head) or ROLE.startswith(head))
             if head and not cut_head and not head.startswith(("to=", ROLE)):
                 out.append(Event("content", text))
+        self._empty_call(out)
+        if self.lost and not self.spoke:    # a broken call is all the reply came to: the client reads what the model wrote
+            out.append(Event("content", "".join(self.lost)))
+        self.lost = []
         self.buf = ""
         return out
 
@@ -519,6 +586,9 @@ class MuseGlimmer(Dialect):
     # (no reasoning_wrap_up and no answer_lead_for: a thought cut at its limit gets no sentence of the server's, and the model
     # writes the answer's header itself, which a JSON format's grammar waits for)
     thinking_open, thinking_end = " to=self" + MESSAGE, EOM
+    # That header may address the reasoning again. This second thinking has a small allowance (Service.run); past it the
+    # server writes the answer's header, with tools only the second time: the next message may still be a call.
+    reopened_lead = ANSWER_OPEN
     closes_message_for_call = True      # a call is a message of its own: the open one (commentary) ends first
     marked_controls = FRAMING
     # the template writes a message's text parts one after the other: joined first, a marker split over two is seen whole

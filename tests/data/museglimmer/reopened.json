@@ -1,0 +1,18 @@
+{
+  "note": "A JSON format when Muse Glimmer's thinking opened again and the server wrote the answer's header itself (Dialect.reopened_lead). sent: the request's grammar as the server hands it to the engine at first; closed: the one of the pass that starts after that header. The server's test (serve/tests/test_muse_reopened_thinking.py) checks that it sends closed, the grammar's (tests/program/grammar_guard_replies_test.cpp) that closed holds the answer from its first token and sent does not. A dot ends a token.",
+  "cases": [
+    {"name": "json_object",
+     "sent": {"kind": "json_object"},
+     "closed": {"kind": "json_object", "think": false}},
+    {"name": "json_schema",
+     "sent": {"kind": "json_schema", "schema": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"], "additionalProperties": false}},
+     "closed": {"kind": "json_schema", "schema": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"], "additionalProperties": false}, "think": false}},
+    {"name": "json_schema with tools",
+     "sent": {"kind": "json_schema", "schema": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"], "additionalProperties": false},
+              "tools": [{"type": "function", "function": {"name": "fact", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}}]},
+     "closed": {"kind": "json_schema", "schema": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"], "additionalProperties": false}, "think": false}}
+  ],
+  "answer": "{·\"n\"·:·5·}·<|eot|>",
+  "refused": ["q", " to=·self·<|message|>", " to=·user·<|message|>", "<|eom|>", "<|eot|>", "<·atem", "fact·<|message|>",
+              "{·\"n\"·:·5·}·<|eom|>", "{·\"n\"·:·5·}·q"]
+}

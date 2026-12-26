@@ -94,6 +94,10 @@ check that both pages still render.
   Not streamed, the cut call is left out (the Responses API lists it as an `incomplete` item). Streamed, pieces already sent
   cannot be taken back: they are a call whose arguments are not complete JSON. Do not run it. Mistral 5 sends a call only once
   it is complete, so there a cut call never appears.
+- When Qwen4 or Cascade-3 ends its reply in a call that cannot be read, or Mistral 5 writes one call inside another, the server
+  asks the model once to write the end of the reply again, and you get that in its place. If the second try holds no answer and
+  no call, the reply holds what the model wrote first, as text. There is no second try for a forced call or with too little room
+  left, and none for Mistral 5 with stop strings: then the first text is the reply at once.
 - Qwen4 and Cascade-3 sometimes write a tool call inside their thinking. It is sent as a call when the thinking ends on it: the end of
   the thinking or of the reply follows, with nothing but more calls between. If the model goes on thinking instead ("no, I ask first"),
   the call was only considered and stays part of the thinking. So such a call arrives in one piece when the thinking ends, not word by

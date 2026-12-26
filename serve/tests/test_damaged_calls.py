@@ -95,6 +95,32 @@ class DamagedCalls(unittest.TestCase):
         # text behind a call without its end is still the reply's text
         self.check(whole.replace("\n[/call]", "\nDone."), [want], "Done.")
 
+    def test_a_call_the_thinking_broke_off_is_no_call(self):
+        """The thinking ends right behind a call's header: nothing was asked for, and the answer behind it is the reply."""
+        head, parsers = "[call]\n<function=write>", (Qwen4Parser, NemotronHParser)
+        whole = write(param("path", "a.py"), param("content", "x = 1"))
+        want = ("write", {"path": "a.py", "content": "x = 1"})
+        for broken in (head, head + "\n", head + "\n<parameter", head + "\n</funct", head + "\nno, I ask first.", head[:-3], head + "\n" + head):
+            with self.subTest(broken=broken):
+                for cls in parsers:
+                    thought = ("plan\n" + spell(broken, cls)).strip()
+                    if cls is Qwen4Parser:
+                        thought = thought.replace(MARK["<tool_call>"], "<tool_call>")
+                    with self.subTest(parser=cls.__name__):
+                        self.check("plan\n" + broken + "[/think]\n\nDone.", [], "Done.", thought, thinking=True, parsers=(cls,))
+                        self.check("plan\n" + broken + "[/think]", [], "", thought, thinking=True, parsers=(cls,))
+                        self.check("plan\n" + broken + "[/think]\n\n" + whole, [want], "", thought, thinking=True, parsers=(cls,))
+                        # whole calls beside it stay calls
+                        self.check("plan\n" + broken + "\n" + whole + "\n[/think]Done.", [want], "Done.", thought, thinking=True,
+                                   parsers=(cls,))
+                        got, answer, _, sent = read(cls, "plan\n" + whole + "\n" + broken + "\n[/think]Done.", True, 3, True)
+                        self.assertEqual((got, answer.strip(), len(sent)), ([want], "Done.", 1))
+        # a call without arguments has its close, or at least its </function>
+        for end in ("</function>\n[/call]", "[/call]", "</function>\n"):
+            with self.subTest(end=end):
+                self.check("plan\n[call]\n<function=now>\n" + end + "[/think]Done.", [("now", {})], "Done.", "plan", thinking=True,
+                           parsers=parsers)
+
     def test_a_missing_end_that_swallowed_the_next_parameter(self):
         # a number, a list: no JSON value holds the line of the next parameter, required or not
         self.check(write("<parameter=mode>\n3\n", "<parameter=tags>\n[\"a\"]\n", param("note", "n"), param("path", "a.py"),
@@ -415,8 +441,16 @@ class ThreeApis(unittest.TestCase):
     def test_one_call_whichever_way_it_is_asked(self):
         self.everywhere(self.REPLIES, {"path": "a.py", "content": "x = 1"}, (Qwen4(), NemotronH()))
 
+    def test_an_answer_behind_a_call_the_thinking_broke_off(self):
+        """All three APIs, streamed and whole: no call, and a finish that asks for none."""
+        reply = {"header alone": "ok\n<tool_call>\n<function=write>\n</think>\n\nThe folder is empty."}
+        self.everywhere(reply, None, (Qwen4(), NemotronH()))
+
     def everywhere(self, replies, arguments, dialects, tool=TOOLS[0]):
+        """`arguments`: of the one call; None: there is none."""
         finish = {"chat": "tool_calls", "messages": "tool_use", "responses": "completed"}
+        if arguments is None:
+            finish = {"chat": "stop", "messages": "end_turn", "responses": "completed"}
         for dialect in dialects:
             for name, reply in replies.items():
                 tok = Tok(["<think>", "</think>", "<tool_call>", "</tool_call>", "</s>"])
@@ -432,7 +466,7 @@ class ThreeApis(unittest.TestCase):
                         httpd.server_close()
                 for (api, stream), (end, calls) in got.items():
                     with self.subTest(model=dialect.name, reply=name, api=api, stream=stream):
-                        self.assertEqual([json.loads(c) for c in calls], [arguments])
+                        self.assertEqual([json.loads(c) for c in calls], [arguments] if arguments is not None else [])
                         self.assertEqual(end, finish[api])
 
 

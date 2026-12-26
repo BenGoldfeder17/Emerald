@@ -31,6 +31,7 @@ class Dialect:
     def answer_lead_for(self, tools) -> str:
         """What opens the answer after a forced thinking close (`answer_lead` by default; may vary with `tools`)."""
         return self.answer_lead
+    reopened_lead = ""                      # the answer's header, for thinking that opens again after a forced close ("": it cannot)
     reasoning_ban = ""                      # token text banned via logit_bias after a forced close so thinking cannot reopen
     forced_call_ends_reply = False          # a named tool_choice ends the reply after its one call
     nothink_lead = ""                       # text between a no-thinking prompt and a forced call's opening
