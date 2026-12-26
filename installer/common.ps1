@@ -697,13 +697,13 @@ function ConvertTo-PlainJson($Value, [string]$Indent = "") {
     if ($flat) { return "[" + ($rows -join ", ") + "]" }
     return "[`r`n$in" + ($rows -join ",`r`n$in") + "`r`n$Indent]"
 }
-# The config file as ordered dictionaries, its setting names spelled the one way (max_context -> max-context, as the
-# server reads them). Throws when it is not a config of this format.
+# The config file as ordered dictionaries, its setting names spelled the one way (max_context and --max-context ->
+# max-context, as the server reads them: config_name in serve\config.py). Throws when it is not a config of this format.
 function Read-Config([string]$Path) {
     $c = ConvertTo-Ordered ([IO.File]::ReadAllText($Path) | ConvertFrom-Json)
     if ($c -isnot [Collections.IDictionary] -or -not $c.Contains("models")) { throw 'it has no "models" list' }
     if ($c["models"] -is [Collections.IDictionary]) { throw '"models" is not a list' }
-    $fix = { param($d) $o = [ordered]@{}; if ($d -ne $null) { foreach ($k in $d.Keys) { $o[$k.Trim().ToLowerInvariant().Replace("_", "-")] = $d[$k] } }; return $o }
+    $fix = { param($d) $o = [ordered]@{}; if ($d -ne $null) { foreach ($k in $d.Keys) { $o[($k.Trim().ToLowerInvariant().Replace("_", "-") -replace "^--", "")] = $d[$k] } }; return $o }
     $list = New-Object System.Collections.ArrayList
     foreach ($e in $c["models"]) {
         if ($e -isnot [Collections.IDictionary] -or -not $e["model"]) { throw 'an entry of "models" names no model file' }

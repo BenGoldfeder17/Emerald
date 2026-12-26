@@ -245,6 +245,22 @@ port; with -NonInteractive it takes it and says so. A configuration that already
 has its port keeps it, and you are warned if Emerald cannot start there. DeskDive
 follows the new address.
 
+Other devices. Emerald answers only this laptop, unless you set "host" to "0.0.0.0" in
+basalt_config.json. If you do that without an API key, other devices in your network can use
+the models, and a request for another installed model still loads it. But only this laptop has
+the controls: it loads, unloads, pauses and clears. To let other devices do that too, change
+"network-control" under "server" from false to true, then stop and start Emerald. You can
+change it in the browser on this laptop as well: the cogwheel at the top of Emerald's page.
+Use "0.0.0.0" and not the laptop's own network address: with that, Emerald does not answer at
+localhost, and this laptop counts as another device too.
+An update adds the line, switched off, to a file that does not have it. It keeps a true of
+yours when your basalt_config.json is still there, or was copied back, before the installer
+runs (see "To update").
+If you go back to 1.3.0 or older and use this version's basalt_config.json there, take the
+line "network-control" out first. When it is the last line of its block, take out the comma
+at the end of the line above it too. A version that does not know the setting does not start,
+and says so ("server.network-control: not a server option").
+
 The installer brings uv, which builds the Python environment. A uv you have already is used when it is a build for
 Arm, version 0.13.8 or newer. Else the installer downloads its own and leaves yours as it is.
 The environment gets a Python 3.13 for Arm. uv downloads one (about 20 MB) when the computer has none, also when it has

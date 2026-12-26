@@ -138,15 +138,27 @@ $facts = Get-ComputerFacts; $gpu = Select-Gpu $facts      # what this computer i
 $onDiskText = if ($current -ne $null) { ConvertTo-PlainJson $current } else { "" }
 
 # The download's own config over an installed folder (unzipped again to repair or update it): what was installed comes back.
+# "network-control" is left out of the comparison: the file shows it to be changed, and that of 1.3.0 did not have it. What it says is taken over.
 $shippedCfg = Join-Path $PSScriptRoot "basalt_config.shipped.json"
-$pristine = $current -ne $null -and (Test-Path -LiteralPath $shippedCfg) -and $onDiskText -ceq (ConvertTo-PlainJson (Read-Config $shippedCfg))
+$pristine = $false; $control = $null
+if ($current -ne $null -and (Test-Path -LiteralPath $shippedCfg)) {
+    $control = $current["server"]["network-control"]
+    $a = Read-Config $cfgPath; $b = Read-Config $shippedCfg
+    foreach ($c in $a, $b) { $c["server"].Remove("network-control") }
+    $pristine = (ConvertTo-PlainJson $a) -ceq (ConvertTo-PlainJson $b)
+}
+$controlSet = $control -ne $null -and $control -ne $false
 if ($pristine -and $generated -ne $null -and -not $ResetConfig) {
     $current = Read-Config $generatedPath
+    if ($controlSet) { $current["server"]["network-control"] = $control; Say-Ok "network-control stays as you set it in the new basalt_config.json" }
     Say-Warn "basalt_config.json is the one of the download again, as after unzipping it over this folder. The installed models and the installer's settings are put back; changes you had made by hand are only in a basalt_config.json.bak-<time>, if there is one, or in the copy you made. To have them, make the same changes again in the new basalt_config.json when this run is done. Do not put the old file in its place: the settings that are new in this version are missing in it."
 }
 # Before the first run it stands for what the installer wrote last: its numbers are nobody's choice.
 $firstRun = $pristine -and $generated -eq $null
-if ($firstRun) { $generated = Read-Config $shippedCfg }
+if ($firstRun) {
+    $generated = Read-Config $shippedCfg; $current = Read-Config $shippedCfg
+    if ($controlSet) { $current["server"]["network-control"] = $control }
+}
 
 # In a file with one model and no record of ours (the shipped presets have this shape) the model's own settings may stand
 # under "engine". They mean the same in its entry, and there they do not spread to the models added now.
@@ -762,7 +774,7 @@ if ($served.Count -eq 0) {
     # What is recorded as the installer's: the port this run chose, else the one it chose before (yours is kept by the merge).
     $recorded = if ($generated -ne $null -and $generated["server"] -ne $null -and $generated["server"]["port"]) { $generated["server"]["port"] } else { $script:DefaultPort }
     if ($script:forcePort -or $current -eq $null -or $firstRun -or $ResetConfig) { $recorded = $script:serverPort }
-    $newServer = [ordered]@{ host = "127.0.0.1"; port = $recorded }
+    $newServer = [ordered]@{ host = "127.0.0.1"; port = $recorded; "network-control" = $false }
     if ($served.Count -gt 1) { $newServer["home-model"] = $homeName }
 
     $nowEngine = $null; $nowServer = $null; $wasEngine = $null; $wasServer = $null
