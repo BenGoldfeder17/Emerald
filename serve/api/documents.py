@@ -20,6 +20,7 @@ import zipfile
 from collections import OrderedDict
 from xml.etree import ElementTree
 
+from serve.api import office_formats
 from serve.earlier_turns import refused_document
 from serve.engine.image_source import _WS, ImageRefused, ImageSources, load_image
 
@@ -601,6 +602,7 @@ _S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _PR = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 
 
 def _archive(data: bytes) -> zipfile.ZipFile:
@@ -640,16 +642,18 @@ def _read_office(data: bytes, name: str, kind: str) -> tuple[str, str]:
             if kind == "pptx":
                 slides = _targets(part, "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "ppt/",
                                   f"{_PR}Relationship", "sldIdLst")
-                body = "\n\n".join(f"[slide {k}]\n" + _paragraphs(part(path), f"{_A}p", f"{_A}t")
+                body = "\n\n".join(f"[slide {k}]\n" + _paragraphs(part(path), f"{_A}p", f"{_A}t", f"{_A}br")
                                     for k, (_, path) in enumerate(slides, 1))
                 return body, f'slides="{len(slides)}"'
-            sheets = _targets(part, "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/", f"{_PR}Relationship",
-                              "sheets")
+            book = part("xl/workbook.xml")
+            sheets = _targets(lambda path: book if path == "xl/workbook.xml" else part(path), "xl/workbook.xml",
+                              "xl/_rels/workbook.xml.rels", "xl/", f"{_PR}Relationship", "sheets")
+            dates, date1904 = _cell_styles(z), office_formats.uses_1904(book)
             shared = [_text_of_node(si, f"{_S}t") for si in part("xl/sharedStrings.xml").findall(f"{_S}si")] \
                 if "xl/sharedStrings.xml" in names else []
             room, texts = [MAX_OFFICE_BYTES], []   # characters of cell text still allowed, over all sheets
             for title, path in sheets:
-                texts.append(f"[sheet {title}]\n" + _sheet(part(path), shared, room))
+                texts.append(f"[sheet {title}]\n" + _sheet(part(path), shared, room, dates, date1904))
             return "\n\n".join(texts), f'sheets="{len(sheets)}"'
     except ValueError:
         raise
@@ -680,6 +684,15 @@ def _xml(z: zipfile.ZipFile, path: str, state: list[int] | None = None):
     return ElementTree.fromstring(raw)
 
 
+def _cell_styles(z: zipfile.ZipFile) -> list:
+    """What the cell styles of an Excel file show numbers as. The style sheet has its own count against the size limits,
+    and one that is missing or cannot be read leaves every number as it is: it never refuses the file."""
+    try:
+        return office_formats.cell_styles(_xml(z, "xl/styles.xml", [0, 0]))
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def _resolve_ooxml_target(base: str, target: str) -> str:
     """Resolve an OOXML relationship Target against `base` (handling ./, ../, leading /, and backslashes)."""
     target = target.replace("\\", "/")
@@ -708,7 +721,7 @@ def _text_of_node(node, tag: str) -> str:
     return "".join(t.text or "" for t in node.iter(tag))
 
 
-def _paragraphs(root, p_tag: str, t_tag: str) -> str:
+def _paragraphs(root, p_tag: str, t_tag: str, br_tag: str) -> str:
     """The paragraphs' text, a line each. A text belongs to the innermost paragraph around it: read for each paragraph it is
     in, a file of paragraphs inside each other would give its text many times over."""
     found, todo = [], [(root, None)]
@@ -719,14 +732,18 @@ def _paragraphs(root, p_tag: str, t_tag: str) -> str:
             found.append(words)
         elif node.tag == t_tag and words is not None:
             words.append(node.text or "")
+        elif node.tag == br_tag and words is not None:
+            words.append(None)
         todo += [(child, words) for child in reversed(node)]
-    return "\n".join(line for line in map("".join, found) if line.strip())
+    return "\n".join(line for line in map(office_formats.paragraph_line, found) if line.strip())
 
 
 def _docx(root) -> str:
     """The body's paragraphs and tables in order, a content control's in its place."""
     around = (f"{_W}sdt", f"{_W}sdtContent", f"{_W}customXml")          # what may stand around blocks, rows and cells
     unread = (f"{_MC}Fallback", f"{_W}del", f"{_W}moveFrom")            # a text box again for old readers, and what a change took away
+
+    math = (f"{_M}oMath", f"{_M}oMathPara")
 
     def inside(node, tag: str):
         """The children of `node` named `tag`, those in content controls included."""
@@ -744,6 +761,12 @@ def _docx(root) -> str:
                 out.append("\t")
             elif child.tag in (f"{_W}br", f"{_W}cr"):
                 out.append("\n")
+            elif child.tag == f"{_W}noBreakHyphen":
+                out.append("-")
+            elif child.tag == f"{_W}sym":
+                out.append(office_formats.symbol(child))
+            elif child.tag in math:
+                out.append(office_formats.formula(child, unread))
             elif child.tag == f"{_W}p":              # a text box's, anchored in the paragraph: lines of their own
                 if out and not out[-1].endswith("\n"):
                     out.append("\n")
@@ -780,9 +803,10 @@ def _column(ref: str | None) -> int:
     return n - 1 if n <= 16384 else -1
 
 
-def _sheet(root, shared: list[str], room: list[int]) -> str:
+def _sheet(root, shared: list[str], room: list[int], dates: list, date1904: bool) -> str:
     """A sheet's rows as text, each value in its column: a sheet stores no blank cell, so a value is put where its cell
-    says, with empty places before it and none after the row's last one. `room[0]` is the characters of cell text still
+    says, with empty places before it and none after the row's last one. A number in a date's or a time's style
+    (`dates`, office_formats.cell_styles) is written out. `room[0]` is the characters of cell text still
     allowed in the whole file: a cell that names a shared string is as long as the string, so the size of the file does
     not bound it."""
     rows = []
@@ -802,7 +826,10 @@ def _sheet(root, shared: list[str], room: list[int]) -> str:
             if not cell:
                 continue
             blank = at - len(cells)
-            room[0] -= len(cell) + 3 * (blank + 1)
+            size = len(cell)                    # of a date, the number it is stored as
+            if kind in (None, "n"):
+                cell = office_formats.cell_value(cell, c, dates, date1904)
+            room[0] -= size + 3 * (blank + 1)
             if room[0] < 0:
                 raise ValueError(f"the text of an Office file is larger than {MAX_OFFICE_BYTES >> 20} MiB")
             cells += [""] * blank + [cell]
