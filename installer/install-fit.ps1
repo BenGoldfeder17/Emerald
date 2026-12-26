@@ -116,12 +116,16 @@ function Get-LongContext($Model) {
     $x = $script:LongContext[$Model.Key]
     if (-not $x.LargeKv -or (Get-MaxRunning $Model) -lt 8) { return $x }
     $y = @{} + $x; $y.Kv = $x.LargeKv; $y.Extra = [ordered]@{}
+    foreach ($k in $x.Extra.Keys) { if ($k -ne "ple-io") { $y.Extra[$k] = $x.Extra[$k] } }
+    $y.Extra["conversation-cache-disk-queue-mib"] = $x.LargeQueue
     return $y
 }
 # RAM Windows has beside the GPU's share: 26 GB on the tested laptop. More of it holds more conversations that wait, and
 # more of the experts that are not on the GPU. The engine keeps ram-reserve-mib free in any case.
 function Get-RamStep { $gb = $facts.RamBytes / 1GB; if ($gb -ge 56) { return 2 } elseif ($gb -ge 40) { return 1 } else { return 0 } }
 function Get-CacheMiB { return @(2048, 4096, 8192)[(Get-RamStep)] }
+# What waits in RAM goes to the disk through the engine's write queue, so the queue is no smaller; 0: the engine's own 4,096 MiB do.
+function Get-DiskQueueMiB { $c = Get-CacheMiB; if ($c -gt 4096) { return $c } else { return 0 } }
 function Get-ExpertRamGiB($Model, [bool]$Sees) {
     $base = if ($Sees) { $Model.VisionBudget } else { $Model.ResidentBudget }
     if ($base -le 0) { return 0 }

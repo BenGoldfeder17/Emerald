@@ -755,6 +755,7 @@ if ($served.Count -eq 0) {
         "conversation-cache-disk-mib" = $diskCache * 1024
         "gpu-wait"                    = "lazy"
     }
+    if ((Get-DiskQueueMiB) -gt 0) { $newEngine["conversation-cache-disk-queue-mib"] = Get-DiskQueueMiB }
     if ($served.Count -gt 1 -or @($served | Where-Object { $_.Model -ne $null -and $_.Model.Key -eq "mistral5" }).Count -gt 0) {
         $newEngine["conversation-cache-disk-min-tokens"] = 2048
     }

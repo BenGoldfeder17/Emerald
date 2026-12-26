@@ -177,7 +177,7 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
    -HomeModel muse             the model that is loaded at the start
    -Context 1m | 262k          context of Qwen4, Qwen4 abliterated and Muse. 1m: Qwen4 stores its cache in 4 bits
                                (a little less accurate) and gets a 32 GiB disk cache; Muse reads prompts 15 to
-                               30% slower, a little more accurately
+                               30% slower, a little more accurately, and gets a 16 GiB disk cache
    -Vision / -NoVision         image input. On by default for the two Qwen4 (0.9 GB of RAM from the first picture on), off for
                                Muse (1.7 GB) and Mistral 5 (3.3 GB) unless DeskDive uses them
                                (these three apply to the models in -Models; without it, to all installed ones)

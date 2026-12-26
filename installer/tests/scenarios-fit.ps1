@@ -99,6 +99,9 @@ Scenario "share-large" {
     Install-On (New-Laptop 36.5 90) @("-SkipModel", "-NonInteractive")
     Check "a smaller share later: back to four, yours stays" ((Get-Entry "qwen4").'max-running' -eq 4 -and (Get-Entry "muse").'max-running' -eq 6)
     Check "more RAM: a larger cache and more experts in RAM" ((Get-Cfg).engine.'conversation-cache-mib' -eq 8192 -and (Get-Entry "mistral5").'resident-budget-gib' -eq 24)
+    Check "and a write queue that takes what the cache holds" ((Get-Cfg).engine.'conversation-cache-disk-queue-mib' -eq 8192)
+    Install-On (New-Laptop 36.5 26) @("-SkipModel", "-NonInteractive")
+    Check "less RAM again: the engine's own queue" ((Get-Cfg).engine.'conversation-cache-mib' -eq 2048 -and (Get-Cfg).engine.PSObject.Properties.Name -notcontains "conversation-cache-disk-queue-mib")
 }
 Scenario "share-first-run" {
     # the download's own config is there from the start, with the numbers of a 64 GB laptop: they are nobody's choice
@@ -114,9 +117,11 @@ Scenario "share-one-million" {
     Install-On (New-Laptop 96 32) (@("-Models", "qwen4", "-Context", "1m") + $link)
     $q = Get-Entry "qwen4"
     Check "1M with room for it: 8-bit cache as in basalt_config.128gb.json, the table where the engine puts it" ($q.'max-context' -eq 1048576 -and $q.kv -eq "int8" -and $q.'max-running' -eq 8 -and $q.PSObject.Properties.Name -notcontains "ple-io")
+    $big = ([IO.File]::ReadAllText((Join-Path $src "basalt_config.128gb.json")) | ConvertFrom-Json).engine
+    Check "and its room on the disk and its write queue, so that a chat of 1M tokens is kept" ((Get-Cfg).engine.'conversation-cache-disk-mib' -eq 32768 -and $big.'conversation-cache-disk-mib' -eq 32768 -and $q.'conversation-cache-disk-queue-mib' -eq 16384 -and $big.'conversation-cache-disk-queue-mib' -eq 16384)
     Install-On (New-Laptop 36.5 26) @("-SkipModel", "-NonInteractive")
     $q = Get-Entry "qwen4"
-    Check "on this laptop's share: 4 bits and the table on the SSD, as before" ($q.kv -eq "nvfp4" -and $q.'ple-io' -eq "direct" -and $q.'max-running' -eq 4)
+    Check "on this laptop's share: 4 bits and the table on the SSD, as before" ($q.kv -eq "nvfp4" -and $q.'ple-io' -eq "direct" -and $q.'max-running' -eq 4 -and $q.'conversation-cache-disk-queue-mib' -eq 12288)
 }
 
 # ---- which GPU

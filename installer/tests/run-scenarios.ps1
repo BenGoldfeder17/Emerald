@@ -857,14 +857,14 @@ Scenario "one-million" {
     $q = Get-Entry "qwen4"; $m = Get-Entry "muse"; $e = (Get-Cfg).engine
     Check "Qwen4 at 1M" ($q.'max-context' -eq 1048576 -and $q.kv -eq "nvfp4" -and $q.'ple-io' -eq "direct" -and $q.spec -eq 64 -and $q.'embedding-gpu' -eq $true)
     Check "disk cache 32 GiB with its queue" ($e.'conversation-cache-disk-mib' -eq 32768 -and $q.'conversation-cache-disk-queue-mib' -eq 12288)
-    Check "Muse at 1M" ($m.'max-context' -eq 1048576 -and $m.kv -eq "int8" -and $m.'prompt-a16' -eq "all")
+    Check "Muse at 1M" ($m.'max-context' -eq 1048576 -and $m.kv -eq "int8" -and $m.'prompt-a16' -eq "all" -and $m.'conversation-cache-disk-queue-mib' -eq 8192)
     Check "Mistral 5 stays at 262K" ((Get-Entry "mistral5").'max-context' -eq 262144)
     Install @("-SkipModel", "-NonInteractive")
     Check "a later run keeps 1M" ((Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Entry "qwen4").kv -eq "nvfp4")
     Check "the server's reader accepts the config" (Test-ServerReads)
     Install @("-SkipModel", "-Context", "262k", "-NonInteractive")
     $q = Get-Entry "qwen4"
-    Check "-Context 262k goes back" ($q.'max-context' -eq 262144 -and $q.kv -eq "int8" -and $q.PSObject.Properties.Name -notcontains "ple-io" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 8192 -and (Get-Entry "muse").PSObject.Properties.Name -notcontains "prompt-a16")
+    Check "-Context 262k goes back" ($q.'max-context' -eq 262144 -and $q.kv -eq "int8" -and $q.PSObject.Properties.Name -notcontains "ple-io" -and (Get-Cfg).engine.'conversation-cache-disk-mib' -eq 8192 -and (Get-Entry "muse").PSObject.Properties.Name -notcontains "prompt-a16" -and (Get-Entry "muse").PSObject.Properties.Name -notcontains "conversation-cache-disk-queue-mib")
     Install @("-SkipModel", "-Context", "2m", "-NonInteractive")
     Check "another size is refused" ($code -ne 0)
 }

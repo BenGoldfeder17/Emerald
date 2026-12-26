@@ -108,8 +108,6 @@ foreach ($laptop in @(@(36.5, 26), @(36.5, 48), @(36.5, 90), @(48, 80), @(96, 32
 
 @unittest.skipUnless(os.name == "nt", "the installer runs on Windows")
 class Installer(unittest.TestCase):
-    # The installer gets these sizes in a commit of its own, which takes this decorator away.
-    @unittest.expectedFailure
     def test_every_entry_of_the_installer_keeps_its_longest_chat(self):
         powershell = Path(os.environ["SystemRoot"], "System32/WindowsPowerShell/v1.0/powershell.exe")
         p = subprocess.run([str(powershell), "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", INSTALLER.replace("{root}", str(ROOT))],

@@ -122,6 +122,18 @@ Scenario "disk-cache-1m" {
     Check "1M of context keeps its 32 GiB on a full drive" ((Get-Disk) -eq 32)
     Install-On (Set-Free 40) @("-Context", "262k", "-SkipModel", "-NonInteractive")
     Check "and goes back to 8 GiB with 262k" ((Get-Disk) -eq 8)
+    Reset-Tree
+    Install-On (Set-Free 40) @("-Models", "muse", "-Context", "1m", "-NoDeskDive", "-Source", $packs, "-Link")
+    Check "1M of Muse gets 16 GiB, and the queue its chats go through" ((Get-Disk) -eq 16 -and (Get-Entry "muse").'conversation-cache-disk-queue-mib' -eq 8192)
+    # as 1.3.0 wrote it: 8 GiB and no queue, in the config and in the record of what the installer wrote
+    foreach ($f in (& $cfgFile), (Join-Path $root ".emerald\basalt_config.generated.json")) {
+        $c = [IO.File]::ReadAllText($f) | ConvertFrom-Json
+        $c.engine.'conversation-cache-disk-mib' = 8192
+        foreach ($m in $c.models) { $m.PSObject.Properties.Remove("conversation-cache-disk-queue-mib") }
+        [IO.File]::WriteAllText($f, ($c | ConvertTo-Json -Depth 9))
+    }
+    Install-On (Set-Free 40) @("-SkipModel", "-NonInteractive")
+    Check "an update from 1.3.0 brings both" ((Get-Disk) -eq 16 -and (Get-Entry "muse").'conversation-cache-disk-queue-mib' -eq 8192)
 }
 Scenario "disk-cache-question" {
     Install-On (Set-Free 900) $fresh @("1", "n", "y", "", "", "")

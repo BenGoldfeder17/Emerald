@@ -37,7 +37,7 @@ function Get-AutoDiskGiB {
     return $gib
 }
 
-# The least a model's context takes: 1M of Qwen4 needs 32 GiB.
+# The least a model's context takes: 1M of Qwen4 needs 32 GiB, of Muse 16.
 function Get-DiskFloorGiB {
     $floor = $script:DefaultDiskGiB
     foreach ($s in (Get-CacheModels)) {
@@ -90,7 +90,8 @@ function Read-AdvancedSettings {
     $long = @($targets | Where-Object { $script:LongContext.ContainsKey($_.Model.Key) })
     if ($long.Count -gt 0) {
         Write-Host "  1m: conversations of up to 1M tokens. Qwen4 then keeps each token's cache in 4 bits instead of 8, a little less"
-        Write-Host "  accurate, with a 32 GiB conversation cache on disk. Muse reads prompts 15 to 30% slower and a little more accurately."
+        Write-Host "  accurate, with a 32 GiB conversation cache on disk. Muse reads prompts 15 to 30% slower and a little more accurately,"
+        Write-Host "  with a 16 GiB cache on disk."
         $a = Read-Answer ("Context for {0}: 262k or 1m [default: {1}]" -f (($long | ForEach-Object { Get-ServedName $_ }) -join ", "), $long[0].Context) `
             { param($t) if ($t -in "262k", "1m") { $t.ToLowerInvariant() } } "Enter 262k or 1m." $long[0].Context "Unrecognized context '{0}': 262k or 1m. Nothing was changed."
         if ($a) { $script:Context = $a }

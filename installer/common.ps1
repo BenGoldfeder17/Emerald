@@ -214,14 +214,15 @@ $script:ModelCatalog = @(
 # new measurement at 1M arrives. Spec 0 leaves the key out (the engine's own window), DiskCacheGiB is the least the
 # conversation cache on disk gets, and Extra goes into the entry as it is. As basalt_config.long-context.json and
 # basalt_config.muse.long-context.json have it. LeastShare is Share.Least at 1M; LargeKv the cache's format where the GPU's
-# share holds two whole conversations of 1M beside the model (Get-LongContext).
+# share holds two whole conversations of 1M beside the model, LargeQueue the disk queue for one of them (Get-LongContext).
+# DiskCacheGiB and the queue hold one conversation of 1M: tools\test_saved_chat_room.py. Muse cannot do without the queue.
 $script:LongContext = @{
-    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 16384; LargeKv = "int8"
+    "qwen4"             = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 16384; LargeKv = "int8"; LargeQueue = 16384
                              Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
-    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 16384; LargeKv = "int8"
+    "qwen4-abliterated" = @{ MaxContext = 1048576; Kv = "nvfp4"; Spec = 64; EmbeddingGpu = $true; DiskCacheGiB = 32; LeastShare = 16384; LargeKv = "int8"; LargeQueue = 16384
                              Extra = [ordered]@{ "ple-io" = "direct"; "conversation-cache-disk-queue-mib" = 12288 } }
-    "muse"              = @{ MaxContext = 1048576; Kv = "int8"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 8; LeastShare = 30720
-                             Extra = [ordered]@{ "prompt-a16" = "all" } }
+    "muse"              = @{ MaxContext = 1048576; Kv = "int8"; Spec = 64; EmbeddingGpu = $false; DiskCacheGiB = 16; LeastShare = 30720
+                             Extra = [ordered]@{ "prompt-a16" = "all"; "conversation-cache-disk-queue-mib" = 8192 } }
 }
 $script:DefaultDiskGiB = 8                       # the conversation cache on disk, per model, at 262K
 
