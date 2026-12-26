@@ -28,7 +28,7 @@ Scenario "odd-path-and-uninstall" {
         Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-Yes")
         Check "uninstall removes shortcuts, environment, DLLs and the toml" ($code -eq 0 -and -not (Test-Path -LiteralPath $menuDir) -and -not (Test-Path (Join-Path $script:root ".venv")) -and -not (Test-Path (Join-Path $script:root ".emerald")) -and -not (Test-Path (Join-Path $script:root "bin\cublas64_13.dll")) -and (Get-Toml) -eq "")
         Check "and keeps the packs" ((Test-Pack "qwen4") -and (Test-Pack "muse"))
-        Check "it says what stays outside the folder" ($text -match "\.cache\\basalt" -and $text -match "\.config\\deskdive")
+        Check "it says what stays outside the folder" ($text -match "\.cache\\basalt" -and $text -match "\.config\\deskdive" -and ($env:UV_CACHE_DIR -or $text -match "uv\\cache \([\d.,]+ [GM]B now\)"))
         $same = Join-Path $script:root ("models\" + $names["qwen4"] + ".ngram.same")      # what the engine notes beside a shared table copy
         [IO.File]::WriteAllText($same, "same")
         Invoke-Script (Join-Path $script:root "installer\uninstall.ps1") @("-RemoveModel")

@@ -11,9 +11,9 @@
 #   -StubEngine    use a stand-in for basalt.exe (fast; `doctor` and `config check` then prove nothing)
 #   -KeepWork      leave the scratch folder
 #
-# The scratch copy is changed in three ways: Hugging Face's address becomes the stub's, the model catalog gets the
-# placeholders' sizes and hashes unless a scenario asks for the real ones, and a scenario can change what the installer
-# finds out about the computer (Install-On in scenarios-computer.ps1). The installer itself has no test hook.
+# The scratch copy is changed in four ways: Windows' Startup folder becomes one in the scratch folder, Hugging Face's
+# address becomes the stub's, the model catalog gets the placeholders' sizes and hashes unless a scenario asks for
+# the real ones, and a scenario can change what the installer finds out about the computer (Install-On in scenarios-computer.ps1). The installer itself has no test hook.
 # Exit code: 0 when every check passed, 1 when one failed, 2 when the test could not run.
 param(
     [Parameter(Mandatory = $true)][string]$Tree,
@@ -48,7 +48,8 @@ New-Item -ItemType Directory -Force $Work | Out-Null
 [IO.File]::WriteAllText($marker, "")
 $Work = (Resolve-Path -LiteralPath $Work).Path
 $out = Join-Path $Work "out"; $packs = Join-Path $Work "packs"; $serveDir = Join-Path $Work "hub"; $logs = Join-Path $Work "logs"
-foreach ($d in $out, $packs, $serveDir, $logs) { New-Item -ItemType Directory -Force $d | Out-Null }
+$startupDir = Join-Path $Work "startup"      # stands in for Windows' Startup folder
+foreach ($d in $out, $packs, $serveDir, $logs, $startupDir) { New-Item -ItemType Directory -Force $d | Out-Null }
 
 if ((Test-Path -LiteralPath $Tree -PathType Leaf)) {
     Expand-Archive -LiteralPath $Tree -DestinationPath (Join-Path $Work "zip")
@@ -123,6 +124,8 @@ if (`$env:EMERALD_TEST_SIZES -ne "real") {
 if (`$env:EMERALD_TEST_HELPER) { . ([scriptblock]::Create([IO.File]::ReadAllText(`$env:EMERALD_TEST_HELPER))) }      # scenarios-helper.ps1
 if (`$env:EMERALD_TEST_PORT) { `$script:DefaultPort = [int]`$env:EMERALD_TEST_PORT }      # scenarios-port.ps1
 if (`$env:EMERALD_TEST_SAC) { function Get-SmartAppControl { return [int]`$env:EMERALD_TEST_SAC } }      # scenarios-signing.ps1
+function Get-StartupFolder { return '$($startupDir.Replace("'", "''"))' }      # never this user's own one
+function Test-StartupOff { return (Test-Path -LiteralPath '$($startupDir.Replace("'", "''"))\switched-off') }      # scenarios-shortcuts.ps1
 `$script:hostFacts = `${function:Get-ComputerFacts}      # whatever this drive has free: a full one, where 8 GiB stay the size
 function Get-ComputerFacts { `$f = & `$script:hostFacts; `$f.CacheFreeBytes = [int64](50GB); return `$f }
 if (`$env:EMERALD_TEST_FACTS) {     # Install-On (scenarios-computer.ps1): what the installer finds out about this computer, changed
@@ -250,7 +253,7 @@ function Reset-Tree {   # back to a fresh unzip that already has its Python envi
     if (Test-Path -LiteralPath $e) { Get-ChildItem -LiteralPath $e -Force | Where-Object { $_.Name -ne "venv.stamp" } | Remove-Item -Recurse -Force }
     Get-ChildItem -LiteralPath $script:root -File | Where-Object { $_.Name -match '^(deskdive\.toml|basalt_config\.json)' } | Remove-Item -Force
     Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile)
-    Get-ChildItem -LiteralPath $serveDir -Force | Remove-Item -Force
+    Get-ChildItem -LiteralPath $serveDir, $startupDir -Force | Remove-Item -Force
     if (Test-Path -LiteralPath $script:reqLog) { Remove-Item -LiteralPath $script:reqLog -Force }
     Remove-Menu
 }
@@ -909,6 +912,7 @@ Scenario "small-ones" {
     Check "a misspelt switch is refused" ($code -ne 0)
 }
 . (Join-Path $PSScriptRoot "scenarios-paths.ps1")
+. (Join-Path $PSScriptRoot "scenarios-shortcuts.ps1")
 . (Join-Path $PSScriptRoot "scenarios-idle.ps1")
 . (Join-Path $PSScriptRoot "proxy-scenarios.ps1")
 . (Join-Path $PSScriptRoot "tls-scenarios.ps1")

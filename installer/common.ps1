@@ -860,6 +860,13 @@ function Backup-File([string]$Path) {
     return (Split-Path -Leaf $to)
 }
 
+# What Windows starts at sign-in: the shortcuts in this folder. A test has its own.
+function Get-StartupFolder { return [Environment]::GetFolderPath("Startup", "DoNotVerify") }
+# Whether the user switched one of them off (Settings > Apps > Startup, or the Task Manager): the first byte is then odd.
+function Test-StartupOff([string]$Name) {
+    $v = (Get-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder" -ErrorAction SilentlyContinue).$Name
+    return ($v -is [byte[]] -and $v.Length -gt 0 -and [bool]($v[0] -band 1))
+}
 function Get-StateInfo {
     if (Test-Path -LiteralPath $script:StateFile) {
         try { return ([IO.File]::ReadAllText($script:StateFile) | ConvertFrom-Json) } catch { }      # UTF-8, which Get-Content is not here

@@ -75,6 +75,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { Write-Host
 . (Join-Path $PSScriptRoot "install-signing.ps1")
 . (Join-Path $PSScriptRoot "install-cache.ps1")
 . (Join-Path $PSScriptRoot "install-resume.ps1")
+. (Join-Path $PSScriptRoot "install-shortcuts.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -895,7 +896,7 @@ if (-not $DryRun) {
     }
     $record = [ordered]@{
         startMenuName       = $StartMenuName
-        autostart           = [bool]($Autostart -or ($state -ne $null -and $state.autostart))
+        autostart           = (Test-Autostart)    # step 7 corrects it
         deskdive            = [bool]$enableDeskDive
         deskdiveModel       = $deskDiveName
         deskdiveModelChosen = [bool]$deskDiveChosen
@@ -923,36 +924,7 @@ if ($DryRun) {
 # ---------------------------------------------------------------- 7. shortcuts
 Write-Host ""
 Write-Host "Step 7: Start Menu shortcuts" -ForegroundColor Cyan
-$programs = [Environment]::GetFolderPath("Programs")
-$menuDir = Join-Path $programs $StartMenuName
-$ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-$icon = $exe
-$defs = @(
-    @{ Name = "Start Emerald";     Script = "start-emerald.ps1"; Extra = ""; Icon = $exe },
-    @{ Name = "Stop Emerald";      Script = "stop-emerald.ps1";  Extra = " -Pause"; Icon = $exe },
-    @{ Name = "Uninstall Emerald"; Script = "uninstall.ps1";     Extra = " -StartMenuName `"$StartMenuName`" -Pause"; Icon = $exe }
-)
-if ($enableDeskDive) {
-    $defs += @{ Name = "Start DeskDive"; Script = "start-deskdive.ps1"; Extra = ""; Icon = $deskdiveExe }
-}
-foreach ($d in $defs) {
-    $p = Join-Path $menuDir ($d.Name + ".lnk")
-    if (Test-Lnk $p $d) { Say-Ok "already done: $($d.Name)" }
-    elseif ($DryRun) { Say-Dry "create shortcut '$($d.Name)' in $menuDir" }
-    else { New-Item -ItemType Directory -Force $menuDir | Out-Null; Set-Lnk $p $d }
-}
-if (-not $enableDeskDive) {
-    $p = Join-Path $menuDir "Start DeskDive.lnk"
-    if (Test-Lnk $p @{ Script = "start-deskdive.ps1" }) {
-        if ($DryRun) { Say-Dry "remove the shortcut 'Start DeskDive'" } else { Remove-Item -LiteralPath $p -Force; Say-Ok "removed 'Start DeskDive' (DeskDive is off)" }
-    }
-}
-$startupLnk = Join-Path ([Environment]::GetFolderPath("Startup")) ("Start " + $StartMenuName + ".lnk")
-$d = $defs[0]
-if (Test-Lnk $startupLnk $d) { Say-Ok "already done: starts with Windows" }
-elseif (-not $Autostart) { Say-Ok "not starting with Windows. To change that: $(Get-InstallCommand "-SkipModel -Autostart")" }
-elseif ($DryRun) { Say-Dry "create $startupLnk so Emerald starts when you sign in" }
-else { Set-Lnk $startupLnk $d; Say-Ok "it is in the Startup folder: Emerald starts when you sign in to Windows" }
+Install-Shortcuts $record      # install-shortcuts.ps1
 
 # ---------------------------------------------------------------- 8. the helper model of Cascade-3, when there is one to add
 $blocked = @($problems | Where-Object { $_.Blocks }).Count -gt 0
