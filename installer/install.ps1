@@ -354,11 +354,13 @@ foreach ($s in $served) {
 }
 $diskGiB = if ($ResetConfig -or $state -eq $null -or -not $state.diskCacheGiB) { 0 } else { [int]$state.diskCacheGiB }      # 0: not chosen
 $idle = Get-IdleChoice $idleGiven
+$idleUnasked = Test-IdleUnasked $idle $PSBoundParameters.ContainsKey("SkipModel")
 if ($modelsAsked -and $targets.Count -gt 0 -and -not ($Context -or $Vision -or $NoVision -or $DiskCacheGiB)) {
     Write-Host ""
     Write-Host "Advanced settings: context size, image input, video input, conversation cache on disk, unloading an idle model." -ForegroundColor Cyan
-    if (Read-YesNo "Change them? [y/N]" $false) { Read-AdvancedSettings; Read-IdleChoice $idle }
+    if (Read-YesNo "Change them? [y/N]" $false) { Read-AdvancedSettings; if (-not $idleUnasked) { Read-IdleChoice $idle } }
 }
+if ($idleUnasked) { Read-IdleOnce $idle }      # install-lib.ps1: an update is asked about an idle model
 foreach ($s in $targets) {
     if ($Context) {
         if ($script:LongContext.ContainsKey($s.Model.Key)) {

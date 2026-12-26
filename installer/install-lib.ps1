@@ -302,7 +302,7 @@ function New-Entry($Item, [bool]$IsHome) {
     return $e
 }
 # The screen stays on for as long as a model is loaded, so an idle home model is unloaded after this many minutes, 0 for never.
-# A new config gets -IdleMinutes' 30; an existing one stays without until the switch or the question says so. Saved: what the
+# A new config gets -IdleMinutes' 30; an existing one stays without until the switch or a question says so. Saved: what the
 # next run finds, "" while nothing was chosen. Given: said in this run, so it wins over what is in the file.
 function Get-IdleChoice([bool]$Given) {
     $said = if (-not $Given -and -not $ResetConfig -and $state -ne $null) { [string]$state.idleMinutes } else { "" }
@@ -310,13 +310,30 @@ function Get-IdleChoice([bool]$Given) {
     if ($Given -or $ResetConfig -or $current -eq $null -or $firstRun) { return @{ Minutes = $IdleMinutes; Saved = $IdleMinutes; Given = $Given } }
     return @{ Minutes = 0; Saved = ""; Given = $false }
 }
+function Read-IdleMinutes([int]$Default) {      # $null: take the default
+    return Read-Answer "Minutes without a request before the model is unloaded, 0 for never [default: $Default]" `
+        { param($t) if ($t -match '^\d{1,5}$' -and [int]$t -le 10080) { [int]$t } } "Enter a whole number of minutes, 0 to 10080." "$Default" `
+        "Unrecognized time '{0}': a whole number of minutes, 0 to 10080. Nothing was changed."
+}
+function Set-IdleChoice($Idle, [int]$Minutes) { $Idle.Minutes = $Minutes; $Idle.Saved = $Minutes; $Idle.Given = $true }
 function Read-IdleChoice($Idle) {
     Write-Host "  The screen stays on while a model is loaded. Unloaded after a pause, it is loaded again by the next request."
-    $a = Read-Answer "Minutes without a request before the model is unloaded, 0 for never [default: $($Idle.Minutes)]" `
-        { param($t) if ($t -match '^\d{1,5}$' -and [int]$t -le 10080) { [int]$t } } "Enter a whole number of minutes, 0 to 10080." "$($Idle.Minutes)" `
-        "Unrecognized time '{0}': a whole number of minutes, 0 to 10080. Nothing was changed."
-    if ($null -eq $a) { return }
-    $Idle.Minutes = $a; $Idle.Saved = $a; $Idle.Given = $true
+    $a = Read-IdleMinutes $Idle.Minutes
+    if ($null -ne $a) { Set-IdleChoice $Idle $a }
+}
+# An update keeps a configuration without this setting, in which the model never leaves. A run at a keyboard asks about it once
+# and records the answer, 0 too: not with -NonInteractive or -SkipModel, and not when the home model's entry or "engine" says it.
+function Test-IdleUnasked($Idle, [bool]$SkipGiven) {
+    if ($NonInteractive -or $SkipGiven -or "$($Idle.Saved)" -ne "" -or $current -eq $null -or $homeItem -eq $null -or $homeItem.Model -eq $null) { return $false }
+    $old = @(@($current["models"] | Where-Object { $_["alias"] -ieq $homeNow }) + @($current["models"]))      # the home model so far
+    return -not ($current["engine"].Contains("idle-unload") -or ($old.Count -gt 0 -and $old[0].Contains("idle-unload")))
+}
+function Read-IdleOnce($Idle) {
+    Write-Host ""
+    Write-Host "In this configuration $(Get-ServedName $homeItem) stays loaded until you stop Emerald, and the screen stays on as long." -ForegroundColor Cyan
+    Write-Host "  Unloaded after a pause, it is loaded again by the next request, which waits for that."
+    $a = Read-IdleMinutes $IdleMinutes
+    Set-IdleChoice $Idle $(if ($null -eq $a) { $IdleMinutes } else { $a })
 }
 function Write-IdleNote($Cfg) {     # for the last screen, from what the config says
     $s = if ($Cfg.models[0].Contains("idle-unload")) { $Cfg.models[0]["idle-unload"] } else { $Cfg.engine["idle-unload"] }

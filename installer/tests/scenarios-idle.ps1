@@ -60,3 +60,46 @@ Scenario "idle-unload-existing" {     # made by an installer before this setting
     Install @("-SkipModel", "-ResetConfig", "-NonInteractive")
     Check "-ResetConfig sets it as a new config" ((Get-Idle "qwen4") -eq 1800)
 }
+# ---- an update keeps a configuration in which the model never leaves: the next run at a keyboard asks about it, once
+$idleQuestion = 'Unloaded after a pause'      # the line before either question about it; a redirected Read-Host shows no prompt
+# What an installer before this setting left: no time in the home model's entry, none in the records.
+function Remove-IdleSetting {
+    foreach ($f in "basalt_config.json", ".emerald\basalt_config.generated.json", ".emerald\install.json") {
+        $c = [IO.File]::ReadAllText((Join-Path $root $f)) | ConvertFrom-Json
+        if ($c.server) { $c.models[0].PSObject.Properties.Remove("idle-unload") } else { $c.PSObject.Properties.Remove("idleMinutes") }
+        [IO.File]::WriteAllText((Join-Path $root $f), ($c | ConvertTo-Json -Depth 8))
+    }
+}
+function Get-AskedCount { return [regex]::Matches($text, $idleQuestion).Count }
+function Get-RecordedIdle { return [string]([IO.File]::ReadAllText((Join-Path $root ".emerald\install.json")) | ConvertFrom-Json).idleMinutes }
+$enter = @("", "", "", "", "", "", "", "", "", "", "", "")      # every question gets its default
+Scenario "idle-unload-asked" {
+    Install (@("-Models", "qwen4,muse") + $link)
+    Remove-IdleSetting
+    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile) -Force      # unzipped over the folder
+    Install @() $enter
+    Check "after unzipping over an older folder it asks, once, and says why" ($code -eq 0 -and (Get-AskedCount) -eq 1 -and $text -match "In this configuration Qwen4-35B-A3B stays loaded[^\r\n]*screen stays on")
+    Check "Enter sets 30 minutes for the home model and records it" ((Get-Idle "qwen4") -eq 1800 -and (Get-Idle "muse") -eq 60 -and (Get-RecordedIdle) -eq "30" -and (Test-ServerReads))
+    Install @() $enter
+    Check "the run after that does not ask" ($code -eq 0 -and (Get-AskedCount) -eq 0 -and (Get-Idle "qwen4") -eq 1800)
+    Remove-IdleSetting
+    Install @() @("", "", "", "", "0")
+    Check "0 keeps the model loaded and is recorded" ($code -eq 0 -and (Get-AskedCount) -eq 1 -and $null -eq (Get-Idle "qwen4") -and (Get-RecordedIdle) -eq "0")
+    Install @() $enter
+    Check "and '0' is not asked again" ($code -eq 0 -and (Get-AskedCount) -eq 0 -and $null -eq (Get-Idle "qwen4"))
+    Remove-IdleSetting
+    Install @() @("", "", "", "y")
+    Check "with the advanced settings open it is asked once as well" ($code -eq 0 -and $text -match "The conversation cache on disk keeps conversations" -and (Get-AskedCount) -eq 1 -and (Get-Idle "qwen4") -eq 1800 -and (Get-RecordedIdle) -eq "30")
+    Remove-IdleSetting
+    $before = [IO.File]::ReadAllText((& $cfgFile))
+    Install @() @("", "", "", "", "quit")
+    Check "'quit' at the question changes nothing" ($code -eq 1 -and $text -match "Stopped\. Nothing was changed" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $before)
+    Install @("-SkipModel") $enter
+    Check "-SkipModel asks nothing and changes nothing" ($code -eq 0 -and (Get-AskedCount) -eq 0 -and $null -eq (Get-Idle "qwen4") -and (Get-RecordedIdle) -eq "")
+    Edit-Cfg { param($c) $c.engine | Add-Member -NotePropertyName "idle-unload" -NotePropertyValue 900 }
+    Install @() $enter
+    Check "a time under engine is an answer already" ($code -eq 0 -and (Get-AskedCount) -eq 0 -and $null -eq (Get-Idle "qwen4"))
+    Edit-Cfg { param($c) $c.engine.PSObject.Properties.Remove("idle-unload"); $c.models[0] | Add-Member -NotePropertyName "idle-unload" -NotePropertyValue 0 }
+    Install @() $enter
+    Check "and so is one in the home model's entry, also 0" ($code -eq 0 -and (Get-AskedCount) -eq 0 -and (Get-Idle "qwen4") -eq 0)
+}
