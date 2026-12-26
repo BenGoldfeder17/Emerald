@@ -34,8 +34,10 @@ ANSWER = "[THINK]Easy.[/THINK]It is 4."
 
 
 class Base(unittest.TestCase):
+    Tok = Tok
+
     def service(self, *scripts):
-        self.tok = tok = Tok()
+        self.tok = tok = self.Tok()
         self.engine = MockEngine(tok, "x", max_context=8192)
         self.engine.scripts = [tok.encode(s + EOS, parse_special=True) for s in scripts]
         self.engine.script = self.engine.scripts[0]
@@ -43,7 +45,8 @@ class Base(unittest.TestCase):
         return Service(self.engine, tok, dialect.template(""), model_name="m5", dialect=dialect)
 
     def serve(self, *scripts):
-        self.httpd = serve(self.service(*scripts), port=0)
+        self.svc = self.service(*scripts)
+        self.httpd = serve(self.svc, port=0)
         self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         self.addCleanup(self.httpd.server_close)
         self.addCleanup(self.httpd.shutdown)

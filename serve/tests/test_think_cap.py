@@ -383,7 +383,7 @@ class TheModelOpensItsThinking(unittest.TestCase):
 
     class Windows:
         """Decodes windows of 16 and keeps the limit; `caps_thinking` False: as an engine that does not know it."""
-        max_context, caps_thinking, window, QUOTE = 4096, True, 16, "\x01"
+        max_context, caps_thinking, window, QUOTE, quoted = 4096, True, 16, "\x01", EOM
 
         def __init__(self, tok, script):
             self.tok, self.script, self.passes = tok, script, []
@@ -394,7 +394,7 @@ class TheModelOpensItsThinking(unittest.TestCase):
             texts = self.script(self.tok.decode(ids)).split(self.QUOTE)
             out = self.tok.encode(texts[0], parse_special=True)
             for text in texts[1:]:
-                out += self.tok.encode(EOM, parse_special=False) + self.tok.encode(text, parse_special=True)
+                out += self.tok.encode(self.quoted, parse_special=False) + self.tok.encode(text, parse_special=True)
             out, kept = out[:max_new], []
             self.passes.append((list(ids), kept))
             for at in range(0, len(out), self.window):
@@ -459,7 +459,7 @@ class Mistral5OpensItsThinking(unittest.TestCase):
                 return f"answer after {len(said.split(THINK_END)[0]) - len(THINK)}{EOS}"
             return whole[len(said):]
         engine = TheModelOpensItsThinking.Windows(tok, script)
-        engine.caps_thinking, engine.window = caps, window
+        engine.caps_thinking, engine.window, engine.quoted = caps, window, THINK_END
         svc = Service(engine, tok, TheModelOpensItsThinking.Plain(), dialect=Mistral5())
         events = list(svc.run(tok.encode("prompt"), True, None, 2000, {"reasoning_budget_tokens": budget}, threading.Event()))
         text = {kind: "".join(e.text for k, e in events if k == "event" and e.kind == kind) for kind in ("reasoning", "content")}
@@ -475,6 +475,14 @@ class Mistral5OpensItsThinking(unittest.TestCase):
                 self.assertEqual(text["content"], "answer after 49")
         # an engine that does not know the limit is stopped from the server, some tokens late
         self.assertGreater(len(self.reply(THINK + thought + THINK_END + "never" + EOS, 50, caps=False)[0]["reasoning"]), 49)
+
+    def test_a_thought_that_quotes_the_close_goes_on_to_the_limit(self):
+        quote, thought = TheModelOpensItsThinking.Windows.QUOTE, " closes a thought. " * 20
+        for window in (1, 7, 16, 64):
+            with self.subTest(window=window):
+                text, engine = self.reply(THINK + "so " + quote + thought + THINK_END + "never" + EOS, 60, window)
+                self.assertEqual(text["reasoning"], ("so " + THINK_END + thought)[:59])
+                self.assertEqual(len(engine.passes[0][1]), 60, "the engine counts past the quoted close too")
 
     def test_thinking_that_fits_and_an_answer_without_any_are_not_stopped(self):
         for whole, reasoning in ((THINK + "short" + THINK_END, "short"), ("", "")):

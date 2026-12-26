@@ -40,7 +40,7 @@ def named(schema=SCHEMA):
 
 class Tok(ByteTokenizer):
     SPECIALS = [*ByteTokenizer.SPECIALS, "<think>", "</think>", "<tool_call>", "</tool_call>",
-                "[TOOL_CALLS]", "[ARGS]", *FRAMING]     # Qwen4's and Muse Glimmer's replies are read by these
+                "[TOOL_CALLS]", "[ARGS]", "[THINK]", "[/THINK]", *FRAMING]     # the replies of three models are read by these
 
 
 class Keeps(MockEngine):

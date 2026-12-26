@@ -247,6 +247,8 @@ in 12 conversations whose instructions change, 11 replies followed the change, a
 
 - Reasoning effort: `low`, `high` (the default) and `max`. `minimal` is `low`, `medium` is `high`, `xhigh` is `max`. The
   model always reasons first; `none` asks for `low`.
+- `[THINK]` and `[/THINK]` open and close the reasoning only as the model's own tokens. A reply that quotes them as ordinary
+  characters keeps them as text, in the answer as in the reasoning, and a limit on the thinking counts past them.
 - Tool calls: one `[TOOL_CALLS]name[ARGS]{json}` per call, several in one reply; the reply's thinking comes back as
   `reasoning_content` and the calls as `tool_calls`, whole or streamed. `tool_choice` `required` or a named function opens the
   call for the model; `none` keeps the tools in the prompt and asks for an answer without them ([API](../api.md)). When the request offers no tools, a call stays in the

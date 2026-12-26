@@ -32,7 +32,9 @@ RESULTS, RESULTS_END = "[TOOL_RESULTS]", "[/TOOL_RESULTS]"
 SETTINGS, SETTINGS_END = "[MODEL_SETTINGS]", "[/MODEL_SETTINGS]"
 THINK, THINK_END = "[THINK]", "[/THINK]"
 CALL, ARGS = "[TOOL_CALLS]", "[ARGS]"
-_CALL, _ARGS = "\udc00", "\udc01"  # Only control IDs can produce these marks. UTF-8 never decodes to surrogates.
+# Only the tokens' ids can produce these marks. UTF-8 never decodes to surrogates.
+_CALL, _ARGS, _THINK, _THINK_END = "\udc00", "\udc01", "\udc02", "\udc03"
+_MARKS = {CALL: _CALL, ARGS: _ARGS, THINK: _THINK, THINK_END: _THINK_END}
 _EMBEDDED_CALL = re.compile(_CALL + r"\s*[\w.-]+\s*" + _ARGS)
 IMAGE = "[IMG]"
 EFFORTS = ("low", "high", "max")      # the settings' reasoning_effort values; `high` is the release's default
@@ -217,20 +219,26 @@ def _unique_object(pairs: list) -> dict:
 
 
 def _unmark(text: str) -> str:
-    return text.replace(_CALL, CALL).replace(_ARGS, ARGS)
+    """The text as a client reads it: every mark left in it is its token's own characters."""
+    for tag, mark in _MARKS.items():
+        text = text.replace(mark, tag)
+    return text
 
 
 class Mistral5Parser:
     """Incremental parser of the model's text. `state` is "reasoning", "content" or "call". The model opens its thinking
     with [THINK] and closes it with [/THINK]; a call is [TOOL_CALLS]NAME[ARGS] then its arguments as one JSON object,
-    up to the next call or the reply's end. Text that may still grow into a marker is held back."""
+    up to the next call or the reply's end. The server feeds it `marked` text, in which the Detokenizer has written each of
+    these four tokens as one mark: the same characters typed as ordinary text are text, and nothing is held back for them.
+    In unmarked text the characters are the markers, and text that may still grow into one is held back."""
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = True, *, marked: bool = False):
         self.state = "content"
         self.buf = ""
         self._opener, self._separator = (_CALL, _ARGS) if marked else (CALL, ARGS)
-        # A marked opener is one control character. A literal '[' already belongs to the arguments.
-        self._call_hold = () if marked else _CALL_HOLD
+        self._think, self._think_end = (_THINK, _THINK_END) if marked else (THINK, THINK_END)
+        # A mark is one character and arrives whole. A literal '[' already belongs to the text or the arguments.
+        self._hold, self._call_hold = ((), ()) if marked else (HOLD, _CALL_HOLD)
         self.tools_offered = {t["name"] for t in tools or [] if t.get("name")}  # none offered: a call is text as written
         self.stream_tools = stream_tools
         self.call: ToolCall | None = None
@@ -332,26 +340,26 @@ class Mistral5Parser:
         if not buf:
             return False
         if self.state == "reasoning":
-            end = buf.find(THINK_END)
+            end = buf.find(self._think_end)
             if end >= 0:
                 self._emit(out, "reasoning", buf[:end])
-                self.buf, self.state = buf[end + len(THINK_END):], "content"
+                self.buf, self.state = buf[end + len(self._think_end):], "content"
                 return True
-            keep = frontend.hold_back(buf, HOLD)
+            keep = frontend.hold_back(buf, self._hold)
             self._emit(out, "reasoning", buf[:len(buf) - keep])
             self.buf = buf[len(buf) - keep:]
             return False
         if self.state == "content":
-            think, call = buf.find(THINK), buf.find(self._opener) if self.tools_offered else -1
+            think, call = buf.find(self._think), buf.find(self._opener) if self.tools_offered else -1
             if think >= 0 and (call < 0 or think < call):
                 self._emit(out, "content", buf[:think])
-                self.buf, self.state = buf[think + len(THINK):], "reasoning"
+                self.buf, self.state = buf[think + len(self._think):], "reasoning"
                 return True
             if call >= 0:
                 self._emit(out, "content", buf[:call].rstrip("\n") if self.lead else buf[:call])
                 self.buf, self.state = buf[call + len(self._opener):], "call"
                 return True
-            keep = frontend.hold_back(buf, HOLD)
+            keep = frontend.hold_back(buf, self._hold)
             self._emit(out, "content", buf[:len(buf) - keep])
             self.buf = buf[len(buf) - keep:]
             return False
@@ -405,7 +413,7 @@ class Mistral5Parser:
 
 class Mistral5(Dialect):
     name = "mistral5"
-    marked_controls = (CALL, ARGS)
+    marked_controls = tuple(_MARKS)
     uses_template_source = False
     stop_texts = (EOS,)
     thinking_open = THINK             # no prompt writes it: the engine counts a limit on thinking from here (think_cap=)
@@ -439,7 +447,7 @@ class Mistral5(Dialect):
         return Mistral5Template()
 
     def control_mark(self, tag):
-        return {CALL: _CALL, ARGS: _ARGS}[tag]
+        return _MARKS[tag]
 
     def parser(self, thinking, tools, stream_tools=True):
         return Mistral5Parser(thinking=thinking, tools=tools, stream_tools=stream_tools, marked=True)

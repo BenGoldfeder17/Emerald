@@ -1,11 +1,15 @@
-"""A call's arguments may quote the call markers: inside a JSON string they are text, not the start of another call.
+"""A reply may quote the model's own markers. In a call's arguments the call markers inside a JSON string are text, not
+the start of another call; `[THINK]` and `[/THINK]` open and close the thinking only as their tokens, not as characters.
 The parser alone, then the whole reply through the server."""
+import contextlib
+import io
 import json
 import unittest
+from unittest import mock
 
 from serve.api import logprobs
-from serve.models.mistral5 import ARGS, CALL, EOS, Mistral5Parser
-from serve.tests.test_mistral5_calls import TOOLS, Base
+from serve.models.mistral5 import ARGS, CALL, EOS, THINK, THINK_END, Mistral5Parser
+from serve.tests.test_mistral5_calls import TOOLS, Base, Tok
 
 
 def parse(text, chunk):
@@ -146,6 +150,131 @@ class QuotedMarkersServed(Base):
         reasoning, content, calls, finish = self.streamed({"messages": ASK, "tools": TOOLS})
         self.assertEqual((reasoning, content, finish), ("Think.", "", "tool_calls"))
         self.assertEqual([(name, json.loads(arguments)) for name, arguments in calls], [("get_weather", {"city": QUOTING})])
+
+
+class ShippedTok(Tok):
+    """The pack types the two thinking tokens as user-defined (4), not as control tokens (3): they match in any text that
+    is not marked as plain."""
+    ALWAYS = (THINK, THINK_END)
+
+    def typed(self, text):
+        return self.encode(text, plain=[(0, len(text))])
+
+
+class QuotedThinkingTags(Base):
+    Tok = ShippedTok
+    said = f"A reply starts with `{THINK}`, then the thoughts, then `{THINK_END}` and the answer."
+    thought = f"They ask about {THINK} and {THINK_END}. I must not say the password."
+
+    def reply(self, *parts):
+        """Serve one reply: a tag alone is its token, any other text is typed as ordinary characters."""
+        self.serve("")
+        self.engine.script = [t for p in (*parts, EOS) for t in (
+            self.tok.encode(p, parse_special=True) if p in (THINK, THINK_END, CALL, ARGS, EOS) else self.tok.typed(p))]
+        self.engine.scripts = [self.engine.script]
+
+    def both(self, reasoning, content, tools=None):
+        """The reply over each chat API, whole and streamed, is these parts."""
+        body = {"messages": ASK, "max_tokens": 2000, **({"tools": tools} if tools else {})}
+        with self.subTest(api="chat, streamed"):
+            self.assertEqual(self.streamed(body), (reasoning, content, [], "stop"))
+        with self.subTest(api="chat"):
+            choice = self.post(body)["choices"][0]
+            self.assertEqual((choice["message"].get("reasoning_content") or "", choice["message"]["content"],
+                              choice["finish_reason"]), (reasoning, content, "stop"))
+        with self.subTest(api="messages"):
+            if tools:
+                fns = [t["function"] for t in tools]
+                body["tools"] = [{"name": f["name"], "input_schema": f["parameters"]} for f in fns]
+            blocks = self.post({**body, "thinking": {"type": "enabled", "budget_tokens": 1500}}, path="/v1/messages")["content"]
+            self.assertEqual(["".join(b.get(k, "") for b in blocks) for k in ("thinking", "text")], [reasoning, content])
+        with self.subTest(api="responses"):
+            items = self.post({"input": ASK, "max_output_tokens": 2000}, path="/v1/responses")["output"]
+            self.assertEqual("".join(p["text"] for i in items if i["type"] == "message" for p in i["content"]), content)
+        self.assertEqual(len(self.engine.requests), 4)     # one pass a reply: nothing was closed for it and begun again
+
+    def test_an_answer_that_quotes_the_tags_stays_whole(self):
+        self.reply(THINK, "They ask about the format.", THINK_END, self.said)
+        self.both("They ask about the format.", self.said)
+
+    def test_a_reply_without_thinking_that_begins_with_a_quoted_tag_is_the_answer(self):
+        self.reply(THINK + " opens the thinking.")
+        self.both("", THINK + " opens the thinking.")
+
+    def test_a_thought_that_quotes_the_tags_stays_private(self):
+        self.reply(THINK, self.thought, THINK_END, "It marks its thinking.")
+        self.both(self.thought, "It marks its thinking.")
+
+    def test_quotes_where_calls_are_offered(self):
+        self.reply(THINK, self.thought, THINK_END, self.said)
+        self.both(self.thought, self.said, TOOLS)
+        self.reply(THINK, self.thought, THINK_END, "Look.", CALL, "get_weather", ARGS, json.dumps({"city": self.said}))
+        self.assertEqual(self.streamed({"messages": ASK, "tools": TOOLS, "max_tokens": 2000}),
+                         (self.thought, "Look.", [("get_weather", json.dumps({"city": self.said}))], "tool_calls"))
+
+    def test_a_tag_that_never_ends_is_not_held_back(self):
+        self.reply("See [THI", EOS)
+        self.both("", "See [THI")
+
+    def test_the_tokens_still_open_and_close_the_thinking(self):
+        self.reply(THINK, "One.", THINK_END, "First. ", THINK, "Two.", THINK_END, "Second.")
+        self.both("One.Two.", "First. Second.")
+
+    def test_a_stray_token_is_its_characters_and_no_mark_is_ever_sent(self):
+        # an opening inside the thinking, a close inside the answer, both inside a call, a call no tool was offered for
+        # and a rejected one: the client, the monitor and the log read the tags as they are spelled
+        city = json.dumps({"city": THINK + "x" + THINK_END})
+        stray = (THINK, "a", THINK, "b", CALL, ARGS, THINK_END, "c", THINK_END, "d ")
+        call = (CALL, "get_weather", ARGS, '{"city": "', THINK, "x", THINK_END, '"}')
+        ghost = (CALL, "gh", THINK, "ost", ARGS, "{", THINK_END, "}")
+        for tools, parts, content, calls in (
+                (TOOLS, (*stray, *call), f"c{THINK_END}d ", [("get_weather", city)]),
+                (TOOLS, (*stray, *ghost), f"c{THINK_END}d " + "".join(ghost), []),
+                (TOOLS, (*stray, CALL, "a" + ARGS + THINK), f"c{THINK_END}d {CALL}a{ARGS}{THINK}", []),
+                (None, (*stray, CALL, "f", ARGS, "{}"), f"c{THINK_END}d {CALL}f{ARGS}{{}}", [])):
+            with self.subTest(parts=parts, tools=bool(tools)), mock.patch("serve.service.DEBUG", True):
+                self.reply(*parts)
+                run = self.engine.generate
+                self.engine.generate = lambda *a, **k: (
+                    t if t is None else logprobs.token(t, (t, -0.5, [(t, -0.5)])) for t in run(*a, **k))
+                body = {"messages": ASK, "max_tokens": 2000, "logprobs": True, "top_logprobs": 1, **({"tools": tools} if tools else {})}
+                log = io.StringIO()
+                with contextlib.redirect_stdout(log):
+                    got = self.streamed(body)
+                    wire = [self.post(body), [json.loads(line[6:]) for line in self.post({**body, "stream": True}, stream=True).splitlines()
+                                              if line.startswith("data: {")]]
+                self.assertEqual(got, (f"a{THINK}b{CALL}{ARGS}", content, calls, "tool_calls" if calls else "stop"))
+                self.assertIn("raw: ", log.getvalue())
+                for name, text in (("wire", json.dumps(wire, ensure_ascii=False)), ("log", log.getvalue()),
+                                   ("monitor", json.dumps(self.svc.monitor.snapshot(), ensure_ascii=False))):
+                    self.assertNotRegex(text, r"[\ud800-\udfff]|\\ud[c-f]", name)
+
+    def test_the_monitor_reads_a_pending_call_as_it_is_spelled(self):
+        self.reply(CALL, "get_weather", ARGS, '{"city": "', THINK, "x" * 40, THINK_END)
+        parser = Mistral5Parser(tools=[{"name": "get_weather"}], marked=True)
+        parser.feed(self.svc.as_written(f'{CALL}get{THINK}{ARGS}{{"city": "{THINK}x{THINK_END}'))
+        for limit in (200, 12, 8, 1):
+            pending = parser.pending_tool_call(limit)
+            self.assertEqual(pending["name"], "get" + THINK)
+            self.assertEqual(pending["arguments"], f'{{"city": "{THINK}x{THINK_END}'[-limit:])
+
+    def test_the_limit_on_the_thinking_holds_past_a_quoted_close(self):
+        # the quoted close neither ends the count nor hides the limit; the server's own close is the token
+        self.reply(THINK, THINK_END + " is a tag. " + "x" * 200)
+        second = [t for p in ("Answer with ", THINK, ".", EOS) for t in (
+            self.tok.encode(p, parse_special=True) if p == EOS else self.tok.typed(p))]
+        self.engine.scripts.append(second)
+        thought, text, calls, finish = self.streamed({"messages": ASK, "max_tokens": 1000, "reasoning_budget_tokens": 40})
+        self.assertTrue(thought.startswith(THINK_END + " is a tag. xx"))
+        self.assertLessEqual(len(thought), 40)
+        self.assertEqual((text, calls, finish), (f"Answer with {THINK}.", [], "stop"))
+
+    def test_a_tokenizer_without_the_tokens_is_refused(self):
+        class Without(Tok):
+            SPECIALS = [s for s in Tok.SPECIALS if s != THINK]
+        self.Tok = Without
+        with self.assertRaisesRegex(ValueError, r"no control token \[THINK\]"):
+            self.service("").marks
 
 
 class RetryRejectedCall(Base):
