@@ -6,7 +6,7 @@ import re
 
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START, THINK_END,
                               THINK_QUOTE_WINDOW, Event, ToolCall, ValueEnd, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS,
-                              _decode_param, _text_kinds, _tool_properties, bare_value, broken_off, call_span, call_tags, hold_back,
+                              _decode_param, _skip_space, _text_kinds, _tool_properties, bare_value, broken_off, call_span, call_tags, hold_back,
                               parse_tool_call, required_parameters, value_end)
 
 
@@ -348,6 +348,7 @@ class OutputParser(CodeTracker):
     # goes on, which makes the call one the model only considered: thinking text.
     hold_thought_calls = False
     thought_call = False        # the open call is such a call: nothing of it has gone out (state "call")
+    _bare = False               # only blanks stand behind the open call's tag so far (_skip_openers)
 
     _call_parts: list[str] | None = None
     _call_check: bool = False       # a tag arrived that may end the open call: look for its end
@@ -679,10 +680,33 @@ class OutputParser(CodeTracker):
         """Enter the call whose opening tag is at self.buf[i]."""
         if not (self.think_open or self.thought_call):      # the thinking is over: its end tag ends no call any more
             self.tags = call_tags(self.call_close, self.call_open, "", False, self.calls_guarded)
-        self.buf = self.buf[i + len(self.call_open):]
+        self.buf = self.buf[self._body_at(self.buf, i):]
         self.state = "call"
+        self._skip_openers()
+
+    def _body_at(self, text: str, at: int) -> int:
+        """Where the call whose opening tag is at text[at] goes on. The same tag again with only blanks between opens nothing:
+        the model wrote it twice (Qwen4 does, behind a sentence), and read as the call's text it cost the call. Up to eight
+        more; a longer run is the text of a model that loops."""
+        at += len(self.call_open)
+        for _ in range(8):
+            again = _skip_space(text, at)
+            if not text.startswith(self.call_open, again):
+                break
+            at = again + len(self.call_open)
+        return at
+
+    def _skip_openers(self) -> None:
+        """_body_at for a tag that arrives after the call was opened: tags read by their token open a call at once."""
+        while (body := self.buf.lstrip()).startswith(self.call_open):
+            self.buf = body[len(self.call_open):]
+        self._bare = not body
         self._look_for_end(self._buf)
         self._scan_tail = self._buf
+
+    def _awaits_call(self, rest: str) -> bool:
+        """Whether `rest`, the text behind an opening tag, may still become a function's name or the tag again."""
+        return any(len(rest) < len(tag) and tag.startswith(rest) for tag in (FUNC_START, self.call_open))
 
     def _dropped(self, final: bool) -> int | None:
         """How much of self.buf the thinking dropped: the held call, the calls right behind it and no more, because the
@@ -697,11 +721,12 @@ class OutputParser(CodeTracker):
             stop = at + span[1]
             rest = text[stop:].lstrip()
             if rest.startswith(self.call_open):
-                name = rest[len(self.call_open):].lstrip()
+                body = self._body_at(rest, 0)
+                name = rest[body:].lstrip()
                 if name.startswith(FUNC_START):
-                    at = len(text) - len(rest) + len(self.call_open)
+                    at = len(text) - len(rest) + body
                     continue
-                if FUNC_START.startswith(name):
+                if self._awaits_call(name):
                     return 0 if final else None
             if rest.startswith(self.think_close) or final and not rest and not self.capped:
                 return 0
@@ -793,8 +818,8 @@ class OutputParser(CodeTracker):
                     self._track(self.buf[:c])
                     opens = not self._in_code() and not self.line.strip()
                     self._restore(snap)
-                    rest = self.buf[c + len(self.call_open):].lstrip() if opens else ""
-                    if opens and len(rest) < len(FUNC_START) and FUNC_START.startswith(rest):
+                    rest = self.buf[self._body_at(self.buf, c):].lstrip() if opens else ""
+                    if opens and self._awaits_call(rest):
                         return out                  # the name has not arrived: hold until it does
                     if not (opens and rest.startswith(FUNC_START)):
                         out.append(self._reasoning(self.buf[:c + len(self.call_open)]))
@@ -864,8 +889,8 @@ class OutputParser(CodeTracker):
                         out.append(Event("content", self._track(self.buf[:i + len(self.call_open)])))
                         self.buf = self.buf[i + len(self.call_open):]
                         continue
-                    rest = self.buf[i + len(self.call_open):].lstrip()
-                    if len(rest) < len(FUNC_START) and FUNC_START.startswith(rest):
+                    rest = self.buf[self._body_at(self.buf, i):].lstrip()
+                    if self._awaits_call(rest):
                         return out                  # the name has not arrived: hold until it does
                     if not rest.startswith(FUNC_START):
                         # a tag the answer names but no call follows: the text it writes, like a quoted one
@@ -881,6 +906,8 @@ class OutputParser(CodeTracker):
                     return out
                 out += settled
             else:
+                if self._bare:
+                    self._skip_openers()
                 span = call_span(self.buf, self.tags, final, self.capped, self.schemas) if final or self._call_check else None
                 if span is None:
                     if not final:               # look again at the next tag, or at once where a tag is still arriving
@@ -923,8 +950,8 @@ class OutputParser(CodeTracker):
         thinks = self.state == "reasoning" or (self.state == "content" and self.think_open)
         if capped and self.schemas and self.state == "content" and not thinks:
             # an opener still held for the function's name: the cap cut the call before the parser entered it
-            at = self.buf.rfind(self.call_open)
-            if at >= 0 and FUNC_START.startswith(self.buf[at + len(self.call_open):].lstrip()):
+            at = self.buf.find(self.call_open)
+            if at >= 0 and self._awaits_call(self.buf[self._body_at(self.buf, at):].lstrip()):
                 self.buf = self.buf[:at].rstrip("\n") if self.trim_newlines else self.buf[:at]
         if thinks and self.buf == self.think_close:     # the output ends on a held tag: the thinking's end
             self.buf, self.state, self.think_open = "", "content", False

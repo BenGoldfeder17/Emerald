@@ -182,7 +182,7 @@ class Qwen4Parser(frontend.OutputParser):
         """Where the calls `text` starts with end, and the text behind them; None when one of them is not over."""
         stop, rest = 0, text
         while rest.startswith(self.call_open):
-            body = rest[len(self.call_open):]
+            body = rest[self._body_at(rest, 0):]
             span = call_span(body, self.tags, final, self.capped, self.schemas)
             if span is None:
                 return None
@@ -195,7 +195,7 @@ class Qwen4Parser(frontend.OutputParser):
         which breaks off."""
         if self.state != "reasoning" or not self.buf.startswith(self.call_open):
             return []
-        if call_span(self.buf[len(self.call_open):], self.tags, True, False, self.schemas) is None:
+        if call_span(self.buf[self._body_at(self.buf, 0):], self.tags, True, False, self.schemas) is None:
             text, self.buf, self.holding = self.buf, "", False
             return [_event_text(self._reasoning(text))]
         run = self._calls_in_a_row(self.buf, True)

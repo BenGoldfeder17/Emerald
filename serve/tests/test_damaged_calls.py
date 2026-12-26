@@ -156,6 +156,56 @@ class DamagedCalls(unittest.TestCase):
         two = write(param("path", "a.py"), param("content", "x")).replace("</function>\n[/call]", "") + NOW
         self.check(two, [("write", {"path": "a.py", "content": "x"}), ("now", {})], parsers=(Qwen4Parser,))
 
+    def test_an_opening_tag_written_twice(self):
+        """Qwen4 at temperature 0: "I'll check the current weather in Lisbon for you.[call]\\n[call]\\n<function=". The text up to the first
+        close was read as one block and no call: it was written again behind a stray tag, and lost when another call followed."""
+        one, two = write(param("path", "a"), param("content", "x")), write(param("path", "b"), param("content", "y"))
+        a, b = ("write", {"path": "a", "content": "x"}), ("write", {"path": "b", "content": "y"})
+        for again in ("[call]\n", "[call]", "[call]\n\n", "[call]\n[call]\n"):
+            with self.subTest(again=again):
+                self.check(again + one, [a])
+                self.check("I look." + again + one, [a], "I look.")
+                self.check("I look.\n\n" + again + one + "\n" + two, [a, b], "I look.")
+                self.check(one + "\n" + again + two + "\n" + again + NOW, [a, b, ("now", {})])
+                self.check(again + one.replace("\n[/call]", ""), [a])
+                self.check("plan\n" + again + one, [a], thought="plan", thinking=True)
+                self.check("plan\n" + again + one + "\n" + two + "[/think]Done.", [a, b], "Done.", "plan", thinking=True)
+
+    def test_an_opening_tag_written_twice_in_the_thinking(self):
+        """The thinking keeps or drops a call the same way whether its tag stands there once or twice."""
+        one, two = write(param("path", "a"), param("content", "x")), write(param("path", "b"), param("content", "y"))
+        a, b = ("write", {"path": "a", "content": "x"}), ("write", {"path": "b", "content": "y"})
+        cut = "<function=write>\n" + param("path", "a") + "</function>\n"               # the call's close left out
+        for cls in (Qwen4Parser, NemotronHParser):
+            for again in ("[call]\n", "[call]", "[call]\n[call]\n"):
+                with self.subTest(parser=cls.__name__, again=again):
+                    self.check("plan\n" + one + "\n" + again + two, [a, b], thought="plan", thinking=True, parsers=(cls,))
+                    self.check("plan\n" + one + "\n" + again + two + "\n[/think]Done.", [a, b], "Done.", "plan", thinking=True, parsers=(cls,))
+                    # the thinking goes on behind the call, so it only considered it; the answer and its call stay the reply's
+                    for behind in ("No, I ask.\n[/think]Which folder?", "No, I ask.\n[/think]Which folder?\n" + two):
+                        for stream, step in ((True, 1), (True, 9), (False, 10**6)):
+                            got, answer, thought, _ = read(cls, "plan\n" + again + "[call]\n" + cut + behind, stream, step, True)
+                            self.assertEqual((got, answer.strip()), ([b] if behind.endswith(two) else [], "Which folder?"))
+                            self.assertTrue(thought.startswith("plan") and thought.rstrip().endswith("No, I ask."), thought)
+
+    def test_the_token_cap_behind_an_opening_tag_written_twice(self):
+        for tail in ("[call]\n[call]", "[call]\n[call]\n<func", "[call]\n[ca"):
+            tail = tail if not tail.endswith("[ca") else tail[:-3] + "<tool_c"
+            self.check("ok" + tail, [], "ok", capped=True, parsers=(OutputParser, NemotronHParser))
+        self.check("ok[call]\n[call]", [], "ok", capped=True, parsers=(Qwen4Parser,))
+
+    def test_a_model_that_loops_on_the_opening_tag(self):
+        """Its text goes out while it is written, and reading it takes no longer than reading other text."""
+        parser, shown = NemotronHParser(thinking=False, tools=TOOLS, stream_tools=True), 0
+        for _ in range(3000):
+            shown += sum(len(e.text or "") for e in parser.feed("<tool_call>\n"))
+        self.assertGreater(shown, 2900 * 12)
+
+    def test_opening_tags_without_a_call_are_text(self):
+        # control tokens: the tag twice is the tag once; plain text is sent as written
+        for cls, tags in ((Qwen4Parser, "<tool_call>"), (OutputParser, "<tool_call>\n<tool_call>")):
+            self.check("I look.[call]\n[call]\nNo.", [], f"I look.{tags}\nNo.", parsers=(cls,))
+
     def test_a_call_without_a_function_is_text(self):
         for stream in (True, False):
             got, answer, _, sent = read(Qwen4Parser, "[call]\n<parameter=path>\nsee <function=now>\n</parameter>\n[/call]", stream, 3)
@@ -444,6 +494,16 @@ class ThreeApis(unittest.TestCase):
 
     def test_one_call_whichever_way_it_is_asked(self):
         self.everywhere(self.REPLIES, {"path": "a.py", "content": "x = 1"}, (Qwen4(), NemotronH()))
+
+    def test_an_opening_tag_written_twice(self):
+        """The client gets both calls and a text without tags, and the model is asked once."""
+        body, close = qwen_call()
+        text = "ok</think>I look.<tool_call>\n" + body + close + "\n" + body.replace("Paris", "Rome") + close + "<|im_end|>"
+        finish = {"chat": "tool_calls", "anthropic": "tool_use", "responses": "completed:"}
+        for name, api, stream in itertools.product(("qwen4", "nemotronh"), finish, (True, False)):
+            with self.subTest(model=name, api=api, stream=stream), contextlib.redirect_stdout(io.StringIO()):
+                answer, got, end, _ = reply(name, api, stream, text, 3000, after=["SECOND TRY<|im_end|>"])
+                self.assertEqual((answer.strip(), [json.loads(a)["city"] for a, _ in got], end), ("I look.", ["Paris", "Rome"], finish[api]))
 
     def test_an_answer_behind_a_call_the_thinking_broke_off(self):
         """All three APIs, streamed and whole: no call, and a finish that asks for none."""
