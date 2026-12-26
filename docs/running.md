@@ -424,13 +424,15 @@ curl -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8080/v
 # {"status": "ok", "conversations": 3, "ram_mib": 120, "disk_conversations": 2, "disk_mib": 900, "models": [...]}
 ```
 
-Nothing is written to disk on the way. The engine empties the cache between requests, so a request in flight is not touched and
-runs to its end first (between two batch windows when slots decode): the call waits for it. A conversation that left the cache is
-read again by the turn that would have resumed it. What the cache does not hold stays: a slot's own conversation, kept in VRAM for its
-next turn, and the checkpoints of the live conversation. Files of other settings in the same `--conversation-cache-dir` stay too.
-Servers of one model may share the folder: each resumes what the others stored there.
-`409` says the model is not loaded or asleep, or has no cache; `503` that the engine cannot be asked and `504` that it did not answer in
-time (it then clears when it reaches the command).
+Nothing is written to disk on the way. The engine empties the cache between requests, so a request in flight is not touched and runs
+to its end first (between two batch windows when slots decode). The call waits up to 10 seconds for it. While a long prompt is being
+read, or a long reply runs alone, that is not enough: the answer is then `202` with `"status": "queued"`, for the whole and for each
+model that is still busy, the totals count only the models that are done, and the cache is emptied as soon as the read or the reply
+has ended (not if the engine is ended before that). To be sure, call it again: `200` with `"status": "ok"` means that it is empty
+now. A conversation that left the cache is read again by the turn that would have resumed it. What the cache does not hold stays: a
+slot's own conversation, kept in VRAM for its next turn, and the checkpoints of the live conversation. Files of other settings in
+the same `--conversation-cache-dir` stay too. Servers of one model may share the folder: each resumes what the others stored there.
+`409` says the model is not loaded or asleep, or has no cache; `503` that the engine cannot be asked.
 
 ## Memory floors
 

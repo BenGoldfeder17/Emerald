@@ -6,6 +6,7 @@ import time
 
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
+from serve.engine.beat import Beat
 from serve.engine.errors import EngineDied, EngineError
 from serve.engine.media_file import MEDIA_NEEDED, MediaFile
 from serve.prompt import PromptText
@@ -19,11 +20,11 @@ class EngineSolo:
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
                  pin_session=False, stamps=None):
-        """Yield token ids, and None as a 10 s heartbeat while the engine is quiet. An early-leaving consumer or
+        """Yield token ids, and None as a heartbeat once the client has heard nothing for 10 s. An early-leaving consumer or
         `cancel` makes the engine STOP. `stop_soon` (an Event), once set, makes it STOP too, but the tokens of the
         windows already under way still come and the generator ends at the DONE: the engine holds exactly the prompt
         and every token yielded but the last, so a next request that extends them reads only its new tokens.
-        `stamps` (a dict): the request's `admitted` time (time.time()) is set in it when the engine first starts reading
+        `stamps` (a dict): the request's own Beat, which counts those 10 s over all its waits, and its `admitted` time (time.time()) is set in it when the engine first starts reading
         its prompt, and taken back should the KV pool send it back to wait; a later pass keeps the first one."""
         self.net_read = None
         if isinstance(embeddings, MediaFile):
@@ -132,7 +133,7 @@ class EngineSolo:
             stamps.setdefault("admitted", time.time())
         done = False
         clock = ProgressDeadline(self.silence_s, len(ids))
-        beat = time.monotonic()
+        beat = Beat.of(stamps)
         soft_sent = False
         lp = None                                         # the P line of the next T line (logprobs)
         detach_cancel = _attach_wake(cancel, lines)
@@ -169,8 +170,7 @@ class EngineSolo:
                         return
                     if clock.expired(time.monotonic()):
                         continue                          # enforce the expired deadline before another heartbeat
-                    if time.monotonic() - beat >= 10.0:
-                        beat = time.monotonic()
+                    if beat.due(time.monotonic()):
                         yield None                        # 10 s heartbeat
                     continue
                 if line is _WAKE:
@@ -178,7 +178,6 @@ class EngineSolo:
                 if line is None:
                     done = True
                     raise self._died()
-                beat = time.monotonic()                   # transport liveness for the heartbeat
                 if line.startswith("P "):
                     lp = logprob_line(line.split()[1:])
                     continue
@@ -191,6 +190,7 @@ class EngineSolo:
                     t = int(line[2:])
                     if tcap is not None:
                         tcap.note(t)
+                    beat.heard(time.monotonic())
                     yield logprob_token(t, lp)
                     lp = None
                 elif line.startswith("PT ") and text is not None:   # the engine tokenized the text
@@ -198,6 +198,7 @@ class EngineSolo:
                     if len(f) >= 3 and f[1].isdigit() and f[2].lstrip("-").isdigit():
                         text.set_counted(int(f[1]), int(f[2]), self.max_context)
                         clock.pt(int(f[1]), int(f[2]))
+                    beat.heard(time.monotonic())
                     yield None
                 elif line.startswith("PP "):
                     f = line.split()
@@ -207,7 +208,8 @@ class EngineSolo:
                         clock.pp(f[1], self.prefill_tok_s_mean or 0.0)
                     if cancel.is_set():
                         return
-                    yield None                            # PP lines reset the 10 s wait, so heartbeat here
+                    beat.heard(time.monotonic())
+                    yield None
                 elif line.startswith("PL "):              # live progress inside a chunk: only the display moves
                     self._note_live(line)
                     f = line.split()
@@ -215,6 +217,7 @@ class EngineSolo:
                         clock.live(f[1], f[2])
                     if cancel.is_set():
                         return
+                    beat.heard(time.monotonic())
                     yield None
                 elif line.startswith("RESUME "):          # reused tokens: the first chunk starts after them
                     self._note_resume(line)

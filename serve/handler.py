@@ -14,6 +14,7 @@ from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import ROOT
 from serve.api.documents import sources as document_sources
+from serve.engine.beat import Beat
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
 from serve.security import (frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
@@ -172,6 +173,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         cancel = None                                       # set when the client left
         turn = None                                         # this request's router turn
         sse_open = False                                    # the stream's headers went out
+        beat = sent = None                                  # Beats: the one all waits of this request share, and what went out
         live = None                                         # this request's entry in router.live (answer now)
 
         # a request's session identity, the headers a load balancer names its flows by (tinyllb's order), then the
@@ -274,20 +276,32 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self.turn = router.join(self.svc, generation=live is not None, session=live.session if live else None,
                                     prefix=prefix, forced=forced)
             if not router.wait(self.turn, 0):
-                cancel, beat = self._client_cancel(), time.monotonic()
+                cancel, beat = self._client_cancel(), self.beat or Beat()
                 while not router.wait(self.turn, router.poll_s(self.turn, TURN_POLL_S)):
                     if cancel.is_set():
                         raise ClientGone
                     router.check_timeout(self.turn)
-                    if stream and time.monotonic() - beat >= QUEUE_BEAT_S:
-                        beat = time.monotonic()
+                    if stream and beat.due(time.monotonic(), QUEUE_BEAT_S):
                         try:
-                            self._sse()
-                            self.wfile.write(b": keep-alive\n\n")
-                            self.wfile.flush()
+                            self._keep_alive()
                         except OSError:
                             raise ClientGone from None
             self.svc = on_replica(self.svc, self.turn.replica)
+
+        def _keep_alive(self) -> None:
+            """A keep-alive now, before the reply; the stream's headers go out with the first."""
+            self.sent = Beat()
+            self._sse()
+            self.wfile.write(b": keep-alive\n\n")
+            self.wfile.flush()
+
+        def _held_beat(self, req):
+            """What `primed` calls at a keep-alive it holds back (None: this reply is no stream). A client that heard nothing for
+            QUEUE_BEAT_S gets one all the same, as while it waited for its turn; an error found later is then the stream's."""
+            def waiting():
+                if self.sent is None or self.sent.due(time.monotonic(), QUEUE_BEAT_S):
+                    self._keep_alive()
+            return waiting if req.get("stream") else None
 
         def _split_page(self, origin) -> bool:
             """On the API listener of split ports: `origin` is this server's own page, on the web port."""
@@ -742,9 +756,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return
                 if path == "/v1/cache/clear":                # empty the conversation cache's RAM and disk tiers
                     try:
-                        self._json(200, router.clear_cache())
-                    except TimeoutError as e:
-                        self._json(504, {"error": {"type": "server_error", "message": str(e)}})
+                        out = router.clear_cache()
+                        self._json(202 if out["status"] == "queued" else 200, out)
                     except EngineDied as e:
                         self._json(503, {"error": {"type": "server_error", "message": str(e)}})
                     except ValueError as e:
@@ -776,6 +789,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.path = path
                 self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
+                self.beat = self.svc.request_ctx.beat = Beat()   # the waits from here to the reply share it
+                self.sent = Beat(self.beat.at)
                 with document_sources(self._image_access()):   # a document by URL or path follows the image rules
                     if path == "/v1/responses":
                         self._responses(req)

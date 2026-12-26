@@ -322,8 +322,8 @@ void TableLoan::ease() {
     if (held_bytes() == 0) return;
     if (ops_.free_bytes() < o_.least) {
         if (const uint64_t gave = retire(o_.least + o_.slack); gave > 0)
-            basalt::log::info("basalt ple", "the n-gram table gave %.2f GiB of GPU memory back: other programs or late allocations took "
-                              "what was left free", gib(gave));
+            basalt::log::info("basalt ple", "the n-gram table gave %.2f GiB of GPU memory back: what was left free was used, "
+                              "by other programs or by this engine's own reads", gib(gave));
     }
     const uint64_t left = ops_.host_free();
     // a page file Windows makes larger serves the others as well, and the table stays

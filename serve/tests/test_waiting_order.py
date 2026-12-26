@@ -252,6 +252,58 @@ class WhatTheServerKnows(unittest.TestCase):
         self.assertTrue(self.saved(book, b, {"parked": 1, "evictions": 0}))
         self.assertFalse(self.saved(book, b, {"parked": 1, "evictions": 1}))
 
+    def test_a_cleared_cache_holds_nothing(self):
+        """`cleared` counts the engine's CACHE lines: what had left its slot by then is read again, what a slot holds stays."""
+        line = {"parked": 0, "disk_files": 3, "disk_evicted": 2, "disk_written": 1}
+        for args in (DISK, RAM):
+            for first in (None, line):                      # also when the engine had said nothing of its cache yet
+                with self.subTest(args=args, first=first):
+                    book = self.Book(args)
+                    gone, moved, kept, running, new = (self.text((c * 30000, None)) for c in "abcde")
+                    n = self.read(book, 0, gone, cache=first)
+                    self.read(book, 0, moved, held=n, cache=first)
+                    self.read(book, 1, kept, cache=first)
+                    book.start(2, running, n, cache=first)
+                    held, busy = [0, n, 0], [False, False, True]    # the engine moved slot 0's conversation to the cache
+                    left = lambda chat, cache: book.to_read(chat, n, held, busy, cache)
+                    self.assertTrue(all(left(c, first) < n / 8 for c in (gone, moved, kept)))
+                    now = {**(first or {}), "cleared": 1}
+                    self.assertEqual([left(gone, now), left(moved, now), left(kept, now)], [n, n, 1])
+                    book.done(2)                                    # it was read while the cache was cleared
+                    held[2], busy[2] = n, False
+                    self.assertEqual(left(running, now), 1)
+                    self.read(book, 1, new, held=n, cache=now)      # what leaves a slot from now on is saved again
+                    self.assertLess(left(kept, now), n / 8)
+                    self.assertEqual(left(gone, now), n)
+
+    def test_the_line_before_the_next_look_can_be_a_start(self):
+        book, a, b = self.Book(RAM), self.text(("a" * 30000, None)), self.text(("b" * 30000, None))
+        n = self.read(book, 0, a, cache={})
+        self.read(book, 1, b, cache={"cleared": 1})
+        self.assertEqual(book.to_read(a, n, [0, n], [False, False], {"cleared": 1}), n)
+
+    def test_the_size_of_a_saved_conversation(self):
+        """MiB of the engines' own lines "the outgoing conversation of N tokens went to RAM (M MiB)" on the presets' settings."""
+        q4, muse, m5, c3 = (["--kv", kv, "--conversation-cache-mib", "1"] for kv in ("int8", "int8", "fp8", "fp16"))
+        for arch, args, tokens, mib in (
+                ("qwen4exp", q4, 11059, 377), ("qwen4exp", q4, 36055, 660), ("qwen4exp", q4, 131502, 1740),
+                ("qwen4exp", ["--kv", "nvfp4"], 193539, 1427), ("qwen4exp", ["--kv", "nvfp4"], 949412, 6571),
+                ("museglimmer", muse, 8426, 223), ("museglimmer", muse, 69471, 635),
+                ("mistral5", m5, 16865, 226), ("mistral5", m5, 58692, 488),
+                ("nemotronh", c3, 8929, 243), ("nemotronh", c3, 60538, 642)):
+            with self.subTest(arch, tokens=tokens):
+                self.assertAlmostEqual(self.Book(args, arch).size(tokens) / 2 ** 20 / mib, 1.0, delta=0.2)
+        self.assertEqual(self.Book([], None).size(1000), 1000 << 14)            # a model nobody measured
+
+    def test_whether_a_cache_can_take_a_conversation(self):
+        """The figure of one chat of 11,000 tokens, 34 KiB a token, would call a chat of 250,000 tokens too large for 8 GiB."""
+        shipped = ["--kv", "int8", "--conversation-cache-mib", "2048", "--conversation-cache-disk-mib", "8192"]
+        self.assertEqual(self.Book(shipped, "qwen4exp").tier(262144), "disk_evicted")
+        small = ["--kv", "int8", "--conversation-cache-mib", "300", "--conversation-cache-disk-mib", "300"]
+        self.assertIsNone(self.Book(small, "qwen4exp").tier(11059))             # 377 MiB; 16 KiB a token said 173
+        long = ["--kv", "int8", "--conversation-cache-disk-mib", "8192"]
+        self.assertEqual(self.Book(long, "museglimmer").tier(1000000), "disk_evicted")      # 6.6 GiB, not 15
+
     def test_the_pass_after_the_thinking_limit_keeps_the_conversation(self):
         """The wrap-up pass sends ids, the next turn is text again."""
         book, first = self.Book(), self.text(("x" * 9000, None))

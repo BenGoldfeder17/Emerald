@@ -230,7 +230,7 @@ class RawRoutes:
                    "usage": {"prompt_tokens": d["prompt_tokens"], "completion_tokens": d["completion_tokens"],
                              "total_tokens": d["prompt_tokens"] + d["completion_tokens"]}}
             return self._json(200, out)
-        stream_gen = primed(pieces(), prompt_text)
+        stream_gen = primed(pieces(), prompt_text, self._held_beat(req))
         self._sse()
         head = prompt if echo else ""                  # with echo the prompt leads the stream and the suffix closes it
         tail = suffix if echo and suffix else ""
@@ -395,7 +395,7 @@ class RawRoutes:
         stream_gen = primed(
             self.svc.run_raw(prompt_text, max_new, sampling, cancel,
                              session=self._session_id(req), live=self.live, pin_session=self._pin_session()),
-            prompt_text,
+            prompt_text, self._held_beat({"stream": True}),
         )
         self._sse()
         try:

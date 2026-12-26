@@ -170,16 +170,27 @@ def tokens_known(prompt) -> bool:
     return not isinstance(prompt, PromptText) or prompt.n is not None
 
 
-def primed(events, prompt):
+def _is_keep_alive(item) -> bool:
+    """Whether an item of a reply is a keep-alive, as each route writes it (Chat Completions: a chunk with nothing in it)."""
+    if isinstance(item, dict):
+        choice = (item.get("choices") or [{"delta": item}])[0]
+        return not choice["delta"] and choice.get("finish_reason") is None
+    return item in (None, (None, None), ("ping", None))
+
+
+def primed(events, prompt, waiting=None):
     """`events` (a generator) advanced until a text prompt's token count is settled, so an error the count finds (a
     prompt over the context) is raised before a stream's headers go out, as it was when the server counted the
-    tokens. The items read on the way are replayed first. A prompt that is not text needs no wait."""
+    tokens. The items read on the way are replayed first. A prompt that is not text needs no wait.
+    `waiting` is called at each keep-alive held back this way: a stream whose request waits long for its turn sends one."""
     if not isinstance(prompt, PromptText) or tokens_known(prompt):
         return events
     held, later = [], None
     try:
         while not tokens_known(prompt):
             held.append(next(events))
+            if waiting is not None and _is_keep_alive(held[-1]):
+                waiting()
     except StopIteration:
         pass
     except ValueError:

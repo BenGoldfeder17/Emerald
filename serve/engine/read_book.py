@@ -11,14 +11,16 @@ from __future__ import annotations
 import threading
 from array import array
 
-from serve.engine.flags import flag_int
+from serve.engine.flags import flag_int, flag_value
+from serve.models.kv_formats import saved_sizes
 from serve.prompt import PromptText
 
 
 # Bringing a saved conversation back, against reading it: 13,000 tokens took 80 to 160 ms and 193,552 tokens 224 ms on
 # Qwen4 (about 2 s and 30 s to read), 61,602 tokens 1,081 ms at worst. A share on the careful side of most of them.
 SAVED_SHARE = 1 / 16
-SAVED_BYTES = 16 << 10          # a saved token's bytes, checkpoints included: 12 to 20 KiB in the engines' logs
+SAVED_STATES = 4                # three or four in most chats, nine at most
+SAVED_BYTES = 16 << 10          # a token of a model or format that `saved_sizes` does not know, checkpoints included
 DISK_MIN_TOKENS = 8192          # the disk cache's own floor for most models (--conversation-cache-disk-min-tokens)
 RAM, DISK = "evictions", "disk_evicted"     # each tier's count of evictions in the engine's CONV line
 
@@ -85,7 +87,7 @@ class ReadBook:
     CHATS = 32                  # conversations out of their slot that the book remembers
     CHARS = 24 << 20            # and the length of their keys together
 
-    def __init__(self, args=()):
+    def __init__(self, args=(), arch: str | None = None):
         self.lock = threading.Lock()
         self.slots: dict[int, Chat] = {}
         self.left: list[Chat] = []              # out of their slot, the one that left first ahead
@@ -94,10 +96,16 @@ class ReadBook:
         low = flag_int(args, "--conversation-cache-disk-min-tokens")
         self.disk_min = DISK_MIN_TOKENS if low is None or low < 0 else low
         self.found: int | None = None           # what the disk cache held when the engine started; None: not known yet
+        self.cleared, self.moved = 0, False     # the times the cache was emptied, and whether a slot's chat may be gone with it
+        self.state_bytes, self.token_bytes = saved_sizes(arch, flag_value(args, "--kv")) or (0, SAVED_BYTES)
+
+    def size(self, tokens: int) -> int:
+        """About the bytes a conversation of `tokens` tokens takes in a cache."""
+        return SAVED_STATES * self.state_bytes + tokens * self.token_bytes if tokens > 0 else 0
 
     def tier(self, tokens: int) -> str | None:
         """The cache that takes a conversation of `tokens` tokens when its slot is given up; None: it is lost."""
-        size = tokens * SAVED_BYTES
+        size = self.size(tokens)
         if self.disk_min <= tokens and 0 < size <= self.disk:
             return DISK
         return RAM if 0 < size <= self.ram else None
@@ -111,6 +119,9 @@ class ReadBook:
         counts begin at 0 and whose first line comes only with the first conversation that leaves a slot."""
         if self.found is None and "disk_files" in cache:
             self.found = max(0, cache["disk_files"] + cache.get(DISK, 0) - cache.get("disk_written", 0))
+        if cache.get("cleared", 0) != self.cleared:         # what was in the caches is gone, also what came before the start
+            self.cleared, self.moved, self.found = cache.get("cleared", 0), True, 0
+            self.left.clear()
 
     def _leave(self, chat: Chat, held: int, cache: dict) -> None:
         """`chat` leaves its slot with `held` tokens. Its cache evicts the conversation used longest ago, so all that it
@@ -141,6 +152,10 @@ class ReadBook:
         key, best, cache = prompt_key(prompt), 0.0, cache or {}
         with self.lock:
             self._look(cache)
+            if self.moved:                      # an idle slot that holds nothing: its conversation was in the cache as well
+                self.moved = False
+                for slot in [s for s in self.slots if s < len(held) and not busy[s] and held[s] == 0]:
+                    del self.slots[slot]
             for slot, chat in self.slots.items():
                 idle = slot < len(held) and not busy[slot]
                 got = min(chat.covers(key, held[slot] if idle else 0), n - 1)

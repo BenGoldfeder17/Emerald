@@ -237,11 +237,35 @@ class Control(CoResident):
             self.assertEqual(status, 200)
             clear.assert_called_once_with()
             self.assertEqual(out["conversations"], 2)
-            clear.side_effect = TimeoutError("late")
-            self.assertEqual(self.control("/v1/cache/clear")[0], 504)
+            clear.return_value = {"status": "queued"}
+            self.assertEqual(self.control("/v1/cache/clear")[0], 202)
         finally:
             self.engines["B"].gate.set()
             t.join(10)
+
+    def test_cache_clear_asks_the_loaded_models_at_the_same_time(self):
+        """Each may take ten seconds to say that it still reads: one after the other they would outlast the client."""
+        self.chat("A")
+        self.chat("B")
+        both = threading.Barrier(2)
+
+        def clear(out):
+            both.wait(5)
+            return out
+
+        self.engines["A"].clear_cache = lambda: clear({"status": "queued"})
+        self.engines["B"].clear_cache = lambda: clear({"conversations": 2, "disk_mib": 7})
+        status, out = self.control("/v1/cache/clear")
+        self.assertEqual((status, out["status"], out["conversations"], out["disk_mib"]), (202, "queued", 2, 7))
+        self.assertEqual({r["model"]: r["status"] for r in out["models"]}, {"A": "queued", "B": "ok"})
+
+        def refuse():
+            raise ValueError("the engine refused")
+
+        self.engines["A"].clear_cache, self.engines["B"].clear_cache = refuse, lambda: {"conversations": 1}
+        status, out = self.control("/v1/cache/clear")
+        self.assertEqual((status, out["status"], out["conversations"]), (200, "ok", 1))
+        self.assertEqual({r["model"]: r.get("error") for r in out["models"]}, {"A": "the engine refused", "B": None})
 
     def test_vram_applies_to_every_loaded_model(self):
         self.chat("A")

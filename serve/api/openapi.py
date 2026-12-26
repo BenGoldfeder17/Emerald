@@ -384,7 +384,12 @@ def _paths() -> dict:
                                                  "content": {"application/json": {"schema": _ref("PauseRequest")}}}})},
         "/v1/vram": {"post": post("Control", "setVramReserve", "resize the VRAM reserve", "ControlRequest")},
         "/v1/trace": {"post": post("Control", "traceDump", "write the flight recorder's dump", "ControlRequest")},
-        "/v1/cache/clear": {"post": post("Control", "clearCache", "empty the conversation cache", "ControlRequest")},
+        "/v1/cache/clear": {"post": post(
+            "Control", "clearCache", "empty the conversation cache", "ControlRequest",
+            {"responses": {"200": {"description": "the caches are empty: the totals and each model's figures"},
+                           "202": {"description": "`\"status\": \"queued\"`: an engine still reads a prompt or writes a "
+                                                  "reply and empties its cache when that has ended"},
+                           "400": _err(), "401": _err(), "409": _err(), "503": _err()}})},
         "/v1/answer_now": {"post": post("Control", "answerNow", "end a running reply's thinking and answer",
                                         "ControlRequest")},
         "/api/v1/generate": {"post": post("Compat", "koboldGenerate", "llama.cpp's generate", "KoboldRequest")},

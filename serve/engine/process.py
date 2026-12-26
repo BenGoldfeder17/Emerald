@@ -320,9 +320,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
         self.prefill_tok_s_mean = None
 
     def __init__(self, engine_bin: str, args: list[str], cwd: str | None = None, log: str | None = None,
-                 env: dict | None = None, lazy: bool = False):
+                 env: dict | None = None, lazy: bool = False, arch: str | None = None):
         self.spawn = (engine_bin, list(args), cwd, log, env)   # to start it again
         self.model_path = flag_value(args, "--model") or ""
+        self.arch = arch                            # the model file's architecture, when the server knows it
         self.quit_s = QUIT_DISK_S if (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" else QUIT_S
         self.log_path = log
 
@@ -338,7 +339,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
         self.ctl_epoch = 0                          # times ctl was taken
         self.ctl = threading.Lock()                 # one admission or solo request at a time
         self.admission = AdmissionQueue()           # requests waiting for a free slot
-        self.read_book = ReadBook(args)             # what the slots and the conversation cache hold, as the server knows it
+        self.read_book = ReadBook(args, self.arch)             # what the slots and the conversation cache hold, as the server knows it
         self.prompt_lock = threading.Lock()         # one held prompt asked at a time: its answers come in order
         self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
         self.cache_lock = threading.Lock()          # one CACHE CLEAR at a time, across a restart
@@ -516,7 +517,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
         self.slot_used = [0.0] * self.batch
         self.slot_epoch = [0] * self.batch
         self.slot_cancelled = [False] * self.batch
-        self.read_book = ReadBook(args)
+        self.read_book = ReadBook(args, self.arch)
         # session identity (a load-balancer header) -> the slots its conversations run in, one owner per slot: a
         # conversation stays in the slot where its K/V sits, so its next turn continues it instead of being admitted
         # wherever and copied in.  A session may hold several slots: parallel agents of one session (a subagent

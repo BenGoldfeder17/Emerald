@@ -6,6 +6,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from serve.engine.beat import BEAT_S, Beat
 from serve.engine.errors import EngineDied, EngineError
 from serve.prompt import ADAPTER_KEY, REPLY_KEY
 
@@ -43,10 +44,11 @@ def prefix_key(sampling, embeddings, session, pin_session):
 class EnginePrefixes:
     """Prompt matching stays in the engine; followers own neither control lines nor an admission ticket."""
 
-    PREFIX_BEAT_S = 10.0
+    PREFIX_BEAT_S = BEAT_S
 
-    def _reserve_prompt(self, cancel, permit=None):
+    def _reserve_prompt(self, cancel, permit=None, beat=None):
         """Bound live handles to the engine's held-prompt table, including requests waiting on a prefix."""
+        beat = Beat() if beat is None else beat
         permit = object() if permit is None else permit
         entry = permit
         with self.slot_cv:
@@ -64,7 +66,7 @@ class EnginePrefixes:
         callbacks = hasattr(cancel, "add_callback")
         if callbacks:
             cancel.add_callback(wake)
-        beat, ping = time.monotonic(), True
+        ping = True         # does not count as sent: the server can hold it back until the prompt is counted (primed)
         try:
             while True:
                 with self.slot_cv:
@@ -80,8 +82,8 @@ class EnginePrefixes:
                         permits[permit] = self.gen
                         return permit
                     self.slot_cv.wait(timeout=0.5 if not ping else 0)
-                if ping or time.monotonic() - beat >= self.PREFIX_BEAT_S:
-                    beat, ping = time.monotonic(), False
+                if beat.due(time.monotonic(), self.PREFIX_BEAT_S) or ping:
+                    ping = False
                     yield None
         finally:
             if callbacks:
@@ -171,11 +173,11 @@ class EnginePrefixes:
                    min(f.size - 1, flight.size - 1, flight.heads.get(f.handle, 0)) > ready for f in peers)
 
     def _take_prefix_control(self, cancel, size, held, ids, embeddings, sampling, session, pin_session,
-                             after_epoch=None, on_restart=None):
+                             after_epoch=None, on_restart=None, beat=None):
         """Re-elect on a fresh engine before reserving a slot or entering the admission queue."""
         while True:
             turn = after_epoch if held["gen"] == self.gen else None
-            if not (yield from self._take_control(cancel, size, after_epoch=turn)):
+            if not (yield from self._take_control(cancel, size, after_epoch=turn, beat=beat)):
                 return False
             if held["gen"] == self.gen and not getattr(self, "starting", False):
                 return True
@@ -184,7 +186,7 @@ class EnginePrefixes:
             self._release_control()
             self._prefix_release(held)
             permit = held.get("permit")
-            if permit is not None and not (yield from self._reserve_prompt(cancel, permit)):
+            if permit is not None and not (yield from self._reserve_prompt(cancel, permit, beat)):
                 return False
             expected_gen = self.prompt_permits[permit] if permit is not None else None
             current, _ = self._begin_prefix(ids, embeddings, sampling, session, pin_session, expected_gen=expected_gen)
@@ -192,10 +194,11 @@ class EnginePrefixes:
             held.update(current)
             if permit is not None:
                 held["permit"] = permit
-            if not (yield from self._wait_prefix(held.get("flight"), cancel)):
+            if not (yield from self._wait_prefix(held.get("flight"), cancel, beat)):
                 return False
 
-    def _wait_prefix(self, flight, cancel):
+    def _wait_prefix(self, flight, cancel, beat=None):
+        beat = Beat() if beat is None else beat
         with self.slot_cv:
             if cancel.is_set():
                 return False
@@ -211,8 +214,8 @@ class EnginePrefixes:
         callbacks = hasattr(cancel, "add_callback")
         if callbacks:
             cancel.add_callback(wake)
-        beat = time.monotonic()
         try:
+            beat.heard(time.monotonic())
             yield None
             while True:
                 with self.slot_cv:
@@ -223,8 +226,7 @@ class EnginePrefixes:
                     if not self.alive() and not getattr(self, "starting", False):
                         raise EngineDied("the engine stopped while this request waited; it was not sent")
                     self.slot_cv.wait(timeout=0.5)
-                if time.monotonic() - beat >= self.PREFIX_BEAT_S:
-                    beat = time.monotonic()
+                if beat.due(time.monotonic(), self.PREFIX_BEAT_S):
                     yield None
         finally:
             if callbacks:

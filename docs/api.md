@@ -16,6 +16,12 @@ check that both pages still render.
 - Without an API key, `/status` and the page's log, request monitor and settings answer only the computer the server runs on, and
   `/props` leaves out `model_path` for other devices; the controls answer every device
   ([who sees what](console.md#who-sees-what-without-an-api-key)).
+- `POST /v1/cache/clear` answers `200` once the caches are empty and `202` with `"status": "queued"` when the engine is busy with a
+  long read or reply: they are emptied when it has ended ([emptying the conversation
+  cache](running.md#emptying-the-conversation-cache-post-v1cacheclear)).
+- A streamed request hears from the server at least about every 10 seconds while it waits: for its turn, a free place, memory or the
+  read of its prompt, however many of these waits follow each other. Loading a model and reading its pictures are not among them.
+  The same holds while the model writes a call that `/v1/responses` sends in one piece at its end (`custom` tools, `tool_search`).
 - On `/v1/responses`, replayed `compaction` or `context_compaction` snapshots leave one
   `[Compacted context unavailable]` notice in the system prompt. Send readable conversation items too.
   A snapshot alone returns HTTP 400.

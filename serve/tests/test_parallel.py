@@ -171,7 +171,7 @@ class GiveWayCancel(unittest.TestCase):
         e._hold_prompt = lambda ids, emb, expected_gen=None: (1, len(ids), e.gen)
         e._meet = lambda handle, born: ([0, 0], set())
 
-        def take_control(cancel, prompt_size, after_epoch=None):
+        def take_control(cancel, prompt_size, after_epoch=None, beat=None):
             e.ctl.acquire()
             if False:
                 yield None

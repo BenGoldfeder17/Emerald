@@ -7,6 +7,7 @@ import time
 from functools import cached_property
 
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
+from serve.engine.beat import Beat
 from serve.engine.errors import EngineDied
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
 from serve.engine.think_cap import THINK_CAP_KEY
@@ -39,7 +40,9 @@ class EngineBatch:
         self._reset_read()
         self._reset_windows()
         self._auxtl.tokens, self._auxtl.ms = 0, 0.0
-        permit = yield from self._reserve_prompt(cancel)
+        stamps = {} if stamps is None else stamps
+        beat = Beat.of(stamps)              # one for all the waits of the request
+        permit = yield from self._reserve_prompt(cancel, beat=beat)
         if permit is None:
             return
         held = None
@@ -55,8 +58,9 @@ class EngineBatch:
                     held.update(aux=aux["handle"], aux_gen=aux["gen"])
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
                 max_new = ids.settle(n, int(max_new), self.max_context)
+                beat.heard(time.monotonic())
                 yield None
-            if not (yield from self._wait_prefix(held.get("flight"), cancel)):
+            if not (yield from self._wait_prefix(held.get("flight"), cancel, beat)):
                 return
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session, stamps=stamps)
@@ -91,6 +95,7 @@ class EngineBatch:
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, stamps=None):
+        beat = Beat.of(stamps)
         keys = self.sampling_keys(sampling or {})
         if isinstance(ids, PromptText) and ids.clip:
             keys += " clip=1"
@@ -234,7 +239,7 @@ class EngineBatch:
         def take_control(after_epoch=None):
             return (yield from self._take_prefix_control(cancel, to_read(), held, ids, embeddings, sampling,
                                                          session, pin_session, after_epoch=after_epoch,
-                                                         on_restart=restarted))
+                                                         on_restart=restarted, beat=beat))
 
         todo = to_read()
         ok = yield from take_control()
@@ -305,7 +310,7 @@ class EngineBatch:
                             return (self.waiting > 0 or getattr(self, "prefix_waiting", 0) > 0
                                     or getattr(self, "prompt_waiting", 0) > 0)
                     for x in self._control(cancel, token, stop_when=others, stop_soon=stop_soon,
-                                           prompt_len=size()):
+                                           prompt_len=size(), beat=beat):
                         if pending:
                             sync_resume(run0)
                         while pending:
@@ -362,7 +367,6 @@ class EngineBatch:
                         self._carry_run(carry, first, last0, False)
                         extra = list(out)                   # continues in a batch slot
                 ticket = None
-                beat = time.monotonic()
                 try:
                     while True:
                         if slot is None:
@@ -413,15 +417,14 @@ class EngineBatch:
                                         self.ctl.release()
                                         holding = False
                                         self.slot_cv.notify_all()
-                                    self.slot_cv.wait(timeout=max(0.0, beat + 10.0 - time.monotonic()))
+                                    self.slot_cv.wait(timeout=beat.left(time.monotonic()))
                                     if cancel.is_set():
                                         return
-                                    if time.monotonic() - beat >= 10.0:
+                                    if beat.due(time.monotonic()):
                                         quiet = True
                                         break
                             if quiet:       # every slot can stay busy for minutes: tell the client, without the lock
                                 still_coming()
-                                beat = time.monotonic()
                                 yield None
                                 continue
                             if refresh:
@@ -509,7 +512,7 @@ class EngineBatch:
                                     self._shorter_waiting(reading_left())):
                                 self._send(f"BYIELD {slot}")
                                 asked = True
-                        for x in self._control(cancel, token, idle=ask_yield, prompt_len=size()):
+                        for x in self._control(cancel, token, idle=ask_yield, prompt_len=size(), beat=beat):
                             if pending:
                                 sync_resume(admit0)
                             while pending:
@@ -536,15 +539,13 @@ class EngineBatch:
                             slot, slot_gen = None, None
                             self._release_control()
                             holding = False
-                            beat = time.monotonic()
                             while not cancel.is_set():
                                 with self.slot_cv:
                                     if self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
                                         break
                                     self.slot_cv.wait(timeout=1.0)
-                                if time.monotonic() - beat >= 10.0:
+                                if beat.due(time.monotonic()):
                                     still_coming()
-                                    beat = time.monotonic()
                                     yield None
                             if cancel.is_set():
                                 return
@@ -597,7 +598,6 @@ class EngineBatch:
                 target = run.proc, run.wlock
                 clock = ProgressDeadline(self.silence_s)
                 pump = ProgressPump(run.slot_q[slot], clock, lambda: run.batch_progress)
-                beat = time.monotonic()
                 while True:
                     if not stop_sent and not going_solo and stop_soon is not None and stop_soon.is_set():
                         self._send(f"BSTOP {slot}", target=target)             # the windows under way still come, then BDONE
@@ -613,11 +613,9 @@ class EngineBatch:
                         if cancel.is_set() and not stop_sent:
                             self._send(f"BSTOP {slot}", target=target)
                             stop_sent = True
-                        if time.monotonic() - beat >= 10.0:
-                            beat = time.monotonic()
+                        if beat.due(time.monotonic()):
                             yield None
                         continue
-                    beat = time.monotonic()
                     pump.note_line()
                     if line is None:
                         phase = "none"
@@ -641,9 +639,12 @@ class EngineBatch:
                                     self._send(f"BSTOP {slot}", target=target)
                                     stop_sent = True
                                 continue
+                            beat.heard(time.monotonic())
                             yield t
                             if self._run is not run:      # a client may pause partway through a window
                                 raise EngineDied("the engine restarted during the request")
+                        if not tokens and beat.due(time.monotonic()):
+                            yield None
                         if not going_solo and not stop_sent and not cancel.is_set() and not thought_out() and \
                                 self._may_go_solo(cap_limit - len(out), solo_again, embeddings):
                             self._send(f"BSTOP {slot}", target=target)         # alone now: continue solo

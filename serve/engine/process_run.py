@@ -121,6 +121,8 @@ class EngineRun:
                     trace_q.put(line)
                     continue
                 if line.startswith("CACHE "):               # the answer to CACHE CLEAR; never a reply line
+                    if not line.startswith("CACHE ERR"):    # counted here: the caller may have stopped waiting
+                        self.conversation = {**self.conversation, "cleared": self.conversation.get("cleared", 0) + 1}
                     cache_q.put(line)
                     continue
                 if line.startswith(FATAL_PREFIXES):         # before batch routing

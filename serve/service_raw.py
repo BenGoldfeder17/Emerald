@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Iterator
 
+from serve.engine.beat import Beat
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.prompt import PromptText
 from serve.util.text import Detokenizer, StopMatcher, stop_strings
@@ -44,7 +45,8 @@ class ServiceRaw:
         path = getattr(self.request_ctx, "path", None) or "/v1/completions"
         arrived = getattr(self.request_ctx, "arrived", None) or time.time()
         params = inspect.signature(self.engine.generate).parameters
-        stamps, takes_stamps = {}, "stamps" in params
+        beat = getattr(self.request_ctx, "beat", None) or Beat()
+        stamps, takes_stamps = {Beat.KEY: beat}, "stamps" in params
         kv_refused = None
         emb = getattr(self.embeddings, "path", None)
         with self.status_lock:
@@ -54,7 +56,7 @@ class ServiceRaw:
                                               "prompt_tokens": len(ids), "started": time.time()}
         try:
             try:
-                open_gate = yield from self._vram_gate(cancel)
+                open_gate = yield from self._vram_gate(cancel, beat)
             except BaseException:
                 with self.status_lock:
                     self.status["queued"] -= 1
@@ -72,12 +74,12 @@ class ServiceRaw:
                 got = False
                 try:
                     while not got and not cancel.is_set():
-                        got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
+                        got = self.fifo.acquire(timeout=beat.left(time.monotonic(), QUEUE_BEAT_S))
                         if got:
                             turn.callback(self.fifo.release)
                         elif cancel.is_set():
                             break
-                        else:
+                        elif beat.due(time.monotonic(), QUEUE_BEAT_S):
                             yield "ping", None
                 except BaseException:
                     with self.status_lock:
@@ -129,7 +131,7 @@ class ServiceRaw:
                         seg = []
                         drained = False
                         try:
-                            last_out = time.monotonic()
+                            last_out = beat.at
                             for t in gen:
                                 if isinstance(ids, PromptText) and ids.max_new:
                                     max_new = ids.max_new
@@ -158,6 +160,8 @@ class ServiceRaw:
                                 elif time.monotonic() - last_out >= KEEPALIVE_S:
                                     last_out = time.monotonic()
                                     yield "ping", None
+                                else:
+                                    beat.heard(last_out)    # the engine wrote a token, but the client got nothing
                                 if st.get("reused") is None:
                                     run_last = getattr(self.engine, "last", None)
                                     if isinstance(run_last, dict) and run_last is not engine_last0 \

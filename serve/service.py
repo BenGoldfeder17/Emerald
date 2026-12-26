@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from typing import Iterator
 
+from serve.engine.beat import Beat
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.engine.think_cap import THINK_CAP_KEY
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
@@ -168,7 +169,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         arrived = getattr(self.request_ctx, "arrived", None) or time.time()
         # when the engine starts reading the prompt; an engine that does not say has no queue of its own, so the
         # request is admitted when the server hands it over
-        stamps, takes_stamps = {}, "stamps" in inspect.signature(self.engine.generate).parameters
+        beat = getattr(self.request_ctx, "beat", None) or Beat()
+        stamps, takes_stamps = {Beat.KEY: beat}, "stamps" in inspect.signature(self.engine.generate).parameters
         kv_refused = None                               # "admit" or "grow": the KV pool had no room for it
         with self.status_lock:
             self.status["queued"] += 1
@@ -178,7 +180,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                               "prompt_tokens": len(ids), "started": time.time()}
         try:
             turn = contextlib.ExitStack()
-            if not (yield from self._wait_turn(cancel, wait_key, turn)):    # cancelled while queued
+            if not (yield from self._wait_turn(cancel, wait_key, turn, beat)):    # cancelled while queued
                 yield "done", {"finish": "cancel", "completion_tokens": 0, "reused": 0, "timings": None,
                                "reasoning_tokens": 0}
                 return
@@ -305,7 +307,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         forced_answer_lead = None       # overrides answer_lead_for(tools) when reopened thinking is closed
                         try:
                             # a held-back tool argument can leave the stream silent for long: ping after a quiet spell
-                            last_out = time.monotonic()
+                            last_out = beat.at      # the client's silence goes on from one pass to the next
                             for t in gen:
                                 if isinstance(ids, PromptText) and ids.n is not None and not pt_settled:
                                     pt_settled = True
@@ -405,13 +407,17 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                         with self.status_lock:
                                             st["reused"] = min(int(run_last["reused"]), len(ids))
                                 last_print = self._progress(last_print, st=st)
+                                given = time.monotonic()
+                                beat.heard(given)
                                 for ev in evs:
                                     yield "event", ev
-                                if evs:
+                                if evs and beat.at >= given:    # else the API sent nothing of them and put the time back
                                     last_out = time.monotonic()
                                 elif time.monotonic() - last_out >= KEEPALIVE_S:
                                     last_out = time.monotonic()
                                     yield "ping", None
+                                else:
+                                    beat.heard(last_out)    # the engine wrote a token, but the client got nothing
                                 if stops is not None and stops.hit is not None:
                                     finish = "stop"         # gen.close() below STOPs the engine
                                     break

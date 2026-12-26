@@ -5,6 +5,7 @@ import queue
 import threading
 import time
 
+from serve.engine.beat import Beat
 from serve.engine.errors import EngineDied, EngineError
 from serve.prompt import PromptText
 from serve.engine.process_lines import request_err
@@ -202,16 +203,16 @@ class EngineSlots:
 
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
-    def _take_control(self, cancel, to_read: int, after_epoch: int | None = None):
+    def _take_control(self, cancel, to_read: int, after_epoch: int | None = None, beat: Beat | None = None):
         """Wait for the control lines, yielding None heartbeats; False when cancelled. `to_read`: the tokens this
         request still has to read. `after_epoch`: this read gave way. Requests with under half as much to read pass it;
-        the others wait for it, so long reads do not take turns (LineOrder)."""
+        the others wait for it, so long reads do not take turns (LineOrder). `beat`: the request's own (Beat)."""
         entry = LineWaiter(max(1, int(to_read)), after_epoch is not None)
 
         with self.slot_cv:
             self.waiting += 1
             self.wait_lens.append(entry)
-        beat = time.monotonic()
+        beat = Beat() if beat is None else beat
         acquired = False
         try:
             while True:
@@ -235,8 +236,7 @@ class EngineSlots:
                         self.slot_cv.wait(timeout=0.5)
                 if cancel.is_set():
                     return False
-                if time.monotonic() - beat >= 10.0:     # heartbeat every 10 s
-                    beat = time.monotonic()
+                if beat.due(time.monotonic()):
                     yield None
         finally:
             with self.slot_cv:

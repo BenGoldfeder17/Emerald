@@ -30,6 +30,7 @@ import collections
 import hashlib
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from serve.engine.errors import (EngineDied, EngineStartError, EngineStuck, GpuBusy, ModelUnavailable, QueueFull,
                                  QueueTimeout, ServerPaused, ServerStarting)
@@ -693,24 +694,23 @@ class Router(RouterTurns, RouterStatus):
 
     def clear_cache(self) -> dict:
         """POST /v1/cache/clear: every loaded model's engine empties its conversation cache. The totals are over the
-        models that answered; `models` has each one's figures, or the reason it did not answer."""
+        models that did; `models` has each one's figures, "queued" while it is still busy, or why it did not."""
         # During a swap the status routes show the incoming model, which may not be loaded yet.
         others = self.loaded_models()
         active = others.pop() if others else self.shown()
-        rows, totals = [], {"conversations": 0, "ram_mib": 0, "disk_conversations": 0, "disk_mib": 0}
-        for svc in (active, *others):
-            for r in self.replicas_for(svc):
-                try:
-                    got = r.clear_cache()
-                except (ValueError, EngineDied, TimeoutError) as e:
-                    if r is active and not others:
-                        raise
-                    rows.append({"model": r.model, "status": "error", "error": short(e)})
-                    continue
-                rows.append({"model": r.model, "status": "ok", **got})
-                for k in totals:
-                    totals[k] += int(got.get(k) or 0)
-        return {"status": "ok", **totals, "models": rows}
+        replicas = [r for svc in (active, *others) for r in self.replicas_for(svc)]
+        def clear(r):
+            try:
+                return {"model": r.model, "status": "ok", **r.clear_cache()}
+            except (ValueError, EngineDied) as e:
+                if r is active and not others:
+                    raise
+                return {"model": r.model, "status": "error", "error": short(e)}
+
+        with ThreadPoolExecutor(len(replicas)) as pool:         # at once: each may take 10 s to say that it is busy
+            rows = list(pool.map(clear, replicas))
+        totals = {k: sum(int(x.get(k) or 0) for x in rows) for k in ("conversations", "ram_mib", "disk_conversations", "disk_mib")}
+        return {"status": "queued" if any(x["status"] == "queued" for x in rows) else "ok", **totals, "models": rows}
 
     def start_telemetry(self) -> None:
         """One hardware sampler over the cards of every model; the speeds are the shown model's."""

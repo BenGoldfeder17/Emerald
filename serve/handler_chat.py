@@ -72,7 +72,7 @@ class ChatRoutes:
         chunks = primed(self.svc.monitor.capture(
             openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
                           session=session, live=self.live, include_usage=include_usage,
-                          pin_session=self._pin_session(), on_taken=commit_date), "openai"), ids)
+                          pin_session=self._pin_session(), on_taken=commit_date), "openai"), ids, self._held_beat(req))
         if not req.get("stream"):
             return self._json(200, openai_collect(chunks))
         self._sse()
@@ -107,15 +107,21 @@ class ChatRoutes:
 
         def events():
             yield from asm.start()
-            done = None
+            done, beat, heard = None, self.beat, time.monotonic()
             with closing(self.svc.run(ids, thinking, tools, max_new, req, cancel, force=force,
                                       session=session, live=self.live,
                                       pin_session=self._pin_session(), on_taken=commit)) as inference:
                 for kind, x in inference:
                     if kind == "ping":
                         yield None
+                        heard = time.monotonic()
                     elif kind == "event":
-                        yield from asm.feed(x)
+                        out = asm.feed(x)
+                        if out:
+                            yield from out
+                            heard = time.monotonic()
+                        else:                            # a custom tool's input goes out whole, at its end
+                            beat.heard(heard)
                     elif kind == "logprobs":
                         asm.logprob(*x)
                     elif kind == "done":
@@ -125,7 +131,7 @@ class ChatRoutes:
 
         generation = events()
         try:
-            items = primed(self.svc.monitor.capture(generation, "responses"), ids)
+            items = primed(self.svc.monitor.capture(generation, "responses"), ids, self._held_beat(req))
         except EngineError:
             raise
         except ValueError as e:                          # too long for the context: found when the engine counted
@@ -306,7 +312,7 @@ class ChatRoutes:
         events = primed(self.svc.monitor.capture(
             anthropic_events(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
                               session=session, live=self.live,
-                              pin_session=self._pin_session(), on_taken=commit_date), "anthropic"), ids)
+                              pin_session=self._pin_session(), on_taken=commit_date), "anthropic"), ids, self._held_beat(req))
         if not req.get("stream"):
             return self._json(200, anthropic_collect(events))
         self._sse()

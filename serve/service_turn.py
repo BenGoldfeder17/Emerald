@@ -1,24 +1,27 @@
 """A request's wait for its turn: the VRAM resize queue and the single-stream FIFO, with keep-alives."""
 from __future__ import annotations
 
+import time
+
 from serve.service_core import QUEUE_BEAT_S
 
 
 class ServiceTurn:
     """Service's queue: where a request waits until the engine is its own."""
 
-    def _vram_gate(self, cancel):
-        """A request waits here while a resize is queued, with keep-alives; False when it was cancelled."""
+    def _vram_gate(self, cancel, beat):
+        """A request waits here while a resize is queued, with keep-alives (`beat`: its Beat); False when it was cancelled."""
         while True:
             with self.vram_cv:
                 if self.vram_queued is None:
                     return True
-                self.vram_cv.wait(timeout=QUEUE_BEAT_S)
+                self.vram_cv.wait(timeout=beat.left(time.monotonic(), QUEUE_BEAT_S))
                 if self.vram_queued is None:
                     return True
             if cancel.is_set():
                 return False
-            yield "ping", None
+            if beat.due(time.monotonic(), QUEUE_BEAT_S):
+                yield "ping", None
 
     def _unqueue(self, wait_key) -> None:
         """The request is no longer waiting."""
@@ -26,11 +29,11 @@ class ServiceTurn:
             self.status["queued"] -= 1
             self.waiting.pop(id(wait_key), None)
 
-    def _wait_turn(self, cancel, wait_key, turn):
+    def _wait_turn(self, cancel, wait_key, turn, beat):
         """Wait for the request's turn, yielding ("ping", None) keep-alives; the FIFO's release is registered on `turn`.
         False when it was cancelled while queued (already unqueued, `turn` closed)."""
         try:
-            open_gate = yield from self._vram_gate(cancel)   # a queued VRAM resize goes first
+            open_gate = yield from self._vram_gate(cancel, beat)   # a queued VRAM resize goes first
         except BaseException:                        # the consumer closed us at a ping: no longer queued
             self._unqueue(wait_key)
             raise
@@ -44,12 +47,12 @@ class ServiceTurn:
         got = False
         try:
             while not got and not cancel.is_set():
-                got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
+                got = self.fifo.acquire(timeout=beat.left(time.monotonic(), QUEUE_BEAT_S))
                 if got:
                     turn.callback(self.fifo.release)
                 elif cancel.is_set():
                     break
-                else:
+                elif beat.due(time.monotonic(), QUEUE_BEAT_S):
                     yield "ping", None
         except BaseException:                        # the consumer closed us at a ping: no longer queued
             self._unqueue(wait_key)

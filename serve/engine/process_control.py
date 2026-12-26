@@ -9,6 +9,7 @@ import time
 
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine import suspend
+from serve.engine.beat import Beat
 from serve.engine.errors import EngineDied, EngineSilent, WakeBlocked
 from serve.util import vram
 from serve.engine.process_lines import request_err
@@ -381,17 +382,23 @@ class EngineControl:
                 if line.startswith("TRACE path="):
                     return {"path": line[len("TRACE path="):]}
 
-    def clear_cache(self, timeout: float = 300.0) -> dict:
+    def clear_cache(self, timeout: float = 10.0) -> dict:
         """CACHE CLEAR: the engine empties the conversation cache's RAM tier and deletes the disk tier's conversations
         (nothing is written on the way), and answers {"conversations", "ram_mib", "disk_conversations", "disk_mib"}.
         The line goes over stdin like STOP, so neither the service FIFO nor the control lines are held: no request in
         flight is touched, and the engine runs it once the request it is on has ended (between two batch windows when
-        slots decode). One at a time. TimeoutError when it did not answer in time; it is then still queued and runs
-        when the engine reaches it. The engine's refusal comes back as its ValueError."""
+        slots decode). One at a time; `timeout` counts from the call, and one that ends behind an earlier caller
+        leaves the clear to that one's command. An engine that does not get there in time, as in a long read or a long
+        reply that runs alone, still has the command and runs it then: the answer is {"status": "queued", "message"}, and
+        the reader of its lines tells ReadBook when it was done. The engine's refusal comes back as its ValueError."""
+        queued = {"status": "queued", "message": "queued: runs when the current read or reply has ended"}
         run = self._run
         if not self.alive():
             raise EngineDied("the engine is not running")
-        with self.cache_lock:
+        deadline = time.monotonic() + timeout             # clients give up after 15 or 30 s: say "queued" before
+        if not self.cache_lock.acquire(timeout=timeout):
+            return queued
+        try:
             q = run.cache_q
             while True:                                   # an earlier call's late answer is not this one's
                 try:
@@ -399,15 +406,14 @@ class EngineControl:
                 except queue.Empty:
                     break
             self._send("CACHE CLEAR", target=(run.proc, run.wlock))
-            deadline = time.monotonic() + timeout
             while True:
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise TimeoutError("the engine did not answer the CACHE CLEAR command")
+                    return queued
                 try:
                     line = q.get(timeout=left)
                 except queue.Empty:
-                    raise TimeoutError("the engine did not answer the CACHE CLEAR command") from None
+                    return queued
                 if line is None:
                     raise EngineDied("the engine ended")
                 line = line.strip()
@@ -418,6 +424,8 @@ class EngineControl:
                     k, _, v = kv.partition("=")
                     out[k] = int(v) if v.isdigit() else v
                 return out
+        finally:
+            self.cache_lock.release()
 
     ENC_TIMEOUT_S = 300.0
 
@@ -509,16 +517,16 @@ class EngineControl:
         self._kill_silent(proc)
         return EngineSilent(f"{what}; the server ended the engine")
 
-    def _control(self, cancel, on_token, stop_when=None, idle=None, stop_soon=None, prompt_len=0):
+    def _control(self, cancel, on_token, stop_when=None, idle=None, stop_soon=None, prompt_len=0, beat=None):
         """Read the control lines of a GEN/BGEN, yielding None as heartbeat and False per token (on_token gets the id).
         Ends at DONE (solo) or BADM; `stop_when()` true sends STOP once, and so does `stop_soon` once set (checked
         as well whenever the consumer comes back). `idle()` runs whenever no line came for 0.5 s: a prompt read
-        beside the slots' windows sends no progress line."""
+        beside the slots' windows sends no progress line. `beat`: the request's own (Beat)."""
         stopped = False
         proc, lines = getattr(self, "proc", None), self.lines
         clock = ProgressDeadline(self.silence_s, prompt_len)
         pump = ProgressPump(lines, clock, lambda: getattr(self, "batch_progress", 0.0))
-        beat = time.monotonic()
+        beat = Beat() if beat is None else beat
         lp = None                                        # the P line of the next T line (logprobs)
         detach_cancel = _attach_wake(cancel, lines)
         detach_stop = _attach_wake(stop_soon, lines)
@@ -541,13 +549,11 @@ class EngineControl:
                         stopped = True
                     if idle is not None:
                         idle()
-                    if time.monotonic() - beat >= 10.0:
-                        beat = time.monotonic()
+                    if beat.due(time.monotonic()):
                         yield None
                     continue
                 if line is _WAKE:
                     continue
-                beat = time.monotonic()
                 pump.note_line()
                 if line is None:
                     raise self._died()
@@ -563,6 +569,7 @@ class EngineControl:
                     if not stopped and (cancel.is_set() or (stop_when is not None and stop_when())):
                         self._send("STOP")
                         stopped = True
+                    beat.heard(time.monotonic())
                     yield False                              # a token (not a heartbeat)
                 elif line.startswith("PP "):
                     f = line.split()
@@ -575,6 +582,7 @@ class EngineControl:
                         # stop during the prompt read, not after the first token
                         self._send("STOP")
                         stopped = True
+                    beat.heard(time.monotonic())
                     yield None
                 elif line.startswith("PL "):
                     self._note_live(line)
@@ -585,6 +593,7 @@ class EngineControl:
                     if not stopped and cancel.is_set():
                         self._send("STOP")
                         stopped = True
+                    beat.heard(time.monotonic())
                     yield None
                 elif line.startswith("RESUME "):
                     self._note_resume(line)
