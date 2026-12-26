@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace basalt::vision;
@@ -59,7 +60,10 @@ struct Writer {
     }
 };
 
-std::vector<uint8_t> png(int w, int h, const std::vector<uint8_t>& idat, uint8_t colour = 2) {
+/// Chunks that stand between IHDR and IDAT: a palette, a tRNS.
+using Chunks = std::vector<std::pair<const char*, std::vector<uint8_t>>>;
+
+std::vector<uint8_t> png(int w, int h, const std::vector<uint8_t>& idat, uint8_t colour = 2, const Chunks& more = {}) {
     Writer p;
     const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
     p.bytes.assign(sig, sig + 8);
@@ -67,6 +71,7 @@ std::vector<uint8_t> png(int w, int h, const std::vector<uint8_t>& idat, uint8_t
                                        (uint8_t) (h >> 24), (uint8_t) (h >> 16), (uint8_t) (h >> 8), (uint8_t) h,
                                        8, colour, 0, 0, 0};
     p.chunk("IHDR", ihdr);
+    for (const auto& [type, data] : more) p.chunk(type, data);
     p.chunk("IDAT", idat);
     p.chunk("IEND", {});
     return p.bytes;
@@ -109,6 +114,14 @@ constexpr uint8_t kProgressiveJpeg[] = {
     0x01, 0x01, 0x00, 0x00, 0x00, 0x10, 0x3f, 0xff, 0xc4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0xff, 0xda, 0x00,
     0x08, 0x01, 0x01, 0x00, 0x01, 0x3f, 0x10, 0x3f, 0xff, 0xd9,
+};
+
+// A 2x1 GIF of black text on a clear background: both palette entries are black and index 0 is the transparent colour.
+// The graphic control extension that says so is the eight bytes from offset 19.
+const std::vector<uint8_t> kClearGif = {
+    'G', 'I', 'F', '8', '9', 'a', 2, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x21, 0xf9, 0x04, 0x01, 0, 0, 0, 0,
+    0x2c, 0, 0, 0, 0, 2, 0, 1, 0, 0, 0x02, 0x02, 0x44, 0x0a, 0x00, 0x3b,
 };
 
 int failures = 0;
@@ -179,6 +192,45 @@ int main() {
     check(decode_image(one.data(), one.size(), img, err, kMaxImagePixels, &alpha) && alpha.empty(), "an RGB image has no alpha");
     over_white(img, alpha);
     check(img.rgb == std::vector<uint8_t>({255, 0, 0}), "a picture without alpha stays as it is");
+
+    // The other ways a file says "clear", each as black on clear: a GIF's transparent colour, a palette entry and a
+    // colour key (tRNS) on a colour or grey PNG.  Without the composite both pixels are dark.
+    const auto black_on_white = [&](const std::vector<uint8_t>& file, const char* what) {
+        err.clear();
+        alpha = {};
+        const bool ok = decode_image(file.data(), file.size(), img, err, kMaxImagePixels, &alpha);
+        check(ok && alpha == std::vector<uint8_t>({0, 255}), what);
+        over_white(img, alpha);
+        check(img.rgb == std::vector<uint8_t>({255, 255, 255, 0, 0, 0}), what);
+    };
+    black_on_white(kClearGif, "a GIF with a transparent colour is read over white");
+    black_on_white(png(2, 1, stored({0x00, 0, 1}), 3, {{"PLTE", {0, 0, 0, 0, 0, 0}}, {"tRNS", {0}}}),
+                   "a palette PNG with a clear entry is read over white");
+    black_on_white(png(2, 1, stored({0x00, 1, 1, 1, 0, 0, 0}), 2, {{"tRNS", {0, 1, 0, 1, 0, 1}}}),
+                   "a colour PNG with a transparent colour is read over white");
+    black_on_white(png(2, 1, stored({0x00, 1, 0}), 0, {{"tRNS", {0, 1}}}),
+                   "a grey PNG with a transparent colour is read over white");
+
+    // The same GIF without the extension has no clear pixel.
+    std::vector<uint8_t> opaque = kClearGif;
+    opaque.erase(opaque.begin() + 19, opaque.begin() + 27);
+    err.clear();
+    check(decode_image(opaque.data(), opaque.size(), img, err, kMaxImagePixels, &alpha), "an opaque GIF decodes");
+    over_white(img, alpha);
+    check(img.rgb == std::vector<uint8_t>(6, 0), "an opaque GIF stays black");
+
+    // A 2x1 32-bit BMP without a mask, red and blue, as programs write it with a spare byte of zero: not transparent.
+    const std::vector<uint8_t> bmp = {
+        'B', 'M', 62, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0,
+        40, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 8, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 255, 0, 255, 0, 0, 0,
+    };
+    err.clear();
+    alpha = {};
+    check(decode_image(bmp.data(), bmp.size(), img, err, kMaxImagePixels, &alpha), "a 32-bit BMP decodes");
+    over_white(img, alpha);
+    check(img.rgb == std::vector<uint8_t>({255, 0, 0, 0, 0, 255}), "a BMP with a spare byte of zero keeps its colours");
 
     // Malformed GGUF projector files must be refused cleanly (no div-by-zero, wraparound OOB, or stack overflow).
     auto write_gguf = [](const std::string& path, const std::vector<uint8_t>& data) {
