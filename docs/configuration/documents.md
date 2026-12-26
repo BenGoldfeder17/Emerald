@@ -31,6 +31,13 @@ pages 40-55 of a long manual without parsing it.
   (`[page K: scanned, as an image]`). A page with under 200 characters of text (a slide, a stamped scan) gives its text and then its
   largest image, when that has at least 512 x 512 pixels (`[page K, with its image]`). Images need `--vision`; a system prompt cannot
   hold one. A page with neither text nor image says `[page K: no text]`.
+- A page that is turned in the file (its `/Rotate` entry) gives its image upright, as a PDF viewer shows it. An image of more than
+  64 megapixels, such as an A1 scan at 300 dpi, is made smaller, and one that would pass 32 MiB is sent as a JPEG.
+- What cannot be handed over is named. Several large images on a page, such as a scan stored in strips, give the largest and
+  `[the largest of N images]`. JBIG2, a format many office scanners write, and images that are damaged or too large to unpack give
+  `[page K: a scan this server cannot read (JBIG2)]`, or, when another image of the page can be read, that image after
+  `[page K: a scan; one of its layers (JBIG2) cannot be read by this server, only the rest follows as an image]`. The server's log
+  has a warning for such a document.
 - What a form's fields are filled in with follows their page under `[page K: filled form fields]`, one `name: value` line each in the
   order of the page. The name is the field's tooltip when it has one. A ticked box says `checked`, a group of options the one chosen.
   Empty and hidden fields are left out.
@@ -48,7 +55,8 @@ its cached prefix and parses it once.
 
 ## Refusals
 
-Each is a 400 that names the document: a password-protected or unreadable PDF, more than 600 pages read, a page past the end, `pages`
+Each is a 400 that names the document: a password-protected or unreadable PDF, one whose pages hold nothing but scans this server
+cannot read (send them as pictures, or a copy with a text layer), more than 600 pages read, a page past the end, `pages`
 on a text document, more than 64 MiB, more than 64 million characters of text or five minutes of reading in one PDF, an Office file
 of more than 64 MiB unpacked, a media type other than PDF, Word, PowerPoint, Excel or text, text that is not UTF-8, a URL or path the image rules refuse. The server keeps no files: a `file_id` or a
 `file` source is refused with the field to send instead. Citations are not produced.

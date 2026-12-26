@@ -331,7 +331,7 @@ class Scans(unittest.TestCase):
         pdf = make_scans([b"", b"q 300 0 0 300 0 0 cm /Im0 Do Q q 300 0 0 300 300 0 cm /Im2 Do Q"],
                          {f"Im{k}": jpeg_xobject(scan) for k, scan in enumerate(scans)})
         items = documents.expand_documents([anthropic_doc(pdf, "scan.pdf")])
-        self.assertTrue(items[0]["text"].endswith("[page 1: no text]\n\n[page 2: scanned, as an image]\n"), items[0]["text"])
+        self.assertTrue(items[0]["text"].endswith("[page 1: no text]\n\n[page 2: scanned, as an image]\n[the largest of 2 images]\n"), items[0]["text"])
         self.assertEqual(self.pictures(pdf), ["data:image/jpeg;base64," + b64(scans[2])])
 
     def test_a_picture_inside_a_form_or_written_into_the_page_is_found(self):

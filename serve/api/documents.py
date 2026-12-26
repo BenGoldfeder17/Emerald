@@ -20,19 +20,17 @@ import zipfile
 from collections import OrderedDict
 from xml.etree import ElementTree
 
-from serve.api import office_formats
+from serve.api import office_formats, pdf_scans
 from serve.earlier_turns import refused_document
 from serve.engine.image_source import _WS, ImageRefused, ImageSources, load_image
 
 DOCUMENT_PARTS = ("document", "file", "input_file")
 MAX_DOCUMENT_BYTES = 64 << 20       # one document's bytes after base64
 MAX_PAGES = 600                     # pages read from one PDF
-MIN_SCAN_PIXELS = 64 * 64           # a smaller image on a page without text is decoration, not the page
 SPARSE_TEXT = 200                   # a page with less text is read with its main image too (a stamped scan, a slide)
-MIN_PICTURE_PIXELS = 512 * 512      # the main image of a page that has some text must be this large
 MAX_PAGE_FIELDS = 4096              # annotations looked at on one page for its form fields
 MAX_PDF_CHARS = 64 << 20            # characters of text from one PDF, its pages and form fields together (as an Office file's)
-MAX_PDF_SECONDS = 300               # the time one PDF may take, looked at after each page and at each form field
+MAX_PDF_SECONDS = 300               # the time one PDF may take, looked at after each page, at each form field and picture
 _CACHE_ENTRIES = 32
 _CACHE_CHARS = 128 << 20            # text and images the cache keeps, the newest document whatever its size
 
@@ -293,7 +291,7 @@ def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
     if len(chosen) > MAX_PAGES:
         raise ValueError(f"document {name!r}: {len(chosen)} pages; at most {MAX_PAGES} are read per document "
                          "(name the ones to read with \"pages\")")
-    items, text, scans, chars, filled, room = [], [], 0, 0, 0, _Room(MAX_PDF_CHARS)
+    items, text, scans, chars, filled, room, lost, pictures = [], [], 0, 0, 0, _Room(MAX_PDF_CHARS), {}, {}
     for k in chosen:
         try:
             page = reader.pages[k]
@@ -304,21 +302,32 @@ def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
         try:
             room.take(len(body))
             fields = _filled_fields(page, room)
+            scan = pdf_scans.scan_of(page, bool(body), lambda: room.take(0), pictures) if len(body) < SPARSE_TEXT \
+                else pdf_scans.Scan()
         except _NoRoom as e:
             raise ValueError(f"document {name!r}: {e} at page {k + 1} (name fewer pages with \"pages\")") from None
         filled += len(fields)
         form = f"[page {k + 1}: filled form fields]\n" + "\n".join(fields) + "\n" if fields else ""
-        image = None if len(body) >= SPARSE_TEXT else _scan_of(page, MIN_PICTURE_PIXELS if body else MIN_SCAN_PIXELS)
-        if image is None:
-            text.append((f"[page {k + 1}]\n{body}\n" if body else f"[page {k + 1}: no text]\n") + form)
+        if scan.lost:
+            lost[k + 1] = scan.lost
+        shown = pdf_scans.page_text(k + 1, body, scan)
+        if scan.image is None:
+            text.append(shown + form)
             continue
         scans += 1
-        text.append(f"[page {k + 1}, with its image]\n{body}\n" if body else f"[page {k + 1}: scanned, as an image]\n")
+        text.append(shown)
         items.append(_text_item("\n".join(text)))
-        items.append({"type": "image_url", "image_url": image})
+        items.append({"type": "image_url", "image_url": scan.image})
         text = [form] if form else []
     if text:
         items.append(_text_item("\n".join(text)))
+    if lost:
+        kinds = ", ".join(sorted(set(lost.values())))
+        print(f"[server] warning: document {_quoted(name)}: this server cannot read a scan ({kinds}) on {len(lost)} of its pages, "
+              f"first on page {min(lost)}", flush=True)
+        if not (chars or filled or scans):
+            raise ValueError(f"document {name!r}: its pages are scans this server cannot read ({kinds}). Send them as pictures "
+                             "(PNG or JPEG), or a copy with a text layer (OCR)")
     print(f"[server] document: {_quoted(name)} {n} pages" + (f", read {read}" if read else "") +
           f", {scans} as images, {chars} chars of text" + (f", {filled} filled form fields" if filled else "") +
           f", {time.monotonic() - t0:.2f}s", flush=True)
@@ -535,64 +544,6 @@ def _page_list(want, n: int, name: str) -> tuple[list[int], str | None]:
             runs.append(f"{start + 1}" if start == a else f"{start + 1}-{a + 1}")
             start = b
     return pages, ",".join(runs)
-
-
-def _drawn_images(page) -> list:
-    """The keys pypdf gives the images a page draws: those in its content, inside a form it draws and written into the
-    content itself. The page's resources may name more: jsPDF and FPDF keep one dictionary for the whole file."""
-    from pypdf.generic import ContentStream
-    keys, forms = [k for k in page.images.keys() if k[0] == "~"], set()
-
-    def walk(holder, content, path: tuple) -> None:
-        resources = holder["/Resources"] if "/Resources" in holder else {}
-        named = resources["/XObject"] if "/XObject" in resources else {}
-        if not named:                                  # nothing to draw by name: the content need not be parsed
-            return
-        for name in dict.fromkeys(str(args[0]) for args, operator in content.operations if operator == b"Do" and args):
-            drawn = named[name] if name in named else {}
-            kind = drawn["/Subtype"] if "/Subtype" in drawn else None
-            if kind == "/Image":
-                keys.append((*path, name))
-            elif kind == "/Form" and id(drawn) not in forms:   # once: a form may draw itself
-                forms.add(id(drawn))
-                walk(drawn, ContentStream(drawn, page.pdf), (*path, name))
-
-    content = page.get_contents()
-    if content is not None:
-        walk(page, content, ())
-    return keys
-
-
-def _scan_of(page, min_pixels: int) -> str | None:
-    """The largest image a page draws as a data: URL, or None when it has fewer than `min_pixels`."""
-    try:
-        keys = _drawn_images(page)
-    except Exception:  # noqa: BLE001  content or resources pypdf cannot read
-        return None
-    best, size = None, 0
-    for key in keys:
-        try:
-            img = page.images[key]
-            pil = img.image
-        except Exception:  # noqa: BLE001  an image filter pypdf cannot decode
-            continue
-        if pil is None:
-            continue
-        pixels = pil.width * pil.height
-        if pixels > size:
-            best, size = (img, pil), pixels
-    if best is None or size < min_pixels:
-        return None
-    img, pil = best
-    if (pil.format or "").upper() == "JPEG" and img.data[:2] == b"\xff\xd8":
-        raw, media = img.data, "image/jpeg"           # the scan's own bytes, not a second encoding
-    else:
-        out = io.BytesIO()
-        if pil.mode not in ("RGB", "L", "RGBA", "LA"):
-            pil = pil.convert("RGB")
-        pil.save(out, format="PNG")
-        raw, media = out.getvalue(), "image/png"
-    return f"data:{media};base64,{base64.b64encode(raw).decode()}"
 
 
 # ------------------------------------------------------------------------------------------------ Office files
