@@ -345,6 +345,12 @@ class Http(unittest.TestCase):
             self.assertTrue(data["reset"])
             self.assertEqual((data["lines"], data["next"]), ([], 0))
 
+    def test_a_log_stream_its_client_closed_gives_its_place_back_in_a_quiet_log(self):
+        for i in range(10):                                  # eight places; the heartbeat comes only after 10 s
+            with urllib.request.urlopen(self.base + "/api/logs/stream", timeout=3) as r:
+                self.log_event(r)
+            time.sleep(.4)
+
     def test_log_stream_shutdown_releases_client(self):
         with urllib.request.urlopen(self.base + "/api/logs/stream", timeout=3) as r:
             self.log_event(r)

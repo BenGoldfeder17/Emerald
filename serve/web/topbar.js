@@ -23,24 +23,31 @@ function bestRead(best, reqs) {
 }
 
 /* ---- a streamed endpoint (server-sent state or logs): one connection, retried every 2 s, key in the headers, never in the URL. A
-   server that refuses this device (403 in its own form, not a proxy's page) is asked again only when the stream is opened again ---- */
-function stream(path, receive, status, getKey) {
+   server that refuses this device (403 in its own form, not a proxy's page) is asked again only when the stream is opened again.
+   A browser allows six connections per address over all tabs, so a hidden tab lets go after HIDDEN_GRACE and connects again when
+   shown; a tab opened in the background connects when it is first shown. `keep`, if given, holds the connection while it is true ---- */
+const HIDDEN_GRACE = 3000;
+function stream(path, receive, status, getKey, keep) {
   let controller = null, retry = null, stopped = false, paused = false;
+  // away: hidden past the grace time, or never shown yet; owed: connect when shown; ended: the server said no
+  let away = !!document.hidden, owed = false, ended = false, leaving = null;
   function cancel() {
     clearTimeout(retry); retry = null;
     controller?.abort(); controller = null;
   }
   async function connect() {
     cancel();
+    ended = false;
     if (stopped || paused) return;
+    if (away) { owed = true; return; }
     const own = controller = new AbortController(), key = getKey();
     let reader;
     try {
       status("connecting");
       const r = await fetch(path(), { signal: own.signal, cache: "no-store", headers: key ? { Authorization: `Bearer ${key}` } : {} });
       if (own.signal.aborted) return;
-      if (r.status === 401) { status("locked"); return; }
-      if (r.status === 403 && await r.json().then(j => j.error.type === "forbidden", () => false)) { if (!own.signal.aborted) status("refused"); return; }
+      if (r.status === 401) { ended = true; status("locked"); return; }
+      if (r.status === 403 && await r.json().then(j => j.error.type === "forbidden", () => false)) { if (!own.signal.aborted) { ended = true; status("refused"); } return; }
       if (!r.ok || !r.body) throw new Error(`HTTP ${r.status}`);
       reader = r.body.getReader();
       const decoder = new TextDecoder(), parse = createLogParser(data => { receive(data); status("live"); });
@@ -56,8 +63,19 @@ function stream(path, receive, status, getKey) {
       if (reader) { try { await reader.cancel(); } catch (_) {} reader.releaseLock(); }
     }
   }
+  function leave() {
+    if (keep?.()) { leaving = setTimeout(leave, HIDDEN_GRACE); return; }
+    away = true;
+    if ((controller && !ended) || retry) { owed = true; cancel(); }
+  }
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(leaving); leaving = null;
+    if (document.hidden) { if (!away) leaving = setTimeout(leave, HIDDEN_GRACE); return; }
+    away = false;
+    if (owed) { owed = false; connect(); }
+  });
   window.addEventListener("pagehide", () => { stopped = true; cancel(); });
-  window.addEventListener("pageshow", () => { if (stopped) { stopped = false; connect(); } });
+  window.addEventListener("pageshow", () => { if (stopped) { stopped = false; away = away && !!document.hidden; connect(); } });
   // the returned function opens the stream (again); .stop() closes it until the next call
   const open = () => { paused = false; return connect(); };
   open.stop = () => { paused = true; cancel(); };
@@ -361,7 +379,9 @@ const BTBar = (function () {
   // the server is locked or offline). Opens it; the returned function opens it again, e.g. once a key is accepted.
   function follow(onState) {
     const connect = stream(() => "api/state/stream", data => { BTLock.hide(); update(data); if (onState) onState(data); },
-      s => { if (s === "locked" || s === "offline" || s === "refused") { if (s === "locked") BTLock.show(!!key()); else BTLock.hide(); update(null, s === "locked"); if (onState) onState(null); } }, key);
+      s => { if (s === "locked" || s === "offline" || s === "refused") { if (s === "locked") BTLock.show(!!key()); else BTLock.hide(); update(null, s === "locked"); if (onState) onState(null); } }, key,
+      // a hidden tab whose chat is writing a reply keeps the state: Salty's live_state reads the last frame
+      () => typeof BTChat !== "undefined" && !!BTChat && BTChat.busy());
     connect();
     return connect;
   }

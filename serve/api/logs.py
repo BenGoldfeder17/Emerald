@@ -1,7 +1,10 @@
 """Bounded, authenticated-by-the-caller SSE access to the server's log ring."""
 import json
+import selectors
 import time
 from urllib.parse import parse_qs, urlsplit
+
+from serve.handler_body import _client_gone
 
 
 def stream_logs(handler, logs):
@@ -38,6 +41,11 @@ def stream_logs(handler, logs):
                 handler.wfile.flush()
                 heartbeat = time.monotonic()
             handler.server.log_stop.wait(.2)
+            # in a quiet log nothing is written for 10 s: see a client that closed now, so its place is free again
+            with selectors.DefaultSelector() as probe:
+                probe.register(handler.connection, selectors.EVENT_READ)
+                if probe.select(0) and _client_gone(handler.connection):
+                    break
     except OSError:
         pass
     finally:

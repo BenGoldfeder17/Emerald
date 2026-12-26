@@ -211,6 +211,9 @@ then only whoever has the key gets any of this.
   `http://192.168.1.5:8080`: another site's page cannot read an answer there either, but it can take up the other devices' live streams.
 - **Live view:** eight streams at once for this computer or the key's holders, and eight for all other devices together, so
   they cannot crowd out your own page.
+- **Several tabs:** a tab of the console that is hidden for a few seconds closes its live streams and opens them again when you
+  return to it; the log goes on where it stopped. A browser allows only six connections to one address at a time, and each
+  visible tab holds two, so three windows of the console visible side by side can still make each other wait.
 - **Folders:** when a model does not start or load, the reason that clients and the page get names the file without its folder. The
   log has the whole path.
 

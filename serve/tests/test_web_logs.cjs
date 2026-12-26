@@ -272,6 +272,7 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
   });
 
   const expMap = getVisEl("#exp-map");
+  const own = (listeners.get("visibilitychange") || new Set()).size;      // stream()'s own, there for the page's lifetime
   visCtx.BTViews.console.start();
   visCtx.BTViews.console.state(makeSnap("r_1", [0, 2, 0, 2], [10, 50, 20, 40], [5, 10, 2, 8]));
   assert.equal(expMap.polygons.length, 4);
@@ -331,7 +332,7 @@ assert.equal(restrictedCtx.restrictedTab, "logs");
   assert.equal(expMap.classList.contains("eased"), true);
   visCtx.BTViews.console.stop();
   assert.equal(expMap.classList.contains("eased"), false);
-  assert.equal((listeners.get("visibilitychange") || new Set()).size, 0, "stop() unregisters visibilitychange");
+  assert.equal((listeners.get("visibilitychange") || new Set()).size, own, "stop() unregisters visibilitychange");
 }
 
 // A stream the server refuses (403 in its own form: another device without a key) says so and is not tried again by itself; a proxy's
