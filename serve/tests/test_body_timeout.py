@@ -184,6 +184,20 @@ class BodyTimeout(unittest.TestCase):
         elapsed = self.refuse([b"Content-Length: 400"], b"{}")                  # 398 bytes never come
         self.assertGreaterEqual(elapsed, 3.5, f"the 401 came at {elapsed:.1f} s: the drain did not wait its deadline")
 
+    def test_a_host_that_is_not_allowed_gets_its_answer_with_a_body(self):
+        """The Host check comes before every route, so it drains the body itself. A body that arrives after the headers met a
+        closed connection here: Windows reset it, and the 403 that says what to do was lost."""
+        httpd = self.start(30.0)
+        try:
+            with socket.create_connection(("127.0.0.1", httpd.server_address[1]), timeout=20) as s:
+                s.sendall(self.head([b"Content-Length: 2"]).replace(b"Host: 127.0.0.1", b"Host: rebind.example"))
+                time.sleep(0.5)
+                s.sendall(b"{}")
+                time.sleep(0.2)                                                 # a reset has arrived by then
+                self.assertEqual(self.status(s), 403)
+        finally:
+            self.stop(httpd)
+
     def test_a_body_over_the_cap_is_refused_without_being_read(self):
         """9bbf4e386: a body above the control-body cap is left unread, so the refusal comes at once: a route
         that will not read the body must not wait for it either."""

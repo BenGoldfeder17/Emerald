@@ -226,6 +226,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             print(f"[server] error: refused Host {host!r} from {self.client_address[0]} "
                   f"(--api-key KEY, or --allowed-host)",
                   flush=True)
+            self._drain_body()
             self._json(403, {"error": {"type": "forbidden", "message":
                              f"Host {host!r} is not allowed (DNS rebinding protection). Reaching the server under this "
                              f"name on purpose? Start the server with --allowed-host NAME, "
