@@ -12,6 +12,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sync_benchmarks as sb  # noqa: E402
 
 
+def opening_row(node: dict) -> dict | None:
+    """The first line of a discussion without replies."""
+    rows = sb.parse_discussion(node)
+    return rows[0] if rows else None
+
+
 class SyncBenchmarksTests(unittest.TestCase):
     def test_ignores_general_announcement_discussion(self) -> None:
         node = {
@@ -24,7 +30,7 @@ class SyncBenchmarksTests(unittest.TestCase):
             "category": {"slug": "announcements", "name": "Announcements"},
             "labels": {"nodes": []},
         }
-        self.assertIsNone(sb.parse_discussion_node(node))
+        self.assertIsNone(opening_row(node))
 
     def test_parses_any_thread_in_benchmarks_category(self) -> None:
         node = {
@@ -42,7 +48,7 @@ class SyncBenchmarksTests(unittest.TestCase):
             "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": []},
         }
-        row = sb.parse_discussion_node(node)
+        row = opening_row(node)
         assert row is not None
         self.assertEqual(row["author_md"], "[@alice](https://github.com/alice)")
         self.assertEqual(row["model"], "Qwen4-35B-A3B (0.4.1)")
@@ -60,7 +66,7 @@ class SyncBenchmarksTests(unittest.TestCase):
             "category": {"slug": "general", "name": "General"},
             "labels": {"nodes": []},
         }
-        self.assertIsNone(sb.parse_discussion_node(node))
+        self.assertIsNone(opening_row(node))
 
     def test_parses_form_benchmark_and_measured_date(self) -> None:
         node = {
@@ -79,7 +85,7 @@ class SyncBenchmarksTests(unittest.TestCase):
             "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": [{"name": "benchmark"}]},
         }
-        row = sb.parse_discussion_node(node)
+        row = opening_row(node)
         assert row is not None
         self.assertEqual(row["date"], "2026-12-06")
         self.assertEqual(row["model"], "Qwen4-35B-A3B (0.4.1)")
@@ -103,7 +109,7 @@ class SyncBenchmarksTests(unittest.TestCase):
             "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": []},
         }
-        row = sb.parse_discussion_node(node)
+        row = opening_row(node)
         assert row is not None
         self.assertEqual(row["hardware"], "RTX Spark N1X, 96 GiB GPU")
         self.assertEqual(row["model"], "Qwen4-35B-A3B (Basalt 0.4.1)")
@@ -147,7 +153,7 @@ class SyncBenchmarksTests(unittest.TestCase):
             "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": []},
         }
-        row = sb.parse_discussion_node(node)
+        row = opening_row(node)
         assert row is not None
         self.assertIn("96 GB GPU carve-out", row["hardware"])
         self.assertEqual(row["model"], "Qwen4-35B-A3B NVFP4 (0.5.68, Basalt 0.7.2)")
@@ -186,7 +192,7 @@ class SyncBenchmarksTests(unittest.TestCase):
             "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": []},
         }
-        row = sb.parse_discussion_node(node)
+        row = opening_row(node)
         assert row is not None
         self.assertEqual(row["results"], "152.6 conv, 314.4 struct, 121.0 prose, 7,964 prefill at 16K, 7,606 at 64K")
 
@@ -207,7 +213,7 @@ class SyncBenchmarksTests(unittest.TestCase):
             "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": []},
         }
-        row = sb.parse_discussion_node(node)
+        row = opening_row(node)
         assert row is not None
         self.assertEqual(row["hardware"], hw)
         self.assertEqual(row["model"], "jesdga/Qwen4-35B-A3B-Basalt NVFP4 (0.5.68)")
@@ -241,7 +247,7 @@ class SyncBenchmarksTests(unittest.TestCase):
             "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": []},
         }
-        row = sb.parse_discussion_node(node)
+        row = opening_row(node)
         assert row is not None
         self.assertEqual(row["results"], "152.6 conv, 314.4 struct, 121.0 prose, 7,964 prefill at 16K, 7,606 at 64K")
         self.assertEqual(row["model"], "Qwen4-35B-A3B (Basalt 0.7.2)")
@@ -265,13 +271,13 @@ class SyncBenchmarksTests(unittest.TestCase):
             "createdAt": "2026-12-20T00:00:00Z",
             "body": '{"a":' * 5000 + "1" + "}" * 5000,
             "author": {"login": "mallory", "url": "https://github.com/mallory"},
-            "category": {"slug": "general", "name": "General"},
+            "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": []},
         }
-        self.assertIsNone(sb.parse_discussion_node(deep_node))
+        self.assertIsNone(opening_row(deep_node))
         bad_float_node = {
             "number": 100,
-            "title": "[Benchmark] Bad numbers",
+            "title": "Bad numbers",
             "url": "https://github.com/BenGoldfeder17/Emerald/discussions/100",
             "createdAt": "2026-12-20T00:00:00Z",
             "body": (
@@ -282,7 +288,9 @@ class SyncBenchmarksTests(unittest.TestCase):
             "category": {"slug": "benchmarks", "name": "Benchmarks"},
             "labels": {"nodes": []},
         }
-        row = sb.parse_discussion_node(bad_float_node)
+        self.assertIsNone(opening_row(bad_float_node))   # no model of the engine has that name
+        bad_float_node["body"] = bad_float_node["body"].replace("Qwen4", "Qwen4-35B-A3B")
+        row = opening_row(bad_float_node)
         assert row is not None
         self.assertEqual(row["date"], "2026-12-20")
         self.assertIn("100", row["results"])

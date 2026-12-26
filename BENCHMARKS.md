@@ -33,13 +33,20 @@ bin\basalt-bench.exe --community --model models\Qwen4-35B-A3B-NVFP4.basalt --sub
 
 `W` is your system's power limit in watts (NVIDIA rates laptop N1X at 45–80 W, desktop N1X at 140 W; note your OEM power profile and driver version in the notes box). Because the N1X is an integrated GPU whose driver reports no power limit, the bench asks for `--power-label` before it starts.
 
-It prints a table and a `COMMUNITY ROW`. Paste that row, fenced as `json`, into a new Benchmarks discussion, or into a reply of a discussion that exists: each reply with a row gets a line of its own in the table. A post gives one line. If it holds several rows, the newest counts, and its speeds come before typed ones.
+It prints a table and a `COMMUNITY ROW`. Paste that row, fenced as `json`, into a new Benchmarks discussion, or into a reply of a discussion that exists: each reply with a row gets a line of its own in the table. A post gives one line for each model it holds a row of. If it holds several rows of one model, the newest counts, and its speeds come before typed ones.
+
+What gets a line:
+
+- **The place:** only discussions in the Benchmarks category count, or ones a maintainer gave the label `benchmark`.
+- **The figures:** a row, or in a new discussion a filled model field with typed speeds or the table `basalt-bench` prints. Questions and forms without figures get none. A row with a model name the bench does not print, or with speeds no machine reaches, is left out.
+- **The limits:** a discussion holds at most 20 lines from replies, and one person at most five of a discussion's lines, the newest. The table in the README shows at most two lines from one person's posts. A later copy of somebody else's row gives no line.
+- **Corrections:** edit your post and the table follows. A reply that a maintainer hides disappears within a day.
 
 On Windows N1X rows, `vram_gib` is the GPU's share, `ram_gib` is the memory left to Windows, and the two add up to about the installed memory. `emerald_version` is the Emerald release, `engine_version` the Basalt version it is built on. `h2d_gbps` is a pinned memory-to-memory copy inside LPDDR5X, not a PCIe link rate. Rows from 1.2.0 hold the sum in both memory fields and name no Emerald release: with 1.2.0, fill in the hardware and build fields of the form.
 
 `struct` is a long JSON list with rows of one form. Since 1.3.0 Emerald proposes such rows by their pattern, so its `struct` figures are several times as high and do not compare with rows of older versions; `conv` and `prose` do.
 
-With Cascade-3 the bench needs 1.3.0 or newer, with Qwen4 0.5.68 or newer. Mistral 5 Nano gets no row on a 64 GB laptop, because part of its experts stay on the SSD. Measure it without `--community` and post the table with your hardware:
+With Cascade-3 the bench needs 1.3.0 or newer, with Qwen4 0.5.68 or newer. Mistral 5 Nano gets no row on a 64 GB laptop, because part of its experts stay on the SSD. Measure it without `--community` and paste the table it prints into the notes box of a new discussion, with your hardware. Give it a discussion of its own: in a post that also holds a `COMMUNITY ROW` the table gets no line, and neither does a table in a reply. You can leave the results field empty: the speeds are read from that table. Of several tables only one counts, the one for the model and the build in your form. So write above each table which model and which Emerald version it shows, for example `Qwen4-35B-A3B abliterated, 1.3.0`. If the tables differ and the lines above them do not tell which one is meant, the post gets no line from them.
 
 ```bat
 bin\basalt-bench.exe --model models\Mistral-5-Nano-Preview-MXFP4.basalt -t conv,struct,prose -p 16384 --ram-reserve-mib 4096 --gpu-wait lazy
