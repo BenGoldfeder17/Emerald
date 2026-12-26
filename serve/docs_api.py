@@ -211,11 +211,13 @@ class DocsIndex:
         base = self.base.resolve()
         if not path or "\x00" in path or not path.endswith(".md"):
             raise DocsError(400, "path must be a .md file under docs/")
-        target = (base / path).resolve()
-        if not target.is_relative_to(base) or not target.is_file() or target.relative_to(base).parts[0] in SKIP:
+        # looked up among the pages, by name: a path made of the client's words could lead to another computer, and resolving
+        # it asks that computer (Windows signs in to it), before any check of where it leads
+        pages = {os.path.normcase(rel): (rel, file) for rel, file, _ in _files(self.base)}
+        rel, file = pages.get(os.path.normcase(os.path.normpath(path)), ("", ""))
+        if not rel or not Path(file).resolve().is_relative_to(base):         # a page can be a link out of docs/
             raise DocsError(400, "path must be a .md file under docs/")
-        text = target.read_text("utf-8", errors="replace").replace("\r\n", "\n")
-        rel = target.relative_to(base).as_posix()
+        text = Path(file).read_text("utf-8", errors="replace").replace("\r\n", "\n")
         if section:
             lines = text.split("\n")
             want = section.strip().lstrip("#").strip().lower()

@@ -39,6 +39,9 @@ ENGINE_KEYS = tuple(sorted(MODEL_OPTIONS)) + tuple(
 ENTRY_KEYS = (*sorted(ENTRY_OPTIONS), *ENGINE_KEYS)
 BY_HAND = frozenset(k for k, e in {**ENGINE_FLAGS, **SERVER_FLAGS}.items() if by_hand(k, e))
 API_KEYS = ("api-key", "api-key-file")
+# the settings open to a page that name a file or a folder, which may not be a new one on another computer (network_path);
+# test_config_network.py compares them with data/flags.toml
+NETWORK_KEYS = ("model", "expert-profile", "ple-file", "kv-disk", "conversation-cache-dir", "draft-vocab", "adapter", "loop-adapter")
 MAX_CHANGES = 64
 MAX_TEXT = 4096
 MAX_PACKS = 100
@@ -244,6 +247,45 @@ def _checked_value(key: str, value) -> None:
         raise ValueError(f"{key}: {value!r} is not one of {', '.join(words)}")
 
 
+def network_path(value) -> bool:
+    """Whether a path leads to another computer, or past the drives: two leading slashes of either kind (also \\\\?\\ and
+    \\\\.\\), \\??\\, which Windows reads as \\\\?\\, or a file: URL."""
+    return isinstance(value, str) and bool(re.match(r"\s*(?:[\\/]{2}|[\\/]\?\?[\\/]|file:)", value, re.IGNORECASE))
+
+
+def network_paths(block, where: str = "") -> list[tuple[str, str, str]]:
+    """(the key's place, its name, the path) of each network path that one block of a config sets under NETWORK_KEYS."""
+    out = []
+    for key, value in block.items() if isinstance(block, dict) else ():
+        if config_name(key) in NETWORK_KEYS:
+            for x in value if isinstance(value, list) else [value]:
+                path = x.get("file") if isinstance(x, dict) else x          # an adapter's {"file": FILE, "scale": N}
+                if network_path(path):
+                    out.append((f"{where}.{key}", config_name(key), path))
+    return out
+
+
+def network_paths_of(cfg) -> list[tuple[str, str, str]]:
+    """network_paths of a whole config: its "server" and "engine" blocks and its model entries."""
+    if not isinstance(cfg, dict):
+        return []
+    models = cfg.get("models") if isinstance(cfg.get("models"), list) else []
+    blocks = [(b, cfg.get(b)) for b in BLOCKS] + [(f"models[{i}]", m) for i, m in enumerate(models)]
+    return [found for where, block in blocks for found in network_paths(block, where)]
+
+
+def new_network_paths(found: list[tuple[str, str, str]], cfg) -> list[tuple[str, str, str]]:
+    """Those of `found` that the config on disk, `cfg`, does not set under the same key. A look at such a path already reaches the
+    other computer, Windows signs in to it, and a folder there gets the saved chats. So a person names it in the file, whoever
+    asks here: a visitor behind a proxy or a port forward looks like a browser on this computer."""
+    known = {(key, path) for _, key, path in network_paths_of(cfg)}
+    return [x for x in found if x[1:] not in known]
+
+
+def network_text(place: str = "in the file, with a text editor") -> str:
+    return f"set a network path by hand {place}: the page takes no new one"
+
+
 def by_hand_text(keys: list[str]) -> str:
     """The refusal of `by_hand` keys of one block, with where a person sets the first of them."""
     key = keys[0]
@@ -419,6 +461,13 @@ class ConfigEditor:
         if missing:
             raise ValueError(missing[0])
 
+    @staticmethod
+    def _check_network(changes: dict, cfg: dict | None = None) -> None:
+        """ValueError for a network path the config `cfg` does not have yet (None: there is no file, only a command line)."""
+        found = new_network_paths(network_paths(changes), cfg)
+        if found:
+            raise ValueError(f"{found[0][1]}: " + (network_text() if cfg is not None else network_text("on the command line")))
+
     def _check_cards(self, changes: dict) -> None:
         """ValueError for a card this machine does not have, where the server knows its cards."""
         cards = self.cards()
@@ -477,8 +526,10 @@ class ConfigEditor:
             want = checked_changes(block, changes)
             if at == NEW and not want.get("model"):
                 raise ValueError('a new entry needs "model", the path of its .basalt file (live_state lists the packs on disk)')
+            self._check_network(want, raw)                  # before anything looks at a path
             if files and isinstance(want.get("model"), str):
                 want["model"] = self._model_path(want["model"], models)
+                self._check_network(want, raw)              # a pack found by its name, in a network folder the file names
             want = {k: v for k, v in want.items() if (k in have if v is None else k not in have
                                                       or type(have[k]) is not type(v) or have[k] != v)}
             if not want:
@@ -553,6 +604,7 @@ class ConfigEditor:
         if remove or target == NEW:
             raise ValueError("the server was started without a config file, with one model on its command line")
         want = checked_changes("server" if server else "entry", changes)
+        self._check_network(want)
         if None in want.values():
             raise ValueError("the server was started without a config file, so there is no key to remove: tell the user which "
                              "flag to leave out of the command line")

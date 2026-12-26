@@ -99,7 +99,7 @@ the file, and nothing is written until you press Save there.
   setting's kind, a card has to be one the machine has, and a wrong name is answered with the closest real one.
 - **What Salty can't change:** who may use the server (API keys, hosts, CORS, image access), programs, files that get written
   over, and debug or diagnostic flags: the flags marked `by_hand` in `data/flags.toml`. He tells you where to set those
-  yourself. An API key's value is hidden from him too.
+  yourself. An API key's value is hidden from him too. He can't name a new [network path](#network-paths) either.
 - **Who can apply a change:** the server's own page only. With an [API key](configuration/index.md#server), whoever has the key.
   **Without one, only the computer the server runs on**, in a browser that opens it as `localhost` or `127.0.0.1`. Every other device,
   one on the same network too, is refused with a message that says so, for reading the file as well as for changing it. So is a
@@ -132,6 +132,12 @@ things stand. The X, Escape or a click outside closes the editor, after a questi
   `data/flags.toml`, the editor can't change either, for anybody, with an API key or without: who may use the server, programs, files that get
   written over, debug and diagnostic flags. Change these in the file itself, with a text editor. A value that may be a secret shows
   as dots, and a save keeps it.
+- <a id="network-paths"></a>**Network paths:** the editor takes no new path on another computer, for anybody: not for a model, its
+  adapters, draft vocabulary or expert profile, the n-gram table (`ple-file`), nor the folders for saved chats
+  (`conversation-cache-dir`, `kv-disk`). It refuses every path that begins with two slashes or backslashes (`\\server\share`, also
+  `\\wsl.localhost\...` and `\\?\C:\...`) or with `file:`, before anything looks at it. Write such a path into the file with a text
+  editor, each backslash twice (`"\\\\server\\share\\model.basalt"`), and restart the server. One that is already in the file stays and keeps
+  working, and you can edit the rest here. A mapped drive (`Z:\...`) counts as a drive of this computer.
 - **A setting that is gone** (`relaxed-drafting`, `control-vector` and others): the line under the text shows the warning the start
   prints for it, and the file can be saved.
 - **On a phone** the editor shows the file and applies Salty's changes; typing needs a wider screen.

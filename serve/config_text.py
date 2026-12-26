@@ -18,7 +18,8 @@ from collections import Counter
 from serve.config import (ENGINE_FLAGS, REMOVED_SETTINGS, SERVER_FLAGS, config_name, model_settings, read_config, removed_line,
                           secret_name)
 from serve.config_check import problems, raising_parser
-from serve.config_edit import BY_HAND, ENGINE_KEYS, ENTRY_KEYS, SERVER_KEYS, ConfigEditor, Conflict, _Block
+from serve.config_edit import (BY_HAND, ENGINE_KEYS, ENTRY_KEYS, SERVER_KEYS, ConfigEditor, Conflict, _Block, network_paths_of,
+                               network_text, new_network_paths)
 from serve.start_checks import check_start, model_file_problems
 from serve.util.config_json import without_comments
 
@@ -323,6 +324,11 @@ class ConfigText:
             at = len(without_comments(text)[:e.pos].rstrip()) - 1 if comma else e.pos
             return [{"line": text.count("\n", 0, max(at, 0)) + 1, "message": SYNTAX.get(e.msg, e.msg)}]
         lines = _Lines(text) if isinstance(raw, dict) else None
+        before = json.loads(without_comments(old)) if _reads(old) else self.started     # an edit may repair a broken file
+        there = new_network_paths(network_paths_of(raw), before)
+        if there:                                       # said alone: every other check could look at such a path
+            return sorted(({"line": lines.find(at, key), "message": f"{key}: {network_text()}"} for at, key, _ in there),
+                          key=lambda p: p["line"])
         found = [(p["path"], p["message"]) for p in problems(self.editor.path, self.editor.engine_bin, text)]
         strange = unknown(lines) if lines else {}
         found = [(p, m) for p, m in found if p not in strange]
