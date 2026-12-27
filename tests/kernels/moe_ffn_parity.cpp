@@ -467,6 +467,31 @@ int main() {
             }
             fails += bad_ext != 0;
         }
+        // wide windows whole: every row of 16, 31, 32, 33 and 64 against the same rows read 8 at a time (the narrow shapes; an
+        // integrated GPU changes its shapes at 32 rows), with experts of a few entries, of 20 to 40 and of a whole window
+        std::printf("tile wide windows, every row vs windows of 8 (isolated RNG):\n");
+        {
+            std::mt19937 rng_wide(0x32A5u);
+            const int WR = 64;
+            for (const int spread : {E, 12, K}) {
+                const auto all = choices_from(rng_wide, WR, spread);
+                std::vector<float> yn, hn;
+                for (int t = 0; t < WR; t += 8) {
+                    std::vector<float> yy, hh;
+                    run_for(ex, dtb, dgx_ext, F, t, 8, std::vector<int32_t>(all.begin() + (size_t) t * K, all.begin() + (size_t) (t + 8) * K), yy, hh);
+                    yn.insert(yn.end(), yy.begin(), yy.end());
+                    hn.insert(hn.end(), hh.begin(), hh.end());
+                }
+                for (const int n : {16, 31, 32, 33, 64})
+                    for (const bool pdl : {false, true}) {
+                        std::vector<float> yy, hh;
+                        run_for(ex, dtb, dgx_ext, F, 0, n, std::vector<int32_t>(all.begin(), all.begin() + (size_t) n * K), yy, hh, pdl);
+                        const bool same = !std::memcmp(yy.data(), yn.data(), yy.size() * 4) && !std::memcmp(hh.data(), hn.data(), hh.size() * 4);
+                        std::printf("  experts from %3d, %2d rows%s: h and y %s\n", spread, n, pdl ? ", PDL" : "     ", same ? "bitwise equal" : "DIFFER");
+                        fails += !same;
+                    }
+            }
+        }
         // PDL parity: PdlScope(true) and PdlScope(true, true) must match plain bit for bit with exact pdl_count()
         std::printf("tile PDL parity (PdlScope(true) and PdlScope(true, true) vs plain, spread %d and 12):\n", E);
         {
