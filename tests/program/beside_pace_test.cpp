@@ -79,8 +79,8 @@ void test_credit_refill_and_cap() {
     using basalt::model::beside_initial_credit;
     using basalt::model::beside_refill;
 
-    check(beside_initial_credit(1984, true) == 0, "ready decoders run their first round before prefill starts");
-    check(beside_initial_credit(1984, false) == 1984, "absent decoders leave the initial share available");
+    check(beside_initial_credit(1984, true) == 0, "a round that is due runs before the chunk starts");
+    check(beside_initial_credit(1984, false) == 1984, "none due, or no decoder: the initial share is available");
 
     // Fractional carry below need is preserved without rounding drift.
     check(beside_credit_cap(224, 79) == 303, "cap accommodates one share plus the pending slice need");
@@ -116,9 +116,9 @@ void test_wait_budget_and_round_trigger() {
 
     check(beside_wait_budget_us(0) == kMaxWaitUs, "unmeasured baseline uses the bounded maximum wait");
     check(beside_wait_budget_us(5000) == kMinWaitUs, "very fast rounds clamp wait budget at kMinWaitUs");
-    check(beside_wait_budget_us(24000) == 54000, "24 ms round gives a 54 ms wait budget");
-    check(beside_wait_budget_us(84000) == 189000, "84 ms round (two replies on the N1X) gives a 189 ms wait budget");
-    check(beside_wait_budget_us(110000) == kMaxWaitUs, "slow rounds clamp wait budget at kMaxWaitUs");
+    check(beside_wait_budget_us(24000) == 48000, "24 ms round gives a 48 ms wait budget");
+    check(beside_wait_budget_us(84000) == 168000, "84 ms round (two replies on the N1X) gives a 168 ms wait budget");
+    check(beside_wait_budget_us(125000) == kMaxWaitUs, "slow rounds clamp wait budget at kMaxWaitUs");
     check(beside_wait_budget_us(INT64_MAX) == kMaxWaitUs, "huge round times clamp without overflow");
 
     // Asymmetric baseline tracking: fast recovery down, slow damping against upward contention spikes.

@@ -668,13 +668,17 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
         }
         done.store(true, std::memory_order_release);
     };
-    // each step: the running slots' round first, then the chunk takes the step's budget (model::step_tokens)
+    // each step: the running slots' round, then the chunk takes the step's budget (model::step_tokens). The next round runs after
+    // twice a round's time at the latest, over the ends of the chunks: only where one is due the chunk begins behind it
+    const auto us = [](Clock::duration d) { return std::chrono::duration_cast<std::chrono::microseconds>(d).count(); };
+    const auto waited = [&] { return us(Clock::now() - rt_.round_ended()); };
+    const auto longest = [&] { return basalt::model::beside_wait_budget_us(round_us_); };
     auto& credit = basalt::model::beside_credit();
     auto& need = basalt::model::beside_need();
     auto& unpaced = basalt::model::beside_unpaced();
     const auto share = [&] { return basalt::model::step_tokens(rt_.last_round_rows, basalt::model::kStepTokens); };
     const bool ready = !failed && rt_.read_window_ready();
-    credit.store(basalt::model::beside_initial_credit(share(), ready), std::memory_order_release);
+    credit.store(basalt::model::beside_initial_credit(share(), ready && waited() >= longest()), std::memory_order_release);
     need.store(0, std::memory_order_release);
     unpaced.store(!ready, std::memory_order_release);
     basalt::model::batch_capture_held().store(true, std::memory_order_release);
@@ -699,9 +703,6 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     // for a stop, which needs no room
     std::optional<Clock::time_point> stalled;
     constexpr auto kAskAgain = std::chrono::milliseconds(100);
-    const auto us = [](Clock::duration d) { return std::chrono::duration_cast<std::chrono::microseconds>(d).count(); };
-    int64_t round_us = 0;   // what a round takes
-    auto last_round = Clock::now();
     while (!done.load(std::memory_order_acquire)) {
         if (!failed && rt_.read_window_ready()) {
             if (stalled && !rt_.stop_due() && Clock::now() - *stalled < kAskAgain) {
@@ -709,23 +710,22 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
                 continue;
             }
             if (!stalled) unpaced.store(false, std::memory_order_release);
-            // the next round once the chunk has spent most of this step's share or waits for credit (its last slices overlap the
-            // round), and after a little over twice a round's time at the latest. A stop does not wait for that
+            // the next round once it is due, or the chunk has spent most of this step's share or waits for credit: its last slices
+            // overlap the round. A stop does not wait for that
             if (!stalled && !rt_.stop_due() &&
                 !basalt::model::beside_should_run_round(credit.load(std::memory_order_acquire), share(), need.load(std::memory_order_acquire),
-                                                        us(Clock::now() - last_round), basalt::model::beside_wait_budget_us(round_us))) {
+                                                        waited(), longest())) {
                 std::this_thread::sleep_for(std::chrono::microseconds(50));
                 continue;
             }
             const auto t0 = Clock::now();
             if (!rt_.next_batch_window()) failed = true;
-            last_round = Clock::now();
             if (!failed && rt_.round_stalled()) {
-                stalled = last_round;
+                stalled = rt_.round_ended();
                 unpaced.store(true, std::memory_order_release);
             } else {   // (after a stall: they run again, and the steps are paced from here on)
                 stalled.reset();
-                round_us = basalt::model::beside_update_round_us(round_us, us(last_round - t0));
+                round_us_ = basalt::model::beside_update_round_us(round_us_, us(rt_.round_ended() - t0));
                 basalt::model::beside_grant(share());
                 unpaced.store(false, std::memory_order_release);
             }

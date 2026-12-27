@@ -85,6 +85,8 @@ public:
     /// Whether the last round (next_batch_window, next_chunk_window) ran no window and ended no request, because every running slot
     /// waits for room. Asked again at once, the next one would do the same: the loops around a read or a write leave it at that.
     bool round_stalled() const { return stalled_; }
+    /// When the last round ended: a read that begins just after one need not wait for the next.
+    Clock::time_point round_ended() const { return round_ended_; }
     /// Whether a running slot's request was stopped and has not ended yet.
     bool stop_due() const {
         return std::any_of(bs.begin(), bs.end(), [](const BSlot& sl) { return sl.active && sl.stop; });
@@ -257,6 +259,7 @@ private:
     bool in_chunk_ = false;    ///< ... inside a chunk of another session's read (next_chunk_window)
     bool chunk_short_ = false;
     bool stalled_ = false;     ///< round_stalled()
+    Clock::time_point round_ended_{};   ///< round_ended()
     bool in_read_ = false;     ///< a request reads its prompt (InRead)
 };
 
@@ -484,6 +487,7 @@ private:
     FILE* draft_log_ = nullptr;
     basalt::model::ModelSession::ExpertCounts counts0_;
     basalt::model::Result round_;   // the round TierStep ran before the window
+    int64_t round_us_ = 0;   // what a round beside this request's read takes (read_beside); 0 before the first
     std::string error_;
     bool refused_ = false;   // the last window was refused (Status::Refused): the request ends, the engine serves on
     size_t next_block_ = 0;

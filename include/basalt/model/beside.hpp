@@ -48,13 +48,14 @@ inline int64_t beside_slice_cost(int rows, int slice_layers, int total_layers, i
 }
 
 /// Bounds on the serving thread's wait between decode rounds while a prompt chunk runs beside them: decode waits at
-/// most 2.25x its baseline round duration, clamped to [kMinWaitUs, kMaxWaitUs], even while token credit remains.
-/// Basalt has 2x and at most 80 ms. On the N1X a round of two replies takes about 85 ms, so that would leave the read
-/// half of the GPU (34,000 tokens in 19.8 s instead of 13); with these a read keeps about two thirds of it.
+/// most 2x its baseline round duration, clamped to [kMinWaitUs, kMaxWaitUs], even while token credit remains.
+/// Basalt has at most 80 ms. On the N1X a round of two replies takes about 85 ms, which would leave the
+/// read half of the GPU (32,304 tokens in 19.8 s); so it keeps two thirds.
 constexpr int64_t kMinWaitUs = 20000;
 constexpr int64_t kMaxWaitUs = 240000;
 
-inline int64_t beside_initial_credit(int64_t share, bool window_ready) { return window_ready ? 0 : share; }
+/// What a chunk may read at once when it begins: nothing where a round is due, which then runs first.
+inline int64_t beside_initial_credit(int64_t share, bool round_due) { return round_due ? 0 : share; }
 
 inline int64_t beside_credit_cap(int64_t share, int64_t need) {
     const int64_t s = share > 0 ? share : 0;
@@ -71,7 +72,7 @@ inline int64_t beside_refill(int64_t cur, int64_t share, int64_t need) {
 
 inline int64_t beside_wait_budget_us(int64_t baseline_round_us) {
     if (baseline_round_us <= 0) return kMaxWaitUs;
-    const int64_t target = baseline_round_us > kMaxWaitUs / 2 ? kMaxWaitUs : baseline_round_us * 9 / 4;
+    const int64_t target = baseline_round_us > kMaxWaitUs / 2 ? kMaxWaitUs : baseline_round_us * 2;
     return std::clamp(target, kMinWaitUs, kMaxWaitUs);
 }
 

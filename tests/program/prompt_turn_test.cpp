@@ -89,7 +89,7 @@ struct FakeSession final : basalt::model::ModelSession {
     uint64_t kv_room_wanted(int64_t) override { return no_room() && log.reading && log.says_so ? 1 : 0; }
     bool no_room() const {
         if (!writer || (log.only != 0 && slot != log.only)) return false;
-        if (log.beside.load() > 0) return log.short_beside;
+        if (log.short_beside || log.beside.load() > 0) return log.short_beside;   // (full from the read's start: a round may ask before the chunk's thread runs)
         return log.reading ? log.short_inside : log.in_read && log.short_between;
     }
     basalt::model::Result kv_back(int64_t) override {
@@ -472,7 +472,7 @@ int main() {
         CHECK(h.rt->bs[1].active && !h.rt->bs[1].swapped && h.log.windows > 0);
     }
 
-    {   // a chunk whose layers take long: the reply goes on after a little over twice a round's time, however much of the step's share is left
+    {   // a chunk whose layers take long: the reply goes on after twice a round's time, however much of the step's share is left
         Harness h(1);
         h.reader->beside_rows = 1;
         h.reader->slices = 24, h.reader->slice_ms = 25, h.reader->slice_cost = basalt::model::kStepTokens / 32;   // 600 ms, 3/4 of one share
@@ -481,7 +481,17 @@ int main() {
         CHECK(h.log.longest_beside < 200);   // (a round takes 2 ms here, so 20 ms, and a busy machine)
         CHECK(h.rt->pp_reached == 16);       // the chunk's own word on how far it is reaches the request
     }
-    {   // ... and a slice that costs more than a round's share is read all the same, some rounds later
+    {   // a short prompt that comes just after a round is read at once, not behind another one
+        Harness h(1);
+        h.reader->beside_rows = 1;
+        h.reader->slices = 3, h.reader->slice_ms = 1, h.reader->slice_cost = basalt::model::kStepTokens / 32;
+        CHECK(h.rt->next_batch_window());
+        const auto round = h.rt->round_ended();
+        CHECK(h.read(17) == Flow::next);
+        const bool due = Clock::now() - round >= std::chrono::microseconds(basalt::model::kMaxWaitUs);   // (a machine so busy that a round was right)
+        CHECK(h.log.windows_beside == 0 || due);
+    }
+    {   // a slice that costs more than a round's share is read all the same, some rounds later
         Harness h(1);
         h.reader->beside_rows = 1;
         h.reader->slices = 4, h.reader->slice_ms = 1, h.reader->slice_cost = 4 * basalt::model::kStepTokens;

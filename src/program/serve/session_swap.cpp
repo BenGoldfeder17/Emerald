@@ -156,8 +156,9 @@ bool SessionRuntime::next_batch_window() {
     struct InWindow {
         bool& on;
         const bool was;
-        ~InWindow() { on = was; }
-    } in_window{in_window_, in_window_};
+        Clock::time_point& ended;
+        ~InWindow() { on = was, ended = Clock::now(); }
+    } in_window{in_window_, in_window_, round_ended_};
     in_window_ = true;
     if (!in_chunk_) chunk_short_ = false;
     stalled_ = false;

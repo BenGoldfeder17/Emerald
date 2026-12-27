@@ -187,8 +187,8 @@ slots' rounds. The model's `prefill_chunk` makes its card current itself (`Prefi
 it) and shares no scratch, stream or session with decode windows. The step policy is vLLM's chunked prefill: after each
 round of `rows` rows the chunk may read `model::step_tokens` = 2048 less those rows (never less than a quarter of it) of prompt
 tokens' worth of its layers (`model/beside.hpp`), then the next round runs. A slice costs more the deeper it lies in the
-conversation (`model::beside_slice_cost`), what a round leaves unspent is capped, and the next round runs after 2.25 times a round's
-time (20 to 240 ms) even when the chunk still has budget, so a reply's pauses do not grow with the text that is read. While every
+conversation (`model::beside_slice_cost`), what a round leaves unspent is capped, and the next round runs after twice a round's
+time (20 to 240 ms, counted over the ends of the chunks) even when the chunk still has budget, so a reply's pauses do not grow with the text that is read. While every
 running reply waits for memory the chunk runs on unpaced (`beside_unpaced`), and the replies are asked again every 100 ms. A read gives way at a chunk boundary to a much shorter waiting
 request when the server asks (`BYIELD`): its slot keeps the part read, and the same request goes on from there. The windows run at the greatest stream priority and the chunk at the lowest; the chunk holds its next layers
 while a round's drafts run (`beside_yield`), so short launches never queue behind its long blocks. The rounds go on whatever
