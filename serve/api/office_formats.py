@@ -1,5 +1,6 @@
 """What an Office file shows without storing it as text, for serve/api/documents.py: the dates and times of Excel cells,
-the line breaks of a PowerPoint paragraph, and Word's symbols and formulas."""
+the line breaks of a PowerPoint paragraph, and Word's symbols and formulas. And the other names the parts of a "Strict
+Open XML" file give the same elements."""
 from __future__ import annotations
 
 import datetime
@@ -10,6 +11,33 @@ from typing import NamedTuple
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+
+
+# ------------------------------------------------------------------------------------------------ Strict Open XML
+_STRICT = "{http://purl.oclc.org/ooxml/"
+_USUAL = {f"{_STRICT}{kind}}}": "{http://schemas.openxmlformats.org/" + usual + "}" for kind, usual in (
+    ("wordprocessingml/main", "wordprocessingml/2006/main"), ("spreadsheetml/main", "spreadsheetml/2006/main"),
+    ("drawingml/main", "drawingml/2006/main"), ("presentationml/main", "presentationml/2006/main"),
+    ("officeDocument/relationships", "officeDocument/2006/relationships"), ("officeDocument/math", "officeDocument/2006/math"))}
+
+
+def usual_names(root):
+    """`root`, the elements and attributes of a part saved as "Strict Open XML" under the names every other file uses.
+    A part's first element says which it is; any other part is left as it is."""
+    if not root.tag.startswith(_STRICT):
+        return root
+
+    def usual(name: str) -> str:
+        if not name.startswith(_STRICT):
+            return name
+        space, brace, local = name.partition("}")
+        return _USUAL.get(space + brace, space + brace) + local
+
+    for node in root.iter():
+        node.tag = usual(node.tag)
+        if any(key.startswith(_STRICT) for key in node.attrib):
+            node.attrib = {usual(key): value for key, value in node.attrib.items()}
+    return root
 
 
 # ------------------------------------------------------------------------------------------------ Excel dates
@@ -116,6 +144,44 @@ def cell_value(raw: str, cell, styles: list, date1904: bool) -> str:
     except OverflowError:
         return raw
     return f"{day} {_clock(rest, '02')}" if rest else day
+
+
+# A t="d" cell, which "Strict Open XML" writes for every number in a date's or a time's style: a day, a time of day or both,
+# or a duration as PT37H30M0.000S. (What Excel 365 wrote on 26 December 2026.)
+_ISO = re.compile(r"(?:(\d{4}-\d\d-\d\d)(?:T|$))?(?:(\d\d):(\d\d)(?::(\d\d(?:\.\d+)?))?Z?)?")
+_DURATION = re.compile(r"PT(?=\d)(?:(\d{1,9})H)?(?:(\d{1,9})M)?(?:(\d{1,9}(?:\.\d+)?)S)?")
+
+
+def iso_value(text: str, cell, styles: list, date1904: bool) -> str:
+    """The written date `text` of `cell` as the cell of an ordinary file reads, which holds the number instead: the days
+    since 30 December 1899, or since 1904. `text` itself when it is no date or the cell has no date's or time's style, and
+    for a day in a time's format, where the number would no longer say which day it is."""
+    duration, moment = _DURATION.fullmatch(text), _ISO.fullmatch(text)
+    if duration:
+        day, hours, minutes, seconds = None, *duration.groups()
+    elif moment and text:
+        day, hours, minutes, seconds = moment.groups()
+    else:
+        return text
+    number = (int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds or 0)) / 86400
+    if duration and date1904:
+        number -= 1462                              # Excel counts a written duration from 1899 in a 1904 workbook too
+    if day:
+        try:
+            number += (datetime.date.fromisoformat(day) - datetime.date(*(1904, 1, 1) if date1904 else (1899, 12, 30))).days
+        except ValueError:
+            return text
+    stored = repr(number)
+    shown = cell_value(stored, cell, styles, date1904)
+    if shown == stored and (day and number >= _FIRST_STAMP or not _whole_time(number, cell, styles)):
+        return text
+    return shown.removesuffix(".0")
+
+
+def _whole_time(number: float, cell, styles: list) -> bool:
+    """Whether an ordinary file shows `number` itself too: a whole number in a time's format names no day."""
+    k = _index(cell.get("s") or "0")
+    return number >= 0 and number == int(number) and 0 <= k < len(styles) and styles[k] is not None
 
 
 def _clock(ticks: int, hour_format: str) -> str:

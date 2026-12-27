@@ -45,6 +45,7 @@ MAX_PART_BYTES = 64 << 20           # one XML part of an Office file, unpacked
 MAX_OFFICE_BYTES = 64 << 20         # all XML parts read from one Office file together, unpacked
 MAX_OFFICE_ENTRIES = 10000          # archive entries allowed in one Office zip file
 MAX_OFFICE_PARTS = 1000             # XML parts read from one Office file (guards repeated refs)
+_NO_TEXT = "[no text could be read from this file: it is empty, or holds only what is not read, such as pictures]"
 _TEXT_TYPES = ("application/json", "application/xml", "application/x-yaml", "application/yaml", "application/csv",
                "application/javascript", "application/x-sh")
 
@@ -589,27 +590,37 @@ def _read_office(data: bytes, name: str, kind: str) -> tuple[str, str]:
             state = [0, 0]   # [cumulative unpacked bytes read, XML parts read]
             part = lambda path: _xml(z, path, state)   # noqa: E731
             if kind == "docx":
-                return _docx(part("word/document.xml")), ""
+                return _docx(part("word/document.xml")) or _no_text(name, kind), ""
             if kind == "pptx":
                 slides = _targets(part, "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "ppt/",
                                   f"{_PR}Relationship", "sldIdLst")
-                body = "\n\n".join(f"[slide {k}]\n" + _paragraphs(part(path), f"{_A}p", f"{_A}t", f"{_A}br")
-                                    for k, (_, path) in enumerate(slides, 1))
+                texts = [_paragraphs(part(path), f"{_A}p", f"{_A}t", f"{_A}br") for _, path in slides]
+                body = "\n\n".join(f"[slide {k}]\n{text}" for k, text in enumerate(texts, 1))
+                if not any(texts):
+                    body = f"{body}\n\n{_no_text(name, kind)}".lstrip()
                 return body, f'slides="{len(slides)}"'
             book = part("xl/workbook.xml")
             sheets = _targets(lambda path: book if path == "xl/workbook.xml" else part(path), "xl/workbook.xml",
                               "xl/_rels/workbook.xml.rels", "xl/", f"{_PR}Relationship", "sheets")
             dates, date1904 = _cell_styles(z), office_formats.uses_1904(book)
-            shared = [_text_of_node(si, f"{_S}t") for si in part("xl/sharedStrings.xml").findall(f"{_S}si")] \
+            shared = [_cell_string(si) for si in part("xl/sharedStrings.xml").findall(f"{_S}si")] \
                 if "xl/sharedStrings.xml" in names else []
-            room, texts = [MAX_OFFICE_BYTES], []   # characters of cell text still allowed, over all sheets
-            for title, path in sheets:
-                texts.append(f"[sheet {title}]\n" + _sheet(part(path), shared, room, dates, date1904))
-            return "\n\n".join(texts), f'sheets="{len(sheets)}"'
+            room = [MAX_OFFICE_BYTES]   # characters of cell text still allowed, over all sheets
+            texts = [_sheet(part(path), shared, room, dates, date1904) for _, path in sheets]
+            body = "\n\n".join(f"[sheet {title}]\n{text}" for (title, _), text in zip(sheets, texts))
+            if not any(texts):
+                body = f"{body}\n\n{_no_text(name, kind)}".lstrip()
+            return body, f'sheets="{len(sheets)}"'
     except ValueError:
         raise
     except Exception as e:  # noqa: BLE001  a damaged archive or XML part
         raise ValueError(f"document {name!r} could not be read as a {kind} file: {e}") from None
+
+
+def _no_text(name: str, kind: str) -> str:
+    """What stands in the place of an Office file that gave no text, so that it is not taken for one that was read."""
+    print(f"[server] warning: document {_quoted(name)}: no text could be read from this {kind} file", flush=True)
+    return _NO_TEXT
 
 
 def _xml(z: zipfile.ZipFile, path: str, state: list[int] | None = None):
@@ -632,7 +643,7 @@ def _xml(z: zipfile.ZipFile, path: str, state: list[int] | None = None):
         raise ValueError(f"an Office file is larger than {MAX_OFFICE_BYTES >> 20} MiB unpacked")
     if state is not None:
         state[0] += len(raw)
-    return ElementTree.fromstring(raw)
+    return office_formats.usual_names(ElementTree.fromstring(raw))
 
 
 def _cell_styles(z: zipfile.ZipFile) -> list:
@@ -672,6 +683,14 @@ def _text_of_node(node, tag: str) -> str:
     return "".join(t.text or "" for t in node.iter(tag))
 
 
+def _cell_string(node) -> str:
+    """The text of a shared or an inline string. Japanese Excel keeps how a word is read (rPh) beside the word; Excel shows
+    that above it, so it is no part of the text."""
+    for hint in node.findall(f"{_S}rPh"):
+        node.remove(hint)
+    return _text_of_node(node, f"{_S}t")
+
+
 def _paragraphs(root, p_tag: str, t_tag: str, br_tag: str) -> str:
     """The paragraphs' text, a line each. A text belongs to the innermost paragraph around it: read for each paragraph it is
     in, a file of paragraphs inside each other would give its text many times over."""
@@ -692,7 +711,8 @@ def _paragraphs(root, p_tag: str, t_tag: str, br_tag: str) -> str:
 def _docx(root) -> str:
     """The body's paragraphs and tables in order, a content control's in its place."""
     around = (f"{_W}sdt", f"{_W}sdtContent", f"{_W}customXml")          # what may stand around blocks, rows and cells
-    unread = (f"{_MC}Fallback", f"{_W}del", f"{_W}moveFrom")            # a text box again for old readers, and what a change took away
+    unread = (f"{_MC}Fallback", f"{_W}del", f"{_W}moveFrom",            # a text box again for old readers, what a change took away
+              f"{_W}pPr")                                               # and a paragraph's settings, its tab stops among them
 
     math = (f"{_M}oMath", f"{_M}oMathPara")
 
@@ -769,7 +789,7 @@ def _sheet(root, shared: list[str], room: list[int], dates: list, date1904: bool
             if kind == "s" and v is not None and (v.text or "").isdigit() and int(v.text) < len(shared):
                 cell = shared[int(v.text)]
             elif kind == "inlineStr":
-                cell = _text_of_node(c, f"{_S}t")
+                cell = "".join(map(_cell_string, c.findall(f"{_S}is")))
             elif kind == "b" and v is not None:
                 cell = "TRUE" if v.text == "1" else "FALSE"
             else:
@@ -780,6 +800,8 @@ def _sheet(root, shared: list[str], room: list[int], dates: list, date1904: bool
             size = len(cell)                    # of a date, the number it is stored as
             if kind in (None, "n"):
                 cell = office_formats.cell_value(cell, c, dates, date1904)
+            elif kind == "d":
+                cell = office_formats.iso_value(cell, c, dates, date1904)
             room[0] -= size + 3 * (blank + 1)
             if room[0] < 0:
                 raise ValueError(f"the text of an Office file is larger than {MAX_OFFICE_BYTES >> 20} MiB")

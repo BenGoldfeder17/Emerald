@@ -1,0 +1,167 @@
+"""Office files as other programs save them: Japanese reading hints in Excel, tab stops in a Word paragraph, "Strict Open
+XML" (other names for the same elements, and Excel's dates written out), and a file no text can be read from."""
+from __future__ import annotations
+
+import io
+import unittest
+import zipfile
+from unittest import mock
+
+from serve.api import documents
+from serve.tests.test_documents import PR, A, R, S, W, anthropic_doc, office
+from serve.tests.test_office_formats import M, read, styles, workbook, word
+
+# "Toukyou", as Japanese Excel stores it above the word 東京
+P = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+HINT = '<rPh sb="0" eb="2"><t>トウキョウ</t></rPh><phoneticPr fontId="1"/>'
+
+
+def strict(data: bytes) -> bytes:
+    """`data` as the same program saves it as Strict Open XML: the same parts under the ISO names."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(out, "w") as z:
+        for info in source.infolist():
+            text = source.read(info).decode("utf-8")
+            for usual in ("wordprocessingml", "spreadsheetml", "drawingml", "presentationml"):
+                text = text.replace(f"http://schemas.openxmlformats.org/{usual}/2006/main",
+                                    f"http://purl.oclc.org/ooxml/{usual}/main")
+            for usual in ("relationships", "math"):
+                text = text.replace(f"http://schemas.openxmlformats.org/officeDocument/2006/{usual}",
+                                    f"http://purl.oclc.org/ooxml/officeDocument/{usual}")
+            z.writestr(info.filename, text)
+    return out.getvalue()
+
+
+class ReadingHints(unittest.TestCase):
+    def test_a_shared_string_and_an_inline_string_leave_the_hint_out(self):
+        shared = (f'<sst {S}><si><t>東京</t>{HINT}</si>'
+                  f'<si><r><t>東</t></r><r><rPr/><t>京都</t></r>{HINT}</si></sst>')
+        rows = ('<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c>'
+                f'<c t="inlineStr"><is><t>東京</t>{HINT}</is></c></row>')
+        data = workbook(rows, more={"xl/sharedStrings.xml": shared})
+        self.assertEqual(read(data, "j.xlsx"), "[sheet S]\n東京 | 東京都 | 東京")
+
+
+class WordTabStops(unittest.TestCase):
+    STOPS = '<w:tabs><w:tab w:val="left" w:pos="1440"/><w:tab w:val="left" w:pos="2880"/></w:tabs>'
+
+    def p(self, inner: str, properties: str = "") -> str:
+        return f"<w:p><w:pPr>{properties or self.STOPS}</w:pPr>{inner}</w:p>"
+
+    def test_the_tab_stops_of_a_paragraph_are_no_text(self):
+        run = "<w:r><w:t>Hello</w:t></w:r>"
+        self.assertEqual(word(self.p(run)), "Hello")
+        self.assertEqual(word(self.p("<w:r><w:t>Name</w:t><w:tab/><w:t>Value</w:t></w:r>")), "Name\tValue")
+        # in a list, a heading, a table cell and in what a tracked change of the formatting keeps
+        everything = ('<w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+                      f'{self.STOPS}<w:rPr><w:del w:id="1"/></w:rPr><w:pPrChange w:id="2"><w:pPr>{self.STOPS}</w:pPr></w:pPrChange>')
+        self.assertEqual(word(self.p(run, everything) + self.p(run)), "Hello\nHello")
+        self.assertEqual(word(f"<w:tbl><w:tr><w:tc>{self.p(run)}</w:tc><w:tc>{self.p(run)}</w:tc></w:tr></w:tbl>"),
+                         "Hello | Hello")
+
+
+class StrictOpenXml(unittest.TestCase):
+    def same(self, data: bytes, name: str) -> str:
+        """The text of the file, which its Strict form has to give too."""
+        self.assertNotEqual(strict(data), data)
+        usual = read(data, name)
+        self.assertEqual(read(strict(data), name), usual)
+        return usual
+
+    def test_word(self):
+        body = ('<w:p><w:r><w:t>Limit </w:t><w:sym w:font="Cambria Math" w:char="2264"/><w:t> 5</w:t></w:r></w:p>'
+                '<w:p><m:oMath><m:f><m:fPr><m:type m:val="noBar"/></m:fPr><m:num><m:r><m:t>n</m:t></m:r></m:num>'
+                '<m:den><m:r><m:t>k</m:t></m:r></m:den></m:f></m:oMath></w:p>'
+                '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>key</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')
+        data = office({"word/document.xml": f"<w:document {W} {M}><w:body>{body}</w:body></w:document>"})
+        self.assertEqual(self.same(data, "s.docx"), "Limit ≤ 5\nn¦k\nkey")
+
+    def test_powerpoint(self):
+        data = office({"ppt/presentation.xml": f'<p:presentation {P} {R}><p:sldIdLst><p:sldId r:id="rId1"/>'
+                       '</p:sldIdLst></p:presentation>',
+                       "ppt/_rels/presentation.xml.rels": f'<Relationships {PR}><Relationship Id="rId1" '
+                       'Target="slides/slide1.xml"/></Relationships>',
+                       "ppt/slides/slide1.xml": f'<p:sld {P} {A}><a:p><a:r><a:t>Roadmap</a:t></a:r></a:p></p:sld>'})
+        self.assertEqual(self.same(data, "s.pptx"), "[slide 1]\nRoadmap")
+
+    def test_excel(self):
+        rows = ('<row><c t="s"><v>0</v></c><c s="1"><v>46016</v></c><c t="b"><v>1</v></c></row>')
+        data = workbook(rows, styles(14), more={"xl/sharedStrings.xml": f"<sst {S}><si><t>東京</t>{HINT}</si></sst>"})
+        self.assertEqual(self.same(data, "s.xlsx"), "[sheet S]\n東京 | 2025-12-25 | TRUE")
+
+    def test_a_text_that_names_the_strict_namespace_stays_as_it_is(self):
+        said = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+        self.assertEqual(word(f"<w:p><w:r><w:t>{said}</w:t></w:r></w:p>"), said)
+
+
+class StrictExcelDates(unittest.TestCase):
+    """What Excel 365 wrote on 26 December 2026 as t="d", beside the number it stores in an ordinary file."""
+
+    def compare(self, cases: tuple, pr: str = ""):
+        for code, number, iso in cases:
+            with self.subTest(code=code, iso=iso, pr=pr):
+                sheet = styles(code)
+                usual = read(workbook(f'<row><c s="1"><v>{number}</v></c></row>', sheet, pr), "d.xlsx")
+                written = read(workbook(f'<row><c s="1" t="d"><v>{iso}</v></c></row>', sheet, pr), "d.xlsx")
+                self.assertEqual(written, usual)
+
+    def test_dates_times_and_durations_read_like_the_numbers(self):
+        self.compare((("yyyy-mm-dd", 46016, "2025-12-25"), ("yyyy-mm-dd hh:mm", 46016.5625, "2025-12-25T13:30:00.000"),
+                      ("hh:mm", 0.5625, "13:30:00.000"), ("hh:mm", 1.5625, "1899-12-31T13:30:00.000"),
+                      ("hh:mm", 1, "1899-12-31"), ("yyyy-mm-dd", 0, "1899-12-30"), ("yyyy-mm-dd", 1, "1899-12-31"),
+                      ("yyyy-mm-dd", 15, "1900-01-14"), ("yyyy-mm-dd", 61, "1900-03-01"),
+                      ("yyyy-mm-dd hh:mm", 1.5625, "1899-12-31T13:30:00.000"),
+                      ("[h]:mm", 1.5625, "PT37H30M0.000S"), ("[h]:mm", 46016, "PT1104384H0M0.000S"),
+                      ("hh:mm:ss.000", 25569.000011574, "1970-01-01T00:00:00.9999936330132186675")))
+
+    def test_the_calendar_of_1904(self):
+        self.compare((("yyyy-mm-dd", 0, "1904-01-01"), ("yyyy-mm-dd", 46016, "2029-12-26"),
+                      ("yyyy-mm-dd hh:mm", 1.5625, "1904-01-02T13:30:00.000"),
+                      # a duration stays counted from 1899 there: 1462 days more than the number
+                      ("[h]:mm", 1, "PT35112H0M0.000S"), ("[h]:mm", 1.5625, "PT35125H30M0.000S"), ("[h]:mm", 0, "PT35088H0M0.000S")),
+                     '<workbookPr date1904="1"/>')
+
+    def test_a_day_in_a_time_s_format_stays_as_it_is_written(self):
+        """The number of an ordinary file names no day there (46016); this text does."""
+        for iso in ("2025-12-25", "2025-12-25T00:00:00"):
+            for pr in ("", '<workbookPr date1904="1"/>'):
+                with self.subTest(iso=iso, pr=pr):
+                    row = f'<row><c s="1" t="d"><v>{iso}</v></c></row>'
+                    self.assertEqual(read(workbook(row, styles("hh:mm"), pr), "d.xlsx"), f"[sheet S]\n{iso}")
+
+    def test_a_value_no_calendar_reads_stays_as_it_is_written(self):
+        rows = "".join(f'<row><c s="{s}" t="d"><v>{v}</v></c></row>' for s, v in
+                       ((1, "soon"), (1, "2025-13-45"), (1, "1812-01-01"), (0, "2025-12-25"), (1, "PT"), (1, "")))
+        self.assertEqual(read(workbook(rows, styles(14)), "d.xlsx"),
+                         "[sheet S]\nsoon\n2025-13-45\n1812-01-01\n2025-12-25\nPT")
+
+
+class NoText(unittest.TestCase):
+    NOTE = "[no text could be read from this file"
+
+    def test_a_file_without_text_says_so(self):
+        empty_word = office({"word/document.xml": f"<w:document {W}><w:body><w:p><w:r><w:drawing/></w:r></w:p></w:body></w:document>"})
+        other_word = office({"word/document.xml": '<document xmlns="urn:not-a-word-we-know"><body><p/></body></document>'})
+        pictures = office({"ppt/presentation.xml": f'<p:presentation xmlns:p="x" {R}><p:sldIdLst><p:sldId r:id="rId1"/>'
+                           '</p:sldIdLst></p:presentation>',
+                           "ppt/_rels/presentation.xml.rels": f'<Relationships {PR}><Relationship Id="rId1" '
+                           'Target="slides/slide1.xml"/></Relationships>',
+                           "ppt/slides/slide1.xml": f'<p:sld xmlns:p="x" {A}/>'})
+        for name, data, before in (("e.docx", empty_word, ""), ("o.docx", other_word, ""),
+                                   ("p.pptx", pictures, "[slide 1]\n\n\n"),
+                                   ("e.xlsx", workbook('<row><c s="1"/></row>'), "[sheet S]\n\n\n")):
+            with self.subTest(name), mock.patch("builtins.print") as said:
+                text = read(data, name)
+                self.assertTrue(text.startswith(before + self.NOTE), text)
+                self.assertIn(name, said.call_args.args[0])
+
+    def test_a_file_with_text_has_no_note(self):
+        for name, data in (("d.docx", office({"word/document.xml": f"<w:document {W}><w:body><w:p><w:r><w:t>a</w:t></w:r></w:p>"
+                                                                   "</w:body></w:document>"})),
+                           ("d.xlsx", workbook('<row><c><v>0</v></c></row>'))):
+            with self.subTest(name):
+                self.assertNotIn(self.NOTE, documents.expand_documents([anthropic_doc(data, name, "")])[0]["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()
