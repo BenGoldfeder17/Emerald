@@ -1,6 +1,6 @@
 """Verify a dense-STQ Muse Glimmer `.basalt` pack.
 
-Three-stage verification (see Dokumente/Antigravity/museglimmer_stq_implementierungsplan.md § 2.3):
+Three-stage verification:
 
   1. Structure / SHA-256: section hashes, alignment, meta.stq header, stq.layout vs meta.tensors,
      blob byte accounting, fp16 vector finiteness, attn_qgkv 128-row block invariant, and no
