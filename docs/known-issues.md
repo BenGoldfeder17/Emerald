@@ -1,6 +1,6 @@
-# Known issues in Emerald 1.3.1
+# Known issues in Emerald 1.3.2
 
-What we know does not work, or not well, in version 1.3.1. Most of it was found by our own tests and reviews; what was only read in the code or calculated says so.
+What we know does not work, or not well, in version 1.3.2. Most of it was found by our own tests and reviews; what was only read in the code or calculated says so.
 Each entry leaves this list when a release fixes it. The same list is on the [website](https://bengoldfeder17.github.io/Emerald/known-issues/).
 Something is missing? [Report a problem](https://github.com/BenGoldfeder17/Emerald/issues), or ask in [Discussions](https://github.com/BenGoldfeder17/Emerald/discussions).
 
@@ -14,7 +14,7 @@ Faults with a clear next step.
 
 ### <a id="video-holds-others"></a>While Emerald reads a video or many pictures, the other replies stand still
 - **Affects:** all models that read images, most of all Muse with videos
-- **What happens:** before the model can read them, pictures and videos are converted, and nothing else runs meanwhile. A clip of one minute took 32 seconds with Muse. 44 scanned pages took 32 seconds with Qwen4, 82 with Mistral 5 and 88 with Muse. Since 1.3.1 a request with more than about 57 such pages is read in groups, and other requests get their turn between two groups; a group can take about two minutes. A new request hears nothing in that time. We read in the code that a request also hears nothing while it waits for a model that is being loaded. A program that gives up after 30 or 60 seconds of silence then ends its request.
+- **What happens:** before the model can read them, pictures and videos are converted, and nothing else runs meanwhile. A clip of one minute took 28 seconds with Muse. 44 scanned pages took 32 seconds with Qwen4, 82 with Mistral 5 and 88 with Muse. Since 1.3.1 a request with more than about 57 such pages is read in groups, and other requests get their turn between two groups; a group can take about two minutes. A new request hears nothing in that time. We read in the code that a request also hears nothing while it waits for a model that is being loaded. A program that gives up after 30 or 60 seconds of silence then ends its request.
 - **Until then:** send videos and long scans when nothing else is running, and give your program a time limit of several minutes.
 
 ### <a id="thinking-temperature"></a>`thinking_temperature` also reaches the first words of the answer
@@ -47,11 +47,6 @@ Faults with a clear next step.
 - **What happens:** we found these in the code and did not measure on a model how much time they cost. On Muse a request with a repetition, frequency or presence penalty that runs alone gets little help from the drafts that make writing faster. After Muse has read a very long text, the next prompt can wait longer than it has to: by calculation 2 seconds after 190,000 tokens and 10 after 840,000. When a limit ends the thinking, a file that came as a tool's result is copied into the answer more slowly. When Cascade-3's helper model did not pay off in one answer, the next one starts without it. When three or more requests that share only a part of their start arrive together, one of them can read that part again.
 - **Until then:** nothing has to be done. On Muse, leave the penalties out when speed matters.
 
-### <a id="installer-other-drive"></a>The installer looks at the wrong drive when `models` is a link to another one
-- **Affects:** people who made the folder `models` a link to a folder on another drive
-- **What happens:** the installer looks for free space on the drive of the Emerald folder. It can refuse although there is room, or start and fill the other drive. With `-Link` it can copy packs of up to 59 GB, without looking for space first. We read this in the installer; our laptop has one drive.
-- **Until then:** look at the free space of the other drive yourself. If the installer refuses, put the whole Emerald folder on the drive with more space.
-
 ### <a id="document-by-path"></a>A document that is named by its path or address may have 32 MiB at most
 - **Affects:** programs that send a document as a path or a web address
 - **What happens:** a larger one is refused, and the message speaks of an image. Sent inside the request, a document may have 64 MiB.
@@ -77,7 +72,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="screen-stays-on"></a>The screen stays on while a model is loaded
 - **Affects:** all models, also on battery
-- **What happens:** with the screen off, the driver moves GPU memory away and a running engine stalls, so Emerald asks Windows to keep the screen on. A new configuration unloads the model after 30 minutes without a request, so that the screen can turn off; that it then does was not tested. The next request loads the model again: with Muse the first word then took 6 seconds, and Qwen4 needed 9 seconds to load. If you unzip this version over the folder of 1.2.0, the installer keeps your configuration and asks once after how many minutes without a request the model is unloaded (Enter: 30, 0: never). With `-NonInteractive` or `-SkipModel` it does not ask, and the model stays loaded.
+- **What happens:** with the screen off, the driver moves GPU memory away and a running engine stalls, so Emerald asks Windows to keep the screen on. A new configuration unloads the model after 30 minutes without a request, so that the screen can turn off; that it then does was not tested. The next request loads the model again: with Muse the first word then took 6 seconds, and Qwen4 needed 9 seconds to load. After an update from 1.2.0 the installer keeps your settings and asks once after how many minutes without a request the model is unloaded (Enter: 30, 0: never). With `-NonInteractive` or `-SkipModel` it does not ask, and the model stays loaded.
 - **Until then:** to change the time, open Terminal in the Emerald folder, run `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -IdleMinutes 30` with your number of minutes (0 keeps the model loaded), then stop and start Emerald.
 
 ### <a id="qwen4-document-reread"></a>Qwen4 sometimes reads a document again when a new chat asks about it
@@ -137,8 +132,13 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="cascade3-follow-up"></a>Cascade-3 can make up an answer instead of calling a tool again
 - **Affects:** Cascade-3 in chats that already hold a tool's answer, also with its usual thinking
-- **What happens:** you ask for the price of one share, and the model calls the tool and answers. Then you ask "Microsoft?", and it can name a price without a new call. We tested nine such follow-up questions that needed a tool, six times each: 11 of the 54 replies came without a call, most of them with a made-up result, and 5 were empty. The test was made with 1.3.0 and without the chat API; it was not repeated with 1.3.1.
+- **What happens:** you ask for the price of one share, and the model calls the tool and answers. Then you ask "Microsoft?", and it can name a price without a new call. We tested nine such follow-up questions that needed a tool, six times each: 11 of the 54 replies came without a call, most of them with a made-up result, and 5 were empty. The test was made with 1.3.0 and without the chat API; it was not repeated since.
 - **Until then:** look whether your program shows a call before you trust such an answer. For chats with several tool calls in a row use another model.
+
+### <a id="cascade3-calls-in-blocks"></a>Cascade-3's tool calls can come as text behind a block that shows other code blocks
+- **Affects:** Cascade-3, when it shows a text with code blocks of its own, for example a README, and calls a tool in the same reply
+- **What happens:** the model puts such a text into a code block too. When that outer block is marked with three backticks like the ones inside, the first inner block ends it, and its last line opens a new block. By the rules of Markdown the reply is then still inside a code block. Emerald takes the calls behind it for an example: they arrive as text, and your program does not run them. The same happens when the model forgets to close a code block. When the outer block has four backticks or `~~~`, all calls arrive since 1.3.2. We tried this with made-up replies, not with the model.
+- **Until then:** ask for the call again without the text, or ask the model to put four backticks around such a text.
 
 ### <a id="tool-tags-in-files"></a>A file that shows a complete tool call cannot be written through a tool
 - **Affects:** both Qwen4 models and Cascade-3, when a program lets them write files
@@ -157,8 +157,8 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="muse-long-reads"></a>Muse needs minutes to read very long documents
 - **Affects:** Muse, above all with 1M context
-- **What happens:** a first read of 66,000 tokens takes 24.0 seconds and one of 190,000 takes 102.2, or 127.2 with the 1M setup, which reads more precisely. One of 840,905 tokens took 21 minutes. A follow-up in the same conversation starts after 0.5 seconds at 190,000 tokens.
-- **Until then:** use Qwen4 for very long documents: 949,417 tokens in 194 seconds.
+- **What happens:** a first read of 66,000 tokens takes 24.0 seconds and one of 190,000 takes 102.2, or 127.2 with the 1M setup, which reads more precisely. One of 840,905 tokens took 21 minutes. A follow-up in the same conversation starts after 0.5 seconds at 190,000 tokens. While other replies are written, a long read takes 12 to 18% longer than with 1.3.1, because those replies now go on more evenly. They still slow down: beside a text of 31,000 tokens two replies wrote 8.6 tokens a second each, and 26 when nothing was read. With four requests at once and long texts waiting, a reply that reaches its limit on thinking can stand still before it goes on: 7.6 and 10.1 seconds in our test, 10.7 with 1.3.1.
+- **Until then:** use Qwen4 for very long documents: 949,417 tokens in 194 seconds. Or send a long document to Muse when nothing else is running.
 
 ### <a id="long-chat-save"></a>A very long chat is saved only while enough RAM is free
 - **Affects:** Muse with the 1M context; in the same way, but with much smaller chats, Mistral 5 and Cascade-3
@@ -185,19 +185,19 @@ How this version works. Some of it will get better, some comes with the model or
 - **What happens:** a small second model, made by the Hugging Face user leventct, proposes the next words, and Cascade-3 checks them. That makes most new text faster and does not change it. In our tests a returned Python file came up to 5% slower than without it, questions about a document up to 3%, and four different requests at once 1 to 2%: the helper proposes nothing while several run. It takes about 0.7 GiB more GPU memory. The installer fetches it from its author's page (1.06 GB, OpenMDW-1.1 license) and adds it to the model's file; it is not part of Emerald's download, and Emerald keeps no copy of it elsewhere. If the download fails, Cascade-3 runs without the helper. A model file that another folder shares by a hard link is copied first (22.1 GB free). Two cases differ: a `models` folder that is itself a link to another folder is left alone, unless you pick Cascade-3 again there, and the installer does not notice another Emerald whose configuration names this model file from its own folder. An Emerald 1.2.0 there keeps working, but reads its saved Cascade-3 chats again.
 - **Until then:** nothing has to be done. If the helper is missing, run the installer again: it goes on from there. To leave it out, use `-NoHelper`.
 
-### <a id="changed-replies"></a>Some requests get other replies than with 1.2.0 or 1.3.0
-- **Affects:** all models: requests with `tool_choice` set to `none`, with documents, pictures or video, with earlier thinking, or with the seed -1
-- **What happens:** four changes are new in 1.3.1. Qwen4 reads a picture with a transparent background as on white paper, so white writing on such a background can no longer be read. Earlier thinking that a program sends back as `reasoning` is now read by the model. `seed: -1` now gives another reply each time. Some scanned pages and some Word, Excel and PowerPoint files reach the model in another form, for example with dates instead of numbers, with formulas, or turned upright. The others came with 1.3.0: with `tool_choice: "none"` the model now still sees the tools, followed by the sentence "Do not call tools on this turn. Answer directly."; a call it writes all the same arrives as text. From PDF, Word and Excel files it now gets more: filled-in form fields, text boxes, tables inside tables, and empty cells in their place. A video gives the picture that was on the screen at each moment, so a recording with uneven frames, as phones and screen recorders make them, gives other pictures.
-- **Until then:** nothing has to be done. If you compare replies with stored ones, store them again. The release notes of [1.3.1](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.1) and [1.3.0](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0) list the other changes.
+### <a id="changed-replies"></a>Some requests get other replies than with an older version
+- **Affects:** all models: requests with `tool_choice` set to `none`, with tools, with documents, pictures or video, with earlier thinking, or with the seed -1
+- **What happens:** new in 1.3.2: Office files saved as "Strict Open XML" reach the model with their text. Stray tabs before some Word paragraphs and Japanese reading hints in Excel cells are gone. An Office file without text says so. Tools that a program sends with `inputSchema` over `/v1/responses` reach the model with their fields. Tool calls of Cascade-3 behind a closed code block arrive as calls and no longer as text. When Muse writes out a tool call inside its thinking, it can no longer put another tag directly behind it, so what follows can differ. Stray closing tags at the end of a Qwen4 answer are also left out when they come with Windows line ends. If you come from 1.3.0 or older, four changes of 1.3.1 are new to you too. Qwen4 reads a picture with a transparent background as on white paper, so white writing on such a background can no longer be read. Earlier thinking that a program sends back as `reasoning` is now read by the model. `seed: -1` now gives another reply each time. Some scanned pages and some Word, Excel and PowerPoint files reach the model in another form, for example with dates instead of numbers, with formulas, or turned upright. The others came with 1.3.0: with `tool_choice: "none"` the model now still sees the tools, followed by the sentence "Do not call tools on this turn. Answer directly."; a call it writes all the same arrives as text. From PDF, Word and Excel files it now gets more: filled-in form fields, text boxes, tables inside tables, and empty cells in their place. A video gives the picture that was on the screen at each moment, so a recording with uneven frames, as phones and screen recorders make them, gives other pictures.
+- **Until then:** nothing has to be done. If you compare replies with stored ones, store them again. The release notes of [1.3.2](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.2) and [1.3.0](https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.0) list the other changes.
 
 ### <a id="pictures-read-again"></a>Some saved chats are read again once after an update
 - **Affects:** chats on the disk with pictures, scanned pages, documents or earlier thinking
-- **What happens:** a saved chat goes on up to the first place that 1.3.1 reads differently than the version before, and the rest is read again with your next message. This can be, for example, a transparent picture on Qwen4, some scanned pages, some Word, Excel and PowerPoint files, or earlier thinking that a program sends as `reasoning`. From 1.2.0 it is also every picture and more documents: since 1.3.0 Emerald recognizes pictures in another way and gets more text from documents. It happens once, and once more if you go back. That documents and `reasoning` have this effect was read in the code, not tried on a model.
+- **What happens:** a saved chat goes on up to the first place that 1.3.2 reads differently than the version before, and the rest is read again with your next message. From 1.3.1 these are only some Word, Excel and PowerPoint files, and chats whose program sends its tools with `inputSchema` over `/v1/responses`. From 1.3.0 it can be, for example, a transparent picture on Qwen4, some scanned pages, some Word, Excel and PowerPoint files, or earlier thinking that a program sends as `reasoning`. From 1.2.0 it is also every picture and more documents: since 1.3.0 Emerald recognizes pictures in another way and gets more text from documents. It happens once, and once more if you go back. That documents, tools and `reasoning` have this effect was read in the code, not tried on a model.
 - **Until then:** nothing has to be done; the first answer in such a chat takes longer.
 
 ### <a id="settings-by-hand"></a>Some settings can only be changed in the file
 - **Affects:** people who change settings on Emerald's web page
-- **What happens:** the page can now change `basalt_config.json`, by hand or through its assistant Salty. It cannot change who may use the server (its address, allowed hosts, folders for pictures), which programs it starts, and switches for finding faults, not even with an API key. Since 1.3.1 it also takes no new path on another computer (`\\server\share`), for models and for saved chats alike; one that is already in the file keeps working. Without an API key only a browser on this computer that opens the page as `localhost` or `127.0.0.1` can read or change the file. A change takes effect at the next start.
+- **What happens:** the page can now change `basalt_config.json`, by hand or through its assistant Salty. It cannot change who may use the server (its address, allowed hosts, folders for pictures), which programs it starts, and switches for finding faults, not even with an API key. Since 1.3.1 it also takes no new path on another computer (`\\server\share`), for models and for saved chats alike; one that is already in the file keeps working. Without an API key only a browser on this computer that opens the page as `localhost` or `127.0.0.1` can read or change the file. A change takes effect at the next start. When the installer writes the file anew, comments (`//`) you wrote into it are only in the `.bak-` copy beside it.
 - **Until then:** open `basalt_config.json` with a text editor for these settings, then stop and start Emerald. Write each backslash of a path twice: `"\\\\server\\share\\model.basalt"`. A mapped drive such as `Z:` can be set on the page.
 
 ### <a id="open-network"></a>Without an API key, other devices can use Emerald
@@ -222,12 +222,12 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="office-files"></a>Some parts of Office files do not reach the model
 - **Affects:** Word, PowerPoint and Excel files that are sent to a model
-- **What happens:** a Word file saved as "Strict Open XML" is read as empty, without a message; the same is likely for Excel and PowerPoint. Only text is read, so pictures in these files are left out. Signs from the fonts Symbol and Wingdings and formulas on slides are lost. Excel values arrive as they are stored: 25% as 0.25, and an amount without its currency.
-- **Until then:** save the file in the usual format (.docx, .xlsx, .pptx). Where the look matters, send it as a PDF.
+- **What happens:** only text is read, so pictures in these files are left out. Signs from the fonts Symbol and Wingdings and formulas on slides are lost. Excel values arrive as they are stored: 25% as 0.25, and an amount without its currency. In a Japanese Word file, the reading written above a word (furigana) arrives in front of the word; we saw this with a file made for the test.
+- **Until then:** where the look matters, send the file as a PDF.
 
 ### <a id="video"></a>Video input is a separate download
 - **Affects:** both Qwen4 models and Muse
-- **What happens:** the installer fetches FFmpeg (57 MB) only when you ask for it with `-WithVideo` or in the advanced settings. We tested MP4 clips of up to 60 seconds and recordings made in a browser (WebM). Muse needs long for them: 52 seconds to the first word about a clip of one minute, where Qwen4 took 6. By calculation Muse refuses clips of 65 seconds or more in 4K and of about 4 minutes 20 seconds or more in full HD (1080p); Qwen4 makes the pictures smaller first and takes such clips.
+- **What happens:** the installer fetches FFmpeg (57 MB) only when you ask for it with `-WithVideo` or in the advanced settings. We tested MP4 clips of up to 60 seconds and recordings made in a browser (WebM). Muse needs long for them: 49 seconds to the first word about a clip of one minute, where Qwen4 took 6. Muse refuses clips of 65 seconds or more in 4K, and by calculation of about 4 minutes 20 seconds or more in full HD (1080p). Other replies would have to wait too long for them. Qwen4 takes such clips.
 - **Until then:** run the installer again with `-WithVideo`, or send single frames as pictures. For long or large clips use Qwen4, or make the picture smaller.
 
 ### <a id="benchmark"></a>No community benchmark row for Mistral 5 on a 64 GB laptop
@@ -242,13 +242,8 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="old-uninstaller"></a>The uninstaller of 1.3.0 or older also removes the new version's shortcuts
 - **Affects:** people who updated into a new folder and then uninstall the old one
-- **What happens:** the old uninstaller deletes the entries in the Start Menu by their names, and the start with Windows, although they belong to the new version by then. The models and settings of the new version stay. The uninstaller of 1.3.1 leaves the shortcuts of another folder alone.
-- **Until then:** delete the old folder in File Explorer. If it happened already, run the installer of 1.3.1 again; with `-Autostart` if Emerald started with Windows.
-
-### <a id="installer-sleep"></a>The installer does not keep the laptop awake
-- **Affects:** long downloads, such as Mistral 5 (59 GB) and Cascade-3 (64 GB)
-- **What happens:** when nobody uses the laptop for a while, Windows can put it to sleep, and the download stops. We read this in the installer and did not see it happen.
-- **Until then:** plug the laptop in, and set the time to sleep to Never while the installer runs (Settings, System, Power). If the download stopped, run the installer again: it goes on where it was.
+- **What happens:** the old uninstaller deletes the entries in the Start Menu by their names, and the start with Windows, although they belong to the new version by then. The models and settings of the new version stay. Since 1.3.1 the uninstaller leaves the shortcuts of another folder alone.
+- **Until then:** delete the old folder in File Explorer. If it happened already, run the installer of the new version again; with `-Autostart` if Emerald started with Windows.
 
 ### <a id="english-only"></a>The installer is in English only
 - **Affects:** people who do not read English
@@ -265,8 +260,8 @@ It may work. We have not seen it.
 
 ### <a id="other-laptops"></a>Laptops other than our test laptop
 - **Affects:** N1X laptops with 32, 96 or 128 GB, and other GPU shares
-- **What happens:** all our figures come from one HP OmniBook X 14 with 64 GB. Smaller GPU shares, down to 12 GB, were only imitated on it. From a share of 48 GB, or 40 GB of RAM beside it, the installer sets more conversations at once and larger caches; these numbers were worked out, not tried. Where the GPU's share does not hold all of Qwen4, its wording at temperature 0 can differ from ours, because the CPU rounds differently; over Basalt's test the accuracy is the same.
-- **Until then:** if a model does not start or Windows runs short of RAM, lower `max-running` or `conversation-cache-mib` in `basalt_config.json`; the installer keeps your changes. Your [benchmark run](https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks) helps.
+- **What happens:** all our figures come from one HP OmniBook X 14 with 64 GB. Smaller GPU shares, down to 12 GB, were only imitated on it. For shares of 12, 16 and 24 GB the engine's own plan says that every setting the installer chooses starts. From a share of 48 GB, or 40 GB of RAM beside it, the installer sets more conversations at once and larger caches; these numbers were worked out, not tried. Where the GPU's share does not hold all of Qwen4, its wording at temperature 0 can differ from ours, because the CPU rounds differently; over Basalt's test the accuracy is the same.
+- **Until then:** if a model does not start or Windows runs short of RAM, lower `max-running` or `conversation-cache-mib` in `basalt_config.json`; the installer keeps your changes. You can help: `bin\basalt.exe doctor --report` prints what we need to know from such a laptop, without private data, as a short text for [Discussions](https://github.com/BenGoldfeder17/Emerald/discussions). Your [benchmark run](https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks) helps too.
 
 ### <a id="company-networks"></a>Installing on a company network
 - **Affects:** networks with a proxy that needs a sign-in, or that replace website certificates with their own

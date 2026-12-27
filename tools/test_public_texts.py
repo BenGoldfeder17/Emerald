@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import html
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 # False while installer/** still has the old waiting times: set it to True in the commit that corrects INSTALL.txt, install.ps1,
@@ -73,6 +80,8 @@ TOO_MUCH = {
     "a very long chat needs free RAM (long-chat-save)": r"so a restart no longer means|very long Muse chats are saved\.\*\*|Muse saves very long chats too\.",
     "documents change the text of a saved chat too (pictures-read-again)": r"only (?:to )?Qwen4 chats with a transparent picture",
     "the list of what is read again is open (pictures-read-again)": r"Chats that hold none of this go on|reads differently: a transparent picture",
+    "26 tokens a second is each of two replies of Muse side by side; one alone writes 34 to 41": r"alone each writes about 26",
+    "behind a block with three backticks around others they are still text (cascade3-calls-in-blocks)": r"every (?:tool )?call behind a code block arrives|Behind a block that shows other code blocks none did\.(?! Now they do when)",
     "1.3.0 has an idle time already": r"made by an earlier version has no such time",
 }
 
@@ -95,22 +104,18 @@ def test_both_pages_say_the_same_about_chats_that_are_read_again():
         assert re.search(r"From 1\.2\.0 .{0,40}every picture and more documents", text), name
 
 
-# since 1.3.2 the installer takes the settings of the old folder; the pages move from the second list to the first with their new text
-TAKEN, COPIED = ("installer/INSTALL.txt",), ("README.md", "site/install/index.html")
+# since 1.3.2 the installer takes the settings of the old folder
+TAKEN = ("installer/INSTALL.txt", "README.md", "site/install/index.html")
 
 
 def test_the_update_into_a_new_folder_says_what_stays_behind():
-    # the settings of 1.2.0 and newer come along when the question is answered with Enter; up to 1.3.1 the old file had to be copied
-    # before the installer ran. The models that are not picked again stay in the old folder
-    for name in TAKEN + COPIED:
+    # the settings of 1.2.0 and newer come along when the question is answered with Enter. The models that are not picked again stay in
+    # the old folder
+    for name in TAKEN:
         text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>|[`*]", "", (ROOT / name).read_text(encoding="utf-8")))
         assert re.search(r"Models (?:that )?you did not choose in the new version are only in the old folder and are deleted with it", text), name
-        if name in TAKEN:
-            assert re.search(r"Take your settings from", text) and re.search(r"1\.0\.0 (?:or|and) 1\.1\.0.{0,160}no record", text), name
-            assert "Change them?" not in text.split("Take your settings from")[1][:600], name
-            continue
-        assert re.search(r"[Cc]opy basalt_config\.json, and deskdive\.toml if there is one, from the old folder into the new one", text), name
-        assert re.search(r"Change them\?.{0,80}1M context.{0,120}idle time again", text), name
+        assert re.search(r"Take your settings from", text) and re.search(r"1\.0\.0 (?:or|and) 1\.1\.0.{0,160}no record", text), name
+        assert "Change them?" not in text.split("Take your settings from")[1][:600], name
 
 
 # ---- one version: the one cmake/emerald_version.cmake builds ----
@@ -133,6 +138,45 @@ def test_every_archive_name_and_download_is_the_version_of_the_build():
         names += re.findall(r"prebuilt (\d+\.\d+\.\d+)", text) + re.findall(r"laptops\. .*Version (\d+\.\d+\.\d+)", text)
         wrong += [f"{page.relative_to(ROOT).as_posix()}: {n}" for n in names if n != VERSION]
     assert not wrong, "\n".join(sorted(set(wrong)))
+
+
+# Versions with a page under releases/tag, besides the one that is built. 1.3.1 is not among them: it was not published when the texts of
+# 1.3.2 were written, so its changes stand in the README and in the release notes of 1.3.2.
+PUBLISHED = {"0.5.67", "0.5.68", "1.0.0", "1.2.0", "1.3.0"}
+
+
+def test_no_link_leads_to_a_release_that_may_not_exist():
+    wrong = []
+    for page in [ROOT / "README.md", ROOT / "docs/known-issues.md", *site_pages()]:
+        for tag in re.findall(r"Emerald/releases/tag/v(\d+\.\d+\.\d+)", page.read_text(encoding="utf-8")):
+            if tag not in PUBLISHED | {VERSION}:
+                wrong.append(f"{page.relative_to(ROOT).as_posix()}: {tag}")
+    assert not wrong, "\n".join(wrong)
+
+
+# ---- the table of speeds stands in three places ----
+
+def _number(cell: str) -> str:
+    return re.search(r"\d[\d,.]*", re.sub(r"<[^>]+>|\*", "", cell))[0].replace(",", "")
+
+
+def test_the_three_tables_of_speeds_have_the_same_figures():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8").split("| | Ready | GPU memory |")[1].split("\n\n")[0].splitlines()[2:]
+    home = re.findall(r'<tr data-model="[^"]+">(.+?)</tr>', (ROOT / "site/index.html").read_text(encoding="utf-8"))
+    models = (ROOT / "site/models/index.html").read_text(encoding="utf-8")
+    assert len(readme) == len(home) == 5
+    columns = {"Essay": [], "New code": [], "Edited file, Python": [], "Edited file, C++": [], "Four code requests at once": [], "New document": []}
+    for row, line in zip(readme, home):
+        _, _name, _ready, _memory, essay, code, files, document, four, _ = row.split("|")[:10]
+        python, cpp = files.replace("tok/s", "").split("/")
+        want = [_number(c) for c in (essay, code, python, cpp, four, document)]
+        assert want == [_number(c) for c in re.findall(r"<td[^>]*>(.+?)</td>", line)[:6]], row[:60]
+        for name, figure in zip(columns, want):
+            columns[name].append(figure)
+    for name, want in columns.items():
+        line = re.search(rf'<th role="rowheader" scope="row">{re.escape(name)}\b.*?</tr>|<th role="rowheader" scope="row">{re.escape(name)}<.*?</tr>', models)[0]
+        assert want == re.findall(r'<span style="--v:[\d.]+">([\d.]+)</span>', line), name
+        assert want == re.findall(r"--v:([\d.]+)", line), name
 
 
 def test_the_list_of_known_issues_is_that_of_the_version():
@@ -159,8 +203,83 @@ def test_the_install_page_has_the_checksum_of_this_archive_or_a_marked_gap():
     assert (SUM_GAP in text) != (len(sums) == 1), "either the gap or one checksum"
 
 
-def test_the_site_cannot_go_out_with_a_gap():
-    # the gap above passes the test before the archive exists; the workflow that publishes the site refuses it
-    flow = (ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8")
-    guard = flow.index("grep -rn '@@' site")
-    assert guard < flow.index("upload-pages-artifact")
+def test_no_gap_is_left_in_the_texts():
+    # [[what is missing]] stands where the last round before a release gives the figure; README.md and docs/ go into the archive
+    found = []
+    for page in [ROOT / "README.md", ROOT / "docs/known-issues.md", ROOT / "docs/precision/emerald-releases.md", *site_pages()]:
+        text = page.read_text(encoding="utf-8")
+        found += [f"{page.relative_to(ROOT).as_posix()}:{text.count(chr(10), 0, hit.start()) + 1}: {hit[0]}" for hit in re.finditer(r"\[\[[^\[\]]+\]\]", text)]
+    assert not found, "to be filled in:\n" + "\n".join(found)
+
+
+def _bash() -> str | None:
+    # on Windows the one of Git: what stands first on the PATH may be WSL's
+    if sys.platform != "win32":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    if not git:
+        return None
+    home = Path(subprocess.run([git, "--exec-path"], capture_output=True, text=True, check=True).stdout.strip()).parents[2]
+    return str(home / "bin/bash.exe") if (home / "bin/bash.exe").is_file() else None
+
+
+def test_the_site_cannot_go_out_with_a_gap(tmp_path):
+    # a gap passes the tests before the archive exists; the workflow that publishes the site refuses it. Its own command is run here, on a copy
+    # of the site: it has to let the finished pages through (a picture or a font may hold the bytes @@) and stop at either kind of gap
+    steps = yaml.safe_load((ROOT / ".github/workflows/pages.yml").read_text(encoding="utf-8"))["jobs"]["pack"]["steps"]
+    names = [s["name"] for s in steps]
+    guard = names.index("No page has a gap")
+    assert guard < next(n for n, s in enumerate(steps) if "upload-pages-artifact" in s.get("uses", ""))
+    bash = _bash()
+    if not bash:
+        pytest.skip("no bash here")
+    shutil.copytree(ROOT / "site", tmp_path / "site")
+    for page in (tmp_path / "site").rglob("*.html"):
+        text = page.read_text(encoding="utf-8")
+        page.write_text(re.sub(r"@@[^@\n]+@@|\[\[[^\[\]]+\]\]", "filled in", text), encoding="utf-8")
+
+    def run() -> subprocess.CompletedProcess:
+        return subprocess.run([bash, "-e", "-c", steps[guard]["run"]], cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+    done = run()
+    assert done.returncode == 0, "the finished site does not go out:\n" + done.stdout[-2000:] + done.stderr
+    page = tmp_path / "site/install/index.html"
+    whole = page.read_text(encoding="utf-8")
+    for gap in (SUM_GAP, "[[result: ...]]"):
+        page.write_text(whole.replace("</main>", f"<p>{gap}</p></main>"), encoding="utf-8")
+        assert gap in page.read_text(encoding="utf-8")
+        assert run().returncode != 0, f"the site goes out with {gap}"
+
+
+# What the update texts tell people to do, each tried as written (installer runs with stand-ins): the words that have to stand in both
+# places, and words that sent people nowhere. installer/INSTALL.txt says the same in its own words.
+FOLLOWED = {
+    "back to the old version": (r"stop Emerald and run the installer in the old folder again\..{0,240}-SkipModel -Autostart",
+        r"from its own folder"),
+    "models that are a link to another drive": (r"If (?:the folder )?models in the old folder is a link to another drive, first make the same link in the new folder",
+        None),
+    "over the old folder": (r"copy everything (?:in|inside) (?:its|the) folder emerald-v[\d.]+-windows-arm64 into the old folder",
+        r"unzip (?:the new version|it|1\.3\.2)[^.]{0,30} over the old"),
+    "the questions behind the list of models": (r"Press Enter at the questions that follow as well",
+        None),
+}
+
+
+def test_the_steps_of_an_update_can_be_followed():
+    wrong = []
+    for name in ("README.md", "site/index.html", "site/install/index.html"):
+        text = html.unescape(re.sub(r"<[^>]+>|[`*]", "", (ROOT / name).read_text(encoding="utf-8"))).replace("\u00a0", " ")
+        text = re.sub(r"\s+", " ", text)
+        for what, (needed, refused) in FOLLOWED.items():
+            if name != "site/index.html" and not re.search(needed, text, re.IGNORECASE):
+                wrong.append(f"{name} does not say it: {what}")
+            if refused and (hit := re.search(refused, text, re.IGNORECASE)):
+                wrong.append(f"{name}: {what}: {hit[0]}")
+    assert not wrong, "\n".join(wrong)
+
+
+def test_the_list_of_changed_replies_names_what_the_other_texts_name():
+    entry = (ROOT / "docs/known-issues.md").read_text(encoding="utf-8").split('<a id="changed-replies">')[1].split("\n### ")[0]
+    new = entry.split("new in 1.3.2:")[1].split("If you come from 1.3.0")[0]
+    for change in ("Strict Open XML", "inputSchema", "Cascade-3", "Muse", "Qwen4"):
+        assert change in new, change

@@ -18,7 +18,7 @@ body:
     attributes:
       label: Emerald build
       description: "Emerald release version or short commit/variant."
-      placeholder: "1.3.0"
+      placeholder: "1.3.2"
     validations:
       required: true
 
