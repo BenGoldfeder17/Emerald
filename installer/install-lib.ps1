@@ -62,10 +62,10 @@ function Find-Served([string]$Token) {
 
 # ---------------------------------------------------------------- packs
 $script:ownSource = $false      # nobody typed $Source in this run: install-old.ps1 found it, or install-resume.ps1 brought it back
-# The file of this model in -Source, or $null. A damaged one in a folder that nobody typed is left out, and is then in $sourceBad:
-# else it would be refused at every double-click, and the model could not be installed.
+# The file of this model in -Source, or $null. A damaged one is left out, and is then in $sourceBad: in a folder that nobody typed, in
+# an old Emerald's, and anywhere once it was refused. Else it would be refused at every run, and the model could not be installed.
 function Find-SourcePack($Model) {
-    $script:sourceBad = ""
+    $script:sourceBad = ""; $script:sourceRefused = $false
     if (-not $Source) { return $null }
     if ($script:sourceIndex -eq $null) {
         if (Test-Path -LiteralPath $Source -PathType Leaf) { $script:sourceIndex = @(Get-Item -LiteralPath $Source) }
@@ -79,18 +79,24 @@ function Find-SourcePack($Model) {
     $dest = Join-Path $modelsDir $Model.FileName
     foreach ($f in $script:sourceIndex) {
         if ($f.Name -ine $Model.FileName -or $f.FullName -ieq $dest) { continue }
-        if (-not $script:ownSource -or ((Test-PackSize $f.FullName $Model) -and -not (Test-RefusedPack $f.FullName))) { return $f.FullName }
-        $script:sourceBad = $f.FullName
+        $refused = Test-RefusedPack $f.FullName
+        if (-not $refused -and ((Test-PackSize $f.FullName $Model) -or -not ($script:ownSource -or ($oldFolder -and -not $oldByMenu)))) { return $f.FullName }
+        $script:sourceBad = $f.FullName; $script:sourceRefused = $refused
     }
     return $null
 }
 # Step 1's words for a model that is not taken from -Source.
 function Get-NoSourceText($Model) {
-    if ($script:sourceBad) { return "$($script:sourceBad) is damaged or another version of this model. It stays as it is, and the model is downloaded." }
+    if ($script:sourceBad) {
+        $again = if ($script:sourceRefused) { " If you have put a good file in its place since, stop here and have it looked at again: $(Get-InstallCommand "-Verify")" }
+        return "$($script:sourceBad) is damaged or another version of this model. It stays as it is, and the model is downloaded.$again"
+    }
     return "$($Model.FileName) is not in $(if ($script:ownSource) { $Source } else { "-Source '$Source'" }); it will be downloaded."
 }
-# A pack whose SHA-256 was wrong is noted under its whole path beside the verified ones. A file that is another one by now is not it.
+# A pack whose SHA-256 was wrong is noted under its whole path beside the verified ones. A file that is another one by now is not it;
+# a good copy over it can have the same size and time, so -Verify, which hashes the packs again, looks at this one too.
 function Test-RefusedPack([string]$File) {
+    if ($Verify) { return $false }
     $rec = (Get-VerifiedStore)[$File]
     if ($rec -eq $null -or [string]$rec.check -ne "refused") { return $false }
     $it = Get-Item -LiteralPath $File
@@ -100,7 +106,7 @@ function Stop-RefusedPack([string]$File) {
     $it = Get-Item -LiteralPath $File; $store = Get-VerifiedStore
     $store[$it.FullName] = [ordered]@{ size = [int64]$it.Length; mtimeUtc = $it.LastWriteTimeUtc.ToString("o"); sha256 = ""; check = "refused" }
     [IO.File]::WriteAllText($script:VerifiedFile, ($store | ConvertTo-Json -Depth 4))
-    Stop-Install "$File cannot be used. Run the installer again by double-click: it leaves this file out and downloads the model."
+    Stop-Install "$File cannot be used. Run the installer again: it leaves this file out and downloads the model."
 }
 
 # A pack counts as installed only after this. $Path is the file to look at, $Dest its place in models\; a file that has

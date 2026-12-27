@@ -94,6 +94,10 @@ function Test-InOldFolder($Model) {
     $f = if ($oldFolder) { Find-SourcePack $Model }
     return [bool]($f -and $f.StartsWith($oldFolder + "\", [StringComparison]::OrdinalIgnoreCase) -and (Test-PackSize $f $Model))
 }
+function Test-OldDamaged($Model) {
+    if (-not $oldFolder -or (Find-SourcePack $Model)) { return $false }
+    return ([string]$script:sourceBad).StartsWith($oldFolder + "\", [StringComparison]::OrdinalIgnoreCase)
+}
 function Read-OldRecord { try { return (Read-Config (Join-Path $oldFolder ".emerald\basalt_config.generated.json")) } catch { return $null } }
 function Read-OldState { try { return (Repair-State ([IO.File]::ReadAllText((Join-Path $oldFolder ".emerald\install.json")) | ConvertFrom-Json)) } catch { return $null } }
 # An install.json, the old folder's or this one's, without numbers that are none: as if nothing had been chosen there.
@@ -230,10 +234,12 @@ function Set-OldSettings($c, $was, $Given) {
 # -Source names an old Emerald, and this folder is installed already with settings that are not from there. They are replaced only
 # when somebody says so. What this folder serves and the old one did not stays. Returns whether the old settings are taken.
 function Use-OldInstead($Given) {
-    if ($oldByMenu -or $oldAnswer -eq $false -or [string]$state.settingsFrom -ieq $oldFolder) { return $false }
+    # A yes from before the question below is that of a run that was cut off (install-resume.ps1). Perhaps it had written the settings,
+    # and nothing yet of the choices and deskdive.toml: all of it is taken again.
+    if (($oldByMenu -and -not $oldAnswer) -or $oldAnswer -eq $false -or [string]$state.settingsFrom -ieq $oldFolder) { return $false }
     $c = $null; $was = Read-OldRecord
     try { $c = Read-Config (Join-Path $oldFolder "basalt_config.json") } catch { }
-    if ($c -ne $null -and (ConvertTo-PlainJson $c) -ceq (ConvertTo-PlainJson $current)) { return $false }
+    if (-not $oldAnswer -and $c -ne $null -and (ConvertTo-PlainJson $c) -ceq (ConvertTo-PlainJson $current)) { return $false }
     if ($c -eq $null -or $was -eq $null) {
         Say "note" "the settings of $oldFolder do not come along: this folder has its own, and $(if ($c -eq $null) { "the old basalt_config.json cannot be read" } else { "beside the old basalt_config.json is no record of what its installer had written" })."
         return $false
@@ -285,14 +291,14 @@ function Add-OldEntries {
     $names = @($oldEntries | ForEach-Object { [string]$_.Now["alias"] })
     foreach ($e in $c["models"]) { if ((Test-AdapterEntry $e) -and $names -ccontains [string]$e["base"]) { $script:oldAdapters += @{ Now = $e; Later = $true } } }
 }
-# The models the old folder serves whose packs are in -Source: what Enter takes, and -NonInteractive without -Models. When its file
-# cannot be read, every pack that is there.
+# The models the old folder serves whose packs are in -Source: what Enter takes, and -NonInteractive without -Models. One whose pack
+# there is damaged is downloaded. When the old file cannot be read, every good pack that is there.
 function Get-OldModels {
     if (-not $tookOld -and -not $oldBroken) { return }
     foreach ($m in $script:ModelCatalog) {
         if ($tookOld -and @($lost | Where-Object { $_.Model -eq $m }).Count -eq 0) { continue }
         $f = Find-SourcePack $m
-        if ($f -and (Test-PackSize $f $m)) { $m }
+        if (($f -and (Test-PackSize $f $m)) -or ($tookOld -and ($f -or $script:sourceBad))) { $m }
     }
 }
 # After the choice: a model of the old folder that this one does not get.

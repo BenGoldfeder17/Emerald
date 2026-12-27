@@ -36,12 +36,26 @@ function Assert-CopyFits([string]$From, [string]$Dest, [string]$Why) {
     }
 }
 
+# The other Emerald whose folder $Path is in, or "".
+function Get-EmeraldAround([string]$Path) {
+    if (-not [IO.Directory]::Exists($Path)) { return "" }      # a drive that is away
+    for ($p = $Path.TrimEnd('\'); $p -and $p -ine $root.TrimEnd('\'); $p = [IO.Path]::GetDirectoryName($p)) { if (Test-OldFolder $p) { return $p } }
+    return ""
+}
+# models\ is a link into the old Emerald, as after the command below: who deletes that folder deletes every model of this one.
+function Show-ModelsAway {
+    if ((Get-ModelsPlace) -ieq $modelsDir) { return }
+    $real = Get-RealFolder $modelsDir; $other = Get-EmeraldAround $real
+    if ($other) { Say "note" "models\ here leads into another Emerald, and the models of this one are only there: $real. So do not delete $other before you have moved them out. INSTALL.txt says how, under `"To get rid of the old folder`"." }
+}
 # For packs on another drive that do not fit as copies: they can be used where they are.
 function Write-PacksAway {
     if (-not $script:packsAway) { return }
     Write-Host "       Or use the packs where they are, without a copy: make models\ here a link to their folder, with this command in"
     Write-Host "       Terminal, and run the installer again (a models\ that is there already has to be renamed first):"
     Write-Host "       cmd /c mklink /J `"$modelsDir`" `"$($script:packsAway)`""
+    $other = Get-EmeraldAround $script:packsAway
+    if ($other) { Write-Host "       They then stay in the folder of that Emerald, so do not delete $other after it. INSTALL.txt says how to move them out." }
 }
 # What makes every pack fail in the models' place, whatever is free there: a link that leads nowhere now, or a format whose
 # files end at 4 GB. Says so and returns $true.

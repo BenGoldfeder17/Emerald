@@ -227,6 +227,31 @@ Scenario "old-cut-off" {
     Install @() @("")
     Check "the next run goes on with the old settings, without asking about them" ($code -eq 0 -and $text -match "settings: those of the Emerald you had before" -and (Test-OldSettings) -and (Get-Toml) -match "# mine")
 }
+# Cut off after the settings are written, and before install.json is: about 90 ms, in which both folders can have the same configuration.
+Scenario "old-cut-off-late" {
+    $cuts = @{
+        "before deskdive.toml" = { param($f) function script:Copy-OldDeskDive { [Environment]::Exit(9) } }
+        "after it"             = { param($f) $script:o = ${function:Copy-OldDeskDive}; function script:Copy-OldDeskDive { & $script:o; [Environment]::Exit(9) } }
+    }
+    $what = { $s = [IO.File]::ReadAllText((Join-Path $script:root ".emerald\install.json")) | ConvertFrom-Json; "$([IO.File]::ReadAllText((& $cfgFile)))$(Get-Toml)$($s.choices | ConvertTo-Json -Compress) $($s.diskCacheGiB) $($s.idleMinutes) $($s.deskdiveModel) $($s.settingsFrom)" }
+    Use-TwoTrees {
+        param($a, $b)
+        $script:root = $a
+        Install (@("-Models", "qwen4,muse", "-Context", "1m", "-NoVision", "-DiskCacheGiB", "40", "-IdleMinutes", "45") + $link) @() @{} 600
+        $script:root = $b; $go = @("-Source", (Join-Path $a "models"), "-Link")
+        foreach ($at in "never", "before deskdive.toml", "after it") {
+            Reset-Tree
+            if ($at -eq "never") { Install $go $enterAll @{} 600; $want = & $what; Check "in one go the choices come along" ($code -eq 0 -and $want -match "1m[^\n]* 40 45 " -and $want -match "# mine"); continue }
+            Install-On $cuts[$at] $go $enterAll; $cut = $code
+            Install @() $enterAll @{} 600
+            Check "cut off $at`: the next run gives the same" ($cut -eq 9 -and $code -eq 0 -and (& $what) -ceq $want)
+        }
+        Reset-Tree; Install (@("-Models", "muse") + $link) @() @{} 600      # an installed folder, and "y" to the old settings
+        Install-On $cuts["before deskdive.toml"] $go (@("y") + $enterAll); $cut = $code
+        Install @() $enterAll @{} 600
+        Check "'y' in an installed folder, cut off there: the choices come along too" ($cut -eq 9 -and $code -eq 0 -and (& $what) -match "1m[^\n]* 40 45 ")
+    }
+}
 Scenario "old-video" {
     New-OldEmerald
     [IO.File]::WriteAllText((Join-Path $oldDir ".emerald\ffmpeg.json"), "{}"); [IO.File]::WriteAllText((Join-Path $oldDir "bin\avformat-63.dll"), "x")
@@ -291,12 +316,54 @@ Scenario "old-pack-damaged" {      # nobody named that folder: the installer fou
         Check "the old file is as it was" ((Test-WrongPack $p) -eq $was)
     }
 }
+Scenario "old-pack-damaged-enter" {      # Enter at every question, or nobody at the keyboard: the old folder's model, not Qwen4
+    $q = $names["qwen4"]; $m = $names["muse"]
+    foreach ($kind in "size", "content") {
+        foreach ($way in "double-click", "unattended") {
+            Use-TwoTrees {
+                param($a, $b)
+                $p = Join-Path $a "models\$m"; $was = New-WrongPack $p $kind; Copy-Item -LiteralPath (Join-Path $packs $q) -Destination $serveDir
+                $go = @{ ArgList = @(); Answers = $enterAll }
+                if ($way -eq "unattended") { $go = @{ ArgList = @("-Source", (Join-Path $a "models"), "-Link", "-NonInteractive"); Answers = @() } }
+                Install @go -Seconds 600
+                if ($kind -eq "content") {
+                    Check "$kind, $way`: refused, and it says that the next run downloads the model" ($code -eq 1 -and $text -match "Run the installer again[^\n]*download")
+                    Install @go -Seconds 600
+                }
+                Check "$kind, $way`: the model is downloaded, with its settings, and no other" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"] -and (Test-Pack "muse") -and -not (Test-Pack "qwen4") -and (Get-Cfg).server.port -eq 8099 -and (Get-Step 1) -match "\[WARN\] [^\n]*Emerald A\\models\\[^\n]*damaged or another version[^\n]*downloaded")
+                if ($way -eq "double-click" -and $kind -eq "size") { Check "the list says so before the question" ($text -match "\[3\] [^\n]*\[in the old folder, but damaged[^\n]*downloaded\]") }
+                Check "$kind, $way`: the old file is as it was" ((Test-WrongPack $p) -eq $was)
+            }
+        }
+    }
+    Use-TwoTrees {
+        param($a, $b)
+        $null = New-WrongPack (Join-Path $a "models\$m") "content"
+        Install @() $enterAll @{} 600
+        Install @() (@("n") + $enterAll) @{} 600
+        Check "refused, and then begun anew: Enter takes the old folder's model all the same" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"])
+    }
+    Use-TwoTrees {
+        param($a, $b)
+        $script:root = $a; Install (@("-Models", "qwen4") + $link) @() @{} 600; $script:root = $b
+        $null = New-WrongPack (Join-Path $a "models\$m") "size"
+        Install @() @("", "1", "", "", "", "", "", "") @{} 600
+        $typed = [regex]::Match($text, "is served in [^\n]*not here[^\n]*(-Models muse[^\n]*)")
+        Check "left out by the user, it is named with a command" ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"] -and $typed.Success)
+        Install @("-Models", "muse", "-Source", (Join-Path $a "models"), "-Link", "-NonInteractive") @() @{} 600
+        Check "and that command, as it stands there, brings it" ($typed.Groups[1].Value -match "-Source `"$([regex]::Escape((Join-Path $a 'models')))`" -Link" -and $code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])")
+    }
+}
 Scenario "source-pack-damaged" {      # named with -Source: refused as before, but not at every double-click after it
     foreach ($kind in "size", "content") {
         Reset-Tree
         $from = Join-Path $Work "wrong pack"; $p = Join-Path $from $names["muse"]; $was = New-WrongPack $p $kind
         Install @("-Models", "muse", "-Source", $from, "-Link", "-NoDeskDive", "-NonInteractive")
         Check "$kind`: refused, with the way out" ($code -eq 1 -and -not (Test-Pack "muse") -and $text -match "Run the installer again[^\n]*download")
+        Install @("-Models", "muse", "-Source", $from, "-Link", "-NoDeskDive", "-NonInteractive")
+        Check "$kind`: the same command again downloads it" ($code -eq 0 -and (Test-Pack "muse") -and (Get-Step 1) -match "\[WARN\] [^\n]*wrong pack[^\n]*downloaded")
+        Reset-Tree; $was = New-WrongPack $p $kind
+        Install @("-Models", "muse", "-Source", $from, "-Link", "-NoDeskDive", "-NonInteractive")
         Install @() $enterAll
         Check "$kind`: the double-click after it downloads the model" ($code -eq 0 -and (Test-Pack "muse") -and (Get-Requests) -match "muse|Muse")
         Check "$kind`: the file it came from is as it was" ((Test-WrongPack $p) -eq $was)
@@ -304,6 +371,23 @@ Scenario "source-pack-damaged" {      # named with -Source: refused as before, b
         Install @("-Models", "muse", "-Source", $from, "-Link", "-NoDeskDive", "-NonInteractive")
         Check "$kind`: a good file in its place is used" ($code -eq 0 -and $text -match "hard-linked" -and (Get-Requests) -eq "")
     }
+}
+Scenario "source-pack-replaced" {      # a good file took the place of a refused one. Windows keeps the time of a copied file, so size and time are the same
+    foreach ($typed in $true, $false) {
+        Reset-Tree
+        $from = Join-Path $Work "wrong pack"; $p = Join-Path $from $names["muse"]; $null = New-WrongPack $p "content"
+        $go = @("-Models", "muse", "-Source", $from, "-Link", "-NoDeskDive", "-NonInteractive")
+        Install $go
+        $time = (Get-Item -LiteralPath $p).LastWriteTimeUtc; [IO.File]::Copy((Join-Path $packs $names["muse"]), $p, $true); (Get-Item -LiteralPath $p).LastWriteTimeUtc = $time
+        Install $(if ($typed) { $go + "-DryRun" } else { @("-DryRun") }) $enterAll
+        $way = [regex]::Match((Get-Step 1), '\[WARN\] [^\n]*wrong pack[^\n]*good file[^\n]*install\.ps1" (-Verify)\b')
+        Check "$(if ($typed) { 'the same command' } else { 'a double-click' }): it says how to have the file looked at again" ($code -eq 0 -and $way.Success)
+        Install $(if ($typed) { $go + "-Verify" } else { @("-Verify") }) $enterAll
+        Check "and that takes it, without a download" ($code -eq 0 -and (Test-Pack "muse") -and $text -match "hard-linked" -and (Get-Requests) -eq "")
+    }
+    $null = New-WrongPack $p "content"; Reset-Tree; $null = New-WrongPack $p "content"
+    Install $go; Install ($go + "-Verify")
+    Check "a file that is still wrong is refused with -Verify too" ($code -eq 1 -and $text -match "not the pinned one" -and -not (Test-Pack "muse"))
 }
 Scenario "old-none-first" {      # the settings are taken, a model is not chosen yet, and the Start Menu is the new folder's from then on
     Use-TwoTrees {
@@ -347,6 +431,7 @@ Scenario "old-folder-renamed" {      # and the new version unzipped in its place
 Scenario "old-by-start-menu" {      # unzipped into a new folder, and the installer started with a double-click
     $keep = $script:root; $a = Join-Path $Work "Emerald A"; $b = Join-Path $Work "Emerald B"
     try {
+        foreach ($d in $a, $b) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
         New-Tree $a; New-Tree $b; $script:root = $a
         Install (@("-Models", "muse") + $link) @() @{} 600
         Edit-Cfg { param($c) $c.server.port = 8099 }

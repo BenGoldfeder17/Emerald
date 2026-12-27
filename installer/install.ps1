@@ -227,6 +227,7 @@ if ($modelsAsked) {
         elseif (Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)) { $tag = " [in models\, not in the config]" }
         elseif (Test-InOldFolder $m) { $tag = " [in the old folder]" }
         elseif (Get-BegunDownload $m) { $tag = " [download begun: $(Get-BegunDownload $m)]"; if (-not $begunDeclined) { $begun += $m } }
+        elseif (Test-OldDamaged $m) { $tag = " [in the old folder, but damaged or another version: it is downloaded]" }
         $ddTag = if (-not $m.DeskDive) { "DeskDive: NO (text-only)" } elseif ($m.DeskDiveNote) { "DeskDive: YES ($($m.DeskDiveNote))" } else { "DeskDive: YES" }
         Write-Host ("  [{0}] {1}{2}" -f $m.Number, $m.Label, $tag) -ForegroundColor White
         Write-Host ("      Size: {0}  |  {1}" -f $m.SizeText, $ddTag)
@@ -508,6 +509,7 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
     $modelPlan += @{ Model = $m; Dest = $dest; Src = $srcFile; Action = $action; Due = ($SkipModel -and -not $Verify) }
 }
 Show-Leftovers      # install-resume.ps1
+Show-ModelsAway     # install-space.ps1
 $space = Test-DiskSpace $modelPlan $needBytes $modelBytes $tableBytes $tableFor      # install-space.ps1
 if (-not $fatal) { Test-OneDrive $facts }      # install-onedrive.ps1
 if (-not $fatal) { Test-PageFile $facts $space.Taken }      # install-memory.ps1
@@ -635,7 +637,7 @@ foreach ($item in $modelPlan) {
             if ($linkTable) { Say-Dry "link $table as well" }
             continue
         }
-        if (-not (Test-PackSize $srcFile $m)) { Stop-Install "$srcFile has $((Get-Item -LiteralPath $srcFile).Length) bytes, so it is not the $($m.FileName) this installer expects ($($m.Size) bytes). Run the installer again by double-click: it leaves this file out and downloads the model." }
+        if (-not (Test-PackSize $srcFile $m)) { Say-Fail "$srcFile has $((Get-Item -LiteralPath $srcFile).Length) bytes, so it is not the $($m.FileName) this installer expects ($($m.Size) bytes)."; Stop-RefusedPack $srcFile }
         New-Item -ItemType Directory -Force $modelsDir | Out-Null
         Move-OtherAside $dest
         if ($act -eq "link") {

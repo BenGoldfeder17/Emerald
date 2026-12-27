@@ -108,6 +108,36 @@ Scenario "space-old-models-linked" {      # the old models\ is a link to another
     }
 }
 
+Scenario "space-packs-in-the-old-folder" {      # the old Emerald is on another drive, and there is no room for copies on the new one's
+    Use-OtherDrive -NoLink {
+        param($d)
+        $keep = $script:root; $a = "$d\Emerald old"; $b = Join-Path $Work "Emerald B"; $m = Join-Path $b "models"
+        try {
+            if (Test-Path -LiteralPath $b) { Remove-Item -LiteralPath $b -Recurse -Force }
+            New-Tree $a; New-Tree $b; $script:root = $a
+            Install (@("-Models", "muse") + $link) @() @{} 600
+            New-Pack (Join-Path $a "models\My-Own.basalt") "mine"
+            Edit-Cfg { param($c) $c.models += [pscustomobject]@{ model = "models/My-Own.basalt"; alias = "mine"; kv = "int8" } }
+            $script:root = $b
+            Install @() $enterAll (Get-FreeHook $d 1.001GB 500GB) 600
+            $typed = [regex]::Match((Get-Step 1), 'mklink /J "([^"]+)" "([^"]+)"')
+            Check "no room for copies: it says how to use the packs where they are, and that this folder must then stay" ($code -eq 1 -and $typed.Success -and (Get-Step 1) -match "do not delete $([regex]::Escape($a))")
+            & cmd.exe /c "mklink /J `"$($typed.Groups[1].Value)`" `"$($typed.Groups[2].Value)`"" | Out-Null
+            foreach ($way in "that command", "a repair run") {
+                if ($way -eq "that command") { Install @() $enterAll (Get-FreeHook $d 1.001GB 500GB) 600 } else { Install @("-SkipModel", "-NonInteractive") @() (Get-FreeHook $d 1.001GB 500GB) 600 }
+                Check "$way`: installed, and it names the folder that holds every model" ($code -eq 0 -and (Get-Entry "muse") -ne $null -and (Get-Step 1) -match "\[note\] models\\ here leads into another Emerald[^\n]*: $([regex]::Escape("$a\models"))[^\n]*do not delete")
+            }
+            # INSTALL.txt, "To get rid of the old folder"
+            & cmd.exe /c "rmdir `"$m`"" | Out-Null
+            & cmd.exe /c "move `"$a\models`" `"$d\Emerald models`"" | Out-Null
+            & cmd.exe /c "mklink /J `"$m`" `"$d\Emerald models`"" | Out-Null
+            Remove-Item -LiteralPath $a -Recurse -Force
+            Install @("-SkipModel", "-NonInteractive") @() @{} 600
+            Check "moved out as INSTALL.txt says, the models outlive the old folder" ($code -eq 0 -and (Test-Pack "muse") -and (Test-Path -LiteralPath (Join-Path $m "My-Own.basalt")) -and (Get-Aliases) -eq "$($alias['muse']),mine" -and $text -notmatch "leads into another Emerald")
+        } finally { $script:root = $keep; if (Test-Path -LiteralPath $m) { & cmd.exe /c "rmdir `"$m`"" } }
+    }
+}
+
 Scenario "space-models-drive-away" {
     Use-OtherDrive {
         param($d)
