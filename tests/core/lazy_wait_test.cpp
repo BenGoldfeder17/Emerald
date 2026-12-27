@@ -8,9 +8,11 @@
 //   4. not be carried away by one stall (a display change, a first launch): the next sleeps stay near the steady wait;
 //   5. shrink when a sleep outlasted the GPU;
 //   6. follow a wait that got shorter within a few rounds;
-//   7. never sleep past the caller's bound.
+//   7. never sleep past the caller's bound;
+//   8. for a prompt's chunks: be kept by a chunk's rows, and apart for a chunk read beside decode windows.
 #include "basalt/core/lazy_wait.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -70,6 +72,22 @@ int main() {
         LazyWait first;
         first.observe(9000.0, false, 500.0);
         check(first.ms <= 500.0, "7. a first wait longer than the bound is taken as the bound");
+    }
+    {   // Muse on the N1X: 2,048 rows read alone take about 680 ms; beside two replies about 120 are left at a chunk's end
+        basalt::core::ChunkWaits<2048> w;
+        for (int i = 0; i < 16; ++i) w.of(2048, false).observe(680.0, false, 4096.0);
+        check(w.of(2048, true).sleep_ms(4096.0) == 0.0, "8. a first chunk beside windows does not sleep what one read alone took");
+        double late = 0.0;
+        for (int i = 0; i < 15; ++i) {
+            auto& e = w.of(2048, true);
+            const double slept = e.sleep_ms(4096.0);
+            late += std::max(0.0, slept - 120.0);
+            e.observe(std::max(120.0, slept), slept > 120.0, 4096.0);
+        }
+        check(late == 0.0, "8. and fifteen of them wait no longer than the GPU takes");
+        check(w.of(2048, false).sleep_ms(4096.0) > 500.0, "8. chunks read alone sleep as before");
+        check(w.of(300, false).sleep_ms() == 0.0 && &w.of(1921, false) == &w.of(2048, false) && &w.of(1, false) != &w.of(129, false),
+              "8. a chunk of other rows has another estimate, in steps of 128");
     }
     std::printf(g_fail ? "FAILED: %d\n" : "all ok\n", g_fail);
     return g_fail ? 1 : 0;

@@ -7,6 +7,8 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 
 namespace basalt::core {
 
@@ -37,6 +39,16 @@ struct LazyWait {
         const double alpha = v < ms ? 0.5 : 0.15;
         ms = (1.0 - alpha) * ms + alpha * v;
     }
+};
+
+/// The waits for a prompt's chunks of up to `kMaxRows` rows, by their rows in steps of 128: a short chunk (a prompt's last few
+/// hundred rows) takes a fraction of a full one's time. A chunk read beside decode windows has estimates of its own: its slices
+/// were waited for one by one, so only the last are left at its end, a small part of what a chunk read alone takes.
+template <int kMaxRows>
+struct ChunkWaits {
+    std::array<LazyWait, kMaxRows / 128 + 1> alone{}, paced{};
+
+    LazyWait& of(int rows, bool beside) { return (beside ? paced : alone)[(size_t) ((rows + 127) / 128)]; }
 };
 
 }  // namespace basalt::core
