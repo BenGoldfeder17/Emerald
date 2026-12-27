@@ -391,40 +391,39 @@ class EngineControl:
         slots decode). One at a time; `timeout` counts from the call, and one that ends behind an earlier caller
         leaves the clear to that one's command. An engine that does not get there in time, as in a long read or a long
         reply that runs alone, still has the command and runs it then: the answer is {"status": "queued", "message"}, and
-        the reader of its lines tells ReadBook when it was done. The engine's refusal comes back as its ValueError."""
+        the reader of its lines tells ReadBook when it was done. A call that finds such a command waits for its answer
+        first and sends its own after it, so it never takes the earlier figures for its own; while the earlier one has not
+        run, it clears for this call too. The engine's refusal comes back as its ValueError."""
         queued = {"status": "queued", "message": "queued: runs when the current read or reply has ended"}
-        run = self._run
         if not self.alive():
             raise EngineDied("the engine is not running")
         deadline = time.monotonic() + timeout             # clients give up after 15 or 30 s: say "queued" before
         if not self.cache_lock.acquire(timeout=timeout):
             return queued
         try:
-            q = run.cache_q
-            while True:                                   # an earlier call's late answer is not this one's
-                try:
-                    q.get_nowait()
-                except queue.Empty:
-                    break
-            self._send("CACHE CLEAR", target=(run.proc, run.wlock))
+            run = self._run
             while True:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    return queued
+                earlier = run.cache_owed                  # an earlier call's late answer is not this one's
+                if not earlier:
+                    self._send("CACHE CLEAR", target=(run.proc, run.wlock))
+                    run.cache_owed = True
                 try:
-                    line = q.get(timeout=left)
+                    line = run.cache_q.get(timeout=max(0.0, deadline - time.monotonic()))
                 except queue.Empty:
                     return queued
+                run.cache_owed = False
                 if line is None:
                     raise EngineDied("the engine ended")
-                line = line.strip()
-                if line.startswith("CACHE ERR"):
-                    raise ValueError(line[len("CACHE ERR"):].strip() or "the engine refused to clear the cache")
-                out = {}
-                for kv in line.split()[1:]:
-                    k, _, v = kv.partition("=")
-                    out[k] = int(v) if v.isdigit() else v
-                return out
+                if not earlier:
+                    break
+            line = line.strip()
+            if line.startswith("CACHE ERR"):
+                raise ValueError(line[len("CACHE ERR"):].strip() or "the engine refused to clear the cache")
+            out = {}
+            for kv in line.split()[1:]:
+                k, _, v = kv.partition("=")
+                out[k] = int(v) if v.isdigit() else v
+            return out
         finally:
             self.cache_lock.release()
 

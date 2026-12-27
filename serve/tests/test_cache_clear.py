@@ -14,6 +14,7 @@ from unittest import mock
 from serve.engine.errors import EngineDied
 from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
+from serve.engine.process_run import EngineRun
 from serve.engine.read_book import ReadBook
 from serve.frontend import ChatTemplate
 from serve.handler import serve
@@ -123,6 +124,54 @@ class ProcessClearCache(unittest.TestCase):
         e.cache_q.put("CACHE conversations=9 ram_mib=9 disk_conversations=9 disk_mib=9\n")   # an earlier call's late answer
         self.answer_after_the_send(e, "CACHE conversations=0 ram_mib=0 disk_conversations=0 disk_mib=0\n")
         self.assertEqual(e.clear_cache(timeout=5)["conversations"], 0)
+
+    def test_a_retry_waits_for_the_outstanding_clear_and_reports_its_own_figures(self):
+        """The first command still waits for the engine: it clears for the retry too, so no second one is sent. Once it has
+        answered, the retry sends its own and gives those figures, not the first one's."""
+        e = self.fake()
+        for _ in range(2):
+            self.assertEqual(e.clear_cache(timeout=0.01)["status"], "queued")
+        self.assertEqual(self.writes, ["CACHE CLEAR\n"])
+        self.writes.clear()
+        waiting, get = threading.Event(), e.cache_q.get
+
+        def blocked(**kwargs):
+            waiting.set()
+            return get(**kwargs)
+
+        def late():
+            if waiting.wait(5):
+                e.cache_q.put("CACHE conversations=9\n")
+
+        e.cache_q.get = blocked
+        threading.Thread(target=late, daemon=True).start()
+        self.answer_after_the_send(e, "CACHE conversations=0\n")
+        self.assertEqual(e.clear_cache(timeout=5), {"conversations": 0})
+        self.assertEqual(self.writes, ["CACHE CLEAR\n"])
+
+    def test_a_retry_drops_a_late_refusal_and_hears_of_the_engines_end(self):
+        for late in ("CACHE ERR earlier refusal\n", None):
+            with self.subTest(late=late):
+                e = self.fake()
+                self.assertEqual(e.clear_cache(timeout=0.01)["status"], "queued")
+                self.writes.clear()
+                e.cache_q.put(late)
+                if late is None:
+                    with self.assertRaises(EngineDied):
+                        e.clear_cache(timeout=1)
+                    self.assertEqual(self.writes, [])
+                else:
+                    self.answer_after_the_send(e, "CACHE conversations=0\n")
+                    self.assertEqual(e.clear_cache(timeout=1), {"conversations": 0})
+
+    def test_a_restarted_engine_owes_no_answer(self):
+        e = self.fake()
+        self.assertEqual(e.clear_cache(timeout=0.01)["status"], "queued")
+        proc, e._run = e.proc, EngineRun(ended=False)
+        e.proc = proc
+        self.writes.clear()
+        self.answer_after_the_send(e, "CACHE conversations=2\n")
+        self.assertEqual(e.clear_cache(timeout=5), {"conversations": 2})
 
     def test_a_second_caller_waits_no_longer_than_the_first(self):
         """Its time runs while the first caller's command still waits for the engine, and that command clears for both."""
