@@ -3,6 +3,7 @@ add_library(nemotronh_kernels STATIC
   src/models/nemotronh/kernels/mamba2.cu
   src/models/nemotronh/kernels/attn.cu
   src/models/nemotronh/kernels/attn_mma.cu
+  src/models/nemotronh/kernels/attn_prompt.cu
   src/models/nemotronh/kernels/glue.cu
   src/models/nemotronh/kernels/draft.cu)
 target_include_directories(nemotronh_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -38,6 +39,11 @@ if(BUILD_TESTING)
   target_link_libraries(nemotronh_kernels_parity PRIVATE nemotronh_kernels kernels kernels_cpu prefill_fp4 ggml_quants
     ${_gpu_runtime_target})
   basalt_gpu_test(NAME nemotronh_kernels_parity COMMAND nemotronh_kernels_parity)
+
+  add_executable(nemotronh_attn_prompt_test tests/models/nemotronh/attn_prompt_test.cpp)
+  target_link_libraries(nemotronh_attn_prompt_test PRIVATE nemotronh_kernels ${_gpu_runtime_target})
+  basalt_gpu_test(NAME nemotronh_attn_prompt COMMAND nemotronh_attn_prompt_test)
+  set_tests_properties(nemotronh_attn_prompt PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 
   add_executable(nemotronh_forward_test tests/models/nemotronh/forward_test.cpp)
   target_include_directories(nemotronh_forward_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})

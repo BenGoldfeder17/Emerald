@@ -376,7 +376,7 @@ void check_shape(const AttnShape& sh) {
 
 }  // namespace
 
-void attn_prompt(const AttnPrompt& p, int rows, void* stream) {
+void attn_prompt_cells(const AttnPrompt& p, int rows, void* stream) {
     if (rows <= 0) return;
     check_shape(p.sh);
     MmaArgs a;
@@ -392,7 +392,7 @@ void attn_prompt(const AttnPrompt& p, int rows, void* stream) {
     const int per_blk = Cfg<128, 8, 1>::kRows / G;
     const dim3 grid((unsigned) ((rows + per_blk - 1) / per_blk), (unsigned) p.sh.n_kv);
     launch<128, 8, 1, false>(a, rows, grid, (cudaStream_t) stream);
-    check("attn_prompt");
+    check("attn_prompt_cells");
 }
 
 void attn_chunks(const AttnDecode& d, int rows, cudaStream_t st) {

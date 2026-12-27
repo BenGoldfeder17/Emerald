@@ -176,6 +176,9 @@ struct AttnPrompt {
     float* out = nullptr;            ///< [rows][n_head][hd]
 };
 void attn_prompt(const AttnPrompt& a, int rows, void* stream);
+/// The same over cells of any format, a barrier a tile of 16 keys: what attn_prompt runs for int8 and fp8 cells. Over fp16
+/// cells it gives the same bits in about twice the time.
+void attn_prompt_cells(const AttnPrompt& a, int rows, void* stream);
 
 // ---- Glue & MoE off-card hand-off -------------------------------------------------------------------------------------
 
