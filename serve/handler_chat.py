@@ -8,7 +8,7 @@ from contextlib import closing
 from serve.api import responses as responses_api
 from serve.api.responses import error_body as responses_error_body
 from serve.api.anthropic import anthropic_collect, anthropic_events
-from serve.engine.errors import EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy
+from serve.engine.errors import DiskFull, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
@@ -183,6 +183,8 @@ class ChatRoutes:
             cancel.set()                                 # client left: stop the engine
         except EngineDied as e:                          # mid-stream: response.failed
             self._responses_failed(asm, 503, self._died(e), "server_error", send)
+        except DiskFull as e:                            # a picture the engine asked for again could not be written
+            self._responses_failed(asm, 507, str(e), "server_error", send)
         except ValueError as e:                          # engine ERR after the stream started
             self._responses_failed(asm, 500, str(e), "server_error", send)
         finally:

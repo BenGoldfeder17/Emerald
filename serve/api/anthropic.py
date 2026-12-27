@@ -18,6 +18,15 @@ _EVENT_BLOCK_KIND = {
     "tool_start": "tool_use",
 }
 _STOP_REASON = {"stop": "end_turn", "length": "max_tokens"}
+# Anthropic's error type for a refusal that names none
+_ERROR_TYPES = {401: "authentication_error", 403: "permission_error", 404: "not_found_error", 413: "request_too_large",
+                429: "rate_limit_error"}
+
+
+def anthropic_error(status: int, error: dict) -> dict:
+    """An error in the Messages API's form; a type the server gave it stays."""
+    kind = _ERROR_TYPES.get(status, "api_error" if status >= 500 else "invalid_request_error")
+    return {"type": "error", "error": {"type": kind, **error}}
 
 
 def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, force=None, session=None,

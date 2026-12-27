@@ -292,6 +292,7 @@ window.BASALT_LOCALES.zh = {
   "cfg.noFile": "服务器启动时未加载配置文件。",
   "cfg.readOnly": "只读：服务器无法写入此文件。",
   "cfg.remote": "只读：需要 API 密钥或在服务器本机浏览器中才能编辑。",
+  "cfg.refused": "只有在运行服务器的电脑上通过 localhost 或 127.0.0.1 打开时才能查看和修改配置。其他设备需要 API 密钥。",
   "cfg.phone": "请在更宽的屏幕上编辑。",
   "cfg.unsaved": "未保存",
   "cfg.saved": "已保存。重启服务器以生效。",

@@ -292,6 +292,7 @@ window.BASALT_LOCALES.tr = {
   "cfg.noFile": "Sunucu bir yapılandırma dosyası olmadan başlatıldı.",
   "cfg.readOnly": "Salt okunur: sunucu bu dosyaya yazamıyor.",
   "cfg.remote": "Salt okunur: düzenleme için bir API anahtarı veya sunucu makinesinde bir tarayıcı gerekir.",
+  "cfg.refused": "Yapılandırma yalnızca sunucunun çalıştığı bilgisayarda, localhost veya 127.0.0.1 olarak açıldığında okunabilir ve değiştirilebilir. Diğer cihazlar için API anahtarı gerekir.",
   "cfg.phone": "Daha geniş bir ekranda düzenle.",
   "cfg.unsaved": "Kaydedilmedi",
   "cfg.saved": "Kaydedildi. Kullanmak için sunucuyu yeniden başlat.",

@@ -292,6 +292,7 @@ window.BASALT_LOCALES.it = {
   "cfg.noFile": "Il server è stato avviato senza un file di configurazione.",
   "cfg.readOnly": "Solo lettura: il server non può scrivere su questo file.",
   "cfg.remote": "Solo lettura: per modificare serve una chiave API o un browser sulla macchina del server.",
+  "cfg.refused": "Solo il computer su cui gira il server, aperto come localhost o 127.0.0.1, può leggere e modificare la configurazione. Gli altri dispositivi hanno bisogno di una chiave API.",
   "cfg.phone": "Modifica su uno schermo più ampio.",
   "cfg.unsaved": "Non salvato",
   "cfg.saved": "Salvato. Riavvia il server per usarlo.",

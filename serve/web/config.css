@@ -4,7 +4,7 @@
 #p-cfg.none .cec, #p-cfg.none .cfo { display: none; }
 #p-cfg .ceh { flex: none; display: flex; align-items: center; gap: 10px; min-height: 46px; }
 #p-cfg .cef { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 400 var(--fs-body)/1.4 var(--font-mono); color: var(--fg); }
-#p-cfg .cew { flex: 1; min-width: 0; font: 400 var(--fs-body)/1.35 var(--font-sans); color: var(--fg-3); }
+#p-cfg .cew { flex: 1; min-width: 0; padding: 10px 0; overflow-wrap: anywhere; font: 400 var(--fs-body)/1.35 var(--font-sans); color: var(--fg-3); }
 #p-cfg .ceb { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 4px; color: var(--fg-3); }
 #p-cfg .ceb:hover { color: var(--fg); background: var(--surface); }
 #p-cfg .cec { flex: 0 1 auto; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 6px; background: #0A0D10; }

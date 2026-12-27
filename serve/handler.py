@@ -10,12 +10,14 @@ from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
 from serve.adapted import base_of, on_replica
+from serve.api.anthropic import anthropic_error
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import ROOT
 from serve.api.documents import sources as document_sources
 from serve.engine.beat import Beat
-from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
+from serve.engine.media_file import DISK_FULL, disk_full
+from serve.engine.errors import (ClientGone, DiskFull, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
 from serve.security import (CONTROL_REFUSED, frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
                             peer_of, refusal, remote_reason)
@@ -375,6 +377,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         def _json(self, code, obj, headers=None):
             if code >= 500 and isinstance(obj.get("error"), dict) and isinstance(obj["error"].get("message"), str):
                 obj = {**obj, "error": {**obj["error"], "message": short(obj["error"]["message"])}}   # no folder in a failure of ours
+            if code >= 400 and isinstance(obj.get("error"), dict) and request_path(self.path).startswith("/v1/messages"):
+                obj = anthropic_error(code, obj["error"])        # every refusal of Anthropic's routes, in their form
             if getattr(self, "svc", None) is not None:
                 self.svc.monitor.json(code, obj)
             if self.sse_open:
@@ -846,15 +850,20 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._json(e.status, responses_error_body(str(e)))
                 else:
                     self._json(e.status, {"error": {"type": "invalid_request_error", "message": str(e)}})
-            except RecursionError:
-                self._json(400, responses_error_body("the request is nested too deeply to read"))
-            except ValueError as e:
+            except (RecursionError, ValueError) as e:
+                message = "the request is nested too deeply to read" if isinstance(e, RecursionError) else str(e)
                 if path == "/v1/responses":
-                    self._json(400, responses_error_body(str(e)))
+                    self._json(400, responses_error_body(message))
                 elif path == "/v1/messages" and isinstance(e, ContextOverflow):
                     self._json(400, {"error": {"type": "invalid_request_error", "message": e.anthropic_text()}})
                 else:
-                    self._json(400, {"error": {"type": "invalid_request_error", "message": str(e)}})
+                    self._json(400, {"error": {"type": "invalid_request_error", "message": message}})
+            except (DiskFull, OSError) as e:                  # a picture's temporary file, say
+                if not disk_full(e):
+                    raise
+                print(f"[server] error: a temporary file could not be written: {e}", flush=True)
+                self._json(507, responses_error_body(DISK_FULL, "server_error", code="server_error") if path == "/v1/responses"
+                           else {"error": {"type": "server_error", "message": DISK_FULL}})
             except ModelBusy as e:
                 self._json(409, {"error": {"type": "model_busy", "message": str(e)}})
             except ServerStarting as e:

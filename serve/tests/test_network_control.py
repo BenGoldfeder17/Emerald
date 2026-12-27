@@ -162,16 +162,19 @@ class Rule(Server):
 
     def test_a_control_s_refusal_has_a_mark_of_its_own(self):
         """`error.code`: the page explains the setting for this refusal alone. The other 403s say what else is wrong, and their own
-        words have to be shown: a page of another site or behind a proxy that changes the Host, a name that is not allowed, a read."""
+        words have to be shown: a page of another site or behind a proxy that changes the Host, a name that is not allowed, a read.
+        The settings' refusal has a mark too (`edit-refused`), for the sentence the page has for it."""
         evil = {"Origin": "http://evil.example"}
         for position in (OFF, ON):
             self.start(**position)
             for method, path, who in (("POST", "/pause", evil), ("POST", "/v1/unload", evil), ("POST", "/api/monitor/clear", evil), ("GET", "/api/monitor", {"peer": PHONE}),
-                                      ("POST", "/pause", {"Host": "rebind.example"}), ("POST", "/api/config/read", {"peer": PHONE, "Origin": f"http://{LAN_HOST}"})):
+                                      ("POST", "/pause", {"Host": "rebind.example"})):
                 code, text = self.ask(method, path, **who)
                 with self.subTest(path=path, who=who, text=text, **position):
                     self.assertEqual(code, 403)
                     self.assertNotIn("code", json.loads(text)["error"])
+            code, text = self.ask("POST", "/api/config/read", peer=PHONE, Origin=f"http://{LAN_HOST}")
+            self.assertEqual((code, json.loads(text)["error"]["code"]), (403, "edit-refused"), position)
         self.start(**OFF)
         for path in self.controls():
             self.assertEqual(json.loads(self.ask("POST", path, peer=PHONE)[1])["error"]["code"], "network-control")

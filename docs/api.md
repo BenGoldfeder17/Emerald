@@ -18,6 +18,9 @@ check that both pages still render.
 - Without an API key the controls (all of them but `/v1/answer_now`) answer only that computer too: another device gets `403`,
   `error.type` `forbidden` with `error.code` `network-control`, and nothing changes. `"network-control": true` [lets other devices
   control the server](console.md#letting-other-devices-control-the-server); with an API key, whoever has the key may.
+- An error comes in the form of the API that was called: `/v1/messages` and `/v1/messages/count_tokens` answer
+  `{"type": "error", "error": {"type": ..., "message": ...}}`. A request whose pictures or videos cannot be written because
+  the server's disk is full gets `507`.
 - `POST /v1/cache/clear` answers `200` once the caches are empty and `202` with `"status": "queued"` when the engine is busy with a
   long read or reply: they are emptied when it has ended ([emptying the conversation
   cache](running.md#emptying-the-conversation-cache-post-v1cacheclear)).

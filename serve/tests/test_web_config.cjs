@@ -1,6 +1,12 @@
 "use strict";
 const assert = require("node:assert/strict");
-const { CFG_OLD, cfgPaint, cfgDiff, cfgLines, cfgAdded, cfgField, cfgIn, cfgOut, cfgDraft, cfgHolds, cfgKeyAt } = require("../web/config.js");
+const { CFG_OLD, cfgPaint, cfgDiff, cfgLines, cfgAdded, cfgField, cfgIn, cfgOut, cfgDraft, cfgHolds, cfgKeyAt, cfgWhy } = require("../web/config.js");
+
+// another device's refusal comes in the page's language; every other answer keeps its own words
+const t = key => `<${key}>`;
+assert.equal(cfgWhy({ error: { code: "edit-refused", message: "without an API key ..." } }, 403, t), "<cfg.refused>");
+assert.equal(cfgWhy({ error: { message: "the config is shown only to the server's own page" } }, 403, t), "the config is shown only to the server's own page");
+assert.equal(cfgWhy({}, 502, t), "HTTP 502");
 
 // every line keeps its letters: the field lies over them
 const plain = h => h.replace(/<[^>]+>/g, "").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&amp;/g, "&");

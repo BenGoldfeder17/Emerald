@@ -69,6 +69,10 @@ class EngineError(ValueError):
     request's fault. A ValueError, so every path that ends a request on the engine's ERR line still does."""
 
 
+class DiskFull(RuntimeError):
+    """A temporary file of the request could not be written (a 507). Not an OSError: during a reply that means "the client left"."""
+
+
 class ClientGone(Exception):
     """The client left while its request waited for its model's turn, or between two groups of its pictures."""
 

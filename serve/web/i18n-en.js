@@ -292,6 +292,7 @@ window.BASALT_LOCALES.en = {
   "cfg.noFile": "The server was started without a config file.",
   "cfg.readOnly": "View only: the server can't write this file.",
   "cfg.remote": "View only: editing needs an API key, or a browser on the server's machine.",
+  "cfg.refused": "Only the computer the server runs on can read and change the config, opened as localhost or 127.0.0.1. Other devices need an API key.",
   "cfg.phone": "Edit on a wider screen.",
   "cfg.unsaved": "Not saved",
   "cfg.saved": "Saved. Restart to use it.",

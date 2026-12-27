@@ -109,7 +109,9 @@ function cfgKeyAt(text, caret) {
   const at = stack.join(" "), block = at === "{ {server" ? "server" : at === "{ {engine" ? "engine" : /^\{ \[models \{/.test(at) && stack.length === 3 ? "entry" : "";
   return block ? { block, word: m[1] } : null;
 }
-if (typeof module !== "undefined") module.exports = { CFG_OLD, cfgPaint, cfgDiff, cfgLines, cfgAdded, cfgField, cfgIn, cfgOut, cfgDraft, cfgHolds, cfgKeyAt };
+// what a refused request says: the refusal of another device in the page's language (the server's own words are for programs)
+const cfgWhy = (j, status, t) => { const e = (j && j.error) || {}; return e.code === "edit-refused" ? t("cfg.refused") : e.message || `HTTP ${status}`; };
+if (typeof module !== "undefined") module.exports = { cfgWhy, CFG_OLD, cfgPaint, cfgDiff, cfgLines, cfgAdded, cfgField, cfgIn, cfgOut, cfgDraft, cfgHolds, cfgKeyAt };
 
 const BTConfig = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p), $ = s => pane.querySelector(s);
@@ -137,7 +139,7 @@ const BTConfig = typeof document === "undefined" ? null : (function () {
   async function post(what, body) {
     const r = await fetch(`api/config/${what}`, { method: "POST", headers: { "Content-Type": "application/json", ...BTChat.auth() }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error((j.error || {}).message || `HTTP ${r.status}`), { status: r.status });
+    if (!r.ok) throw Object.assign(new Error(cfgWhy(j, r.status, t)), { status: r.status });
     return j;
   }
   // read the file; an edit under way is never replaced: it is put on the new file

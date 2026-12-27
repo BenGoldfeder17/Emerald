@@ -264,7 +264,7 @@ def page_routes(router, shared):
             if not own_page(self.headers):
                 return self._json(403, {"error": {"message": "the config can be changed only from the server's own page"}})
             if not may_save(self.client_address, self.headers, shared.api_key):
-                return self._json(403, {"error": {"message": EDIT_REFUSED}})
+                return self._json(403, {"error": {"code": "edit-refused", "message": EDIT_REFUSED}})
             if not save:
                 return self._json(200, editor.propose(target, changes, True, remove))
             if router.registering:                       # the start still reads the file for its models
@@ -294,7 +294,7 @@ def page_routes(router, shared):
             if not own_page(self.headers):
                 return self._json(403, {"error": {"message": "the config is shown only to the server's own page"}})
             if not may_save(self.client_address, self.headers, shared.api_key):
-                return self._json(403, {"error": {"message": EDIT_REFUSED}})
+                return self._json(403, {"error": {"code": "edit-refused", "message": EDIT_REFUSED}})
             local = True
             if what == "read":
                 return self._json(200, editor.read(req.get("revision"), local))

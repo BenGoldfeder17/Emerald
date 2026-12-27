@@ -15,7 +15,7 @@ from pathlib import Path
 from serve.engine import lifeline, vision_debug as debug, workdir
 from serve.engine.encode_groups import learn, next_group
 from serve.engine.image_source import VIDEO, ImageSources, load_image
-from serve.engine.media_file import Media, MediaFile, MediaManifest, ReadMedia, VideoRows, _unlink_quietly, trim_raw_keys, video_rows
+from serve.engine.media_file import Media, MediaFile, MediaManifest, ReadMedia, VideoRows, _unlink_quietly, encoder_refusal, trim_raw_keys, video_rows
 from serve.util.console import tagged
 
 # Reads of the encoder's pipe have a timeout: a read that never returns would hold the request turn for good.
@@ -518,15 +518,14 @@ class Vision:
             tag = uuid.uuid4().hex[:8]                                 # per attempt, as for an image
             directory = self._ensure_workdir()
             vid, part, out = directory / f"{key}-{tag}.vid", directory / f"{key}-{tag}.part", directory / f"{key}.sve"
-            vid.write_bytes(data)
             try:
+                vid.write_bytes(data)
                 line = self._encv(vid, part, words)
             finally:
                 _unlink_quietly(vid)
             if not line.startswith("OK"):
                 _unlink_quietly(part)
-                raise ValueError("the video could not be read: " + (line[4:] if line.startswith("ERR") else
-                                                                     "the vision encoder stopped"))
+                raise encoder_refusal("video", line[4:] if line.startswith("ERR") else "the vision encoder stopped")
             os.replace(part, out)                                      # published whole
             rows = video_rows(line)
             self.videos[key] = rows
@@ -596,15 +595,14 @@ class Vision:
             tag = uuid.uuid4().hex[:8]
             directory = self._ensure_workdir()
             img, part, out = directory / f"{key}-{tag}.img", directory / f"{key}-{tag}.part", directory / f"{key}.sve"
-            img.write_bytes(data)
             try:
+                img.write_bytes(data)
                 line = self._enc(img, part)
-            finally:                                                   # also when the pipe is gone
+            finally:                                                   # also when the pipe is gone or the disk full
                 _unlink_quietly(img)
             if not line.startswith("OK"):
                 _unlink_quietly(part)
-                raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
-                                                                     "the vision encoder stopped"))
+                raise encoder_refusal("image", line[4:] if line.startswith("ERR") else "the vision encoder stopped")
             os.replace(part, out)                                      # published whole: a reader never sees half of it
             info = debug.encoded(line)
             blob, _ = self._remember(key, out, info.tokens, info.fit)

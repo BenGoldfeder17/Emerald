@@ -292,6 +292,7 @@ window.BASALT_LOCALES.hu = {
   "cfg.noFile": "A szerver konfigurációs fájl nélkül indult el.",
   "cfg.readOnly": "Csak olvasható: a szerver nem tudja írni ezt a fájlt.",
   "cfg.remote": "Csak olvasható: a szerkesztéshez API-kulcsra vagy a szerver gépén futó böngészőre van szükség.",
+  "cfg.refused": "A konfigurációt csak azon a számítógépen lehet megnézni és módosítani, amelyen a szerver fut, localhost vagy 127.0.0.1 címen megnyitva. Más eszközöknek API-kulcs kell.",
   "cfg.phone": "Szerkeszd szélesebb képernyőn.",
   "cfg.unsaved": "Nincs mentve",
   "cfg.saved": "Mentve. Indítsd újra a szervert a használatához.",

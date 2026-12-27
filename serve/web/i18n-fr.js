@@ -292,6 +292,7 @@ window.BASALT_LOCALES.fr = {
   "cfg.noFile": "Le serveur a démarré sans fichier de configuration.",
   "cfg.readOnly": "Lecture seule : le serveur ne peut pas écrire dans ce fichier.",
   "cfg.remote": "Lecture seule : la modification nécessite une clé API ou un navigateur sur la machine du serveur.",
+  "cfg.refused": "Seul l'ordinateur où tourne le serveur, ouvert avec localhost ou 127.0.0.1, peut lire et modifier la configuration. Les autres appareils ont besoin d'une clé d'API.",
   "cfg.phone": "Modifiez sur un écran plus large.",
   "cfg.unsaved": "Non enregistré",
   "cfg.saved": "Enregistré. Redémarrez le serveur pour l'utiliser.",

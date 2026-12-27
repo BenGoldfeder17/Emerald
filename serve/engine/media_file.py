@@ -1,6 +1,8 @@
 """The file that hands a request's encoded pictures and videos to the engine, and the memory of those it has read."""
 from __future__ import annotations
 
+import errno
+import functools
 import hashlib
 import os
 import struct
@@ -10,10 +12,42 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import NamedTuple
 
+from serve.engine.errors import DiskFull
+from serve.util.short_paths import short
+
+DISK_FULL = "the server could not write its temporary files: check that its disk is not full"
 MEDIA_HEAD = struct.Struct("<4iQ")              # ahead of a picture or video in a request's file: magic, parts, rows, 0, identity
 MEDIA_MAGIC = 0x31495653                        # "SVI1"
 MEDIA_NEEDED = "media rows needed "             # the engine's refusal of a request that names media it does not hold: their places
 MEDIA_READ_MAX = 4096                           # pictures and videos the engine has read, remembered by key
+
+
+def disk_full(e: BaseException) -> bool:
+    """A write that failed for lack of room (Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL)."""
+    return isinstance(e, DiskFull) or isinstance(e, OSError) and (e.errno == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112))
+
+
+def encoder_refusal(what: str, reason: str) -> Exception:
+    """The error for an image or video encoder's `reason`, which may name a file of the server: a file it could not write
+    is the server's disk (DiskFull), anything else the picture's (ValueError). No folder reaches the client; the log has it."""
+    failed = reason.startswith(("cannot write ", "short write to "))
+    cut = short(reason)
+    if failed or cut != reason:
+        print(f"[server] error: the {what} encoder: {reason}", flush=True)
+    return DiskFull(DISK_FULL) if failed else ValueError(f"the {what} could not be read: {cut}")
+
+
+def _writes(method):
+    """A file written while the reply runs, where an OSError would count as the client leaving."""
+    @functools.wraps(method)
+    def written(*args):
+        try:
+            return method(*args)
+        except OSError as e:
+            if not disk_full(e):
+                raise
+            raise DiskFull(DISK_FULL) from e
+    return written
 
 
 def trim_raw_keys(raw_keys: dict[str, str]) -> None:
@@ -116,6 +150,7 @@ class MediaFile(os.PathLike):
         if (seen := getattr(self.vision, "seen", None)) is not None:
             seen.note(self.media)
 
+    @_writes
     def supply(self, error: str) -> bool:
         """Put the rows `error` (the engine's refusal) asks for in the file; False when it asks for none this file lacks."""
         if not error.startswith(MEDIA_NEEDED):
@@ -153,6 +188,7 @@ class MediaManifest(os.PathLike):
     def __str__(self):
         return str(self.path)
 
+    @_writes
     def legacy_path(self) -> Path:
         self.invalidate()
         with open(self.path, "wb") as f:

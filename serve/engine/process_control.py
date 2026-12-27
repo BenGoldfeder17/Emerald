@@ -11,6 +11,7 @@ from serve.api.logprobs import parse_line as logprob_line, token as logprob_toke
 from serve.engine import suspend
 from serve.engine.beat import Beat
 from serve.engine.errors import EngineDied, EngineSilent, WakeBlocked
+from serve.engine.media_file import encoder_refusal
 from serve.util import vram
 from serve.engine.process_lines import request_err
 
@@ -483,7 +484,7 @@ class EngineControl:
                     raise EngineDied("the engine ended")
                 line = line.strip()
                 if line.startswith("ENC ERR"):
-                    raise ValueError(f"the {what} could not be read: " + (line[8:].strip() or "the engine refused it"))
+                    raise encoder_refusal(what, line[8:].strip() or "the engine refused it")
                 if line.startswith("ENC OK "):
                     got.append(line[4:])
                 elif time.monotonic() > deadline:
