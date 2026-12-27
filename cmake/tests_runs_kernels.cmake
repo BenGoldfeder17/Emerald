@@ -687,6 +687,10 @@ if(BUILD_TESTING)
   target_link_libraries(doorbell_abort_test PRIVATE kernels ${_gpu_runtime_target})
   basalt_gpu_test(NAME doorbell_abort_test COMMAND doorbell_abort_test)
   set_tests_properties(doorbell_abort_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+  add_executable(host_wait_end_test tests/kernels/host_wait_end_test.cu)
+  target_link_libraries(host_wait_end_test PRIVATE kernels ${_gpu_runtime_target})
+  basalt_gpu_test(NAME host_wait_end_test COMMAND host_wait_end_test)
+  set_tests_properties(host_wait_end_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
 endif()
 
 # The red-control of the compute-sanitizer tail check: it plants a one-byte over-read past a 17-byte allocation, so a

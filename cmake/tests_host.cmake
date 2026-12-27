@@ -76,6 +76,12 @@ if(Python3_Interpreter_FOUND)
                   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/platform/exec_interrupt_test.py
                           $<TARGET_FILE:platform_process_pipe_test>)
   set_tests_properties(platform_exec_interrupt_test PROPERTIES TIMEOUT 30)
+  if(WIN32)
+    basalt_cpu_test(NAME platform_console_end_test
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/platform/console_end_test.py
+                            $<TARGET_FILE:platform_process_pipe_test>)
+    set_tests_properties(platform_console_end_test PROPERTIES TIMEOUT 60)
+  endif()
   basalt_cpu_test(NAME bench_seed_test
                   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/bench_seed_test.py
                           $<TARGET_FILE:basalt-bench> $<TARGET_FILE:engine_session_test>)

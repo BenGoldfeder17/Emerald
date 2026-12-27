@@ -60,6 +60,13 @@ int main(int argc, char** argv) {
     if (argc > 2 && std::strcmp(argv[1], "--exit") == 0)
         basalt::platform::hard_exit((int) std::strtoul(argv[2], nullptr, 0));
     if (argc > 1 && std::strcmp(argv[1], "--echo") == 0) return child_echo();
+    if (argc > 1 && std::strcmp(argv[1], "--console-end") == 0) {   // console_end_test.py ends it through its console
+        basalt::platform::on_console_end([] { std::fputs("released\n", stdout); std::fflush(stdout); });
+        std::fputs("ready\n", stdout);
+        std::fflush(stdout);
+        std::this_thread::sleep_for(std::chrono::seconds(30));
+        return 1;
+    }
     if (argc > 1 && std::strcmp(argv[1], "--both") == 0) {
         std::fputs("to stdout\n", stdout);
         std::fflush(stdout);
