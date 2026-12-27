@@ -15,7 +15,79 @@ function Get-Begun {
     if ($b -eq $null -or $b.version -ne 1) { return $null }
     return $b
 }
-function Get-BegunModels($Begun) { return @($Begun.models | Where-Object { $_ } | ForEach-Object { Get-ModelEntry ([string]$_) } | Where-Object { $_ -ne $null }) }
+# Its models, and those whose pack was set aside in it.
+function Get-BegunModels($Begun) {
+    $keys = @($Begun.models | Where-Object { $_ })
+    return @($script:ModelCatalog | Where-Object { $keys -contains $_.Key -or (Test-AsideNote $_) })
+}
+
+# ---- models that a run brings back unasked. A pack that was wrong is renamed to .bad-<time> (Confirm-Pack), and a note under its
+# name in models.verified.json says that the model is still wanted. It ends by itself: the right pack writes its own there, and a
+# choice without the model deletes it. The list then names the model as long as the .bad- file is there, and Enter leaves it out.
+function Write-VerifiedStore($Store) {
+    New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+    [IO.File]::WriteAllText($script:VerifiedFile, ($Store | ConvertTo-Json -Depth 8))
+}
+function Save-AsideNote($Model) {
+    $store = Get-VerifiedStore
+    $store[$Model.FileName] = [ordered]@{ size = [int64]0; mtimeUtc = ""; sha256 = ""; check = "aside" }
+    Write-VerifiedStore $store
+}
+# -SkipModel between the two runs writes the configuration without the model: its entry waits in the note.
+function Save-AsideEntries {
+    $store = Get-VerifiedStore; $n = 0
+    foreach ($l in $lost) { if ($l.Model -ne $null -and (Test-AsideNote $l.Model)) { $store[$l.Model.FileName] | Add-Member -Force -NotePropertyName entry -NotePropertyValue $l.Now; $n++ } }
+    if ($n -gt 0) { Write-VerifiedStore $store }
+}
+function Get-AsideEntries {
+    foreach ($m in $script:ModelCatalog) {
+        if (-not (Test-AsideNote $m) -or @($lost | Where-Object { $_.Model -eq $m }).Count -gt 0) { continue }
+        $e = (Get-VerifiedStore)[$m.FileName].entry
+        if ($e -ne $null) { @{ Model = $m; Now = (ConvertTo-Ordered $e); Later = $true } }
+    }
+}
+function Test-PackThere($Model) { return (Test-Path -LiteralPath (Join-Path $modelsDir $Model.FileName) -PathType Leaf) }
+function Test-AsideNote($Model) {
+    $rec = (Get-VerifiedStore)[$Model.FileName]
+    return ($rec -ne $null -and [string]$rec.check -eq "aside" -and -not (Test-PackThere $Model))
+}
+function Test-BadFile($Model) {
+    return (-not (Test-PackThere $Model) -and @(Get-ChildItem -LiteralPath $modelsDir -Filter "$($Model.FileName).bad-*" -File -ErrorAction SilentlyContinue).Count -gt 0)
+}
+# A run whose models somebody chose ends the notes of the others.
+function Clear-AsideNotes {
+    if ($resumed -or -not ($modelsAsked -or $RemoveModel.Count -gt 0 -or ($modelTokens.Count -gt 0 -and -not $SkipModel))) { return }
+    $store = Get-VerifiedStore; $n = $store.Count
+    foreach ($m in $script:ModelCatalog) { if ((Test-AsideNote $m) -and -not $picks.Contains($m)) { $store.Remove($m.FileName) } }
+    if ($store.Count -ne $n) { Write-VerifiedStore $store }
+}
+# All models of the configuration have lost their packs, and nothing brings them from an old folder. (One of several that is gone was
+# deleted to get rid of it.)
+function Test-AllGone {
+    if ($served.Count -gt 0 -or $firstRun) { return $false }
+    $gone = @($lost | Where-Object { $_.Model -ne $null -and -not $_.Later })
+    return ($gone.Count -gt 0 -and @($gone | Where-Object { Test-PackThere $_.Model }).Count -eq 0 -and @(Get-OldModels).Count -eq 0)
+}
+# 1.3.1 renamed the pack and left no note. What was checked last is then the .bad- file, and not a pack that took its place later.
+function Test-AsideBefore($Model) {
+    if (-not (Test-BadFile $Model)) { return $false }
+    $rec = (Get-VerifiedStore)[$Model.FileName]
+    if ($rec -eq $null) { return $true }
+    return @(Get-ChildItem -LiteralPath $modelsDir -Filter "$($Model.FileName).bad-*" -File | Where-Object { [int64]$rec.size -eq $_.Length -and [string]$rec.mtimeUtc -eq $_.LastWriteTimeUtc.ToString("o") }).Count -gt 0
+}
+# The models that Enter and -NonInteractive bring back.
+function Get-ModelsAgain([bool]$AllGone) {
+    foreach ($m in $script:ModelCatalog) {
+        $entry = @($lost | Where-Object { $_.Model -eq $m -and -not $_.Later }).Count -gt 0
+        if ((Test-AsideNote $m) -or ($entry -and ($AllGone -or (Test-AsideBefore $m)))) { $m }
+    }
+}
+function Get-AgainTag($Model) {      # for the list; "" when there is nothing to say
+    $back = if ($again -contains $Model) { "; it is downloaded again" }
+    if ((Test-AsideNote $Model) -or (Test-BadFile $Model)) { return " [the file was damaged and is set aside$back]" }
+    if ($back) { return " [the file is gone$back]" }
+    return ""
+}
 
 # How much of a model's download an earlier run left in models\: "12.0 of 18.0 GB are here", or "" when there is none.
 function Get-BegunDownload($Model) {
@@ -77,7 +149,7 @@ function Resume-Begun($Given) {
     $script:Models = @(Get-BegunModels $b | ForEach-Object { $_.Key })
     foreach ($k in $script:Models) { $script:fitAsked[$k] = $true }      # it was asked, or is only warned about
     $script:RemoveModel = @($b.removeModel | Where-Object { $_ } | ForEach-Object { [string]$_ })
-    $script:SkipModel = [bool]$b.skipModel
+    $script:SkipModel = [bool]$b.skipModel -and $script:Models.Count -eq 0
     if ($b.deskDive -ne $null) { if ($b.deskDive) { $script:DeskDive = $true } else { $script:NoDeskDive = $true } }
     if ($b.deskDiveModel) { $script:DeskDiveModel = [string]$b.deskDiveModel }
     if ($b.deskDiveMode) { $script:DeskDiveMode = [string]$b.deskDiveMode }
@@ -104,6 +176,7 @@ function Resume-Begun($Given) {
 $script:ownRecord = $false
 function Save-Begun($Given) {
     if ($DryRun) { return }
+    Clear-AsideNotes
     $chosen = @($script:ChoiceParams | Where-Object { $_ -ne "SkipModel" -and $Given.ContainsKey($_) }).Count -gt 0 -and (Get-Begun) -eq $null
     $script:ownRecord = $modelsAsked -or $resumed -or $chosen -or $picks.Count -gt 0
     if (-not $script:ownRecord) { return }

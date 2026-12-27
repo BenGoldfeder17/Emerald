@@ -105,7 +105,7 @@ function Test-RefusedPack([string]$File) {
 function Stop-RefusedPack([string]$File) {
     $it = Get-Item -LiteralPath $File; $store = Get-VerifiedStore
     $store[$it.FullName] = [ordered]@{ size = [int64]$it.Length; mtimeUtc = $it.LastWriteTimeUtc.ToString("o"); sha256 = ""; check = "refused" }
-    [IO.File]::WriteAllText($script:VerifiedFile, ($store | ConvertTo-Json -Depth 4))
+    Write-VerifiedStore $store
     Stop-Install "$File cannot be used. Run the installer again: it leaves this file out and downloads the model."
 }
 
@@ -163,6 +163,7 @@ function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad, [str
         try { if ($OnBad -eq "aside") { Rename-Item -LiteralPath $Path -NewName $bad -ErrorAction Stop } else { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop } }
         catch { Stop-Install "$($Model.FileName) $why. $Path could not be $(if ($OnBad -eq "aside") { "moved aside" } else { "deleted" }) ($($_.Exception.GetBaseException().Message.Trim().TrimEnd('.'))). Close the program that uses it and run the installer again." }
         if ($OnBad -eq "aside") {
+            Save-AsideNote $Model      # install-resume.ps1: the next run downloads it
             $then = "Moved aside as $bad (delete it when you want); run the installer again to download the right one."
         } else {
             $then = if ($OnBad -eq "unlink") { "The link was removed; the file it came from was not touched." } else { "It was deleted; run the installer again." }

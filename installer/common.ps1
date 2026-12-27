@@ -469,7 +469,7 @@ function Save-VerifiedStamp([string]$FilePath, [string]$Sha256, [string]$Check =
         check    = $Check
     }
     New-Item -ItemType Directory -Force $script:StateDir | Out-Null
-    [IO.File]::WriteAllText($script:VerifiedFile, ($store | ConvertTo-Json -Depth 4))
+    [IO.File]::WriteAllText($script:VerifiedFile, ($store | ConvertTo-Json -Depth 8))
 }
 
 # What a good pack of this model may be: its pinned hashes, and the one with the helper model in it.

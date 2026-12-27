@@ -19,6 +19,117 @@ function Test-MuseBack([string]$Want = $alias["muse"]) { return ($code -eq 0 -an
 $raw = "CategoryInfo|FullyQualifiedErrorId|At line:|At C:|Exception calling"      # PowerShell's own error text
 $installed = "(?m)^Emerald is installed\."
 
+# ---- a pack that the installer set aside
+Scenario "refused-then-next-run" {
+    foreach ($way in "double-click", "unattended") {
+        foreach ($had in "muse", "qwen4,muse") {
+            Set-Installed $had; $want = Get-Aliases
+            Break-Pack (Get-PackPath "muse")
+            Install @("-Verify", "-NonInteractive")
+            Check "$way, $had`: -Verify sets the damaged pack aside and says that the next run downloads it" ($code -eq 1 -and @(Get-Bad).Count -eq 1 -and $text -match "run the installer again to download the right one")
+            Install-Way $way
+            Check "$way, $had`: that run brings it back, with its settings" (Test-MuseBack $want)
+            Check "$way, $had`: and no model that nobody asked for" ($had -match "qwen4" -or -not (Test-Pack "qwen4"))
+            if ($way -eq "double-click") { Check "$had`: the list says so" ($text -match "\[3\] [^\n]*\[[^\n]*damaged[^\n]*downloaded again\]") }
+            $n = (Get-Requests).Length
+            Install-Way $way
+            Check "$way, $had`: after that it is a model like any other" ($code -eq 0 -and (Get-Requests).Length -eq $n -and $text -notmatch "downloaded again")
+        }
+    }
+}
+Scenario "refused-as-printed" {      # -Verify as the installer prints it, with its questions
+    foreach ($had in "muse", "qwen4,muse") {
+        Set-Installed $had; $want = Get-Aliases
+        Break-Pack (Get-PackPath "muse")
+        Install @("-Verify") $enterAll
+        Check "$had`: -Verify finds it" ($code -eq 1 -and @(Get-Bad).Count -eq 1)
+        Install @() $enterAll
+        Check "$had`: one double-click with Enter brings it back, with its settings" ((Test-MuseBack $want) -and $text -match "models: [^\n]*Muse")
+    }
+}
+Scenario "refused-declined" {      # another answer is followed, and Enter does not insist after it
+    $after = {
+        param($what)
+        Check "$what`: it is followed" ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"] -and -not (Test-Pack "muse"))
+        Install @() $enterAll
+        Check "$what`: the list still names it, and Enter takes nothing" ($code -eq 0 -and $text -match "\[3\] [^\n]*\[[^\n]*damaged[^\n]*\]" -and (Get-Aliases) -eq $alias["qwen4"] -and (Get-Requests) -notmatch "Muse")
+        Install @("-NonInteractive")
+        Check "$what`: nor does a run without questions" ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"] -and (Get-Requests) -notmatch "Muse")
+    }
+    foreach ($what in "none", "-Models qwen4", "-RemoveModel muse") {
+        Set-Installed "qwen4,muse"; Break-Pack (Get-PackPath "muse"); Install @("-Verify", "-NonInteractive")
+        if ($what -eq "none") { Install @() (@("none") + $enterAll) } else { Install (($what -split " ") + "-NonInteractive") }
+        & $after $what
+    }
+    Get-Bad | Remove-Item -Force
+    Install @() $enterAll
+    Check "with the file deleted the list says nothing more of it" ($code -eq 0 -and $text -notmatch "\[3\] [^\n]*damaged")
+    Set-Installed "muse"; Break-Pack (Get-PackPath "muse"); Install @("-Verify", "-NonInteractive")
+    Install @() (@("1") + $enterAll)
+    Check "another model in its place" ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"])
+    & $after "another model"
+}
+Scenario "refused-file-deleted" {      # "delete it when you want"
+    Set-Installed "qwen4,muse"; $want = Get-Aliases; Break-Pack (Get-PackPath "muse"); Install @("-Verify", "-NonInteractive")
+    Get-Bad | Remove-Item -Force
+    Install @() $enterAll
+    Check "the file that was set aside is deleted first: the model comes all the same" (Test-MuseBack $want)
+    Set-Installed "qwen4,muse"; Break-Pack (Get-PackPath "muse"); Install @("-Verify", "-NonInteractive")
+    Edit-Cfg { param($c) $c.models[1] | Add-Member "adapter" @([pscustomobject]@{ file = "a.gguf"; scale = 0.5 }) }
+    Install @("-SkipModel", "-IdleMinutes", "40", "-NonInteractive")
+    Check "a run with -SkipModel in between leaves the model out" ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"])
+    Install @() $enterAll
+    Check "and the next one brings it back, with its settings" ((Test-MuseBack $want) -and (Get-Entry "muse").adapter[0].scale -eq 0.5)
+    # 1.3.1 set it aside: the file is there, and no note
+    Set-Installed "qwen4,muse"; Rename-Item -LiteralPath (Get-PackPath "muse") -NewName "$($names['muse']).bad-20261225-120000"
+    Install @() $enterAll
+    Check "an earlier version had set it aside: the same" (Test-MuseBack $want)
+    Remove-Item -LiteralPath (Get-PackPath "muse") -Force; $n = (Get-Requests).Length
+    Install @() $enterAll
+    Check "the good one is deleted by hand later, and the old .bad- file is still there: nothing comes back" ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"] -and (Get-Requests).Length -eq $n)
+}
+Scenario "refused-before-the-first-config" {      # packs that were copied into models\, and nothing was ever installed
+    foreach ($way in "double-click", "unattended") {
+        Reset-Tree; New-Item -ItemType Directory -Force (Join-Path $root "models") | Out-Null; Copy-ToHub "qwen4" "muse"
+        Copy-Item -LiteralPath (Join-Path $packs $names["qwen4"]) -Destination (Get-PackPath "qwen4"); New-Pack (Get-PackPath "muse") "a bad copy"
+        Install-Way $way
+        Check "$way`: the bad one is refused" ($code -eq 1 -and @(Get-Bad).Count -eq 1 -and $text -match "run the installer again to download the right one")
+        Install-Way $way
+        Check "$way`: the next run has both" ($code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])" -and (Get-Requests) -match "Muse" -and (Get-Requests) -notmatch "Qwen4")
+    }
+}
+# ---- packs that somebody deleted by hand
+Scenario "gone-by-hand" {
+    foreach ($way in "double-click", "unattended") {
+        Set-Installed "muse"; Remove-Item -LiteralPath (Get-PackPath "muse") -Force
+        Install-Way $way
+        Check "$way`: the only model is gone: it comes back with its settings, not Qwen4" ((Test-MuseBack) -and -not (Test-Pack "qwen4"))
+        Set-Installed "qwen4,muse"; Remove-Item -LiteralPath (Get-PackPath "muse") -Force
+        Install-Way $way
+        Check "$way`: one of two is gone: that is how to get rid of a model" ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"] -and (Get-Requests) -notmatch "basalt")
+    }
+    Set-Installed "muse"; Copy-Item -LiteralPath (Join-Path $packs $names["qwen4"]) -Destination (Get-PackPath "qwen4"); Remove-Item -LiteralPath (Get-PackPath "muse") -Force
+    Install @() $enterAll
+    Check "also when the pack of a model that is not served lies there" (Test-MuseBack)
+    foreach ($last in "-SkipModel", "none") {
+        Set-Installed "muse"; Remove-Item -LiteralPath (Get-PackPath "muse") -Force; $cfg = [IO.File]::ReadAllText((& $cfgFile))
+        if ($last -eq "none") { Install @() (@("none") + $enterAll) } else { Install @("-SkipModel", "-NonInteractive") }
+        Check "$last without any pack does not end with 'Emerald is installed.'" ($text -notmatch $installed -and $text -match "run the installer again" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $cfg)
+    }
+    Install @() $enterAll
+    Check "and Enter brings the model back after it" (Test-MuseBack)
+}
+Scenario "gone-in-the-old-folder" {
+    foreach ($way in "double-click", "unattended") {
+        Use-TwoTrees {
+            param($a, $b)
+            Copy-ToHub "qwen4" "muse"; Remove-Item -LiteralPath (Get-PackPath "muse" $a) -Force
+            if ($way -eq "unattended") { Install @("-Source", (Join-Path $a "models"), "-Link", "-NonInteractive") @() @{} 600 } else { Install @() $enterAll @{} 600 }
+            Check "$way`: the old Emerald's only model is gone: it is downloaded, with the settings, and no Qwen4" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"] -and (Test-Pack "muse") -and (Get-Cfg).server.port -eq 8099)
+        }
+    }
+}
+
 # ---- a pack that cannot be read at the moment is not a damaged one
 function Use-Held([string]$Path, [scriptblock]$Body) {      # open in another program that shares it with nobody
     $h = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)

@@ -190,13 +190,16 @@ if ($current -ne $null) {
     }
 }
 $lost += $oldEntries; $adapters += $oldAdapters      # install-old.ps1
-if ($served.Count -eq 0) {     # no working config: the packs that are in models\ are the installed ones
+$lost += @(Get-AsideEntries)      # install-resume.ps1
+$allGone = Test-AllGone      # install-resume.ps1
+if ($served.Count -eq 0 -and (-not $allGone -or $SkipModel -or $RemoveModel.Count -gt 0)) {     # no working config: the packs that are in models\ are the installed ones
     foreach ($m in $script:ModelCatalog) {
         $path = Join-Path $modelsDir $m.FileName
         if (((Test-PackSize $path $m) -or (Test-HelperCut $path $m)) -and $(try { Test-BasaltMagic $path } catch { $true })) {      # one that cannot be read now counts; step 4 says so
             [void]$served.Add(@{ Model = $m; Now = $null; Path = $path }) }
     }
 }
+$again = @(Get-ModelsAgain $allGone)      # install-resume.ps1: set aside as damaged, or all that the configuration has
 foreach ($tok in ($RemoveModel | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
     $s = Find-Served $tok
     if ($s -eq $null -and @($lost | Where-Object { $_.Now["alias"] -ieq $tok.Trim() -or ($_.Model -ne $null -and $_.Model -eq (Get-ModelEntry $tok)) }).Count -gt 0) { continue }     # its pack is gone, so its entry goes anyway
@@ -228,6 +231,7 @@ if ($modelsAsked) {
         elseif (Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)) { $tag = " [in models\, not in the config]" }
         elseif (Test-InOldFolder $m) { $tag = " [in the old folder]" }
         elseif (Get-BegunDownload $m) { $tag = " [download begun: $(Get-BegunDownload $m)]"; if (-not $begunDeclined) { $begun += $m } }
+        elseif (Get-AgainTag $m) { $tag = Get-AgainTag $m }
         elseif (Test-OldDamaged $m) { $tag = " [in the old folder, but damaged or another version: it is downloaded]" }
         $ddTag = if (-not $m.DeskDive) { "DeskDive: NO (text-only)" } elseif ($m.DeskDiveNote) { "DeskDive: YES ($($m.DeskDiveNote))" } else { "DeskDive: YES" }
         Write-Host ("  [{0}] {1}{2}" -f $m.Number, $m.Label, $tag) -ForegroundColor White
@@ -244,10 +248,12 @@ if ($modelsAsked) {
         Write-Host "Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models."
         $prompt = "Models to install [default: 1 (Qwen4-35B-A3B)]"
     }
-    if ($begun.Count + $olds.Count -gt 0) {
-        $orDefault = (@($begun) + @($olds) | ForEach-Object { $_.Number } | Sort-Object -Unique) -join ","
+    if ($begun.Count + $olds.Count + $again.Count -gt 0) {
+        $orDefault = (@($begun) + @($olds) + $again | ForEach-Object { $_.Number } | Sort-Object -Unique) -join ","
         $prompt = "$($prompt -replace ' \[.*$', '') [default: $orDefault]"
         if ($begun.Count -gt 0) { Write-Host "Enter goes on with the begun download: $(($begun | ForEach-Object { "$($_.Number) $($_.Alias)" }) -join ', ')." }
+        $back = @($again | Where-Object { $begun -notcontains $_ -and $olds -notcontains $_ } | ForEach-Object { "$($_.Number) $($_.Alias)" })
+        if ($back.Count -gt 0) { Write-Host "Enter brings back what is missing: $($back -join ', ')." }
         if ($olds.Count -gt 0) { Write-Host "Enter $(if ($begun.Count -gt 0) { "also " })takes the models of ${oldFolder}: $(($olds | ForEach-Object { "$($_.Number) $($_.Alias)" }) -join ', ')." }
     }
     $pick = Read-Answer $prompt {
@@ -263,7 +269,7 @@ if ($modelsAsked) {
         if (-not (Add-Pick $t)) { Stop-Install "Unknown model '$t'. Valid names: $(($script:ModelCatalog | ForEach-Object { $_.Key }) -join ', '), all" }
     }
     if ($modelTokens.Count -eq 0 -and $RemoveModel.Count -eq 0) {
-        foreach ($m in (Get-OldModels)) { [void](Add-Pick $m.Key) }
+        foreach ($m in @(Get-OldModels) + $again) { [void](Add-Pick $m.Key) }
         if ($served.Count -eq 0 -and $picks.Count -eq 0) { [void](Add-Pick "qwen4") }
     }
 }
@@ -364,7 +370,7 @@ if ($enableDeskDive -and $served.Count -gt 1 -and $homeItem -ne $deskDiveItem) {
 # Context and image input per model: what was chosen before, then this run's switches or answers.
 # The switches are for the models this run named, for every installed one when it named none; a named model that was
 # declined (Confirm-Fit) counts as named, or its settings would go to the others.
-$anyNamed = $hadPicks -or $picks.Count -gt 0
+$anyNamed = ($hadPicks -or $picks.Count -gt 0) -and ($modelsAsked -or $modelTokens.Count -gt 0)      # not when the installer brings one back unasked
 $targets = @($served | Where-Object { $_.Model -ne $null -and (-not $anyNamed -or $picks.Contains($_.Model)) })
 if ($anyNamed -and $targets.Count -eq 0 -and ($Context -or $Vision -or $NoVision)) {
     Say-Warn "-Context, -Vision and -NoVision are not used: they were for a model that is left out. The installed models keep their settings."
@@ -821,6 +827,7 @@ if ($served.Count -eq 0) {
         New-Item -ItemType Directory -Force $script:StateDir | Out-Null
         $record = [ordered]@{ version = 2; models = $newEntries; engine = $newEngine; server = $newServer }
         [IO.File]::WriteAllText($generatedPath, (ConvertTo-PlainJson $record) + "`r`n")
+        Save-AsideEntries
     }
 }
 
@@ -932,7 +939,8 @@ if ($blocked) {      # the shortcuts and the record of this run are there all th
     Write-Host "The models, the configuration and the shortcuts are in place. The next run keeps them and checks again."
     exit 2
 }
-if ($problems.Count -gt 0) { Write-Host "Emerald is installed, but a check failed; it is named at the end." -ForegroundColor Yellow }
+if ($served.Count -eq 0) { Write-Host "Emerald is set up, but it has no model yet." -ForegroundColor Yellow }
+elseif ($problems.Count -gt 0) { Write-Host "Emerald is installed, but a check failed; it is named at the end." -ForegroundColor Yellow }
 else { Write-Host "Emerald is installed." -ForegroundColor Green }
 if ((Get-OurServer) -ne $null) { Say-Warn "Emerald is running with its earlier settings. Stop and start it to use the new ones." }
 Write-Host "Open the Start Menu, find '$StartMenuName', and click 'Start Emerald'."
@@ -948,7 +956,8 @@ if ($finalCfg -ne $null) {
     if ($adapters.Count -gt 0) { Write-Host "  (with an adapter in basalt_config.json a request has to name one of them)" }
     Write-IdleNote $finalCfg
 } else {
-    Write-Host "No model is installed yet: run the installer again and pick one before you start Emerald."
+    if ($allGone) { Write-Host "The files of the models in basalt_config.json are not there any more: run the installer again and press Enter at the list, which brings them back." }
+    else { Write-Host "No model is installed yet: run the installer again and pick one before you start Emerald." }
 }
 if ($enableDeskDive) {
     Write-Host ""

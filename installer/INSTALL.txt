@@ -110,7 +110,8 @@ A link into the folder of an old Emerald works too, but then the models stay the
 7. The last screen says how it went. "Emerald is installed." in green: everything
    was checked and is right. "Emerald is not ready yet": a check of the finished
    installation failed; the lines below it name what failed, what it means and
-   what to do. Then run the installer again; it keeps what is there.
+   what to do. Then run the installer again; it keeps what is there. "Emerald is set
+   up, but it has no model yet": run it again and choose one.
 
    Then open the Start Menu, find the "Emerald" folder, and click "Start Emerald". Open the address it shows in your browser
    (http://127.0.0.1:8080/ unless another program uses that port; see "port" below).
@@ -145,6 +146,9 @@ To stop: close the Emerald window, or click "Stop Emerald" in the Start Menu.
 To add a model: run the installer again. Installed models stay, and so does what
 you changed in basalt_config.json and deskdive.toml: the installer changes only
 settings you did not touch, and keeps the file it replaces as <name>.bak-<time>.
+To get rid of a model: use -RemoveModel (see below), or delete its file in models\ and
+run the installer. When you delete the files of all your models, the next run brings
+them back, unless you choose others.
 To update: stop Emerald first (close its window, or click "Stop Emerald"). Then do one
 of these. Either way your settings stay: what you changed in basalt_config.json, by hand
 or on Emerald's page, what you chose in the installer, and deskdive.toml. What you never
@@ -351,6 +355,10 @@ If something goes wrong:
    loaded model took this much of RAM plus page file: Cascade-3 22 GB, Muse 22 GB,
    Qwen4 27 GB, Mistral 5 34 GB; conversations that wait take up to 2 GB more,
    and Windows and your other programs need their share.
+ - "Moved aside as ....bad-...": a model file in models\ was damaged. Run the installer
+   again: the list says so, and Enter (or -NonInteractive) downloads the right one. The
+   settings of the model stay. If you do not want it any more, type none or other
+   numbers. The damaged file is not used; delete it when you want.
  - "... is in use by another program", "Windows refuses access to ...": the installer
    could not read a model file. That does not mean that the file is damaged: it stays,
    and nothing is downloaded for it. Close the program that uses it (a copy that still
