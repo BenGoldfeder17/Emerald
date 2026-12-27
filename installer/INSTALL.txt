@@ -16,7 +16,8 @@ link leads, and the Emerald folder's own drive needs about 1 GB (about 6 GB when
 abliterated Qwen4 is made from the standard one). When Windows refuses a hard link, the
 installer copies the pack instead, and only when the copy fits. That drive has to be
 connected, and formatted as NTFS: FAT32 takes no file larger than 4 GB.
-To make the link, type this in Terminal, with your folders; models\ must not be there yet:
+To make the link, type this in Terminal, with your folders (instead of C:\Emerald the one
+that holds bin and installer); models\ must not be there yet:
    mkdir "D:\Emerald models"
    cmd /c mklink /J "C:\Emerald\models" "D:\Emerald models"
 
@@ -148,8 +149,9 @@ or on Emerald's page, what you chose in the installer, and deskdive.toml. What y
 changed gets the values of the new version.
  - Into a new folder: unzip the new version there and run its installer. It finds the old
    one through the Start Menu and asks "Take your settings from ...?". Enter takes them;
-   at the list of models Enter then takes the models of the old folder. They are linked,
-   which takes no more space, or copied when the new folder is on another drive.
+   at the list of models Enter then takes the models of the old folder. Press Enter at the
+   questions that follow as well. The models are linked, which takes no more space, or
+   copied when the new folder is on another drive.
    If models\ in the old folder is a link to another drive, make the same link in the new
    folder before you run the installer (the command is at the top of this text), else the
    models are copied to the drive of the new folder.
