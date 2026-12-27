@@ -91,7 +91,8 @@ function Test-ModelsFit {
 }
 
 # ---------------------------------------------------------------- settings from the share and the RAM
-# The share from which the settings are no longer those of a 64 GB laptop. Below it nothing changes: these were tested.
+# The share from which the settings are no longer those of a 64 GB laptop. Below it nothing changes: these were tested, and for
+# shares of 12, 16 and 24 GB the engine's plan says that each of them starts (27 December 2026, scenario share-small).
 $script:LargeShareMiB = 48 * 1024
 # How many conversations of 262,144 tokens the card holds beside the whole model: Share.Whole is the model with everything the
 # engine can keep on the card, Share.Talk one such conversation. 1.5 GB is for Windows and the other programs.
@@ -141,12 +142,11 @@ function Show-ShareSettings {
         if (@($served | Where-Object { $_.Model -ne $null -and $_.Model.ResidentBudget -gt 0 }).Count -gt 0) { $what += "more RAM for experts that are not on the GPU" }
     }
     if ($what.Count -eq 0) { return }
-    Say-Ok ("settings for a GPU share of {0} and {1:N0} GB of RAM: {2}. They are worked out from what the models take on a 64 GB laptop, not tried on one like yours. What you change in basalt_config.json stays." -f (Format-Share (Get-ShareMiB)), ($facts.RamBytes / 1GB), ($what -join "; "))
+    Say-Ok ("settings for a GPU share of {0} and {1:N0} GB of RAM: {2}. They are worked out from what the models take on a 64 GB laptop, not tried on one like yours. What you change in basalt_config.json stays. Whether they are right only a laptop like yours can show: in Emerald's folder, bin\basalt.exe doctor --report prints a short text without private data for https://github.com/BenGoldfeder17/Emerald/discussions" -f (Format-Share (Get-ShareMiB)), ($facts.RamBytes / 1GB), ($what -join "; "))
 }
 
 # ---------------------------------------------------------------- step 6: the engine's own plan
-# `basalt.exe --gpu-plan` lays out a start and loads nothing: the memory section of its answer, or $null when it has none
-# (Mistral 5 sizes itself as it loads).
+# `basalt.exe --gpu-plan` lays out a start and loads nothing: the memory section of its answer, or $null when it has none.
 function Get-MemoryPlan($Entry, $Engine) {
     $ErrorActionPreference = "Continue"
     $a = @("--model", (Resolve-ModelPath ([string]$Entry["model"])), "--serve")

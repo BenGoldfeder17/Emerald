@@ -85,6 +85,35 @@ Scenario "share-this-laptop" {
     Check "36.5 GB and 26 GB of RAM: four conversations at once, a 2 GB cache, 6 GB of experts in RAM" (@($e | Where-Object { $_.'max-running' -ne 4 }).Count -eq 0 -and (Get-Cfg).engine.'conversation-cache-mib' -eq 2048 -and (Get-Entry "mistral5").'resident-budget-gib' -eq 6)
     Check "nothing is said about settings of its own" ($text -notmatch "not tried")
 }
+Scenario "share-small" {
+    # what the engine's own plan was asked about on 27 December 2026, with the rest of the GPU's memory kept free: every setting
+    # chosen here got "fits" or "ram" from it, and Muse below its least share got "no", with 1M of context too
+    foreach ($share in 12, 16, 24) {
+        Reset-Tree
+        $models = @("qwen4", "qwen4-abliterated", "cascade3") + $(if ($share -ge 16) { "mistral5" }) + $(if ($share -ge 24) { "muse" })
+        Install-On (New-Laptop $share) (@("-Models", ($models -join ",")) + $link)
+        $e = @((Get-Cfg).models)
+        Check "$share GB: the models that start there are installed without a question" ($code -eq 0 -and $e.Count -eq @($models).Count -and (Get-Step 1) -notmatch "\[FAIL\]")
+        Check "$share GB: four conversations at once and a 2 GB cache, as on the tested laptop" (@($e | Where-Object { $_.'max-running' -ne 4 }).Count -eq 0 -and (Get-Cfg).engine.'conversation-cache-mib' -eq 2048)
+        Check "$share GB: the whole context, but 131,072 tokens for Muse" (@($e | Where-Object { $_.'max-context' -ne $(if ($_.alias -like "Muse*") { 131072 } else { 262144 }) }).Count -eq 0)
+    }
+}
+Scenario "share-sums" {
+    # shares that this laptop cannot imitate: only the arithmetic is checked, eight conversations against what they take (common.ps1, Share)
+    foreach ($laptop in @(48, 16), @(48, 48), @(64, 32), @(64, 64), @(96, 32)) {
+        $share, $ram = $laptop
+        Reset-Tree
+        Install-On (New-Laptop $share $ram) (@("-Models", "qwen4,muse,cascade3") + $link)
+        foreach ($m in @{ K = "qwen4"; Whole = 35130; Talk = 3095 }, @{ K = "muse"; Whole = 21170; Talk = 1958 }, @{ K = "cascade3"; Whole = 20630; Talk = 1770 }) {
+            $room = $share * 1024 - 1536 - $m.Whole
+            $want = if ($ram -ge 24 -and $room -ge 8 * $m.Talk) { 8 } else { 4 }
+            Check "$share GB and $ram GB of RAM, $($m.K): $want at once, and $([Math]::Floor($room / $m.Talk)) whole conversations have room" ((Get-Entry $m.K).'max-running' -eq $want -and $room -ge 4 * $m.Talk)
+        }
+        $cache = (Get-Cfg).engine.'conversation-cache-mib'
+        Check "$share GB and $ram GB of RAM: the cache takes no more than an eighth of it" ($cache -le $ram * 1024 / 8)
+    }
+    Check "the text says that this was worked out, and how to tell us what came of it" ($text -match "worked out[^\n]*not tried" -and $text -match "bin\\basalt\.exe doctor --report")
+}
 Scenario "share-large" {
     Install-On (New-Laptop 96 32) (@("-Models", "qwen4,muse,mistral5,cascade3") + $link)
     Check "96 GB: eight conversations at once for Qwen4, Muse and Cascade-3" ($code -eq 0 -and @("qwen4", "muse", "cascade3" | Where-Object { (Get-Entry $_).'max-running' -eq 8 }).Count -eq 3)
