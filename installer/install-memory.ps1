@@ -40,12 +40,12 @@ $script:ManagePageFile = "Let Windows manage the page file: press the Windows ke
 function Get-CommitMiB($Model) { return [int64]($Model.Commit + (Get-CacheMiB)) }
 
 # The greatest size all page files together can reach, in MiB. A file Windows sizes may grow to three times the RAM, at most
-# an eighth of its drive, as far as the drive has room; -Taken is what the installation is about to write to drive -On.
-function Get-PageFileReachMiB($Facts, [string]$On, [int64]$Taken) {
+# an eighth of its drive, as far as the drive has room; -Taken says what the installation is about to write to each drive ("C:").
+function Get-PageFileReachMiB($Facts, $Taken) {
     $reach = [int64]0
     foreach ($f in $Facts.PageFile.Files) {
         $free = [int64]$f.FreeBytes
-        if ($f.Drive -ieq $On) { $free -= $Taken }
+        $free -= [int64]$Taken[[string]$f.Drive]
         $room = [int64]$f.NowMiB + [int64]([Math]::Max([int64]0, $free - 1GB) / 1MB)
         $cap = if ($f.MaxMiB -gt 0) { [int64]$f.MaxMiB } else { [int64][Math]::Min([Math]::Max(3 * $Facts.RamBytes, 4GB) / 1MB, $f.DriveBytes / 8MB) }
         $reach += [Math]::Max([int64]$f.NowMiB, [Math]::Min($cap, $room))
@@ -55,7 +55,7 @@ function Get-PageFileReachMiB($Facts, [string]$On, [int64]$Taken) {
 
 # Step 1: the page file against what the largest of the models needs (one is on the GPU at a time). A warning, repeated on
 # the last screen; the run goes on. Says nothing when Windows did not tell.
-function Test-PageFile($Facts, [string]$On, [int64]$Taken) {
+function Test-PageFile($Facts, $Taken) {
     if ($Facts.PageFile -eq $null -or $Facts.RamBytes -le 0) { return }
     $model = $null
     foreach ($s in $served) { if ($s.Model -ne $null -and ($model -eq $null -or (Get-CommitMiB $s.Model) -gt (Get-CommitMiB $model))) { $model = $s.Model } }
@@ -64,7 +64,7 @@ function Test-PageFile($Facts, [string]$On, [int64]$Taken) {
     if ($need -le 0) { return }
     $needGB = [int][Math]::Ceiling($need / 1024)
     $files = @($Facts.PageFile.Files)
-    $reach = Get-PageFileReachMiB $Facts $On $Taken
+    $reach = Get-PageFileReachMiB $Facts $Taken
     $reachGB = [int][Math]::Floor($reach / 1024)
     $fixed = $files.Count -gt 0 -and @($files | Where-Object { $_.MaxMiB -le 0 }).Count -eq 0
     if ($reach -ge $need) {
@@ -79,7 +79,7 @@ function Test-PageFile($Facts, [string]$On, [int64]$Taken) {
     else {
         $drives = (@($files | ForEach-Object { $_.Drive }) -join " and ")
         $free = [int64]0; $after = ""
-        foreach ($f in $files) { $free += $f.FreeBytes; if ($f.Drive -ieq $On -and $Taken -gt 1GB) { $free -= $Taken; $after = " after the installation" } }
+        foreach ($f in $files) { $free += $f.FreeBytes; if ($Taken[[string]$f.Drive] -gt 1GB) { $free -= $Taken[[string]$f.Drive]; $after = " after the installation" } }
         $what = "The page file can only grow to about $reachGB GB: drive $drives has {0:N0} GB free$after. $($model.Alias) needs a page file of about $needGB GB on this laptop." -f ([Math]::Max([int64]0, $free) / 1GB)
         $do = "Free space on $drives so that the page file can grow to $needGB GB."
     }

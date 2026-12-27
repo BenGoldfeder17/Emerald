@@ -72,6 +72,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { Write-Host
 . (Join-Path $PSScriptRoot "install-memory.ps1")
 . (Join-Path $PSScriptRoot "install-port.ps1")
 . (Join-Path $PSScriptRoot "install-onedrive.ps1")
+. (Join-Path $PSScriptRoot "install-space.ps1")
 . (Join-Path $PSScriptRoot "install-signing.ps1")
 . (Join-Path $PSScriptRoot "install-cache.ps1")
 . (Join-Path $PSScriptRoot "install-resume.ps1")
@@ -428,7 +429,8 @@ if (-not $fatal) { Test-ModelsFit }
 
 # What is still to do for each pack, and the disk space it takes: what is there already, partial downloads, hard links,
 # the abliterated delta, the checkpoint Cascade-3 is converted from, and the table copy the engine writes at the first start.
-$needBytes = [int64](1GB)   # runtime + cuBLAS + .venv + safety margin
+$needBytes = [int64](1GB)   # on this folder's drive: runtime + cuBLAS + .venv + safety margin
+$modelBytes = [int64]0      # in the models' place, which can be another drive (install-space.ps1)
 $tableBytes = [int64]0; $tableFor = @(); $tables = @()
 $modelPlan = @()
 $q4 = $script:ModelCatalog[0]
@@ -451,10 +453,10 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
         $srcFile = Find-SourcePack $m
         if ($Source -and $srcFile -eq $null) { Say-Warn "$($m.FileName) is not in -Source '$Source'; it will be downloaded." }
         if ($srcFile -ne $null) {
-            $sameVol = ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($srcFile)) -ieq [IO.Path]::GetPathRoot($root))
-            if ($Link -and -not $sameVol) { Say-Warn "-Link works only within one drive; $($m.FileName) is on another one and will be copied." }
-            if ($Link -and $sameVol) { $action = "link" }
-            else { $action = "copy"; $addBytes = (Get-Item -LiteralPath $srcFile).Length }
+            $noLink = if ($Link) { Get-NoLinkReason $srcFile $m.FileName }
+            if ($noLink) { Say-Warn $noLink }
+            if ($Link -and -not $noLink) { $action = "link" }
+            else { $action = "copy"; $addBytes = Get-CopyBytes $srcFile $dest }
         } elseif ($m.Kind -eq "convert") {
             $action = "convert"
             if ((Test-PackSize $partPath $m) -and (Test-BasaltMagic $partPath)) { $addBytes = [int64]0 }      # converted by an earlier run
@@ -476,11 +478,12 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
                 # the delta writes the 34.4 GB pack from the installed Qwen4 and a temporary 4.2 GB file
                 $deltaPart = Join-Path $dlDir "basalt-p3-delta.bin.part"
                 $deltaHave = if (Test-Path -LiteralPath $deltaPart) { [int64](Get-Item -LiteralPath $deltaPart).Length } else { [int64]0 }
-                $addBytes = $m.Size + [Math]::Max([int64]0, $m.DeltaSize - $deltaHave) + [int64](1GB)
+                $addBytes = $m.Size
+                $needBytes += [Math]::Max([int64]0, $m.DeltaSize - $deltaHave) + [int64](1GB)      # the delta stays in .emerald
             }
         }
     }
-    $needBytes += $addBytes
+    $modelBytes += $addBytes
     # one copy for the models that hold the same table: nothing more where any of them has it in models\ already
     $tableHere = @($script:ModelCatalog | Where-Object { $m.NgramTable -and $_.NgramTable -eq $m.NgramTable -and (Test-Path -LiteralPath ((Join-Path $modelsDir $_.FileName) + ".ngram")) }).Count -gt 0
     if ($m.NgramBytes -gt 0 -and $action -ne "elsewhere" -and -not $tableHere -and
@@ -491,28 +494,10 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
     $modelPlan += @{ Model = $m; Dest = $dest; Src = $srcFile; Action = $action; Due = ($SkipModel -and -not $Verify) }
 }
 Show-Leftovers      # install-resume.ps1
-
-$wantBytes = $needBytes
-if ($tableBytes -gt 0) { $wantBytes += $tableBytes + $script:TableFloorBytes }
-$helperBytes = Show-HelperPlan $modelPlan $wantBytes      # install-helper.ps1: what it takes on this drive
-$wantBytes += $helperBytes
-$needGB = [Math]::Ceiling($wantBytes / 1GB)
-$drive = Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).Substring(0, 1)) -ErrorAction SilentlyContinue
-if ($drive -ne $null) {
-    $freeGB = $drive.Free / 1GB
-    if ($drive.Free -lt $needBytes) {
-        Say-Fail ("Only {0:N1} GB is free on {1}: and this selection needs about {2} GB. Free some space, pick fewer models, or move the Emerald folder to a bigger drive." -f $freeGB, $drive.Name, $needGB)
-        $fatal = $true
-    } else {
-        if ($drive.Free -lt $wantBytes) {
-            Say-Warn ("Only {0:N1} GB is free on {1}: and this selection needs about {2} GB. It will run, but {3} reads new text 21 to 34% slower when the disk has no room for its table (11.5 GB, written at the first start while 4 GB stay free)." -f $freeGB, $drive.Name, $needGB, ($tableFor -join " and "))
-        } else { Say-Ok ("free disk space: {0:N0} GB (need about {1} GB)" -f $freeGB, $needGB) }
-        if ($tableBytes -gt 0) { Say-Ok ("  of that, {0:N1} GB is written beside the pack at the first start (the table copy of {1}), and 4 GB stay free" -f ($tableBytes / 1e9), ($tableFor -join " and ")) }
-    }
-}
+$space = Test-DiskSpace $modelPlan $needBytes $modelBytes $tableBytes $tableFor      # install-space.ps1
 if (-not $fatal) { Test-OneDrive $facts }      # install-onedrive.ps1
-if (-not $fatal) { Test-PageFile $facts $(if ($drive -ne $null) { "$($drive.Name):" }) ($needBytes + $tableBytes + $helperBytes) }      # install-memory.ps1
-if (-not $fatal) { Show-DiskCache $drive $wantBytes }      # install-cache.ps1
+if (-not $fatal) { Test-PageFile $facts $space.Taken }      # install-memory.ps1
+if (-not $fatal) { Show-DiskCache $space.Want }      # install-cache.ps1
 if ($served.Count -eq 0) { if ($Port) { Say-Warn "-Port does nothing without a model." } }
 elseif (-not $fatal) { Select-Port }      # install-port.ps1
 if ($fatal) {
@@ -637,6 +622,7 @@ foreach ($item in $modelPlan) {
                 New-HardLink $dest $srcFile
                 Say-Ok "hard-linked $srcFile (no extra disk space)"
             } catch {
+                Assert-CopyFits $srcFile $dest $_.Exception.Message      # step 1 did not count this copy
                 Say-Warn "hard link failed ($($_.Exception.Message)); copying instead"
                 $act = "copy"
             }

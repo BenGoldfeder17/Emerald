@@ -56,8 +56,10 @@ function Find-SourcePack($Model) {
     if (-not $Source) { return $null }
     if ($script:sourceIndex -eq $null) {
         if (Test-Path -LiteralPath $Source -PathType Leaf) { $script:sourceIndex = @(Get-Item -LiteralPath $Source) }
-        else {     # five levels down; the file nearest to the top wins
-            $script:sourceIndex = @(Get-ChildItem -LiteralPath $Source -Filter "*.basalt" -File -Recurse -Depth 5 -ErrorAction SilentlyContinue |
+        else {     # five levels down; the file nearest to the top wins. -Recurse does not enter a link, and models\ of an Emerald can be one.
+            $at = @($Source); $inner = Get-Item -LiteralPath (Join-Path $Source "models") -Force -ErrorAction SilentlyContinue
+            if ($inner -ne $null -and ($inner.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $at += $inner.FullName }
+            $script:sourceIndex = @(Get-ChildItem -LiteralPath $at -Filter "*.basalt" -File -Recurse -Depth 5 -ErrorAction SilentlyContinue |
                 Sort-Object { ($_.FullName -split '\\').Count }, FullName)
         }
     }

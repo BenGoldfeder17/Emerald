@@ -75,7 +75,7 @@ Scenario "download-waits" {
     $t = Join-Path $Work "download-waits.ps1"
     [IO.File]::WriteAllText($t, @'
 param([string]$Installer, [string]$Url, [string]$File, [int64]$Size, [switch]$Full)
-. (Join-Path $Installer "common.ps1"); . (Join-Path $Installer "proxy.ps1")
+. (Join-Path $Installer "common.ps1"); . (Join-Path $Installer "proxy.ps1"); . (Join-Path $Installer "install-onedrive.ps1")      # as install.ps1 loads them
 $script:RetrySeconds = 3; $slept = New-Object Collections.ArrayList
 function Start-Sleep([double]$Seconds, [double]$Milliseconds) { [void]$slept.Add($Seconds + $Milliseconds / 1000) }
 if ($Full) {

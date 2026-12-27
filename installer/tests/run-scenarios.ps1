@@ -928,6 +928,7 @@ Scenario "small-ones" {
 . (Join-Path $PSScriptRoot "scenarios-computer.ps1")
 . (Join-Path $PSScriptRoot "scenarios-fit.ps1")
 . (Join-Path $PSScriptRoot "scenarios-memory.ps1")
+. (Join-Path $PSScriptRoot "scenarios-space.ps1")
 . (Join-Path $PSScriptRoot "scenarios-port.ps1")
 . (Join-Path $PSScriptRoot "scenarios-onedrive.ps1")
 . (Join-Path $PSScriptRoot "scenarios-signing.ps1")

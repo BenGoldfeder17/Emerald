@@ -180,7 +180,7 @@ function Get-HelperBytes($Model, [string]$Dest, [bool]$Shared) {
     return [int64]$bytes
 }
 # The plan as a whole: the room for it after everything else, a line that names the helper, and what it needs when it has to
-# wait. Returns the bytes it takes on the drive of this folder; models\ can be a link to another drive.
+# wait. $OtherBytes: what else goes into the models' place. Returns the bytes it takes on the drive of this folder.
 function Show-HelperPlan($Plan, [int64]$OtherBytes) {
     $sum = [int64]0
     foreach ($item in $Plan) {
@@ -190,10 +190,9 @@ function Show-HelperPlan($Plan, [int64]$OtherBytes) {
         if ($item.Helper -in "add", "copy" -and $item.HelperBytes -gt 0) {
             $place = Get-ModelsPlace; $free = Get-FreeBytes $place
             $sameDrive = [IO.Path]::GetPathRoot($place) -ieq [IO.Path]::GetPathRoot($root)
-            $other = if ($sameDrive) { $OtherBytes } else { [int64]0 }
-            if ($free -ne $null -and $free - $other -lt $item.HelperBytes) {
+            if ($free -ne $null -and $free - $OtherBytes -lt $item.HelperBytes) {
                 Set-HelperNote $m ("adding it needs {0} of free disk space{1}{2}, and {3} are left" -f (Format-Size $item.HelperBytes), $(if ($item.Helper -eq "copy") { ", because the pack is shared with another folder and is not changed there: this folder needs a copy of its own" }),
-                    $(if ($other -gt 0) { " beside what this run and the first start take" }), (Format-Size ([Math]::Max([int64]0, $free - $other))))
+                    $(if ($OtherBytes -gt 0) { " beside what this run and the first start take" }), (Format-Size ([Math]::Max([int64]0, $free - $OtherBytes))))
                 $item.Helper = "room"; $item.HelperBytes = [int64]0
                 continue
             }

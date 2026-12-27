@@ -619,7 +619,7 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
                 if ($code -eq 416) { $whole = $true }      # what is here stays until the whole file really comes
             } catch [IO.IOException] {
                 $last = $_.Exception.Message
-                if ($_.Exception.HResult -in -2147024784, -2147024857) { throw "there is no room left on $([IO.Path]::GetPathRoot($part)): $last" }      # waiting does not help
+                if ($_.Exception.HResult -in -2147024784, -2147024857) { throw "there is no room left on $([IO.Path]::GetPathRoot((Get-RealFolder $part))): $last" }      # waiting does not help
             } finally {
                 if ($in -ne $null) { $in.Close() }
                 if ($fs -ne $null) { $fs.Close() }

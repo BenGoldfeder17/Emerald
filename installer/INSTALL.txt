@@ -10,6 +10,16 @@ here with 16 GB and more. Below 24 to 32 GB they are slower or get a smaller con
 The menu says so when a model does not fit yours, and the installer asks before it
 downloads such a model.
 
+The folder models\ may be a link to a folder on another drive. The installer then looks
+at both drives: the packs, their table copies and the Cascade-3 download go where the
+link leads, and the Emerald folder's own drive needs about 1 GB (about 6 GB when the
+abliterated Qwen4 is made from the standard one). When Windows refuses a hard link, the
+installer copies the pack instead, and only when the copy fits. That drive has to be
+connected, and formatted as NTFS: FAT32 takes no file larger than 4 GB.
+To make the link, type this in Terminal, with your folders; models\ must not be there yet:
+   mkdir "D:\Emerald models"
+   cmd /c mklink /J "C:\Emerald\models" "D:\Emerald models"
+
 1. Unzip the Emerald download somewhere you want to keep it (for example
    C:\Emerald). Do not run it from inside the zip. Choose a folder that OneDrive
    does not back up (often Desktop and Documents are): the models are stored in
@@ -212,7 +222,8 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
    -DeskDiveMode standard      or step_confirm
    -NonInteractive             no questions
    -Source D:\packs -Link      take .basalt packs from a folder, searched five levels deep (-Link hard-links them,
-                               and Qwen4's table copy, when they are on the same drive)
+                               and Qwen4's table copy, when they are on the same drive as models\
+                               and it is formatted as NTFS or ReFS; otherwise they are copied)
    -DryRun                     show what would happen, change nothing
    -SkipModel                  repair everything but the packs; adds no model
    -ResetConfig                write basalt_config.json anew, without your changes (kept as a .bak file)

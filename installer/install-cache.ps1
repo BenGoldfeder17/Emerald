@@ -11,7 +11,7 @@ function Get-CacheModels { return @($served | Where-Object { $_.Model -ne $null 
 # What this run still puts on the drive of the cache: the packs that are not there yet, and their table copies.
 function Get-PendingBytes {
     $sum = [int64]0
-    if ([IO.Path]::GetPathRoot($root) -ine [IO.Path]::GetPathRoot($env:USERPROFILE)) { return $sum }
+    if ((Get-DriveName (Get-ModelsPlace)) -ine (Get-DriveName $env:USERPROFILE)) { return $sum }
     $tables = @()      # the models that hold the same table share one copy
     foreach ($s in (Get-CacheModels)) {
         if (Test-Path -LiteralPath $s.Path) { continue }
@@ -118,17 +118,16 @@ function Read-AdvancedSettings {
     if ($a -ne $null) { $script:DiskCacheGiB = $a }
 }
 
-# Step 1: what the cache may take, and whether the drive has it. $WantBytes is what the install itself needs on $Drive.
-function Show-DiskCache($Drive, [int64]$WantBytes) {
+# Step 1: what the cache may take, and whether the drive has it. $Want says what the install itself needs on each drive ("C:").
+function Show-DiskCache($Want) {
     $count = @(Get-CacheModels).Count
     if ($count -eq 0) { return }
     $gib = Get-EffectiveDiskGiB
     if ($gib -le 0) { Say-Ok "the conversation cache on disk is off, as basalt_config.json has it"; return }
-    $cacheDrive = Get-PSDrive -Name $env:USERPROFILE.Substring(0, 1) -ErrorAction SilentlyContinue
     $line = "the conversation cache may grow to {0:0.#} GiB per model in {1} ({2:0.#} GiB for {3} model(s))" -f $gib, (Join-Path $env:USERPROFILE ".cache\basalt"), ($gib * $count), $count
     if ($gib -gt $script:DefaultDiskGiB -and $facts.CacheFreeBytes -ne $null) {
         $left = $facts.CacheFreeBytes / 1GB
-        if ($Drive -ne $null -and $cacheDrive -ne $null -and $cacheDrive.Name -ieq $Drive.Name) { $left -= $WantBytes / 1GB }
+        $left -= [int64]$Want[(Get-DriveName $env:USERPROFILE)] / 1GB
         if ($left -lt $gib * $count) {
             Say-Warn "$line, and only $("{0:N0}" -f [Math]::Max(0, $left)) GB is left for it. A smaller one: $(Get-InstallCommand "-SkipModel -DiskCacheGiB 8")"
             return

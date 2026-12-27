@@ -106,7 +106,8 @@ Scenario "helper-no-room" {
     Install-C3 @("-NonInteractive") @() $full
     Check "a shared pack without the room for a copy stays as it is, and the installation is whole" ((Test-Whole) -and (Get-C3) -eq $script:before -and (Get-Links (& $script:c3Dest)) -eq 2 -and (Get-Requests) -eq "")
     Check "it says what the helper needs, and why" ((Test-Said "needs [\d.,]+ GB of free disk space, because the pack is shared with another folder[^\n]*copy of its own") -and $text -notmatch "Step 8")
-    Install-C3 @("-NonInteractive") @() "`$script:asked = 0; function Get-FreeBytes([string]`$Path) { `$script:asked++; if (`$script:asked -eq 1) { return [int64](100GB) } else { return [int64](1MB) } }"
+    # step 1 asks twice (the plan of the helper, then the drive) before the pack is worked on
+    Install-C3 @("-NonInteractive") @() "`$script:asked = 0; function Get-FreeBytes([string]`$Path) { `$script:asked++; if (`$script:asked -le 2) { return [int64](100GB) } else { return [int64](1MB) } }"
     Check "the same when the drive filled up meanwhile" ((Test-Whole) -and (Test-Said "needs [\d.,]+ GB of free disk space") -and (Get-C3) -eq $script:before -and (Get-Links (& $script:c3Dest)) -eq 2)
     Install-C3
     Check "with the room it is added by a later run" ((Test-Whole) -and (Get-C3) -eq $script:after -and (Test-Source))

@@ -1,0 +1,120 @@
+# install-space.ps1 - whether the drives have room for what step 1 of install.ps1 plans, and a copy that was not planned.
+# models\ can be a link to another drive: the program then needs its room on this folder's drive, and the packs, the
+# Cascade-3 checkpoint, the table copies and the helper model on that one. Dot-sourced after install-onedrive.ps1; ASCII
+# only, Windows PowerShell 5.1. It reads install.ps1's variables $root and $modelsDir, and sets $script:fatal.
+
+# "C:" of a path.
+function Get-DriveName([string]$Path) { return [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)).TrimEnd('\') }
+# "NTFS", "exFAT", ...; $null when Windows does not say (a network folder).
+function Get-DriveFormat([string]$Path) { try { return (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))).DriveFormat } catch { return $null } }
+
+# Why -Link cannot link this file into the models' place, as a sentence; $null when it can. Either side can lie behind a link,
+# as when models\ of the old folder and of this one lead to the same other drive.
+$script:packsAway = ""      # the folder of a pack that -Link cannot link because it is on another drive
+function Get-NoLinkReason([string]$From, [string]$Name) {
+    $place = Get-ModelsPlace; $real = Get-RealFolder ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($From)))
+    if ((Get-DriveName $real) -ine (Get-DriveName (Get-RealFolder $place))) {
+        $script:packsAway = $real
+        return "-Link works only within one drive; $Name is on another one ($(Get-DriveName $real)) and will be copied."
+    }
+    $format = Get-DriveFormat $place
+    if ($format -and $format -notin "NTFS", "ReFS") { return "-Link needs a drive formatted as NTFS or ReFS, and $(Get-DriveName $place) is ${format}: $Name will be copied." }
+}
+
+# What a copy of $From to $Dest still takes: what is left of one that was cut off is overwritten.
+function Get-CopyBytes([string]$From, [string]$Dest) {
+    $left = $Dest + ".copying"
+    $have = if (Test-Path -LiteralPath $left -PathType Leaf) { [int64](Get-Item -LiteralPath $left).Length } else { [int64]0 }
+    return [Math]::Max([int64]0, [int64](Get-Item -LiteralPath $From).Length - $have)
+}
+# A copy that step 1 did not count, after a link that Windows refused: it starts only when it fits.
+function Assert-CopyFits([string]$From, [string]$Dest, [string]$Why) {
+    $place = Get-ModelsPlace; $free = Get-FreeBytes $place
+    $need = (Get-CopyBytes $From $Dest) + [int64](2GB)
+    if ($free -ne $null -and $free -lt $need) {
+        Stop-Install "The hard link could not be made ($Why), and a copy needs $(Format-GB $need) on $(Get-DriveName $place), where $(Format-GB $free) are free. Free some space there and run the installer again."
+    }
+}
+
+# For packs on another drive that do not fit as copies: they can be used where they are.
+function Write-PacksAway {
+    if (-not $script:packsAway) { return }
+    Write-Host "       Or use the packs where they are, without a copy: make models\ here a link to their folder, with this command in"
+    Write-Host "       Terminal, and run the installer again (a models\ that is there already has to be renamed first):"
+    Write-Host "       cmd /c mklink /J `"$modelsDir`" `"$($script:packsAway)`""
+}
+# What makes every pack fail in the models' place, whatever is free there: a link that leads nowhere now, or a format whose
+# files end at 4 GB. Says so and returns $true.
+function Test-NoPlace($Plan) {
+    $place = Get-ModelsPlace
+    if (@($Plan).Count -gt 0 -and $place -ine $modelsDir -and -not [IO.Directory]::Exists($place)) {
+        # mklink also works before the folder is made. In an installed Emerald the models were in it: then a drive is away.
+        $drive = [IO.Directory]::Exists([IO.Path]::GetPathRoot($place)); $new = $drive -and -not (Test-Path -LiteralPath $generatedPath)
+        if ($new -and $DryRun) { Say-Dry "make the folder $place, where models\ leads" }
+        elseif ($new) {
+            try { [void][IO.Directory]::CreateDirectory($place); Say-Ok "made the folder $place, where models\ leads" }
+            catch { Say-Fail "models\ is a link to $place, which is not there and cannot be made: $($_.Exception.Message)"; return $true }
+        } else {
+            $again = if ($drive) { " If the folder was deleted, make it again: mkdir `"$place`"" }
+            Say-Fail "models\ is a link to $place, which is not there now. Connect that drive, or let models\ lead to another folder.$again"
+            return $true
+        }
+    }
+    if (@($Plan | Where-Object { $_.Action -in "download", "convert", "copy" }).Count -eq 0) { return $false }
+    $format = Get-DriveFormat $place
+    if ($format -notin "FAT", "FAT32") { return $false }
+    Say-Fail "$(Get-DriveName $place), where the models go, is formatted as ${format}: no file on it can be larger than 4 GB, and every model is. Use a drive formatted as NTFS."
+    return $true
+}
+
+# Step 1: the room on the drives. $Program: bytes for this folder's drive; $Models: bytes for the models' place; $Table: the
+# table copies the first start writes (too little room for them is a warning) of the models $TableFor. Returns what goes to
+# each drive, as tables by "C:": Want with everything, for the cache's sum, and Taken without the floor, for the page file.
+function Test-DiskSpace($Plan, [int64]$Program, [int64]$Models, [int64]$Table, $TableFor) {
+    if (Test-NoPlace $Plan) { $script:fatal = $true; return @{ Want = @{}; Taken = @{} } }
+    $here = Get-DriveName $root; $there = Get-DriveName (Get-ModelsPlace)
+    $split = $here -ine $there
+    $floor = if ($Table -gt 0) { $script:TableFloorBytes } else { [int64]0 }
+    $modelsWant = $Models + $Table + $floor
+    $null = Show-HelperPlan $Plan $(if ($split) { $modelsWant } else { $Program + $modelsWant })      # install-helper.ps1
+    $helper = [int64]0
+    foreach ($item in $Plan) { if ($item.Helper -in "add", "copy") { $helper += $item.HelperBytes } }
+    $modelsWant += $helper
+    $result = @{ Want = @{}; Taken = @{} }
+    $result.Want[$here] = $Program; $result.Taken[$here] = $Program
+    $result.Want[$there] = [int64]$result.Want[$there] + $modelsWant; $result.Taken[$there] = [int64]$result.Taken[$there] + $Models + $Table + $helper
+    $tableNote = { param($on) "It will run, but $($TableFor -join " and ") reads new text 21 to 34% slower when $on has no room for its table (11.5 GB, written at the first start while 4 GB stay free)." }
+    if (-not $split -or ($Models -eq 0 -and $modelsWant -eq 0)) {
+        $need = $Program + $Models; $want = $Program + $modelsWant
+        $free = Get-FreeBytes $root
+        if ($free -eq $null) { return $result }
+        $needGB = [Math]::Ceiling($want / 1GB)
+        if ($free -lt $need) {
+            Say-Fail ("Only {0:N1} GB is free on {1} and this selection needs about {2} GB. Free some space, pick fewer models, or move the Emerald folder to a bigger drive." -f ($free / 1GB), $here, $needGB)
+            Write-PacksAway
+            $script:fatal = $true
+            return $result
+        }
+        if ($free -lt $want) { Say-Warn ("Only {0:N1} GB is free on {1} and this selection needs about {2} GB. {3}" -f ($free / 1GB), $here, $needGB, (& $tableNote "the disk")) }
+        else { Say-Ok ("free disk space: {0:N0} GB (need about {1} GB)" -f ($free / 1GB), $needGB) }
+    } else {
+        $freeHere = Get-FreeBytes $root; $freeThere = Get-FreeBytes (Get-ModelsPlace)
+        $short = $false      # not $fatal: another check of step 1 may have set that already
+        $hereGB = [Math]::Ceiling($Program / 1GB); $thereGB = [Math]::Ceiling($modelsWant / 1GB)
+        if ($freeHere -ne $null -and $freeHere -lt $Program) {
+            Say-Fail ("Only {0:N1} GB is free on {1}, where the Emerald folder is, and the program needs about {2} GB there (the models go to {3}). Free some space on {1}." -f ($freeHere / 1GB), $here, $hereGB, $there)
+            $script:fatal = $true; $short = $true
+        }
+        if ($freeThere -ne $null -and $freeThere -lt $Models) {
+            Say-Fail ("Only {0:N1} GB is free on {1}, where models\ leads, and this selection needs about {2} GB there. Free some space there, pick fewer models, or let models\ lead to a bigger drive." -f ($freeThere / 1GB), $there, $thereGB)
+            Write-PacksAway
+            $script:fatal = $true; $short = $true
+        }
+        if ($short) { return $result }
+        if ($freeThere -ne $null -and $freeThere -lt $modelsWant) { Say-Warn ("Only {0:N1} GB is free on {1}, where models\ leads, and this selection needs about {2} GB there. {3}" -f ($freeThere / 1GB), $there, $thereGB, (& $tableNote $there)) }
+        elseif ($freeThere -ne $null) { Say-Ok ("free disk space on {0}, where models\ leads: {1:N0} GB (need about {2} GB)" -f $there, ($freeThere / 1GB), $thereGB) }
+        if ($freeHere -ne $null) { Say-Ok ("free disk space on {0}, for the program: {1:N0} GB (need about {2} GB)" -f $here, ($freeHere / 1GB), $hereGB) }
+    }
+    if ($Table -gt 0) { Say-Ok ("  of that, {0:N1} GB is written beside the pack at the first start (the table copy of {1}), and 4 GB stay free" -f ($Table / 1e9), ($TableFor -join " and ")) }
+    return $result
+}
