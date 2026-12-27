@@ -7,7 +7,7 @@ For Qwen4 and Muse the original is the unrounded one (BF16). Mistral 5 has none:
 
 Every figure here was measured with the engine of the published archive on one RTX Spark N1X laptop (64 GB, Windows 11 on Arm).
 
-| Model | Text | Scored tokens | Mean KLD, 1.3.0 and 1.3.1 [[and 1.3.2, if the rows are the same]] | Same first choice | Perplexity against the original |
+| Model | Text | Scored tokens | Mean KLD, 1.3.0 to 1.3.2 | Same first choice | Perplexity against the original |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Qwen4-35B-A3B | program code | 16,376 | 0.02579 | 95.73% | x1.005 |
 | Qwen4-35B-A3B | Wikipedia (wikitext-2) | 16,376 | 0.05796 | 90.39% | x1.005 |
@@ -18,7 +18,9 @@ Every figure here was measured with the engine of the published archive on one R
 1.3.1 changed nothing here: all 125,819 rows of the check, the abliterated model included, are those of 1.3.0, bit for bit (measured
 with its release candidate, whose engine is built from the same source).
 
-1.3.2: [[accuracy check of the last round: how many of the 125,819 rows are those of 1.3.1, and the new figures of a row that moved]].
+1.3.2 changed nothing here either: all 125,819 rows are those of 1.3.1, byte for byte. Cascade-3 is not in this check. Its two new
+kernels were compared with the old ones instead: the same bits in every output of the tests, and the same text and probabilities in the
+replies about documents of up to 68,000 tokens.
 
 Compare a figure only with the same row of another version. The models have different references and different texts, so the table
 does not rank them, and the short set gives other figures than the whole one: Muse has 0.0511 on the short set and 0.0492 on all
