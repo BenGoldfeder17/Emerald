@@ -131,7 +131,7 @@ Scenario "gone-in-the-old-folder" {
 }
 
 # ---- a pack that cannot be read at the moment is not a damaged one
-function Use-Held([string]$Path, [scriptblock]$Body) {      # open in another program that shares it with nobody
+function Use-Locked([string]$Path, [scriptblock]$Body) {      # open in another program that shares it with nobody
     $h = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
     try { & $Body } finally { $h.Close() }
 }
@@ -154,7 +154,7 @@ Scenario "unreadable-in-the-old-folder" {
     Use-TwoTrees {
         param($a, $b)
         Copy-ToHub "qwen4" "muse"; $p = Get-PackPath "muse" $a
-        Use-Held $p { Install @() $enterAll @{} 600 }
+        Use-Locked $p { Install @() $enterAll @{} 600 }
         Check "in use: said, and nothing else" (Test-SaidOnly $p $busy)
         Use-Denied $p { Install @() $enterAll @{} 600 }
         Check "no right to read it: the same" (Test-SaidOnly $p $noAccess)
@@ -173,7 +173,7 @@ Scenario "unreadable-in-the-old-folder" {
 }
 Scenario "unreadable-in-models" {
     Set-Installed "qwen4,muse"; $want = Get-Aliases; $p = Get-PackPath "muse"
-    Use-Held $p { Install @("-Verify", "-NonInteractive") }
+    Use-Locked $p { Install @("-Verify", "-NonInteractive") }
     Check "-Verify, in use: said, and nothing else" ((Test-SaidOnly $p $busy) -and @(Get-Bad).Count -eq 0)
     Use-Denied $p { Install @("-Verify", "-NonInteractive") }
     Check "-Verify, no right to read it: the same" ((Test-SaidOnly $p $noAccess) -and @(Get-Bad).Count -eq 0)
@@ -188,7 +188,7 @@ Scenario "unreadable-in-models" {
     Check "and that command does, with its settings" (Test-MuseBack $want)
     # nothing is installed yet, and the pack that was copied in is in use: not Qwen4 instead
     Reset-Tree; New-Item -ItemType Directory -Force (Join-Path $root "models") | Out-Null; Copy-ToHub "qwen4" "muse"; Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $p
-    Use-Held $p { Install @("-NonInteractive") }
+    Use-Locked $p { Install @("-NonInteractive") }
     Check "before the first installation: said, and no other model" (Test-SaidOnly $p $busy)
 }
 Scenario "unreadable-from-source" {
@@ -196,7 +196,7 @@ Scenario "unreadable-from-source" {
     $p = Join-Path $from $names["muse"]; Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $p -Force; Copy-ToHub "muse"
     foreach ($how in "copy", "link") {
         $go = @("-Models", "muse", "-Source", $from, "-NoDeskDive", "-NonInteractive"); if ($how -eq "link") { $go += "-Link" }
-        Use-Held $p { Install $go }
+        Use-Locked $p { Install $go }
         Check "$how`: in use" (Test-SaidOnly $p $busy)
         Install $go
         Check "$how`: free again it is taken" ($code -eq 0 -and (Test-Pack "muse") -and (Get-Requests) -eq "")
@@ -211,27 +211,29 @@ Scenario "unreadable-from-source" {
 Scenario "unreadable-download" {      # a virus scanner reads the 20 GB that have just arrived
     New-Item -ItemType Directory -Force (Join-Path $root "models") | Out-Null; Copy-ToHub "muse"
     $p = (Get-PackPath "muse") + ".part"; Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $p
-    Use-Held $p { Install @("-Models", "muse", "-NonInteractive") }
+    Use-Locked $p { Install @("-Models", "muse", "-NonInteractive") }
     Check "a finished download in use: said, and it stays" (Test-SaidOnly $p $busy)
     Install @("-Models", "muse", "-NonInteractive")
     Check "the next run takes it" ($code -eq 0 -and (Test-Pack "muse") -and (Get-Requests) -notmatch "Muse")
     # the converted Cascade-3 of an earlier run: not 63 GB once more
     Reset-Tree; $p = (Get-PackPath "cascade3") + ".part"; New-SparsePack $p 1181116006
-    Use-Held $p { Install @("-Models", "cascade3", "-NonInteractive") }
+    Use-Locked $p { Install @("-Models", "cascade3", "-NonInteractive") }
     Check "a finished conversion in use: the same" (Test-SaidOnly $p $busy)
 }
 Scenario "unreadable-delta-source" {
     foreach ($f in $deltaBin, $deltaPy, (Join-Path $packs $names["qwen4-abliterated"])) { Copy-Item -LiteralPath $f -Destination $serveDir }
     Install (@("-Models", "qwen4") + $link); $p = Get-PackPath "qwen4"
-    Use-Held $p { Install @("-Models", "qwen4-abliterated", "-NonInteractive") }
+    Use-Locked $p { Install @("-Models", "qwen4-abliterated", "-NonInteractive") }
     Check "the standard Qwen4 is in use: said, and the whole pack is not downloaded instead" ((Test-SaidOnly $p $busy) -and (Get-Requests) -notmatch "delta")
+    Install-On { param($f) function script:Invoke-DeltaApply { return 1 }; function script:Get-LargeFileSha256([string]$x) { throw (New-Object IO.IOException "Data error (cyclic redundancy check).", -2147024873) } } @("-Models", "qwen4-abliterated", "-NonInteractive")
+    Check "the drive cannot read all of it while the delta is applied: said, with a command for both" ((Test-SaidOnly $p $sick) -and $text -match "-Models qwen4-abliterated,qwen4\s")
     Install @("-Models", "qwen4-abliterated", "-NonInteractive")
     Check "free again the delta is applied" ($code -eq 0 -and (Test-Pack "qwen4-abliterated") -and (Get-Requests) -match "basalt-p3-delta\.bin" -and (Get-Requests) -notmatch "abliterated-NVFP4")
 }
 Scenario "unreadable-helper" {      # Cascade-3's: its own file and the pack; the installation stays whole
     Set-Pack120; New-Item -ItemType Directory -Force (& $hDir) | Out-Null
     $f = Join-Path (& $hDir) "model.safetensors"; Copy-Item -LiteralPath (Join-Path $hp "hub\model.safetensors") -Destination $f
-    Use-Held $f { Install-C3 }
+    Use-Locked $f { Install-C3 }
     Check "its downloaded file in use: said, and the file stays" ((Test-Whole) -and (Test-Said "in use by another program") -and $text -notmatch $raw -and (Test-Path -LiteralPath $f) -and (Get-C3) -eq $script:before)
     Install-C3
     Check "free again it is added, without a second download" ((Test-Whole) -and (Get-C3) -eq $script:after -and (Get-Requests) -notmatch "model\.safetensors")
