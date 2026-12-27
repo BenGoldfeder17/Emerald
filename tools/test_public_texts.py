@@ -95,14 +95,22 @@ def test_both_pages_say_the_same_about_chats_that_are_read_again():
         assert re.search(r"From 1\.2\.0 .{0,40}every picture and more documents", text), name
 
 
+# since 1.3.2 the installer takes the settings of the old folder; the pages move from the second list to the first with their new text
+TAKEN, COPIED = ("installer/INSTALL.txt",), ("README.md", "site/install/index.html")
+
+
 def test_the_update_into_a_new_folder_says_what_stays_behind():
-    # -Source brings packs only. The settings come along with the old file, copied before the installer runs; without it they are chosen
-    # again. The models that are not picked again stay in the old folder
-    for name in ("README.md", "installer/INSTALL.txt", "site/install/index.html"):
+    # the settings of 1.2.0 and newer come along when the question is answered with Enter; up to 1.3.1 the old file had to be copied
+    # before the installer ran. The models that are not picked again stay in the old folder
+    for name in TAKEN + COPIED:
         text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>|[`*]", "", (ROOT / name).read_text(encoding="utf-8")))
+        assert re.search(r"Models (?:that )?you did not choose in the new version are only in the old folder and are deleted with it", text), name
+        if name in TAKEN:
+            assert re.search(r"Take your settings from", text) and re.search(r"1\.0\.0 (?:or|and) 1\.1\.0.{0,160}no record", text), name
+            assert "Change them?" not in text.split("Take your settings from")[1][:600], name
+            continue
         assert re.search(r"[Cc]opy basalt_config\.json, and deskdive\.toml if there is one, from the old folder into the new one", text), name
         assert re.search(r"Change them\?.{0,80}1M context.{0,120}idle time again", text), name
-        assert re.search(r"Models (?:that )?you did not choose in the new version are only in the old folder and are deleted with it", text), name
 
 
 # ---- one version: the one cmake/emerald_version.cmake builds ----

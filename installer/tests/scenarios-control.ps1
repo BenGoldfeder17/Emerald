@@ -77,7 +77,7 @@ Scenario "control-new-folder" {
         Check "a file of 1.3.0 copied first: its port, and the new line switched off" ($code -eq 0 -and (Get-Cfg).server.port -eq 8099 -and (Test-Control $false) -and (Test-ServerReads))
         $script:root = $a; Edit-Cfg { param($x) $x.server | Add-Member "network-control" $true }; $script:root = $c
         Install $update @() @{} 600
-        Check "without the old file: a new one, switched off" ($code -eq 0 -and (Test-Control $false) -and (Get-Cfg).server.port -ne 8099)
+        Check "without a copy: taken from the old folder, your true and the port" ($code -eq 0 -and (Test-Control $true) -and (Get-Cfg).server.port -eq 8099)
         Copy-Item -LiteralPath (Join-Path $a "basalt_config.json") -Destination $c -Force
         Install $update @() @{} 600
         Check "a file with your true copied first: it stays on" ($code -eq 0 -and (Test-Control $true) -and (Get-Cfg).server.port -eq 8099 -and (Test-ServerReads))

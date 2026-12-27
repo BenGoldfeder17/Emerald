@@ -1,0 +1,346 @@
+# install-old.ps1 - the settings of the Emerald that this one replaces. Dot-sourced by install.ps1 after install-shortcuts.ps1;
+# ASCII only, Windows PowerShell 5.1.
+#
+# An update into a new folder finds the old one through -Source or the Start Menu. From there come basalt_config.json, the record of
+# what its installer had written into it (.emerald\basalt_config.generated.json), that installer's choices (.emerald\install.json)
+# and deskdive.toml. With the record, install.ps1's three-way rule works as after an update in place: what differs from it is yours
+# and is kept, the rest gets this version's values. Nothing in the old folder is changed.
+# It reads install.ps1's variables, and sets $current, $generated, $state, and $Source and $Link when it found the folder itself.
+$script:oldFolder = ""; $script:oldByMenu = $false      # the old folder, and whether the Start Menu named it (not -Source)
+$script:oldAnswer = $null      # whether its settings come along; $null: not asked (install-resume.ps1 keeps the answer)
+$script:tookOld = $false
+$script:oldBroken = $false     # its basalt_config.json cannot be read
+$script:oldEntries = @()       # entries of the old file for models that a later run adds
+$script:oldAdapters = @()      # and for adapters on those
+$script:oldInstead = $false    # its settings take the place of those this folder has
+$script:oldToml = $false       # $tomlText is the text of its deskdive.toml
+
+# Settings of earlier versions that are none any more; the server ignores them with a warning (REMOVED_SETTINGS in serve\config.py).
+$script:GoneSettings = "relaxed-drafting", "dump-final-r", "control-vector", "control-vector-scaled", "control-vector-layer-range", "cvec-mode", "cvec-dir"
+# Settings that name a file or a folder, but the model itself (data\flags.toml; tools\test_installer_settings.py compares both lists).
+$script:PathSettings = "image-dir", "vision-exe", "tokenizer", "totals-file", "tokens-file", "ple-file", "kv-disk", "conversation-cache-dir", "draft-vocab",
+    "expert-profile", "expert-profile-save", "adapter", "loop-adapter", "shared-expert-arena", "trace-dir", "draft-log", "dump-residual", "dump-routing", "dump-mixed", "ppl-base", "ppl-out",
+    "diag-dump", "diag-gpu-ref", "diag-gpu-trace", "diag-logits", "image", "spec-oracle"
+
+function Copy-Config($Cfg) { return (ConvertTo-Ordered ((ConvertTo-PlainJson $Cfg) | ConvertFrom-Json)) }
+function Get-Groups($Cfg) { $Cfg["engine"]; $Cfg["server"]; foreach ($e in $Cfg["models"]) { $e } }
+
+# ---------------------------------------------------------------- a file that nobody changed
+# The Qwen4 preset, which archives before 1.3.2 held as basalt_config.json: 1.0.0's and 1.2.0's by the SHA-256 of what follows, that of
+# 1.3.0 and 1.3.1 is still the shipped one. "network-control" is left out: it is there to be changed, and 1.3.0's file did not have it.
+$script:ShippedBefore = "e6e2b390129a0b72a18781c334fd1aa350f42e570fbaf3ab26c9cf87e89b2deb", "a04b0a8330bd2ca5133acd80d7b724f4ea76c5a428e609e992fbd85a4f21b099"
+function Get-ShippedText($Cfg) {
+    $srv = [ordered]@{}; foreach ($k in $Cfg["server"].Keys) { if ($k -ne "network-control") { $srv[$k] = $Cfg["server"][$k] } }
+    return (ConvertTo-PlainJson ([ordered]@{ models = $Cfg["models"]; engine = $Cfg["engine"]; server = $srv }))
+}
+function Get-TextHash([string]$Text) {
+    $h = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($h.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))) -replace "-", "").ToLowerInvariant() } finally { $h.Dispose() }
+}
+function Test-Shipped($Cfg) {
+    $text = Get-ShippedText $Cfg
+    return ($script:ShippedBefore -contains (Get-TextHash $text)) -or ((Test-Path -LiteralPath $shippedCfg) -and $text -ceq (Get-ShippedText (Read-Config $shippedCfg)))
+}
+# Takes out what is no setting any more, and says so.
+function Remove-GoneSettings($Cfg) {
+    $gone = @(foreach ($g in (Get-Groups $Cfg)) { foreach ($k in @($g.Keys)) { if ($script:GoneSettings -contains $k) { $g.Remove($k); $k } } }) | Select-Object -Unique
+    if (-not $gone) { return }
+    $how = if (@($gone) -match "vec") { " docs\configuration\adapters.md says what takes the place of a control vector." }
+    Say-Warn "no longer a setting of Emerald, and left out of basalt_config.json: $(@($gone) -join ', ').$how"
+}
+
+# ---------------------------------------------------------------- the old folder
+function Test-OldFolder([string]$Path) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Path "basalt_config.json") -PathType Leaf)) { return $false }
+    if (-not (Test-Path -LiteralPath (Join-Path $Path "bin\basalt.exe")) -and -not (Test-Path -LiteralPath (Join-Path $Path ".emerald"))) { return $false }
+    return ($Path -ine $root.TrimEnd('\') -and -not (Test-SameFile (Join-Path $Path "installer\common.ps1") (Join-Path $PSScriptRoot "common.ps1")))
+}
+# -Source names it, its folder models or a pack in that; else a run that installed no model here, and took the Start Menu over, noted
+# it in install.json with the answer about its settings; else the Start Menu, when "Start Emerald" is still another folder's.
+function Find-OldFolder {
+    $noted = if ($state -ne $null -and -not (Test-Path -LiteralPath $generatedPath)) { ([string]$state.oldFolder).TrimEnd('\') } else { "" }
+    if ($Source) {
+        $p = (Resolve-Path -LiteralPath $Source).ProviderPath.TrimEnd('\')
+        for ($i = 0; $i -lt 3 -and $p; $i++) {
+            if (Test-OldFolder $p) { if ($p -ieq $noted -and $state.oldSettings) { $script:oldAnswer = $true }; return $p }
+            $p = [IO.Path]::GetDirectoryName($p)
+        }
+    }
+    if ($noted) {
+        if ($oldAnswer -eq $null -and $state.oldSettings -ne $null) { $script:oldAnswer = [bool]$state.oldSettings }
+        if (Test-OldFolder $noted) { $script:oldByMenu = $true; return $noted }
+    }
+    $o = Get-LnkOwner (Join-Path (Join-Path ([Environment]::GetFolderPath("Programs")) $StartMenuName) "Start Emerald.lnk")
+    if ($o.Kind -ne "other" -or $o.Away -or -not (Test-OldFolder $o.Folder)) { return "" }
+    $script:oldByMenu = $true
+    return $o.Folder
+}
+# Before the models are chosen: the Start Menu knows of an Emerald whose folder was renamed or moved, so that nobody can find it.
+# With this folder's own name that is one whose files are gone from here, because this version was unzipped in its place.
+function Show-OldGone {
+    if ($oldFolder -or $ResetConfig -or $resumed -or $current -ne $null -or $generated -ne $null -or $state -ne $null) { return }
+    $o = Get-LnkOwner (Join-Path (Join-Path ([Environment]::GetFolderPath("Programs")) $StartMenuName) "Start Emerald.lnk")
+    if ($o.Kind -eq "own") { $what = "An Emerald was installed in this folder before, and its files are not here any more." }
+    elseif ($o.Kind -eq "gone" -or $o.Away) { $what = "The Start Menu names an Emerald in $($o.Folder), which is not there now." }
+    else { return }
+    Say "note" "$what If you renamed or moved that folder, its settings and models can still come along, instead of new settings and a new download: $(if ($NonInteractive) { "run" } else { "type quit at the next question and run" }) this with the folder's present name: $(Get-InstallCommand '-Source "C:\the old folder\models" -Link')"
+}
+# Its packs serve whatever becomes of its settings: without -Source they are linked from there, not downloaded again.
+function Use-OldPacks {
+    if ($Source -or -not (Test-Path -LiteralPath (Join-Path $oldFolder "models"))) { return }
+    $script:Source = Join-Path $oldFolder "models"; $script:Link = $true; $script:ownSource = $true
+}
+function Test-InOldFolder($Model) {
+    $f = if ($oldFolder) { Find-SourcePack $Model }
+    return [bool]($f -and $f.StartsWith($oldFolder + "\", [StringComparison]::OrdinalIgnoreCase) -and (Test-PackSize $f $Model))
+}
+function Read-OldRecord { try { return (Read-Config (Join-Path $oldFolder ".emerald\basalt_config.generated.json")) } catch { return $null } }
+function Read-OldState { try { return (Repair-State ([IO.File]::ReadAllText((Join-Path $oldFolder ".emerald\install.json")) | ConvertFrom-Json)) } catch { return $null } }
+# An install.json, the old folder's or this one's, without numbers that are none: as if nothing had been chosen there.
+function Repair-State($State) {
+    foreach ($k in "diskCacheGiB", "diskCacheAutoGiB", "diskCacheAutoModels", "idleMinutes") {
+        if ($State -ne $null -and "$($State.$k)" -ne "" -and -not (($State.$k -as [int]) -ge 0)) { $State.PSObject.Properties.Remove($k) }
+    }
+    return $State
+}
+# The unreadable basalt_config.json of this folder is only a copy of the old folder's.
+function Test-OldCopy {
+    try { return ($oldFolder -and [IO.File]::ReadAllText($cfgPath) -ceq [IO.File]::ReadAllText((Join-Path $oldFolder "basalt_config.json"))) } catch { return $false }
+}
+
+function Find-Entry($Cfg, [string]$Model) { $leaf = ($Model -split '[\\/]')[-1]; foreach ($e in $Cfg["models"]) { if ((([string]$e["model"]) -split '[\\/]')[-1] -ieq $leaf) { return $e } }; return $null }
+function Get-ChangedKeys($Now, $Was) {
+    foreach ($k in $Now.Keys) { if (-not $Was.Contains($k) -or (ConvertTo-PlainJson $Was[$k]) -cne (ConvertTo-PlainJson $Now[$k])) { $k } }
+    foreach ($k in $Was.Keys) { if (-not $Now.Contains($k)) { "$k (taken out)" } }
+}
+# What the user changed there, by name only: "port, network-control, max-running of Muse-Glimmer-1.5-30B".
+function Get-OwnChanges($Cfg, $Was) {
+    Get-ChangedKeys $Cfg["server"] $Was["server"]
+    Get-ChangedKeys $Cfg["engine"] $Was["engine"]
+    foreach ($e in $Cfg["models"]) {
+        $name = if ($e["alias"]) { $e["alias"] } else { ([string]$e["model"] -split '[\\/]')[-1] }
+        $w = Find-Entry $Was ([string]$e["model"])
+        if ($w -eq $null) { "the entry $name" } else { Get-ChangedKeys $e $w | ForEach-Object { "$_ of $name" } }
+    }
+}
+
+# A number that is none would stop this installer later on, and did not let the old Emerald start: back to what its installer had set.
+function Repair-Numbers($Cfg, $Was) {
+    $bad = @(foreach ($g in (Get-Groups $Cfg)) {
+        $w = if ($g.Contains("model")) { Find-Entry $Was ([string]$g["model"]) } elseif ($g -eq $Cfg["server"]) { $Was["server"] } else { $Was["engine"] }
+        foreach ($k in "port", "web-port", "max-context", "idle-unload", $script:DiskKey) {
+            if (-not $g.Contains($k)) { continue }
+            $n = if ($g[$k] -isnot [bool]) { $g[$k] -as [int64] }
+            if ($n -ne $null -and ($k -notlike "*port" -or ($n -ge 0 -and $n -le 65535))) { continue }
+            if ($w -ne $null -and $w.Contains($k)) { $g[$k] = $w[$k] } else { $g.Remove($k) }
+            $k
+        }
+    })
+    if ($bad.Count -gt 0) { Say-Warn "not a number that can be used in the old basalt_config.json, and not taken along: $($bad -join ', ')" }
+}
+
+# ---- paths. A relative one meant the old folder. What came with the download is here too; anything else stays where it is, and the
+# setting names it in full.
+function Get-OldPath([string]$Value) {
+    try {
+        if ($Value.StartsWith("~")) { return [IO.Path]::GetFullPath($env:USERPROFILE + $Value.Substring(1)) }
+        return [IO.Path]::GetFullPath([IO.Path]::Combine($oldFolder, $Value))
+    } catch { return "" }
+}
+function Convert-OldPath($Value) {
+    if ($Value -is [string] -and $Value.Trim()) {
+        $full = Get-OldPath $Value
+        if (-not $full -or -not (Test-Path -LiteralPath $full)) { return $Value }      # "auto", "off", or a folder that was never made
+        $relative = -not $Value.StartsWith("~") -and -not [IO.Path]::IsPathRooted($Value)
+        if ($relative -and (Test-Path -LiteralPath (Join-Path $root $Value))) { return $Value }
+        if ($full.StartsWith($oldFolder + "\", [StringComparison]::OrdinalIgnoreCase)) { $script:staying += $full }
+        if ($relative) { return $full }
+        return $Value
+    }
+    if ($Value -is [Collections.IDictionary]) { if ($Value["file"]) { $Value["file"] = Convert-OldPath $Value["file"] }; return $Value }      # an adapter with its strength
+    if ($Value -is [Collections.IList]) { for ($i = 0; $i -lt $Value.Count; $i++) { $Value[$i] = Convert-OldPath $Value[$i] }; return ,$Value }
+    return $Value
+}
+function Move-OldPaths($Cfg) {
+    $script:staying = @()
+    foreach ($e in $Cfg["models"]) {
+        if (Test-AdapterEntry $e) { continue }
+        $m = Get-ModelByFile ([string]$e["model"]); $full = Get-OldPath ([string]$e["model"])
+        # one of ours in the old models\: it is picked anew, and gets this entry back (Add-Picks)
+        if ($m -ne $null -and $full -and [IO.Path]::GetDirectoryName($full) -ieq (Join-Path $oldFolder "models")) { $e["model"] = "models/" + $m.FileName }
+        else { $e["model"] = Convert-OldPath $e["model"] }
+    }
+    foreach ($g in (Get-Groups $Cfg)) { foreach ($k in @($g.Keys)) { if ($script:PathSettings -contains $k) { $g[$k] = Convert-OldPath $g[$k] } } }
+}
+
+# ---------------------------------------------------------------- taking the settings along
+function Use-OldSettings($Given) {
+    if ($ResetConfig) { return }
+    if (-not $oldFolder) {
+        if ($oldAnswer) { Say-Warn "the Emerald whose settings were to come along is not there any more, so this one starts with new ones" }
+        return
+    }
+    if ($generated -ne $null) { if ($current -ne $null -and -not (Use-OldInstead $Given)) { Add-OldEntries }; return }      # this folder is installed already
+    $there = Join-Path $oldFolder "basalt_config.json"; $quiet = $oldByMenu -and $NonInteractive -and $oldAnswer -eq $null
+    if (-not $quiet) { Use-OldPacks }      # also when the settings stay behind
+    $mine = $current -ne $null -and -not (Test-Shipped $current)      # somebody put this file here: the old one's, or one of their own
+    try { $c = Read-Config $there }
+    catch {
+        $script:oldBroken = -not $mine
+        if (-not $mine -and -not $quiet) { Say-Warn "$there cannot be read: $($_.Exception.Message.TrimEnd(".")). Its settings do not come along, and this Emerald starts with new ones. Make the changes you had there again when this run is done." }
+        return
+    }
+    if ($mine -and (ConvertTo-PlainJson $current) -cne (ConvertTo-PlainJson $c)) {
+        if (-not $quiet) { Say-Ok "basalt_config.json in this folder is not the one of ${oldFolder}: it is kept, and everything in it counts as yours" }
+        return
+    }
+    $was = Read-OldRecord
+    if ($was -eq $null) {      # 1.0.0 and 1.1.0 left none
+        if (-not $mine -and -not $quiet -and -not (Test-Shipped $c)) { Say "note" "$there does not come along: beside it is no record of what its installer had written, so nobody can tell your changes from the settings of that version. To use the file as it is, stop this run, copy it to $root and run the installer again." }
+        return
+    }
+    if ($mine) { Say-Ok "basalt_config.json is the one of ${oldFolder}: what you changed is kept, what its installer had set gets this version's values" }
+    elseif ($oldAnswer -eq $false -or $quiet) { return }
+    else {
+        $own = @(Get-OwnChanges $c $was)
+        $what = if ($own.Count -gt 0) { "Changed there by you: $($own -join ', ')." } else { "You changed nothing in its basalt_config.json by hand." }
+        if ($oldAnswer -or $NonInteractive) { Say-Ok "your settings come along from $oldFolder. $what$(if (-not $oldAnswer) { " For new ones instead: -ResetConfig." })" }
+        else {
+            Write-Host "There is an Emerald in $oldFolder." -ForegroundColor Cyan
+            Write-Host "  $what"
+            Write-Host "  What you chose in its installer comes along as well (context, image input, DeskDive ...). Nothing is changed there."
+            $script:oldAnswer = Read-YesNo "Take your settings from ${oldFolder}? [Y/n]" $true
+            Write-Host ""
+            if (-not $oldAnswer) { return }
+        }
+    }
+    Set-OldSettings $c $was $Given
+}
+function Set-OldSettings($c, $was, $Given) {
+    Repair-Numbers $c $was
+    Move-OldPaths $c
+    if ($staying.Count -gt 0) { Say "note" "Emerald goes on using these from the old folder, so keep them: $(@($staying | Select-Object -Unique) -join ', '). To delete that folder, move them first and change their paths in basalt_config.json." }
+    $script:current = $c; $script:generated = $was; $script:tookOld = $true; $script:oldAnswer = $true
+    $s = Read-OldState
+    if ($s -ne $null) {
+        $script:state = $s
+        if ($s.startMenuName -and -not $resumed -and -not $Given.ContainsKey("StartMenuName")) { $script:StartMenuName = [string]$s.startMenuName }
+    }
+}
+# -Source names an old Emerald, and this folder is installed already with settings that are not from there. They are replaced only
+# when somebody says so. What this folder serves and the old one did not stays. Returns whether the old settings are taken.
+function Use-OldInstead($Given) {
+    if ($oldByMenu -or $oldAnswer -eq $false -or [string]$state.settingsFrom -ieq $oldFolder) { return $false }
+    $c = $null; $was = Read-OldRecord
+    try { $c = Read-Config (Join-Path $oldFolder "basalt_config.json") } catch { }
+    if ($c -ne $null -and (ConvertTo-PlainJson $c) -ceq (ConvertTo-PlainJson $current)) { return $false }
+    if ($c -eq $null -or $was -eq $null) {
+        Say "note" "the settings of $oldFolder do not come along: this folder has its own, and $(if ($c -eq $null) { "the old basalt_config.json cannot be read" } else { "beside the old basalt_config.json is no record of what its installer had written" })."
+        return $false
+    }
+    if (-not $oldAnswer) {
+        if ($NonInteractive) {
+            Say "note" "the settings of $oldFolder do not come along: this folder is installed already and has its own. To take the old ones in their place, run the same command without -NonInteractive and answer y."
+            return $false
+        }
+        $own = @(Get-OwnChanges $c $was)
+        Write-Host "This Emerald is installed already and has settings of its own, not those of $oldFolder." -ForegroundColor Cyan
+        Write-Host "  $(if ($own.Count -gt 0) { "Changed there by you: $($own -join ', ')." } else { "You changed nothing in its basalt_config.json by hand." })"
+        Write-Host "  With y they take the place of this folder's. Its basalt_config.json and deskdive.toml are kept as .bak files, and its models stay."
+        $script:oldAnswer = Read-YesNo "Take the settings from $oldFolder instead? [y/N]" $false
+        Write-Host ""
+        if (-not $oldAnswer) { return $false }
+    }
+    $script:oldInstead = $true
+    $here = $current; $hereWas = $generated; $hereState = $state; $menu = $StartMenuName
+    Set-OldSettings $c $was $Given
+    $script:StartMenuName = $menu
+    $names = @($current["models"] | ForEach-Object { [string]$_["alias"] })
+    foreach ($e in $here["models"]) {
+        if (Test-AdapterEntry $e) { if ($names -cnotcontains [string]$e["alias"]) { [void]$current["models"].Add($e) }; continue }
+        if ((Find-Entry $current ([string]$e["model"])) -ne $null) { continue }
+        [void]$current["models"].Add($e)
+        $w = Find-Entry $hereWas ([string]$e["model"]); if ($w -ne $null) { [void]$generated["models"].Add($w) }
+        $m = Get-ModelByFile ([string]$e["model"])
+        if ($m -ne $null -and $hereState.choices.($m.Key) -ne $null -and $state.choices -ne $null) { $state.choices | Add-Member -Force -NotePropertyName $m.Key -NotePropertyValue $hereState.choices.($m.Key) }
+    }
+    return $true
+}
+# A later run that brings another model from the same old folder: its entry and what was chosen for it come along too.
+function Add-OldEntries {
+    if ($oldByMenu -or [string]$state.settingsFrom -ine $oldFolder) { return }
+    try { $c = Read-Config (Join-Path $oldFolder "basalt_config.json") } catch { return }
+    $was = Read-OldRecord; $s = Read-OldState
+    if ($was -eq $null) { return }
+    Repair-Numbers $c $was; Move-OldPaths $c
+    foreach ($e in $c["models"]) {
+        $m = Get-ModelByFile ([string]$e["model"])
+        if ($m -eq $null -or $e["model"] -cne "models/$($m.FileName)" -or (Find-Entry $current $m.FileName) -ne $null) { continue }
+        foreach ($k in $script:GoneSettings) { $e.Remove($k) }
+        $script:oldEntries += @{ Model = $m; Now = $e; Later = $true }
+        $w = Find-Entry $was $m.FileName
+        if ($w -ne $null -and (Find-Entry $generated $m.FileName) -eq $null) { [void]$generated["models"].Add($w) }
+        if ($state.choices -ne $null -and $s -ne $null -and $s.choices.($m.Key) -ne $null) { $state.choices | Add-Member -Force -NotePropertyName $m.Key -NotePropertyValue $s.choices.($m.Key) }
+    }
+    $names = @($oldEntries | ForEach-Object { [string]$_.Now["alias"] })
+    foreach ($e in $c["models"]) { if ((Test-AdapterEntry $e) -and $names -ccontains [string]$e["base"]) { $script:oldAdapters += @{ Now = $e; Later = $true } } }
+}
+# The models the old folder serves whose packs are in -Source: what Enter takes, and -NonInteractive without -Models. When its file
+# cannot be read, every pack that is there.
+function Get-OldModels {
+    if (-not $tookOld -and -not $oldBroken) { return }
+    foreach ($m in $script:ModelCatalog) {
+        if ($tookOld -and @($lost | Where-Object { $_.Model -eq $m }).Count -eq 0) { continue }
+        $f = Find-SourcePack $m
+        if ($f -and (Test-PackSize $f $m)) { $m }
+    }
+}
+# After the choice: a model of the old folder that this one does not get.
+function Write-OldLeft($Lost) {
+    if ($Lost.Model -eq $null -or -not (Test-Path -LiteralPath (Join-Path $oldFolder "models\$($Lost.Model.FileName)"))) { return $false }
+    $from = if ($Source) { " -Source `"$((Resolve-Path -LiteralPath $Source).ProviderPath)`"$(if ($Link) { " -Link" })" } else { "" }
+    Say "note" "$($Lost.Model.Alias) is served in $oldFolder and not here. To bring it along, before you delete that folder: $(Get-InstallCommand "-Models $($Lost.Model.Key)$from")"
+    return $true
+}
+# For install.json while no model is installed here: the old folder, for the run that installs the first one.
+function Get-NotedFolder {
+    if ($ResetConfig -or $served.Count -gt 0) { return "" }
+    return $(if ($oldFolder) { $oldFolder } else { [string]$state.oldFolder })
+}
+# For install.json: the folder whose settings this one has, so that a later run can bring another of its models with them.
+function Get-SettingsFrom {
+    if ($ResetConfig -or ($tookOld -and $served.Count -eq 0)) { return "" }
+    return $(if ($tookOld) { $oldFolder } else { [string]$state.settingsFrom })
+}
+# FFmpeg's libraries were in the old bin\: they are fetched for this folder too, when a model here reads video.
+function Use-OldVideo {
+    if (-not $tookOld -or $WithVideo -or $NoVision -or $script:videoAsked -or (Get-OwnFFmpeg).Files.Count -gt 0) { return }
+    if (-not (Test-Path -LiteralPath (Join-Path $oldFolder ".emerald\ffmpeg.json")) -or @(Get-ChildItem -LiteralPath (Join-Path $oldFolder "bin") -Filter "avformat-*.dll" -ErrorAction SilentlyContinue).Count -eq 0) { return }
+    if (@(Get-VideoItems $served | Where-Object { Test-Sees $_ }).Count -eq 0) { return }
+    $script:WithVideo = $true
+    Say-Ok "video input is on in ${oldFolder}, so it is set up here too"
+}
+# deskdive.toml: this folder's, else the old one's, which step 5 copies before it changes anything in it. The old one's as well when
+# somebody said that the old settings take the place of this folder's.
+function Get-DeskDiveText {
+    $here = if (Test-Path -LiteralPath $deskdiveToml) { [IO.File]::ReadAllText($deskdiveToml) } else { "" }
+    if (-not $tookOld -or ($here -and -not $oldInstead)) { return $here }
+    $f = Join-Path $oldFolder "deskdive.toml"
+    if (-not (Test-Path -LiteralPath $f)) { return $here }
+    try { $t = [IO.File]::ReadAllText($f) } catch { Say-Warn "$f cannot be read and does not come along: $($_.Exception.Message)"; return $here }
+    if (-not $t.Trim()) { return $here }
+    $script:oldToml = $true
+    return $t
+}
+function Copy-OldDeskDive {
+    if (-not $oldToml) { return }
+    if ($served.Count -eq 0) { $script:tomlText = ""; return }      # no model yet: a later run takes it
+    $have = Test-Path -LiteralPath $deskdiveToml
+    if ($have -and [IO.File]::ReadAllText($deskdiveToml) -ceq $tomlText) { return }
+    if ($DryRun) { Say-Dry "copy deskdive.toml from $oldFolder$(if ($have) { ", keeping the present one as a .bak file" })"; return }
+    $kept = if ($have) { Backup-File $deskdiveToml }
+    [IO.File]::WriteAllText($deskdiveToml, $tomlText)
+    $a = Join-Path $oldFolder ".emerald\deskdive-address.txt"      # so that the address goes on following basalt_config.json
+    try { if (Test-Path -LiteralPath $a) { Save-DeskDiveAddress ([IO.File]::ReadAllText($a).Trim()) } } catch { }
+    Say-Ok "deskdive.toml comes from $oldFolder$(if ($kept) { "; this folder's is now $kept" })"
+}

@@ -46,6 +46,7 @@ function Write-Begun($Begun) {
     })
     if ($names.Count -gt 0) { Write-Host "  models: $($names -join ', ')" } else { Write-Host "  models: no new one" }
     if (@($Begun.removeModel).Count -gt 0) { Write-Host "  taken out of the configuration: $(@($Begun.removeModel) -join ', ')" }
+    if ($Begun.oldSettings) { Write-Host "  settings: those of the Emerald you had before" }
     if ($Begun.deskDive -ne $null) { Write-Host "  DeskDive: $(if ($Begun.deskDive) { "on" } else { "off" })" }
     if ($Begun.homeModel) { Write-Host "  home model: $($Begun.homeModel)" }
     if ($Begun.context) { Write-Host "  context: $($Begun.context)" }
@@ -90,8 +91,9 @@ function Resume-Begun($Given) {
     if ($b.idleMinutes -ne $null) { $script:IdleMinutes = [int]$b.idleMinutes; $script:idleGiven = $true }
     if ($b.port) { $script:Port = [int]$b.port }
     if ($b.resetConfig) { $script:ResetConfig = $true }
+    if ($b.oldSettings -ne $null) { $script:oldAnswer = [bool]$b.oldSettings }
     if ($b.autostart) { $script:Autostart = $true }
-    if (-not $Source -and $b.source -and (Test-Path -LiteralPath $b.source)) { $script:Source = [string]$b.source; if ($b.link) { $script:Link = $true } }
+    if (-not $Source -and $b.source -and (Test-Path -LiteralPath $b.source)) { $script:Source = [string]$b.source; $script:ownSource = $true; if ($b.link) { $script:Link = $true } }
     if ($b.startMenuName -and -not $Given.ContainsKey("StartMenuName")) { $script:StartMenuName = [string]$b.startMenuName }
     Write-Host ""
     return $true
@@ -125,6 +127,7 @@ function Save-Begun($Given) {
         idleMinutes   = $(if ($idle.Given) { [int]$idle.Minutes } else { $null })
         port          = $(if ($script:forcePort) { [int]$script:serverPort } elseif ($Port) { [int]$Port } else { 0 })
         resetConfig   = [bool]$ResetConfig
+        oldSettings   = $script:oldAnswer      # install-old.ps1; $null: there was no question
         autostart     = [bool]$Autostart
         startMenuName = $StartMenuName
         source        = $(if ($Source) { (Resolve-Path -LiteralPath $Source).Path } else { "" })

@@ -3,7 +3,8 @@
 #   Install Emerald.cmd                                 double-click: interactive model picker + optional DeskDive controller
 #   install.ps1 -Models qwen4,muse -DeskDive            install these models + DeskDive without questions
 #   install.ps1 -DryRun                                 print what each step would do, change nothing
-#   install.ps1 -Source D:\packs -Link                  take model packs from a folder (hard link when on the same drive)
+#   install.ps1 -Source D:\packs -Link                  take model packs from a folder (hard link when on the same drive); from the
+#                                                       models folder of an older Emerald its settings come along (install-old.ps1)
 #   install.ps1 -SkipModel                              repair the runtime, the config and the shortcuts; no model is added
 #   install.ps1 -RemoveModel muse                       take a model out of the config (its pack stays on the disk)
 #   install.ps1 -HomeModel muse                         the model that is loaded at the start and answers unnamed requests
@@ -22,7 +23,7 @@
 # keeps the config it generated last (.emerald\basalt_config.generated.json). A setting that differs from it is yours and
 # is kept, also one you added or deleted; the others follow the installer. A switch given on the command line wins. When
 # the installer has no such record, everything in the file counts as yours. What you have under "engine" is not overruled by
-# an entry's. The download's own basalt_config.json, back in place after unzipping over the folder, is nobody's change. A
+# an entry's. The preset that archives before 1.3.2 held as basalt_config.json is nobody's change. A
 # file is copied to <name>.bak-<time> before it is changed.
 #
 # Exit code: 0 when all is well, 1 when the run stopped, 2 when everything is in place and a check of step 6 failed.
@@ -77,6 +78,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { Write-Host
 . (Join-Path $PSScriptRoot "install-cache.ps1")
 . (Join-Path $PSScriptRoot "install-resume.ps1")
 . (Join-Path $PSScriptRoot "install-shortcuts.ps1")
+. (Join-Path $PSScriptRoot "install-old.ps1")
 . (Join-Path $PSScriptRoot "install-cublas.ps1")
 . (Join-Path $PSScriptRoot "install-awake.ps1")
 
@@ -92,6 +94,7 @@ $uvDir = Join-Path $script:StateDir "uv"
 $dlDir = Join-Path $script:StateDir "downloads"
 $cfgPath = Join-Path $root "basalt_config.json"
 $generatedPath = Join-Path $script:StateDir "basalt_config.generated.json"
+$shippedCfg = Join-Path $PSScriptRoot "basalt_config.shipped.json"
 
 # Pinned: official standalone uv for Windows ARM64 (github.com/astral-sh/uv releases; the .sha256 file there says the same).
 $uvVersion = "0.13.8"
@@ -122,36 +125,34 @@ if ($Link -and -not $Source) { Say-Warn "-Link does nothing without -Source." }
 if ($CheckModelOnHub) { exit (Test-Hub) }
 
 # ---------------------------------------------------------------- what is installed now
-$state = Get-StateInfo
+$state = Repair-State (Get-StateInfo)      # install-old.ps1
 if ($state -ne $null -and $state.startMenuName -and -not $PSBoundParameters.ContainsKey("StartMenuName")) { $StartMenuName = [string]$state.startMenuName }
 $askedVision = @{}; $idleGiven = $PSBoundParameters.ContainsKey("IdleMinutes")
 $resumed = Resume-Begun $PSBoundParameters      # install-resume.ps1: a run that was cut off goes on with its choices
 
 $current = $null; $generated = $null
+if (-not $ResetConfig) { $oldFolder = Find-OldFolder }      # install-old.ps1: the Emerald that this one replaces
 if (Test-Path -LiteralPath $cfgPath) {
     try { $current = Read-Config $cfgPath }
     catch {
-        if (-not $ResetConfig) { Stop-Install "basalt_config.json cannot be read: $($_.Exception.Message) Correct it, or have a new one written (yours is kept as a .bak file): $(Get-InstallCommand "-SkipModel -ResetConfig"). Nothing was changed." }
+        if (-not $ResetConfig -and -not (Test-OldCopy)) { Stop-Install "basalt_config.json cannot be read: $($_.Exception.Message) Correct it, or have a new one written (yours is kept as a .bak file): $(Get-InstallCommand "-SkipModel -ResetConfig"). Nothing was changed." }
         Say-Warn "basalt_config.json cannot be read; it is written anew (yours is kept as a .bak file)."
     }
 }
 if (Test-Path -LiteralPath $generatedPath) { try { $generated = Read-Config $generatedPath } catch { } }
 $facts = Get-ComputerFacts; $gpu = Select-Gpu $facts      # what this computer is (common.ps1), and the GPU Emerald uses (install-fit.ps1)
 $onDiskText = if ($current -ne $null) { ConvertTo-PlainJson $current } else { "" }
+Use-OldSettings $PSBoundParameters
+Show-OldGone
+if ($current -ne $null -and -not $ResetConfig) { Remove-GoneSettings $current }
 
-# The download's own config over an installed folder (unzipped again to repair or update it): what was installed comes back.
-# "network-control" is left out of the comparison: the file shows it to be changed, and that of 1.3.0 did not have it. What it says is taken over.
-$shippedCfg = Join-Path $PSScriptRoot "basalt_config.shipped.json"
-$pristine = $false; $control = $null
-if ($current -ne $null -and (Test-Path -LiteralPath $shippedCfg)) {
-    $control = $current["server"]["network-control"]
-    $a = Read-Config $cfgPath; $b = Read-Config $shippedCfg
-    foreach ($c in $a, $b) { $c["server"].Remove("network-control") }
-    $pristine = (ConvertTo-PlainJson $a) -ceq (ConvertTo-PlainJson $b)
-}
+# The preset that an archive before 1.3.2 put over the user's file (unzipped again to repair or update it): what was installed comes back.
+# What its "network-control" says is taken over.
+$pristine = $current -ne $null -and (Test-Path -LiteralPath $shippedCfg) -and (Test-Shipped $current)
+$control = if ($pristine) { $current["server"]["network-control"] }
 $controlSet = $control -ne $null -and $control -ne $false
 if ($pristine -and $generated -ne $null -and -not $ResetConfig) {
-    $current = Read-Config $generatedPath
+    $current = Copy-Config $generated
     if ($controlSet) { $current["server"]["network-control"] = $control; Say-Ok "network-control stays as you set it in the new basalt_config.json" }
     Say-Warn "basalt_config.json is the one of the download again, as after unzipping it over this folder. The installed models and the installer's settings are put back; changes you had made by hand are only in a basalt_config.json.bak-<time>, if there is one, or in the copy you made. To have them, make the same changes again in the new basalt_config.json when this run is done. Do not put the old file in its place: the settings that are new in this version are missing in it."
 }
@@ -177,9 +178,10 @@ $held = @(if ($current -ne $null) { $current["engine"].Keys | Where-Object { $ge
 # One item per model of the new config: Model (its catalog entry, $null for a pack this installer does not know),
 # Now (its present entry in the config, $null for a new one), Path (its pack).
 $served = New-Object System.Collections.ArrayList; $sourceIndex = $null
-$lost = @()
+$lost = @(); $adapters = @()
 if ($current -ne $null) {
     foreach ($e in $current["models"]) {
+        if (Test-AdapterEntry $e) { $adapters += @{ Now = $e }; continue }
         $path = Resolve-ModelPath ([string]$e["model"])
         $m = Get-ModelByFile $path
         if ($m -ne $null -and @($served | Where-Object { $_.Model -eq $m }).Count -gt 0) { $m = $null }     # a second entry for one pack: left as it is
@@ -187,6 +189,7 @@ if ($current -ne $null) {
         else { $lost += @{ Model = $m; Now = $e } }
     }
 }
+$lost += $oldEntries; $adapters += $oldAdapters      # install-old.ps1
 if ($served.Count -eq 0) {     # no working config: the packs that are in models\ are the installed ones
     foreach ($m in $script:ModelCatalog) {
         $path = Join-Path $modelsDir $m.FileName
@@ -217,10 +220,12 @@ if ($modelsAsked) {
     Write-Host "Select which tested models to install for Emerald:" -ForegroundColor Cyan
     Write-Host ""
     $begun = @()      # models whose download an earlier run began, for the default
+    $olds = @(Get-OldModels)      # and those that come from the old folder
     foreach ($m in $script:ModelCatalog) {
         $tag = ""
         if ((Get-Served $m) -ne $null) { $tag = " [installed]" }
         elseif (Test-Path -LiteralPath (Join-Path $modelsDir $m.FileName)) { $tag = " [in models\, not in the config]" }
+        elseif (Test-InOldFolder $m) { $tag = " [in the old folder]" }
         elseif (Get-BegunDownload $m) { $tag = " [download begun: $(Get-BegunDownload $m)]"; if (-not $begunDeclined) { $begun += $m } }
         $ddTag = if (-not $m.DeskDive) { "DeskDive: NO (text-only)" } elseif ($m.DeskDiveNote) { "DeskDive: YES ($($m.DeskDiveNote))" } else { "DeskDive: YES" }
         Write-Host ("  [{0}] {1}{2}" -f $m.Number, $m.Label, $tag) -ForegroundColor White
@@ -237,10 +242,11 @@ if ($modelsAsked) {
         Write-Host "Enter numbers separated by commas (e.g. 1 or 1,3), 'all', or 'none' to skip models."
         $prompt = "Models to install [default: 1 (Qwen4-35B-A3B)]"
     }
-    if ($begun.Count -gt 0) {
-        $orDefault = ($begun | ForEach-Object { $_.Number }) -join ","
+    if ($begun.Count + $olds.Count -gt 0) {
+        $orDefault = (@($begun) + @($olds) | ForEach-Object { $_.Number } | Sort-Object -Unique) -join ","
         $prompt = "$($prompt -replace ' \[.*$', '') [default: $orDefault]"
-        Write-Host "Enter goes on with the begun download: $(($begun | ForEach-Object { "$($_.Number) $($_.Alias)" }) -join ', ')."
+        if ($begun.Count -gt 0) { Write-Host "Enter goes on with the begun download: $(($begun | ForEach-Object { "$($_.Number) $($_.Alias)" }) -join ', ')." }
+        if ($olds.Count -gt 0) { Write-Host "Enter $(if ($begun.Count -gt 0) { "also " })takes the models of ${oldFolder}: $(($olds | ForEach-Object { "$($_.Number) $($_.Alias)" }) -join ', ')." }
     }
     $pick = Read-Answer $prompt {
         param($t)
@@ -254,7 +260,10 @@ if ($modelsAsked) {
     foreach ($t in $modelTokens) {
         if (-not (Add-Pick $t)) { Stop-Install "Unknown model '$t'. Valid names: $(($script:ModelCatalog | ForEach-Object { $_.Key }) -join ', '), all" }
     }
-    if ($modelTokens.Count -eq 0 -and $served.Count -eq 0 -and $RemoveModel.Count -eq 0) { [void](Add-Pick "qwen4") }
+    if ($modelTokens.Count -eq 0 -and $RemoveModel.Count -eq 0) {
+        foreach ($m in (Get-OldModels)) { [void](Add-Pick $m.Key) }
+        if ($served.Count -eq 0 -and $picks.Count -eq 0) { [void](Add-Pick "qwen4") }
+    }
 }
 if ($RemoveModel.Count -gt 0 -and $served.Count -eq 0 -and $picks.Count -eq 0) { Stop-Install "That would leave no model. Add another one first, or uninstall. Nothing was changed." }
 # The picks join in the order of preference, after what is there. (Catalog order when they are fetched: the abliterated
@@ -264,8 +273,9 @@ function Add-Picks {
     foreach ($k in $script:HomeOrder) {
         foreach ($m in $picks) {
             if ($m.Key -ne $k -or (Get-Served $m) -ne $null) { continue }
-            $old = $null; foreach ($l in $lost) { if ($l.Model -eq $m) { $old = $l.Now } }      # its entry was there, its pack was not
-            [void]$served.Add(@{ Model = $m; Now = $old; Path = (Join-Path $modelsDir $m.FileName) })
+            $had = @($lost | Where-Object { $_.Model -eq $m } | ForEach-Object { $_.Now })      # its entry was there, its pack was not
+            [void]$served.Add(@{ Model = $m; Now = $(if ($had.Count -gt 0) { $had[0] }); Path = (Join-Path $modelsDir $m.FileName) })
+            foreach ($e in ($had | Select-Object -Skip 1)) { [void]$served.Add(@{ Model = $null; Now = $e; Path = (Join-Path $modelsDir $m.FileName) }) }      # a second entry for one pack
         }
     }
 }
@@ -274,7 +284,8 @@ Add-Picks
 if ($hadPicks -and $served.Count -eq 0) { Stop-Install "No model is left to install. Nothing was changed." }
 
 # DeskDive: on when asked for, else as it was.
-$deskDiveWas = ($state -ne $null -and [bool]$state.deskdive) -or ($state -eq $null -and (Test-Path -LiteralPath $deskdiveToml))
+$tomlText = Get-DeskDiveText      # install-old.ps1
+$deskDiveWas = ($state -ne $null -and [bool]$state.deskdive) -or ($state -eq $null -and $tomlText -ne "")
 $haveDeskDive = Test-Path -LiteralPath $deskdiveExe
 $enableDeskDive = $deskDiveWas
 $deskDiveAsked = $false
@@ -301,7 +312,6 @@ if ($enableDeskDive -and @(Get-Sighted).Count -eq 0) {
         $enableDeskDive = $false
     }
 }
-$tomlText = if (Test-Path -LiteralPath $deskdiveToml) { [IO.File]::ReadAllText($deskdiveToml) } else { "" }
 $deskDiveItem = $null; $deskDiveChosen = $false
 if ($enableDeskDive) {
     $sighted = @(Get-Sighted)
@@ -390,6 +400,7 @@ foreach ($s in $targets) {
         else { $s.Vision = $v; $s.Forced += Get-VisionKeys $s }
     }
 }
+Use-OldVideo
 Set-VideoTargets
 if ($deskDiveItem -ne $null -and $NoVision -and $targets.Contains($deskDiveItem)) { Say-Warn "DeskDive needs image input on $(Get-ServedName $deskDiveItem), so it stays on there." }
 if ($DiskCacheGiB -gt 0) { $diskGiB = $DiskCacheGiB }
@@ -407,10 +418,12 @@ if ($served.Count -eq 0) {
 }
 if (-not $firstRun) {      # the download's own config names a Qwen4 that nobody has installed yet
     foreach ($l in $lost) {
-        if ($l.Model -ne $null -and (Get-Served $l.Model) -ne $null) { continue }
+        if ($l.Later -or ($l.Model -ne $null -and (Get-Served $l.Model) -ne $null)) { continue }
+        if ($tookOld -and (Write-OldLeft $l)) { continue }
         Say-Warn "'$($l.Now['model'])' is in basalt_config.json but not on the disk; its entry is taken out. Pick the model again to download it."
     }
 }
+$adapters = @(Select-Adapters)      # install-lib.ps1
 foreach ($m in $script:ModelCatalog) {
     if ((Get-Served $m) -eq $null -and $served.Count -gt 0 -and (Test-PackSize (Join-Path $modelsDir $m.FileName) $m)) {
         Say-Ok "$($m.Alias) is in models\ but not served; to add it without a download: $(Get-InstallCommand "-Models $($m.Key)")"
@@ -452,7 +465,7 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
     } elseif (-not $picked) { $action = "wrong-size" }
     else {
         $srcFile = Find-SourcePack $m
-        if ($Source -and $srcFile -eq $null) { Say-Warn "$($m.FileName) is not in -Source '$Source'; it will be downloaded." }
+        if ($Source -and $srcFile -eq $null) { Say-Warn (Get-NoSourceText $m) }
         if ($srcFile -ne $null) {
             $noLink = if ($Link) { Get-NoLinkReason $srcFile $m.FileName }
             if ($noLink) { Say-Warn $noLink }
@@ -622,7 +635,7 @@ foreach ($item in $modelPlan) {
             if ($linkTable) { Say-Dry "link $table as well" }
             continue
         }
-        if (-not (Test-PackSize $srcFile $m)) { Stop-Install "$srcFile has $((Get-Item -LiteralPath $srcFile).Length) bytes, so it is not the $($m.FileName) this installer expects ($($m.Size) bytes)." }
+        if (-not (Test-PackSize $srcFile $m)) { Stop-Install "$srcFile has $((Get-Item -LiteralPath $srcFile).Length) bytes, so it is not the $($m.FileName) this installer expects ($($m.Size) bytes). Run the installer again by double-click: it leaves this file out and downloads the model." }
         New-Item -ItemType Directory -Force $modelsDir | Out-Null
         Move-OtherAside $dest
         if ($act -eq "link") {
@@ -639,8 +652,8 @@ foreach ($item in $modelPlan) {
             $tmp = $dest + ".copying"
             Say-Do ("copying {0}, please wait" -f (Format-GB (Get-Item -LiteralPath $srcFile).Length))
             Copy-Item -LiteralPath $srcFile -Destination $tmp -Force
-            if (-not (Confirm-Pack $tmp $dest $m "delete")) { exit 1 }
-        } elseif (-not (Confirm-Pack $dest $dest $m "unlink")) { exit 1 }
+            if (-not (Confirm-Pack $tmp $dest $m "delete")) { Stop-RefusedPack $srcFile }
+        } elseif (-not (Confirm-Pack $dest $dest $m "unlink")) { Stop-RefusedPack $srcFile }
         if ($linkTable -and $act -eq "link") {
             try { New-HardLink ($dest + ".ngram") $table; Say-Ok "hard-linked its table copy too (saves 11.5 GB and writing it at the first start)" }
             catch { Say-Warn "the table copy $table could not be linked ($($_.Exception.Message)); the first start writes a new one" }
@@ -732,7 +745,7 @@ Write-Host "Step 5: configuration (basalt_config.json & DeskDive)" -ForegroundCo
 
 $finalCfg = $null
 if ($served.Count -eq 0) {
-    Say-Ok $(if (Test-Path -LiteralPath $cfgPath) { "no model is installed, so basalt_config.json stays as it is" } else { "no model is installed yet, so there is no basalt_config.json; the installer writes it with the first model" })
+    Say-Ok $(if (Test-Path -LiteralPath $cfgPath) { "no model is installed, so basalt_config.json stays as it is" } else { "no model is installed yet, so there is no basalt_config.json; the installer writes it with the first model$(if ($tookOld) { ", and your settings from $oldFolder come along then" })" })
 } else {
     if ($homeItem -ne $null -and $served.IndexOf($homeItem) -ne 0) { $served.Remove($homeItem); $served.Insert(0, $homeItem) }      # clients that take the first model get this one
     $newEntries = New-Object System.Collections.ArrayList; $entries = New-Object System.Collections.ArrayList
@@ -753,6 +766,7 @@ if ($served.Count -eq 0) {
         elseif ($now -ne $null -and (Resolve-ModelPath ([string]$now["model"])) -ine $own) { $forced += "model" }      # was there; it is in models\ now
         [void]$entries.Add((Merge-Settings $now (Get-GeneratedEntry $s.Model) $new $forced $held))
     }
+    foreach ($a in $adapters) { [void]$entries.Add($a) }      # as they are
     $homeName = [string]$entries[0]["alias"]; if (-not $homeName) { $homeName = ([string]$entries[0]["model"] -split '[\\/]')[-1] }
 
     $newEngine = [ordered]@{
@@ -786,9 +800,9 @@ if ($served.Count -eq 0) {
     Show-ShareSettings
     $newText = (ConvertTo-PlainJson $finalCfg) + "`r`n"
     $nowText = $onDiskText + "`r`n"
-    $what = "{0} model(s){1}" -f $entries.Count, $(if ($entries.Count -gt 1) { ", home model $homeName" } else { ": $homeName" })
+    $what = "{0} model(s){1}{2}" -f $served.Count, $(if ($served.Count -gt 1) { ", home model $homeName" } else { ": $homeName" }), $(if ($adapters.Count -gt 0) { ", $($adapters.Count) adapter(s)" })
     if ($newText -ceq $nowText) { Say-Ok "already right: basalt_config.json ($what)" }
-    elseif ($DryRun) { Say-Dry "write basalt_config.json ($what), keeping the present one as a .bak file and what you changed in it" }
+    elseif ($DryRun) { Say-Dry "write basalt_config.json ($what)$(if ($current -ne $null) { ", with what you changed in it" })$(if (Test-Path -LiteralPath $cfgPath) { "; the present file is kept as a .bak file" })" }
     else {
         $kept = if (Test-Path -LiteralPath $cfgPath) { "; the file before it is $(Backup-File $cfgPath)" } else { "" }
         [IO.File]::WriteAllText($cfgPath, $newText)
@@ -800,6 +814,8 @@ if ($served.Count -eq 0) {
         [IO.File]::WriteAllText($generatedPath, (ConvertTo-PlainJson $record) + "`r`n")
     }
 }
+
+Copy-OldDeskDive      # install-old.ps1
 
 # deskdive.toml: written once; afterwards only the settings that follow from the config or this run's switches change.
 $deskDiveName = ""
@@ -870,6 +886,9 @@ if (-not $DryRun) {
         diskCacheAutoModels = @(Get-CacheModels).Count
         models              = $keys
         choices             = $choices
+        settingsFrom        = (Get-SettingsFrom)
+        oldFolder           = (Get-NotedFolder)
+        oldSettings         = $script:oldAnswer      # $null: not asked
         installedAt         = (Get-Date).ToString("s")
     }
     [IO.File]::WriteAllText($script:StateFile, (ConvertTo-PlainJson $record) + "`r`n")
@@ -914,9 +933,10 @@ if ($finalCfg -ne $null) {
     Write-Host "Model names to put in the `"model`" field of an API request (spell them exactly like this):"
     foreach ($e in $finalCfg.models) {
         $n = if ($e["alias"]) { [string]$e["alias"] } else { ([string]$e["model"] -split '[\\/]')[-1] }
-        Write-Host ("  {0}{1}" -f $n, $(if ($finalCfg.models.Count -gt 1 -and $n -ceq [string]$finalCfg.server["home-model"]) { "   (home model: also answers a request with another name, or with none)" } else { "" }))
+        Write-Host ("  {0}{1}" -f $n, $(if ($finalCfg.models.Count -gt 1 -and $adapters.Count -eq 0 -and $n -ceq [string]$finalCfg.server["home-model"]) { "   (home model: also answers a request with another name, or with none)" } else { "" }))
     }
     if ($finalCfg.models.Count -eq 1) { Write-Host "  (with one model installed it answers whatever name is sent)" }
+    if ($adapters.Count -gt 0) { Write-Host "  (with an adapter in basalt_config.json a request has to name one of them)" }
     Write-IdleNote $finalCfg
 } else {
     Write-Host "No model is installed yet: run the installer again and pick one before you start Emerald."

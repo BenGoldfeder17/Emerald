@@ -42,6 +42,16 @@ function Get-ServedName($Item) {     # what clients call it
     if ($Item.Model -ne $null) { return $Item.Model.Alias }
     return ($Item.Path -split '[\\/]')[-1]
 }
+# An entry with "base" instead of "model" is an adapter on another entry's model: it has no pack, and is nobody's but the user's.
+function Test-AdapterEntry($Entry) { return [bool]($Entry["base"] -and -not $Entry["model"]) }
+# Those of $adapters whose model is served, by the name they give it; the others go with it.
+function Select-Adapters {
+    foreach ($a in $adapters) {
+        if (@($served | Where-Object { (Get-ServedName $_) -ceq [string]$a.Now["base"] }).Count -gt 0) { $a.Now; continue }
+        if ($a.Later -or $served.Count -eq 0) { continue }
+        Say-Warn "'$($a.Now['alias'])' is an adapter on $($a.Now['base']), which is not served here, so its entry $(if ($tookOld) { "does not come along. It does when you bring that model from $oldFolder" } else { "is taken out" })."
+    }
+}
 # A model named on the command line or typed: catalog key, number, name or file, or the name a config entry has.
 function Find-Served([string]$Token) {
     foreach ($s in $served) { if ((Get-ServedName $s) -ieq $Token.Trim()) { return $s } }
@@ -51,8 +61,11 @@ function Find-Served([string]$Token) {
 }
 
 # ---------------------------------------------------------------- packs
-# The file of this model in -Source, or $null.
+$script:ownSource = $false      # nobody typed $Source in this run: install-old.ps1 found it, or install-resume.ps1 brought it back
+# The file of this model in -Source, or $null. A damaged one in a folder that nobody typed is left out, and is then in $sourceBad:
+# else it would be refused at every double-click, and the model could not be installed.
 function Find-SourcePack($Model) {
+    $script:sourceBad = ""
     if (-not $Source) { return $null }
     if ($script:sourceIndex -eq $null) {
         if (Test-Path -LiteralPath $Source -PathType Leaf) { $script:sourceIndex = @(Get-Item -LiteralPath $Source) }
@@ -64,8 +77,30 @@ function Find-SourcePack($Model) {
         }
     }
     $dest = Join-Path $modelsDir $Model.FileName
-    foreach ($f in $script:sourceIndex) { if ($f.Name -ieq $Model.FileName -and $f.FullName -ine $dest) { return $f.FullName } }
+    foreach ($f in $script:sourceIndex) {
+        if ($f.Name -ine $Model.FileName -or $f.FullName -ieq $dest) { continue }
+        if (-not $script:ownSource -or ((Test-PackSize $f.FullName $Model) -and -not (Test-RefusedPack $f.FullName))) { return $f.FullName }
+        $script:sourceBad = $f.FullName
+    }
     return $null
+}
+# Step 1's words for a model that is not taken from -Source.
+function Get-NoSourceText($Model) {
+    if ($script:sourceBad) { return "$($script:sourceBad) is damaged or another version of this model. It stays as it is, and the model is downloaded." }
+    return "$($Model.FileName) is not in $(if ($script:ownSource) { $Source } else { "-Source '$Source'" }); it will be downloaded."
+}
+# A pack whose SHA-256 was wrong is noted under its whole path beside the verified ones. A file that is another one by now is not it.
+function Test-RefusedPack([string]$File) {
+    $rec = (Get-VerifiedStore)[$File]
+    if ($rec -eq $null -or [string]$rec.check -ne "refused") { return $false }
+    $it = Get-Item -LiteralPath $File
+    return ([int64]$rec.size -eq [int64]$it.Length -and [string]$rec.mtimeUtc -eq $it.LastWriteTimeUtc.ToString("o"))
+}
+function Stop-RefusedPack([string]$File) {
+    $it = Get-Item -LiteralPath $File; $store = Get-VerifiedStore
+    $store[$it.FullName] = [ordered]@{ size = [int64]$it.Length; mtimeUtc = $it.LastWriteTimeUtc.ToString("o"); sha256 = ""; check = "refused" }
+    [IO.File]::WriteAllText($script:VerifiedFile, ($store | ConvertTo-Json -Depth 4))
+    Stop-Install "$File cannot be used. Run the installer again by double-click: it leaves this file out and downloads the model."
 }
 
 # A pack counts as installed only after this. $Path is the file to look at, $Dest its place in models\; a file that has

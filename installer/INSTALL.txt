@@ -143,22 +143,39 @@ To add a model: run the installer again. Installed models stay, and so does what
 you changed in basalt_config.json and deskdive.toml: the installer changes only
 settings you did not touch, and keeps the file it replaces as <name>.bak-<time>.
 To update: stop Emerald first (close its window, or click "Stop Emerald"). Then do one
-of these:
- - Into a new folder: unzip the new version there. Your settings are in the old folder
-   and do not come along by themselves: copy basalt_config.json, and deskdive.toml if
-   there is one, from the old folder into the new one. Only then run the installer,
-   with -Source and -Link (below) to bring your models along.
-   Without the copied file the installer does not know what you chose in the old
-   folder: then answer y at "Change them?" under "Advanced settings" and choose the
-   1M context, image input for Muse or Mistral 5, video, the size of the conversation
-   cache and the idle time again. Without that a chat of more than 262,144 tokens no
-   longer fits.
- - Over the old folder: unzip the new version over it and run the installer: it puts
-   your models back into the configuration. Unzipping replaces basalt_config.json. If
-   you changed it by hand, copy it to another place first, and put your copy back
-   before you run the installer. After it, the settings that are new in this version
-   would count as taken out by you: if the installer has already run, leave the copy
-   where it is and make your changes again in the new file.
+of these. Either way your settings stay: what you changed in basalt_config.json, by hand
+or on Emerald's page, what you chose in the installer, and deskdive.toml. What you never
+changed gets the values of the new version.
+ - Into a new folder: unzip the new version there and run its installer. It finds the old
+   one through the Start Menu and asks "Take your settings from ...?". Enter takes them;
+   at the list of models Enter then takes the models of the old folder. They are linked,
+   which takes no more space, or copied when the new folder is on another drive.
+   If you renamed or moved the old folder first, for example to unzip the new version in
+   its place, the installer cannot find it: it says so, and you have to name the folder.
+   To name the old folder yourself, run this in Terminal in the new folder (with
+   -NonInteractive the installer needs it, and then takes the settings without asking):
+      powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Source "C:\Old\models" -Link
+   If the new folder is installed already, with other settings, the same command asks
+   whether the old ones are to take their place (Enter: no). With -NonInteractive they do not.
+   Nothing in the old folder is changed. Files you keep in it yourself, such as a model of
+   your own or a folder for pictures, stay there: the installer names them, and you move
+   them before you delete the folder.
+ - Over the old folder: unzip the new version over it and run the installer. The download
+   has no basalt_config.json, so yours stays.
+ - From 1.0.0 or 1.1.0 into a new folder: these versions kept no record of what was yours,
+   so the settings do not come along by themselves. If you changed basalt_config.json,
+   copy it into the new folder before you run the installer; every setting in it then
+   counts as yours. If you did not, there is nothing to do.
+ - Back to an older version: start it from its own folder, where nothing was changed. If
+   you unzip 1.3.1 or older over a folder instead, it replaces basalt_config.json, so
+   copy that file to another place first.
+ - From 1.2.0: an idle model stayed loaded there. The installer asks once whether it is to
+   be unloaded after a pause (see above); with -NonInteractive it stays as it was.
+A setting that the new version no longer has is named and left out. An old
+basalt_config.json that cannot be read does not stop the update: the installer says so
+and starts with new settings. To start with new settings on purpose, answer n, or add
+-ResetConfig. The models of the old folder are linked all the same when you choose them.
+A damaged model file there is left as it is, and that model is downloaded.
 After an update into a new folder the Start Menu belongs to the new version. If the
 old one started with Windows, the new one does so now, and the installer says so. As
 long as the new one has no model, or a check of it fails, Windows goes on starting the
@@ -228,10 +245,12 @@ Power-user options. In a command prompt or PowerShell in the unzipped folder, fo
    -NonInteractive             no questions
    -Source D:\packs -Link      take .basalt packs from a folder, searched five levels deep (-Link hard-links them,
                                and Qwen4's table copy, when they are on the same drive as models\
-                               and it is formatted as NTFS or ReFS; otherwise they are copied)
+                               and it is formatted as NTFS or ReFS; otherwise they are copied). From the
+                               models folder of an older Emerald its settings come along (see "To update")
    -DryRun                     show what would happen, change nothing
    -SkipModel                  repair everything but the packs; adds no model
-   -ResetConfig                write basalt_config.json anew, without your changes (kept as a .bak file)
+   -ResetConfig                write basalt_config.json anew, without your changes (kept as a .bak file) and without
+                               the settings of an old folder
    -Verify                     hash the model packs again
    -ForceDownloadUv            build the Python environment with the installer's own uv (0.13.8), not the one on PATH
    -Autostart                  start Emerald when you sign in to Windows (how to end that: "To stop Emerald from starting
@@ -269,9 +288,8 @@ the controls: it loads, unloads, pauses and clears. To let other devices do that
 change it in the browser on this laptop as well: the cogwheel at the top of Emerald's page.
 Use "0.0.0.0" and not the laptop's own network address: with that, Emerald does not answer at
 localhost, and this laptop counts as another device too.
-An update adds the line, switched off, to a file that does not have it. It keeps a true of
-yours when your basalt_config.json is still there, or was copied back, before the installer
-runs (see "To update").
+An update adds the line, switched off, to a file that does not have it, and keeps a true
+of yours.
 If you go back to 1.3.0 or older and use this version's basalt_config.json there, take the
 line "network-control" out first. When it is the last line of its block, take out the comma
 at the end of the line above it too. A version that does not know the setting does not start,
