@@ -329,6 +329,18 @@ void run(const std::string& pack, const char* kv, bool drafter, bool split, bool
     check(restore(s, state, at), "the wrapped state goes back" + at_kv);
     check(save(s, at) == state, "saved again it has the same bytes" + at_kv);
     check(greedy(s, lead.back(), at, 24) == first, "the same greedy tokens after restoring the wrapped rings" + at_kv);
+    // The drafter's rings are not in the saved state, but they are still on the card when a session goes back in place: the
+    // block after the saved point is drafted from the same rows as before.
+    const auto drafts = [&] {
+        int32_t got[32] = {};
+        float chance[32] = {};
+        int n = 0;
+        need(s.draft_begin(lead.back(), at, 15), "draft_begin after a restore");
+        need(s.draft_end(got, chance, 15, n, {}), "draft_end after a restore");
+        if (n > 0) check(std::equal(got, got + 32, ids) && std::equal(chance, chance + 32, conf), "the same drafts as before" + at_kv);
+        return n;
+    };
+    if (drafter) check(restore(s, state, at) && drafts() == 15, "a session that goes back in place drafts at once" + at_kv);
     // the 13 global layers' cells parked and put back: their bytes are the format's cells, and the tokens do not change
     std::vector<core::ConversationKv> cells;
     need(s.save_cells(cells, at), "save_cells");
@@ -337,6 +349,7 @@ void run(const std::string& pack, const char* kv, bool drafter, bool split, bool
     check(cells.size() == 13 && cells[0].k.size() == (size_t) at * cell && cells[0].v.size() == (size_t) at * cell,
           "a parked conversation holds " + std::to_string(cell) + " bytes a position and layer" + at_kv);
     need(s.restore_cells(cells, at), "restore_cells");
+    if (drafter) check(restore(s, state, at) && drafts() == 0, "cells put back from RAM bring no context for the drafter" + at_kv);
     check(restore(s, state, at) && greedy(s, lead.back(), at, 24) == first,
           "the same greedy tokens after parking and restoring the global cells" + at_kv);
     const bool reusable = !split && kv_host_vmm && !kv_auto && name == "int8";

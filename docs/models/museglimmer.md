@@ -179,7 +179,8 @@ checkpoint (`--prompt-cache-tail N`, default 2, `0` = off), each with 2,048 or m
 with the same document and another question resumes from the deepest one it shares and reads only the rest. The prompt
 path cuts its chunks at multiples of 2,048 anyway, so a read that stops there runs the same arithmetic. The tail
 checkpoints take places in the checkpoint pool, which grows as they need it, and a slot keeps its two longest beside
-its root and latest turn ends while the chat goes on.
+its root and latest turn ends while the chat goes on. A checkpoint does not hold the drafter's rings: a chat that goes on
+in its own slot still has them there, one that comes back from RAM or disk drafts from the rows it reads from then on.
 
 ## Drafter
 
@@ -190,10 +191,9 @@ so greedy output is the target's token for token. With one slot and the NVFP4 pa
 `--spec 16` can check up to 32 rows of repeated text or up to 64 rows of a series in one pass. This works on a
 single card and on a two-card split when both cards have room for the wider windows at the same layer cut.
 These copies stay within the KV pages a regular 16-row block would need on each card. On a split, a partial series
-leaves the choice between a repeated passage and the neural drafts to the usual policy.
-When a whole series window matches and the series fills
-another window, the engine skips the intervening DFlash pass. The target checks every proposal. Sampling and
-grammars keep the regular window.
+leaves the choice between a repeated passage and the neural drafts to the usual policy. When a whole series window
+matches and the series fills another window, the engine skips the intervening DFlash pass. The target checks every
+proposal. Sampling and grammars keep the regular window.
 
 ### Wide windows for a request running alone (Emerald)
 
