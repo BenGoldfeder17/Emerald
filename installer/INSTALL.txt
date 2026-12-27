@@ -166,8 +166,11 @@ changed gets the values of the new version.
    so the settings do not come along by themselves. If you changed basalt_config.json,
    copy it into the new folder before you run the installer; every setting in it then
    counts as yours. If you did not, there is nothing to do.
- - Back to an older version: start it from its own folder, where nothing was changed. If
-   you unzip 1.3.1 or older over a folder instead, it replaces basalt_config.json, so
+ - Back to an older version: stop Emerald and run the installer in the old folder again.
+   Nothing was changed there, and "Start Emerald" is the old version's again. If Emerald
+   starts with Windows, run it there from Terminal instead:
+      powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -Autostart
+   If you unzip 1.3.1 or older over a folder instead, it replaces basalt_config.json, so
    copy that file to another place first.
  - From 1.2.0: an idle model stayed loaded there. The installer asks once whether it is to
    be unloaded after a pause (see above); with -NonInteractive it stays as it was.
