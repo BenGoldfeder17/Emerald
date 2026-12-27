@@ -26,7 +26,8 @@ The folder's name does not go into the pack. From the revision the installer dow
   and 6 NoPE GQA attention (`*`, layers 5, 12, 19, 26, 33, 42); hidden size 2,688, vocab 131,072, RMSNorm `eps = 1e-5`.
 - **Mamba-2:** 64 heads × 64 head dim (`d_inner = 4,096`), 8 groups, `d_state = 128`, causal depthwise `conv1d` (`kernel = 4`)
   with bias + SiLU, register-resident FP32 SSM scan (bit-exact across decode, batch windows, rollback and prefill), and gated
-  group RMSNorm (`norm_before_gate = False`, `group_size = 512`).
+  group RMSNorm (`norm_before_gate = False`, `group_size = 512`). A prompt's chunks of up to 2,048 rows have a scan kernel of their
+  own (`mamba2_scan_rows`): the same sums in the same order, so the same bits, in a third of the time.
 - **MoE:** Sigmoid top-6 of 128 routed experts with `e_score_correction_bias` and `routed_scaling_factor = 2.5` (gateless
   uncapped `relu2`), plus 1 shared `relu2` expert (`intermediate_size = 3,712`).
 - **Attention:** 32 query heads, 2 KV heads, `head_dim = 128`, NoPE (no rotary embeddings, no Q/K norm), scale `1 / sqrt(128)`.

@@ -1,7 +1,7 @@
 // tests/models/nemotronh/kernels_parity.cpp - GPU parity suite for Nemotron-H (Cascade-3) kernels against exact FP64
 // CPU references: Mamba-2 conv1d+SiLU+commit, FP32 register-resident SSM scan (step-by-step == window == rollback ==
-// prefill == batched segments), gated group RMSNorm (norm_before_gate=false), NoPE GQA attention (FP16/INT8/FP8 KV,
-// decode vs prompt vs FP64 ref), glue kernels, and uncapped gateless relu2 NVFP4 experts at E=2688, Fe=1920 (GPU decode
+// prefill == batched segments, and the prompt chunks' own kernel), gated group RMSNorm (norm_before_gate=false), NoPE GQA
+// attention (FP16/INT8/FP8 KV, decode vs prompt vs FP64 ref), glue kernels, and uncapped gateless relu2 NVFP4 experts at E=2688, Fe=1920 (GPU decode
 // vs GPU prefill vs CPU fallback vs FP64 ref).
 #include "basalt/models/nemotronh/kernels.hpp"
 
@@ -9,6 +9,7 @@
 #include "basalt/kernels/dense_ops.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/kernels/pdl.hpp"
 #include "basalt/prefill/moe_fp4.hpp"
 
 #include <cuda_bf16.h>
@@ -17,6 +18,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -278,6 +280,81 @@ void test_mamba2() {
                     (void*) d_ri0, (void*) d_rc0, (void*) d_rd0, (void*) d_ri1, (void*) d_rc1, (void*) d_rd1,
                     (void*) d_segs, (void*) d_nw, (void*) d_gn, (void*) d_act})
         cudaFree(p);
+}
+
+// The prompt path's scan against the one every other path uses: chunk after chunk in place, as a prompt is read, against one
+// pass over all rows. Outputs, the state left and the rows behind a chunk, bit for bit, from a state that is not zero.
+void scan_rows_against_scan(const MambaShape& s, const std::vector<int>& chunks, bool pdl, const std::string& what) {
+    constexpr int guard = 5;   // rows behind a chunk that must stay as they are
+    int total = 0, most = 0;
+    for (const int c : chunks) total += c, most = std::max(most, c);
+    const size_t cd = (size_t) s.conv_dim(), di = (size_t) s.d_inner(), nh = (size_t) s.n_heads, ss = s.ssm_floats();
+    std::mt19937 rng(47);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    const auto random = [&](size_t n, float mean, float dev) {
+        std::vector<float> v(n);
+        for (float& x : v) x = mean + dev * nd(rng);
+        return v;
+    };
+    std::vector<float> xbc = random((size_t) total * cd, 0.0f, 1.5f), dt = random((size_t) total * nh, -2.0f, 3.0f), a(nh);
+    for (float& v : a) v = -std::exp(nd(rng));
+    for (int r = 0; r < total; ++r) {
+        if (r % 13 == 5) std::fill_n(xbc.begin() + (std::ptrdiff_t) ((size_t) r * cd), cd, r & 1 ? 0.0f : -0.0f);
+        if (r % 29 == 3) dt[(size_t) r * nh + (size_t) r % nh] = 40.0f;   // softplus's straight part
+    }
+    float *d_x = dalloc<float>(xbc.size()), *d_dt = dalloc<float>(dt.size()), *d_a = dalloc<float>(nh), *d_db = dalloc<float>(nh),
+          *d_d = dalloc<float>(nh), *d_s0 = dalloc<float>(ss), *d_sa = dalloc<float>(ss), *d_sb = dalloc<float>(ss),
+          *d_ya = dalloc<float>((size_t) total * di), *d_yb = dalloc<float>((size_t) (total + guard) * di),
+          *d_steps = dalloc<float>((size_t) (most + 1) * nh * 2);
+    h2d(d_x, xbc); h2d(d_dt, dt); h2d(d_a, a); h2d(d_db, random(nh, -1.0f, 0.5f)); h2d(d_d, random(nh, 1.0f, 0.3f));
+    h2d(d_s0, random(ss, 0.0f, 2.0f));
+
+    mamba2_scan(d_x, d_dt, d_a, d_db, d_d, d_s0, d_sa, total, s, d_ya, nullptr);
+    cudaMemcpy(d_sb, d_s0, ss * 4, cudaMemcpyDeviceToDevice);
+    cudaMemset(d_yb, 0x7b, (size_t) (total + guard) * di * 4);
+    cudaMemset(d_steps, 0x7b, (size_t) (most + 1) * nh * 8);
+    cudaDeviceSynchronize();
+    const std::vector<uint32_t> want = d2h((const uint32_t*) d_ya, (size_t) total * di);
+    std::string bad;
+    size_t at = 0;
+    for (const int rows : chunks) {
+        {
+            bk::PdlScope scope(pdl, true);
+            mamba2_scan_rows(d_x + at * cd, d_dt + at * nh, d_a, d_db, d_d, d_sb, d_sb, rows, s, d_steps, d_yb + at * di, nullptr);
+        }
+        cudaDeviceSynchronize();
+        const std::vector<uint32_t> got = d2h((const uint32_t*) (d_yb + at * di), (size_t) (rows + guard) * di);
+        size_t rows_off = 0, spilt = 0;
+        for (size_t r = 0; r < (size_t) rows; ++r) rows_off += std::memcmp(&got[r * di], &want[(at + r) * di], di * 4) != 0;
+        for (size_t i = (size_t) rows * di; i < got.size(); ++i) spilt += got[i] != 0x7b7b7b7bu;
+        if (rows_off + spilt)
+            bad += " [" + std::to_string(rows) + " rows at " + std::to_string(at) + ": " + std::to_string(rows_off) + " differ, " +
+                   std::to_string(spilt) + " written behind them]";
+        at += (size_t) rows;
+    }
+    const std::vector<uint32_t> tail = d2h((const uint32_t*) d_steps + (size_t) most * nh * 2, nh * 2);
+    if (std::any_of(tail.begin(), tail.end(), [](uint32_t v) { return v != 0x7b7b7b7bu; })) bad += " [steps written past the chunk]";
+    const std::vector<float> sa = d2h(d_sa, ss), sb = d2h(d_sb, ss), ya = d2h(d_ya, (size_t) total * di);
+    if (std::memcmp(sa.data(), sb.data(), ss * 4) != 0) bad += " [the state left differs]";
+    const auto finite = [](const std::vector<float>& v) { return std::all_of(v.begin(), v.end(), [](float x) { return std::isfinite(x); }); };
+    if (!finite(sa) || !finite(ya)) bad += " [the reference is not finite]";
+    check(bad.empty(), "mamba2_scan_rows " + what + ", " + std::to_string(chunks.size()) + " chunks over " + std::to_string(total) +
+                           " rows BIT-EXACT vs one mamba2_scan" + bad);
+    for (float* p : {d_x, d_dt, d_a, d_db, d_d, d_s0, d_sa, d_sb, d_ya, d_yb, d_steps}) cudaFree(p);
+}
+
+void test_mamba2_rows() {
+    const std::vector<int> chunks = {1, 7, 8, 9, 2048, 15, 16, 17, 2, 255, 256, 257, 3, 2047, 4, 5, 31, 33, 98};
+    const MambaShape cascade;
+    scan_rows_against_scan(cascade, chunks, false, "64x64x128");
+    scan_rows_against_scan(cascade, {chunks.rbegin(), chunks.rend()}, true, "64x64x128 backwards, early launches");
+    MambaShape s;
+    s.n_heads = 6; s.head_dim = 48; s.n_groups = 2;
+    scan_rows_against_scan(s, {2, 21, 8}, false, "6x48x128");
+    s.head_dim = 24;   // not in blocks of 16: the plain scan's
+    scan_rows_against_scan(s, {3, 9}, false, "6x24x128");
+    s.head_dim = 64; s.d_state = 64;
+    scan_rows_against_scan(s, {3, 9}, false, "6x64x64");
 }
 
 // ---- 2. NoPE GQA Attention (FP16 / INT8 / FP8 KV, decode vs prompt vs FP64 ref) ---------------------------------------
@@ -689,6 +766,7 @@ int main() {
         return 77;
     }
     test_mamba2();
+    test_mamba2_rows();
     test_attention();
     test_nvfp4_relu2_experts();
     test_glue();

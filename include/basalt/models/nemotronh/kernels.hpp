@@ -60,6 +60,12 @@ void mamba2_conv_commit(const float* in, int64_t ld_in, int64_t in_stride, float
 void mamba2_scan(const float* xbc, const float* dt_raw, const float* A, const float* dt_bias, const float* D,
                  const float* ssm_in, float* ssm_out, int rows, const MambaShape& s, float* out, void* stream);
 
+/// mamba2_scan for the many rows of a prompt chunk: the same bits, less work a row. `steps` is scratch of [rows][n_heads][2]
+/// floats, `out` is always written.
+void mamba2_scan_rows(const float* xbc, const float* dt_raw, const float* A, const float* dt_bias, const float* D,
+                      const float* ssm_in, float* ssm_out, int rows, const MambaShape& s, float* steps, float* out,
+                      void* stream);
+
 /// Gated group RMSNorm with norm_before_gate = false: u = y * silu(gate), then RMSNorm per group of s.group_size() with
 /// `eps`, multiplied by `w` [d_inner]. `gate` has row stride `ld_gate`. Writes FP32 `out` and/or wgemm BF16 `act`.
 void mamba2_gated_group_rmsnorm(const float* y, const float* gate, int64_t ld_gate, const float* w, float eps,

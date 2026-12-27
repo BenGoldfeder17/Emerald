@@ -52,6 +52,7 @@ void PromptPath::layout(Carve& c, const Geometry& g) {
     if (g.n_mamba > 0) {
         xbc_ = c.take<float>(C * m_cd);
         dt_ = c.take<float>(C * (size_t) g.mamba.n_heads);
+        steps_ = c.take<float>(2 * C * (size_t) g.mamba.n_heads);
     }
     const size_t y_w = std::max<size_t>({m_di, qd, 1});
     mamba_y_ = c.take<float>(C * y_w);
@@ -245,7 +246,7 @@ void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std:
             float* ss = ssm_state + (size_t) mi * ms.ssm_floats();
             mamba2_conv_silu(proj_, ms.in_cols(), ms.d_inner(), w.conv_w, w.conv_b, cs, rows, ms, xbc_, nullptr, st);
             mamba2_conv_commit(proj_ + ms.d_inner(), ms.in_cols(), 0, cs, 1, rows, ms, st);
-            mamba2_scan(xbc_, dt_, w.ssm_a, w.dt_bias, w.ssm_d, ss, ss, rows, ms, mamba_y_, st);
+            mamba2_scan_rows(xbc_, dt_, w.ssm_a, w.dt_bias, w.ssm_d, ss, ss, rows, ms, steps_, mamba_y_, st);
             mamba2_gated_group_rmsnorm(mamba_y_, proj_, ms.in_cols(), w.ssm_norm, eps, rows, ms, mamba_y_, nullptr, st);
             fp8::quantize(mamba_y_, rows, ms.d_inner(), ms.d_inner(), act_, st);
             fp8::gemm(w.mamba_out.w, E, ms.d_inner(), w.mamba_out.scale, act_, rows, x_, E, fp8::Epilogue::Add, st);

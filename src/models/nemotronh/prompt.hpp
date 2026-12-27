@@ -49,6 +49,7 @@ private:
     float *xbc_ = nullptr;           // Mamba-2 conv output [C][conv_dim]
     float *mamba_y_ = nullptr;       // Mamba-2 scan output [C][d_inner] / Attn out [C][qd]
     float *dt_ = nullptr;            // Mamba-2 dt_raw [C][n_heads]
+    float *steps_ = nullptr;         // Mamba-2 scan's steps [C][n_heads][2]
     float *k_ = nullptr, *v_ = nullptr;
     void* act_ = nullptr;            // FP8 activations
 

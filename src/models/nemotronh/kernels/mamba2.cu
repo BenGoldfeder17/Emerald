@@ -243,6 +243,108 @@ __global__ void __launch_bounds__(DS < 32 ? 32 : DS) mamba2_scan_segs_kernel(
                          out ? out + (size_t) sg.row0 * d_inner : nullptr);
 }
 
+// ---- The scan over a prompt chunk's rows ------------------------------------------------------------------------------
+// The same sums in the same order as mamba2_scan_body, so the same bits, with less work a row.
+
+// Each (row, head)'s step (dt, exp(dt A)) once, where the scan body works it out in every warp
+__global__ void __launch_bounds__(kThreads) mamba2_steps_kernel(
+    const float* __restrict__ dt_raw, const float* __restrict__ A, const float* __restrict__ dt_bias, int rows, int n_heads,
+    float2* __restrict__ steps) {
+    bk::pdl_wait();
+    bk::pdl_launch_dependents();
+    const int i = blockIdx.x * kThreads + threadIdx.x;
+    if (i >= rows * n_heads) return;
+    const int h = i % n_heads;
+    const float dt = softplus(dt_raw[i] + dt_bias[h]);
+    steps[i] = make_float2(dt, expf(dt * A[h]));
+}
+
+// mamba2_scan_body for d_state 128 over 16 values of p a block.  Its sum of a (row, p) over n is a butterfly over the warp's
+// lanes (16, 8, 4, 2, 1 apart), then the four warps in order.  There every lane adds up every p; here the lanes share the p out
+// as they go (a lane keeps half of its values at a step and takes the other lane's part of them), which adds the same pairs:
+// 16 shuffles for 16 sums instead of 80.  Register k of a lane holds p = k ^ perm, so that what it sends is always the upper
+// half.  A row's inputs are asked for while the row before is computed, and four rows share a barrier.  The launch bound of six
+// blocks keeps the registers of a block low enough: 2,048 rows in 1.8 ms on the N1X, 2.0 without it, mamba2_scan 5.7.
+constexpr int kScanP = 16, kScanRows = 4;
+
+struct ScanRow {
+    float2 x[kScanP / 2];
+    float b, c;
+    float2 step;
+};
+
+__global__ void __launch_bounds__(128, 6) mamba2_scan_rows_kernel(
+    const float* __restrict__ xbc, const float2* __restrict__ steps, const float* __restrict__ D, const float* ssm_in,
+    float* ssm_out, int rows, int n_heads, int head_dim, int n_groups, float* __restrict__ out) {
+    bk::pdl_wait();
+    bk::pdl_launch_dependents();
+    constexpr int DS = 128;
+    __shared__ alignas(16) float part[2][kScanRows][kScanP][4];   // [batch & 1][row][p][warp]
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+    const int h = blockIdx.y, p0 = blockIdx.x * kScanP, g = h / (n_heads / n_groups);
+    const int d_inner = n_heads * head_dim, gs = n_groups * DS, conv_dim = d_inner + 2 * gs;
+    const int perm = ((lane >> 4) & 1) * 8 + ((lane >> 3) & 1) * 4 + ((lane >> 2) & 1) * 2;
+    const bool odd = (lane >> 1) & 1;                  // the last split: which of a pair this lane keeps
+    const int my_p = perm + odd, my_row = (lane & 1) + 2 * (warp & 1);
+    const bool writes = warp < 2;                      // 64 threads write a batch's 4 x 16 outputs
+    const float dh = D[h];
+    const float* xh = xbc + (size_t) h * head_dim + p0;
+    const float* bh = xbc + d_inner + (size_t) g * DS + tid;
+    float* oh = out + (size_t) h * head_dim + p0 + my_p;
+
+    float s[kScanP];
+#pragma unroll
+    for (int k = 0; k < kScanP; ++k) s[k] = ssm_in[((size_t) h * head_dim + p0 + (k ^ perm)) * DS + tid];
+
+    const auto load = [&](int r) {
+        ScanRow in;
+        const size_t at = (size_t) r * conv_dim;
+        in.step = steps[(size_t) r * n_heads + h];
+        in.b = bh[at];
+        in.c = bh[at + gs];
+#pragma unroll
+        for (int m = 0; m < kScanP / 2; ++m) in.x[m] = *reinterpret_cast<const float2*>(xh + at + ((2 * m) ^ perm));
+        return in;
+    };
+    ScanRow next = load(0);
+    float my_x = 0.0f;
+    int buf = 0;
+    for (int r = 0; r < rows; ++r) {
+        const ScanRow in = next;
+        if (r + 1 < rows) next = load(r + 1);
+        const float dt = in.step.x, dA = in.step.y;
+        float y[kScanP];
+#pragma unroll
+        for (int k = 0; k < kScanP; ++k) {
+            const float dtx = dt * ((k & 1) ? in.x[k >> 1].y : in.x[k >> 1].x);
+            s[k] = fmaf(dtx, in.b, s[k] * dA);
+            y[k] = __fmul_rn(s[k], in.c);
+        }
+#pragma unroll
+        for (int k = 0; k < 8; ++k) y[k] = __fadd_rn(y[k], __shfl_xor_sync(0xffffffffu, y[k + 8], 16));
+#pragma unroll
+        for (int k = 0; k < 4; ++k) y[k] = __fadd_rn(y[k], __shfl_xor_sync(0xffffffffu, y[k + 4], 8));
+#pragma unroll
+        for (int k = 0; k < 2; ++k) y[k] = __fadd_rn(y[k], __shfl_xor_sync(0xffffffffu, y[k + 2], 4));
+        float v = __fadd_rn(odd ? y[1] : y[0], __shfl_xor_sync(0xffffffffu, odd ? y[0] : y[1], 2));
+        v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, 1));
+        const int rb = r % kScanRows;
+        if ((lane & 1) == (rb & 1)) part[buf][rb][my_p][warp] = v;
+        if (rb == my_row) my_x = odd ? in.x[0].y : in.x[0].x;
+        if (rb == kScanRows - 1 || r == rows - 1) {
+            __syncthreads();   // the batch's parts are there, and the batch's before are read
+            if (writes && my_row <= rb) {
+                const float4 q = *reinterpret_cast<const float4*>(part[buf][my_row][my_p]);
+                const float sum = __fadd_rn(__fadd_rn(__fadd_rn(__fadd_rn(0.0f, q.x), q.y), q.z), q.w);
+                oh[(size_t) (r - rb + my_row) * d_inner] = sum + dh * my_x;
+            }
+            buf ^= 1;
+        }
+    }
+#pragma unroll
+    for (int k = 0; k < kScanP; ++k) ssm_out[((size_t) h * head_dim + p0 + (k ^ perm)) * DS + tid] = s[k];
+}
+
 // ---- Gated Group RMSNorm (norm_before_gate = false) -------------------------------------------------------------------
 
 __global__ void __launch_bounds__(kThreads) mamba2_gated_group_rmsnorm_kernel(
@@ -334,6 +436,22 @@ void mamba2_scan(const float* xbc, const float* dt_raw, const float* A, const fl
         case 128: bk::launch_pdl(mamba2_scan_kernel<128>, grid, dim3(128), 0, st, xbc, dt_raw, A, dt_bias, D, ssm_in, ssm_out, rows, s.n_heads, s.head_dim, s.n_groups, out); break;
     }
     check("mamba2_scan");
+}
+
+void mamba2_scan_rows(const float* xbc, const float* dt_raw, const float* A, const float* dt_bias, const float* D,
+                      const float* ssm_in, float* ssm_out, int rows, const MambaShape& s, float* steps, float* out,
+                      void* stream) {
+    if (s.d_state != 128 || s.head_dim % kScanP != 0)
+        return mamba2_scan(xbc, dt_raw, A, dt_bias, D, ssm_in, ssm_out, rows, s, out, stream);
+    if (rows <= 0) return;
+    check_shape(s);
+    const cudaStream_t st = (cudaStream_t) stream;
+    float2* const step = reinterpret_cast<float2*>(steps);
+    bk::launch_pdl(mamba2_steps_kernel, dim3((unsigned) ((rows * s.n_heads + kThreads - 1) / kThreads)), dim3(kThreads), 0, st,
+                   dt_raw, A, dt_bias, rows, s.n_heads, step);
+    bk::launch_pdl(mamba2_scan_rows_kernel, dim3((unsigned) (s.head_dim / kScanP), (unsigned) s.n_heads), dim3(128), 0, st,
+                   xbc, (const float2*) step, D, ssm_in, ssm_out, rows, s.n_heads, s.head_dim, s.n_groups, out);
+    check("mamba2_scan_rows");
 }
 
 void mamba2_gated_group_rmsnorm(const float* y, const float* gate, int64_t ld_gate, const float* w, float eps,
