@@ -27,10 +27,9 @@ ctest  window_gemm_two_gpu            needs two graphics cards
 ctest  batch_graph_memory_test  Windows pages GPU memory, so the card never runs out of it
 ctest  expert_tier_uma_test     the driver does not report the GPU's memory as shared with Windows
 
-# another run
-ctest  session_copy_parity  Mistral 5 alone copies cells this way, and it needs the laptop to itself: BASALT_SESSION_COPY_PACK
-
-# a model nobody ships
+# models that Emerald does not ship
+ctest  generate_prompt_test  wants Qwen3.8-Flash-Next; on Qwen4 `basalt generate` and serving part at close tokens
+ctest  session_copy_parity   no shipped model starts in it with room for the copy; session_copy_test checks the same in the engine
 ctest  museglimmer_stq_pack  needs a Muse Glimmer pack in the STQ format
 
 # pytest: the file and the reason it prints. Linux and other systems

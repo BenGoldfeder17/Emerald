@@ -277,6 +277,11 @@ if(Python3_Interpreter_FOUND)
                           --engine $<TARGET_FILE:basalt>
                           --model ${CMAKE_CURRENT_SOURCE_DIR}/models/Qwen3.8-FN-NVFP4.basalt)
   set_tests_properties(generate_prompt_test PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
+  # a conversation's start copied to another slot of the serving engine (BASALT_QWEN4_PACK)
+  basalt_gpu_test(NAME session_copy_test
+                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/session_copy_test.py
+                          --engine $<TARGET_FILE:basalt>)
+  set_tests_properties(session_copy_test PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
   endif()
   if(BASALT_MODEL_HY4FLASH)
   # a long prompt's last-row logits in one chunk and in chunks of one attention step each

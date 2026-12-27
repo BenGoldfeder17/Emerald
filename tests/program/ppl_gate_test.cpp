@@ -101,6 +101,16 @@ int main() {
         got.push_back(c);
     }
     CHECK(got.size() == 2);
+    if (got.size() != 2) {   // what is in the file, or that it is not there
+        std::error_code size_err;
+        const auto bytes = std::filesystem::file_size(out, size_err);
+        std::printf("%s: %s, %zu lines, error \"%s\"\n", out.c_str(),
+                    size_err ? size_err.message().c_str() : (std::to_string(bytes) + " bytes").c_str(), got.size(), err.c_str());
+        for (const auto& row : got) {
+            for (const auto& c : row) std::printf("[%s]", c.c_str());
+            std::printf("\n");
+        }
+    }
     if (got.size() == 2) {
         CHECK(got[0][0] == "1");
         CHECK(got[0][1] == std::to_string(kCtx / 2 + 2));
