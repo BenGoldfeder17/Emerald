@@ -534,8 +534,11 @@ private:
                 std::memmove(img.rgb.data() + (size_t) r * w * 3, img.rgb.data() + (size_t) r * stride, (size_t) w * 3);
         img.rgb.resize((size_t) w * h * 3);
         const Turn t = j.turn;
-        if (O.resize) img = O.resize(upright(std::move(img), t), V.canvas);
-        else img = upright(video_frame_to_canvas(img, t.transpose ? Size{V.canvas.h, V.canvas.w} : V.canvas), t);
+        // (a model's own resize is given every frame at the first one's size, also where the picture's size changes midway)
+        const Size up = O.resize ? Size{V.src_w, V.src_h} : V.canvas, to = t.transpose ? Size{up.h, up.w} : up;
+        if (!O.resize || img.w != to.w || img.h != to.h) img = video_frame_to_canvas(img, to);
+        img = upright(std::move(img), t);
+        if (O.resize) img = O.resize(std::move(img), V.canvas);
         std::memcpy(&V.frames[j.slot * img.rgb.size()], img.rgb.data(), img.rgb.size());
         return "";
     }

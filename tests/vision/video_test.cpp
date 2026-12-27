@@ -12,6 +12,7 @@
 #include "basalt/vision/video.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -197,6 +198,27 @@ void own_canvas(const std::string& clip) {
     check(refused && err.find("sampled frames would hold") != std::string::npos, "the limit on them counts that canvas: " + err);
 }
 
+// A recording whose picture size changes midway (ten frames of 96x64, then ten of 160x96): every frame comes to a model's own
+// resize at the first one's size, resized to it as a canvas of that size has them.
+void changing_size(const std::string& clip) {
+    VideoOptions o;
+    o.canvas = [](int w, int h) { return Size{w, h}; };
+    Video want, v;
+    std::string err;
+    const bool read = read_video(clip, o, want, err);
+    check(read && want.canvas == Size{96, 64} && want.indices.size() >= 4 && want.indices.front() < 10 && want.indices.back() >= 10,
+          "a clip whose picture size changes is read on both sides of it" + (err.empty() ? "" : ": " + err));
+    std::atomic<int> other{0};
+    o.resize = [&](Image f, Size to) {
+        if (f.w == to.w && f.h == to.h) return f;
+        ++other;
+        return Image{to.w, to.h, std::vector<uint8_t>((size_t) to.w * to.h * 3)};
+    };
+    const bool same = read_video(clip, o, v, err) && other == 0 && v.frames == want.frames;
+    check(same,
+          "a model's own resize is given them all at the first one's size (" + std::to_string(other) + " came at another)");
+}
+
 // A phone stores a portrait clip on its side, with a matrix that says how to turn it. The clip with each quarter turn,
 // mirrored and not, written into its track header reads as the frames of the clip without one, turned.
 void upright(const std::string& clip) {
@@ -275,6 +297,7 @@ bool fixture(const std::string& clip) {
     uploads(clip);
     own_canvas(clip);
     upright(clip);
+    changing_size(clip.substr(0, clip.find_last_of("/\\") + 1) + "resized.h264");
     // Two 3 s browser recordings beside it: no frame count and no frame rate, and in the second no length either. Their
     // frames are counted and the rate is what their times say.
     for (const char* name : {"recording.webm", "recording_slices.webm"}) {

@@ -39,7 +39,7 @@ struct VideoOptions {
     int64_t gpu_spare = -1;            ///< device bytes NVDEC may take (-1: no limit); a larger stream decodes on the CPU
     /// A model with its own processor: its source indices for `total` frames at `src_fps` (in place of sample_indices),
     /// its canvas for upright frames of w x h (in place of fit_video), and its resize of an upright frame to that canvas
-    /// (in place of video_frame_to_canvas; several threads call it at once).
+    /// (in place of video_frame_to_canvas; several threads call it at once, each frame at the first one's size).
     std::function<std::vector<int64_t>(int64_t total, double src_fps)> sample;
     std::function<Size(int w, int h)> canvas;
     std::function<Image(Image frame, Size canvas)> resize;
