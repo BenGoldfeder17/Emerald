@@ -127,8 +127,7 @@ void Session::draft_commit(const float* dacc, int n, int64_t pos, cudaStream_t s
 
 void Session::draft_reset(int64_t pos) {
     if (!ds_) return;
-    ds_->from = ds_->end = pos;
-    ds_->clear_offer();
+    note_reset(*ds_, pos);
     if (pos == 0) {
         ds_->tree_acc_ema = 6.0f;
         ds_->tree_windows = 0;
