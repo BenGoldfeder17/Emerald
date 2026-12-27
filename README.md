@@ -302,11 +302,13 @@ version's again. If Emerald starts with Windows, run it there from Terminal inst
 `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -Autostart`. Do not unzip 1.3.1 or older over this
 version: it brings a `basalt_config.json` that replaces yours.
 
-**After an update into a new folder** the Start Menu belongs to the new version. If the old one started with Windows, the new one does as
-soon as it has a model and its checks pass. When the new version works, delete the old folder in File Explorer; linked packs stay in the
-new one. Models that you did not choose in the new version are only in the old folder and are deleted with it: to keep one, run the new
-installer again with the same `-Source` and `-Link` and choose it too. Do not run the uninstaller of 1.3.0 or older for that: it also removes the new version's shortcuts (running the new installer again
-brings the Start Menu back).
+**After an update into a new folder** the Start Menu belongs to the new version. If the old one started with Windows, the new one does
+as soon as it has a model and its checks pass. When the new version works, delete the old folder in File Explorer; linked packs stay in
+the new one. If `models\` in the new folder is a link into the old folder, all your models are only there: move them out first, as
+`installer\INSTALL.txt` says under "To get rid of the old folder". Models that you did not choose in the new version are only in the
+old folder and are deleted with it: to keep one, run the new installer again with the same `-Source` and `-Link` and choose it too. Do
+not run the uninstaller of 1.3.0 or older for that: it also removes the new version's shortcuts (running the new installer again brings
+the Start Menu back).
 
 Options go after the command, in a command prompt or PowerShell in the unzipped folder:
 

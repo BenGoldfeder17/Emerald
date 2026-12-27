@@ -426,7 +426,7 @@ Take your settings from C:\Old? [Y/n]:</code></pre>
       <li>
         <div>
           <h3>Try it, then delete the old folder</h3>
-          <p>Your models are linked: the same file gets a second name, so it takes no extra space, and it stays when you delete the old folder. Only a Cascade-3 without its helper model, as 1.2.0 installed it, becomes a copy when it gets the helper. That needs 22.1&nbsp;GB free, and the old folder's file stays as it was. The option <code class="one">-NoHelper</code> keeps the link. If the folders are on different drives, the models are copied instead.</p>
+          <p>Your models are linked: the same file gets a second name, so it takes no extra space, and it stays when you delete the old folder. If you made <code class="one">models\</code> a link into the old folder yourself, move the models out before you delete it; <code class="one">INSTALL.txt</code> says how. Only a Cascade-3 without its helper model, as 1.2.0 installed it, becomes a copy when it gets the helper. That needs 22.1&nbsp;GB free, and the old folder's file stays as it was. The option <code class="one">-NoHelper</code> keeps the link. If the folders are on different drives, the models are copied instead.</p>
           <p>Models you did not choose in the new version are only in the old folder and are deleted with it. To keep one, run the command above and choose it too. Files of your own in the old folder are named by the installer; move them first.</p>
           <p>Delete the old folder in File Explorer. Do not run its uninstaller when it is 1.3.0 or older: that one <a class="link" href="../known-issues/#old-uninstaller">also removes the new version's entries</a> in the Start Menu. If it happened, run the new installer again.</p>
         </div>
