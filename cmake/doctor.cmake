@@ -47,6 +47,9 @@ if(BUILD_TESTING)
   set_tests_properties(doctor_report_model_test PROPERTIES
     PASS_REGULAR_EXPRESSION "Models set up: 1\\..*another model[\r\n]+  settings: none, all as Emerald chooses[\r\n]+  its file is not there"
     FAIL_REGULAR_EXPRESSION "no-such")
+  # the same with --json: the document is about the file that was named
+  basalt_cpu_test(NAME doctor_json_model_test COMMAND basalt doctor --json ${CMAKE_BINARY_DIR}/no-such.basalt)
+  set_tests_properties(doctor_json_model_test PROPERTIES PASS_REGULAR_EXPRESSION "file not found: [^\"]*no-such\\.basalt")
   add_executable(platform_cublas_library_test ${CMAKE_CURRENT_LIST_DIR}/../tests/platform/cublas_library_test.cpp)
   target_link_libraries(platform_cublas_library_test PRIVATE cublas_library)
   basalt_embed_manifest(platform_cublas_library_test)
