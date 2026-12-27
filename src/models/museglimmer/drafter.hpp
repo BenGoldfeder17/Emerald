@@ -101,6 +101,18 @@ struct DraftState {
     int tree_offered = 0;            ///< the nodes after the root that draft_end offered
     float tree_acc_ema = 6.0f;       ///< EMA of accepted drafts per solo tree window (for adaptive deep-context width)
     int tree_windows = 0;
+
+    void clear_offer() {
+        pending = 0;
+        tree_ready = false;
+        tree_offered = 0;
+    }
+
+    void rewind(int64_t pos) {
+        end = std::min(end, pos);
+        from = std::min(from, end);
+        clear_offer();
+    }
 };
 
 
@@ -212,6 +224,7 @@ inline void upload_positions(int32_t* h, int32_t* d, int n, int64_t pos, cudaStr
 inline void note_commit(DraftState& ds, int64_t pos, int n) {
     if (pos == 0 || pos > ds.end || pos < ds.from) ds.from = pos;
     ds.end = pos + n;
+    ds.clear_offer();
 }
 
 /// The scratch for a forward of R rows, one allocation each through `a` (bytes -> pointer; a counting `a` sizes it).
