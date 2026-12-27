@@ -184,6 +184,14 @@ void own_canvas(const std::string& clip) {
         same = v.frames[i] == whole.frames[((f * 64 + 2 * y) * 96 + 2 * x) * 3 + i % 3];
     }
     check(same, "a model's own canvas and resize make the frames" + (err.empty() ? "" : ": " + err));
+    // a limit on the decoded size as well (Muse Glimmer's): at the limit the clip reads, one pixel less refuses it
+    o.max_decoded_pixels = 5 * 96 * 64;
+    Video at;
+    check(read_video(clip, o, at, err) && at.frames == v.frames, "a clip at the limit on its decoded size reads" + (err.empty() ? "" : ": " + err));
+    o.max_decoded_pixels -= 1;
+    const bool past = !read_video(clip, o, at, err);
+    check(past && err.find("sampled frames would hold") != std::string::npos && at.frames.empty(), "one past it is refused, no frame kept: " + err);
+    o.max_decoded_pixels = VideoOptions{}.max_decoded_pixels;
     o.max_held_pixels -= 1;
     const bool refused = !read_video(clip, o, v, err);
     check(refused && err.find("sampled frames would hold") != std::string::npos, "the limit on them counts that canvas: " + err);

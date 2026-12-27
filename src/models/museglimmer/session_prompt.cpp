@@ -154,6 +154,7 @@ model::Result Session::encode_video(const std::string& path, double fps, int max
         return basalt::vision::Image{r.w, r.h, std::move(r.px)};
     };
     vo.max_held_pixels = 1ll << 30;   // twice what 600 frames of the plan's largest size hold
+    vo.max_decoded_pixels = 1ll << 30;   // no other session runs while a video is encoded: until one can, a longer clip is refused
     basalt::vision::Video v;
     std::string err;
     if (!basalt::vision::read_video(path, vo, v, err)) return {model::Status::Error, "museglimmer: " + err};
