@@ -12,6 +12,11 @@ function Stop-OrWarn([string]$Msg) {
     else { Say-Fail $Msg; $script:fatal = $true; $script:ignorable = $true }
 }
 
+# What helps when a program ends with 0xC0000135, or "" for another exit code. deskdive.exe needs VCRUNTIME140.dll, which Windows does not bring.
+function Get-DllAdvice($Exit) {
+    if ($Exit -ne -1073741515) { return "" }
+    return "A Windows DLL it needs is missing: install Microsoft's Visual C++ Redistributable for ARM64 (https://aka.ms/vc14/vc_redist.arm64.exe) and run this installer again."
+}
 function Stop-ForGood([string]$Msg) { Say-Fail "$Msg$(if ($IgnoreChecks) { " -IgnoreChecks does not help here." })"; $script:fatal = $true }
 
 # Judges what Get-ComputerFacts found (common.ps1), one line for each finding.
@@ -65,7 +70,7 @@ function Test-EngineOnComputer($Facts, [string]$Fix) {
         }
         if ($e.Exit -eq 0) { Say-Warn "bin\basalt.exe gave no report about driver and GPU; step 6 asks it again."; return }
         $why = if ($e.Exit -eq $null) { $e.Lines -join " " } else { "exit code " + (Format-ExitCode $e.Exit) }
-        $do = if ($e.Exit -eq -1073741515) { "A Windows DLL it needs is missing: install Microsoft's Visual C++ Redistributable for ARM64 (https://aka.ms/vc14/vc_redist.arm64.exe) and run this installer again." }
+        $do = if (Get-DllAdvice $e.Exit) { Get-DllAdvice $e.Exit }
               else { "If a security program or a company policy blocks it, allow it; otherwise unzip the download again. Then run this installer again." }
         Stop-OrWarn "bin\basalt.exe does not start on this computer ($why). $do"
         return
@@ -180,7 +185,7 @@ function Test-Installation {
         if ($ddExit -eq 0) { Say-Ok "DeskDive self-check passed (it looks at this computer only, not at the model)" }
         else {
             Say-Warn "DeskDive self-check failed (exit $(Format-ExitCode $ddExit)); the end of this run says what to do"
-            Add-Problem "DeskDive's self-check failed (exit code $(Format-ExitCode $ddExit)); step 6 shows its lines" "DeskDive may not work on this computer. Emerald itself does not need it." "Run the installer again; if it stays, leave DeskDive out: $(Get-InstallCommand "-SkipModel -NoDeskDive")"
+            Add-Problem "DeskDive's self-check failed (exit code $(Format-ExitCode $ddExit)); step 6 shows its lines" "DeskDive may not work on this computer. Emerald itself does not need it." "$(if (Get-DllAdvice $ddExit) { Get-DllAdvice $ddExit } else { "Run the installer again." }) If it stays, leave DeskDive out: $(Get-InstallCommand "-SkipModel -NoDeskDive")"
         }
     }
 }

@@ -212,7 +212,8 @@ version's shortcuts as well (then run the new installer again).
 If models\ in the new folder is a link into the old folder (you typed the mklink command
 that the installer gives when copies do not fit), all your models are only in the old
 folder and are deleted with it. The installer says so in step 1. Move them out first: stop
-Emerald and type this in Terminal, with your folders (rmdir removes only the link):
+Emerald and type this in Terminal, with your folders (rmdir removes only the link;
+"D:\Emerald models" must not be there yet):
    cmd /c rmdir "C:\Emerald new\models"
    cmd /c move "D:\Emerald old\models" "D:\Emerald models"
    cmd /c mklink /J "C:\Emerald new\models" "D:\Emerald models"

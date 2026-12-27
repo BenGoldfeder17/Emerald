@@ -280,3 +280,13 @@ Scenario "unchecked-both-linked" {      # both models\ lead to one folder, as IN
         }
     }
 }
+
+# ---- DeskDive needs a DLL that Windows does not bring
+Scenario "deskdive-dll-missing" {
+    if (-not $StubEngine) { Write-Host "    (only with -StubEngine)"; return }
+    Use-Program "deskdive.exe" { param($p) Copy-Item -LiteralPath $script:stubExe -Destination $p } {
+        Install (@("-Models", "qwen4", "-DeskDive") + $link) @() @{ EMERALD_TEST_ENGINE = "deskdive-dll" }
+        $last = Get-LastScreen
+        Check "its self-check ends with 0xC0000135: the last screen names the Visual C++ runtime" ($code -eq 2 -and $last -match "0xC0000135" -and $last -match "What to do:[^\n]*Visual C\+\+ Redistributable for ARM64[^\n]*vc_redist\.arm64\.exe" -and $last -match "-NoDeskDive")
+    }
+}
