@@ -160,9 +160,9 @@ int main(int argc, char** argv) {
         for (int d = 0; d < (two ? 2 : 1); ++d) {
             ck(cudaSetDevice(d), "dev");
             dv[d].blob = dmal<uint8_t>(blobs.size());
-            ck(cudaMemcpy(dv[d].blob, blobs.data(), blobs.size(), cudaMemcpyHostToDevice), "blobs");
+            put(dv[d].blob, blobs.data(), blobs.size(), "blobs");
             dv[d].x = dmal<float>(x.size());
-            ck(cudaMemcpy(dv[d].x, x.data(), x.size() * 4, cudaMemcpyHostToDevice), "x");
+            put(dv[d].x, x.data(), x.size() * 4, "x");
             dv[d].xq = dmal<uint8_t>((size_t) MT * H / 32 * 36);
             K::quantize_q8_1_rows(dv[d].x, MT, H, dv[d].xq, nullptr);
             dv[d].scr = dmal<uint8_t>(K::native_expert_scratch_bytes(K::kDmCap, FF));
@@ -257,10 +257,8 @@ int main(int argc, char** argv) {
                     }
                 }
                 singleton_starts[e] = e;
-                ck(cudaMemcpy(G.d_ptr, singleton_ptrs.data(), singleton_ptrs.size() * sizeof(singleton_ptrs[0]),
-                              cudaMemcpyHostToDevice), "singleton pointers");
-                ck(cudaMemcpy(G.d_start, singleton_starts.data(), singleton_starts.size() * sizeof(singleton_starts[0]),
-                              cudaMemcpyHostToDevice), "singleton starts");
+                put(G.d_ptr, singleton_ptrs.data(), singleton_ptrs.size() * sizeof(singleton_ptrs[0]), "singleton pointers");
+                put(G.d_start, singleton_starts.data(), singleton_starts.size() * sizeof(singleton_starts[0]), "singleton starts");
                 ck(cudaMemsetAsync(dv[d].out2, 0xff, (size_t) K::kDmCap * H * 4, s), "memset");
                 K::dec_moe_peer_math_test(L, G.d_ptr, G.d_start, e, G.d_tok, G.d_dst, dv[d].xq, dv[d].scr2, dv[d].out2, s);
                 ck(cudaStreamSynchronize(s), "singleton peer math");
@@ -270,7 +268,7 @@ int main(int argc, char** argv) {
                     // the same entries, written to other rows: a token's row does not follow its place in the window
                     std::vector<int32_t> shifted((size_t) e);
                     for (int i = 0; i < e; ++i) shifted[(size_t) i] = (G.dst[(size_t) i] + 17) % (int) K::kDmCap;
-                    ck(cudaMemcpy(G.d_dst, shifted.data(), shifted.size() * 4, cudaMemcpyHostToDevice), "shift dst");
+                    put(G.d_dst, shifted.data(), shifted.size() * 4, "shift dst");
                     ck(cudaMemsetAsync(dv[d].out2, 0xff, (size_t) K::kDmCap * H * 4, s), "memset");
                     K::dec_moe_peer_math_test(L, G.d_ptr, G.d_start, e, G.d_tok, G.d_dst, dv[d].xq, dv[d].scr2,
                                               dv[d].out2, s);
@@ -297,8 +295,8 @@ int main(int argc, char** argv) {
             res1[e] = r == 6 ? e % NX : -1;
         }
         if (a3b) { res0[7] = 7 % NX; res1[7] = -1; }   // the expert every token routes to is CUDA0's
-        ck(cudaMemcpy(d_res0, res0.data(), NE * 4, cudaMemcpyHostToDevice), "res");
-        ck(cudaMemcpy(d_res1, res1.data(), NE * 4, cudaMemcpyHostToDevice), "res");
+        put(d_res0, res0.data(), NE * 4, "res");
+        put(d_res1, res1.data(), NE * 4, "res");
         K::DmPlan* d_plan = dmal<K::DmPlan>(1);
         void* d_xq2 = dmal<uint8_t>((size_t) MT * H / 32 * 36);
         int32_t* d_ids = dmal<int32_t>(K::kDmCap);

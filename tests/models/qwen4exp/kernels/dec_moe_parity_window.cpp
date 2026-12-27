@@ -3,6 +3,28 @@
 
 namespace dec_moe_parity_test {
 
+// Whether the stream's work ended within the limit. Asking also sends work that Windows holds back.
+static bool ends(cudaStream_t s, std::chrono::milliseconds limit) {
+    const auto end = std::chrono::steady_clock::now() + limit;
+    while (cudaStreamQuery(s) == cudaErrorNotReady) {
+        if (std::chrono::steady_clock::now() >= end) return false;
+        std::this_thread::yield();
+    }
+    return true;
+}
+// The same for a launch that spins on a word: past the limit it is told to stop. One that goes on after that would keep the
+// GPU busy for good, so the program ends there.
+static bool ends_or_stops(cudaStream_t s, uint32_t* stop, std::chrono::milliseconds limit) {
+    if (ends(s, limit)) return true;
+    *(volatile uint32_t*) stop = 0xffffffffu;
+    if (!ends(s, std::chrono::seconds(20))) {
+        std::printf("dec_moe_parity: a launch did not end 20 s after it was told to stop\n");
+        std::fflush(stdout);
+        std::_Exit(1);
+    }
+    return false;
+}
+
 // A mixed plan may write only its local pairs. Compare them with the same pairs in an all-local plan.
 static void tile_destinations(LayerCase& c, int rows, int blobs) {
     namespace moe = basalt::kernels::moe;
@@ -107,9 +129,9 @@ void window_checks(LayerCase& c, int T) {
             for (auto& v : sh) v = nd(rng);
             for (auto& v : cpu) v = nd(rng);
             for (auto& v : peer) v = nd(rng);
-            ck(cudaMemcpy(d_ids, ids.data(), n * 4, cudaMemcpyHostToDevice), "ids");
-            ck(cudaMemcpy(d_w, w.data(), n * 4, cudaMemcpyHostToDevice), "w");
-            ck(cudaMemcpy(d_sh, sh.data(), sh.size() * 4, cudaMemcpyHostToDevice), "sh");
+            put(d_ids, ids.data(), n * 4, "ids");
+            put(d_w, w.data(), n * 4, "w");
+            put(d_sh, sh.data(), sh.size() * 4, "sh");
             std::memcpy(h_cpu, cpu.data(), cpu.size() * 4);
             std::memcpy(h_peer, peer.data(), peer.size() * 4);
             std::memset(h_words, 0, 256);
@@ -237,8 +259,8 @@ void window_checks(LayerCase& c, int T) {
                     void* d_xq1 = dmal<uint8_t>((size_t) H / 32 * 36);
                     float* h_c1 = hmap<float>((size_t) KK * H);
                     float* h_pr1 = hmap<float>((size_t) KK * H);
-                    ck(cudaMemcpy(d_id1, ids.data() + (size_t) tok * KK, (size_t) KK * 4, cudaMemcpyHostToDevice), "id1");
-                    ck(cudaMemcpy(d_w1, w.data() + (size_t) tok * KK, (size_t) KK * 4, cudaMemcpyHostToDevice), "w1");
+                    put(d_id1, ids.data() + (size_t) tok * KK, (size_t) KK * 4, "id1");
+                    put(d_w1, w.data() + (size_t) tok * KK, (size_t) KK * 4, "w1");
                     std::memcpy(h_c1, cpu.data() + (size_t) tok * KK * H, (size_t) KK * H * 4);
                     std::memcpy(h_pr1, peer.data() + (size_t) tok * KK * H, (size_t) KK * H * 4);
                     K::DmRouteArgs r1 = ra;
@@ -296,7 +318,7 @@ void window_checks(LayerCase& c, int T) {
                 float* d_bo4 = dmal<float>((size_t) MT * H);
                 unsigned* d_seen = dmal<unsigned>(1);
                 const unsigned prev = 5;
-                ck(cudaMemcpy(d_seen, &prev, 4, cudaMemcpyHostToDevice), "seen");
+                put(d_seen, &prev, 4, "seen");
                 const uint32_t tagw = K::dec_moe_tag_word();
                 for (int i = 0; i < n; ++i)
                     if (kind[i] == 2)
@@ -353,7 +375,7 @@ void window_checks(LayerCase& c, int T) {
                     for (int rep = 0; rep < 25; ++rep) {
                         for (int i = 0; i < n; ++i)
                             if (kind[i] == 2) std::memcpy(h_peer + (size_t) i * H, peer.data() + (size_t) i * H, H * 4);
-                        ck(cudaMemcpy(d_seen, &prev, 4, cudaMemcpyHostToDevice), "seen");
+                        put(d_seen, &prev, 4, "seen");
                         std::atomic_thread_fence(std::memory_order_seq_cst);
                         cudaEventRecord(b0, s0);
                         K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, d_sh, d_bo4, H, KK, T, nullptr, nullptr, 6, s0,
@@ -388,12 +410,12 @@ void window_checks(LayerCase& c, int T) {
                 float* d_b0 = dmal<float>((size_t) MT * H);
                 float* d_b1 = dmal<float>((size_t) MT * H);
                 unsigned* d_seen = dmal<unsigned>(1);
-                ck(cudaMemcpy(d_g, g.data(), (size_t) T * 4, cudaMemcpyHostToDevice), "g");
-                ck(cudaMemcpy(d_shg, shg.data(), shg.size() * 4, cudaMemcpyHostToDevice), "shg");
+                put(d_g, g.data(), (size_t) T * 4, "g");
+                put(d_shg, shg.data(), shg.size() * 4, "shg");
                 for (int var = 0; var < 3; ++var) {   // 0: no wait, 1: its own wait, 2: every block waits (peer_done)
                     for (int gated = 0; gated < 2; ++gated) {
                         const unsigned prev = 5;
-                        ck(cudaMemcpy(d_seen, &prev, 4, cudaMemcpyHostToDevice), "seen");
+                        put(d_seen, &prev, 4, "seen");
                         *(volatile uint32_t*) (h_words + 32) = 6u;
                         *(volatile uint32_t*) (h_words + 48) = 6u;
                         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -434,7 +456,7 @@ void window_checks(LayerCase& c, int T) {
                 for (int e = 0; e < NE; ++e)
                     pt[e] = res0[e] >= 0 ? (unsigned long long) (dv[0].blob + (size_t) res0[e] * L.bytes) : 0ull;
                 unsigned long long* d_pt = dmal<unsigned long long>(NE);
-                ck(cudaMemcpy(d_pt, pt.data(), NE * 8, cudaMemcpyHostToDevice), "ptab");
+                put(d_pt, pt.data(), NE * 8, "ptab");
                 float* d_p4 = dmal<float>((size_t) K::kDmCap * H);
                 void* d_pub = dmal<uint8_t>(xq_stride);
                 ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
@@ -499,7 +521,7 @@ void window_checks(LayerCase& c, int T) {
                         h_words[0] = h_words[16] = 0;
                         unsigned int* d_pc = dmal<unsigned int>(3);
                         const unsigned int counts[3] = {81, 1, 1};
-                        ck(cudaMemcpy(d_pc, counts, 12, cudaMemcpyHostToDevice), "counts");
+                        put(d_pc, counts, 12, "counts");
                         ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
                         ck(cudaMemsetAsync(d_p4, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
                         K::DmGlueArgs gp = ga;
@@ -542,36 +564,57 @@ void window_checks(LayerCase& c, int T) {
                             h_lw[0] = 1u;
                             cudaStream_t sc;
                             ck(cudaStreamCreateWithFlags(&sc, cudaStreamNonBlocking), "stream");
-                            cudaEvent_t e_glue, e_word;
+                            cudaEvent_t e_glue, e_back;
                             ck(cudaEventCreate(&e_glue), "event");
-                            ck(cudaEventCreate(&e_word), "event");
+                            ck(cudaEventCreate(&e_back), "event");
                             for (int counted = 0; counted < 2; ++counted) {
                                 for (int late = 0; late < 2; ++late) {
                                     K::DmGlueArgs gl = counted ? gp : gr;
                                     gl.landed = d_lw;
                                     gl.landed_need = d_lw + 1;
+                                    gl.landed_stop = h_words + 60;   // 0xffffffff ends the wait
+                                    h_words[60] = 0;
                                     ck(cudaMemset(d_lw, 0, 8), "words");
                                     if (late) {
-                                        ck(cudaMemcpy(d_lw + 1, h_lw, 4, cudaMemcpyHostToDevice), "need");
+                                        put(d_lw + 1, h_lw, 4, "need");
                                         ck(cudaMemset(dv[0].blob, 0x5a, blobs.size()), "garble");
                                     }
-                                    ck(cudaMemcpy(d_pc, counts, 12, cudaMemcpyHostToDevice), "counts");
+                                    put(d_pc, counts, 12, "counts");
                                     ck(cudaMemsetAsync(d_p4, 0, (size_t) K::kDmCap * H * 4, s0), "memset");
                                     ck(cudaDeviceSynchronize(), "landed setup");
                                     K::dec_moe_glue(L, gl, dv[0].scr, d_p4, n, s0);
                                     ck(cudaEventRecord(e_glue, s0), "event");
-                                    bool early = false;
+                                    bool early = false, stuck = false;
                                     if (late) {
                                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
                                         early = cudaEventQuery(e_glue) == cudaSuccess;
                                         ck(cudaMemcpyAsync(dv[0].blob, h_blobs, blobs.size(), cudaMemcpyHostToDevice, sc), "blobs back");
+                                        ck(cudaEventRecord(e_back, sc), "event");   // before the word: the glue ends after it
                                         ck(cudaMemcpyAsync(d_lw, h_lw, 4, cudaMemcpyHostToDevice, sc), "word");
-                                        ck(cudaEventRecord(e_word, sc), "event");
+                                        // Windows may hold the copies back until the stream is asked for, and the
+                                        // glue spins on them: they are sent now
+                                        if (!ends(sc, std::chrono::seconds(20))) {
+                                            std::printf("  the landed copies did not run in 20 s: the glue is told to stop\n");
+                                            stuck = true;
+                                            *(volatile uint32_t*) (h_words + 60) = 0xffffffffu;
+                                        }
+                                    }
+                                    // a glue that misreads the word or the need would spin for good
+                                    if (!ends_or_stops(s0, h_words + 60, std::chrono::seconds(20))) {
+                                        std::printf("  the glue still waited 20 s after its copies: it was told to stop\n");
+                                        stuck = true;
+                                    }
+                                    // every launch after this one could wait as long, more than the time ctest gives the
+                                    // test, and ctest would kill it in the middle of a launch that spins
+                                    if (stuck) {
+                                        std::printf("dec_moe_parity: FAILED, the rest is left out\n");
+                                        std::fflush(stdout);
+                                        std::_Exit(1);
                                     }
                                     ck(cudaStreamSynchronize(s0), "landed glue");
                                     ck(cudaStreamSynchronize(sc), "landed copies");
                                     float after = 1.0f;
-                                    if (late) ck(cudaEventElapsedTime(&after, e_word, e_glue), "elapsed");
+                                    if (late) ck(cudaEventElapsedTime(&after, e_back, e_glue), "elapsed");
                                     const auto c6 = down(d_p4, (size_t) n * H);
                                     std::snprintf(what, sizeof what, "glue rows, landed%s%s T=%d", counted ? ", counted" : "",
                                                   late ? " late" : "", T);
@@ -579,8 +622,24 @@ void window_checks(LayerCase& c, int T) {
                                            rows.size() * H);
                                 }
                             }
+                            {   // a word that never comes: the launch waits for it and ends when it is told to stop
+                                K::DmGlueArgs gl = gr;
+                                gl.landed = d_lw;
+                                gl.landed_need = d_lw + 1;
+                                gl.landed_stop = h_words + 60;
+                                h_words[60] = 0;
+                                ck(cudaMemset(d_lw, 0, 8), "words");
+                                put(d_lw + 1, h_lw, 4, "need");
+                                ck(cudaDeviceSynchronize(), "stop setup");
+                                K::dec_moe_glue(L, gl, dv[0].scr, d_p4, n, s0);
+                                const bool waited = !ends_or_stops(s0, h_words + 60, std::chrono::milliseconds(20));
+                                ck(cudaStreamSynchronize(s0), "stopped glue");
+                                h_words[60] = 0;
+                                std::snprintf(what, sizeof what, "glue told to stop T=%d", T);
+                                report(what, l, waited ? 0 : 1, 1);
+                            }
                             cudaEventDestroy(e_glue);
-                            cudaEventDestroy(e_word);
+                            cudaEventDestroy(e_back);
                             cudaStreamDestroy(sc);
                             cudaFreeHost(h_blobs);
                             cudaFreeHost(h_lw);
@@ -615,7 +674,7 @@ void window_checks(LayerCase& c, int T) {
                 while (resident < NE && !pt[resident]) ++resident;
                 if (resident < NE) {
                     std::vector<int32_t> repeated(n, resident);
-                    ck(cudaMemcpy(d_ids, repeated.data(), n * 4, cudaMemcpyHostToDevice), "repeated ids");
+                    put(d_ids, repeated.data(), n * 4, "repeated ids");
                     for (int rep = 0; rep < 3; ++rep)
                         K::dec_moe_glue(L, ga, dv[0].scr, d_p4, n, s0);
                     ck(cudaStreamSynchronize(s0), "repeated glue");
@@ -624,7 +683,7 @@ void window_checks(LayerCase& c, int T) {
                     size_t errors = plan.counts[0] != 1 || plan.counts[1] != T || plan.ptr[0] != pt[resident];
                     for (int t = 0; t < T; ++t) errors += plan.tok[t] != t || plan.dst[t] != t * KK;
                     report("glue repeated expert", l, errors, (size_t) n);
-                    ck(cudaMemcpy(d_ids, ids.data(), n * 4, cudaMemcpyHostToDevice), "restore ids");
+                    put(d_ids, ids.data(), n * 4, "restore ids");
                 }
                 cudaFree(d_pt); cudaFree(d_p4); cudaFree(d_pub);
             } else {
@@ -646,9 +705,9 @@ void window_checks(LayerCase& c, int T) {
                 int32_t* d_rr0 = dmal<int32_t>(NE);
                 int32_t* d_rx0 = dmal<int32_t>(NE);
                 int32_t* d_rx1 = dmal<int32_t>(NE);
-                ck(cudaMemcpy(d_rr0, rr0.data(), NE * 4, cudaMemcpyHostToDevice), "rr0");
-                ck(cudaMemcpy(d_rx0, rx0.data(), NE * 4, cudaMemcpyHostToDevice), "rx0");
-                ck(cudaMemcpy(d_rx1, rx1.data(), NE * 4, cudaMemcpyHostToDevice), "rx1");
+                put(d_rr0, rr0.data(), NE * 4, "rr0");
+                put(d_rx0, rx0.data(), NE * 4, "rx0");
+                put(d_rx1, rx1.data(), NE * 4, "rx1");
                 K::DmRing* xr = hmap<K::DmRing>(2);
                 uint32_t* xw = hmap<uint32_t>(32);   // [0] the first further peer's doorbell, [16] the second's
                 K::DmRouteArgs rx = ra;
@@ -723,7 +782,7 @@ void window_checks(LayerCase& c, int T) {
                     for (int e = 0; e < NE; ++e)
                         pt[e] = rr0[e] >= 0 ? (unsigned long long) (dv[0].blob + (size_t) rr0[e] * L.bytes) : 0ull;
                     unsigned long long* d_pt = dmal<unsigned long long>(NE);
-                    ck(cudaMemcpy(d_pt, pt.data(), NE * 8, cudaMemcpyHostToDevice), "ptab");
+                    put(d_pt, pt.data(), NE * 8, "ptab");
                     float* d_p4 = dmal<float>((size_t) K::kDmCap * H);
                     clear_rings();
                     ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
@@ -740,7 +799,7 @@ void window_checks(LayerCase& c, int T) {
                     std::snprintf(what, sizeof what, "glue ring, peers T=%d", T);
                     report(what, l, b3, (size_t) n);
                     cudaFree(d_pt); cudaFree(d_p4);
-                    ck(cudaMemcpy(d_plan, &PX, sizeof PX, cudaMemcpyHostToDevice), "plan back");
+                    put(d_plan, &PX, sizeof PX, "plan back");
                 }
                 // the combine: further peers' rows read from the peers' rows as the first peer's (kinds 3, 4 as 2)
                 ck(cudaMemsetAsync(d_parts, 0xff, (size_t) K::kDmCap * H * 4, s0), "memset");
@@ -751,7 +810,7 @@ void window_checks(LayerCase& c, int T) {
                 K::DmPlan PO = PX;
                 for (int i = 0; i < n; ++i) if (PO.kind[i] >= 3) PO.kind[i] = 2;
                 K::DmPlan* d_po = dmal<K::DmPlan>(1);
-                ck(cudaMemcpy(d_po, &PO, sizeof PO, cudaMemcpyHostToDevice), "plan, one peer");
+                put(d_po, &PO, sizeof PO, "plan, one peer");
                 size_t b4 = 0;
                 for (int tagged = 0; tagged < 2; ++tagged) {
                     const volatile uint32_t* td = tagged ? h_words + 32 : nullptr;
@@ -772,7 +831,7 @@ void window_checks(LayerCase& c, int T) {
                 report(what, l, b4, (size_t) 2 * T * H);
                 cudaFree(d_ba); cudaFree(d_bb); cudaFree(d_po); cudaFree(d_rr0); cudaFree(d_rx0); cudaFree(d_rx1);
                 cudaFreeHost(xr); cudaFreeHost(xw);
-                ck(cudaMemcpy(d_plan, &P, sizeof P, cudaMemcpyHostToDevice), "plan back");   // the checks below read it
+                put(d_plan, &P, sizeof P, "plan back");   // the checks below read it
             }
 
             // the fused VRAM call vs native_expert_grouped (d_parts2 holds the grouped rows); its shared rows hold
@@ -806,7 +865,7 @@ void window_checks(LayerCase& c, int T) {
                 // eight copies of the blobs (past the L2), the route kernel pointing each call at the next one
                 uint8_t* big = dmal<uint8_t>(8 * blobs.size());
                 for (int c = 0; c < 8; ++c)
-                    ck(cudaMemcpy(big + c * blobs.size(), blobs.data(), blobs.size(), cudaMemcpyHostToDevice), "big");
+                    put(big + c * blobs.size(), blobs.data(), blobs.size(), "big");
                 int rot = 0;
                 auto route = [&] {
                     K::DmRouteArgs rb = ra;

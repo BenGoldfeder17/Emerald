@@ -52,6 +52,12 @@ template<typename T> T* hmap(size_t n) {
     std::memset((void*) p, 0, n * sizeof(T) + 256);
     return p;
 }
+// Host to device, there when it returns: cudaMemcpy may come back while the bytes are still on their way from the driver's
+// staging memory, and a kernel on a non-blocking stream does not wait for them. It read lists that were still zero.
+inline void put(void* d, const void* h, size_t bytes, const char* what) {
+    ck(cudaMemcpy(d, h, bytes, cudaMemcpyHostToDevice), what);
+    ck(cudaStreamSynchronize(nullptr), what);
+}
 template<typename T> std::vector<T> down(const T* d, size_t n) {
     std::vector<T> h(n);
     ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "download");
@@ -180,11 +186,11 @@ struct Groups {   // a grouped call's lists on one device
         d_n = dmal<int32_t>(4);
         d_dst = dmal<int32_t>(K::kDmCap);
         d_tok = dmal<int32_t>(K::kDmCap);
-        ck(cudaMemcpy(d_ptr, ptr.data(), ptr.size() * 8, cudaMemcpyHostToDevice), "up");
-        ck(cudaMemcpy(d_start, start.data(), start.size() * 4, cudaMemcpyHostToDevice), "up");
-        ck(cudaMemcpy(d_n, &ng, 4, cudaMemcpyHostToDevice), "up");
-        ck(cudaMemcpy(d_dst, dst.data(), dst.size() * 4, cudaMemcpyHostToDevice), "up");
-        ck(cudaMemcpy(d_tok, tok.data(), tok.size() * 4, cudaMemcpyHostToDevice), "up");
+        put(d_ptr, ptr.data(), ptr.size() * 8, "up");
+        put(d_start, start.data(), start.size() * 4, "up");
+        put(d_n, &ng, 4, "up");
+        put(d_dst, dst.data(), dst.size() * 4, "up");
+        put(d_tok, tok.data(), tok.size() * 4, "up");
     }
 };
 
