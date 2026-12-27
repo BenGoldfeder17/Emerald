@@ -150,6 +150,9 @@ changed gets the values of the new version.
    one through the Start Menu and asks "Take your settings from ...?". Enter takes them;
    at the list of models Enter then takes the models of the old folder. They are linked,
    which takes no more space, or copied when the new folder is on another drive.
+   If models\ in the old folder is a link to another drive, make the same link in the new
+   folder before you run the installer (the command is at the top of this text), else the
+   models are copied to the drive of the new folder.
    If you renamed or moved the old folder first, for example to unzip the new version in
    its place, the installer cannot find it: it says so, and you have to name the folder.
    To name the old folder yourself, run this in Terminal in the new folder (with
@@ -160,8 +163,9 @@ changed gets the values of the new version.
    Nothing in the old folder is changed. Files you keep in it yourself, such as a model of
    your own or a folder for pictures, stay there: the installer names them, and you move
    them before you delete the folder.
- - Over the old folder: unzip the new version over it and run the installer. The download
-   has no basalt_config.json, so yours stays.
+ - Over the old folder: unzip the new version somewhere else, copy everything in its folder
+   emerald-v... into the old folder, let Windows replace the files, and run the installer.
+   The download has no basalt_config.json, so yours stays.
  - From 1.0.0 or 1.1.0 into a new folder: these versions kept no record of what was yours,
    so the settings do not come along by themselves. If you changed basalt_config.json,
    copy it into the new folder before you run the installer; every setting in it then
