@@ -195,7 +195,8 @@ is what the same work would have cost at those prices, not a bill: roughly the m
 before the cost of the hardware and its power.
 
 The counts and prices are kept in a totals file beside the config (with several models, one per model), so they survive
-a restart; with no config file and no `totals-file` they last until the server stops. Reset totals starts the count fresh and keeps the old file
+a restart, and an update into a new folder brings them along when the installer takes your settings (from 1.2.0 on);
+with no config file and no `totals-file` they last until the server stops. Reset totals starts the count fresh and keeps the old file
 as `.prev.json`. The same prices can be set at start, where the command line wins over the saved ones, or changed with
 `POST /api/pricing`: the `cost-*` and `totals-*` [settings](configuration/index.md).
 

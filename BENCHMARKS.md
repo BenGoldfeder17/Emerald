@@ -58,6 +58,6 @@ bin\basalt-bench.exe --model models\Mistral-5-Nano-Preview-MXFP4.basalt -t conv,
 bin\basalt.exe serve --config basalt_config.qwen4.json
 ```
 
-This is the preset as it comes with the download, so everybody measures the same settings. For another model take its preset, for example `basalt_config.muse.json`.
+This is the preset as it comes with the download, so everybody measures the same settings. Change none on Emerald's page in such a run: they would be saved into the preset. For another model take its preset, for example `basalt_config.muse.json`.
 
 When sharing HTTP endpoint numbers, note whether thinking was off, the context size (`max-context`), and the concurrency (`max-running`).

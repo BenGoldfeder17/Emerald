@@ -196,7 +196,7 @@ reference, so the figures do not rank the models. [How it was measured](docs/pre
 | Changed in 1.3.2 | **Updates:** the settings you changed stay, in a new folder as well as over the old one, from 1.2.0 on; the download holds no `basalt_config.json` any more, and Qwen4's preset is `basalt_config.qwen4.json`. **Cascade-3:** long documents are read faster, and all tool calls behind a closed code block arrive. **Muse:** other replies go on more evenly while a long text is read, a repeated reply is written as fast as the first, videos are ready sooner and take less memory. **Mistral 5:** about 290 MiB of GPU memory that was lost to rounding now holds experts. **Files:** Word, Excel and PowerPoint files saved as "Strict Open XML" are read. **Installer:** free space on the drive behind a linked `models` folder, no sleep during a download. **New command:** `basalt.exe doctor --report`. [Details](#what-is-new-132). |
 | Changed in 1.3.1 | Repairs, no new functions apart from one setting. **Chats:** a message the server cannot read or that is too long no longer blocks the chat. **Tools:** calls have the same arguments streamed and in one piece, a call whose first tag was written twice is read, broken calls no longer end in an empty reply, up to six required fields in any order. **Thinking:** Muse no longer ends without an answer after a second round of thinking, and one request's `thinking_temperature` no longer reaches the others on Qwen4. **Memory:** a full Windows or GPU ends the engine in fewer cases, Mistral 5's replies go on beside a program that takes GPU memory, and Muse saves very long chats too while [enough RAM is free](docs/known-issues.md#long-chat-save). **Access:** without an API key other devices no longer read the log, the last requests or the settings, and no longer control the server unless the new setting `"network-control"` allows it. **Files:** dates in Excel, turned, very large and very long scans, transparent pictures. **Installer:** updates into a new folder, uninstalling, sign-in pages of a network, company proxies. [Details](#repairs-131). |
 | Changed in 1.3.0 | **Known issues:** 27 of the 55 entries of 1.2.0 are gone. **Mistral 5:** new text, pictures and long system prompts are read much faster, the GPU computes every expert, and other replies go on while a prompt is read. **Qwen4:** a new chat goes on from a point near the end of a document it has read, the lookup table uses GPU memory that is free, replies no longer stand still for more than a second while a prompt is read, and the two variants share one table copy. **Basalt:** its state of 24 December 2026, with faster regular text, saved memory where chats share a start, readers for more of a PDF, Word or Excel file, and a configuration editor. **New text** is faster on all five models. **Muse:** "thinking off" is off, server and command line give the same text, long documents are read faster. **All models:** a limit on thinking falls on the same token each time, the schema of a JSON format is shown to the model, a system message in the middle of a chat keeps its role. **Memory:** RAM for restart points and pictures is taken when it is needed. **Installer:** checks before the download, proxies, certificates, video, port, idle time. [Details](#known-issues-worked-off-130). |
-| Tested on ARM64, 1.3.2 | On a 64 GB HP OmniBook X 14 (27 December 2026): installed from the archive with all five models, and updated from 1.3.1, 1.3.0 and 1.2.0 with three models, into a new folder and over the old one. The settings changed by hand, the models and the saved chats came along. Text against 1.3.1, at temperature 0 and with fixed seeds, 13 requests on each of the five models: all 65 the same. 58 requests with tools on each model, with thinking and without: 564 of 580 right, every call valid, and every reply word for word that of 1.3.1. [Accuracy](docs/precision/emerald-releases.md): unchanged, byte for byte. Speed, measured in turns with 1.3.1: with one request at a time, writing and rewriting files is as fast as before on all five models. Cascade-3 gave the first word about a new document of 8,500 tokens after 1.4 seconds instead of 1.9, and four new texts of 18,000 tokens sent at once were answered after 18 seconds instead of 24. With four such texts at once on Muse the longest pause was 1.4 seconds instead of 6.9. Server tests: 3,776 passed, 0 failed; tests of the tools: 1,048 passed, 0 failed; C++ tests: 482 passed, 22 skipped, 0 failed (one passed only when it was repeated); installer: 1,100 checks. The settings of 1.2.0, 1.3.0 and 1.3.1, written by their own installers, came along in four ways of updating each; small files stood in for the models there. Tested with stand-ins only: a second drive, a drive formatted as FAT32, and running on battery. |
+| Tested on ARM64, 1.3.2 | On a 64 GB HP OmniBook X 14 (27 December 2026): installed from the archive with all five models, and updated from 1.3.1, 1.3.0 and 1.2.0 with three models, into a new folder and over the old one. The settings changed by hand, the models and the saved chats came along. Text against 1.3.1, at temperature 0 and with fixed seeds, 13 requests on each of the five models: all 65 the same. 58 requests with tools on each model, with thinking and without: 564 of 580 right, every call valid, and every reply word for word that of 1.3.1. [Accuracy](docs/precision/emerald-releases.md): unchanged, byte for byte. Speed, measured in turns with 1.3.1: with one request at a time, writing and rewriting files is as fast as before on all five models. Cascade-3 gave the first word about a new document of 8,500 tokens after 1.4 seconds instead of 1.9, and four new texts of 18,000 tokens sent at once were answered after 18 seconds instead of 24. Server tests: 3,776 passed, 0 failed; tests of the tools: 1,048 passed, 0 failed; C++ tests: 482 passed, 22 skipped, 0 failed (one passed only when it was repeated); installer: 1,100 checks. The settings of 1.2.0, 1.3.0 and 1.3.1, written by their own installers, came along in four ways of updating each; small files stood in for the models there. Tested with stand-ins only: a second drive, a drive formatted as FAT32, and running on battery. |
 | Tested on ARM64, 1.3.1 | On a 64 GB HP OmniBook X 14 (26 December 2026): One first installation from an empty folder with every download, Muse and Cascade-3 with its 63 GB and their conversion included: 27 minutes on a fast line. Each of the five models was installed from the archive and started with the configuration the installer writes; each wrote an essay and code, read a long document, called a tool, answered four requests at once, and returned two files with edits. Three models ran behind one server. Updates from 1.3.0 and from 1.2.0 with Qwen4, Muse and Cascade-3: into a new folder, back to the old version, and over the old folder; chats that either version had saved went on. Text against 1.3.0, at temperature 0 and with fixed seeds, 13 requests on each of the five models: the same, also with the CPU kept busy. 58 requests with tools: 55 to 58 right on each model, and every call valid. [Accuracy](docs/precision/emerald-releases.md): the same as 1.3.0. Speed, measured in turns with 1.3.0, is the same: 60 writing speeds on the five models lie on average within 0.1% of it, 58 of them within 3%. Server tests: 3,731 passed, 0 failed; tests of the tools: 1,026 passed, 0 failed; C++ tests: 232 passed and 1 skipped on the CPU, 239 passed and 15 skipped on the GPU (for the reasons below); installer: 893 checks. Not run again: video and contexts of 1M tokens but one chat of 656,000 tokens on Muse. |
 | Tested on ARM64, 1.3.0 | On a 64 GB HP OmniBook X 14 (25 December 2026): Each of the five models was installed with the installer of the archive and started with the configuration it writes. Each wrote an essay and code, read a long document, called a tool, answered four requests at once, and returned two files with edits. Three models ran behind one server. The installer downloaded Cascade-3's helper model from its author's page and added it. The update from 1.2.0 was done with Qwen4, Muse and Cascade-3, into a new folder and over the old one, and chats that 1.2.0 had saved went on. Text at temperature 0 against 1.2.0, on Qwen4, its abliterated variant and Cascade-3: the same in 9 of 13 requests; the others are held to a JSON schema, which the models now read. With the CPU kept busy, requests at once gave the text each gives alone on all five models. Server tests: 3,349 passed, 0 failed; tests of the tools: 930 passed, 0 failed; C++ tests: 229 passed and 1 skipped on the CPU, 239 passed and 15 skipped on the GPU (ten of these need a second graphics card, three a model file that was not given to them, two a property that this laptop's driver does not report); installer: 664 checks. Video input on Qwen4 and Muse with FFmpeg 9.1: clips of 12 and 60 seconds, 8 questions: Qwen4 8 right, Muse 7 (it put the end of a four-second scene five seconds too late). |
 | Changed in 1.2.0 | **One installer** for all models, **four engines** on Basalt `0.10.0` and several models behind one server, `--ple-file auto` for Qwen4's table on the SSD, prompt lookup on Cascade-3, 1M context for Qwen4 and Muse with fast copying, `basalt config check` reads the model files. [Details](#multi-model-installer-deskdive-and-new-engines-120). |
@@ -278,8 +278,8 @@ battery, or with the lid closed, Windows puts a laptop to sleep all the same. Th
 **Run it again at any time** to add a model, change a setting or finish a cut-off run: it lists what you had chosen, and downloads go on where they stopped. Installed models stay installed, and
 a setting you changed by hand in `basalt_config.json` or `deskdive.toml` stays as you set it; the file it replaces is kept as
 `<name>.bak-<time>`. **To update**, stop Emerald, put the new version into a new folder or over the old one, and run its installer. Your
-settings stay either way: what you changed in `basalt_config.json`, by hand or on Emerald's page, what you chose in the installer, and
-`deskdive.toml`. What you never changed gets the values of the new version.
+settings stay either way: what you changed in `basalt_config.json`, by hand or on Emerald's page, what you chose in the installer,
+`deskdive.toml`, and the counts and prices of "Pricing and totals". What you never changed gets the values of the new version.
 
 **In a new folder** the installer finds the old Emerald through the Start Menu and asks "Take your settings from ...?". Enter takes them,
 and at the list of models Enter takes the models of the old folder, linked without a second copy when both are on one drive. If `models`
@@ -294,7 +294,8 @@ the installer names them.
 folder. Let Windows replace the files, then run the installer there. The download has no `basalt_config.json`, so yours stays.
 
 **From an older version:** 1.0.0 and 1.1.0 kept no record of what was yours, so their settings do not come along by themselves. If you
-changed `basalt_config.json` there, copy it into the new folder before you run the installer. With the settings of 1.2.0 an idle model
+changed `basalt_config.json` there, copy it into the new folder before you run the installer. To keep the counts and prices of "Pricing and
+totals", copy `basalt_config.totals*.json` as well. With the settings of 1.2.0 an idle model
 stays loaded, so the installer asks once after how many minutes to unload it (Enter: 30, 0: never).
 
 **To go back**, stop Emerald and run the installer in the old folder again. Nothing was changed there, and **Start Emerald** is the old
@@ -448,11 +449,13 @@ revision `d0584559`).
   .venv\Scripts\python.exe delta\apply_basalt_delta.py --src models\Qwen4-35B-A3B-NVFP4.basalt --patch delta\basalt-p3-delta.bin --dst models\Qwen4-35B-A3B-abliterated-NVFP4.basalt
   ```
 
-- **Start:**
+- **Start:** copy the preset to `basalt_config.json` first; if you have that file already, keep a copy of yours. What you change on
+  Emerald's page is saved in the file that Emerald was started with, and an update replaces the presets.
 
   ```bat
-  bin\basalt.exe config check basalt_config.abliterated.json
-  bin\basalt.exe serve --config basalt_config.abliterated.json
+  copy basalt_config.abliterated.json basalt_config.json
+  bin\basalt.exe config check basalt_config.json
+  bin\basalt.exe serve --config basalt_config.json
   ```
 
 - **Inference adjustments for the abliterated pack:**
@@ -637,7 +640,8 @@ How often the repaired faults happened to people was not measured.
 
 **Updates and the installer** (tested with stand-ins for the engine and the models)
 - Into a new folder, the installer finds the old Emerald through the Start Menu or `-Source` and asks once. Then your changes in
-  `basalt_config.json`, your choices in the old installer, `deskdive.toml`, video input and the models come along. A setting that no longer
+  `basalt_config.json`, your choices in the old installer, `deskdive.toml`, video input, the counts and prices of "Pricing and totals" and
+  the models come along. A setting that no longer
   exists is named and left out. An old file that cannot be read does not stop the update.
 - The download has no `basalt_config.json` any more, so unzipping it over the old folder cannot replace yours. Qwen4's preset is called
   `basalt_config.qwen4.json`.
@@ -645,8 +649,11 @@ How often the repaired faults happened to people was not measured.
   longer copies a model without looking whether the copy fits. It says when that drive is not connected, and when a drive is formatted
   as FAT32, which cannot hold a model.
 - While the installer downloads or converts a model, it keeps the laptop from going to sleep. On battery it asks you to connect the charger.
+- A model file that turned out to be damaged is downloaded at the next run, and the model keeps its settings. Before, the installer could
+  take Qwen4 instead. When the files of all your models are gone, the next run brings back those models, not Qwen4.
+- A double-click also checks model files that were copied into `models` and never checked.
 - The installer and Start Emerald read a `basalt_config.json` with `//` comments or adapter entries, as the server does. When the installer writes the file
-  anew, your comments are only in the `.bak-` copy.
+  anew, your comments are only in the `.bak-` copy, and after an update into a new folder only in the old folder's file.
 
 **Cascade-3**
 - New documents are read faster. Seconds to the first word:
@@ -691,8 +698,8 @@ How often the repaired faults happened to people was not measured.
   speed are the same ([memory](docs/models/mistral5.md)).
 - Mistral 5 with `logprobs` and a required tool call: each token's score is listed with its own call (tested with a small program in the model's place).
 - Qwen4: stray closing tags at the end of an answer are also left out when they come with Windows line ends.
-- Qwen4's work on the GPU now has an end of its own: after Emerald's window was closed in the middle of a reply, the GPU was free after
-  about 2 seconds instead of 7 (two runs each).
+- When Emerald's window is closed while Qwen4 waits for the SSD, its work on the GPU ends at once. In a test that slowed the SSD down on
+  purpose, the GPU was free after about 2 seconds instead of 7 (two runs each).
 
 **Documents** ([documents](docs/configuration/documents.md))
 - Word, Excel and PowerPoint files saved as "Strict Open XML" are read. Before, they arrived empty without a message.
@@ -701,9 +708,9 @@ How often the repaired faults happened to people was not measured.
 
 **Web page and APIs**
 - The settings dialog opened from another device explains in the page's language why it shows nothing. The model menu shows long names in full.
-- "Clear saved chats" pressed again while the first one still waits reports its own figures.
+- "Clear saved chats" pressed again while the first one still waits reports its own figures (tested with a small program in the model's place).
 - A full disk while a picture or video is read is answered in plain words (status 507). Before, the connection closed without an answer, or
-  the answer named the server's temp folder. The part already written is removed at once.
+  the answer named the server's temp folder. The part already written is removed at once. (Tested with a made-up error, not with a full drive.)
 - Errors of `/v1/messages` have the form Anthropic's programs expect, with `"type": "error"`. A request nested too deeply is answered in the
   form of the API that was called.
 - `/v1/responses` keeps the arguments of tools that bring them as `inputSchema`, the way MCP writes them.
