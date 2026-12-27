@@ -10,6 +10,9 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
+#include <string>
+#include <vector>
 
 namespace {
 constexpr uint64_t GiB = 1ull << 30;
@@ -58,12 +61,48 @@ int verify_window_rows(const model::LoadRequest&, int) { std::abort(); }
 uint64_t tp_slot_bytes(const Geometry&, bool, int) { std::abort(); }
 uint64_t batch_bytes(const Geometry&, int, int, int64_t, bool, bool, bool) { std::abort(); }
 
-bool open_pack(const std::string&, Pack& p, std::string&) {
+/// The dense tensors of a pack with one block of each kind and the drafter, by the names the start loads (model.cpp).
+std::vector<std::string> dense_names() {
+    std::vector<std::string> out{"output", "output_norm", "readout"};
+    const auto ports = [&](const std::string& b) {
+        for (const char* k : {"_read", "_write", "_retain"}) out.push_back(b + k);
+    };
+    const auto sdsa = [&](const std::string& b) {
+        for (const char* k : {"attn_qkv", "attn_out", "idx_q", "idx_kw", "idx_q_norm", "idx_q_norm_b", "idx_k_norm", "idx_k_norm_b"}) out.push_back(b + k);
+    };
+    const auto moe = [&](const std::string& b) {
+        for (const char* k : {"moe_norm", "moe_router_bias", "moe_lat_norm", "moe_router", "moe_lat_down", "moe_lat_up", "shexp_up", "shexp_down"})
+            out.push_back(b + k);
+    };
+    for (const std::string b : {"blk.0.", "blk.2."}) {   // a DeltaProduct, a sparse attention, each with experts behind it
+        out.push_back(b + "attn_norm"), ports(b + "attn");
+        if (b == "blk.2.") {
+            sdsa(b);
+        } else {
+            for (const char* k : {"gdp_in", "gdp_out", "gdp_ab", "gdp_conv", "gdp_a_log", "gdp_dt_bias", "gdp_norm"}) out.push_back(b + k);
+        }
+        out.push_back(b + "ffn_norm"), ports(b + "ffn"), out.push_back(b + "moe_read"), moe(b);
+    }
+    out.push_back("blk.4.ffn_norm"), ports("blk.4.ffn"), out.push_back("blk.4.ffn_up"), out.push_back("blk.4.ffn_down");
+    for (const char* k : {"enorm", "hnorm", "norm", "attn_norm", "ffn_norm", "eh_proj"}) out.push_back(std::string("mtp.") + k);
+    sdsa("mtp."), moe("mtp.");
+    return out;
+}
+
+bool open_pack(const std::string& path, Pack& p, std::string&) {
     p.geo.n_moe = layers;
     p.geo.n_expert = experts;
     p.geo.n_used = 10;
     p.geo.context_length = 262144;
     p.experts.assign(layers, ExpertLayer{39, 39, 0, blob});
+    if (path != "metadata") {   // a pack of blocks: each tensor a size of its own past 1 MiB; "without NAME" lacks one
+        p.geo.mtp_layers = 1;
+        p.geo.blocks = {{0, 0, Kind::Gdp, 0}, {2, 1, Kind::Sdsa, 1}, {4, 1, Kind::Mlp, -1}};
+        uint64_t bytes = (1ull << 20) + 1;
+        for (const std::string& name : dense_names())
+            if (path != "without " + name) p.tensors[name].bytes = bytes += 4099;
+        return true;
+    }
     for (const char* name : {"output", "output_norm", "readout"}) p.tensors[name].bytes = 4096;
     return true;
 }
@@ -144,5 +183,41 @@ int main() {
     check(0, from_view ? 65 : 43, 86, 0, 86);
     check(GiB, 11, 86, 0, 86);
     check(4 * GiB, from_view ? 45 : 43, 86, 0, 86);
+
+    // The dense weights lie side by side in one allocation, at 256-byte steps: only its end is rounded to a 2 MiB page.
+    available = 50 * GiB;
+    ask.req.gpus = {};
+    ask.cards.resize(1);
+    ask.req.resident_budget = 0;
+    const auto weights = [&](const std::string& pack, int spec, std::string& reason) {
+        ask.reads = std::make_shared<basalt::model::PackReads>();
+        ask.req.paths = {pack};
+        ask.req.spec = spec;
+        basalt::model::MemoryPlan p;
+        basalt::models::mistral5::plan_memory(ask, p);
+        reason = p.reason;
+        return p.cards.empty() ? 0 : p.cards[0].weights;
+    };
+    for (const int spec : {1, 8}) {
+        uint64_t bytes = (1ull << 20) + 1, sum = 0;
+        for (const std::string& name : basalt::models::mistral5::dense_names()) {
+            bytes += 4099;
+            if (spec >= 2 || name.rfind("mtp.", 0) != 0) sum += (bytes + 255) / 256 * 256;
+        }
+        const uint64_t want = (sum + (2ull << 20) - 1) >> 21 << 21;
+        std::string reason;
+        if (const uint64_t got = weights("blocks", spec, reason); got != want || !reason.empty()) {
+            std::fprintf(stderr, "--spec %d: the dense weights take %llu bytes, wanted %llu. %s\n", spec, (unsigned long long) got,
+                         (unsigned long long) want, reason.c_str());
+            ++failures;
+        }
+    }
+    for (const std::string& name : basalt::models::mistral5::dense_names()) {
+        std::string reason;
+        (void) weights("without " + name, 8, reason);
+        if (reason == "mistral5: " + name + " is missing") continue;
+        std::fprintf(stderr, "a pack without %s: '%s'\n", name.c_str(), reason.c_str());
+        ++failures;
+    }
     return failures ? 1 : 0;
 }

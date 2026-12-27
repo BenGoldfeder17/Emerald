@@ -280,6 +280,15 @@ int main() {
         model::ModelSession &reader = *started.sessions[0], &writing = *started.sessions[1];
         check(tier.main_card_homes() == 12 && tier.spill().experts > 0 && m.stage_places() > 0,
               "12 experts of a layer on the card, " + std::to_string(tier.spill().experts) + " in all only in the file");
+        {   // the dense weights: from the head, loaded first, to the last block's shared expert, 256-byte steps and nothing between
+            uint64_t sum = 0;
+            const auto step = [](uint64_t bytes) { return (bytes + 255) / 256 * 256; };
+            for (const auto& [name, t] : m.pack().tensors) sum += name == "token_embd" ? 0 : step(t.bytes);
+            const m5::Mx8& last = m.blocks().back().moe.sh_down;
+            const auto at = [](const void* p) { return (uint64_t) (uintptr_t) p; };
+            const uint64_t span = at(last.w) + step((uint64_t) last.rows * (uint64_t) (last.K / 128) * 132) - at(m.head().w);
+            check(span == sum, "the dense weights lie side by side: " + std::to_string(sum) + " bytes, over " + std::to_string(span));
+        }
 
         const auto places = [&] { return std::make_pair(tier.residency_table(), tier.ram_table()); };
         // each side alone

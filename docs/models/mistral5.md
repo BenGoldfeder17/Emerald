@@ -30,8 +30,8 @@ python3 tools/convert/convert.py \
 - Projections the release stores with power-of-two scales per 32 values (attention, shared experts, dense MLPs, the
   indexer's queries, the MTP input projection): MXFP8 with those scales, one rounding from BF16. The DeltaProduct
   projections and the output head: MXFP8 with the smallest power-of-two scale per 32 values, one rounding from BF16.
-- Routers, latent projections, decay and beta projections, the indexer's keys and head weights, the token embedding and
-  the vision tower: BF16 as stored. Norms, convolutions, residual logits and router biases: F32.
+- Routers, latent projections, decay and beta projections, the indexer's keys and head weights, the token embedding and the vision tower: BF16 as
+  stored. Norms, convolutions, residual logits and router biases: F32. On the card all but the embedding and the vision tower lie in one block of 4.29 GiB, aligned to 256 bytes.
 - The tokenizer (Tekken) and the model's settings come from `tekken.json` and `params.json`.
 
 ## Architecture
@@ -163,8 +163,8 @@ If the startup log shows expert homes on the main card and long prompts fall bac
   Each layer switches over after its copies finish. Prompt staging, KV pressure and sleep return the space.
   Fixed expert placement, file-backed experts and `--reproducible` disable these copies.
 - **Beside the homes, on one memory with experts on the SSD:** the card's room that a prompt will need for its buffers and the caches for
-  their cells holds experts while the model writes: about 54 a layer more than the 255 homes on the N1X laptop at the shipped preset. An
-  expert with such a copy gives its RAM place to the next one the SSD brings, so card and RAM together hold up to 369 of 512 a layer. A
+  their cells holds experts while the model writes: about 54 a layer more than the 259 to 264 homes on the N1X laptop at the shipped preset. An
+  expert with such a copy gives its RAM place to the next one the SSD brings, so card and RAM together hold up to 378 of 512 a layer. A
   prompt, a picture or a growing conversation closes as many of these slots as it needs, the same number in every layer: about 30 for a
   read in one chunk, 45 for 8,500 tokens. The experts looked up most keep theirs, and the slots open again behind the read. The log says so:
   `keeps 27 of 54 slots a layer beside its homes`, `27 opened again`. The experts that the end of a prompt chose most and that only the SSD
