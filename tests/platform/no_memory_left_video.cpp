@@ -21,8 +21,9 @@ std::string convert_a_frame(void (*before_it_fails)(), int frames) {
     std::memcpy(frame + ff::kFrameWidth, &size, sizeof size);
     std::memcpy(frame + ff::kFrameHeight, &size, sizeof size);
     std::memcpy(frame + ff::kFrameFormat, &format, sizeof format);
+    const VideoOptions o;
     Video out;
-    Converters threads(f, ff::kAbiRows[0], out, frames);
+    Converters threads(f, ff::kAbiRows[0], o, out, frames);
     threads.start();
     for (int i = 0; i < frames; ++i) threads.push(reinterpret_cast<ff::AVFrame*>(frame), 0, 0, 0, {});
     return threads.finish();
