@@ -137,13 +137,6 @@ function Remove-HelperRest([string]$Dest) {
     foreach ($f in @(Get-ChildItem -LiteralPath $modelsDir -Filter ".dflash2-*.bin" -File -Force -ErrorAction SilentlyContinue)) { Remove-HelperItem $f.FullName }
 }
 
-# Somebody ran the installer and added no model ("none", the default then): the packs are not looked at, but for one that lacks
-# its helper model. With -SkipModel on the command line nothing is added.
-function Test-HelperDue([string]$Dest, $Model) {
-    if (-not $modelsAsked -or $NoHelper -or $Model.Helper -eq $null -or $Model.Hashes.Count -eq 0 -or -not (Test-Path -LiteralPath $Dest -PathType Leaf)) { return $false }
-    return ((Test-HelperCut $Dest $Model) -or (Get-Item -LiteralPath $Dest).Length -eq $Model.Size)
-}
-
 # ---------------------------------------------------------------- step 1: what is to do, and its disk space
 # Sets $Item.Helper for an item of the plan: "" (nothing to do), "add" (into the pack), "copy" (into a copy, because the pack is
 # shared), "off" (-NoHelper), "folder" (models\ is a link to another folder, and nobody picked the model), and later "room".
@@ -265,13 +258,6 @@ function Get-GoodPackHash([string]$Path, $Model) {
     return ""
 }
 
-# A pack that is looked at only for its helper model (Test-HelperDue): a wrong one is said and left where it is.
-function Confirm-DuePack([string]$Dest, $Model) {
-    [void](Test-PackHeader $Dest $Model)
-    try { $got = Get-GoodPackHash $Dest $Model } catch { Stop-Install $_.Exception.Message }
-    if ($got) { Save-VerifiedStamp $Dest $got; Say-Ok "verified: the SHA-256 is the pinned one ($got)" }
-    else { Say-Warn "the file in models\ is not the pinned pack, so nothing is added to it, and it stays as it is. To replace it: $(Get-InstallCommand "-Models $($Model.Key)")" }
-}
 # A pack that an earlier run was writing the helper into when it was cut off. True when the pack is a good one afterwards.
 # -Locked: the caller has the lock.
 function Restore-CutPack([string]$Dest, $Model, [string]$Why = "an earlier run was cut off while it added it", [switch]$Locked) {

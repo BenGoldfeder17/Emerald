@@ -65,7 +65,10 @@ A link into the folder of an old Emerald works too, but then the models stay the
    Every pack is checked against its known SHA-256 before it is used. A fresh
    download is checked while it arrives. A pack you bring with -Source, or one
    whose download was cut off, is read once more for it (1 to 3 minutes for a
-   large one).
+   large one). So is one that was in models\ before, the next time you run the
+   installer, also when you add no model. -SkipModel does not look at the packs.
+   A model of your own, or one that basalt_config.json names in another folder, is
+   not checked.
 
 4. Choose whether to set up DeskDive v0.4.1 (bundled), a desktop controller: the
    model looks at your screen, moves the mouse and types.

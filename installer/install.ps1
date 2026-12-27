@@ -466,10 +466,10 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
     $partBytes = if (Test-Path -LiteralPath $partPath) { [int64](Get-Item -LiteralPath $partPath).Length } else { [int64]0 }
     $srcFile = $null; $addBytes = [int64]0
     if ($s.Path -ine $dest) { $action = "elsewhere" }                     # the config names the pack in another folder
-    elseif ($SkipModel -and -not $Verify -and -not (Test-HelperDue $dest $m)) { $action = "keep" }
+    elseif ($PSBoundParameters.ContainsKey("SkipModel") -and $SkipModel -and -not $Verify) { $action = "keep" }      # typed; Enter at the list has them checked
     elseif (Test-HelperCut $dest $m) { $action = "cut" }                  # an earlier run was writing its helper model into it
     elseif (Test-PackSize $dest $m) {
-        $action = switch (Get-PackState $dest $m) { "verified" { "verified" } "header" { "header" } default { "unchecked" } }
+        $action = switch (Get-KnownState $dest $m) { "verified" { "verified" } "header" { "header" } default { "unchecked" } }
     } elseif (-not $picked) { $action = "wrong-size" }
     else {
         $srcFile = Find-SourcePack $m
@@ -513,7 +513,7 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
         if ($tables -notcontains $m.NgramTable) { $tableBytes += $m.NgramBytes; $tables += $m.NgramTable }
         $tableFor += $m.Alias
     }
-    $modelPlan += @{ Model = $m; Dest = $dest; Src = $srcFile; Action = $action; Due = ($SkipModel -and -not $Verify) }
+    $modelPlan += @{ Model = $m; Dest = $dest; Src = $srcFile; Action = $action }
 }
 Show-Leftovers      # install-resume.ps1
 Show-ModelsAway     # install-space.ps1
@@ -631,7 +631,6 @@ foreach ($item in $modelPlan) {
     }
     if ($act -in "verified", "header", "unchecked") {
         if ($DryRun) { Say-Dry "check $dest (header, size and pinned SHA-256)" }
-        elseif ($item.Due) { Confirm-DuePack $dest $m }      # no model was asked for: a wrong file is nobody's reason to stop
         elseif (-not (Confirm-Pack $dest $dest $m "aside")) { exit 1 }
         continue
     }

@@ -444,11 +444,11 @@ function Compare-DriverVersion([string]$A, [string]$B) {
 }
 
 # Verified-model stamp store (.emerald\models.verified.json) so a corrupt pack left on disk is never trusted on re-run.
-function Get-VerifiedStore {
+function Get-VerifiedStore([string]$File = $script:VerifiedFile) {
     $map = @{}
-    if (Test-Path -LiteralPath $script:VerifiedFile) {
+    if (Test-Path -LiteralPath $File) {
         try {
-            $obj = [IO.File]::ReadAllText($script:VerifiedFile) | ConvertFrom-Json
+            $obj = [IO.File]::ReadAllText($File) | ConvertFrom-Json
             if ($obj -ne $null) {
                 foreach ($p in $obj.PSObject.Properties) { $map[$p.Name] = $p.Value }
             }
@@ -485,11 +485,11 @@ function Test-PackSize([string]$FilePath, $Model) {
 }
 
 # "verified": this very file's SHA-256 matched a pinned hash; "header": only its header was checked, and the catalog
-# still has no hash to compare with; "" when it has to be looked at.
-function Get-PackState([string]$FilePath, $Model) {
+# still has no hash to compare with; "" when it has to be looked at. $NoteFile: whose notes to go by.
+function Get-PackState([string]$FilePath, $Model, [string]$NoteFile = $script:VerifiedFile) {
     if (-not (Test-PackSize $FilePath $Model)) { return "" }
     $it = Get-Item -LiteralPath $FilePath
-    $store = Get-VerifiedStore
+    $store = Get-VerifiedStore $NoteFile
     if (-not $store.ContainsKey($it.Name)) { return "" }
     $rec = $store[$it.Name]
     if ([int64]$rec.size -ne [int64]$it.Length) { return "" }

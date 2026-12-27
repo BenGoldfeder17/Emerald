@@ -82,7 +82,7 @@ Scenario "helper-pack-of-1.2.0" {
     Install-C3 @("-SkipModel", "-NonInteractive")
     Check "-SkipModel leaves the pack as it is" ($code -eq 0 -and (Get-C3) -eq $script:before -and (Get-Requests) -eq "")
     Install-C3 @() @("", "", "")
-    Check "one whose SHA-256 was not checked here is checked first, then gets it" ($code -eq 0 -and $text -match "(?s)checking the pack's SHA-256.*verified: the SHA-256 is the pinned one.*Step 8" -and (Get-C3) -eq $script:after)
+    Check "one whose SHA-256 was not checked here is checked first, then gets it" ($code -eq 0 -and $text -match "(?s)hashing [^\n]*Cascade[^\n]*pinned SHA-256.*verified: the SHA-256 is the pinned one.*Step 8" -and (Get-C3) -eq $script:after)
 }
 Scenario "helper-shared-pack" {
     Set-Pack120 -Shared
@@ -336,7 +336,8 @@ Scenario "helper-not-for-a-wrong-pack" {
     Set-Pack120
     $b = [IO.File]::ReadAllBytes((& $script:c3Dest)); $b[4000000] = $b[4000000] -bxor 1; [IO.File]::WriteAllBytes((& $script:c3Dest), $b); $was = Get-C3
     Install-C3 @() @("", "", "")
-    Check "Enter at every question over a pack that went bad: it is said, the pack stays, and the run goes on" ($code -eq 0 -and $text -match "is not the pinned pack" -and (Get-C3) -eq $was -and $text -notmatch "Step 8" -and (Get-Requests) -eq "")
+    $bad = @(Get-ChildItem -LiteralPath (Join-Path $root "models") -Filter "*.bad-*")
+    Check "Enter at every question over a pack that went bad: it is set aside as it is, and nothing is added to it" ($code -eq 1 -and $text -match "not the pinned one[^\n]*run the installer again" -and $bad.Count -eq 1 -and (Get-FileHash -LiteralPath $bad[0].FullName).Hash -eq $was -and $text -notmatch "Step 8" -and (Get-Requests) -eq "")
 }
 Scenario "helper-read-only" {
     Set-Pack120

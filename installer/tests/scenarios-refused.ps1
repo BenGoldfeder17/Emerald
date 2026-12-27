@@ -236,3 +236,47 @@ Scenario "unreadable-helper" {      # Cascade-3's: its own file and the pack; th
     Install-C3
     Check "free again it is added, without a second download" ((Test-Whole) -and (Get-C3) -eq $script:after -and (Get-Requests) -notmatch "model\.safetensors")
 }
+
+# ---- packs in models\ that nobody has checked yet
+Scenario "unchecked-with-enter" {
+    foreach ($kind in "content", "size") {
+        Set-Installed "qwen4,muse"; $want = Get-Aliases; Remove-Item -LiteralPath (Get-PackPath "muse") -Force
+        New-Pack (Get-PackPath "muse") "a bad copy" $(if ($kind -eq "size") { 5000000 } else { $packBytes })
+        Install @() $enterAll
+        if ($kind -eq "size") { Check "another size: named, with a command, and not called installed" ($code -eq 2 -and $text -notmatch $installed -and (Get-LastScreen) -match "-Models muse"); continue }
+        Check "wrong content: refused, and it says that the next run downloads the right one" ($code -eq 1 -and $text -match "run the installer again to download the right one")
+        Install @() $enterAll
+        Check "and it does" (Test-MuseBack $want)
+    }
+    Set-Installed "muse"; Remove-Item -LiteralPath (& $notes) -Force
+    New-Pack (Join-Path $root "models\My-Own.basalt") "mine"; Edit-Cfg { param($c) $c.models += [pscustomobject]@{ model = "models/My-Own.basalt"; alias = "mine"; kv = "int8" } }
+    Install @("-SkipModel", "-NonInteractive")
+    Check "-SkipModel does not look at them" ($code -eq 0 -and $text -match "not looked at \(-SkipModel\)" -and $text -notmatch "hashing")
+    Install @() $enterAll
+    Check "Enter checks a pack without a note" ($code -eq 0 -and $text -match "hashing Muse" -and (Get-Notes) -match $sha["muse"])
+    Check "a model of your own is not judged" ($text -notmatch "My-Own[^\n]*(damaged|pinned|hash)" -and (Get-Aliases) -match "mine")
+    Install @() $enterAll
+    Check "once" ($code -eq 0 -and $text -notmatch "hashing" -and $text -match "already installed and verified")
+}
+Scenario "unchecked-both-linked" {      # both models\ lead to one folder, as INSTALL.txt advises before an update
+    foreach ($kind in "good", "good, never checked", "damaged") {
+        Use-TwoTrees {
+            param($a, $b)
+            Copy-ToHub "qwen4" "muse"
+            $store = Join-Path $Work "store"; if (Test-Path -LiteralPath $store) { Remove-Item -LiteralPath $store -Recurse -Force }
+            [IO.Directory]::Move("$a\models", $store); foreach ($t in $a, $b) { & cmd.exe /c "mklink /J `"$t\models`" `"$store`"" | Out-Null }
+            if ($kind -eq "good, never checked") { Remove-Item -LiteralPath "$a\.emerald\models.verified.json" -Force }
+            if ($kind -eq "damaged") { $null = New-WrongPack (Join-Path $store $names["muse"]) "content" }
+            try {
+                Install @() $enterAll @{} 600
+                if ($kind -eq "good") { Check "what the old Emerald has checked is not read again" ($code -eq 0 -and $text -notmatch "hashing" -and $text -match "verified" -and (Get-Notes) -match $sha["muse"]) }
+                elseif ($kind -ne "damaged") { Check "without its note it is checked" ($code -eq 0 -and $text -match "hashing Muse" -and (Get-Notes) -match $sha["muse"]) }
+                else {
+                    Check "a damaged one is found" ($code -eq 1 -and $text -match "not the pinned one")
+                    Install @() $enterAll @{} 600
+                    Check "and the next run downloads it" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"] -and (Get-Requests) -match "Muse")
+                }
+            } finally { foreach ($t in $a, $b) { [IO.Directory]::Delete("$t\models") } }
+        }
+    }
+}
