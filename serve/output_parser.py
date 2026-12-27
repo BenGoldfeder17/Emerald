@@ -229,9 +229,9 @@ class CodeTracker:
                     # the thinking's block, picked up by the answer and closed where it wrote it. A bare marker
                     # after a line of the answer's own prose opens a block of its own instead.
                     self.fence, self.fence_inherited = "", False
-                elif s[:3] in ("```", "~~~"):
-                    # the answer opens a block of its own -- another character, or a marker behind which the
-                    # thinking's abandoned fence was: this one is the model's, so a call inside is an example
+                elif self.fence_inherited and s[:3] in ("```", "~~~"):
+                    # the answer opens a block of its own behind the thinking's abandoned fence: this one is the
+                    # model's, so a call inside is an example. Inside the answer's own block such a line is its text
                     opener = len(s) - len(s.lstrip(s[0]))
                     if (s[0] * 3) not in s[opener:]:
                         self.fence, self.fence_inherited = s[0] * opener, False
@@ -268,6 +268,15 @@ class CodeTracker:
         if tail:
             buf_parts.append(tail)
         return text
+
+    def _end_line(self, broken: bool) -> None:
+        """A call follows the text so far: it ends the line and its paragraph. `broken`: a line break stood before the call,
+        so the line can also open a fence; one the call stands on cannot, or that fence would hide the next call."""
+        fence, inherited = self.fence, self.fence_inherited
+        self._track("\n")
+        if self.fence and not broken:
+            self.fence, self.fence_inherited = fence, inherited
+        self.par_runs, self.par_open, self._prev_blank, self._indented = 0, False, False, False
 
     @staticmethod
     def _backtick_runs(line: str) -> int:
@@ -899,6 +908,7 @@ class OutputParser(CodeTracker):
                         continue
                 if i and (self.buf[:i].strip() or not self.trim_newlines):
                     out.append(Event("content", self._track(self.buf[:i].rstrip("\n") if self.trim_newlines else self.buf[:i])))
+                self._end_line(self.buf[:i].endswith("\n"))
                 self._open_call(i)
             elif self.thought_call:
                 settled = self._settle_thought(final)

@@ -8,8 +8,10 @@ import urllib.request
 from pathlib import Path
 
 from serve.engine.mock import MockEngine
-from serve.frontend import ChatTemplate, OutputParser
+from serve.frontend import ChatTemplate, OutputParser, ends_in_a_quote
 from serve.handler import serve
+from serve.models.nemotronh import NemotronHParser
+from serve.models.qwen4 import Qwen4Parser
 from serve.service import Service
 from serve.util.text import ByteTokenizer
 
@@ -84,6 +86,70 @@ class VisibleAnswer(unittest.TestCase):
         p = OutputParser(thinking=False, tools=SCHEMA)
         evs = p.feed("```\n" + RM + "\n```") + p.finish()
         self.assertEqual(calls(evs), [])
+
+
+class CallsAfterACall(unittest.TestCase):
+    """The parser drops the line breaks before a call, and that line has ended all the same: what it closed or left open
+    says nothing about the calls that follow."""
+    BEFORE = ("```\ncode\n```\n", "```\ncode\n```\n\n", "Text.\n\n~~~sh\nls\n~~~\n", "````\n```\n````\n", "  ```\n  x\n  ```\n",
+              "a stray ` in the line\n\n", "a stray ` in the line\n", "Look. ", "Look.\n\n", "Look.\n", "Look: `x`\n", "~~~",
+              "````md\n# T\n```sh\nls\n```\nDone\n````\n\n", "````md\n```sh\na\n```\n```sh\nb\n```\n````\n", "````\n```\nx\n````\n",
+              "~~~md\n```sh\nls\n```\n~~~\n", "~~~\n```\n~~~\n", "```\n~~~\n```\n")     # a block that shows other fence lines
+    BETWEEN = ("\n", "", "\n\n", "\n    ", "\nand\n", "\n```\ncode\n```\n", "\n~~~\ncode\n~~~\n\n")
+
+    def read(self, text, parser, thinking):
+        res = []
+        for width in WIDTHS:
+            for st in (True, False):
+                p, evs, rnd, i = parser(thinking=thinking, tools=SCHEMA, stream_tools=st), [], random.Random(7), 0
+                while i < len(text):
+                    k = width or rnd.randint(1, 9)
+                    evs += p.feed(text[i:i + k])
+                    i += k
+                evs += p.finish()
+                res.append((tuple(e.call.arguments["path"] for e in evs if e.kind == "tool_call"),
+                            "".join(e.text for e in evs if e.kind == "content")))
+        self.assertEqual(len(set(res)), 1, set(res))       # every cut agrees, streamed and whole
+        return res[0]
+
+    def test_every_call_arrives(self):
+        for parser in (OutputParser, NemotronHParser):
+            for thinking, head in ((False, ""), (True, "ok</think>\n\n"), (True, "so\n```\nx\n</think>\n\nWell.\n")):
+                for before in self.BEFORE:
+                    if head.endswith("Well.\n") and before == "~~~":
+                        continue
+                    for between in self.BETWEEN:
+                        with self.subTest(parser=parser.__name__, head=head, before=before, between=between):
+                            got, text = self.read(head + before + CALL + between + RM + between + CALL, parser, thinking)
+                            self.assertEqual(got, ("file.txt", "rm -rf build", "file.txt"))
+                            self.assertNotIn("<tool_call>", text)
+
+    def test_an_example_behind_a_call_stays_text(self):
+        for before in self.BEFORE:
+            for example in ("\n```xml\n" + RM + "\n```", "\n~~~\n" + RM + "\n~~~\nDone.", "\nas in `" + RM + "`", "\nSo:\n\n    " + RM):
+                with self.subTest(before=before, example=example):
+                    got, text = self.read(before + CALL + example, OutputParser, False)
+                    self.assertEqual(got, ("file.txt",))
+                    self.assertIn(RM, text)
+
+    def test_an_example_behind_an_inner_block_stays_text(self):
+        """Only a fence like the one that opened the block ends it: what stands behind an inner block is still shown."""
+        for parser in (OutputParser, NemotronHParser):
+            for thinking, head in ((False, ""), (True, "ok</think>\n\n")):
+                for start, end in (("````md\n```sh\nls\n```\n", "````"), ("~~~md\n```sh\nls\n```\n", "~~~"), ("```\n~~~\nx\n~~~\n", "```")):
+                    with self.subTest(parser=parser.__name__, head=head, start=start):
+                        got, text = self.read(head + start + RM + "\n" + end + "\n\n" + CALL, parser, thinking)
+                        self.assertEqual(got, ("file.txt",))
+                        self.assertIn(RM, text)
+
+    def test_a_quote_before_a_call_is_not_the_replys_end(self):
+        """The server goes on with a reply that ends inside a quote: the text before a call is not the end of one."""
+        for before in ('He says "', "Run `x` and '", 'He says "\n'):
+            p = Qwen4Parser(thinking=False, tools=SCHEMA)
+            p.feed(before + CALL.replace("<tool_call>", p.call_open).replace("</tool_call>", p.call_close))
+            self.assertEqual((p.state, ends_in_a_quote(p)), ("content", False))
+            p.feed('\nand "')
+            self.assertTrue(ends_in_a_quote(p))            # a quote opened behind the call counts
 
 
 class FenceTheThinkingEndedInside(unittest.TestCase):
@@ -236,7 +302,8 @@ class OverHttp(unittest.TestCase):
     def test_visible_answer_fences_on_all_three_apis(self):
         for name, body, want in (("fence", "Format:\n```xml\n" + RM + "\n```\nDone.", 0),
                                  ("inline", "Use `" + RM + "` here.", 0),
-                                 ("real", "Doing it.\n\n" + CALL, 1)):
+                                 ("real", "Doing it.\n\n" + CALL, 1),
+                                 ("two behind a code block", "So:\n```\nls\n```\n" + CALL + "\n" + RM, 2)):
             with self.subTest(name):
                 a = self.ask("ok</think>\n\n" + body)
                 self.assertEqual(set(a.values()), {want}, a)
