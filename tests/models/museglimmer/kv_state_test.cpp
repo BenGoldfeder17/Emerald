@@ -1,7 +1,7 @@
 // tests/models/museglimmer/kv_state_test.cpp - a session's KV through a conversation checkpoint after the prompt has
 // wrapped the window layers' rings, at --kv int8, fp16 and nvfp4: the drafter still offers its block on the wrapped cache, the
 // saved state is running_bytes() long, restored it saves to the same bytes and decodes the same greedy tokens; a prompt cut
-// inside a chunk leaves the same bytes as one read in one call; filled to
+// inside a chunk leaves the same bytes as one read in one call (with --prompt-a16 too); filled to
 // within 12 positions of the context end, fewer than a drafter block, the drafter offers nothing and the last positions
 // still decode. Needs a Muse Glimmer pack (argument or BASALT_MUSEGLIMMER_PACK) and a GPU; exits 77 without either;
 // pass --split after the pack for the two-card hand-off, stop/resume and fp8 checks. The drafter checks need a pack
@@ -219,6 +219,67 @@ void repark(model::ModelSession& s, std::vector<core::ConversationKv> cells, int
     compare(at + 24, 0);
 }
 
+// The last chunk's rows of a prompt that is in the session read again in two calls, cut a few rows before the prompt's end (the
+// server's turn checkpoint) or within the chunk's first 64 rows (a system prompt's checkpoint): the rings' bytes and the global
+// layers' cells of the read in one call.
+void prompt_cuts(model::ModelSession& s, const std::vector<int32_t>& prompt, const std::string& label) {
+    const int n = (int) prompt.size() - 1, last = n / models::museglimmer::kChunk * models::museglimmer::kChunk;
+    const auto cells = [&] {
+        std::vector<core::ConversationKv> kv;
+        need(s.save_cells(kv, n), "save the cells of a cut prompt");
+        return kv;
+    };
+    const auto same_cells = [](const std::vector<core::ConversationKv>& a, const std::vector<core::ConversationKv>& b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto& x, const auto& y) { return x.k == y.k && x.v == y.v; });
+    };
+    const std::vector<uint8_t> whole = save(s, n);
+    const auto whole_cells = cells();
+    std::string other;
+    bool behind = true;
+    for (const int tail : {1, 3, 16, 17, 40, 64, 200, n - last - 40, 439, 450}) {
+        const int cut = n - tail;
+        model::PrefillRequest head, rest;
+        head.tokens = prompt.data() + last, head.pos = last, head.n_tokens = cut - last, head.total_tokens = n - last;
+        rest.tokens = prompt.data() + cut, rest.pos = cut, rest.n_tokens = rest.total_tokens = tail;
+        need(s.prefill_chunk(head), "prefill to the cut");
+        const std::vector<uint8_t> at_cut = save(s, cut);
+        need(s.prefill_chunk(rest), "prefill past the cut");
+        if (save(s, n) != whole || !same_cells(cells(), whole_cells)) other += " " + std::to_string(tail);
+        behind = behind && save(s, cut) == at_cut;
+    }
+    check(other.empty(), "a prompt cut 1 to 450 rows before its end: the rings and cells of a read in one call" + label +
+                             (other.empty() ? "" : ", not when cut before the last" + other));
+    check(behind, "a state saved behind the read's end has the bytes of the one saved at the cut" + label);
+}
+
+// --prompt-a16: cuBLAS takes its algorithm by the number of rows, and a row's K/V may not depend on it.
+void a16_cuts(const std::string& pack) {
+    const std::unique_ptr<model::ModelAdapter> a = models::museglimmer::make_adapter();
+    model::LoadRequest req;
+    req.paths = {pack};
+    req.max_context = 4096;
+    req.sessions = 1;
+    req.kv = "int8";
+    req.draft = false;
+    req.prompt_a16 = 1;
+    model::Started started;
+    if (const model::Result e = a->start(req, started); !e.ok()) {
+        if (e.message.find("is for the NVFP4 pack") == std::string::npos) need(e, "start with --prompt-a16");
+        std::printf("note: %s\n", e.message.c_str());
+        return;
+    }
+    model::ModelSession& s = *started.sessions.front();
+    need(s.prepare(), "prepare");
+    need(s.kv_back(req.max_context), "kv_back");
+    std::vector<int32_t> prompt(2048 + 456);
+    for (size_t i = 0; i < prompt.size(); ++i) prompt[i] = token_at((int64_t) i);
+    model::PrefillRequest p;
+    p.tokens = prompt.data();
+    p.n_tokens = p.total_tokens = (int) prompt.size() - 1;
+    need(s.prefill_chunk(p), "prefill");
+    prompt_cuts(s, prompt, " (--prompt-a16 all)");
+}
+
 void run(const std::string& pack, const char* kv, bool drafter, bool split, bool kv_host_vmm = false, bool wide = false,
          bool kv_auto = false) {
     const std::unique_ptr<model::ModelAdapter> a = models::museglimmer::make_adapter();
@@ -272,25 +333,7 @@ void run(const std::string& pack, const char* kv, bool drafter, bool split, bool
     p.n_tokens = kPrompt - 1;
     p.total_tokens = kPrompt - 1;
     need(s.prefill_chunk(p), "prefill");
-    // the last chunk's rows read again in two calls, cut a few rows before the prompt's end (the server's turn checkpoint)
-    // or within the chunk's first 16 rows (a system prompt's checkpoint): the rings' bytes of the read in one call
-    const std::vector<uint8_t> whole = save(s, kPrompt - 1);
-    bool cuts = true, behind = true;
-    for (const int tail : {1, 3, 16, 200, 439, 450}) {
-        constexpr int kLast = 6144;   // the last chunk's first position
-        const int cut = kPrompt - 1 - tail;
-        model::PrefillRequest head = p, rest = p;
-        head.tokens = prompt.data() + kLast, head.pos = kLast, head.n_tokens = cut - kLast;
-        head.total_tokens = kPrompt - 1 - kLast, rest.total_tokens = tail;
-        rest.tokens = prompt.data() + cut, rest.pos = cut, rest.n_tokens = tail;
-        need(s.prefill_chunk(head), "prefill to the cut");
-        const std::vector<uint8_t> at_cut = save(s, cut);
-        need(s.prefill_chunk(rest), "prefill past the cut");
-        cuts = cuts && save(s, kPrompt - 1) == whole;
-        behind = behind && save(s, cut) == at_cut;
-    }
-    check(cuts, "a prompt cut 1 to 450 rows before its end: the rings of a read in one call" + at_kv);
-    check(behind, "a state saved behind the read's end has the bytes of the one saved at the cut" + at_kv);
+    prompt_cuts(s, prompt, at_kv);
     if (split) split_read(s, p, static_cast<const models::museglimmer::MuseGlimmerModel&>(*started.model));
     const std::vector<int32_t> lead = greedy(s, prompt.back(), kPrompt - 1, 8);
     const int64_t at = kPrompt - 1 + 8;
@@ -435,6 +478,7 @@ int main(int argc, char** argv) {
         for (const char* kv : {"int8", "fp16", "nvfp4"}) run(pack, kv, drafter, false, true);
         run(pack, "int8", drafter, false, true, false, /*kv_auto=*/true);
     }
+    if (!split) a16_cuts(pack);
     std::printf("%s\n", g_failures ? "FAILED" : "all ok");
     return g_failures ? 1 : 0;
 }

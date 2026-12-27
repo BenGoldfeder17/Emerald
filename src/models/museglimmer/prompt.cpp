@@ -29,6 +29,11 @@ namespace bk = basalt::kernels;
 namespace fp4d = basalt::prefill::fp4_dense;
 namespace mx = basalt::prefill::mxfp8;
 
+// cuBLAS takes a product's algorithm by its shape, and for few rows one that adds in another order: on the N1X q/gate/k/v of 1
+// or 17 to 64 rows and o of 1 or 17 to 32 round differently than in any larger chunk. So --prompt-a16's products run at least
+// this many rows (the ones behind the chunk's own are not read): a row's bits do not depend on where a prompt is cut.
+constexpr int kA16Rows = 96;
+
 // One allocation carved into the chunk's buffers; with no base it only counts, so the sizing and the allocation agree.
 struct PromptPath::Carve {
     uint8_t* base = nullptr;
@@ -436,7 +441,7 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
             p.dst = qg_, p.ld_dst = QG;
             mx::run(p, st);
         } else if (w.stq_qgkv.blob) stq_prompt_gemm(dense_of(w.stq_qgkv), tmp_, false, qg_, QG, rows, stq_, st);
-        else if (a16) product(w.qgkv, qg_, QG, a16_, rows, st);
+        else if (a16) product(w.qgkv, qg_, QG, a16_, std::max(rows, kA16Rows), st);
         else fp4d::product(w.qgkv.w, w.qgkv.scale, QG, E, a4_, gs_, rows, qg_, QG, false, st);
         if (has(l, {At::Q, At::Gate, At::K, At::V})) {   // the projections' input again, not rounded to FP4
             stq_rms_norm_f32(x_, w.attn_norm, g.rms_eps, rows, E, tmp_, st);
@@ -498,7 +503,7 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
             stq_prompt_gemm(dense_of(w.stq_o), att_, false, out, E, rows, stq_, st);
         } else if (a16) {
             wg::pack(att_, qd, qd, rows, a16_, st);
-            product(w.o, out, E, a16_, rows, st);
+            product(w.o, out, E, a16_, std::max(rows, kA16Rows), st);
         } else {
             fp4d::quantize(att_, rows, qd, qd, a4_, gs_, st);
             fp4d::product(w.o.w, w.o.scale, E, qd, a4_, gs_, rows, out, E, false, st);

@@ -90,8 +90,8 @@ The `museglimmer` architecture (code in `src/models/museglimmer`): 52 layers, 6,
   attention's input normed and packed as decode packs it; the MLP stays W4A4 with the release's static scales. One card
   (not with `--gpu-mode split`); with it the prompt path's buffers take 137 MiB more (52 MiB with a drafter in the
   pack). Off, the output is the default path's bit for bit; on, a request's tokens are still the same alone and in slots
-  (`tools/greedy_identity.py --slots`). Measured on an RTX Spark N1X (`--kv int8`), against Meta's BF16 model over
-  quality suite v2 (score.py, conversation bootstrap, off against on paired):
+  (`tools/greedy_identity.py --slots`), and a prompt's rows get the same bits wherever the conversation cache cuts it (rows that a decode window wrote keep
+  its arithmetic). Measured on an RTX Spark N1X (`--kv int8`), against Meta's BF16 model over quality suite v2 (score.py, conversation bootstrap, off against on paired):
 
   | | rows | KLD off | KLD on | on - off (paired) | top-1 off / on |
   | --- | ---: | ---: | ---: | ---: | --- |
