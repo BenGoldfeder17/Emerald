@@ -5,6 +5,7 @@
 #include "session_runtime.hpp"
 
 #include "basalt/core/conversation_cache.hpp"
+#include "basalt/model/batch_driver.hpp"
 #include "basalt/model/beside.hpp"
 
 #include "basalt/platform/refused.hpp"
@@ -48,7 +49,7 @@ struct Log {
     bool short_inside = false;        // the card has no room for the writer's next cells inside a call ...
     bool says_so = false;             // ... and its session says so before (kv_room_wanted)
     bool short_between = false;       // ... nor before the read's first call and between two of them
-    bool short_beside = false;        // ... nor beside a chunk on a thread of its own
+    std::atomic<bool> short_beside{false};   // ... nor beside a chunk on a thread of its own
     bool lends_last = false;          // the card has room kept for a next prompt, and gives it a reply that asks last
     int only = 0;                     // the one writer that lacks room (0: all)
     bool in_read = false;             // the read's request is under way
@@ -58,6 +59,9 @@ struct Log {
     std::function<void(int, int)> on_step;   // (call, step), before the step
     std::function<void(int)> on_beside;      // (step), on the chunk's own thread
     std::atomic<int> beside{0};       // chunks on a thread of their own that are under way
+    int windows_beside = 0;           // the writers' windows that began while one was
+    double longest_beside = 0;        // the longest the first writer waited for its next window in it, ms
+    Clock::time_point last_beside{};
     int threw = 0;                    // ... or had begun when a window of the writer was refused memory
 };
 
@@ -74,6 +78,8 @@ struct FakeSession final : basalt::model::ModelSession {
 
     int prefill_window_rows() const override { return 16; }
     int beside_rows = 1 << 30;        // from here on a chunk runs beside the windows
+    int slices = 20, slice_ms = 5;    // ... its slices, how long each takes and what each costs of the step's share
+    int64_t slice_cost = basalt::model::kStepTokens / 4;
     bool no_memory = false;           // the host refuses this session an allocation in such a chunk, or in a window beside it
     int prefill_beside_rows() const override { return beside_rows; }
     int prefill_between_rows() const override { return between; }
@@ -106,12 +112,14 @@ struct FakeSession final : basalt::model::ModelSession {
     basalt::model::Result set_logit_bias(const float*) override { return {}; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest& r) override {
         if (r.beside) {
+            log.last_beside = Clock::now();
             ++log.beside;
-            for (int i = 0; i < 20; ++i) {
+            for (int i = 0; i < slices; ++i) {
                 if (log.on_beside) log.on_beside(i);
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                basalt::model::beside_take(basalt::model::kStepTokens / 4);   // (as a real chunk spends its share)
+                std::this_thread::sleep_for(std::chrono::milliseconds(slice_ms));
+                basalt::model::beside_take(slice_cost);   // (as a real chunk spends its share)
             }
+            if (r.progress) r.progress(r.n_tokens);
             --log.beside;
             if (no_memory) throw std::bad_alloc();
             return {};
@@ -144,6 +152,12 @@ struct FakeSession final : basalt::model::ModelSession {
         if (no_memory && log.beside.load() > 0) {
             ++log.threw;
             throw std::bad_alloc();
+        }
+        if (log.beside.load() > 0 && slot == 1) {
+            const auto now = Clock::now();
+            log.longest_beside = std::max(log.longest_beside, std::chrono::duration<double, std::milli>(now - log.last_beside).count());
+            log.last_beside = now;
+            ++log.windows_beside;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
         if (log.windows++ == log.fail_at) return {basalt::model::Status::Error, "a window that fails"};
@@ -415,6 +429,8 @@ int main() {
         CHECK(basalt::platform::with_host_memory([&] { flow = h.read(17); }) == (refused < 0));   // else the engine says so and stops (run_requests)
         CHECK(refused >= 0 || (flow == Flow::next && h.log.windows > 0));
         CHECK(h.log.beside == 0 && h.log.threw == (refused == 1));   // the chunk's thread has ended
+        CHECK(basalt::model::beside_credit().load() == 0 && basalt::model::beside_need().load() == 0);   // ... and leaves nothing to the next
+        CHECK(!basalt::model::beside_unpaced().load() && !basalt::model::batch_capture_held().load());
     }
     for (const bool stop : {false, true}) {   // no room beside such a chunk: the reply waits for its end, asked now and then; a stop needs no room
         Harness h(1);
@@ -454,6 +470,57 @@ int main() {
         h.rt->bs[1].swapped = h.log.keeps = true;
         CHECK(h.read(17) == Flow::next);
         CHECK(h.rt->bs[1].active && !h.rt->bs[1].swapped && h.log.windows > 0);
+    }
+
+    {   // a chunk whose layers take long: the reply goes on after a little over twice a round's time, however much of the step's share is left
+        Harness h(1);
+        h.reader->beside_rows = 1;
+        h.reader->slices = 24, h.reader->slice_ms = 25, h.reader->slice_cost = basalt::model::kStepTokens / 32;   // 600 ms, 3/4 of one share
+        CHECK(h.read(17) == Flow::next);
+        CHECK(h.log.windows_beside >= 6);
+        CHECK(h.log.longest_beside < 200);   // (a round takes 2 ms here, so 20 ms, and a busy machine)
+        CHECK(h.rt->pp_reached == 16);       // the chunk's own word on how far it is reaches the request
+    }
+    {   // ... and a slice that costs more than a round's share is read all the same, some rounds later
+        Harness h(1);
+        h.reader->beside_rows = 1;
+        h.reader->slices = 4, h.reader->slice_ms = 1, h.reader->slice_cost = 4 * basalt::model::kStepTokens;
+        CHECK(h.read(17) == Flow::next);
+        CHECK(h.log.windows_beside >= 12);
+    }
+    {   // a client that leaves: its reply ends beside the chunk, which waits for nobody from there on
+        Harness h(1);
+        h.reader->beside_rows = 1;
+        h.reader->slices = 20, h.reader->slice_ms = 10, h.reader->slice_cost = 64 * basalt::model::kStepTokens;
+        std::atomic<int> ended{-1};
+        h.log.on_beside = [&](int i) {
+            if (ended < 0 && !std::atomic_ref<bool>(h.rt->bs[1].active).load()) ended = i;
+            if (i != 0) return;
+            const std::lock_guard<std::mutex> lk(h.rt->in_mu);
+            h.rt->in_lines.push_back("BSTOP 1");
+        };
+        CHECK(h.read(17) == Flow::next);
+        CHECK(ended > 0 && !h.rt->bs[1].active && h.log.refused == 0);
+    }
+    {   // replies without room are asked again every 100 ms, and the chunk goes on without them meanwhile
+        Harness h(1);
+        h.reader->beside_rows = 1;
+        h.reader->slices = 25, h.reader->slice_ms = 20, h.reader->slice_cost = 64 * basalt::model::kStepTokens;   // (500 ms; paced, it would take over 1,500 rounds)
+        h.log.short_beside = true;
+        const auto t0 = Clock::now();
+        CHECK(h.read(17) == Flow::next);
+        CHECK(Clock::now() - t0 < std::chrono::seconds(5));
+        CHECK(h.log.refused >= 2 && h.log.refused <= 24 && h.log.windows_beside == 0);   // (a question asks the pool up to twice)
+        CHECK(h.rt->bs[1].active);
+    }
+    {   // ... and once they have it, the chunk gives way to them again
+        Harness h(1);
+        h.reader->beside_rows = 1;
+        h.reader->slices = 30, h.reader->slice_ms = 20;
+        h.log.short_beside = true;
+        h.log.on_beside = [&](int i) { if (i == 10) h.log.short_beside = false; };
+        CHECK(h.read(17) == Flow::next);
+        CHECK(h.log.refused >= 1 && h.log.windows_beside >= 4 && h.rt->bs[1].active);
     }
 
     if (g_fail) {
