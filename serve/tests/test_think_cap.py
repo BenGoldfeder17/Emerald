@@ -302,7 +302,7 @@ class EngineKeepsTheLimit(unittest.TestCase):
         # solo runs move into slots and back while others come and go: the parts of a run share one limit
         svc = self.service(4, 64)
         alone = {q: self.ask(svc, q)[:2] for q in self.TEXT}
-        for _ in range(4):
+        for rounds in range(2, 42):                     # with the round alone; as many as it takes on a busy PC
             out = {}
             threads = [threading.Thread(target=lambda q=q: out.update({q: self.ask(svc, q)[:2]})) for q in self.TEXT]
             for t in threads:
@@ -310,7 +310,10 @@ class EngineKeepsTheLimit(unittest.TestCase):
             for t in threads:
                 t.join(60)
             self.assertEqual(out, alone)
-        self.assertGreater(len(self.runs()), 2 * 5 * len(self.TEXT), "some runs were in parts")
+            parts = len(self.runs()) - 2 * rounds * len(self.TEXT)
+            if rounds >= 5 and parts > 0:
+                break
+        self.assertGreater(parts, 0, "some runs were in parts")
 
     def test_a_run_moved_inside_the_close(self):
         # the run alone ends at each token of a close spelled in ordinary ones, and the rest comes from a slot

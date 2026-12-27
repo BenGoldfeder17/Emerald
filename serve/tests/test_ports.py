@@ -87,12 +87,18 @@ class Doctor(Base):
         self.assertNotIn("--port", line)
 
     def test_the_number_it_offers_is_free(self):
-        with taken() as port:
-            line = self.lines("--config", self.configure(port=port))[0]
-        offered = int(line.split("for example ")[1].split(",")[0])
-        self.assertNotEqual(offered, port)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", offered))
+        for left in (2, 1, 0):                          # another program may take the offered port before we do
+            with taken() as port:
+                line = self.lines("--config", self.configure(port=port))[0]
+            offered = int(line.split("for example ")[1].split(",")[0])
+            self.assertNotEqual(offered, port)
+            try:
+                with socket.socket() as s:
+                    s.bind(("127.0.0.1", offered))
+                break
+            except OSError:
+                if not left:
+                    raise
 
     def test_a_port_from_the_command_line_names_the_option(self):
         with taken() as port:

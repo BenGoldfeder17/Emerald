@@ -283,9 +283,10 @@ class LiveRate(unittest.TestCase):
             watcher.join(2)
         true_rate = usage["completion_tokens"] / (time.time() - t0)
         self.assertGreaterEqual(len(live_samples), 3, "too few live readings to judge the readout")
-        self.assertLess(max(s for _g, s in live_samples), 4 * true_rate,
+        # against the engine's own pace: on a busy PC the request's whole time holds waits that are not the engine's
+        self.assertLess(max(s for _g, s in live_samples), 2 / self.PACE_S,
                         f"live.tok_s peaked at {max(s for _g, s in live_samples):.1f} tok/s "
-                        f"for a {true_rate:.1f} tok/s engine")
+                        f"for a {true_rate:.1f} tok/s request")
         self.assertEqual(self.metrics()["live"]["state"], "idle")
         self.assertIsNone(self.metrics()["live"]["tok_s"])
 

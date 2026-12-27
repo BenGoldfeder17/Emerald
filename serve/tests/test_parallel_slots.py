@@ -356,7 +356,7 @@ class ParallelSlots(test_parallel.ParallelCase):
         self.assertLessEqual(cached, again["prompt_tokens"])
 
     def test_tokens_a_request_generates_are_not_cached_for_it(self):
-        self.start(2, reuse=True, counts=True)
+        self.start(2, reuse=True, counts=True, long_last=True)
         # the blocker starts solo and moves to a slot: its second run finds its own prompt and tokens in the slot
         got = self.usages(["blocker LONGREPLY " + "x" * 100, "second one"], gap=0.1, max_tokens=400)
         kinds = [l.split()[0] for l in self.log.read_text().splitlines()]

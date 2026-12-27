@@ -14,6 +14,7 @@ fit = int(args[args.index("--fit") + 1]) if "--fit" in args else slots
 fail = "--fail-window" in args        # the first window over two slots fails
 ready = int(args[args.index("--ready") + 1]) if "--ready" in args else 4096
 MULTI = int(args[args.index("--multi") + 1]) if "--multi" in args else 3
+long_last = "--long-last" in args     # a LONGREPLY goes on until a request beside it has ended, however slow the machine is
 nopp = "--nopp" in args               # no PP lines while a prompt is read: a read beside the windows reports none
 bwait = int(args[args.index("--bwait") + 1]) if "--bwait" in args else 0   # admissions beside a running slot answered BWAIT
 STEP = 0.02
@@ -107,12 +108,24 @@ if prefix:
     print("INFO prefix_min=2048", flush=True)
 print(f"READY {ready} stop", flush=True)
 LONG = list(b"LONGREPLY")
+def is_long(ids):
+    ids = [int(x) for x in ids]
+    return any(ids[i:i + len(LONG)] == LONG for i in range(len(ids)))
 def reply(ids):            # the rest of the reply after what the prompt already ends with (a request continued)
     ids = [int(x) for x in ids]
-    long_one = any(ids[i:i + len(LONG)] == LONG for i in range(len(ids)))
-    R = list(b"ok, " + b"la " * 15 + b"done." if long_one else b"ok, done.") + [257]
+    R = list(b"ok, " + b"la " * (400 if long_last else 15) + b"done." if is_long(ids) else b"ok, done.") + [257]
     k = max(k for k in range(len(R)) if k == 0 or ids[-k:] == R[:k])
     return R[k:]
+runs_ended, long_from = 0, None      # replies that ended; how many there were when the LONGREPLY began
+def rest(ids, left, solo):            # the tokens left of a reply: a --long-last one ends once another reply has, and with
+    global long_from                  # --slotcache on the solo path alone
+    if not long_last or not is_long(ids):
+        return left
+    if long_from is None:
+        long_from = runs_ended
+    if runs_ended == long_from or len(left) <= 6 or ("--slotcache" in args and not solo):
+        return left
+    return left[:(len(left) - 6) % 3] + left[-6:]      # the "la " it is in, then "done."
 active = {}          # slot -> [tokens left, max_new, produced, the prompt's ids, every token it will answer]
 held_slot = {}       # slot -> the ids its idle conversation holds
 def match(b, ids):   # what a slot's idle conversation continues of a prompt: its whole stream when that starts the
@@ -134,8 +147,11 @@ def window():        # one batch window: every active slot one token
         print("ERR verify batch: layer 34 never rang (graph finished)", flush=True)
         sys.stdout.flush()
         os._exit(1)                       # (the reader thread holds stdin: a normal exit would abort)
+    global runs_ended
     for b in sorted(active):
         left, max_new, produced = active[b][:3]
+        left = rest(active[b][3], left, False)
+        active[b][4] = active[b][4][:produced] + left
         got = []
         while True:
             t = left.pop(0) if left else 257
@@ -150,6 +166,7 @@ def window():        # one batch window: every active slot one token
         wins[b] = wins.get(b, 0) + 1
         if t == 257 or produced >= max_new:
             fin = 'stop' if t == 257 else 'cancel' if b in stopped else 'length'
+            runs_ended += fin == 'stop'
             stopped.discard(b)
             counts = f" {b + 3} {10 * (b + 1)}" if "--bdone-drafts" in args else ""   # accepted, offered
             if "--draft-counts" in args:      # as the engine: the slot's own windows (not the admission's token)
@@ -274,15 +291,19 @@ while True:
             continue
         n = 1 if bslot is not None else max_new
         out = 0
-        for t in toks[:n]:
+        while out < min(n, len(toks)):
             if stop.is_set():
                 break
+            if bslot is None:
+                toks[out:] = rest(ids, toks[out:], True)
+            t = toks[out]
             if lp is not None:
                 print("P " + lp_fields(t, lp), flush=True)
             print(f"T {t}", flush=True)
             out += 1
             time.sleep(STEP)
         fin = "stop" if out and toks[out - 1] == 257 else ("cancel" if stop.is_set() else "length")
+        runs_ended += fin == "stop"
         dc = f"{out} {2 * out}" if "--draft-counts" in args and bslot is None else "0 0"   # a solo run drafts
         mine_ids = [int(x) for x in ids]
         pm = (0.4 if any(mine_ids[:len(h)] == h for h in seen) else 500.0) if pms else 5.0

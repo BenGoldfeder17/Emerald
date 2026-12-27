@@ -3,7 +3,6 @@ still sends, the answer comes back as SSE events (pieces, chunk boundaries, the 
 stream:false answers the whole session as one JSON object, and the refusals are the request's own."""
 import json
 import socket
-import time
 import unittest
 from pathlib import Path
 
@@ -54,28 +53,33 @@ class StreamSession(unittest.TestCase):
 
     def post(self, body: bytes, chunked=True, headers=None, *, parts=(), pauses=()):
         """The request over a raw socket (urllib cannot frame a chunked body): `body`, or `parts` sent in
-        steps with `pauses`' seconds between them. Reads the answer until the server closes it, and returns
-        (status, headers, the body after the headers)."""
+        steps, each once the answer holds the bytes `pauses` names for it. Reads the answer until the server closes it,
+        and returns (status, headers, the body after the headers)."""
         sock = socket.create_connection(("127.0.0.1", self.port), timeout=15)
         try:
             head = ["POST /v1/completions/stream HTTP/1.1", f"Host: 127.0.0.1:{self.port}",
                     "Content-Type: application/x-ndjson"]
             head.append("Transfer-Encoding: chunked" if chunked else f"Content-Length: {len(body)}")
             head += [f"{name}: {value}" for name, value in (headers or {}).items()]
-            sock.sendall(("\r\n".join(head) + "\r\n\r\n").encode())
+            # What needs no wait goes out in one send: a refusal closes the connection, and what a client sends after that
+            # can cost it the answer (WinError 10053, on a busy PC).
+            out, data = ("\r\n".join(head) + "\r\n\r\n").encode(), b""
             pieces = list(parts) if parts else [body]
             for i, piece in enumerate(pieces):
                 if i and i - 1 < len(pauses):
-                    time.sleep(pauses[i - 1])
+                    sock.sendall(out)
+                    out = b""
+                    while pauses[i - 1] not in data:
+                        more = sock.recv(65536)
+                        self.assertTrue(more, f"the answer ended without {pauses[i - 1]!r}: {data!r}")
+                        data += more
                 piece = piece if isinstance(piece, bytes) else piece.encode()
                 if chunked:
                     if piece:                            # an empty part would be the terminating chunk
-                        sock.sendall(hex(len(piece))[2:].encode() + b"\r\n" + piece + b"\r\n")
+                        out += hex(len(piece))[2:].encode() + b"\r\n" + piece + b"\r\n"
                 else:
-                    sock.sendall(piece)
-            if chunked:
-                sock.sendall(b"0\r\n\r\n")
-            data = b""
+                    out += piece
+            sock.sendall(out + (b"0\r\n\r\n" if chunked else b""))
             while True:
                 piece = sock.recv(65536)
                 if not piece:
@@ -124,7 +128,7 @@ class StreamSession(unittest.TestCase):
             self.engine = self.svc.engine = MockEngine(self.tok, ["aa", "bb"], max_context=4096, delay_s=0.02)
             self.svc.stop_ids = set(self.tok.encode(IM_END, parse_special=True))
             status, _, rest = self.post(
-                None, parts=[ndjson(REQUEST, {"prompt": "A"}), ndjson({"prompt": "B"})], pauses=[0.25])
+                None, parts=[ndjson(REQUEST, {"prompt": "A"}), ndjson({"prompt": "B"})], pauses=[b": keep-alive"])
             evs, comments, done = self.events(rest)
             self.assertEqual(status, 200)
             self.assertTrue(comments, "the wait for the next chunk keeps the stream alive")
@@ -201,7 +205,7 @@ class StreamSession(unittest.TestCase):
         self.engine = self.svc.engine = MockEngine(self.tok, "aaaaaaaaaa", max_context=4096, delay_s=0.03)
         self.svc.stop_ids = set(self.tok.encode(IM_END, parse_special=True))
         status, _, rest = self.post(None, parts=[ndjson(REQUEST, {"prompt": "A"}), b"{oops}\n"],
-                                    pauses=[0.15])
+                                    pauses=[b'"text"'])
         evs, _, done = self.events(rest)
         self.assertEqual(status, 200)                     # the answer had begun: the error is an event
         self.assertTrue(any("text" in e for e in evs))   # the session had written before the bad line

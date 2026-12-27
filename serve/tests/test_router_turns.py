@@ -338,6 +338,7 @@ class Served(Base):
                 self.assertEqual(self.chat("A")[0], 400)
         self.assertFalse(self.router.reply_s)
         self.assertEqual(self.chat("A")[0], 200)
+        self.wait_until(lambda: self.router.reply_s)                # noted right after the reply's last byte
         self.assertEqual([len(took) for took in self.router.reply_s.values()], [1])
 
     def test_a_short_question_is_answered_while_another_model_waits(self):

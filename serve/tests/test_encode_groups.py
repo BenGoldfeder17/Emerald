@@ -59,7 +59,8 @@ def pictures_of(arch):
 
 class Encoder:
     """The engine's side of ENC: `each_s` a picture, and like the engine it answers when the whole command is done. `counted`:
-    the time is only counted: a command within the limit is answered at once, a longer one never."""
+    the time is only counted, so the test does not depend on the computer: a command within the limit is answered at once, a
+    longer one fails and stands in `killed`."""
 
     def __init__(self, each_s=0.0, limit_s=300.0, row_bytes=1, counted=False):
         self.commands, self.each_s, self.killed, self.row_bytes, self.counted = [], each_s, [], row_bytes, counted
@@ -83,6 +84,8 @@ class Encoder:
     def work(self, jobs):
         out = []
         if self.counted and len(jobs) * self.each_s > self.engine.ENC_TIMEOUT_S:
+            self.killed.append(f"{len(jobs)} pictures in one command")
+            self.engine.lines.put("ENC ERR past the limit\n")
             return
         for img, part in jobs:
             time.sleep(0 if self.counted else self.each_s)
@@ -156,7 +159,7 @@ class ManyPictures(Pictures):
     # ---- the time limit
 
     def test_forty_pictures_outlast_the_limit_of_one_command(self):
-        svc = self.service(each_s=0.05, limit_s=1.5)                # 2 s of work in all
+        svc = self.service(each_s=10.0, counted=True)               # 400 s of work in all, the limit is 300
         pictures = [picture(n, (32 * (1 + n % 5), 32)) for n in range(40)]
         ids, _, _ = self.prepare(svc, self.turns(pictures))
         self.assertEqual(self.enc.killed, [])
@@ -178,7 +181,7 @@ class ManyPictures(Pictures):
 
     def test_pictures_read_again_for_the_engine_go_in_groups_too(self):
         # MediaFile.supply: the engine has lost the conversation and asks for the rows of pictures it had read
-        svc = self.service(each_s=0.05, limit_s=1.5)
+        svc = self.service(each_s=10.0, counted=True)
         self.prepare(svc, self.turns([picture(n) for n in range(40)]))
         file = svc.embeddings.path
         file.read()
@@ -305,7 +308,7 @@ class ManyPictures(Pictures):
         self.assertEqual(ids.count(pad), 1200)
 
     def test_counting_tokens_counts_what_does_not_fit(self):
-        svc = self.service(context=3000, each_s=0.05, limit_s=1.5)
+        svc = self.service(context=3000, each_s=10.0, counted=True)
         messages = self.turns([picture(n, (320, 320)) for n in range(40)])
         with contextlib.redirect_stdout(io.StringIO()):
             n = svc.count_media_tokens(messages, None, {}, None, None, media_of(messages))
@@ -499,14 +502,14 @@ class GroupSize(Pictures):
 
     def test_many_small_pages_whose_weights_come_from_the_file(self):
         # measured with too little free RAM for the encoder's weights: a page of 595 x 842 took 1.06 s on Mistral 5 (713 rows)
-        # and 1.17 s on Muse Glimmer (682 rows). Here a hundredth of these times and of the limit
-        for arch, rows, each_s in (("mistral5", 713, 0.0106), ("museglimmer", 682, 0.0117)):
+        # and 1.17 s on Muse Glimmer (682 rows)
+        for arch, rows, each_s in (("mistral5", 713, 1.06), ("museglimmer", 682, 1.17)):
             with self.subTest(arch), mock.patch(f"{__name__}.rows_of", lambda data, rows=rows: rows):
-                svc = self.service(context=262_144, arch=arch, each_s=each_s, limit_s=3.0, counted=True)
+                svc = self.service(context=262_144, arch=arch, each_s=each_s, counted=True)
                 self.prepare(svc, self.turns([picture(n, (32, 32)) for n in range(350)]))
                 self.assertEqual(self.enc.killed, [])
                 self.assertEqual(sum(self.enc.commands), 350)
-                self.assertLess(max(self.enc.commands) * each_s * 100, 150)
+                self.assertLess(max(self.enc.commands) * each_s, 150)
                 svc.drop_embeddings()
 
     def test_qwen4_small_pictures_stay_one_command(self):

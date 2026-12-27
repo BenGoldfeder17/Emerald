@@ -242,7 +242,7 @@ class ParallelCase(unittest.TestCase):
 
     def start(self, slots, fit=None, slot_cache=False, fail=False, ready=None, multi=None, drafts=False, counts=False,
               nopp=False, reuse=False, slot0_solo=False, solo_any=False, pms=False, windows=False, bwait=0,
-              continuous=False, share_head=False, prefix=False, prefill_gate=False):
+              continuous=False, share_head=False, prefix=False, prefill_gate=False, long_last=False):
         self.tmp = tempfile.TemporaryDirectory()
         script = Path(self.tmp.name) / "fake_engine.py"
         script.write_text(FAKE_BATCH, encoding="utf-8")
@@ -256,6 +256,7 @@ class ParallelCase(unittest.TestCase):
         extra += ["--ready", str(ready)] if ready else []
         extra += ["--multi", str(multi)] if multi else []
         extra += ["--nopp"] if nopp else []
+        extra += ["--long-last"] if long_last else []
         extra += ["--reuse"] if reuse else []
         extra += ["--slot0solo"] if slot0_solo else []
         extra += ["--soloany"] if solo_any else []
@@ -301,8 +302,8 @@ class ParallelService(ParallelCase):
         self.assertEqual(self.chat("hello")["choices"][0]["message"]["content"], "ok, done.")
         freed = Path(str(self.log) + ".free")
         deadline = time.time() + 10
-        while not freed.exists() and time.time() < deadline:
-            time.sleep(0.02)
+        while not (freed.exists() and freed.read_text().endswith("\n")) and time.time() < deadline:
+            time.sleep(0.02)                     # the file is there a moment before its line is
         self.assertEqual(freed.read_text().split(), ["PFREE"])
         self.assertEqual([x.split()[0] for x in self.log.read_text().splitlines()], ["GEN"])
 
@@ -605,15 +606,15 @@ class ParallelService(ParallelCase):
 
     def test_left_alone_it_goes_back_to_the_solo_path(self):
         """A request left alone in a slot returns to the solo path (needs INFO slot_cache=1)."""
-        self.start(2, slot_cache=True)
+        self.start(2, slot_cache=True, long_last=True)
         res = {}
-        long = threading.Thread(target=lambda: res.setdefault("long", self.chat("LONGREPLY please", max_tokens=200)))
+        long = threading.Thread(target=lambda: res.setdefault("long", self.chat("LONGREPLY please", max_tokens=2000)))
         long.start()
         time.sleep(0.05)
         short = self.chat("short", max_tokens=200)
         long.join(30)
         self.assertEqual(short["choices"][0]["message"]["content"], "ok, done.")
-        self.assertEqual(res["long"]["choices"][0]["message"]["content"], "ok, " + "la " * 15 + "done.")
+        self.assertRegex(res["long"]["choices"][0]["message"]["content"], r"^ok, (la )+done\.$")
         kinds = [x.split()[0] for x in self.log.read_text().splitlines()]
         # solo, then both in slots, then the long one alone again: a GEN after the BGENs
         self.assertIn("BGEN", kinds)
