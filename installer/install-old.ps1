@@ -347,6 +347,21 @@ function Get-DeskDiveText {
     $script:oldToml = $true
     return $t
 }
+# The counts and prices of "Pricing and totals" on Emerald's page: basalt_config.totals.json, and one for each model when there are
+# several (serve\totals.py). Not .prev.json, a count that was closed. One that this folder has stays.
+function Copy-OldTotals {
+    if (-not $tookOld -or $served.Count -eq 0) { return }      # no model yet: a later run takes them
+    $come = @(Get-ChildItem -LiteralPath $oldFolder -Filter "basalt_config.totals*.json" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^basalt_config\.totals(\..+)?\.json$' -and $_.Name -notlike "*.prev.json" -and -not (Test-Path -LiteralPath (Join-Path $root $_.Name)) })
+    if ($come.Count -eq 0) { return }
+    if ($DryRun) { Say-Dry "copy the counts and prices of `"Pricing and totals`" from $oldFolder"; return }
+    $n = 0
+    foreach ($f in $come) {
+        try { [IO.File]::Copy($f.FullName, (Join-Path $root $f.Name)); $n++ }
+        catch { Say-Warn "$($f.FullName), with counts and prices of Emerald's page, could not be copied: $($_.Exception.GetBaseException().Message) Before you start Emerald, copy it into $root yourself if you want to keep them." }
+    }
+    if ($n -gt 0) { Say-Ok "the counts and prices of `"Pricing and totals`" come from $oldFolder" }
+}
 function Copy-OldDeskDive {
     if (-not $oldToml) { return }
     if ($served.Count -eq 0) { $script:tomlText = ""; return }      # no model yet: a later run takes it

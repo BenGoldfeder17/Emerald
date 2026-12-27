@@ -273,6 +273,34 @@ function Use-TwoTrees([scriptblock]$Body) {
         & $Body $a $b
     } finally { $script:root = $keep }
 }
+Scenario "old-totals" {      # the counts and prices of "Pricing and totals" (serve\totals.py) lie beside basalt_config.json
+    $one = "basalt_config.totals.json"; $each = "basalt_config.totals.qwen435ba3b.json", "basalt_config.totals.qwen3.8fn.json"; $prev = "basalt_config.totals.prev.json", "basalt_config.totals.qwen435ba3b.prev.json"
+    $here = { @(Get-ChildItem -LiteralPath $root -File -Filter "basalt_config.totals*" | ForEach-Object { $_.Name } | Sort-Object) -join "," }
+    $clear = { Get-ChildItem -LiteralPath $root -File -Filter "basalt_config.totals*" | Remove-Item -Force }
+    New-OldEmerald
+    foreach ($n in @($one) + $each + $prev) { [IO.File]::WriteAllText((Join-Path $oldDir $n), "{`"requests`": 812, `"file`": `"$n`"}") }
+    $before = Get-OldFiles; $want = (@($one) + $each | Sort-Object) -join ","
+    try {
+        Install ((& $takeOld) + @("-NonInteractive", "-DryRun"))
+        Check "a dry run says it and writes nothing" ($code -eq 0 -and $text -match "would: [^\n]*counts and prices" -and (& $here) -eq "")
+        Install ((& $takeOld) + "-NonInteractive")
+        Check "they come along with the settings, but not the closed ones, and one line says so" ($code -eq 0 -and (& $here) -eq $want -and [regex]::Matches($text, "(?m)^\[ok  \] [^\n]*counts and prices[^\n]*come from [^\n]*Emerald before").Count -eq 1 -and [IO.File]::ReadAllText((Join-Path $root $each[0])) -match $each[0])
+        [IO.File]::WriteAllText((Join-Path $root $one), "{`"requests`": 900}")
+        Install ((& $takeOld) + "-NonInteractive")
+        Check "the same command again leaves this folder's alone" ($code -eq 0 -and [IO.File]::ReadAllText((Join-Path $root $one)) -match "900" -and $text -notmatch "counts and prices")
+        & $clear; Reset-Tree; [IO.File]::WriteAllText((Join-Path $root $one), "{`"requests`": 5}")
+        Install (& $takeOld) $enterAll
+        Check "one that is here already is kept" ($code -eq 0 -and (& $here) -eq $want -and [IO.File]::ReadAllText((Join-Path $root $one)) -match ": 5")
+        & $clear; Reset-Tree
+        Install (& $takeOld) @("n", "1", "n", "")
+        Check "'n' to the settings: they stay behind as well" ($code -eq 0 -and (& $here) -eq "" -and $text -notmatch "counts and prices")
+        Reset-Tree
+        $h = New-Object IO.FileStream((Join-Path $oldDir $each[0]), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        try { Install ((& $takeOld) + "-NonInteractive") } finally { $h.Close() }
+        Check "one that cannot be copied is a warning, and the rest goes on" ($code -eq 0 -and (Test-OldSettings) -and $text -match "\[WARN\] [^\n]*basalt_config\.totals\.qwen435ba3b\.json[^\n]*copy" -and (& $here) -eq (($one, $each[1] | Sort-Object) -join ","))
+        Check "nothing in the old folder has changed" ((Get-OldFiles) -ceq $before)
+    } finally { & $clear }
+}
 Scenario "old-packs-without-settings" {
     Use-TwoTrees {
         param($a, $b)

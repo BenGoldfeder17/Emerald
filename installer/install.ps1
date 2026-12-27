@@ -830,7 +830,7 @@ if ($served.Count -eq 0) {
     }
 }
 
-Copy-OldDeskDive      # install-old.ps1
+Copy-OldTotals; Copy-OldDeskDive      # install-old.ps1
 
 # deskdive.toml: written once; afterwards only the settings that follow from the config or this run's switches change.
 $deskDiveName = ""

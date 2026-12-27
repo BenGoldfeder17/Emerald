@@ -154,8 +154,9 @@ run the installer. When you delete the files of all your models, the next run br
 them back, unless you choose others.
 To update: stop Emerald first (close its window, or click "Stop Emerald"). Then do one
 of these. Either way your settings stay: what you changed in basalt_config.json, by hand
-or on Emerald's page, what you chose in the installer, and deskdive.toml. What you never
-changed gets the values of the new version.
+or on Emerald's page, what you chose in the installer, deskdive.toml, and the counts and
+prices of "Pricing and totals" (basalt_config.totals.json, or one such file per model).
+What you never changed gets the values of the new version.
  - Into a new folder: unzip the new version there and run its installer. It finds the old
    one through the Start Menu and asks "Take your settings from ...?". Enter takes them;
    at the list of models Enter then takes the models of the old folder. Press Enter at the
@@ -180,7 +181,8 @@ changed gets the values of the new version.
  - From 1.0.0 or 1.1.0 into a new folder: these versions kept no record of what was yours,
    so the settings do not come along by themselves. If you changed basalt_config.json,
    copy it into the new folder before you run the installer; every setting in it then
-   counts as yours. If you did not, there is nothing to do.
+   counts as yours. If you did not, there is nothing to do. To keep the counts and prices,
+   copy the files basalt_config.totals*.json as well.
  - Back to an older version: stop Emerald and run the installer in the old folder again.
    Nothing was changed there, and "Start Emerald" is the old version's again. If Emerald
    starts with Windows, run it there from Terminal instead:
