@@ -537,6 +537,7 @@ function Test-BasaltMagic([string]$FilePath) {
 # -Tries: how many attempts in a row may bring nothing.
 $script:RetrySeconds = 3
 function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [switch]$KeepPart, [hashtable]$HashOut = $null, [int]$Tries = 8) {
+    if ($script:OnFetch) { & $script:OnFetch }      # install.ps1 keeps the computer awake from the first download on
     $part = $Dest + ".part"
     $dir = Split-Path -Parent $Dest
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }

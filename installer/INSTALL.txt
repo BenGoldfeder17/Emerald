@@ -99,6 +99,11 @@ To make the link, type this in Terminal, with your folders; models\ must not be 
    It lists what you had chosen, and Enter goes on with it; downloads continue
    where they stopped. "n" asks everything again and keeps what has arrived.
 
+   While it downloads or converts, the installer keeps the computer from going
+   to sleep; the screen may turn off. Connect the charger and leave the lid open:
+   on battery, and when the lid is closed, Windows puts a laptop to sleep all the
+   same. A run that sleep cut off goes on as above.
+
 7. The last screen says how it went. "Emerald is installed." in green: everything
    was checked and is right. "Emerald is not ready yet": a check of the finished
    installation failed; the lines below it name what failed, what it means and

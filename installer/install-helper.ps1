@@ -379,6 +379,7 @@ function Add-HelperNow($Model, [string]$Dest) {
     Remove-HelperRest $Dest
     [void](Assert-PackReady $Dest $m)
     Say-Do "downloading $($h.Name) from $($h.By)'s page on Hugging Face ($(Format-Size (Get-HelperDownload $h)), goes on where it stopped)"
+    Start-Awake      # also when its files are here from a cut-off run: the pack is still to be written
     foreach ($f in $h.Files) { Save-HelperFile $h $f }
     Say-Ok "the helper model has the pinned SHA-256"
     Remove-HelperItem $script:helperUndo      # an unfinished one, of a run that had not touched the pack yet

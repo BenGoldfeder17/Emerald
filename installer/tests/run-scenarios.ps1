@@ -159,10 +159,11 @@ function New-Tree([string]$Path) {
     }
     $i = Join-Path $Path "installer"; New-Item -ItemType Directory -Force $i | Out-Null
     foreach ($f in Get-ChildItem -LiteralPath $InstallerDir -File) { Copy-Item -LiteralPath $f.FullName -Destination $i }
-    foreach ($n in "install.ps1", "common.ps1") {
+    foreach ($n in "install.ps1", "common.ps1", "install-awake.ps1") {
         $p = Join-Path $i $n
+        if (-not (Test-Path -LiteralPath $p)) { continue }      # scripts from before install-awake.ps1
         $t = [IO.File]::ReadAllText($p).Replace("https://huggingface.co", "http://127.0.0.1:$StubPort")
-        if ($n -eq "common.ps1") { $t += $catalogPatch }
+        if ($n -eq "common.ps1") { $t += $catalogPatch } elseif ($n -eq "install-awake.ps1") { $t += $script:awakeStandIn }
         [IO.File]::WriteAllText($p, $t)
     }
 }
@@ -929,6 +930,7 @@ Scenario "small-ones" {
 . (Join-Path $PSScriptRoot "scenarios-fit.ps1")
 . (Join-Path $PSScriptRoot "scenarios-memory.ps1")
 . (Join-Path $PSScriptRoot "scenarios-space.ps1")
+. (Join-Path $PSScriptRoot "scenarios-awake.ps1")
 . (Join-Path $PSScriptRoot "scenarios-port.ps1")
 . (Join-Path $PSScriptRoot "scenarios-onedrive.ps1")
 . (Join-Path $PSScriptRoot "scenarios-signing.ps1")

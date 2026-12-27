@@ -78,6 +78,7 @@ if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { Write-Host
 . (Join-Path $PSScriptRoot "install-resume.ps1")
 . (Join-Path $PSScriptRoot "install-shortcuts.ps1")
 . (Join-Path $PSScriptRoot "install-cublas.ps1")
+. (Join-Path $PSScriptRoot "install-awake.ps1")
 
 $root = $script:EmeraldRoot
 $bin = Join-Path $root "bin"
@@ -500,6 +501,7 @@ if (-not $fatal) { Test-PageFile $facts $space.Taken }      # install-memory.ps1
 if (-not $fatal) { Show-DiskCache $space.Want }      # install-cache.ps1
 if ($served.Count -eq 0) { if ($Port) { Say-Warn "-Port does nothing without a model." } }
 elseif (-not $fatal) { Select-Port }      # install-port.ps1
+if (-not $fatal) { Show-BatteryHint $modelPlan }      # install-awake.ps1
 if ($fatal) {
     if ($modelsAsked) { Save-Begun $PSBoundParameters }
     Write-Host ""
@@ -509,6 +511,11 @@ if ($fatal) {
 }
 
 Save-Begun $PSBoundParameters      # install-resume.ps1: a run that is cut off from here on can go on with these choices
+
+# From here to the end of step 8 the computer is kept awake once something is downloaded or converted (install-awake.ps1).
+# The finally also runs after exit and Ctrl+C. The steps inside it are not indented.
+$script:OnFetch = { Start-Awake }      # common.ps1's Get-Download calls it
+try {
 
 # ---------------------------------------------------------------- 2. cuBLAS, and FFmpeg
 Install-Cublas     # install-cublas.ps1
@@ -566,6 +573,7 @@ elseif ($DryRun) { Say-Dry "run '$uv $uvArgs' in $root" }
 else {
     if ($venvBusy) { Stop-Install "The Python environment (.venv, $venvKind) has to be replaced, and it is in use. Stop Emerald and run the installer again." }
     Say-Do "building .venv from uv.lock (including pinned huggingface_hub)"
+    Start-Awake
     Push-Location -LiteralPath $root
     try {
         Invoke-Uv $uv $uvArgs
@@ -654,6 +662,7 @@ foreach ($item in $modelPlan) {
             Say-Do "downloading $($m.Repo) (63 GB, goes on where it stopped) and converting it to NVFP4 (about 8 minutes)..."
             $fetch = @("-I", (Join-Path $PSScriptRoot "cascade3-fetch.py"), $m.Repo, $m.Revision, $root, $part)
             if ($m.Hashes.Count -gt 0) { $fetch += @("--sha256", $m.Hashes[0]) }      # checked before the 63 GB are deleted
+            Start-Awake
             Invoke-ThroughProxy { & $venvPy $fetch }
             if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice } else { "The Cascade-3 download or conversion did not finish; the reason is above. Run the installer again to go on." }) }
             if ($m.Hashes.Count -gt 0) { $preSha = $m.Hashes[0] }
@@ -883,6 +892,8 @@ Install-Shortcuts $record      # install-shortcuts.ps1
 # ---------------------------------------------------------------- 8. the helper model of Cascade-3, when there is one to add
 $blocked = @($problems | Where-Object { $_.Blocks }).Count -gt 0
 if (-not $blocked) { foreach ($item in $modelPlan) { Add-Helper $item } }      # install-helper.ps1; last, because the installation is whole without it
+
+} finally { Stop-Awake }
 
 Write-Host ""
 if ($DryRun) { Write-Host "Dry run finished. Nothing was changed." -ForegroundColor Cyan; exit 0 }
