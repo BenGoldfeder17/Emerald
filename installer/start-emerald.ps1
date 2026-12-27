@@ -22,7 +22,10 @@ $null = Remove-Held $stopFile   # stale
 $problem = $null
 if (-not (Test-Path -LiteralPath $exe)) { $problem = "bin\basalt.exe is missing." }
 elseif (-not (Test-Path -LiteralPath (Join-Path $root "bin\cublas64_13.dll"))) { $problem = "the cuBLAS libraries are missing from bin\. Run 'Install Emerald' again." }
-elseif (-not (Test-Path -LiteralPath $cfgPath)) { $problem = "config file '$Config' was not found. Run 'Install Emerald' again." }
+elseif (-not (Test-Path -LiteralPath $cfgPath)) {
+    $problem = "config file '$Config' was not found. Run 'Install Emerald' again."
+    if ($Config -eq "basalt_config.json") { $problem = "there is no basalt_config.json yet. Run 'Install Emerald' and choose a model; the installer writes the file. To set it up by hand, copy basalt_config.qwen4.json to basalt_config.json." }
+}
 else {
     try {
         $missingModels = @()

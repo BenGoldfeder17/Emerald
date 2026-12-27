@@ -78,7 +78,7 @@ Scenario "unzipped-over-own-changes" {
     Edit-Cfg { param($c) $c.server.port = 8099 }
     $old = [IO.File]::ReadAllText((& $cfgFile))
     $room = { $n = if ((Get-Entry "muse").$queue) { (Get-Entry "muse").$queue } else { (Get-Cfg).engine.$queue }; $n -eq 8192 -and (Get-Cfg).engine.$disk -ge 16384 }
-    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile) -Force
+    Copy-Shipped
     Install @("-SkipModel", "-NonInteractive") @() @{} 600
     Check "the new version's sizes are there, the change made by hand is not" ($code -eq 0 -and (& $room) -and (Get-Cfg).server.port -ne 8099)
     Check "it says to make the changes again, not to put the old file back" ($text -match "make the same changes again in the new basalt_config\.json when this run is done\. Do not put the old file in its place" -and $text -notmatch "put your file back")

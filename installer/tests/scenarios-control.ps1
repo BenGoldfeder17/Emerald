@@ -14,12 +14,14 @@ function Remove-Control([switch]$FileOnly) {
 }
 
 Scenario "control-new" {
-    Check "the download's own file shows it, switched off" (Test-Control $false)
+    Copy-Shipped
+    Check "the Qwen4 preset shows it, switched off" (Test-Control $false)
+    Remove-Item -LiteralPath (& $cfgFile)
     Install (@("-Models", "qwen4") + $link)
     Check "a new installation has it after the port, switched off" ($code -eq 0 -and (Get-ServerKeys) -eq "host,port,network-control" -and (Test-Control $false))
     Check "the server's reader accepts the config" (Test-ServerReads)
     Install @("-SkipModel", "-NonInteractive")
-    Check "a second run changes nothing" ($code -eq 0 -and $text -match "already right: basalt_config\.json" -and (Get-Baks).Count -eq 1)
+    Check "a second run changes nothing" ($code -eq 0 -and $text -match "already right: basalt_config\.json" -and (Get-Baks).Count -eq 0)
     Install (@("-Models", "muse") + $link)
     Check "a second model leaves it in its place" ($code -eq 0 -and (Get-ServerKeys) -eq "host,port,network-control,home-model" -and (Test-Control $false))
 }
@@ -52,12 +54,12 @@ Scenario "control-older-file" {
 
     # 1.3.1 unzipped over an installed 1.3.0: the file is the download's, the record is the old one
     Remove-Control
-    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile) -Force
+    Copy-Shipped
     Install @("-SkipModel", "-NonInteractive")
     Check "unzipped over the old folder: the models are back, and it is there" ($code -eq 0 -and $text -match "the one of the download again" -and @((Get-Cfg).models).Count -eq 2 -and (Test-Control $false) -and (Test-ServerReads))
     # and over one where it was switched on: off is the safe side, and the run says that changes by hand have to be made again
     Edit-Cfg { param($c) $c.server.'network-control' = $true }
-    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile) -Force
+    Copy-Shipped
     Install @("-SkipModel", "-NonInteractive")
     Check "unzipped over a file with your true: off again, and it says so" ($code -eq 0 -and (Test-Control $false) -and $text -match "make the same changes again in the new basalt_config\.json")
 }
@@ -81,13 +83,14 @@ Scenario "control-new-folder" {
         Check "a file with your true copied first: it stays on" ($code -eq 0 -and (Test-Control $true) -and (Get-Cfg).server.port -eq 8099 -and (Test-ServerReads))
     } finally { $script:root = $keep }
 }
-# the archive's file says false where everybody sees it, so it is changed to true there, before the installer has run
+# the preset says false where everybody sees it, so it is changed to true in the copy, before the installer has run
 Scenario "control-before-the-run" {
+    Copy-Shipped
     Edit-Cfg { param($c) $c.server.'network-control' = $true }
     Install (@("-Models", "muse") + $link)
     Check "a first installation: on, and all else as without it" ($code -eq 0 -and (Test-Control $true) -and (Get-Entry "muse").'idle-unload' -eq 1800 -and (Test-ServerReads))
     Install (@("-Models", "qwen4") + $link)
-    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile) -Force
+    Copy-Shipped
     Edit-Cfg { param($c) $c.server.'network-control' = $true }
     Install @("-SkipModel", "-NonInteractive")
     Check "unzipped over the old folder: the models are back, and it is on" ($code -eq 0 -and $text -match "the one of the download again" -and $text -match "network-control stays as you set it" -and @((Get-Cfg).models).Count -eq 2 -and (Test-Control $true) -and (Test-ServerReads))
@@ -95,6 +98,7 @@ Scenario "control-before-the-run" {
     Check "and the next run leaves it" ($code -eq 0 -and (Test-Control $true) -and $text -match "already right: basalt_config\.json")
 }
 Scenario "control-archive-file-of-1-3-0" {     # unzipped, its installer never run, then its file carried over: nobody's choice
+    Copy-Shipped
     Remove-Control -FileOnly
     Install (@("-Models", "muse") + $link)
     Check "it counts as the download's own: the idle time is set, and the new line is there" ($code -eq 0 -and (Get-Entry "muse").'idle-unload' -eq 1800 -and (Test-Control $false) -and (Test-ServerReads))

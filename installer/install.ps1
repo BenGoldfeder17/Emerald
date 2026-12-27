@@ -732,7 +732,7 @@ Write-Host "Step 5: configuration (basalt_config.json & DeskDive)" -ForegroundCo
 
 $finalCfg = $null
 if ($served.Count -eq 0) {
-    Say-Ok "no model is installed, so basalt_config.json stays as it is"
+    Say-Ok $(if (Test-Path -LiteralPath $cfgPath) { "no model is installed, so basalt_config.json stays as it is" } else { "no model is installed yet, so there is no basalt_config.json; the installer writes it with the first model" })
 } else {
     if ($homeItem -ne $null -and $served.IndexOf($homeItem) -ne 0) { $served.Remove($homeItem); $served.Insert(0, $homeItem) }      # clients that take the first model get this one
     $newEntries = New-Object System.Collections.ArrayList; $entries = New-Object System.Collections.ArrayList

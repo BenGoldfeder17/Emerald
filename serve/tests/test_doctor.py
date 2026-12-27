@@ -339,6 +339,17 @@ class Settings(unittest.TestCase):
         self.assertEqual(lines, [f"basalt doctor: error: config file not found: {self.here / 'none.json'} (--config): "
                                  "give the path of your basalt_config.json"])
 
+    def test_a_missing_config_beside_the_preset(self):
+        # the download has no basalt_config.json: whoever starts by hand with that name learns which file to copy
+        (self.here / "basalt_config.qwen4.json").write_text("{}")
+        advice = ("the installer writes it (installer\\Install Emerald.cmd). To set it up by hand, copy a preset to that name: "
+                  "basalt_config.qwen4.json is the one for Qwen4-35B-A3B")
+        code, lines = run(self.args("--quiet", "--config", str(self.here / "basalt_config.json")))
+        self.assertEqual(code, doctor.PROBLEMS)
+        self.assertEqual(lines, [f"basalt doctor: error: config file not found: {self.here / 'basalt_config.json'} (--config): {advice}"])
+        _, lines = run(self.args("--quiet", "--config", str(self.here / "mine.json")))
+        self.assertTrue(lines[0].endswith("give the path of your basalt_config.json"), lines)
+
     def test_a_config_that_does_not_parse(self):
         cfg = self.here / "basalt_config.json"
         cfg.write_text("{")

@@ -348,6 +348,9 @@ class ConfigCheck(unittest.TestCase):
         self.assertEqual(self.check("{")[0]["path"], None)
         self.assertIn("not valid JSON", self.check("{")[0]["message"])
         self.assertIn("cannot read", config_check.problems(str(self.here / "gone.json"))[0]["message"])
+        (self.here / "basalt_config.json").unlink()
+        (self.here / "basalt_config.qwen4.json").write_text("{}")
+        self.assertIn("copy a preset to that name: basalt_config.qwen4.json", config_check.problems(str(self.here / "basalt_config.json"))[0]["message"])
 
     def test_the_server_still_refuses_at_the_first_error(self):
         path = self.write({"version": 2, "server": {"nope": 1, "also": 2}, "models": [{"model": "m"}]})

@@ -348,7 +348,7 @@ Prompt read, tok/s (`-p`, one run):
 
 ## Presets for the RTX Spark N1X (Emerald)
 
-Two config files beside `basalt_config.json`, both checked with `basalt config check`, both started and measured as written
+Two config files beside `basalt_config.qwen4.json`, both checked with `basalt config check`, both started and measured as written
 (only the port changed): `basalt_config.muse.json` (262,144 context, `--kv int8`, Emerald's shipped choice) and
 `basalt_config.muse.long-context.json` (1,048,576 context, `--kv int8`, `--prompt-a16 all`). The model path is `models/Muse-Glimmer-1.5-30B-NVFP4.basalt`
 (relative to the file, as in the other presets). What they set, and what they leave out:
@@ -360,9 +360,9 @@ Two config files beside `basalt_config.json`, both checked with `basalt config c
 | `gpu-wait` | `lazy` | a decode that spun one core (1.03 cores) uses 0.24-0.27, same speed |
 | `reasoning-effort` | `low` | see below |
 | `idle-unload` | 1800 | the screen stays on while a model is loaded: after 30 minutes without a request it leaves, see [running](../running.md#the-screen-and-an-idle-model-windows-on-arm) |
-| `conversation-cache-mib` / `-disk-mib` | 2048 / 8192 | as `basalt_config.json`; a finished turn's conversation is kept for the next |
+| `conversation-cache-mib` / `-disk-mib` | 2048 / 8192 | as `basalt_config.qwen4.json`; a finished turn's conversation is kept for the next |
 | `conversation-cache-disk-mib` / `-disk-queue-mib` (the 1M file only) | 16384 / 8192 | a conversation of 1,048,576 tokens takes about 7.2 GiB on disk, and Muse writes it through the queue: with the default queue of 4,096 MiB one above about 560,000 tokens could be lost |
-| `vram-reserve-mib`, `ram-reserve-mib` | 1024, 4096 | as `basalt_config.json` |
+| `vram-reserve-mib`, `ram-reserve-mib` | 1024, 4096 | as `basalt_config.qwen4.json` |
 | `prompt-a16` (the 1M file only) | `all` | see below |
 
 Left out because Muse does not take them (the server skips each with a line in the log, so they would only read as if they did

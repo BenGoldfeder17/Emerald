@@ -76,7 +76,7 @@ $enter = @("", "", "", "", "", "", "", "", "", "", "", "")      # every question
 Scenario "idle-unload-asked" {
     Install (@("-Models", "qwen4,muse") + $link)
     Remove-IdleSetting
-    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile) -Force      # unzipped over the folder
+    Copy-Shipped      # unzipped over the folder
     Install @() $enter
     Check "after unzipping over an older folder it asks, once, and says why" ($code -eq 0 -and (Get-AskedCount) -eq 1 -and $text -match "In this configuration Qwen4-35B-A3B stays loaded[^\r\n]*screen stays on")
     Check "Enter sets 30 minutes for the home model and records it" ((Get-Idle "qwen4") -eq 1800 -and (Get-Idle "muse") -eq 60 -and (Get-RecordedIdle) -eq "30" -and (Test-ServerReads))

@@ -152,10 +152,11 @@ def settings_checks(argv: list[str]) -> list[Check]:
     from serve.config import build_parser, model_settings
     from serve.server import check_web_listener
     from serve.start_checks import model_file_problems
+    from serve.util.config_json import missing_config
     ap = build_parser()
     config = ap.parse_known_args(argv)[0].config
     if config and not os.path.isfile(config):
-        return [("config", False, f"config file not found: {config} (--config): give the path of your basalt_config.json")]
+        return [("config", False, f"config file not found: {config} (--config): {missing_config(config)}")]
     try:
         settings = model_settings(ap, argv)
     except ValueError as e:

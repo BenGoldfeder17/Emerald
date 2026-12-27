@@ -18,7 +18,7 @@ from serve import ROOT, adapters, flag_table
 from serve.engine import suspend
 from serve.engine.image_source import parse_url_host
 from serve.engine.vision import VIDEO_MAX_TOKENS, VISION_MODES, VISION_USAGE, vision_mode
-from serve.util.config_json import load_config_json, without_comments
+from serve.util.config_json import load_config_json, missing_config, without_comments
 from serve.util.console import tagged
 from serve.util.parallel import parallel_map
 from serve.util.text import THINK_CLOSE_MAX, valid_think_close, valid_think_close_seq
@@ -204,7 +204,7 @@ def read_config(path: str, text: str | None = None) -> dict:
     try:
         raw = load_config_json(path) if text is None else json.loads(without_comments(text))
     except OSError as e:
-        raise ValueError(f"cannot read: {e.strerror or e}") from None
+        raise ValueError(f"cannot read: {e.strerror or e}" + (": " + missing_config(path) if isinstance(e, FileNotFoundError) else "")) from None
     except json.JSONDecodeError as e:
         raise ValueError(f"not valid JSON: {e}") from None
     if not isinstance(raw, dict):

@@ -222,6 +222,8 @@ function Set-UnrecordedCfg($Cfg) {
     if ($Cfg -is [string]) { Copy-Item -LiteralPath (Join-Path $src $Cfg) -Destination (& $cfgFile) } else { [IO.File]::WriteAllText((& $cfgFile), ($Cfg | ConvertTo-Json -Depth 8)) }
 }
 $cfgFile = { Join-Path $script:root "basalt_config.json" }
+$shippedFile = Join-Path $InstallerDir "basalt_config.shipped.json"      # the Qwen4 preset, which archives before 1.3.2 held as basalt_config.json
+function Copy-Shipped { Copy-Item -LiteralPath $shippedFile -Destination (& $cfgFile) -Force }
 $tomlFile = { Join-Path $script:root "deskdive.toml" }
 function Get-Cfg { return ([IO.File]::ReadAllText((& $cfgFile)) | ConvertFrom-Json) }
 function Get-Entry([string]$Key) { return @((Get-Cfg).models | Where-Object { (Split-Path -Leaf $_.model) -eq $names[$Key] })[0] }
@@ -259,7 +261,6 @@ function Reset-Tree {   # back to a fresh unzip that already has its Python envi
     $e = Join-Path $script:root ".emerald"
     if (Test-Path -LiteralPath $e) { Get-ChildItem -LiteralPath $e -Force | Where-Object { $_.Name -ne "venv.stamp" } | Remove-Item -Recurse -Force }
     Get-ChildItem -LiteralPath $script:root -File | Where-Object { $_.Name -match '^(deskdive\.toml|basalt_config\.json)' } | Remove-Item -Force
-    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile)
     Get-ChildItem -LiteralPath $serveDir, $startupDir -Force | Remove-Item -Force
     if (Test-Path -LiteralPath $script:reqLog) { Remove-Item -LiteralPath $script:reqLog -Force }
     Remove-Menu
@@ -301,7 +302,7 @@ Scenario "picker-all" {
 Scenario "picker-none" {
     Install @() @("none", "n", "", "")
     Check "typed 'none' sets up the runtime only" ($code -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $root "models")))
-    Check "the shipped config is left as it was" ([IO.File]::ReadAllText((& $cfgFile)) -eq [IO.File]::ReadAllText((Join-Path $src "basalt_config.json")))
+    Check "there is no configuration yet, and it says so" (-not (Test-Path -LiteralPath (& $cfgFile)) -and $text -match "no model is installed yet, so there is no basalt_config\.json")
 }
 Scenario "picker-bad-number" {
     Install @() @("9")
@@ -313,9 +314,8 @@ Scenario "models-bad-name" {
     Check "an unknown model name stops the run" ($code -eq 1 -and $text -match "Unknown model 'gpt-4o'")
 }
 Scenario "dry-run" {
-    $before = [IO.File]::ReadAllText((& $cfgFile))
     Install (@("-Models", "qwen4,muse", "-DeskDive", "-DryRun") + $link)
-    Check "a dry run changes nothing" ($code -eq 0 -and [IO.File]::ReadAllText((& $cfgFile)) -eq $before -and -not (Test-Path (Join-Path $root "models")) -and -not (Test-Path (& $tomlFile)) -and -not (Test-Link "Start Emerald"))
+    Check "a dry run changes nothing" ($code -eq 0 -and -not (Test-Path (& $cfgFile)) -and -not (Test-Path (Join-Path $root "models")) -and -not (Test-Path (& $tomlFile)) -and -not (Test-Link "Start Emerald"))
 }
 
 # ---- REVIEW 1.1
@@ -339,7 +339,10 @@ Scenario "skipmodel-repair" {
 }
 Scenario "skipmodel-fresh" {
     Install @("-SkipModel", "-NonInteractive")
-    Check "exit 0, shipped config untouched" ($code -eq 0 -and [IO.File]::ReadAllText((& $cfgFile)) -eq [IO.File]::ReadAllText((Join-Path $src "basalt_config.json")))
+    Check "exit 0, and no configuration yet" ($code -eq 0 -and -not (Test-Path -LiteralPath (& $cfgFile)))
+    Copy-Shipped      # set up by hand, as the README has it
+    Install @("-SkipModel", "-NonInteractive")
+    Check "one copied from the preset is left as it was" ($code -eq 0 -and [IO.File]::ReadAllText((& $cfgFile)) -ceq [IO.File]::ReadAllText($shippedFile))
 }
 Scenario "hand-edits-kept" {
     Install (@("-Models", "qwen4,muse") + $link)
@@ -370,6 +373,7 @@ Scenario "hand-edits-kept" {
     Check "-ResetConfig goes back to the defaults and keeps the models" ($c.server.port -eq 8080 -and @($c.models).Count -eq 3 -and (Get-Entry "qwen4").'max-context' -eq 262144)
 }
 Scenario "edits-before-first-run" {
+    Copy-Shipped
     Edit-Cfg { param($c) $c.server.port = 8123; $c.models[0].'max-running' = 2 }
     Install (@("-Models", "qwen4,mistral5") + $link)
     Check "a port set in the shipped file is kept" ((Get-Cfg).server.port -eq 8123)
@@ -446,7 +450,7 @@ Scenario "engine-settings-are-yours" {
 }
 Scenario "unzipped-over" {
     Install (@("-Models", "qwen4,muse") + $link)
-    Copy-Item -LiteralPath (Join-Path $src "basalt_config.json") -Destination (& $cfgFile) -Force
+    Copy-Shipped      # an archive before 1.3.2
     Install @("-SkipModel", "-NonInteractive")
     Check "the download's config over an installed folder: the models are back" ($code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])")
     Check "with their settings, and it is said" ((Get-Entry "qwen4").vision -eq "dynamic" -and $text -match "the one of the download again")
@@ -880,7 +884,7 @@ Scenario "presets-agree" {
         $o.Remove("vision")
         return (($o.Keys | Sort-Object | ForEach-Object { "$_=$($o[$_])" }) -join "; ")
     }
-    foreach ($c in @("qwen4 262k basalt_config.json", "qwen4-abliterated 262k basalt_config.abliterated.json", "muse 262k basalt_config.muse.json",
+    foreach ($c in @("qwen4 262k basalt_config.qwen4.json", "qwen4-abliterated 262k basalt_config.abliterated.json", "muse 262k basalt_config.muse.json",
                      "mistral5 262k basalt_config.mistral5.json", "cascade3 262k basalt_config.cascade3.json",
                      "qwen4 1m basalt_config.long-context.json", "muse 1m basalt_config.muse.long-context.json")) {
         $key, $size, $file = $c -split " "
@@ -892,7 +896,7 @@ Scenario "presets-agree" {
         Check "$key at $size as in $file" ($code -eq 0 -and $mine -ceq $preset)
     }
     Check "doctor is given the config, for its port and packs" ($text -match "doctor --config basalt_config\.json")
-    Check "the installer knows the download's own config" ([IO.File]::ReadAllText((Join-Path $root "installer\basalt_config.shipped.json")).Replace("`r`n", "`n") -ceq [IO.File]::ReadAllText((Join-Path $src "basalt_config.json")).Replace("`r`n", "`n"))
+    Check "the installer knows the download's own config" ([IO.File]::ReadAllText((Join-Path $root "installer\basalt_config.shipped.json")).Replace("`r`n", "`n") -ceq [IO.File]::ReadAllText((Join-Path $src "basalt_config.qwen4.json")).Replace("`r`n", "`n"))
 }
 Scenario "advanced-questions" {
     Install @("-Source", $packs, "-Link") @("1", "n", "n")
