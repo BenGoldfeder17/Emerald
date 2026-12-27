@@ -479,7 +479,13 @@ int main() {
         CHECK(h.read(17) == Flow::next);
         CHECK(h.log.windows_beside >= 6);
         CHECK(h.log.longest_beside < 200);   // (a round takes 2 ms here, so 20 ms, and a busy machine)
-        CHECK(h.rt->pp_reached == 16);       // the chunk's own word on how far it is reaches the request
+    }
+    {   // the server ends while such a chunk runs: the chunk's own word on how far it came is what the request reports as read
+        Harness h(1);
+        h.reader->beside_rows = 1;
+        h.log.on_beside = [&](int i) { if (i == 1) h.rt->stop_req = true; };
+        CHECK(h.read(17) == Flow::next);
+        CHECK(h.rt->pp_reached == 16);
     }
     {   // a short prompt that comes just after a round is read at once, not behind another one
         Harness h(1);
@@ -490,6 +496,29 @@ int main() {
         CHECK(h.read(17) == Flow::next);
         const bool due = Clock::now() - round >= std::chrono::microseconds(basalt::model::kMaxWaitUs);   // (a machine so busy that a round was right)
         CHECK(h.log.windows_beside == 0 || due);
+    }
+    {   // ... and a stop that comes then waits neither for the next round's time nor for the step's share
+        bool at_once = false;
+        for (int tries = 0; tries < 3 && !at_once; ++tries) {   // (again when a busy machine held the threads up)
+            Harness h(1);
+            h.reader->beside_rows = 1;
+            h.reader->slices = 60, h.reader->slice_ms = 5, h.reader->slice_cost = basalt::model::kStepTokens / 128;   // 300 ms or more, under half of one share
+            CHECK(h.rt->next_batch_window());
+            const auto round = h.rt->round_ended();
+            std::atomic<bool> ended{false};
+            h.log.on_beside = [&](int i) {
+                if (i == 0) {
+                    const std::lock_guard<std::mutex> lk(h.rt->in_mu);
+                    h.rt->in_lines.push_back("BSTOP 1");
+                }
+                if (ended || std::atomic_ref<bool>(h.rt->bs[1].active).load()) return;
+                ended = true;   // before another round was due
+                at_once = Clock::now() - round < std::chrono::microseconds(basalt::model::kMaxWaitUs);
+            };
+            CHECK(h.read(17) == Flow::next);
+            CHECK(ended && !h.rt->bs[1].active);
+        }
+        CHECK(at_once);
     }
     {   // a slice that costs more than a round's share is read all the same, some rounds later
         Harness h(1);

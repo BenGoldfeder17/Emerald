@@ -314,6 +314,35 @@ int child_beside_start(size_t leave) {
     end(0);
 }
 
+// ... with a reply running beside it, for whose rounds the chunk waits. Without a thread for the chunk nobody runs them: it has to be
+// read here all the same, waiting for none. (With one, a round may be refused its memory; the chunk still ends.)
+int child_beside_reply(size_t leave) {
+    serving_session_test::Fixture fixture(false, 1u << 20, 2);
+    fixture.sessions[1]->step_tokens_ = 64;   // the chunk costs more than any share
+    fixture.admit(0, fixture.hold(std::vector<int32_t>(64, 5)), false, 4000);
+    const std::vector<int32_t> ids(100, 5);
+    program::serve::SessionRequest request(*fixture.runtime);
+    model::PrefillRequest read;
+    read.tokens = ids.data();
+    read.n_tokens = (int) ids.size();
+    for (auto* s : fixture.sessions) s->cells.reserve(8192);
+    fixture.runtime->set_active(1);
+    const std::thread::id here = std::this_thread::get_id();
+    bool alone = false, failed = false, ok = false;
+    fixture.sessions[1]->on_read = [&] { alone = std::this_thread::get_id() == here; };
+    if (!fixture.runtime->read_window_ready()) end(95);
+    std::thread([] {   // (a wait without an end would hang the test)
+        Sleep(10000);
+        say("hangs\n");
+        end(94);
+    }).detach();
+    use_up(leave);
+    const bool ran = platform::with_host_memory([&] { ok = request.read_beside(read, failed).ok(); });
+    const bool whole = ran && ok && !failed && fixture.sessions[1]->cells.size() == ids.size();
+    say(alone ? whole ? "survived, alone\n" : "not read\n" : "survived\n");
+    end(0);
+}
+
 // The same for the threads that prepare a picture on the CPU.
 int child_picture_start(size_t leave) {
     use_up(leave);
@@ -482,6 +511,7 @@ int main(int argc, char** argv) {
         if (mode == "--beside") return child_beside();
         if (mode == "--video-start") return child_video_start(leave);
         if (mode == "--beside-start") return child_beside_start(leave);
+        if (mode == "--beside-reply") return child_beside_reply(leave);
         if (mode == "--picture-start") return child_picture_start(leave);
         return 99;
     }
@@ -535,6 +565,11 @@ int main(int argc, char** argv) {
             const Ran r = run({m, std::to_string(kb)});
             expect(r, r.code == 0 && has(r.out, "survived"), std::to_string(kb) + " KB left, " + m + ": threads that start then end nothing else");
         }
+    for (const int kb : {0, 64, 128, 320, 640}) {
+        const Ran r = run({"--beside-reply", std::to_string(kb)});
+        expect(r, r.code == 0 && has(r.out, kb <= 64 ? "survived, alone" : "survived"),
+               std::to_string(kb) + " KB left, a reply running, --beside-reply: the chunk without a thread waits for no round");
+    }
     for (const char* what : {"warm", "cold", "write"}) {
         const std::string saved = (dir / "saved").string();
         std::filesystem::create_directories(saved);
