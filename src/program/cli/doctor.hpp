@@ -84,8 +84,14 @@ bool run_checks(const char* tag, const std::string& exe, const std::string& root
 
 /// `basalt doctor [--config FILE | MODEL.basalt] [--python PY] [--json] [--models-dir DIR] [server args...]`: the checks,
 /// every line printed; 1 when there is a problem, else 0. With --json nothing is logged and one JSON object is written to
-/// standard output instead (docs/configuration/doctor-json.md); the exit code is the same.
+/// standard output instead (docs/configuration/doctor-json.md); the exit code is the same. With --report: doctor_report.
 int doctor_subcommand(int argc, char** argv);
+
+/// `basalt doctor --report [--config FILE | MODEL.basalt]`: a short text about the computer, the memory settings and the
+/// engine's plans, without private data, for the owner to post (doctor_report.hpp, docs/configuration/doctor-report.md).
+/// It goes to standard output; nothing is checked, no model is loaded and no Python runs. Without a config or a model on
+/// the command line it reads basalt_config.json in `root`. Always 0.
+int doctor_report(const std::string& exe, const std::string& root, const ServerArgs& sa);
 
 /// `basalt config check FILE [--json] [--python PY]`: reads the --config file as the server does and names every setting it
 /// would refuse (serve/config_check.py); 0 when the file is fine, 1 when it has errors, 2 when it could not be checked.

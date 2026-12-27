@@ -2,6 +2,8 @@
 # tests. Included after the `basalt` target is made.
 target_sources(basalt PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/doctor.cpp
                               ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/doctor_run.cpp
+                              ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/doctor_report.cpp
+                              ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/doctor_report_run.cpp
                               ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/config_check.cpp)
 target_link_libraries(basalt PRIVATE cublas_library)
 
@@ -14,6 +16,13 @@ else()
 endif()
 target_compile_definitions(basalt PRIVATE BASALT_MIN_DRIVER="${BASALT_MIN_DRIVER}")
 
+# The model files `basalt doctor --report` may name: the installer's (tools/test_offered_packs.py holds the two equal).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_LIST_DIR}/../data/offered-packs.txt)
+file(STRINGS ${CMAKE_CURRENT_LIST_DIR}/../data/offered-packs.txt _offered_packs)
+list(JOIN _offered_packs "|" _offered_packs)
+set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/doctor_report.cpp PROPERTIES
+                            COMPILE_DEFINITIONS "BASALT_OFFERED_PACKS=\"${_offered_packs}\"")
+
 if(BUILD_TESTING)
   # the judgements over a made-up machine: driver versions, card tables
   add_executable(doctor_test ${CMAKE_CURRENT_LIST_DIR}/../tests/program/doctor_test.cpp
@@ -22,6 +31,22 @@ if(BUILD_TESTING)
   target_link_libraries(doctor_test PRIVATE warnings)
   target_compile_definitions(doctor_test PRIVATE BASALT_MIN_DRIVER="${BASALT_MIN_DRIVER}")
   basalt_cpu_test(NAME doctor_test COMMAND doctor_test)
+  # the text of `basalt doctor --report` for a made-up computer, config, plan and log: nothing private may be in it
+  add_executable(doctor_report_test ${CMAKE_CURRENT_LIST_DIR}/../tests/program/doctor_report_test.cpp
+                                    ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli/doctor_report.cpp)
+  target_include_directories(doctor_report_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src/program/cli)
+  target_link_libraries(doctor_report_test PRIVATE warnings engine_session)
+  basalt_cpu_test(NAME doctor_report_test COMMAND doctor_report_test)
+  # the program itself: it reports on whatever the computer is, and the path it was given is not in the text
+  basalt_cpu_test(NAME doctor_report_run_test COMMAND basalt doctor --report --config ${CMAKE_BINARY_DIR}/no-such.json)
+  set_tests_properties(doctor_report_run_test PROPERTIES
+    PASS_REGULAR_EXPRESSION "Report about Emerald on one laptop.*RAM left for Windows: [0-9.]+ GB.*the settings file cannot be read"
+    FAIL_REGULAR_EXPRESSION "no-such")
+  # a model named behind --report, as the help has it: the report is about that one, not about basalt_config.json
+  basalt_cpu_test(NAME doctor_report_model_test COMMAND basalt doctor --report ${CMAKE_BINARY_DIR}/no-such.basalt)
+  set_tests_properties(doctor_report_model_test PROPERTIES
+    PASS_REGULAR_EXPRESSION "Models set up: 1\\..*another model[\r\n]+  settings: none, all as Emerald chooses[\r\n]+  its file is not there"
+    FAIL_REGULAR_EXPRESSION "no-such")
   add_executable(platform_cublas_library_test ${CMAKE_CURRENT_LIST_DIR}/../tests/platform/cublas_library_test.cpp)
   target_link_libraries(platform_cublas_library_test PRIVATE cublas_library)
   basalt_embed_manifest(platform_cublas_library_test)
