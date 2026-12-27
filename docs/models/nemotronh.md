@@ -86,6 +86,17 @@ turn:
 Four requests at once run at 117-120 tok/s together with it and without. The text was the same in every one of these runs, and so were
 seeded samples, JSON schemas and tool calls.
 
+## Reading a document
+
+Seconds to the first word of an answer about a new document on the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), four reads each
+(1.3.1, the new scan twice, 1.3.1). The answers and their log probabilities were the same.
+
+| Tokens | 1.3.1 | With the prompt's own Mamba-2 scan |
+|---:|---:|---:|
+| 8,883 | 2.05 | 1.61 |
+| 16,375 | 3.63 | 2.85 |
+| 68,362 | 21.3 | 17.4 |
+
 ## Prompt lookup
 
 Text the conversation already holds is copied in windows, each checked against the
