@@ -1,4 +1,5 @@
 """The streaming detokenizer matches a whole re-decode (needs a pack's tokenizer; skipped without one)."""
+import os
 import random
 import sys
 import time
@@ -13,7 +14,7 @@ from serve.util.text import Detokenizer  # noqa: E402
 
 
 def find_tokenizer():
-    cands = [str(p) for p in ROOT.glob("packs/*/tokenizer")] + [str(p) for p in ROOT.glob("pack/*/tokenizer")]
+    cands = [os.environ.get("BASALT_TOKENIZER_DIR")] + [str(p) for p in ROOT.glob("packs/*/tokenizer")] + [str(p) for p in ROOT.glob("pack/*/tokenizer")]
     for c in cands:
         if c and (Path(c) / "vocab.json").exists():
             return Path(c)

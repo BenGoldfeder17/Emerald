@@ -1,0 +1,65 @@
+# Tests that may be skipped on a laptop with the RTX Spark N1X (Windows 11 on Arm, one integrated GPU), and why.
+# tools/skipped_tests.py holds the logs of ctest and pytest against this list and fails on a skipped test that is not here.
+# A test belongs here when nothing on such a laptop can make it run. One that needs a file or a variable does not: set it.
+
+# x86 kernels: not built for Arm
+ctest  exl3_gpu_parity      not built for Arm (cmake/arm64.cmake)
+ctest  iq1_avx2_test        x86 only
+ctest  iq_avx2_test         x86 only
+ctest  iq_avx512_test       x86 only
+ctest  kq_cpu_rows_test     x86 only
+ctest  nvfp4_cpu_rows_test  x86 only
+ctest  router_dot_parity    x86 only
+
+# a second graphics card
+ctest  mistral5_peer_exchange_parity  needs two graphics cards
+ctest  mistral5_prefill_tp2_ops_test  its checks on one card ran, those on two need a second card
+ctest  mistral5_tp2_parity            needs two graphics cards
+ctest  mistral5_tp_ops_test           needs two graphics cards
+ctest  peer_adapters_test             needs two graphics cards
+ctest  peer_reassign_test             needs two graphics cards
+ctest  peer_share_parity              needs two graphics cards
+ctest  qwen4exp_record_event_test     its check on one card ran, the fault case needs a second card
+ctest  tp_decode_graph                needs two graphics cards
+ctest  window_gemm_two_gpu            needs two graphics cards
+
+# this computer
+ctest  batch_graph_memory_test  Windows pages GPU memory, so the card never runs out of it
+ctest  expert_tier_uma_test     the driver does not report the GPU's memory as shared with Windows
+
+# another run
+ctest  session_copy_parity  Mistral 5 alone copies cells this way, and it needs the laptop to itself: BASALT_SESSION_COPY_PACK
+
+# a model nobody ships
+ctest  museglimmer_stq_pack  needs a Muse Glimmer pack in the STQ format
+
+# pytest: the file and the reason it prints. Linux and other systems
+pytest serve/tests/test_client_watch.py   POSIX FD_SETSIZE test requires Unix fd numbering
+pytest serve/tests/test_client_watch.py   needs POLLRDHUP
+pytest serve/tests/test_config.py         POSIX paths and symlinks
+pytest serve/tests/test_config_edit.py    needs file modes that bind
+pytest serve/tests/test_image_fetch.py    POSIX paths and special files
+pytest serve/tests/test_image_leaks.py    POSIX paths and special files
+pytest serve/tests/test_image_sources.py  POSIX paths and special files
+pytest serve/tests/test_lifeline.py       Linux
+pytest serve/tests/test_lifeline.py       Windows
+pytest serve/tests/test_lifeline.py       bytes environment
+pytest serve/tests/test_lifeline.py       needs PR_SET_PDEATHSIG
+pytest serve/tests/test_listen_fd.py      a listening socket on a descriptor is a Linux thing
+pytest serve/tests/test_pool_load.py      parallel admission is the non-terminal Linux path
+pytest serve/tests/test_stopping.py       signals between processes
+
+# rights an ordinary Windows account does not have
+pytest serve/tests/test_config_edit.py       symlinks need a right on Windows
+pytest serve/tests/test_salty_api.py         symbolic links need a privilege this Windows account does not hold
+pytest serve/tests/test_vision_dir_label.py  icacls could not set an integrity label here
+pytest serve/tests/test_vision_dir_label.py  no genuinely-Low encoder on this machine
+pytest tools/test_serve_launcher.py          symlinks
+
+# packages and models that Emerald does not use
+pytest serve/tests/test_hy4flash_dialect.py               the test pack is not on this machine
+pytest serve/tests/test_image_sources.py                  the openai package is not installed
+pytest tools/convert/test_checkpoint_qwen4moe.py          needs torch with a CUDA GPU
+pytest tools/convert/test_convert_qwen4exp_gguf.py        set BASALT_QWEN4_GGUF_DIR to convert llama.cpp's tiny Qwen4 GGUFs
+pytest tools/convert/test_fp4q_cuda.py                    fp4q_cuda shared library not built or no GPU available
+pytest tools/test_tokenizer.py                            the tokenizers library is not installed

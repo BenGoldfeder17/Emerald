@@ -202,11 +202,11 @@ class RealVocabularyTest(unittest.TestCase):
 
     def test_golden_ids(self):
         d = Path(os.environ["BASALT_QWEN4_DIR"])
-        cfg = json.loads((d / "config.json").read_text())
+        cfg = json.loads((d / "config.json").read_text(encoding="utf-8"))
         ck = types.SimpleNamespace(dir=d, text=cfg.get("text_config", cfg))
         kv = C.tokenizer_kv(ck)
         tk = T.Tokenizer(kv["tokenizer.ggml.tokens"], kv["tokenizer.ggml.merges"], kv["tokenizer.ggml.token_type"], kv["tokenizer.ggml.pre"])
-        for c in json.loads(GOLDEN.read_text()):
+        for c in json.loads(GOLDEN.read_text(encoding="utf-8")):
             got = [i for text, special in c["segments"] for i in tk.encode(text, parse_special=special)]   # a segment at a time, as the encoder does
             self.assertEqual(got, c["ids"], c["segments"][0][0][:60])
             self.assertEqual(tk.decode(got), "".join(t for t, _ in c["segments"]))

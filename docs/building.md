@@ -166,6 +166,7 @@ Configure with `-DBUILD_TESTING=ON`, build, and run `ctest --test-dir build`.
 
 - Kernel parity tests need the GPU. `expert_parity` and `pool_test` use a synthetic fixture; `--file experts.bin` checks real blobs.
 - Python tests: `uv sync --group test`, then `.venv/bin/python -m pytest -q` from the repository root. `pytest.ini` names `serve/tests` and `tools`, so the server, tool, converter and migration tests run in one pass. CTest runs drivers that take a native executable as an argument.
+- Skipped tests: tests that need a model skip without it. `BASALT_QWEN4_PACK`, `BASALT_MUSEGLIMMER_PACK`, `BASALT_MISTRAL5_PACK`, `BASALT_NEMOTRONH_PACK` and `BASALT_NEMOTRONH_DRAFTER_PACK` name the packs for CTest; `BASALT_QWEN4_DIR` (the checkpoint's `config.json`, `tiktoken.model` and `tokenizer_config.json`), `BASALT_QWEN4_TEMPLATE` (its compatibility `chat_template.jinja`) and `BASALT_TOKENIZER_DIR` (a pack's `tokenizer/` files) those for the Python tests. `python tools/skipped_tests.py LOG...` counts passed, skipped and failed tests in the logs of both and fails on a skipped one that `tests/skips-n1x.txt` does not name with a reason.
 - Tokenizer parity: register `tokenizer_parity` with `-DBASALT_TOKENIZER_DIR=<a pack's tokenizer/ directory>`.
 
 A tail over-read is a read past the last byte a tensor owns, and the driver hands out device memory in slabs, so a plain
