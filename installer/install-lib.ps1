@@ -109,6 +109,40 @@ function Stop-RefusedPack([string]$File) {
     Stop-Install "$File cannot be used. Run the installer again: it leaves this file out and downloads the model."
 }
 
+# A file that Windows cannot open or read now is not a damaged one: damaged is only what was read and is wrong. It stays as it is,
+# nothing is noted about it and nothing else is downloaded for it; the run stops with this sentence. $Model: the catalog entry whose
+# pack it is, for the way on when the drive itself cannot read it.
+function Get-ReadFault([string]$File, $Model, [Exception]$Thrown) {
+    $e = $Thrown.GetBaseException(); $code = if (($e.HResult -band 0x7FFF0000) -eq 0x00070000) { $e.HResult -band 0xFFFF } else { 0 }      # a Win32 error
+    if ($code -in 32, 33) { return "$File is in use by another program, so it could not be read. It stays as it is. Close that program and run the installer again." }
+    if ($code -eq 5) { return "Windows refuses access to $File, so it could not be read. It stays as it is. Look at its rights (right-click the file, Properties, Security), or close the program that uses it, and run the installer again." }
+    $away = "Rename or delete that file and run the installer again: it then downloads $(if ($Model -ne $null) { "the model" } else { "the file" })."
+    if ($Model -ne $null -and -not $picks.Contains($Model)) {      # nobody picked it in this run, so the next one would not either
+        $away = "Rename or delete that file. This then downloads the model: $(Get-InstallCommand "-Models $((@($picks) + $Model | ForEach-Object { $_.Key }) -join ',')")"
+    }
+    if ($code -in 23, 27, 30, 483, 1117, 1392, 1393) { return "The drive could not read $File ($($e.Message.Trim().TrimEnd('.'))). $away" }
+    return "$File could not be read ($($e.Message.Trim().TrimEnd('.'))). It stays as it is. Run the installer again. If this comes back: $away"
+}
+function Stop-Unreadable([string]$File, $Model, [Exception]$Thrown) { Stop-Install (Get-ReadFault $File $Model $Thrown) }
+function Test-PackHeader([string]$File, $Model) { try { return (Test-BasaltMagic $File) } catch { Stop-Unreadable $File $Model $_.Exception } }
+# The .part of a conversion that an earlier run finished.
+function Test-Converted([string]$Part, $Model) { return ((Test-PackSize $Part $Model) -and (Test-PackHeader $Part $Model)) }
+function Read-PackHash([string]$File, $Model) {
+    $gb = (Get-Item -LiteralPath $File).Length / 1GB
+    $low = [Math]::Max(1, [Math]::Round($gb / 40))
+    Say-Do ("hashing {0} ({1}) to compare it with its pinned SHA-256: once, about {2} to {3} minutes" -f $Model.FileName, (Format-GB ($gb * 1GB)), $low, ($low * 3))
+    try { return (Get-LargeFileSha256 $File) } catch { Stop-Unreadable $File $Model $_.Exception }
+}
+function Copy-Pack([string]$From, [string]$To, $Model) {
+    try { Copy-Item -LiteralPath $From -Destination $To -Force -ErrorAction Stop }
+    catch {
+        $why = $_.Exception
+        [void](Test-PackHeader $From $Model)      # stops when it is the file the copy is made from
+        if (($why.GetBaseException().HResult -band 0xFFFF) -in 23, 1117) { Stop-Unreadable $From $Model $why }
+        Stop-Install "Copying $From to $To did not work: $($why.GetBaseException().Message.Trim()) The file stays as it is. Run the installer again."
+    }
+}
+
 # A pack counts as installed only after this. $Path is the file to look at, $Dest its place in models\; a file that has
 # another name so far gets its own here, after its hash was right. $OnBad says what becomes of a wrong one: "delete" (this
 # run fetched it), "unlink" (this run linked it; the source stays) or "aside" (it was there: renamed to .bad-<time>).
@@ -116,32 +150,27 @@ function Stop-RefusedPack([string]$File) {
 # redundant full-file re-read while still verifying magic, exact byte size, and catalog hash membership.
 function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad, [string]$VerifiedSha256 = "") {
     $why = ""; $h = ""
-    if (-not (Test-BasaltMagic $Path)) { $why = "is not a .basalt pack (wrong header)" }
+    if (-not (Test-PackHeader $Path $Model)) { $why = "is not a .basalt pack (wrong header)" }
     elseif (-not (Test-PackSize $Path $Model)) { $why = "has $((Get-Item -LiteralPath $Path).Length) bytes instead of $($Model.Size)$(if ($Model.Helper -ne $null) { " ($($Model.Helper.Packs[0].Size) with its helper model)" })" }
     elseif ($Model.Hashes.Count -gt 0) {
         if ($VerifiedSha256) {
             $h = $VerifiedSha256.ToLowerInvariant()
-        } else {
-            $gb = (Get-Item -LiteralPath $Path).Length / 1GB
-            $low = [Math]::Max(1, [Math]::Round($gb / 40))
-            Say-Do ("hashing {0} ({1}) to compare it with its pinned SHA-256: once, about {2} to {3} minutes" -f $Model.FileName, (Format-GB ($gb * 1GB)), $low, ($low * 3))
-            $h = Get-LargeFileSha256 $Path
-        }
+        } else { $h = Read-PackHash $Path $Model }
         if ((Get-PackHashes $Model) -notcontains $h) { $why = "has SHA-256 $h, which is not the pinned one" }
     }
     if ($why) {
+        $bad = (Split-Path -Leaf $Dest) + ".bad-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+        try { if ($OnBad -eq "aside") { Rename-Item -LiteralPath $Path -NewName $bad -ErrorAction Stop } else { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop } }
+        catch { Stop-Install "$($Model.FileName) $why. $Path could not be $(if ($OnBad -eq "aside") { "moved aside" } else { "deleted" }) ($($_.Exception.GetBaseException().Message.Trim().TrimEnd('.'))). Close the program that uses it and run the installer again." }
         if ($OnBad -eq "aside") {
-            $bad = (Split-Path -Leaf $Dest) + ".bad-" + (Get-Date -Format "yyyyMMdd-HHmmss")
-            Rename-Item -LiteralPath $Path -NewName $bad
             $then = "Moved aside as $bad (delete it when you want); run the installer again to download the right one."
         } else {
-            Remove-Item -LiteralPath $Path -Force
             $then = if ($OnBad -eq "unlink") { "The link was removed; the file it came from was not touched." } else { "It was deleted; run the installer again." }
         }
         Say-Fail "$($Model.FileName) $why. $then"
         return $false
     }
-    if ($Path -ine $Dest) { Move-Item -LiteralPath $Path -Destination $Dest }
+    if ($Path -ine $Dest) { try { Move-Item -LiteralPath $Path -Destination $Dest -ErrorAction Stop } catch { Stop-Unreadable $Path $Model $_.Exception } }
     if ($Model.Hashes.Count -gt 0) {
         Save-VerifiedStamp $Dest $h
         Say-Ok "verified: the SHA-256 is the pinned one ($h)"
@@ -229,10 +258,11 @@ function Move-OtherAside([string]$Dest) {
 # The installed standard Qwen4 is the one the abliterated delta was made from.
 function Test-DeltaBase($Model) {
     if (-not (Test-PackSize $q4Path $q4)) { return $false }
+    [void](Test-PackHeader $q4Path $q4)      # in use, for one: it is not a reason to download the whole pack
     if ((Get-PackState $q4Path $q4) -eq "verified") { $h = [string](Get-VerifiedStore)[$q4.FileName].sha256 }
     else {
         Say-Do "hashing $($q4.FileName) (a few minutes) to see whether the 4.2 GB delta applies to it"
-        $h = Get-LargeFileSha256 $q4Path
+        try { $h = Get-LargeFileSha256 $q4Path } catch { Stop-Unreadable $q4Path $q4 $_.Exception }
         if ($q4.Hashes -contains $h) { Save-VerifiedStamp $q4Path $h }
     }
     if ($h -ieq $Model.DeltaBaseHash) { return $true }

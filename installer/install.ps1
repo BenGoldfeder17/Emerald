@@ -193,7 +193,8 @@ $lost += $oldEntries; $adapters += $oldAdapters      # install-old.ps1
 if ($served.Count -eq 0) {     # no working config: the packs that are in models\ are the installed ones
     foreach ($m in $script:ModelCatalog) {
         $path = Join-Path $modelsDir $m.FileName
-        if (((Test-PackSize $path $m) -or (Test-HelperCut $path $m)) -and (Test-BasaltMagic $path)) { [void]$served.Add(@{ Model = $m; Now = $null; Path = $path }) }
+        if (((Test-PackSize $path $m) -or (Test-HelperCut $path $m)) -and $(try { Test-BasaltMagic $path } catch { $true })) {      # one that cannot be read now counts; step 4 says so
+            [void]$served.Add(@{ Model = $m; Now = $null; Path = $path }) }
     }
 }
 foreach ($tok in ($RemoveModel | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
@@ -474,7 +475,7 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
             else { $action = "copy"; $addBytes = Get-CopyBytes $srcFile $dest }
         } elseif ($m.Kind -eq "convert") {
             $action = "convert"
-            if ((Test-PackSize $partPath $m) -and (Test-BasaltMagic $partPath)) { $addBytes = [int64]0 }      # converted by an earlier run
+            if (Test-Converted $partPath $m) { $addBytes = [int64]0 }      # converted by an earlier run
             else {
                 $bf16Dir = Join-Path $modelsDir ".cascade3-bf16"
                 $haveBf16 = [int64]0
@@ -637,7 +638,9 @@ foreach ($item in $modelPlan) {
             if ($linkTable) { Say-Dry "link $table as well" }
             continue
         }
+        $good = Test-PackHeader $srcFile $m; $srcHash = ""      # read before anything is linked: when that fails, nothing is left here
         if (-not (Test-PackSize $srcFile $m)) { Say-Fail "$srcFile has $((Get-Item -LiteralPath $srcFile).Length) bytes, so it is not the $($m.FileName) this installer expects ($($m.Size) bytes)."; Stop-RefusedPack $srcFile }
+        if ($act -eq "link" -and $good -and $m.Hashes.Count -gt 0) { $srcHash = Read-PackHash $srcFile $m }
         New-Item -ItemType Directory -Force $modelsDir | Out-Null
         Move-OtherAside $dest
         if ($act -eq "link") {
@@ -653,9 +656,9 @@ foreach ($item in $modelPlan) {
         if ($act -eq "copy") {
             $tmp = $dest + ".copying"
             Say-Do ("copying {0}, please wait" -f (Format-GB (Get-Item -LiteralPath $srcFile).Length))
-            Copy-Item -LiteralPath $srcFile -Destination $tmp -Force
+            Copy-Pack $srcFile $tmp $m
             if (-not (Confirm-Pack $tmp $dest $m "delete")) { Stop-RefusedPack $srcFile }
-        } elseif (-not (Confirm-Pack $dest $dest $m "unlink")) { Stop-RefusedPack $srcFile }
+        } elseif (-not (Confirm-Pack $dest $dest $m "unlink" $srcHash)) { Stop-RefusedPack $srcFile }
         if ($linkTable -and $act -eq "link") {
             try { New-HardLink ($dest + ".ngram") $table; Say-Ok "hard-linked its table copy too (saves 11.5 GB and writing it at the first start)" }
             catch { Say-Warn "the table copy $table could not be linked ($($_.Exception.Message)); the first start writes a new one" }
@@ -665,14 +668,14 @@ foreach ($item in $modelPlan) {
 
     if ($act -eq "convert") {
         if ($DryRun) {
-            if ((Test-PackSize $part $m) -and (Test-BasaltMagic $part)) { Say-Dry "check the converted pack an earlier run left ($part) and give it its name" }
+            if (Test-Converted $part $m) { Say-Dry "check the converted pack an earlier run left ($part) and give it its name" }
             else { Say-Dry "download $($m.Repo) @ $($m.Revision.Substring(0,8)) (63 GB BF16), convert it with tools\convert\convert.py to $dest (19.7 GB), then delete the download" }
             continue
         }
         New-Item -ItemType Directory -Force $modelsDir | Out-Null
         Move-OtherAside $dest
         $preSha = ""
-        if ((Test-PackSize $part $m) -and (Test-BasaltMagic $part)) { Say-Ok "the conversion was finished by an earlier run" }
+        if (Test-Converted $part $m) { Say-Ok "the conversion was finished by an earlier run" }
         else {
             Say-Do "downloading $($m.Repo) (63 GB, goes on where it stopped) and converting it to NVFP4 (about 8 minutes)..."
             $fetch = @("-I", (Join-Path $PSScriptRoot "cascade3-fetch.py"), $m.Repo, $m.Revision, $root, $part)
@@ -719,7 +722,11 @@ foreach ($item in $modelPlan) {
         Say-Do "building $($m.FileName) from $($q4.FileName) and the delta, about 2 minutes..."
         $outHash = @{}
         $dRc = Invoke-DeltaApply $venvPy $deltaPy $q4Path $deltaBin $part $m.Size $outHash
-        if ($dRc -ne 0) { Stop-Install "Applying the delta failed (exit $dRc); the reason is above. Run the installer again." }
+        if ($dRc -ne 0) {
+            Say-Do "looking whether $($q4.FileName) can be read, 1 to 3 minutes"
+            try { [void](Get-LargeFileSha256 $q4Path) } catch { Stop-Unreadable $q4Path $q4 $_.Exception }
+            Stop-Install "Applying the delta failed (exit $dRc); the reason is above. Run the installer again."
+        }
         if (-not (Confirm-Pack $part $dest $m "delete" ([string]$outHash["sha256"]))) { exit 1 }
         Remove-Item -LiteralPath $deltaBin, $deltaPy -Force -ErrorAction SilentlyContinue
         continue

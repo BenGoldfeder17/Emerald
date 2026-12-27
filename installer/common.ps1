@@ -514,17 +514,14 @@ function Get-LargeFileSha256([string]$FilePath) {
     } finally { $fs.Close(); $h.Dispose() }
 }
 
-# Checks the 8-byte BASALTMF v2 header magic without reading the whole file.
+# Checks the 8-byte BASALTMF v2 header magic without reading the whole file. Throws when the file cannot be opened or read: that says
+# nothing about what is in it (Stop-Unreadable in install-lib.ps1).
 function Test-BasaltMagic([string]$FilePath) {
-    if (-not (Test-Path -LiteralPath $FilePath)) { return $false }
-    $fs = $null
+    $fs = [IO.File]::OpenRead($FilePath)
     try {
-        $fs = [IO.File]::OpenRead($FilePath)
         $buf = New-Object byte[] 8
-        if ($fs.Read($buf, 0, 8) -lt 8) { return $false }
-        return ([Text.Encoding]::ASCII.GetString($buf) -eq "BASALTMF")
-    } catch { return $false }
-    finally { if ($fs -ne $null) { $fs.Close() } }
+        return ($fs.Read($buf, 0, 8) -eq 8 -and [Text.Encoding]::ASCII.GetString($buf) -eq "BASALTMF")
+    } finally { $fs.Close() }
 }
 
 # Resumable download: writes <Dest>.part, continues with an HTTP Range request after a cut-off, retries, then renames.

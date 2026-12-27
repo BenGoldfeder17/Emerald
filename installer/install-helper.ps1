@@ -254,18 +254,21 @@ runpy.run_path(sys.argv[0], run_name='__main__')
     & $venvPy -I -c $boot (Join-Path $root "tools\convert\convert.py") $ArgList | Out-Host
     return $LASTEXITCODE
 }
+# The SHA-256 of a file, or a plain sentence as the error when it cannot be read now. Nothing is deleted then.
+function Get-HelperHash([string]$Path, $Model = $null) { try { return (Get-LargeFileSha256 $Path) } catch { throw (Get-ReadFault $Path $Model $_.Exception) } }
 # The SHA-256 of a pack when it is one of this model's, else "".
 function Get-GoodPackHash([string]$Path, $Model) {
     if (-not (Test-PackSize $Path $Model)) { return "" }
     Say-Do "checking the pack's SHA-256, about a minute"
-    $got = Get-LargeFileSha256 $Path
+    $got = Get-HelperHash $Path $Model
     if ((Get-PackHashes $Model) -contains $got) { return $got }
     return ""
 }
 
 # A pack that is looked at only for its helper model (Test-HelperDue): a wrong one is said and left where it is.
 function Confirm-DuePack([string]$Dest, $Model) {
-    try { $got = Get-GoodPackHash $Dest $Model } catch { $got = "" }
+    [void](Test-PackHeader $Dest $Model)
+    try { $got = Get-GoodPackHash $Dest $Model } catch { Stop-Install $_.Exception.Message }
     if ($got) { Save-VerifiedStamp $Dest $got; Say-Ok "verified: the SHA-256 is the pinned one ($got)" }
     else { Say-Warn "the file in models\ is not the pinned pack, so nothing is added to it, and it stays as it is. To replace it: $(Get-InstallCommand "-Models $($Model.Key)")" }
 }
@@ -305,7 +308,7 @@ function Restore-CutPackNow([string]$Dest, $Model, [string]$Why) {
 function Save-HelperFile($Helper, $File) {
     $dest = Join-Path $script:helperDir $File.Name; $part = $dest + ".part"
     if (Test-Path -LiteralPath $dest) {
-        if ((Get-Item -LiteralPath $dest).Length -eq $File.Size -and (Get-LargeFileSha256 $dest) -eq $File.Hash) { Say-Ok "$($File.Name) is already here and has the pinned SHA-256"; return }
+        if ((Get-Item -LiteralPath $dest).Length -eq $File.Size -and (Get-HelperHash $dest) -eq $File.Hash) { Say-Ok "$($File.Name) is already here and has the pinned SHA-256"; return }
         Remove-Item -LiteralPath $dest -Force
     }
     $hash = @{}
@@ -320,7 +323,7 @@ function Save-HelperFile($Helper, $File) {
         }
         $hash = @{}
     }
-    $got = if ($hash["sha256"]) { [string]$hash["sha256"] } else { Get-LargeFileSha256 $part }
+    $got = if ($hash["sha256"]) { [string]$hash["sha256"] } else { Get-HelperHash $part }
     if ($got -ne $File.Hash) {
         Remove-Item -LiteralPath $part -Force
         throw "the downloaded $($File.Name) has SHA-256 $got, which is not the pinned one. It was deleted and not used"
