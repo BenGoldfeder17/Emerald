@@ -190,11 +190,12 @@ if(BUILD_TESTING)
   basalt_embed_manifest(ffmpeg_load_test)
   basalt_cpu_test(NAME ffmpeg_load_test COMMAND ffmpeg_load_test)
   # video sampling, canvas, timestamps and patches against the reference processor; the committed clip is decoded
-  # where this machine has FFmpeg
+  # where this machine has FFmpeg (else the test counts as skipped)
   add_executable(video_test tests/vision/video_test.cpp)
   target_link_libraries(video_test PRIVATE vision_core warnings)
   basalt_embed_manifest(video_test)
   basalt_cpu_test(NAME video_test COMMAND video_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/video/synth.mp4)
+  set_tests_properties(video_test PROPERTIES SKIP_RETURN_CODE 77)
   # a prompt's rotary positions with pictures and video groups against the reference's get_rope_index
   add_executable(mrope_positions_test tests/vision/mrope_positions_test.cpp)
   target_link_libraries(mrope_positions_test PRIVATE vision_core warnings)

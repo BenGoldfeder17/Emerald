@@ -3,7 +3,7 @@
 // name other files for FFmpeg to open (CPU only).
 //
 //   video_test <fixture.mp4>                 the rules, then the clip and the refusals when this machine has FFmpeg
-//                                            (else skipped)
+//                                            (else the rules alone, and exit code 77: skipped)
 //   video_test <clip> <reference dir>        parity with a reference dump (meta.txt, frames.u8, pixels.f32)
 //
 // The reference numbers below come from transformers 5.22.2 with its pyav loader; the clip is tests/data/video/
@@ -240,11 +240,12 @@ void upright(const std::string& clip) {
     fs::remove(turned, ec);
 }
 
-void fixture(const std::string& clip) {
+// False when this machine has no FFmpeg: the clips were not read.
+bool fixture(const std::string& clip) {
     std::string why;
     if (ffmpeg(why) == nullptr) {
         std::printf("video: no FFmpeg here (%s); the clip is not decoded\n", why.c_str());
-        return;
+        return false;
     }
     Video v;
     std::string err;
@@ -316,6 +317,7 @@ void fixture(const std::string& clip) {
         check(on_screen, "uneven.mp4: every sample is the frame on screen at its time (frames " + got + ")");
         check((double) v.indices.back() / v.fps <= 4.0 + half, "uneven.mp4: no sample is past the clip's end");
     }
+    return true;
 }
 
 // Parity with a reference dump: sampling and canvas exact, pixels within one uint8 step after normalisation.
@@ -378,6 +380,6 @@ int main(int argc, char** argv) {
     if (argc >= 3) return parity(argv[1], argv[2]);
     rules();
     request_line();
-    if (argc >= 2) fixture(argv[1]);
-    return failures ? 1 : 0;
+    const bool read = argc < 2 || fixture(argv[1]);
+    return failures ? 1 : read ? 0 : 77;
 }
