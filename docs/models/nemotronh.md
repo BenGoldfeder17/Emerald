@@ -31,6 +31,8 @@ The folder's name does not go into the pack. From the revision the installer dow
 - **MoE:** Sigmoid top-6 of 128 routed experts with `e_score_correction_bias` and `routed_scaling_factor = 2.5` (gateless
   uncapped `relu2`), plus 1 shared `relu2` expert (`intermediate_size = 3,712`).
 - **Attention:** 32 query heads, 2 KV heads, `head_dim = 128`, NoPE (no rotary embeddings, no Q/K norm), scale `1 / sqrt(128)`.
+  A prompt's chunks over `fp16` cells have a kernel of their own (`kernels/attn_prompt.cu`, after Muse Glimmer's): the bits of the one
+  that also takes `int8` and `fp8` cells (`attn_prompt_cells`), in about 0.6 of its time.
 
 ## KV cache & checkpoints
 
@@ -88,14 +90,17 @@ seeded samples, JSON schemas and tool calls.
 
 ## Reading a document
 
-Seconds to the first word of an answer about a new document on the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots), four reads each
-(1.3.1, the new scan twice, 1.3.1). The answers and their log probabilities were the same.
+Seconds to the first word of an answer about a new document on the RTX Spark N1X (`--kv fp16`, 262,144 tokens, four slots). The first two
+rows are means of four reads, in two starts of each build; the last row is one read each.
 
-| Tokens | 1.3.1 | With the prompt's own Mamba-2 scan |
-|---:|---:|---:|
-| 8,883 | 2.05 | 1.61 |
-| 16,375 | 3.63 | 2.85 |
-| 68,362 | 21.3 | 17.4 |
+| Tokens | 1.3.1 | With the prompt's Mamba-2 scan | With its attention kernel too |
+|---:|---:|---:|---:|
+| 8,883 | 2.07 | 1.58 | 1.54 |
+| 68,362 | 21.0 | 17.2 | 13.6 |
+| 247,879 | 141.5 | not measured | 79.2 |
+
+The answers were the same, and so were the 64 log probabilities compared of each read in the first two rows. While another reply ran, a text
+of 66,481 tokens took 19.6 s instead of 29.8, and that reply went on at 29 tok/s with both.
 
 ## Prompt lookup
 
