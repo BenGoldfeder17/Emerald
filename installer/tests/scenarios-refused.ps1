@@ -98,6 +98,60 @@ Scenario "refused-before-the-first-config" {      # packs that were copied into 
         Check "$way`: the next run has both" ($code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])" -and (Get-Requests) -match "Muse" -and (Get-Requests) -notmatch "Qwen4")
     }
 }
+Scenario "refused-choices-of-others" {      # what was chosen for the model that was named is not for the one that comes back
+    foreach ($way in "-Models", "typed") {
+        Set-Installed "muse"; Remove-Item -LiteralPath (& $notes) -Force; Break-Pack (Get-PackPath "muse"); $was = Get-Entry "muse"
+        if ($way -eq "typed") { Install @() @("1", "n", "", "y", "1m", "y", "n", "", "") } else { Install @("-Models", "qwen4", "-Context", "1m", "-Vision", "-NonInteractive") }
+        $aside = $code -eq 1 -and @(Get-Bad).Count -eq 1
+        Remove-Item -LiteralPath (Join-Path $serveDir $names["muse"]) -Force
+        Install @() $enterAll; $cut = $code      # cut off once more, before the pack is there
+        Copy-ToHub "muse"
+        Install @() $enterAll
+        $m = Get-Entry "muse"; $q = Get-Entry "qwen4"
+        Check "$way`: both models are there after the second cut" ($aside -and $cut -eq 1 -and $code -eq 0 -and $m.temperature -eq 0.3 -and $q -ne $null)
+        Check "$way`: 1M and image input are the named model's" ($q.'max-context' -eq 1048576 -and $q.vision -eq "dynamic")
+        Check "$way`: the one that comes back keeps its own" ($m.'max-context' -eq $was.'max-context' -and $m.kv -eq $was.kv -and "$($m.vision)" -eq "$($was.vision)" -and $m.PSObject.Properties.Name -notcontains "prompt-a16")
+    }
+    Set-Installed "qwen4,muse"; Remove-Item -LiteralPath (& $notes) -Force; Break-Pack (Get-PackPath "muse")
+    Install @("-Context", "1m", "-NonInteractive"); $aside = $code -eq 1 -and @(Get-Bad).Count -eq 1
+    Install @() $enterAll
+    Check "a run that named no model meant every installed one, this one too" ($aside -and $code -eq 0 -and (Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Entry "muse").'max-context' -eq 1048576)
+}
+Scenario "refused-another-removed" {
+    foreach ($name in "mistral5", $alias["mistral5"]) {
+        Set-Installed "qwen4,muse,mistral5"; Edit-Cfg { param($c) $c.models[1] | Add-Member "temperature" 0.3 }; Break-Pack (Get-PackPath "muse"); Install @("-Verify", "-NonInteractive")
+        Install @("-RemoveModel", $name, "-NonInteractive"); $removed = $code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"]
+        Install @() $enterAll
+        Check "-RemoveModel $name`: the model that was set aside is still brought back, with its settings, and the removed one is not" ($removed -and (Test-MuseBack "$($alias['qwen4']),$($alias['muse'])"))
+    }
+    Set-Installed "qwen4,muse"; Edit-Cfg { param($c) $c.models[1].alias = "my muse" }; Break-Pack (Get-PackPath "muse"); Install @("-Verify", "-NonInteractive")
+    Install @("-RemoveModel", "my muse", "-NonInteractive"); $removed = $code -eq 0
+    Install @() $enterAll
+    Check "removed by the name it has in basalt_config.json, it stays away" ($removed -and $code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"] -and (Get-Requests) -notmatch "Muse")
+}
+Scenario "refused-skipmodel-between" {
+    foreach ($how in "downloaded", "put there by hand") {
+        Reset-Tree; Install (@("-Models", "qwen4,muse", "-NoDeskDive") + $link); Copy-ToHub "qwen4" "muse"
+        Install @("-SkipModel", "-NoVision", "-NonInteractive")
+        Edit-Cfg { param($c) $c.models[0].PSObject.Properties.Remove("spec"); $c.models[0] | Add-Member "temperature" 0.3 }
+        $was = Get-Entry "qwen4" | ConvertTo-Json -Compress; $gen = Join-Path $root ".emerald\basalt_config.generated.json"
+        Break-Pack (Get-PackPath "qwen4"); Install @("-Verify", "-NonInteractive"); $aside = $code -eq 1
+        foreach ($port in "8090", "8091") { Install @("-SkipModel", "-Port", $port, "-NonInteractive") }      # twice: it waits as long as it has to
+        $between = (Get-Aliases) -eq $alias["muse"]
+        if ($how -eq "downloaded") { Install @() $enterAll } else { Copy-Item -LiteralPath (Join-Path $packs $names["qwen4"]) -Destination (Get-PackPath "qwen4"); Install @("-Models", "qwen4", "-NonInteractive") }
+        $is = Get-Entry "qwen4" | ConvertTo-Json -Compress
+        if ($is -cne $was) { Write-Host "      was $was`n      is  $is" }
+        Check "$how`: the entry is the one it had: what was turned off or taken out stays so" ($aside -and $between -and $code -eq 0 -and $is -ceq $was)
+        Check "$how`: and the record knows the installer's own settings from the user's" ([IO.File]::ReadAllText($gen) -match '"spec"' -and [IO.File]::ReadAllText($gen) -notmatch '"temperature"')
+    }
+}
+Scenario "refused-served-from-elsewhere" {
+    Set-Installed "qwen4,muse"; Break-Pack (Get-PackPath "muse"); Install @("-Verify", "-NonInteractive")
+    $d = Join-Path $Work "other place"; New-Item -ItemType Directory -Force $d | Out-Null; Copy-Item -LiteralPath (Join-Path $packs $names["muse"]) -Destination $d -Force
+    Edit-Cfg { param($c) $c.models[1].model = (Join-Path $d $names["muse"]).Replace("\", "/") }
+    Install @() $enterAll
+    Check "the configuration names a good pack in another folder: nothing is missing, and the note ends" ($code -eq 0 -and $text -match "\[3\] [^\n]*\[installed\]" -and $text -notmatch "Enter brings back" -and (Get-Notes) -notmatch "aside" -and (Get-Requests) -notmatch "Muse" -and (Get-Entry "muse").temperature -eq 0.3)
+}
 # ---- packs that somebody deleted by hand
 Scenario "gone-by-hand" {
     foreach ($way in "double-click", "unattended") {
@@ -114,6 +168,7 @@ Scenario "gone-by-hand" {
     foreach ($last in "-SkipModel", "none") {
         Set-Installed "muse"; Remove-Item -LiteralPath (Get-PackPath "muse") -Force; $cfg = [IO.File]::ReadAllText((& $cfgFile))
         if ($last -eq "none") { Install @() (@("none") + $enterAll) } else { Install @("-SkipModel", "-NonInteractive") }
+        Check "$last`: nor does it send anybody to Start Emerald, or say that an entry goes" ($text -notmatch "click 'Start Emerald'|its entry is taken out")
         Check "$last without any pack does not end with 'Emerald is installed.'" ($text -notmatch $installed -and $text -match "run the installer again" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $cfg)
     }
     Install @() $enterAll
@@ -202,7 +257,9 @@ Scenario "unreadable-from-source" {
         Check "$how`: free again it is taken" ($code -eq 0 -and (Test-Pack "muse") -and (Get-Requests) -eq "")
         Reset-Tree; Copy-ToHub "muse"
     }
-    Install-On { param($f) function script:Copy-Item { throw (New-Object IO.IOException "Data error (cyclic redundancy check).", -2147024873) } } @("-Models", "muse", "-Source", $from, "-NoDeskDive", "-NonInteractive")
+    Install-On { param($f) function script:Copy-Item { throw (New-Object IO.IOException "The request could not be performed because of an I/O device error.", -2147023779) } } @("-Models", "muse", "-Source", $from, "-NoDeskDive", "-NonInteractive")
+    Check "copy: the drive that is written to fails: said, and the good source is not blamed" ($code -eq 1 -and $text -match "Writing to [^\n]*Muse[^\n]*did not work \([^\n]*I/O device error\)[^\n]*run the installer again" -and $text -notmatch "delete|damaged|$raw" -and (Get-Notes) -notmatch "refused|aside")
+    Install-On { param($f) function script:Copy-Item { throw (New-Object IO.IOException "Data error (cyclic redundancy check).", -2147024873) }; function script:Get-LargeFileSha256([string]$x) { throw (New-Object IO.IOException "Data error (cyclic redundancy check).", -2147024873) } } @("-Models", "muse", "-Source", $from, "-NoDeskDive", "-NonInteractive")
     Check "copy: the drive cannot read all of it: said, with the way on" (Test-SaidOnly $p $sick)
     Remove-Item -LiteralPath $p -Force
     Install @() $enterAll
@@ -279,6 +336,25 @@ Scenario "unchecked-both-linked" {      # both models\ lead to one folder, as IN
                     Check "and the next run downloads it" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"] -and (Get-Requests) -match "Muse")
                 }
             } finally { foreach ($t in $a, $b) { [IO.Directory]::Delete("$t\models") } }
+        }
+    }
+}
+Scenario "unchecked-copy-of-old" {      # copied by hand from the old folder, which keeps the time, and one copy went bad on the way
+    foreach ($way in "double-click", "unattended") {
+        Use-TwoTrees {
+            param($a, $b)
+            Copy-ToHub "qwen4" "muse"; New-Item -ItemType Directory -Force "$b\models" | Out-Null
+            Copy-Item -LiteralPath (Get-PackPath "muse" $a) -Destination (Get-PackPath "muse" $b); Break-Pack (Get-PackPath "muse" $b)
+            $go = { if ($way -eq "unattended") { Install @("-Source", "$a\models", "-Link", "-NonInteractive") @() @{} 600 } else { Install @() $enterAll @{} 600 } }
+            & $go
+            Check "$way`: the old folder's note is not for a copy: it is read, and refused" ($code -eq 1 -and $text -match "not the pinned one" -and $text -notmatch "already installed and verified")
+            & $go
+            Check "$way`: and the next run has a good one, with the settings" ($code -eq 0 -and (Get-Aliases) -eq $alias["muse"] -and (Get-FileHash -LiteralPath (Get-PackPath "muse" $b)).Hash -ieq $sha["muse"] -and (Get-Cfg).server.port -eq 8099)
+            if ($way -eq "double-click") { return }      # the Start Menu names the new folder by now, so nothing leads to the old one
+            Remove-Item -LiteralPath (Get-PackPath "muse" $b) -Force; $n = Join-Path $b ".emerald\models.verified.json"; Remove-Item -LiteralPath $n -Force
+            New-HardLinkOrCopy (Get-PackPath "muse" $a) (Get-PackPath "muse" $b)
+            & $go
+            Check "$way`: a hard link is the same file, and is not read again" ($code -eq 0 -and $text -match "already installed and verified" -and $text -notmatch "hashing")
         }
     }
 }

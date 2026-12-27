@@ -370,8 +370,9 @@ if ($enableDeskDive -and $served.Count -gt 1 -and $homeItem -ne $deskDiveItem) {
 # Context and image input per model: what was chosen before, then this run's switches or answers.
 # The switches are for the models this run named, for every installed one when it named none; a named model that was
 # declined (Confirm-Fit) counts as named, or its settings would go to the others.
-$anyNamed = ($hadPicks -or $picks.Count -gt 0) -and ($modelsAsked -or $modelTokens.Count -gt 0)      # not when the installer brings one back unasked
-$targets = @($served | Where-Object { $_.Model -ne $null -and (-not $anyNamed -or $picks.Contains($_.Model)) })
+# Not when the installer brings one back unasked, nor for that one ($begunOthers in install-resume.ps1).
+$anyNamed = ($hadPicks -or $picks.Count -gt 0) -and ($modelsAsked -or @($modelTokens | Where-Object { $begunOthers -notcontains $_ }).Count -gt 0)
+$targets = @($served | Where-Object { $_.Model -ne $null -and (-not $anyNamed -or ($picks.Contains($_.Model) -and $begunOthers -notcontains $_.Model.Key)) })
 if ($anyNamed -and $targets.Count -eq 0 -and ($Context -or $Vision -or $NoVision)) {
     Say-Warn "-Context, -Vision and -NoVision are not used: they were for a model that is left out. The installed models keep their settings."
     $Context = ""; $Vision = $false; $NoVision = $false
@@ -428,7 +429,7 @@ if (-not $firstRun) {      # the download's own config names a Qwen4 that nobody
     foreach ($l in $lost) {
         if ($l.Later -or ($l.Model -ne $null -and (Get-Served $l.Model) -ne $null)) { continue }
         if ($tookOld -and (Write-OldLeft $l)) { continue }
-        Say-Warn "'$($l.Now['model'])' is in basalt_config.json but not on the disk; its entry is taken out. Pick the model again to download it."
+        Say-Warn "'$($l.Now['model'])' is in basalt_config.json but not on the disk$(if ($served.Count -gt 0) { "; its entry is taken out" }). Pick the model again to download it."
     }
 }
 $adapters = @(Select-Adapters)      # install-lib.ps1
@@ -942,9 +943,9 @@ if ($served.Count -eq 0) { Write-Host "Emerald is set up, but it has no model ye
 elseif ($problems.Count -gt 0) { Write-Host "Emerald is installed, but a check failed; it is named at the end." -ForegroundColor Yellow }
 else { Write-Host "Emerald is installed." -ForegroundColor Green }
 if ((Get-OurServer) -ne $null) { Say-Warn "Emerald is running with its earlier settings. Stop and start it to use the new ones." }
-Write-Host "Open the Start Menu, find '$StartMenuName', and click 'Start Emerald'."
-Write-Host "Then open $(Get-ServerAddress $cfgPath)/ in your browser."
 if ($finalCfg -ne $null) {
+    Write-Host "Open the Start Menu, find '$StartMenuName', and click 'Start Emerald'."
+    Write-Host "Then open $(Get-ServerAddress $cfgPath)/ in your browser."
     Write-Host ""
     Write-Host "Model names to put in the `"model`" field of an API request (spell them exactly like this):"
     foreach ($e in $finalCfg.models) {

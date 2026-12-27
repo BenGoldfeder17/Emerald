@@ -372,6 +372,9 @@ If something goes wrong:
    installer again.
  - "The drive could not read ...": that part of the drive may be going bad. Rename or
    delete the file as the line says, and the installer downloads the model again.
+ - "Writing to ... did not work": the model file that was copied is good and stays, but
+   the drive that it was copied to reported an error. Check that drive, or put models\
+   on another one (see the top of this text), and run the installer again.
  - A company network with a proxy: the installer uses the one set in Windows, or
    the one in the variable HTTPS_PROXY when it is set (NO_PROXY as well), and
    signs in to it as you are signed in to Windows. When it says the proxy refused

@@ -15,9 +15,11 @@ function Get-Begun {
     if ($b -eq $null -or $b.version -ne 1) { return $null }
     return $b
 }
-# Its models, and those whose pack was set aside in it.
+# Its models, and those whose pack was set aside in it. $begunOthers: the keys of these, which nobody named in that run. When it named
+# others, -Context and the like were not for these (install.ps1's $targets).
+$script:begunOthers = @()
 function Get-BegunModels($Begun) {
-    $keys = @($Begun.models | Where-Object { $_ })
+    $keys = @(@($Begun.models) + @($Begun.brought) | Where-Object { $_ })
     return @($script:ModelCatalog | Where-Object { $keys -contains $_.Key -or (Test-AsideNote $_) })
 }
 
@@ -33,17 +35,25 @@ function Save-AsideNote($Model) {
     $store[$Model.FileName] = [ordered]@{ size = [int64]0; mtimeUtc = ""; sha256 = ""; check = "aside" }
     Write-VerifiedStore $store
 }
-# -SkipModel between the two runs writes the configuration without the model: its entry waits in the note.
+# -SkipModel between the two runs writes the configuration without the model. Its entry waits in the note, with what tells the user's
+# settings from the installer's: the entry that the installer wrote last, and what was chosen for the model.
 function Save-AsideEntries {
     $store = Get-VerifiedStore; $n = 0
-    foreach ($l in $lost) { if ($l.Model -ne $null -and (Test-AsideNote $l.Model)) { $store[$l.Model.FileName] | Add-Member -Force -NotePropertyName entry -NotePropertyValue $l.Now; $n++ } }
+    foreach ($l in $lost) {
+        if ($l.Model -eq $null -or -not (Test-AsideNote $l.Model)) { continue }
+        $keep = @{ entry = $l.Now; generated = (Get-GeneratedEntry $l.Model); choices = $state.choices.($l.Model.Key) }
+        foreach ($k in $keep.Keys) { $store[$l.Model.FileName] | Add-Member -Force -NotePropertyName $k -NotePropertyValue $keep[$k] }
+        $n++
+    }
     if ($n -gt 0) { Write-VerifiedStore $store }
 }
-function Get-AsideEntries {
+function Get-AsideEntries {      # also for a good pack that somebody has put there by now
     foreach ($m in $script:ModelCatalog) {
-        if (-not (Test-AsideNote $m) -or @($lost | Where-Object { $_.Model -eq $m }).Count -gt 0) { continue }
-        $e = (Get-VerifiedStore)[$m.FileName].entry
-        if ($e -ne $null) { @{ Model = $m; Now = (ConvertTo-Ordered $e); Later = $true } }
+        $rec = (Get-VerifiedStore)[$m.FileName]
+        if ([string]$rec.check -ne "aside" -or $rec.entry -eq $null -or (Get-Served $m) -ne $null -or @($lost | Where-Object { $_.Model -eq $m }).Count -gt 0) { continue }
+        if ($rec.generated -ne $null -and $generated -ne $null -and (Get-GeneratedEntry $m) -eq $null) { [void]$generated["models"].Add((ConvertTo-Ordered $rec.generated)) }
+        if ($rec.choices -ne $null -and $state.choices -ne $null) { $state.choices | Add-Member -Force -NotePropertyName $m.Key -NotePropertyValue $rec.choices }
+        @{ Model = $m; Now = (ConvertTo-Ordered $rec.entry); Later = $true }
     }
 }
 function Test-PackThere($Model) { return (Test-Path -LiteralPath (Join-Path $modelsDir $Model.FileName) -PathType Leaf) }
@@ -54,12 +64,23 @@ function Test-AsideNote($Model) {
 function Test-BadFile($Model) {
     return (-not (Test-PackThere $Model) -and @(Get-ChildItem -LiteralPath $modelsDir -Filter "$($Model.FileName).bad-*" -File -ErrorAction SilentlyContinue).Count -gt 0)
 }
-# A run whose models somebody chose ends the notes of the others.
+# A run whose models somebody chose ends the notes of the others, and -RemoveModel those of the models it names. A model that the
+# configuration has in another folder by now needs none.
 function Clear-AsideNotes {
-    if ($resumed -or -not ($modelsAsked -or $RemoveModel.Count -gt 0 -or ($modelTokens.Count -gt 0 -and -not $SkipModel))) { return }
+    $chosen = $modelsAsked -or ($modelTokens.Count -gt 0 -and -not $SkipModel)
     $store = Get-VerifiedStore; $n = $store.Count
-    foreach ($m in $script:ModelCatalog) { if ((Test-AsideNote $m) -and -not $picks.Contains($m)) { $store.Remove($m.FileName) } }
+    foreach ($m in $script:ModelCatalog) {
+        if (-not (Test-AsideNote $m)) { continue }
+        $s = Get-Served $m; $elsewhere = $s -ne $null -and $s.Path -ine (Join-Path $modelsDir $m.FileName)
+        if ($elsewhere -or (-not $resumed -and (($chosen -and -not $picks.Contains($m)) -or (Test-Removed $m)))) { $store.Remove($m.FileName) }
+    }
     if ($store.Count -ne $n) { Write-VerifiedStore $store }
+}
+function Test-Removed($Model) {      # -RemoveModel names it, by any of its names or the one its entry has
+    foreach ($tok in ($RemoveModel | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
+        if ((Get-ModelEntry $tok) -eq $Model -or @($lost | Where-Object { $_.Model -eq $Model -and $_.Now["alias"] -ieq $tok.Trim() }).Count -gt 0) { return $true }
+    }
+    return $false
 }
 # All models of the configuration have lost their packs, and nothing brings them from an old folder. (One of several that is gone was
 # deleted to get rid of it.)
@@ -78,6 +99,7 @@ function Test-AsideBefore($Model) {
 # The models that Enter and -NonInteractive bring back.
 function Get-ModelsAgain([bool]$AllGone) {
     foreach ($m in $script:ModelCatalog) {
+        if ((Get-Served $m) -ne $null) { continue }      # from another folder
         $entry = @($lost | Where-Object { $_.Model -eq $m -and -not $_.Later }).Count -gt 0
         if ((Test-AsideNote $m) -or ($entry -and ($AllGone -or (Test-AsideBefore $m)))) { $m }
     }
@@ -147,6 +169,7 @@ function Resume-Begun($Given) {
     if ($NonInteractive) { Say-Ok "going on with it" }
     elseif (-not (Read-YesNo "Go on with these choices? 'n' starts anew; what is already downloaded is kept. [Y/n]" $true)) { $script:begunDeclined = $true; Write-Host ""; return $false }
     $script:Models = @(Get-BegunModels $b | ForEach-Object { $_.Key })
+    $script:begunOthers = @($script:Models | Where-Object { @($b.models) -notcontains $_ })
     foreach ($k in $script:Models) { $script:fitAsked[$k] = $true }      # it was asked, or is only warned about
     $script:RemoveModel = @($b.removeModel | Where-Object { $_ } | ForEach-Object { [string]$_ })
     $script:SkipModel = [bool]$b.skipModel -and $script:Models.Count -eq 0
@@ -184,7 +207,8 @@ function Save-Begun($Given) {
     $record = [ordered]@{
         version       = 1
         at            = (Get-Date).ToString("s")
-        models        = @($picks | ForEach-Object { $_.Key })
+        models        = @($picks | Where-Object { $begunOthers -notcontains $_.Key } | ForEach-Object { $_.Key })
+        brought       = @($begunOthers)
         removeModel   = @($RemoveModel | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         skipModel     = [bool]$SkipModel
         deskDive      = $(if ($deskDiveAsked -or $DeskDive -or $NoDeskDive) { [bool]$enableDeskDive } else { $null })

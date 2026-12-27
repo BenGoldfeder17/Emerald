@@ -138,8 +138,13 @@ function Copy-Pack([string]$From, [string]$To, $Model) {
     catch {
         $why = $_.Exception
         [void](Test-PackHeader $From $Model)      # stops when it is the file the copy is made from
-        if (($why.GetBaseException().HResult -band 0xFFFF) -in 23, 1117) { Stop-Unreadable $From $Model $why }
-        Stop-Install "Copying $From to $To did not work: $($why.GetBaseException().Message.Trim()) The file stays as it is. Run the installer again."
+        $said = $why.GetBaseException().Message.Trim().TrimEnd('.')
+        if (($why.GetBaseException().HResult -band 0xFFFF) -in 23, 1117) {      # either drive can say this, so the source is read once
+            Say-Do "copying stopped ($said); looking whether $From can be read, 1 to 3 minutes"
+            try { [void](Get-LargeFileSha256 $From) } catch { Stop-Unreadable $From $Model $_.Exception }
+            Stop-Install "Writing to $To did not work ($said). $From can be read and stays as it is, so the drive that it was copied to may be going bad. Check that drive, then run the installer again."
+        }
+        Stop-Install "Copying $From to $To did not work: $said. The file stays as it is. Run the installer again."
     }
 }
 

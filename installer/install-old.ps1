@@ -94,12 +94,12 @@ function Test-InOldFolder($Model) {
     $f = if ($oldFolder) { Find-SourcePack $Model }
     return [bool]($f -and $f.StartsWith($oldFolder + "\", [StringComparison]::OrdinalIgnoreCase) -and (Test-PackSize $f $Model))
 }
-# Get-PackState of a pack in models\. That folder can be the old Emerald's as well, through a link: what the old one has checked
-# (same size and time, a pinned SHA-256) is not read again.
+# Get-PackState of a pack in models\. It can be the old Emerald's own file, through a link: what the old one has checked (same size
+# and time, a pinned SHA-256) is not read again. A copy is: it keeps the time, and can go bad on the way.
 function Get-KnownState([string]$Dest, $Model) {
     $now = Get-PackState $Dest $Model
     $notes = if ($oldFolder) { Join-Path $oldFolder ".emerald\models.verified.json" }
-    if ($now -or -not $notes -or (Get-PackState $Dest $Model $notes) -ne "verified") { return $now }
+    if ($now -or -not $notes -or (Get-PackState $Dest $Model $notes) -ne "verified" -or -not (Test-SameFile (Join-Path $oldFolder "models\$($Model.FileName)") $Dest)) { return $now }
     if (-not $DryRun) { Save-VerifiedStamp $Dest ([string](Get-VerifiedStore $notes)[$Model.FileName].sha256) }
     return "verified"
 }
