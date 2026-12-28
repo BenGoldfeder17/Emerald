@@ -197,6 +197,8 @@ function checkPayloads() {
   api.unfolded.add("k2");
   assert.ok(!api.turn("user", long, "k2").includes("fold"), "an opened turn stays open");
   api.unfolded.delete("k2");
+  // a word Edge takes minutes to lay out with kerning goes without it
+  assert.ok(api.turn("user", "x".repeat(5000), "k3").includes('class="txt nk fold"') && !api.turn("user", "word ".repeat(1000), "k4").includes("nk"));
 
   // ---- the panes ----
   const request = { id: "r1", path: "/v1/chat/completions", model: "m", started_at: 0, state: "completed",

@@ -199,5 +199,15 @@ const part = (delta, finish_reason = null) => ({ choices: [{ delta, finish_reaso
   }
   assert.ok((await ask("word ".repeat(20000), "질".repeat(60000))).url.length < 12000, "a runaway query of the model's is cut too");
 }
+
+/* ---- a very long word: Edge takes minutes to lay out a kerned one, so its bubble and the field go without kerning ---- */
+{
+  const words = "word ".repeat(400) + "x".repeat(900), word = "x".repeat(5000);
+  const h = open({ msgs: [{ role: "user", content: words }, { role: "assistant", content: "질문".repeat(2000), stats: { tokens: 1 } }, { role: "user", content: `see ${word}` },
+    { role: "assistant", content: `a\n\n${word}`, stats: { tokens: 1 } }] });
+  assert.deepEqual(h.root.querySelectorAll(".bb").map(b => b.classList.contains("nk")), [false, false, true, true], "only where a word is that long");
+  const field = text => { h.$("textarea").value = text; for (const fn of h.$("textarea").on.input) fn(); return h.$("textarea").classList.contains("nk"); };
+  assert.deepEqual([field(word), field(words)], [true, false]);
+}
 console.log("ok");
 })().catch(e => { console.error(e); process.exit(1); });

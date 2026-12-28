@@ -36,6 +36,9 @@ function chatRender(src, copyLabel = "Copy code") {
   // the reader recurses into nested markup and gives up on a few thousand '>' or '1. ' in one line: that message as it is
   try { return CHAT_MD.parse(text); } catch { return `<pre class="raw">${chatEsc(text)}</pre>`; }
 }
+// a word of more than 1,000 Latin characters: with kerning Edge can take the square of its length to lay it out (a run of one letter:
+// 3 seconds at 50,000, minutes at a million), so the bubble or field that holds one is drawn without
+const chatLong = s => String(s || "").split(/[^!-\u024f]+/).some(w => w.length > 1000) ? " nk" : "";
 // a reply's thinking and its answer: the stream's reasoning_content, else a leading <think> block in the text
 function chatSplit(m) {
   let think = m.reasoning || "", body = m.content || "", closed = true;
@@ -507,7 +510,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   }
   function renderTurn(g, first, lastIdx, live, lost) {
     const failed = lost ? " failed" : "";                     // greyed: this turn is no longer sent
-    if (first.role === "user") return `<div class="cm u${failed}"><div class="bb">${chatRender(first.content, t("chat.copyCode"))}</div></div>`;
+    if (first.role === "user") return `<div class="cm u${failed}"><div class="bb${chatLong(first.content)}">${chatRender(first.content, t("chat.copyCode"))}</div></div>`;
     const asst = g.filter(i => S.msgs[i].role === "assistant");
     const tooled = asst.some(i => (S.msgs[i].tool_calls || []).length);
     // the answer is the body of the last round that called no tools; with tools, everything before it folds into one Working block
@@ -558,7 +561,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       h = wk + h;
     }
     if (!live && tail) st = statLine(tail.stats);
-    return `<div class="cm a${cards ? " wc" : ""}${failed}">${h ? `<div class="bb">${h}</div>` : ""}${st ? `<div class="st">${chatEsc(st)}</div>` : ""}</div>`;
+    return `<div class="cm a${cards ? " wc" : ""}${failed}">${h ? `<div class="bb${chatLong(h)}">${h}</div>` : ""}${st ? `<div class="st">${chatEsc(st)}</div>` : ""}</div>`;
   }
   function msgHtml(g, loc, gone) {
     const first = S.msgs[g[0]], lost = gone.has(first);
@@ -831,7 +834,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     save(); chrome(); draw();
   }
 
-  function resize() { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`; ta.style.overflowY = ta.scrollHeight > 160 ? "auto" : "hidden"; }
+  function resize() { ta.classList.toggle("nk", !!chatLong(ta.value)); ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`; ta.style.overflowY = ta.scrollHeight > 160 ? "auto" : "hidden"; }
   function setOpen(v) {
     S.open = !!v; picking = false; root.classList.toggle("open", S.open); root.inert = !S.open; save();
     if (typeof BTBar !== "undefined") BTBar.refresh();
