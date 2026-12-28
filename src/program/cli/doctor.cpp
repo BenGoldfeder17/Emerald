@@ -217,26 +217,26 @@ DoctorCli parse_doctor_args(int argc, const char* const* argv) {
             prev_unknown_flag = false;
             continue;
         }
-        if (const char* v = joined("--python")) {
+        if (const char* v = joined(a, "--python")) {
             out.server_argv.push_back("--python");
             out.server_argv.push_back(v);
             prev_unknown_flag = false;
             continue;
         }
-        if (const char* v = joined("--model")) {
+        if (const char* v = joined(a, "--model")) {
             out.server_argv.push_back("--model");
             out.server_argv.push_back(v);
             have_model = true;
             prev_unknown_flag = false;
             continue;
         }
-        if (const char* v = joined("--config")) {
+        if (const char* v = joined(a, "--config")) {
             out.server_argv.push_back("--config");
             out.server_argv.push_back(v);
             prev_unknown_flag = false;
             continue;
         }
-        if (const char* v = joined("--models-dir")) {
+        if (const char* v = joined(a, "--models-dir")) {
             out.server_argv.push_back("--models-dir");
             out.server_argv.push_back(v);
             prev_unknown_flag = false;
