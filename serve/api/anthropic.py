@@ -18,15 +18,20 @@ _EVENT_BLOCK_KIND = {
     "tool_start": "tool_use",
 }
 _STOP_REASON = {"stop": "end_turn", "length": "max_tokens"}
-# Anthropic's error type for a refusal that names none
+# Anthropic's error type for a refusal that names none, or carries an OpenAI generic type
 _ERROR_TYPES = {401: "authentication_error", 403: "permission_error", 404: "not_found_error", 413: "request_too_large",
                 429: "rate_limit_error"}
+_GENERIC_TYPES = frozenset({"invalid_request_error", "server_error"})
 
 
 def anthropic_error(status: int, error: dict) -> dict:
-    """An error in the Messages API's form; a type the server gave it stays."""
+    """An error in the Messages API's form; a specific type the server gave it stays, while OpenAI's generic types
+    take the Messages API's type for `status`."""
     kind = _ERROR_TYPES.get(status, "api_error" if status >= 500 else "invalid_request_error")
-    return {"type": "error", "error": {"type": kind, **error}}
+    given = error.get("type")
+    if given and given not in _GENERIC_TYPES:
+        kind = given
+    return {"type": "error", "error": {**error, "type": kind}}
 
 
 def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, force=None, session=None,

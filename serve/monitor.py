@@ -99,7 +99,7 @@ def _offered(tools) -> list:
         name = fn.get("name") or tool.get("type")
         if not name:
             continue
-        schema = fn.get("parameters") or fn.get("input_schema") or {}
+        schema = fn.get("parameters") or fn.get("input_schema") or fn.get("inputSchema") or {}
         props = schema.get("properties") if isinstance(schema, dict) else None
         needed = schema.get("required") if isinstance(schema, dict) else None
         needed = needed if isinstance(needed, list) else []

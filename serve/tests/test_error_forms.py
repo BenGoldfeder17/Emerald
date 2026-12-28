@@ -80,12 +80,22 @@ class MessagesErrors(unittest.TestCase):
                 anthropic_form(self, text, kind)
 
     def test_addresses_that_answer_nothing(self):
-        status, text = self.post(MESSAGES + "/nothing", {"model": "m"})
-        self.assertEqual(status, 404, text)
-        anthropic_form(self, text)
+        for method in ("POST", "GET"):
+            with self.subTest(method=method):
+                status, text = self.post(MESSAGES + "/nothing", {"model": "m"} if method == "POST" else b"", method=method)
+                self.assertEqual(status, 404, text)
+                err = anthropic_form(self, text, "not_found_error")
+                self.assertNotIn("param", err)
+                self.assertNotIn("code", err)
         status, text = self.post(MESSAGES, b"", method="GET")
         self.assertEqual(status, 405, text)
-        anthropic_form(self, text)
+        anthropic_form(self, text, "invalid_request_error")
+
+    def test_request_too_large_reports_request_too_large(self):
+        with mock.patch.object(self.server.svc, "max_payload", 32):
+            status, text = self.post(MESSAGES, {"model": "m", "messages": [{"role": "user", "content": "x" * 100}]})
+        self.assertEqual(status, 413, text)
+        anthropic_form(self, text, "request_too_large")
 
     def test_the_engine_fails(self):
         for error, code in ((EngineError("cuda went wrong"), 500), (EngineDied("the engine ended"), 503)):
@@ -96,7 +106,7 @@ class MessagesErrors(unittest.TestCase):
                         text = text.split("event: error\ndata: ")[1].split("\n")[0]
                     else:
                         self.assertEqual(status, code, text)
-                    anthropic_form(self, text)
+                    anthropic_form(self, text, "api_error")
 
     def test_the_other_apis_keep_their_form(self):
         for path in (CHAT, RESPONSES):
@@ -142,6 +152,8 @@ class FullDisk(ImageServer):
         for part in ("bob", "AppData", "basalt-vision", "Errno"):
             self.assertNotIn(part, text)
         self.assertEqual(body.get("type") == "error", path.startswith(MESSAGES), text)
+        if path.startswith(MESSAGES):
+            self.assertEqual(body["error"]["type"], "api_error", text)
 
     def test_every_api_answers_507_in_plain_words(self):
         self.vision.__class__ = FullVision

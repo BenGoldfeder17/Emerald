@@ -512,15 +512,15 @@ def request_tools(req: dict):
     # tools live under the "goals" namespace) and is rejected as an unsupported call.
     input_items = req.get("input")
     if names.get("tool_search") == (None, "tool_search", "tool_search") and isinstance(input_items, list):
-        def redeclare(entry, namespace=None, ns_description=""):
+        def redeclare(entry, param, namespace=None, ns_description=""):
             if not isinstance(entry, dict):
                 return
             if entry.get("type") == "namespace":
                 ns, members = entry.get("name"), entry.get("tools")
                 desc = entry.get("description")
                 if namespace is None and isinstance(ns, str) and ns and isinstance(members, list):
-                    for member in members:
-                        redeclare(member, ns, desc if isinstance(desc, str) else "")
+                    for k, member in enumerate(members):
+                        redeclare(member, f"{param}.tools[{k}]", ns, desc if isinstance(desc, str) else "")
                 return
             if entry.get("type") not in (None, "function"):
                 return
@@ -530,19 +530,20 @@ def request_tools(req: dict):
             flat = f"{namespace}.{name}" if namespace else name
             if flat in names:
                 return
-            params = entry.get("parameters", entry.get("inputSchema"))
+            key = "inputSchema" if "inputSchema" in entry and "parameters" not in entry else "parameters"
+            params = entry.get(key)
             desc = entry.get("description")
             add({"type": "function", "name": name,
                  "description": desc if isinstance(desc, str) else "",
-                 "parameters": params if isinstance(params, dict) else None},
-                "input.tool_search_output.tools", namespace, ns_description)
+                 key: params if isinstance(params, dict) else None},
+                param, namespace, ns_description)
 
-        for item in input_items:
+        for i, item in enumerate(input_items):
             if isinstance(item, dict) and item.get("type") == "tool_search_output":
                 found = item.get("tools")
                 if isinstance(found, list):
-                    for entry in found:
-                        redeclare(entry)
+                    for j, entry in enumerate(found):
+                        redeclare(entry, f"input[{i}].tools[{j}]")
     return (stable_tool_order(tools, lambda t: t["name"]) if tools else None), names, skipped
 
 

@@ -260,6 +260,15 @@ class Parsing(unittest.TestCase):
         with self.assertRaises(ResponsesError) as e:
             request_tools({"tools": [ns]})
         self.assertEqual(e.exception.param, "tools[0].tools[0].inputSchema.properties")
+        with self.assertRaises(ResponsesError) as e:
+            request_tools({"tools": [{"type": "tool_search"}],
+                           "input": [{"type": "tool_search_output", "tools": [ns]}]})
+        self.assertEqual(e.exception.param, "input[0].tools[0].tools[0].inputSchema.properties")
+        with self.assertRaises(ResponsesError) as e:
+            request_tools({"tools": [{"type": "tool_search"}],
+                           "input": [{"type": "tool_search_output", "tools": [
+                               {"name": "read", "parameters": {"properties": []}}]}]})
+        self.assertEqual(e.exception.param, "input[0].tools[0].parameters.properties")
         member["parameters"] = {"type": "object"}
         self.assertEqual(request_tools({"tools": [ns]})[0][0]["parameters"], member["parameters"])
 
