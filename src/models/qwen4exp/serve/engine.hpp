@@ -659,6 +659,7 @@ private:
     int resident_peers_side(const KvSide& sd, const basalt::core::SessionState& self);
     int peers_with_cells(const KvSide& sd, const basalt::core::SessionState& self);
     bool kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_t cells, std::string& e, bool shrink = true, int64_t min_cells = -1);
+    bool cut_cache_tail(const KvSide& sd, int64_t keep, std::vector<int32_t>& off, std::string& e);
     bool kv_release_side(const KvSide& sd, basalt::core::SessionState& s, int64_t cells, std::string& e, bool regrow = true, bool to_zero = false);
     bool cache_regrow_side(const KvSide& sd, std::string& e);
     /// `keep_free`: device bytes that stay free beside `bytes` above the reserve (a KV grow's headroom for window graphs).

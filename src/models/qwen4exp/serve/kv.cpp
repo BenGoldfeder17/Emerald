@@ -2,6 +2,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/platform/refused.hpp"
 #include "../load/split_budget.hpp"
 #include "admission.hpp"
 #include "engine.hpp"
@@ -732,21 +733,9 @@ bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_
         if (cand >= 0 && keep > cand && xc.slots_after_shrink(cand) >= floor) keep = cand;
         if (keep >= cache_before) return fail_room();
         if (sd.idx == 0 && kv_keep_routed && !move_routed_below(xc.slots_after_shrink(keep), "elastic KV", e)) return false;
-        if (!xc.shrink(keep, e)) return false;
-        if (xc.mapped_bytes() >= cache_before) return fail_room();
-        const int64_t live = xc.slots();
         std::vector<int32_t> off;
-        for (size_t i = (size_t) (sd.lb * g.n_expert), hi = std::min<size_t>((size_t) (sd.le * g.n_expert), host_res.size()); i < hi; ++i)
-            if (host_res[i] >= live) {
-                sd.evicted->emplace_back((int32_t) i, host_res[i]);
-                host_res[i] = basalt::core::kNotResident;
-                off.push_back((int32_t) i);
-            }
-        {   // res_upload() and relend() work on CUDA0
-            const basalt::core::OnDevice on0(home_dev());
-            res_upload();
-            relend();
-        }
+        if (!cut_cache_tail(sd, keep, off, e)) return false;
+        if (xc.mapped_bytes() >= cache_before) return fail_room();
         // the experts the cells took from CUDA0's cache stay on the peer: the copies already there cost nothing, the rest
         // swap in for less-routed ones
         if (sd.idx == 0 && !peer_take(off, e)) return false;
@@ -766,6 +755,28 @@ bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_
                  std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
     kv_ceiling_note();
     return true;
+}
+
+// The side's expert cache gives up what lies past `keep` bytes: the experts there leave every table (`off`: which). From the
+// unmapping to the upload the tables name slots that are gone. A refused allocation in between is therefore nobody's own, also
+// where one conversation's restore asked for the room: it ends the engine.
+bool Engine::cut_cache_tail(const KvSide& sd, int64_t keep, std::vector<int32_t>& off, std::string& e) {
+    bool cut = false;
+    basalt::platform::shared_work([&] {
+        if (!sd.cache->shrink(keep, e)) return;
+        const int64_t live = sd.cache->slots();
+        for (size_t i = (size_t) (sd.lb * g.n_expert), hi = std::min<size_t>((size_t) (sd.le * g.n_expert), host_res.size()); i < hi; ++i)
+            if (host_res[i] >= live) {
+                sd.evicted->emplace_back((int32_t) i, host_res[i]);
+                host_res[i] = basalt::core::kNotResident;
+                off.push_back((int32_t) i);
+            }
+        const basalt::core::OnDevice on0(home_dev());   // res_upload() and relend() work on CUDA0
+        res_upload();
+        relend();
+        cut = true;
+    });
+    return cut;
 }
 
 // every expert of the side's layers has a slot in the side's cache, and the side's verifier runs the zero-doorbell windows
@@ -872,20 +883,8 @@ bool Engine::graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, c
     }
     // the routed experts live on CUDA0 only: a stage's side has none to move
     if (sd.idx == 0 && kv_keep_routed && !move_routed_below(xc.slots_after_shrink(keep), what, e)) return false;
-    if (!xc.shrink(keep, e)) return false;
-    const int64_t live = xc.slots();
     std::vector<int32_t> off;
-    for (size_t i = (size_t) (sd.lb * g.n_expert), hi = std::min<size_t>((size_t) (sd.le * g.n_expert), host_res.size()); i < hi; ++i)
-        if (host_res[i] >= live) {
-            sd.evicted->emplace_back((int32_t) i, host_res[i]);
-            host_res[i] = basalt::core::kNotResident;
-            off.push_back((int32_t) i);
-        }
-    {   // res_upload() and relend() work on CUDA0
-        const basalt::core::OnDevice on0(home_dev());
-        res_upload();
-        relend();
-    }
+    if (!cut_cache_tail(sd, keep, off, e)) return false;
     if (sd.idx == 0 && !peer_take(off, e)) return false;
     basalt::log::info("basalt serve", "%s: +%.0f MiB, the expert cache %lld -> %lld slots, in %.1f ms", what,
                       (double) add / 1048576.0, (long long) before, (long long) xc.slots(),
