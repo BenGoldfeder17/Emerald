@@ -14,7 +14,7 @@ Faults with a clear next step.
 
 ### <a id="video-holds-others"></a>While Emerald reads a video or many pictures, the other replies stand still
 - **Affects:** all models that read images, most of all Muse with videos
-- **What happens:** before the model can read them, pictures and videos are converted, and nothing else runs meanwhile. A clip of one minute took 28 seconds with Muse. 44 scanned pages took 32 seconds with Qwen4, 82 with Mistral 5 and 88 with Muse. Since 1.3.2 a request with more than about 57 such pages is read in groups, and other requests get their turn between two groups; a group can take about two minutes. A new request hears nothing in that time. We read in the code that a request also hears nothing while it waits for a model that is being loaded. A program that gives up after 30 or 60 seconds of silence then ends its request.
+- **What happens:** before the model can read them, pictures and videos are converted, and nothing else runs meanwhile. A clip of one minute took 28.5 seconds with Muse. 44 scanned pages took 32 seconds with Qwen4, 82 with Mistral 5 and 88 with Muse. Since 1.3.2 a request with more than about 57 such pages is read in groups, and other requests get their turn between two groups; a group can take about two minutes. A new request hears nothing in that time. We read in the code that a request also hears nothing while it waits for a model that is being loaded. A program that gives up after 30 or 60 seconds of silence then ends its request.
 - **Until then:** send videos and long scans when nothing else is running, and give your program a time limit of several minutes.
 
 ### <a id="thinking-temperature"></a>`thinking_temperature` also reaches the first words of the answer
@@ -92,7 +92,7 @@ How this version works. Some of it will get better, some comes with the model or
 
 ### <a id="mistral5-new-text"></a>Mistral 5 needs some seconds before it answers new text
 - **Affects:** Mistral 5 on 64 GB laptops
-- **What happens:** the first word comes after about 3.9 seconds for 600 to 1,000 tokens, 4.6 for 2,000, 6.2 for 8,500 and 17.6 for 57,000, because a large part of the model is read from RAM and the SSD. Another question about the same document in a new chat takes 0.6 to 1.2 seconds when it is short (under 64 tokens); a longer one took about 3 seconds during development.
+- **What happens:** the first word comes after about 3.9 seconds for 600 to 1,000 tokens, 4.6 for 2,000, 6.3 for 8,500 and 17.6 for 57,000, because a large part of the model is read from RAM and the SSD. Another question about the same document in a new chat takes 0.6 to 1.2 seconds when it is short (under 64 tokens); a longer one took about 3 seconds during development.
 - **Until then:** ask further questions in the same chat. For prompts that change often, use another model.
 
 ### <a id="mistral5-pictures"></a>Mistral 5 needs some seconds for each picture

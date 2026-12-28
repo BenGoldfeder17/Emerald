@@ -124,7 +124,7 @@
       </tbody>
       <tbody class="bars" style="--max:25" role="rowgroup">
         <tr class="group" role="row"><th role="rowheader" scope="rowgroup" colspan="6">Waiting <small>seconds, bars from 0 to 25, shorter is better</small></th></tr>
-        <tr role="row"><th role="rowheader" scope="row">New document <small>first word, about 8,500&nbsp;tokens</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:1.5">1.5</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:1.5">1.5</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:2.6">2.6</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:6.3">6.3</span></td><td role="cell" data-of="Cascade-3"><span style="--v:1.5">1.5</span></td></tr>
+        <tr role="row"><th role="rowheader" scope="row">New document <small>first word, about 8,500&nbsp;tokens</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:1.5">1.5</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:1.5">1.5</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:2.6">2.6</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:6.3">6.3</span></td><td role="cell" data-of="Cascade-3"><span style="--v:1.4">1.4&nbsp;(*)</span></td></tr>
         <tr role="row"><th role="rowheader" scope="row">Start <small>until ready</small></th><td role="cell" data-of="Qwen4-35B-A3B"><span style="--v:12">12</span></td><td role="cell" data-of="Qwen4 abliterated"><span style="--v:11">11</span></td><td role="cell" data-of="Muse Glimmer&nbsp;1.5"><span style="--v:8">8</span></td><td role="cell" data-of="Mistral&nbsp;5 Nano"><span style="--v:16">16</span></td><td role="cell" data-of="Cascade-3"><span style="--v:8">8</span></td></tr>
       </tbody>
       <tbody class="bars room" role="rowgroup">
@@ -146,7 +146,7 @@
     <div class="notes">
       <div>
         <h3>How it was measured</h3>
-        <p>On AC power, with the settings the installer writes and thinking turned off in the request; Muse was set to <code>low</code>, and Mistral&nbsp;5 has no off switch and still thinks briefly. The GPU's share of the memory is 36.5&nbsp;GiB. The edited files have about 200&nbsp;lines and get three edits. "GPU memory" is what a model needs after the start; the two Qwen4 also use memory that is free, and Mistral&nbsp;5 takes more while it writes. One figure is newer: Cascade-3's new document was measured on 27 December with the engine of 1.3.2, 8,883&nbsp;tokens, the mean of four reads.</p>
+        <p>On AC power, with the settings the installer writes and thinking turned off in the request; Muse was set to <code>low</code>, and Mistral&nbsp;5 has no off switch and still thinks briefly. The GPU's share of the memory is 36.5&nbsp;GiB. The edited files have about 200&nbsp;lines and get three edits. "GPU memory" is what a model needs after the start; the two Qwen4 also use memory that is free, and Mistral&nbsp;5 takes more while it writes. One figure is newer (*): Cascade-3's new document of about 8,500&nbsp;tokens was measured on 27 December with the engine of 1.3.2, the mean of four starts (1.43&nbsp;s; 1.3.0 took 1.9&nbsp;s).</p>
       </div>
       <div>
         <h3>What to keep in mind</h3>
@@ -186,10 +186,10 @@
         <p>Several questions about one document work well, also in new chats: with 84,000&nbsp;tokens the first word of a second question comes after 0.7&nbsp;s. That needs a first question of less than about 2,000&nbsp;tokens after the document; <a class="link" href="../known-issues/#qwen4-document-reread">otherwise it is read again</a>.</p>
         <figure>
           <dl class="spans" style="--max:194">
-            <div style="--v:10.0"><dt>A document of 70,415&nbsp;tokens</dt><dd>10.0&nbsp;s</dd></div>
+            <div style="--v:10.0"><dt>70,415&nbsp;tokens of repeated text</dt><dd>10.0&nbsp;s</dd></div>
             <div style="--v:0.11"><dt>The next question about it, in the same chat</dt><dd>0.11&nbsp;s</dd></div>
-            <div style="--v:29.2"><dt>A document of 193,475&nbsp;tokens</dt><dd>29.2&nbsp;s</dd></div>
-            <div style="--v:194"><dt>949,417&nbsp;tokens, with the 1M setting</dt><dd>194&nbsp;s</dd></div>
+            <div style="--v:29.2"><dt>193,475&nbsp;tokens of repeated text</dt><dd>29.2&nbsp;s</dd></div>
+            <div style="--v:194"><dt>949,417&nbsp;tokens of repeated text, with the 1M setting</dt><dd>194&nbsp;s</dd></div>
           </dl>
           <figcaption>Time until Qwen4 has read a long text, and until it answers a follow-up. The long texts are copies of one document of about 8,700&nbsp;tokens; a new document of about 71,000&nbsp;tokens took 10.3&nbsp;s.</figcaption>
         </figure>
@@ -308,7 +308,7 @@
         <figure>
           <dl class="pairs" style="--max:17.6">
             <div><dt>A document of about 650&nbsp;tokens</dt><dd>First question <b style="--v:3.9">3.9&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:0.9">0.6 to 0.9&nbsp;s</b></dd></div>
-            <div><dt>About 8,500&nbsp;tokens</dt><dd>First question <b style="--v:6.2">6.2&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:1.1">1.1&nbsp;s</b></dd></div>
+            <div><dt>About 8,500&nbsp;tokens</dt><dd>First question <b style="--v:6.3">6.3&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:1.0">1.0&nbsp;s</b></dd></div>
             <div><dt>About 57,000&nbsp;tokens</dt><dd>First question <b style="--v:17.6">17.6&nbsp;s</b></dd><dd>Second, in a new chat <b style="--v:1.2">1.2&nbsp;s</b></dd></div>
           </dl>
           <figcaption>Time until the first word. The second question was short. With more than about 64&nbsp;tokens it took about 3&nbsp;s during development.</figcaption>

@@ -8,9 +8,10 @@ with another share of memory can be judged by more than arithmetic.
 bin/basalt doctor --report [--config FILE | MODEL.basalt]
 ```
 
-On Windows, in Emerald's folder: `.\bin\basalt.exe doctor --report`. Without `--config` it reads `basalt_config.json` in Emerald's folder;
-with a model's file it is about that model alone, without settings. It takes about two seconds a model. No model is loaded, and the
-server can run or not. The text goes to standard output, the exit code is 0. Read it before you paste it.
+On Windows, in Emerald's folder: `.\bin\basalt.exe doctor --report`. Without `--config` or a model file it reads `basalt_config.json` in
+Emerald's folder; with a model's file it reports on that model alone using the engine's default settings. It takes about two seconds a model.
+No model is loaded, and the server can run or not. The report goes to standard output (a short progress line goes to standard error), and the
+exit code is 0 when the arguments are valid. Read it before you paste it.
 
 ## What is in it
 
@@ -41,6 +42,6 @@ search for these and strike them out; it never passes on a text it has read:
 - a setting is printed only when its name is in the list above, and its value only as a number or as one of a fixed list of words. Another
   value is `not known`. Another setting of the engine is only named, any other key is left out;
 - a plan, a log and an error message give numbers, never their words;
-- a model is named only when its file has the name of one the installer offers. Another one is `another model`; its alias is not printed;
+- a model is named only when its file has the name of one the installer offers. Another one is `another model` (or `another model of the kind <arch>` when its architecture is known); its alias is not printed;
 - what the firmware and the driver call the hardware is printed when it is a plain name of at most 80 letters, digits and signs, and the names of the
   user and the computer are not in it.
