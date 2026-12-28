@@ -175,8 +175,13 @@ VERSION_IN_TEXT_RE = re.compile(r"(?<![a-z0-9.])v?(\d{1,2}\.\d{1,2}(?:\.\d{1,3}(
 OTHER_VERSION_RE = re.compile(r"\b(?:basalt|driver|cuda|windows|python|glimmer)[ _-]{0,3}(?:version )?v?\d[\d.]*", re.IGNORECASE | re.ASCII)
 COMMIT_IN_TEXT_RE = re.compile(r"(?<![a-z0-9])[0-9a-f]{7,40}(?![a-z0-9])", re.IGNORECASE | re.ASCII)
 SEMVER_PREFIX_RE = re.compile(r"^v(\d+\.\d+(?:\.\d+)?)\b")
+_SPEED_WORDS = "conv|struct|prose|prefill|essay|code|decode|chat|tok|t/s|tps"
 TYPED_SPEED_RE = re.compile(r"\d(?:k\))?[^a-z]{0,12}(?:SPEED)|\b(?:SPEED)[a-z]{0,10}[^a-z0-9]{1,6}\d".replace(
-    "SPEED", "conv|struct|prose|prefill|essay|code|decode|chat|tok|t/s|tps"), re.IGNORECASE | re.ASCII)   # a number beside what it measures
+    "SPEED", _SPEED_WORDS), re.IGNORECASE | re.ASCII)   # a number beside what it measures
+# The other words of the form, for a post without a pasted table: beside a table they do not push it aside. "slot" counts only before its
+# number, so that "a 4-slot server" alone is no speed.
+FORM_SPEED_RE = re.compile(r"\d[^a-z]{0,12}(?:SPEED)|\b(?:tok/s|slot|SPEED)[a-z]{0,10}[^a-z0-9]{1,6}(?:(?:is|at) )?\d".replace(
+    "SPEED", "solo|speed|read|writ|generat"), re.IGNORECASE | re.ASCII)
 PAREN_ASIDE_RE = re.compile(r"\s*\([^()]*\)")
 HARDWARE_CELL_MAX = 72   # "ASUS ProArt P16 H7606, RTX Spark N1X, 128 GB (96 GB GPU share)" is 66
 MODEL_CELL_MAX = 64      # model and "(build)" together
@@ -683,7 +688,8 @@ def parse_opening_post(node: dict, held_since: dict[tuple, dict[str, tuple[str, 
     if not rows:
         # Always require a recognizable speed metric beside a number in visible typed results; otherwise fall back to a pasted bench table.
         visible_typed = _clean_cell(typed_results, max_len=RESULTS_CELL_MAX)
-        if typed_results.lstrip("` ").startswith(("|", "basalt-bench")) or not TYPED_SPEED_RE.search(visible_typed):
+        speaks = TYPED_SPEED_RE.search(visible_typed) or (not bench_tables(body) and FORM_SPEED_RE.search(visible_typed))
+        if typed_results.lstrip("` ").startswith(("|", "basalt-bench")) or not speaks:
             typed_results = bench_table_speeds(body, typed_model, typed_build)
         line = make_line(node, number, f"discussion-{number}", form_date, hardware, typed_model, typed_build, typed_results)
         return [line] if line["results"] and sanitize_cell(typed_model) else []

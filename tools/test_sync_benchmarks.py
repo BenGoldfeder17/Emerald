@@ -370,6 +370,41 @@ class SyncBenchmarksTests(unittest.TestCase):
                 }
                 self.assertIsNone(opening_row(node))
 
+    def typed_cells(self, typed: str, details: str = "") -> list[str]:
+        node = {
+            "number": 102,
+            "title": "Typed",
+            "url": "https://github.com/BenGoldfeder17/Emerald/discussions/102",
+            "createdAt": "2026-12-20T00:00:00Z",
+            "body": (
+                "### Hardware & GPU share\n\nHP OmniBook X 14\n\n"
+                "### Emerald build\n\n1.3.2\n\n"
+                "### Model & pack\n\nQwen4-35B-A3B\n\n"
+                f"### Headline results\n\n{typed}\n\n"
+                f"### Full numbers, config & notes\n\n{details}"
+            ),
+            "author": {"login": "grace", "url": "https://github.com/grace"},
+            "category": {"slug": "benchmarks", "name": "Benchmarks"},
+            "labels": {"nodes": []},
+        }
+        return [r["results"] for r in sb.parse_discussion(node)]
+
+    def test_typed_speeds_in_the_words_of_the_form_give_a_line(self) -> None:
+        # the form asks for "solo decode, 4-slot, prefill"
+        for typed in ("solo 146, 4-slot 368", "146 solo, 368 in four", "4-slot: 368", "Writing 146, reading 7,110", "generation 146",
+                      "Generation speed is 146", "speed: 146", "tok/s: 146, 304, 102"):
+            with self.subTest(typed):
+                self.assertEqual(len(self.typed_cells(typed)), 1)
+        for spam in ("Buy crypto 1", "a 4-slot server, 2 of them", "read my blog", "143 / 304 / 102"):
+            with self.subTest(spam):
+                self.assertEqual(self.typed_cells(spam), [])
+
+    def test_words_of_the_form_do_not_push_a_pasted_table_aside(self) -> None:
+        table = "| test | t/s |\n|---|---:|\n| tg conv | 135 |\n"
+        for typed in ("4-slot: 2 runs, see below", "read the table, speed: 1 run", "solo 1 run, table below"):
+            with self.subTest(typed):
+                self.assertEqual(self.typed_cells(typed, table), ["135 conv"])
+
 
 if __name__ == "__main__":
     unittest.main()
