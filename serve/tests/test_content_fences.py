@@ -128,6 +128,16 @@ class VisibleAnswer(unittest.TestCase):
                      "Note:\n    ```python\nx = 1\n" + CALL):
             with self.subTest(indented=body[:32]):
                 self.assertEqual(self.run_all(self.HEAD + body)[0], ("write",))
+        # Right under a line of text Markdown reads such a marker as more of that text. Models mean a code block there, so the lines
+        # indented like it are one: a call shown in them is an example, and the one behind them is a call
+        for head in ("The format is:\n", "First a line,\nthen another:\n"):
+            for pad in ("    ", "\t", "      "):
+                shown, sample = ("\n".join(pad + line for line in x.split("\n")) for x in (RM, "Get-ChildItem `\n  -Recurse"))
+                for body, runs in ((f"{pad}```xml\n{shown}\n{pad}```\n" + CALL, ("write",)), (f"{pad}```powershell\n{sample}\n{pad}```\n\nNow:\n" + CALL, ("write",)),
+                                   (f"{pad}~~~xml\n{shown}\n\n{shown}\n{pad}~~~\n", ()), (f"{pad}```xml\n{shown}\n", ())):
+                    with self.subTest(under_text=head + body[:40]):
+                        got, text = self.run_all(self.HEAD + head + body)
+                        self.assertEqual((got, "file.txt" in text), (runs, False))
         # 0-3 leading spaces DO open and close fences
         for pad in ("", " ", "  ", "   "):
             body = f"Example:\n{pad}```xml\n{RM}\n{pad}```\n{CALL}"

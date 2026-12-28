@@ -233,11 +233,14 @@ class CodeTracker:
                 self.in_list = True
             elif s and not (was_fenced and not self.fence_inherited or self._lazy or line[0].isspace()):
                 self.in_list = False                      # unindented text that goes on with no line ends the list
-            # A fence is indented 0-3 spaces, counted from the text of the list item it stands in; it can also open on the
-            # item's own line. Models put a block in a list a little off, so there it may open at any column.
+            # A fence is indented 0-3 spaces, counted from the text of the list item it stands in; it can also open on the item's own
+            # line. Models put a block in a list a little off, so there it may open at any column. Elsewhere four columns are a code
+            # block without a fence: behind a blank line and, as models mean it, right under a line of text when a marker begins it.
             fs = line[item.end():] if item else s
             column = len(line[:len(line) - len(fs)].expandtabs(4)) if fs[:1] in ("`", "~") else 0
-            opener = self._opens_fence(fs) if self.in_list or column <= 3 else ""
+            opener = self._opens_fence(fs)
+            block = self._prev_blank or self._indented or column > 3 and bool(opener)
+            opener = opener if self.in_list or column <= 3 else ""
             if self.fence:
                 # CommonMark §4.5: a closing fence has at least as many of the same character as opened it and only
                 # optional trailing whitespace (so ``` inside ```` or ```python cannot close it).
@@ -255,7 +258,7 @@ class CodeTracker:
                 self.fence, self.fence_inherited, self.fence_reach = opener, False, column + 3 if self.in_list else 3
             elif not s:
                 self.par_runs, self.par_open = 0, False   # a paragraph ends here
-            elif (self._prev_blank or self._indented) and line.startswith(("    ", "\t")):
+            elif block and line.startswith(("    ", "\t")):
                 pass                                      # indented code block: backticks here are code, not inline spans
             elif "`" in line:
                 # The runs of backticks pair up across the paragraph, and a span stays open only while the run that
@@ -276,11 +279,8 @@ class CodeTracker:
                 self._prev_blank = self._indented = False
             elif not s:
                 self._prev_blank = True
-            elif line.startswith(("    ", "\t")):
-                self._indented = self._prev_blank or self._indented
-                self._prev_blank = False
             else:
-                self._prev_blank = self._indented = False
+                self._prev_blank, self._indented = False, block and line.startswith(("    ", "\t"))
         tail = parts[last]
         if tail:
             buf_parts.append(tail)
