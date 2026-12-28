@@ -40,22 +40,24 @@ after `0.11.0`), with single later commits of Basalt's. What is new ([details](#
 - **`basalt.exe doctor --report`** prints a short text about your laptop, without private data, that you can post. It helps us to
   find settings for laptops [other than ours](docs/known-issues.md#other-laptops).
 
-If you come from 1.3.0, the repairs of 1.3.1 are new to you as well ([details](#repairs-131)). The most important ones:
+**1.3.1 was not published on its own**, so every update from 1.3.0 brings its repairs and breaking changes together with 1.3.2 ([details](#repairs-131)).
 
+**Breaking changes from 1.3.0 to 1.3.2:**
+- **Remote access without an API key:** `/api/logs`, `/api/monitor`, `/status`, and the web Logs, Requests and settings pages are now locked to `localhost` / `127.0.0.1` (using this computer's network name or IP address counts as another device). Remote server controls (pausing, loading/unloading, sleeping/waking, clearing requests or saved chats, prices and totals) now return HTTP `403` unless you set an [API key](docs/known-issues.md#open-network) or set `"network-control": true` under `"server"`. Using the models stays open.
+- **Scripts calling `/v1/cache/clear`:** now returns HTTP `202` (`"status": "queued"`) while a read or reply is running, instead of `504`.
+- **`seed: -1`:** now picks a random seed instead of a fixed one.
+- **Transparent PNGs on Qwen4:** now composited on white paper (black writing on a transparent background becomes readable; white writing on a transparent background can no longer be read).
+- **Replies and saved chats:** earlier thinking sent back as `reasoning` is now read, and some scanned pages, Office files (including Strict Open XML), `inputSchema` tools on `/v1/responses`, and tool-call edge cases behave differently ([more](docs/known-issues.md#changed-replies)).
+
+Key repairs included from internal 1.3.1 ([details](#repairs-131)):
 - **Chats no longer get stuck.** One message that was too long, half an emoji or thousands of brackets made every later message of a chat
   fail. A chat that is stuck already goes on after you reload the page.
 - **More tool calls arrive whole.** When a model leaves out a tag, stray lines end up in a written file [in fewer cases](docs/known-issues.md#tool-tags-in-files).
   When Qwen4 writes the first tag of a call twice, a streamed reply no longer shows the call as text. A broken call no longer ends in an empty reply.
-- **Your log and requests stay private.** When Emerald is open to your network without an API key, other devices can no longer read the
-  log, the last requests or the settings. They no longer have the controls either, unless you allow that with the setting
-  `"network-control"`. They can still use the models: [set a key](docs/known-issues.md#open-network).
 - **Full memory costs less.** When Windows or the GPU has no memory left, often only one request fails or writing gets slower. Before,
   more of these cases ended the engine and all running replies with it.
 - **Very long Muse chats are saved while [enough RAM is free](docs/known-issues.md#long-chat-save),** and an idle laptop no longer writes
   long chats to its SSD again and again.
-- **Some replies change:** those about transparent pictures on Qwen4, to programs that send earlier thinking back as `reasoning`, with
-  `seed: -1`, which now means a random seed, and about scanned pages and Office files that reach the model in another form
-  ([more](docs/known-issues.md#changed-replies)).
 
 What 1.3.0 brought, against 1.2.0 on Basalt `0.10.0` ([details](#known-issues-worked-off-130)):
 
@@ -104,10 +106,10 @@ Temperature 0. Thinking was turned off in the request, on Muse set to `low`; Mis
 | **Qwen4-35B-A3B abliterated** | 10.8 s | 23,478 MiB | 125 tok/s | 270 tok/s | 920 / 940 tok/s | 1.5 s | 619 tok/s |
 | **Muse Glimmer 1.5 30B** | 8.5 s | 19,158 MiB | 40 tok/s | 93 tok/s | 526 / 530 tok/s | 2.6 s | 180 tok/s |
 | **Mistral 5 Nano Preview** | 15.9 s | 35,186 MiB | 69 tok/s | 59 tok/s | 151 / 179 tok/s | 6.3 s | 171 tok/s |
-| **Cascade-3 30B A3B** | 7.8 s | 21,142 MiB | 86 tok/s | 127 tok/s | 548 / 639 tok/s | 1.5 s (\*) | 220 tok/s |
+| **Cascade-3 30B A3B** | 7.8 s | 21,142 MiB | 86 tok/s | 127 tok/s | 548 / 639 tok/s | 1.4 s (\*) | 220 tok/s |
 
-- **(\*)** Measured on 27 December 2026 with the engine of 1.3.2: a document of 8,883 tokens, the mean of four reads. 1.3.1 took 2.1 s for it,
-  and 1.3.0 took 1.9 s for one of about 8,500 tokens. [Longer documents](#what-is-new-132) gain more.
+- **(\*)** Measured on 27 December 2026 with the engine of 1.3.2 on the same document of about 8,500 tokens, the mean of four starts (1.43 s;
+  1.3.0 and internal 1.3.1 took 1.9 s). [Longer documents](#what-is-new-132) gain more.
 - **Ready:** from the start to the first request, from the second start on. The first start after the installation took 20 s with Qwen4.
 - **GPU memory** is what the model needs after the start. The two Qwen4 also keep their lookup table in GPU memory that is free,
   so `nvidia-smi` shows up to 10.7 GiB more. Mistral 5 uses up to 35,700 MiB while it writes; a minute after the last request it is
@@ -134,7 +136,7 @@ named, the figure of 1.2.0 is from that day:
 | Cascade-3, essay / new code | 79 / 88 tok/s | 86 / 127 tok/s |
 | Cascade-3, file rewrite (Python / C++) | 580 / 654 tok/s | 548 / 639 tok/s |
 | Mistral 5, first word about new text of about 650 tokens | 11.6 s | 3.9 s |
-| Mistral 5, first word about a new document of about 8,500 tokens | 14.2 s | 6.2 s |
+| Mistral 5, first word about a new document of about 8,500 tokens | 14.0 s | 6.3 s |
 | Mistral 5, first word about a new picture of 1,024 x 640 | 15.8 to 16.3 s (22 December) | 3.5 s |
 | Mistral 5, second question about a document of about 8,400 tokens, in a new chat | 3.5 s | 0.8 s |
 | Mistral 5, CPU cores while it writes | about 14 | 2 to 3 |
@@ -193,11 +195,11 @@ reference, so the figures do not rank the models. [How it was measured](docs/pre
 | | |
 |---|---|
 | Works | Five tested models on four engines (`-DBASALT_MODELS=qwen4exp;museglimmer;mistral5;nemotronh`): **Qwen4-35B-A3B** and **Qwen4-35B-A3B abliterated (`SC117`)** (34.4 GB each), **Muse Glimmer 1.5 30B** (19.3 GB), **Mistral 5 Nano Preview** (59.2 GB) and **Nemotron-Labs Cascade-3 30B A3B** (20.4 GB, converted from 63.2 GB of BF16), one or several behind `basalt serve` with the OpenAI and Anthropic APIs, tool calls, JSON schemas, the conversation cache, image input on all but Cascade-3, video input on the two Qwen4 and Muse, and optional **DeskDive `v0.4.1`** desktop control with the two Qwen4, Muse and Mistral 5. |
-| Changed in 1.3.2 | **Updates:** the settings you changed stay, in a new folder as well as over the old one, from 1.2.0 on; the download holds no `basalt_config.json` any more, and Qwen4's preset is `basalt_config.qwen4.json`. **Cascade-3:** long documents are read faster, and all tool calls behind a closed code block arrive. **Muse:** other replies go on more evenly while a long text is read, a repeated reply is written as fast as the first, videos are ready sooner and take less memory. **Mistral 5:** about 290 MiB of GPU memory that was lost to rounding now holds experts. **Files:** Word, Excel and PowerPoint files saved as "Strict Open XML" are read. **Installer:** free space on the drive behind a linked `models` folder, no sleep during a download. **New command:** `basalt.exe doctor --report`. [Details](#what-is-new-132). |
-| Changed in 1.3.1 | Repairs, no new functions apart from one setting. **Chats:** a message the server cannot read or that is too long no longer blocks the chat. **Tools:** calls have the same arguments streamed and in one piece, a call whose first tag was written twice is read, broken calls no longer end in an empty reply, up to six required fields in any order. **Thinking:** Muse no longer ends without an answer after a second round of thinking, and one request's `thinking_temperature` no longer reaches the others on Qwen4. **Memory:** a full Windows or GPU ends the engine in fewer cases, Mistral 5's replies go on beside a program that takes GPU memory, and Muse saves very long chats too while [enough RAM is free](docs/known-issues.md#long-chat-save). **Access:** without an API key other devices no longer read the log, the last requests or the settings, and no longer control the server unless the new setting `"network-control"` allows it. **Files:** dates in Excel, turned, very large and very long scans, transparent pictures. **Installer:** updates into a new folder, uninstalling, sign-in pages of a network, company proxies. [Details](#repairs-131). |
+| Changed in 1.3.2 | **Updates:** the settings you changed stay, in a new folder as well as over the old one, from 1.2.0 on; the download holds no `basalt_config.json` any more, and Qwen4's preset is `basalt_config.qwen4.json`. **Cascade-3:** long documents are read faster, and all tool calls behind a closed code block arrive. **Muse:** other replies go on more evenly while a long text is read, a repeated reply is written as fast as the first, videos are ready sooner and take less memory, and repeated 1M-context questions at temperature 0 stay deterministic. **Mistral 5:** 286 MiB of GPU memory that was lost to rounding now holds experts. **Files:** Word, Excel and PowerPoint files saved as "Strict Open XML" are read. **Installer:** free space on the drive behind a linked `models` folder, no sleep during a download. **New command:** `basalt.exe doctor --report`. [Details](#what-is-new-132). |
+| Changed in 1.3.1 (not published on its own) | Repairs, no new functions apart from one setting (all included in 1.3.2). **Chats:** a message the server cannot read or that is too long no longer blocks the chat. **Tools:** calls have the same arguments streamed and in one piece, a call whose first tag was written twice is read, broken calls no longer end in an empty reply, up to six required fields in any order. **Thinking:** Muse no longer ends without an answer after a second round of thinking, and one request's `thinking_temperature` no longer reaches the others on Qwen4. **Memory:** a full Windows or GPU ends the engine in fewer cases, Mistral 5's replies go on beside a program that takes GPU memory, and Muse saves very long chats too while [enough RAM is free](docs/known-issues.md#long-chat-save). **Access:** without an API key other devices no longer read the log, the last requests or the settings, and no longer control the server unless the new setting `"network-control"` allows it. **Files:** dates in Excel, turned, very large and very long scans, transparent pictures. **Installer:** updates into a new folder, uninstalling, sign-in pages of a network, company proxies. [Details](#repairs-131). |
 | Changed in 1.3.0 | **Known issues:** 27 of the 55 entries of 1.2.0 are gone. **Mistral 5:** new text, pictures and long system prompts are read much faster, the GPU computes every expert, and other replies go on while a prompt is read. **Qwen4:** a new chat goes on from a point near the end of a document it has read, the lookup table uses GPU memory that is free, replies no longer stand still for more than a second while a prompt is read, and the two variants share one table copy. **Basalt:** its state of 24 December 2026, with faster regular text, saved memory where chats share a start, readers for more of a PDF, Word or Excel file, and a configuration editor. **New text** is faster on all five models. **Muse:** "thinking off" is off, server and command line give the same text, long documents are read faster. **All models:** a limit on thinking falls on the same token each time, the schema of a JSON format is shown to the model, a system message in the middle of a chat keeps its role. **Memory:** RAM for restart points and pictures is taken when it is needed. **Installer:** checks before the download, proxies, certificates, video, port, idle time. [Details](#known-issues-worked-off-130). |
-| Tested on ARM64, 1.3.2 | On a 64 GB HP OmniBook X 14 (27 December 2026): installed from the archive with all five models, and updated from 1.3.1, 1.3.0 and 1.2.0 with three models, into a new folder and over the old one. The settings changed by hand, the models and the saved chats came along. Text against 1.3.1, at temperature 0 and with fixed seeds, 13 requests on each of the five models: all 65 the same. 58 requests with tools on each model, with thinking and without: 564 of 580 right, every call valid, and every reply word for word that of 1.3.1. [Accuracy](docs/precision/emerald-releases.md): unchanged, byte for byte. Speed, measured in turns with 1.3.1: with one request at a time, writing and rewriting files is as fast as before on all five models. Cascade-3 gave the first word about a new document of 8,500 tokens after 1.4 seconds instead of 1.9, and four new texts of 18,000 tokens sent at once were answered after 18 seconds instead of 24. Server tests: 3,776 passed, 0 failed; tests of the tools: 1,048 passed, 0 failed; C++ tests: 482 passed, 22 skipped, 0 failed (one passed only when it was repeated); installer: 1,222 checks. The settings of 1.2.0, 1.3.0 and 1.3.1, written by their own installers, came along in four ways of updating each; small files stood in for the models there. Tested with stand-ins only: a second drive, a drive formatted as FAT32, and running on battery. |
-| Tested on ARM64, 1.3.1 | On a 64 GB HP OmniBook X 14 (26 December 2026): One first installation from an empty folder with every download, Muse and Cascade-3 with its 63 GB and their conversion included: 27 minutes on a fast line. Each of the five models was installed from the archive and started with the configuration the installer writes; each wrote an essay and code, read a long document, called a tool, answered four requests at once, and returned two files with edits. Three models ran behind one server. Updates from 1.3.0 and from 1.2.0 with Qwen4, Muse and Cascade-3: into a new folder, back to the old version, and over the old folder; chats that either version had saved went on. Text against 1.3.0, at temperature 0 and with fixed seeds, 13 requests on each of the five models: the same, also with the CPU kept busy. 58 requests with tools: 55 to 58 right on each model, and every call valid. [Accuracy](docs/precision/emerald-releases.md): the same as 1.3.0. Speed, measured in turns with 1.3.0, is the same: 60 writing speeds on the five models lie on average within 0.1% of it, 58 of them within 3%. Server tests: 3,731 passed, 0 failed; tests of the tools: 1,026 passed, 0 failed; C++ tests: 232 passed and 1 skipped on the CPU, 239 passed and 15 skipped on the GPU (for the reasons below); installer: 893 checks. Not run again: video and contexts of 1M tokens but one chat of 656,000 tokens on Muse. |
+| Tested on ARM64, 1.3.2 | On a 64 GB HP OmniBook X 14 (27 December 2026): installed from the archive with all five models, and updated from internal 1.3.1, 1.3.0 and 1.2.0 with three models, into a new folder and over the old one. The settings changed by hand, the models and the saved chats came along. Text against 1.3.0 and internal 1.3.1, at temperature 0 and with fixed seeds, 13 requests on each of the five models: all 65 the same. 58 requests with tools on each model, with thinking and without: 564 of 580 right, every call valid, and every reply word for word that of internal 1.3.1. [Accuracy](docs/precision/emerald-releases.md): unchanged, byte for byte. Speed, measured in turns with internal 1.3.1: with one request at a time, writing and rewriting files is as fast as before on all five models. Cascade-3 gave the first word about a new document of 8,500 tokens after 1.4 seconds instead of 1.9, and four new texts of 18,000 tokens sent at once were answered after 18 seconds instead of 24. Server tests: 3,776 passed, 65 skipped, 0 failed; tests of the tools: 1,048 passed, 8 skipped, 0 failed (the 73 skipped Python tests are Linux/POSIX-only, need Windows symlink or integrity-label privileges, or need optional packages/unshipped packs — every skip is listed in [tests/skips-n1x.txt](tests/skips-n1x.txt)); C++ tests: 482 passed, 22 skipped, 0 failed (one, `ple_loan_test`, passed only when repeated alone); installer: 1,222 checks. The settings of 1.2.0, 1.3.0 and internal 1.3.1, written by their own installers, came along in four ways of updating each; small files stood in for the models there. Tested with stand-ins only: a second drive, a drive formatted as FAT32, and running on battery. |
+| Tested on ARM64, 1.3.1 (not published on its own) | On a 64 GB HP OmniBook X 14 (26 December 2026): One first installation from an empty folder with every download, Muse and Cascade-3 with its 63 GB and their conversion included: 27 minutes on a fast line. Each of the five models was installed from the archive and started with the configuration the installer writes; each wrote an essay and code, read a long document, called a tool, answered four requests at once, and returned two files with edits. Three models ran behind one server. Updates from 1.3.0 and from 1.2.0 with Qwen4, Muse and Cascade-3: into a new folder, back to the old version, and over the old folder; chats that either version had saved went on. Text against 1.3.0, at temperature 0 and with fixed seeds, 13 requests on each of the five models: the same, also with the CPU kept busy. 58 requests with tools: 55 to 58 right on each model, and every call valid. [Accuracy](docs/precision/emerald-releases.md): the same as 1.3.0. Speed, measured in turns with 1.3.0, is the same: 60 writing speeds on the five models lie on average within 0.1% of it, 58 of them within 3%. Server tests: 3,731 passed, 0 failed; tests of the tools: 1,026 passed, 0 failed; C++ tests: 232 passed and 1 skipped on the CPU, 239 passed and 15 skipped on the GPU (for the reasons below); installer: 893 checks. Not run again: video and contexts of 1M tokens but one chat of 656,000 tokens on Muse. |
 | Tested on ARM64, 1.3.0 | On a 64 GB HP OmniBook X 14 (25 December 2026): Each of the five models was installed with the installer of the archive and started with the configuration it writes. Each wrote an essay and code, read a long document, called a tool, answered four requests at once, and returned two files with edits. Three models ran behind one server. The installer downloaded Cascade-3's helper model from its author's page and added it. The update from 1.2.0 was done with Qwen4, Muse and Cascade-3, into a new folder and over the old one, and chats that 1.2.0 had saved went on. Text at temperature 0 against 1.2.0, on Qwen4, its abliterated variant and Cascade-3: the same in 9 of 13 requests; the others are held to a JSON schema, which the models now read. With the CPU kept busy, requests at once gave the text each gives alone on all five models. Server tests: 3,349 passed, 0 failed; tests of the tools: 930 passed, 0 failed; C++ tests: 229 passed and 1 skipped on the CPU, 239 passed and 15 skipped on the GPU (ten of these need a second graphics card, three a model file that was not given to them, two a property that this laptop's driver does not report); installer: 664 checks. Video input on Qwen4 and Muse with FFmpeg 9.1: clips of 12 and 60 seconds, 8 questions: Qwen4 8 right, Muse 7 (it put the end of a four-second scene five seconds too late). |
 | Changed in 1.2.0 | **One installer** for all models, **four engines** on Basalt `0.10.0` and several models behind one server, `--ple-file auto` for Qwen4's table on the SSD, prompt lookup on Cascade-3, 1M context for Qwen4 and Muse with fast copying, `basalt config check` reads the model files. [Details](#multi-model-installer-deskdive-and-new-engines-120). |
 | Changed in 1.1.0 (not published on its own) | **One-step installer.** **64-row lookup windows** (`"spec": 64`, on in the Qwen4 and Muse presets since 1.2.0): a file returned with a few edits decodes at 823–874 tok/s against 346–355 at the default, with the same text. **`--ple-io auto`** places the n-gram table by what the conversations can take. **Fixes:** two engine exits in 1.0.0 with `"spec"` above 8 on a server for several requests, a repeated answer under `--drift-guard`, and long idle conversations pushing experts into RAM that is not there. [Measurements](#64-row-windows-table-placement-and-fixes-110). |
@@ -249,7 +251,7 @@ The menu names a model that does not fit your GPU's share of memory, and the ins
    - **Choose whether to set up DeskDive** (`[y/N]`). It needs a model that can see; the installer says so when none is picked.
    - With more than one model, **choose the home model**: it is loaded at the start and answers requests that name no model, or a
      name the server does not know. A request that names another installed model loads that one (6 to 11 seconds; to Mistral 5 about 17, measured on 25 December
-     2026 with the build of 1.3.1).
+     2026 on the unpublished 1.3.1 build).
    - **Advanced settings** (`[y/N]`): context size (262K or 1M), image input, video input (a download of 57 MB), the size of the
      conversation cache on disk, and the minutes without a request before the model is unloaded (30). While a model is loaded, the
      screen stays on.
@@ -281,6 +283,16 @@ a setting you changed by hand in `basalt_config.json` or `deskdive.toml` stays a
 settings stay either way: what you changed in `basalt_config.json`, by hand or on Emerald's page, what you chose in the installer,
 `deskdive.toml`, and the counts and prices of "Pricing and totals". What you never changed gets the values of the new version.
 
+**Switching between one model and several ("Pricing and totals"):** with one model installed, Emerald stores the counts and prices in
+`basalt_config.totals.json`; with several models, it keeps one file per model. Whether you add or remove a model in place, update into a
+new folder, or update over the old folder, rename the file before starting Emerald if your model count crosses between one and several, or
+the page starts those counts at zero:
+- **1 model → several:** rename `basalt_config.totals.json` to that model's file (`basalt_config.totals.qwen435ba3b.json` for Qwen4-35B-A3B,
+  `basalt_config.totals.qwen435ba3babliterated.json` for Qwen4-35B-A3B abliterated, `basalt_config.totals.museglimmer1.530b.json` for Muse
+  Glimmer 1.5 30B, `basalt_config.totals.mistral5nanopreview.json` for Mistral 5 Nano Preview, or
+  `basalt_config.totals.nemotronlabscascade330ba3b.json` for Nemotron-Labs Cascade-3 30B A3B).
+- **Several models → 1:** rename the remaining model's `basalt_config.totals.<slug>.json` file above to `basalt_config.totals.json`.
+
 **In a new folder** the installer finds the old Emerald through the Start Menu and asks "Take your settings from ...?". Enter takes them,
 and at the list of models Enter takes the models of the old folder, linked without a second copy when both are on one drive. If `models`
 in the old folder is a link to another drive, first make the same link in the new folder, to the same place (`installer\INSTALL.txt` has the
@@ -300,8 +312,10 @@ stays loaded, so the installer asks once after how many minutes to unload it (En
 
 **To go back**, stop Emerald and run the installer in the old folder again. Nothing was changed there, and **Start Emerald** is the old
 version's again. If Emerald starts with Windows, run it there from Terminal instead:
-`powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -Autostart`. Do not unzip 1.3.1 or older over this
-version: it brings a `basalt_config.json` that replaces yours.
+`powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -Autostart`. Do not unzip 1.3.0 or older over this
+version: it brings a `basalt_config.json` that replaces yours. And before using 1.3.2's `basalt_config.json` with 1.3.0 or older (for
+example after reverting over the same folder), delete the `"network-control"` line under `"server"` (and, if it is the last line of its
+block, the comma at the end of the line above it): 1.3.0 does not recognize that key and refuses to start.
 
 **After an update into a new folder** the Start Menu belongs to the new version. If the old one started with Windows, the new one does
 as soon as it has a model and its checks pass. When the new version works, delete the old folder in File Explorer; linked packs stay in
@@ -484,7 +498,7 @@ revision `d0584559`).
     | `"route-coprune": "safe"` (`dflash2`, `int8`) | 129.6 | **347.8** | 113.0 | 7,774 | **Opt-in lossy**: +11.7% `struct` (exact 7,230-tok stop) & +4.4% `prose` |
     | `"route-coprune": "safe"` + `"drafter": "mtp"` | **135.8** | 310.7 | 115.8 | 7,428 | **Opt-in lossy**: +3.9% `conv` & +7.0% `prose` while matching DFlash 2 `struct` |
 
-**Coming from 1.3.1, 1.3.0, 1.2.0, 1.0.0, 0.5.68, 0.5.67, 0.4.1, 0.4.0 or 0.3.0:**
+**Coming from 1.3.0, 1.2.0, 1.0.0, 0.5.68, 0.5.67, 0.4.1, 0.4.0 or 0.3.0:**
 - If you already have any `.basalt` pack (e.g. the **34.38 GB** `Qwen4-35B-A3B-NVFP4.basalt` with SHA-256 `82d6bdee...` or
   `09bc931b...`, or `SC117` / Muse / Mistral 5 / Cascade-3 packs), **keep those files** — pass `-Source <your-models-folder> -Link`
   to `installer\install.ps1` after unzipping `emerald-v1.3.2-windows-arm64.zip` to reuse them without re-downloading. Each is
@@ -635,7 +649,7 @@ Off by default (zero overhead and identical output unless passed on the command 
 
 ### What is new (1.3.2)
 
-The figures compare 1.3.2 with 1.3.1 on the same laptop. They were measured on 26 and 27 December 2026 with builds made during development.
+The figures compare 1.3.2 with 1.3.1 (an internal repair build on 1.3.0 that was not published on its own) on the same laptop. They were measured on 26 and 27 December 2026 with builds made during development.
 How often the repaired faults happened to people was not measured.
 
 **Updates and the installer** (tested with stand-ins for the engine and the models)
@@ -685,21 +699,27 @@ How often the repaired faults happened to people was not measured.
 
   So the long text takes 12 to 18% longer while others write. A text that is read alone takes as long as before, and all replies are the same.
 - A reply that is asked for again is written as fast as the first one. Before, 100 tokens about a document of 2,000 tokens took about 0.5
-  seconds longer, and 300 tokens about 1.4. The next answer in a chat that goes on, 100 tokens long, took 2.0 seconds instead of 2.1. This holds
-  while the chat is still in the GPU's memory.
+  seconds longer, and 300 tokens about 1.4 seconds longer. The next answer in a chat that goes on, 100 tokens long, took 2.0 seconds instead
+  of 2.1. This holds while the chat is still in the GPU's memory. In four chats side by side, with five questions each, the last two answers
+  were written 15 to 20% faster than before and the first three as fast (within 2%), with 16,000 tokens in each chat and with 64,000; in
+  return a reply can pause for about 0.4 seconds instead of 0.2 while the questions of the other chats are read.
 - A video is ready sooner and takes less memory (one run each). A clip of one minute in full HD: 49 seconds to the first word instead of 54. A clip of 64
-  seconds in 4K: 54 instead of 67, and Emerald's memory grew by 0.8 GiB instead of 3.6. The answers are the same, and so is the
+  seconds in 4K: 54.1 seconds instead of 67.5, and Emerald's memory grew by 0.8 GiB instead of 3.6. The answers are the same, and so is the
   [limit on long clips](docs/known-issues.md#video).
+- With a context of 1M, the same question at temperature 0 could get another answer when it was asked again. In our test this happened to
+  two of six questions, and now to none. The first answers are the same as in internal 1.3.1.
 - After writing out a tool call inside its thinking, the model can no longer add another tag directly behind it. This closes a way for a
   reply to repeat closing tags and never reach its answer. Basalt's users reported such replies; we never saw one ourselves.
 
 **Mistral 5 Nano and Qwen4**
-- Mistral 5: about 290 MiB of GPU memory that was lost to rounding now holds experts, 3 to 4 more of 512 in each layer. The answers and the
+- Mistral 5: 286 MiB of GPU memory that was lost to rounding now holds experts, 3 to 4 more of 512 in each layer. The answers and the
   speed are the same ([memory](docs/models/mistral5.md)).
 - Mistral 5 with `logprobs` and a required tool call: each token's score is listed with its own call (tested with a small program in the model's place).
 - Qwen4: stray closing tags at the end of an answer are also left out when they come with Windows line ends.
-- When Emerald's window is closed while Qwen4 waits for the SSD, its work on the GPU ends at once. In a test that slowed the SSD down on
-  purpose, the GPU was free after about 2 seconds instead of 7 (two runs each).
+- When Emerald's window is closed while Qwen4 is waiting on slow or busy storage, its work on the GPU ends at once instead of waiting for
+  the host to finish. On an idle NVMe drive on our laptop (driver 621.24), Windows already freed the GPU in about 2 seconds; in a test
+  that artificially slowed SSD reads to 20 ms per call to simulate busy storage, closing the window freed the GPU in about 2 seconds
+  instead of 7 (two runs each).
 
 **Documents** ([documents](docs/configuration/documents.md))
 - Word, Excel and PowerPoint files saved as "Strict Open XML" are read. Before, they arrived empty without a message.
@@ -723,7 +743,7 @@ go on running ([the page about it](docs/configuration/doctor-report.md)).
 
 ### Repairs (1.3.1)
 
-What a user of 1.3.0 no longer meets. How often these faults happened to people was not measured. The [known issues](docs/known-issues.md)
+1.3.1 was not published on its own; its repairs and changes ship as part of 1.3.2. What a user of 1.3.0 no longer meets. How often these faults happened to people was not measured. The [known issues](docs/known-issues.md)
 have what is left of them.
 
 **Chats and the web page**

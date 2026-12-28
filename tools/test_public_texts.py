@@ -13,8 +13,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-# False while installer/** still has the old waiting times: set it to True in the commit that corrects INSTALL.txt, install.ps1,
-# install-lib.ps1, common.ps1, start-emerald.ps1 and tests/run-scenarios.ps1.
+# Checks README.md, docs/, site/, and installer/ public texts.
 CHECK_INSTALLER = True
 SPACE = r"(?: |&nbsp;|\u00a0)"
 # waiting times of an older build; each pattern names the unit, so that "5 to 8 tokens" in a change log is not one of them
@@ -122,7 +121,10 @@ def test_the_update_into_a_new_folder_says_what_stays_behind():
 
 VERSION = re.search(r'set\(EMERALD_VERSION "([^"]+)"\)', (ROOT / "cmake/emerald_version.cmake").read_text(encoding="utf-8"))[1]
 SUM_GAP = f"@@SHA256-OF-{VERSION}@@"
-OLD_SUMS = {"1.3.0": "09a1d93c02d9c767f1c1a33d4b149f98bec8d731cfc6911154590fbfb20d9a7e"}
+OLD_SUMS = {
+    "1.3.0": "09a1d93c02d9c767f1c1a33d4b149f98bec8d731cfc6911154590fbfb20d9a7e",
+    "1.3.1": "e884b4390269ecb763011a57e5148cd0a7f151c28ca67497cbebfc83b3bd2003",   # unpublished internal build
+}
 
 
 def site_pages() -> list[Path]:
@@ -175,7 +177,7 @@ def test_the_three_tables_of_speeds_have_the_same_figures():
             columns[name].append(figure)
     for name, want in columns.items():
         line = re.search(rf'<th role="rowheader" scope="row">{re.escape(name)}\b.*?</tr>|<th role="rowheader" scope="row">{re.escape(name)}<.*?</tr>', models)[0]
-        assert want == re.findall(r'<span style="--v:[\d.]+">([\d.]+)</span>', line), name
+        assert want == re.findall(r'<span style="--v:[\d.]+">([\d.]+)(?:&nbsp;\(\*\))?</span>', line), name
         assert want == re.findall(r"--v:([\d.]+)", line), name
 
 
@@ -245,6 +247,9 @@ def test_the_site_cannot_go_out_with_a_gap(tmp_path):
     assert done.returncode == 0, "the finished site does not go out:\n" + done.stdout[-2000:] + done.stderr
     page = tmp_path / "site/install/index.html"
     whole = page.read_text(encoding="utf-8")
+    # Ordinary syntax like a@@b or [[1], [2]] is not a placeholder and must not block publishing.
+    page.write_text(whole.replace("</main>", "<p><code>a@@b</code> <code>[[1], [2]]</code></p></main>"), encoding="utf-8")
+    assert run().returncode == 0, "non-placeholder syntax blocked publishing"
     for gap in (SUM_GAP, "[[result: ...]]"):
         page.write_text(whole.replace("</main>", f"<p>{gap}</p></main>"), encoding="utf-8")
         assert gap in page.read_text(encoding="utf-8")
@@ -280,6 +285,6 @@ def test_the_steps_of_an_update_can_be_followed():
 
 def test_the_list_of_changed_replies_names_what_the_other_texts_name():
     entry = (ROOT / "docs/known-issues.md").read_text(encoding="utf-8").split('<a id="changed-replies">')[1].split("\n### ")[0]
-    new = entry.split("new in 1.3.2:")[1].split("If you come from 1.3.0")[0]
-    for change in ("Strict Open XML", "inputSchema", "Cascade-3", "Muse", "Qwen4"):
+    new = entry.split("new in 1.3.2")[1].split("The others came with 1.3.0")[0]
+    for change in ("Strict Open XML", "inputSchema", "Cascade-3", "Muse", "Qwen4", "transparent", "reasoning", "seed: -1"):
         assert change in new, change

@@ -144,6 +144,8 @@ MD_IMAGE = re.compile(r"!\[(?:\\.|[^\]])*\]\([^)]*\)")
 MD_LINK = re.compile(r"\[(?:\\.|[^\]])+\]\([^)]*\)")
 BARE_URL = re.compile(r"(?:(?:https?|ftp)://|//\S|www\.|mailto:|xmpp:)\S*", re.IGNORECASE)   # what the page would autolink
 EMAIL_ADDR = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+GITHUB_COMMIT_REF = re.compile(r"[\w.-]+/[\w.-]+@[0-9a-f]{7,40}\b", re.IGNORECASE | re.ASCII)
+GITHUB_REF = re.compile(r"(?:[\w.-]+/[\w.-]+)?#\d+|\bGH-\d+\b", re.IGNORECASE | re.ASCII)   # what GitHub would autolink to issues/PRs
 JSON_START = re.compile(r'\{\s*"')
 JSON_ON_FENCE_LINE = re.compile(r"```(?:json)?\s*\{", re.IGNORECASE)
 MAX_JSON_PROBES = 200
@@ -187,6 +189,7 @@ def clip(text: str) -> str:
 
 def shorten(s: str, max_len: int) -> str:
     """Cuts s to at most max_len characters at a space, before any parenthesis the cut would leave open, with an ellipsis."""
+    max_len = max(1, max_len)
     if len(s) <= max_len:
         return s
     cut = s[: max_len - 1]
@@ -219,8 +222,8 @@ def plain_letters(text: str) -> str:
     return "".join(out)
 
 
-def sanitize_cell(text: str, max_len: int = 85) -> str:
-    """Returns plain, single-line cell text with uniform typography and escaped delimiters."""
+def _clean_cell(text: str, max_len: int = 85) -> str:
+    """Returns plain, single-line unescaped cell text clipped to at most max_len visible characters."""
     if not text:
         return ""
     s = clip(text).strip()
@@ -230,19 +233,30 @@ def sanitize_cell(text: str, max_len: int = 85) -> str:
     s = s.replace("<!--", "").replace("-->", "")
     s = MD_IMAGE.sub("", s)
     s = MD_LINK.sub("", s)
-    # Strip links and addresses, then residual Markdown link/image delimiters and code/bold markers. Taking a marker out can join a
-    # link that was cut in two ("www`.example"), so again until nothing changes; each round only shortens the text. A backslash
-    # would undo the escape of a pipe behind it and open another column.
+    # Strip links, addresses, and GitHub auto-references (#N, owner/repo#N, GH-N), then residual Markdown link/image delimiters,
+    # mentions, backslashes, and bare '#'. Taking a marker out can join a link or reference that was split ("www`.example",
+    # "org/repo`#1", "ht#tps://..."), so repeat until nothing changes; each round only shortens the text.
     before = None
     while s != before:
         before = s
-        s = EMAIL_ADDR.sub("", BARE_URL.sub("", s))
+        s = GITHUB_COMMIT_REF.sub("", EMAIL_ADDR.sub("", BARE_URL.sub("", s)))
         s = re.sub(r"[\[\]!@`\\]|\*\*|__|<!--|-->", "", s)
-    # Shorten before HTML-escaping so entities (&amp;, &lt;, &gt;) are never sliced in half and max_len counts visible chars.
-    s = shorten(re.sub(r"\s+", " ", s).strip(), max_len)
+        s = GITHUB_REF.sub("", s)
+        if s == before:
+            s = s.replace("#", "")
+    return shorten(re.sub(r"\s+", " ", s).strip(), max_len)
+
+
+def _escape_cell(s: str) -> str:
+    """HTML- and Markdown-escapes plain cell text after shortening so entities and escapes are never sliced in half."""
     s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     # What is left of | * _ ~ $ is text: "130~140 conv, 300~320 struct" would be struck through, "4*92, 2*130" lose its signs.
     return re.sub(r"([|*_~$])", r"\\\1", s)
+
+
+def sanitize_cell(text: str, max_len: int = 85) -> str:
+    """Returns plain, single-line cell text with uniform typography and escaped delimiters."""
+    return _escape_cell(_clean_cell(text, max_len=max_len))
 
 
 def without_json_blocks(text: str) -> str:
@@ -540,16 +554,16 @@ def summarize_community_json(obj: dict) -> tuple[str, str, str, str, str]:
 
 def combine_model_and_build(model_raw: str, build_raw: str) -> str:
     """Joins model and build as "model (build)": the build is cut to 20 and loses its asides (commit), the whole cell stays within 64."""
-    build = SEMVER_PREFIX_RE.sub(r"\1", sanitize_cell(PAREN_ASIDE_RE.sub("", build_raw).strip() or build_raw, max_len=20))
-    # The build's share of the cell is reserved first, so the model can use the rest: 64 less " (" and ")".
-    model_cap = MODEL_CELL_MAX - (len(build) + 3 if build else 0)
-    model = sanitize_cell(drop_asides_if_long(model_raw, model_cap), max_len=model_cap)
-    if not model:
+    build_plain = SEMVER_PREFIX_RE.sub(r"\1", _clean_cell(PAREN_ASIDE_RE.sub("", build_raw).strip() or build_raw, max_len=20))
+    # Reserve the build's share using unescaped visible lengths so HTML/Markdown escapes never shrink model_cap below 1.
+    model_cap = max(1, MODEL_CELL_MAX - (len(build_plain) + 3 if build_plain else 0))
+    model_plain = _clean_cell(drop_asides_if_long(model_raw, model_cap), max_len=model_cap)
+    if not model_plain:
         return ""
-    if not build or build.lower() in model.lower():
-        return model
-    # Both parts are sanitized and cut already: a second pass would cut the build again and escape & and | twice.
-    return f"{model} ({build})"
+    if not build_plain or build_plain.lower() in model_plain.lower():
+        return _escape_cell(model_plain)
+    # Escape each part once after shortening so entities and delimiters are never split or escaped twice.
+    return f"{_escape_cell(model_plain)} ({_escape_cell(build_plain)})"
 
 
 def strip_trailing_unit(speed_text: str) -> str:
@@ -610,7 +624,35 @@ def is_benchmark_thread(node: dict) -> bool:
     return bool(names & {"benchmark", "benchmarks"})
 
 
-def parse_opening_post(node: dict) -> list[dict]:
+def thread_posts(node: dict) -> list[dict]:
+    """The opening post followed by every non-minimized comment and reply of a discussion, in thread order."""
+    posts: list[dict] = [node]
+    for top in ((node.get("comments") or {}).get("nodes")) or []:
+        if isinstance(top, dict):
+            posts += [x for x in (top, *(((top.get("replies") or {}).get("nodes")) or [])) if isinstance(x, dict) and not x.get("isMinimized")]
+    return posts
+
+
+def build_held_since(nodes: list[dict]) -> dict[tuple, dict[str, tuple[str, int, int]]]:
+    """Maps each community row's figures to {author_lower: (since_timestamp, discussion_number, place)} across all benchmark threads."""
+    held_since: dict[tuple, dict[str, tuple[str, int, int]]] = {}
+    for node in nodes:
+        if not isinstance(node, dict) or not is_benchmark_thread(node):
+            continue
+        try:
+            number = int(node.get("number") or 0)
+        except (TypeError, ValueError):
+            continue
+        for place, post in enumerate(thread_posts(node)):
+            since = (str(post.get("lastEditedAt") or post.get("createdAt") or ""), number, place)
+            who = author_of(post).lower()
+            for row in community_rows(str(post.get("body") or "")):
+                holders = held_since.setdefault(row_figures(row), {})
+                holders[who] = min(since, holders.get(who, since))
+    return held_since
+
+
+def parse_opening_post(node: dict, held_since: dict[tuple, dict[str, tuple[str, int, int]]] | None = None) -> list[dict]:
     """The lines of a discussion's opening post: one for each model it holds a community row of, else one for the form's model
     when the form or a pasted bench table has figures. A question gives none."""
     number = int(node.get("number") or 0)
@@ -618,7 +660,15 @@ def parse_opening_post(node: dict) -> list[dict]:
     created_at = str(node.get("createdAt") or "")[:10]
     posted = last_day(node)
     sections = parse_sections(body)
-    rows = newest_rows(community_rows(body), posted)
+    author = author_of(node).lower()
+    written = (str(node.get("createdAt") or ""), number, 0)
+    raw_rows = community_rows(body)
+    if held_since is not None:
+        raw_rows = [
+            row for row in raw_rows
+            if not any(since < written for who, since in held_since.get(row_figures(row), {}).items() if who != author)
+        ]
+    rows = newest_rows(raw_rows, posted)
 
     hardware = pick_section(sections, ("hardware & gpu share", "hardware", "setup", "machine", "device"))
     typed_build = pick_section(sections, ("emerald build", "build", "version", "commit"))
@@ -629,9 +679,9 @@ def parse_opening_post(node: dict) -> list[dict]:
     # Never allow a self-reported date past createdAt to pin a thread above newer runs.
     form_date = min(typed_date, created_at) if is_day(typed_date) and is_day(created_at) else created_at
     if not rows:
-        # a table in the results field, a link or words are no summary ("see the 2 tables below"): the figures of a pasted table count then
-        if typed_results.lstrip("` ").startswith(("|", "basalt-bench")) or not re.search(r"[0-9]", sanitize_cell(typed_results, max_len=RESULTS_CELL_MAX)) \
-                or (bench_tables(body) and not TYPED_SPEED_RE.search(clip(typed_results))):
+        # Always require a recognizable speed metric beside a number in visible typed results; otherwise fall back to a pasted bench table.
+        visible_typed = _clean_cell(typed_results, max_len=RESULTS_CELL_MAX)
+        if typed_results.lstrip("` ").startswith(("|", "basalt-bench")) or not TYPED_SPEED_RE.search(visible_typed):
             typed_results = bench_table_speeds(body, typed_model, typed_build)
         line = make_line(node, number, f"discussion-{number}", form_date, hardware, typed_model, typed_build, typed_results)
         return [line] if line["results"] and sanitize_cell(typed_model) else []
@@ -652,32 +702,25 @@ def parse_opening_post(node: dict) -> list[dict]:
     return lines
 
 
-def parse_replies(node: dict) -> list[dict]:
+def parse_replies(node: dict, held_since: dict[tuple, dict[str, tuple[str, int, int]]] | None = None) -> list[dict]:
     """The lines of the replies (and the answers to them): one for each model of a reply that holds community rows. Replies the
     maintainers hid do not count. parse_discussion() applies the limits.
 
-    A row somebody else held before the reply was written is a copy and gives no line, wherever the two stand in the thread. An edit
+    A row somebody else held before the reply was written is a copy and gives no line, across any discussion or thread position. An edit
     can have brought a row into an old post, and GitHub does not say what it changed: when only the edit makes the order unclear
     both keep their line, so that no copy costs its author one. Of a row a person posted twice the first in the thread counts."""
     number = int(node.get("number") or 0)
-    posts: list[dict] = [node]
-    for top in ((node.get("comments") or {}).get("nodes")) or []:
-        if isinstance(top, dict):
-            posts += [x for x in (top, *(((top.get("replies") or {}).get("nodes")) or [])) if isinstance(x, dict) and not x.get("isMinimized")]
+    posts = thread_posts(node)
     rows_of = [[(row_figures(row), row) for row in community_rows(str(post.get("body") or ""))] for post in posts]
-    held_since: dict[tuple, dict[str, tuple[str, int]]] = {}   # who holds a row, since when for certain, and where in the thread
-    for place, (post, rows) in enumerate(zip(posts, rows_of)):
-        for figures, _ in rows:
-            holders = held_since.setdefault(figures, {})
-            since = (str(post.get("lastEditedAt") or post.get("createdAt") or ""), place)
-            holders[author_of(post).lower()] = min(since, holders.get(author_of(post).lower(), since))
+    if held_since is None:
+        held_since = build_held_since([node])
 
     repeated = {(author_of(node).lower(), figures) for figures, _ in rows_of[0]}
     lines: list[dict] = []
     for place, (post, rows) in enumerate(zip(posts[1:], rows_of[1:]), 1):
-        author, written, posted = author_of(post).lower(), (str(post.get("createdAt") or ""), place), last_day(post)
+        author, written, posted = author_of(post).lower(), (str(post.get("createdAt") or ""), number, place), last_day(post)
         own = [row for figures, row in rows if (author, figures) not in repeated
-               and not any(since < written for who, since in held_since[figures].items() if who != author)]
+               and not any(since < written for who, since in held_since.get(figures, {}).items() if who != author)]
         repeated |= {(author, figures) for figures, _ in rows}
         for row in newest_rows(own, posted):
             _, hardware, build, model, results = summarize_community_json(row)
@@ -686,12 +729,14 @@ def parse_replies(node: dict) -> list[dict]:
     return lines
 
 
-def parse_discussion(node: dict) -> list[dict]:
+def parse_discussion(node: dict, held_since: dict[tuple, dict[str, tuple[str, int, int]]] | None = None) -> list[dict]:
     """Every line a discussion gives the table: its opening post's, then its replies'. One person gets at most MAX_AUTHOR_ROWS and
     all replies MAX_REPLY_ROWS, the newest ones; the first line of the opening post always stays."""
     if not isinstance(node, dict) or not is_benchmark_thread(node):
         return []
-    opening, replies = parse_opening_post(node), parse_replies(node)
+    if held_since is None:
+        held_since = build_held_since([node])
+    opening, replies = parse_opening_post(node, held_since=held_since), parse_replies(node, held_since=held_since)
     # of lines with one date and time the later one in the thread is the newer
     newest = sorted(reversed(opening[1:] + replies), key=newest_first, reverse=True)
     reply_ids = {r["id"] for r in replies}
@@ -859,9 +904,10 @@ def main() -> int:
 
     live_rows: list[dict] = []
     seen_discussion_numbers: set[int] = set()
+    global_held_since = build_held_since(discussion_nodes)
     for node in discussion_nodes:
         try:
-            parsed = parse_discussion(node)
+            parsed = parse_discussion(node, held_since=global_held_since)
         except Exception as exc:   # one post must not keep every other out of the table
             print(f"sync_benchmarks: warning: a discussion was left out: {type(exc).__name__}: {str(exc)[:200]}", file=sys.stderr)
             continue

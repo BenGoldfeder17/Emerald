@@ -233,8 +233,8 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       </div>
     </div>
 
-    <h3 class="since__head" id="since-131">What 1.3.1 repaired</h3>
-    <p class="since__lead">If you come from 1.3.0, these repairs are new to you as well.</p>
+    <h3 class="since__head" id="since-131">Included from 1.3.1 (not published on its own)</h3>
+    <p class="since__lead">1.3.1 was not published on its own, so every update from 1.3.0 includes these repairs and breaking changes.</p>
     <div class="notes repairs">
       <div>
         <h3>Chats go on</h3>
@@ -245,8 +245,8 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
         <p>When Windows or the GPU has no memory left, the running replies are lost <a class="link" href="known-issues/#memory-limit">in fewer cases</a>. When a model leaves out a tag of a tool call, stray lines end up in a written file <a class="link" href="known-issues/#tool-tags-in-files">in fewer cases</a>, and a broken call no longer ends in an empty reply.</p>
       </div>
       <div>
-        <h3>Your log stays private</h3>
-        <p>When you open Emerald to your network without an API key, other devices can no longer read the log, the last requests or the settings, or control the server, unless you allow the controls with the setting <code>network-control</code>. They can still <a class="link" href="known-issues/#open-network">use the models</a>.</p>
+        <h3>Breaking changes from 1.3.0</h3>
+        <p>Without an API key, <code>/api/logs</code>, <code>/api/monitor</code>, <code>/status</code> and the Logs, Requests and settings pages are locked to <code>localhost</code> (your network name or IP counts as another device), and remote server controls return <code>403</code> unless you set <code>"network-control": true</code> under <code>"server"</code>; <a class="link" href="known-issues/#open-network">using the models stays open</a>. <code>/v1/cache/clear</code> can now return <code>202</code> instead of <code>504</code>, <code>seed: -1</code> is now random, and Qwen4 renders transparent PNGs on white (white text on transparent is no longer readable).</p>
       </div>
     </div>
     <p class="after"><a class="link" href="known-issues/#changed-replies">Which replies change with an update</a></p>
@@ -256,8 +256,8 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
     <!-- --from and --to are the shortest and the longest time in seconds, --max the end of the scale. -->
     <dl class="since" style="--max:16.5">
       <div class="first"><dt>Mistral&nbsp;5 reads a new document<small class="small">About 8,500 tokens.</small></dt>
-        <dd class="was"><span>1.2.0</span><b><i style="--from:14.2;--to:14.2"></i>14.2&nbsp;s</b></dd>
-        <dd class="is"><span>1.3.0</span><b><i style="--from:6.2;--to:6.2"></i>6.2&nbsp;s</b></dd></div>
+        <dd class="was"><span>1.2.0</span><b><i style="--from:14.0;--to:14.0"></i>14.0&nbsp;s</b></dd>
+        <dd class="is"><span>1.3.0</span><b><i style="--from:6.3;--to:6.3"></i>6.3&nbsp;s</b></dd></div>
       <div><dt>Mistral&nbsp;5 looks at a new picture<small class="small">1,024 x 640 pixels.</small></dt>
         <dd class="was"><span>1.2.0</span><b><i style="--from:15.8;--to:16.3"></i>15.8 to 16.3&nbsp;s</b></dd>
         <dd class="is"><span>1.3.0</span><b><i style="--from:3.5;--to:3.5"></i>3.5&nbsp;s</b></dd></div>
@@ -307,14 +307,14 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
           <tr data-model="abliterated"><th scope="row">Qwen4-35B-A3B abliterated</th><td>125</td><td data-rate="code">270</td><td data-rate="python">920</td><td data-rate="cpp">940</td><td>619</td><td>1.5&nbsp;s</td><td>11&nbsp;s</td><td>22.9</td><td>45.9</td></tr>
           <tr data-model="muse"><th scope="row">Muse Glimmer&nbsp;1.5 30B</th><td>40</td><td data-rate="code">93</td><td data-rate="python">526</td><td data-rate="cpp">530</td><td>180</td><td>2.6&nbsp;s</td><td>8&nbsp;s</td><td>18.7</td><td>19.3</td></tr>
           <tr data-model="mistral5"><th scope="row">Mistral&nbsp;5 Nano Preview</th><td>69</td><td data-rate="code">59</td><td data-rate="python">151</td><td data-rate="cpp">179</td><td>171</td><td>6.3&nbsp;s</td><td>16&nbsp;s</td><td>34.4</td><td>59.2</td></tr>
-          <tr data-model="cascade3"><th scope="row">Cascade-3&nbsp;30B A3B</th><td>86</td><td data-rate="code">127</td><td data-rate="python">548</td><td data-rate="cpp">639</td><td>220</td><td>1.5&nbsp;s</td><td>8&nbsp;s</td><td>20.6</td><td>20.4</td></tr>
+          <tr data-model="cascade3"><th scope="row">Cascade-3&nbsp;30B A3B</th><td>86</td><td data-rate="code">127</td><td data-rate="python">548</td><td data-rate="cpp">639</td><td>220</td><td>1.4&nbsp;s&nbsp;(*)</td><td>8&nbsp;s</td><td>20.6</td><td>20.4</td></tr>
         </tbody>
       </table>
     </div>
     <div class="notes">
       <div>
         <h3>How it was measured</h3>
-        <p>HP OmniBook X 14 with 64&nbsp;GB of memory, of which the GPU's share is 36.5&nbsp;GiB. Emerald 1.3.0, 25 December 2026, on AC power, with the settings the installer writes and thinking turned off in the request; Muse was set to <code>low</code>, and Mistral&nbsp;5 has no off switch and still thinks briefly. The mean of two runs each. One figure is newer: Cascade-3's new document was measured on 27 December with the engine of 1.3.2, 8,883&nbsp;tokens, the mean of four reads. 1.3.0 took 1.9&nbsp;s for one of about 8,500.</p>
+        <p>HP OmniBook X 14 with 64&nbsp;GB of memory, of which the GPU's share is 36.5&nbsp;GiB. Emerald 1.3.0, 25 December 2026, on AC power, with the settings the installer writes and thinking turned off in the request; Muse was set to <code>low</code>, and Mistral&nbsp;5 has no off switch and still thinks briefly. The mean of two runs each. One figure is newer (*): Cascade-3's new document of about 8,500&nbsp;tokens was measured on 27 December with the engine of 1.3.2, the mean of four starts (1.43&nbsp;s; 1.3.0 took 1.9&nbsp;s).</p>
         <p>The edited files have about 200 lines and get three edits. The new document has about 8,500&nbsp;tokens. "GPU memory" is what a model needs; the two Qwen4 also keep a lookup table in memory that is free, up to 10.7&nbsp;GiB, and Mistral&nbsp;5 uses up to 34.9&nbsp;GiB while it writes.</p>
       </div>
       <div>
@@ -335,7 +335,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
   <div class="wrap">
     <div class="head">
       <h2>Choosing a model</h2>
-      <p>Start with Qwen4-35B-A3B. You can install several and add more later: one is loaded at a time, and a request loads the model it names in 6 to 11&nbsp;s, Mistral&nbsp;5 in about 17&nbsp;s (measured with 1.3.1).</p>
+      <p>Start with Qwen4-35B-A3B. You can install several and add more later: one is loaded at a time, and a request loads the model it names in 6 to 11&nbsp;s, Mistral&nbsp;5 in about 17&nbsp;s (measured on the unpublished 1.3.1 build).</p>
     </div>
     <ul class="models">
       <li>
@@ -396,7 +396,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
         <p>What the model has read of a conversation is kept on the GPU, in RAM and on disk. A follow-up question in the same chat starts at once, because only the question is new. A new chat about the same document usually goes on from a point near its end. A text of 193,475&nbsp;tokens, made of copies of one document, takes Qwen4 29.2&nbsp;s, once.</p>
         <figure class="how__figure">
           <dl class="times" style="--max:10.0">
-            <div style="--v:10.0"><dt>A 70,415-token document</dt><dd>10.0&nbsp;s</dd></div>
+            <div style="--v:10.0"><dt>A 70,415-token prompt (repeated text)</dt><dd>10.0&nbsp;s</dd></div>
             <div style="--v:0.11"><dt>The next question about it</dt><dd>0.11&nbsp;s</dd></div>
           </dl>
           <figcaption>Qwen4, time until the answer starts. The long text is made of copies of one document; a new document of about 71,000&nbsp;tokens took 10.3&nbsp;s.</figcaption>
@@ -607,7 +607,7 @@ for part in answer:
       <!-- known-issues-top:start -->
 <ul class="ki-top">
   <li><a href="known-issues/#memory-limit">Emerald can still stop when Windows runs out of RAM plus page file</a><p>Windows counts GPU memory against RAM plus page file. It is built that way. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load. While Emerald runs, a refusal usually costs only the one save, picture, video or long prompt that needed the memory, and the other replies go on. A refusal inside a reply&#x27;s own work still ends the engine. The engine is then started again, and all running replies are lost. We tested this with small test programs that Windows refused memory, not with a laptop that had really run out.</p></li>
-  <li><a href="known-issues/#video-holds-others">While Emerald reads a video or many pictures, the other replies stand still</a><p>Before the model can read them, pictures and videos are converted, and nothing else runs meanwhile. A clip of one minute took 28 seconds with Muse. 44 scanned pages took 32 seconds with Qwen4, 82 with Mistral 5 and 88 with Muse. Since 1.3.1 a request with more than about 57 such pages is read in groups, and other requests get their turn between two groups; a group can take about two minutes. A new request hears nothing in that time. We read in the code that a request also hears nothing while it waits for a model that is being loaded. A program that gives up after 30 or 60 seconds of silence then ends its request.</p></li>
+  <li><a href="known-issues/#video-holds-others">While Emerald reads a video or many pictures, the other replies stand still</a><p>Before the model can read them, pictures and videos are converted, and nothing else runs meanwhile. A clip of one minute took 28.5 seconds with Muse. 44 scanned pages took 32 seconds with Qwen4, 82 with Mistral 5 and 88 with Muse. Since 1.3.2 a request with more than about 57 such pages is read in groups, and other requests get their turn between two groups; a group can take about two minutes. A new request hears nothing in that time. We read in the code that a request also hears nothing while it waits for a model that is being loaded. A program that gives up after 30 or 60 seconds of silence then ends its request.</p></li>
   <li><a href="known-issues/#thinking-temperature"><code>thinking_temperature</code> also reaches the first words of the answer</a><p>This setting gives the thinking a temperature of its own. The change to the answer&#x27;s temperature comes some words late. A one-line answer of Mistral 5 was the same for six seeds at an answer temperature of 2.5, because all of it still had the temperature of the thinking.</p></li>
   <li><a href="known-issues/#muse-tool-results">Muse can take the result of one tool for that of another</a><p>The results are matched to the calls by their order. A result that comes after a missing one gets the wrong tool&#x27;s name. In our test, without the model, the time of day arrived as the result of the mail tool.</p></li>
 </ul>
@@ -618,8 +618,8 @@ for part in answer:
       <h2>Tests of 1.3.2</h2>
       <p>All on the laptop of the measurements.</p>
       <ul class="tests">
-        <li><b>Same text as 1.3.1.</b> 13 requests on each of the five models, at temperature 0 and with fixed seeds: all 65 replies are the same. So are all 580 replies to requests with tools.</li>
-        <li><b>The programs and the installer.</b> 3,776 tests of the server, 1,048 of the tools, 482 C++ tests and 1,222 checks of the installer passed.</li>
+        <li><b>Same text as 1.3.0 and internal 1.3.1.</b> 13 requests on each of the five models, at temperature 0 and with fixed seeds: all 65 replies are unchanged. Against the unpublished 1.3.1 build, all 580 replies to requests with tools (564 right, every call valid) are word for word the same.</li>
+        <li><b>The programs and the installer.</b> 3,776 tests of the server (65 skipped), 1,048 of the tools (8 skipped), 482 C++ tests (22 skipped; one, <code>ple_loan_test</code>, passed only when repeated alone) and 1,222 checks of the installer passed, none failed. Skipped tests are Linux- or x86-only, need a second GPU or extra Windows privileges, or need optional packages not shipped with Emerald.</li>
         <li><b>Four at once (tested with 1.3.0).</b> At temperature&nbsp;0, four requests gave the text each gives alone, on all five models, also while other programs kept the CPU busy.</li>
         <li><b>Long documents (tested with 1.3.0).</b> Three conversations of 193,000&nbsp;tokens answered together with Qwen4 in 5.5&nbsp;s. With the 1M setting it read 949,417&nbsp;tokens in 194&nbsp;s. These long texts are copies of one document.</li>
       </ul>
