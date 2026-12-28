@@ -434,7 +434,7 @@ if ($served.Count -eq 0) {
 }
 $modelsPrefix = $modelsDir.TrimEnd('\') + '\'
 $modelsPlaceNow = Get-ModelsPlace
-$modelsPlaceAway = $modelsPlaceNow -ine $modelsDir -and $modelsPlaceNow -ine (Join-Path (Get-RealFolder $root) "models") -and -not [IO.Directory]::Exists($modelsPlaceNow)
+$modelsPlaceAway = $modelsPlaceNow -ine $modelsDir -and $modelsPlaceNow -ine (Join-Path (Get-RealFolder $root) "models") -and -not [IO.Directory]::Exists($modelsPlaceNow) -and -not (Test-NewModelsPlace)
 if (-not $firstRun) {      # the download's own config names a Qwen4 that nobody has installed yet
     foreach ($l in $lost) {
         if ($l.Later -or ($l.Model -ne $null -and (Get-Served $l.Model) -ne $null)) { continue }

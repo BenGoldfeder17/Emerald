@@ -71,6 +71,8 @@ function Write-PacksAway {
 }
 # What makes every pack fail in the models' place, whatever is free there: a link that leads nowhere now, or a format whose
 # files end at 4 GB. Says so and returns $true.
+# In an update into a new folder, and beside the download's own preset, no model of basalt_config.json was ever in this models\.
+function Test-NewModelsPlace { return (-not (Test-Path -LiteralPath $generatedPath) -and ($tookOld -or $firstRun)) }
 $script:makeModelsPlace = ""
 function Test-NoPlace($Plan) {
     $script:makeModelsPlace = ""
@@ -81,7 +83,7 @@ function Test-NoPlace($Plan) {
     $realOwn = Join-Path (Get-RealFolder $root) "models"
     if ($needPlace -and $place -ine $modelsDir -and $place -ine $realOwn -and -not [IO.Directory]::Exists($place)) {
         # mklink also works before the folder is made. In an installed Emerald the models were in it: then a drive is away.
-        $drive = [IO.Directory]::Exists([IO.Path]::GetPathRoot($place)); $new = $drive -and -not (Test-Path -LiteralPath $generatedPath) -and -not $lostInModels
+        $drive = [IO.Directory]::Exists([IO.Path]::GetPathRoot($place)); $new = $drive -and -not (Test-Path -LiteralPath $generatedPath) -and (-not $lostInModels -or (Test-NewModelsPlace))
         if ($new -and $DryRun) { Say-Dry "make the folder $place, where models\ leads" }
         elseif ($new) { $script:makeModelsPlace = $place }
         else {

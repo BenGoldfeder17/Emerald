@@ -608,3 +608,34 @@ Scenario "fix-valid-numbers-updated" {
     Install ((& $takeOld) + @("-Models", "muse", "-NonInteractive"))
     Check "that comes with its model, and the port is not named again" ($code -eq 0 -and $text -match "not a number that can be used in the old basalt_config\.json: idle-unload of Muse-Glimmer-1\.5-30B \([^)]+\)\s*\n" -and (Test-ServerReads))
 }
+
+# ---- an update into a new folder whose models\ leads to a folder that nobody has made yet
+Scenario "fix-update-makes-models-folder" {
+    New-OldEmerald
+    $to = Join-Path $Work "Models of the new one"; $m = Join-Path $script:root "models"
+    foreach ($d in $to, $m) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+    & cmd.exe /c "mklink /J `"$m`" `"$to`"" | Out-Null
+    try {
+        Install ((& $takeOld) + @("-Models", "qwen4", "-NonInteractive", "-DryRun"))
+        Check "a dry run says that it would make it, and names the model that stays behind" ($code -eq 0 -and (Get-Step 1) -match "would: make the folder [^\n]*Models of the new one" -and $text -match "Muse-Glimmer-1\.5-30B is served in [^\n]*Emerald before and not here" -and -not [IO.Directory]::Exists($to))
+        Install ((& $takeOld) + "-NonInteractive")
+        Check "the update makes it, and takes the settings and the models" ($code -eq 0 -and (Get-Step 1) -match "made the folder [^\n]*Models of the new one" -and (Test-OldSettings) -and (Test-Path -LiteralPath (Join-Path $to $names["muse"])))
+        Remove-Item -LiteralPath $to -Recurse -Force; $cfg = [IO.File]::ReadAllText((& $cfgFile))
+        Install ((& $takeOld) + "-NonInteractive")
+        Check "once installed, a folder that is gone stops it" ($code -eq 1 -and (Get-Step 1) -match "\[FAIL\] models\\ is a link to [^\n]*which is not there now" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $cfg -and -not [IO.Directory]::Exists($to))
+    } finally { & cmd.exe /c "rmdir `"$m`"" }
+    Reset-Tree; Copy-Shipped
+    & cmd.exe /c "mklink /J `"$m`" `"$to`"" | Out-Null
+    try {
+        Install (@("-Models", "muse", "-NoDeskDive") + $link)
+        Check "a first installation beside the preset makes it too" ($code -eq 0 -and (Get-Step 1) -match "made the folder [^\n]*Models of the new one" -and (Get-Aliases) -eq $alias["muse"])
+    } finally { & cmd.exe /c "rmdir `"$m`"" }
+    Reset-Tree
+    Use-OtherDrive {
+        param($d)
+        & subst.exe $d /D
+        Install ((& $takeOld) + "-NonInteractive")
+        Check "a drive that is unplugged stops the update, and nothing is written" ($code -eq 1 -and (Get-Step 1) -match "\[FAIL\] models\\ is a link to $([regex]::Escape($d))\\, which is not there now" -and -not (Test-Path -LiteralPath (& $cfgFile)) -and -not (Get-Toml))
+        [IO.Directory]::Delete((Join-Path $script:root "models"))
+    }
+}
