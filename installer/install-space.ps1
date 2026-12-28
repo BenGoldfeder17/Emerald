@@ -71,8 +71,11 @@ function Write-PacksAway {
 }
 # What makes every pack fail in the models' place, whatever is free there: a link that leads nowhere now, or a format whose
 # files end at 4 GB. Says so and returns $true.
-# In an update into a new folder, and beside the download's own preset, no model of basalt_config.json was ever in this models\.
-function Test-NewModelsPlace { return (-not (Test-Path -LiteralPath $generatedPath) -and ($tookOld -or $firstRun)) }
+# In an update into a new folder, beside the download's own preset, and with a file put here by hand before the first run, no model of
+# basalt_config.json was ever in this models\. An unplugged drive is none of these: nothing can be made there.
+function Test-NewModelsPlace {
+    return (-not (Test-Path -LiteralPath $generatedPath) -and ($tookOld -or $firstRun -or -not (Test-Path -LiteralPath $script:StateFile)) -and [IO.Directory]::Exists([IO.Path]::GetPathRoot((Get-ModelsPlace))))
+}
 $script:makeModelsPlace = ""
 function Test-NoPlace($Plan) {
     $script:makeModelsPlace = ""

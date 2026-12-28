@@ -639,6 +639,30 @@ Scenario "fix-update-makes-models-folder" {
         [IO.Directory]::Delete((Join-Path $script:root "models"))
     }
 }
+Scenario "fix-copied-file-makes-models-folder" {      # basalt_config.json was put here by hand, as INSTALL.txt says for 1.0.0 and 1.1.0
+    New-OldEmerald; Remove-Item -LiteralPath (Join-Path $oldDir ".emerald") -Recurse -Force
+    $to = Join-Path $Work "Models of the new one"; $m = Join-Path $script:root "models"
+    foreach ($case in "the old file", "the old file, changed", "the preset with a port of one's own") {
+        Reset-Tree
+        foreach ($d in $to, $m) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+        & cmd.exe /c "mklink /J `"$m`" `"$to`"" | Out-Null
+        try {
+            if ($case -like "the preset*") { Copy-Shipped } else { Copy-Item -LiteralPath (Join-Path $oldDir "basalt_config.json") -Destination (& $cfgFile) }
+            if ($case -ne "the old file") { Edit-Cfg { param($c) $c.server.port = 8111 } }
+            Install ((& $takeOld) + @("-Models", "qwen4,muse", "-NonInteractive"))
+            Check "${case}: the folder is made, and the settings stay" ($code -eq 0 -and (Get-Step 1) -match "made the folder [^\n]*Models of the new one" -and (Get-Cfg).server.port -eq $(if ($case -eq "the old file") { 8099 } else { 8111 }) -and (Test-Path -LiteralPath (Join-Path $to $names["muse"])))
+        } finally { & cmd.exe /c "rmdir `"$m`"" }
+    }
+    Reset-Tree
+    Use-OtherDrive {
+        param($d)
+        Copy-Item -LiteralPath (Join-Path $oldDir "basalt_config.json") -Destination (& $cfgFile); $cfg = [IO.File]::ReadAllText((& $cfgFile))
+        & subst.exe $d /D
+        Install @("-SkipModel", "-NonInteractive")
+        Check "a drive that is unplugged still stops it, and no entry is said to go" ($code -eq 1 -and (Get-Step 1) -match "\[FAIL\] models\\ is a link to $([regex]::Escape($d))\\, which is not there now" -and $text -notmatch "taken out" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $cfg)
+        [IO.Directory]::Delete((Join-Path $script:root "models"))
+    }
+}
 
 # ---- what an update leaves behind is said
 Scenario "fix-old-without-program" {
