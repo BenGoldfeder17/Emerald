@@ -4,16 +4,9 @@ name: Sync benchmarks from Discussions
 # (tools/sync_benchmarks.py), and commits them when they changed. A discussion's text reaches the tables only through
 # that tool's cell sanitizer; nothing from the event is passed to a shell.
 #
-# Hiding a reply takes its line out of the tables, but GitHub sends no event for it: start this workflow by hand (Actions,
-# "Sync benchmarks from Discussions", Run workflow), delete the reply instead, or wait for the daily run. GitHub switches the
-# daily run off after 60 days without activity in the repository; the Actions page then has a button to switch it on again.
+# Run manually by a maintainer (Actions -> "Sync benchmarks from Discussions" -> Run workflow) after reviewing new posts
+# or hiding replies so unmoderated posts are never pushed to main automatically.
 on:
-  discussion:
-    types: [created, edited, deleted, transferred, labeled, unlabeled, category_changed]
-  discussion_comment:   # a reply that holds a community row has a line of its own
-    types: [created, edited, deleted]
-  schedule:   # once a day, for replies that were hidden
-    - cron: "23 5 * * *"
   workflow_dispatch:
 
 concurrency:

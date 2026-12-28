@@ -295,12 +295,80 @@ class SyncBenchmarksTests(unittest.TestCase):
         self.assertEqual(row["date"], "2026-12-20")
         self.assertIn("100", row["results"])
 
-        # Escaped-bracket protocol-relative links/images and emails are stripped.
+        # Escaped-bracket protocol-relative links/images, emails, and GFM auto-reference links are stripped.
         s = sb.sanitize_cell(r"![x\]y](//evil.example/a.png) [click\]here](//evil.example/phish) someone@evil.example 120 conv", max_len=180)
         self.assertNotIn("evil.example", s)
         self.assertNotIn("@", s)
         self.assertNotIn("](", s)
         self.assertIn("120 conv", s)
+
+    def test_strips_gfm_autoreference_links_without_breaking_model_names(self) -> None:
+        for raw in (
+            "attacker-org/phish-repo#1 150 conv",
+            "attacker-org/phish-repo`#1 150 conv",
+            "#123 150 conv",
+            "GH-42 150 conv",
+            "G`H-42 150 conv",
+            "owner/repo@abcdef1 150 conv",
+            "@attacker 150 conv",
+            "ht#tps://evil.example/x 150 conv",
+            "foo#bar 150 conv",
+        ):
+            with self.subTest(raw):
+                cleaned = sb.sanitize_cell(raw, max_len=180)
+                self.assertNotIn("#", cleaned)
+                self.assertNotIn("@", cleaned)
+                self.assertNotIn("phish-repo", cleaned)
+                self.assertNotIn("evil.example", cleaned)
+                self.assertNotIn("GH-42", cleaned)
+                self.assertIn("150 conv", cleaned)
+        # Legitimate Hugging Face repo paths and model/hardware strings survive intact.
+        self.assertEqual(sb.sanitize_cell("jesdga/Qwen4-35B-A3B-Basalt NVFP4", max_len=180), "jesdga/Qwen4-35B-A3B-Basalt NVFP4")
+        self.assertEqual(sb.sanitize_cell("ASUS ProArt P16, RTX Spark N1X, 128 GB (96 GB GPU share)", max_len=180),
+                         "ASUS ProArt P16, RTX Spark N1X, 128 GB (96 GB GPU share)")
+
+    def test_shorten_and_combine_handle_entity_expansion_and_small_caps(self) -> None:
+        # Clamping max_len >= 1 prevents negative slicing or IndexError.
+        for bad_cap in (0, -1, -39):
+            with self.subTest(bad_cap=bad_cap):
+                self.assertEqual(sb.shorten("Qwen4-35B-A3B", bad_cap), "…")
+                self.assertEqual(sb.shorten("", bad_cap), "")
+        self.assertEqual(sb.shorten("Qwen4", 1), "…")
+        self.assertEqual(sb.shorten("Q", 1), "Q")
+
+        # Entity-heavy build strings (& -> &amp; is 5x longer) must not produce negative model_cap or crash.
+        for hostile_build in ("&" * 20, "<" * 20, ">" * 20, "|" * 20, "a&b&c&d&e&f&g&h&i&j&k"):
+            with self.subTest(hostile_build=hostile_build):
+                combined = sb.combine_model_and_build("Qwen4-35B-A3B-NVFP4", hostile_build)
+                self.assertTrue(combined.startswith("Qwen4-35B-A3B-NVFP4 ("), combined)
+                self.assertTrue(combined.endswith(")"), combined)
+                self.assertNotIn("&am…", combined)
+                self.assertNotIn("&amp…", combined)
+
+        # Very long model with entity-heavy build still truncates cleanly without crashing.
+        long_combined = sb.combine_model_and_build("Qwen4 " + "NVFP4-long-name " * 8, "&" * 20)
+        self.assertIn("…", long_combined)
+        self.assertTrue(long_combined.endswith(")"), long_combined)
+
+    def test_typed_results_always_require_speed_metric_without_table(self) -> None:
+        for spam in ("Buy crypto 1", "143 / 304 / 102", "[140 tok/s](https://evil.example) Buy crypto 1", "version 1.3.2 is great"):
+            with self.subTest(spam=spam):
+                node = {
+                    "number": 101,
+                    "title": "Spam",
+                    "url": "https://github.com/BenGoldfeder17/Emerald/discussions/101",
+                    "createdAt": "2026-12-20T00:00:00Z",
+                    "body": (
+                        "### Hardware & GPU share\n\nHP OmniBook X 14\n\n"
+                        "### Emerald build\n\n1.3.2\n\n"
+                        "### Model & pack\n\nQwen4-35B-A3B\n\n"
+                        f"### Headline results\n\n{spam}"
+                    ),
+                    "author": {"login": "mallory", "url": "https://github.com/mallory"},
+                    "category": {"slug": "benchmarks", "name": "Benchmarks"},
+                    "labels": {"nodes": []},
+                }
+                self.assertIsNone(opening_row(node))
 
 
 if __name__ == "__main__":

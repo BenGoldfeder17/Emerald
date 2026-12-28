@@ -146,7 +146,9 @@ class PastedTable(unittest.TestCase):
             with self.subTest(figures):
                 shown = sb.sanitize_cell(sb.strip_trailing_unit(figures))
                 self.assertEqual(self.cells(BENCH_TABLE, FORM.replace(typed, figures)), [shown])
-        self.assertEqual(self.cells("", FORM.replace(typed, "143 / 304 / 102")), ["143 / 304 / 102"])   # without a table the typed figures are all there is
+        self.assertEqual(self.cells("", FORM.replace(typed, "143 / 304 / 102 tok/s")), ["143 / 304 / 102"])   # with a speed unit, typed figures count without a table
+        self.assertEqual(self.cells("", FORM.replace(typed, "143 / 304 / 102")), [])                           # bare numbers without a speed word or table are rejected
+        self.assertEqual(self.cells("", FORM.replace(typed, "Buy crypto 1")), [])                              # spam with a digit is rejected without a table too
 
     def test_repetitions_and_other_lengths_are_read(self) -> None:
         table = ("| test | t/s |\n|---|---:|\n| pp65536 | 1880 \u00b1 12 |\n| pp3000 | 1500 |\n| pp16384 | 1901 \u00b1 9 |\n| tg conv | 51 \u00b1 1 |\n"
@@ -371,6 +373,56 @@ class CopiedRows(unittest.TestCase):
         self.assertEqual(self.authors(comment(1, fenced(self.HONEST), "bob"), again), ["bob"])
         self.assertEqual(self.authors(comment(1, fenced(self.HONEST)), body=fenced(self.HONEST), lastEditedAt="2026-12-21T00:00:00Z"), [])
 
+    def test_a_copy_in_another_discussion_gets_no_line(self) -> None:
+        # Bob posts an honest row in discussion #6 (both opening-post and reply variants); Mallory copies it into discussion #99
+        # either as an opening post or as a reply. Global held_since blocks both cross-discussion spoofs.
+        honest_a = community_row(decode_conv_tps=171.0, date="2026-12-14")
+        honest_b = community_row(decode_conv_tps=172.0, date="2026-12-14")
+        orig = discussion(
+            fenced(honest_a),
+            (comment(1, fenced(honest_b), "carol", createdAt="2026-12-14T13:00:00Z"),),
+            number=6,
+            author={"login": "bob"},
+            createdAt="2026-12-14T12:00:00Z",
+        )
+        spoof_open = discussion(
+            fenced(honest_a),
+            (comment(2, fenced(honest_b), "mallory", createdAt="2026-12-20T01:00:00Z"),),
+            number=99,
+            author={"login": "mallory"},
+            createdAt="2026-12-20T00:00:00Z",
+        )
+        spoof_reply = discussion(
+            "Other thread",
+            (comment(3, fenced(honest_a), "mallory", createdAt="2026-12-20T02:00:00Z"),),
+            number=100,
+            author={"login": "dave"},
+            createdAt="2026-12-19T00:00:00Z",
+        )
+        _, table, _, _ = sync([orig, spoof_open, spoof_reply])
+        joined = "\n".join(table)
+        self.assertIn("[@bob]", joined)
+        self.assertIn("[@carol]", joined)
+        self.assertNotIn("[@mallory]", joined)
+
+    def test_an_edited_older_discussion_cannot_steal_another_discussions_row(self) -> None:
+        honest = community_row(decode_conv_tps=173.0, date="2026-12-14")
+        edited_old = discussion(
+            fenced(honest),
+            number=5,
+            author={"login": "mallory"},
+            createdAt="2026-12-01T00:00:00Z",
+            lastEditedAt="2026-12-20T00:00:00Z",
+        )
+        orig = discussion(
+            fenced(honest),
+            number=6,
+            author={"login": "bob"},
+            createdAt="2026-12-14T12:00:00Z",
+        )
+        _, table, _, _ = sync([edited_old, orig])
+        self.assertIn("[@bob]", "\n".join(table))
+
 
 class Replies(unittest.TestCase):
     def test_a_reply_with_a_row_gets_a_line_of_its_own(self) -> None:
@@ -411,8 +463,11 @@ class Replies(unittest.TestCase):
             self.assertEqual("isMinimized" in query, query != sb.DISCUSSIONS_QUERY)
             self.assertEqual(query.count("{"), query.count("}"))
         workflow = (ROOT / ".github/workflows/sync-benchmarks.yml").read_text(encoding="utf-8")
-        self.assertIn("discussion_comment:", workflow)
-        self.assertRegex(workflow, r"(?m)^  schedule:.*\n    - cron: \"\d+ \d+ \* \* \*\"")   # hiding a reply sends no event
+        # Manual dispatch only: unmoderated discussion/comment/schedule triggers must not auto-push to main.
+        self.assertRegex(workflow, r"(?m)^on:\n  workflow_dispatch:\s*$")
+        self.assertNotIn("discussion_comment:", workflow)
+        self.assertNotRegex(workflow, r"(?m)^  discussion:")
+        self.assertNotRegex(workflow, r"(?m)^  schedule:")
         self.assertRegex(workflow, r"(?m)^permissions:\n  contents: write\n  discussions: read\n\n")
         for action in re.findall(r"uses: *(\S+)", workflow):
             self.assertRegex(action, r"@[0-9a-f]{40}$")
