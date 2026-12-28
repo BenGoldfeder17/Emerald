@@ -55,3 +55,30 @@ Scenario "w140-link-after-runtime-alone" {
         Check "the port stays" ((Get-Cfg).server.port -eq 8123)
     } finally { & cmd.exe /c "rmdir `"$m`"" }
 }
+# The same record, but packs and entries put there by hand: they were in that folder, so it is away and not new.
+Scenario "w140-link-own-models-by-hand" {
+    $to = Join-Path $Work "Own packs"; $away = "$to away"; $m = Join-Path $script:root "models"
+    foreach ($d in $to, $away, $m) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+    New-Item -ItemType Directory -Force $to | Out-Null
+    Install @("-SkipModel", "-NonInteractive")
+    & cmd.exe /c "mklink /J `"$m`" `"$to`"" | Out-Null
+    try {
+        foreach ($k in "qwen4", "muse") { Copy-Item -LiteralPath (Join-Path $packs $names[$k]) -Destination $to; Copy-ToHub $k }
+        $own = [ordered]@{ model = "models/$($names['qwen4'])"; alias = "mine"; temperature = 0.3 }; $second = [ordered]@{ model = "models/$($names['muse'])"; alias = "mine too" }
+        Rename-Item -LiteralPath $to -NewName (Split-Path -Leaf $away)
+        foreach ($case in @(@("one entry", @($own)), @("two entries", @($own, $second)), @("the least one can write", @([ordered]@{ model = $own.model })))) {
+            [IO.File]::WriteAllText((& $cfgFile), ([ordered]@{ version = 2; models = $case[1]; engine = [ordered]@{}; server = [ordered]@{ port = 8123 } } | ConvertTo-Json -Depth 8))
+            $cfg = [IO.File]::ReadAllText((& $cfgFile))
+            foreach ($run in (@("-Models", "muse", "-NoDeskDive") + $link), @("-NonInteractive")) {
+                Install $run
+                Check "$($case[0]) by hand, $($run[0]): it stops, the file stays, nothing is made or fetched" ($code -eq 1 -and (Get-Step 1) -match "\[FAIL\] models\\ is a link to [^\n]*which is not there now" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $cfg -and -not [IO.Directory]::Exists($to) -and (Get-Requests) -eq "")
+            }
+        }
+        Copy-Shipped; Edit-Cfg { param($c) $c.server.port = 8123; $c.models[0].PSObject.Properties.Remove("idle-unload") }
+        Install (@("-Models", "muse", "-NoDeskDive", "-DryRun") + $link)
+        Check "the preset of 1.2.0 with a port of one's own names nobody's packs: the folder would be made" ($code -eq 0 -and (Get-Step 1) -match "would: make the folder [^\n]*Own packs")
+        Edit-Cfg { param($c) $c.models = @($c.models) + [pscustomobject]@{ model = (Join-Path $away $names["muse"]); alias = "elsewhere" } }
+        Install (@("-Models", "muse", "-NoDeskDive", "-DryRun") + $link)
+        Check "nor does an entry for a pack in another folder" ($code -eq 0 -and (Get-Step 1) -match "would: make the folder [^\n]*Own packs")
+    } finally { & cmd.exe /c "rmdir `"$m`""; if (Test-Path -LiteralPath $away) { Remove-Item -LiteralPath $away -Recurse -Force } }
+}

@@ -1,7 +1,7 @@
 # install-space.ps1 - whether the drives have room for what step 1 of install.ps1 plans, and a copy that was not planned.
 # models\ can be a link to another drive: the program then needs its room on this folder's drive, and the packs, the
 # Cascade-3 checkpoint, the table copies and the helper model on that one. Dot-sourced after install-onedrive.ps1; ASCII
-# only, Windows PowerShell 5.1. It reads install.ps1's variables $root and $modelsDir, and sets $script:fatal.
+# only, Windows PowerShell 5.1. It reads install.ps1's variables $root, $modelsDir, $cfgPath, $shippedCfg and $state, and sets $script:fatal.
 
 # "C:" of a path.
 function Get-DriveName([string]$Path) { return [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)).TrimEnd('\') }
@@ -69,12 +69,27 @@ function Write-PacksAway {
     $other = Get-EmeraldAround $script:packsAway
     if ($other) { Write-Host "       They then stay in the folder of that Emerald, so do not delete $other after it. INSTALL.txt says how to move them out." }
 }
+# Whether basalt_config.json names at most the Qwen4 of the download's own preset in models\ (1.2.0's had no "idle-unload").
+function Test-OnlyPresetNamed {
+    if (-not (Test-Path -LiteralPath $cfgPath)) { return $true }
+    $text = { param($e) $o = [ordered]@{}; foreach ($k in $e.Keys) { if ($k -ne "idle-unload") { $o[$k] = $e[$k] } }; ConvertTo-PlainJson $o }
+    try {
+        $shipped = Read-Config $shippedCfg; $now = Read-Config $cfgPath
+        $preset = & $text $shipped["models"][0]
+        foreach ($e in $now["models"]) {
+            if ($e["model"] -and -not (Resolve-ModelPath ([string]$e["model"])).StartsWith($modelsDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ((& $text $e) -cne $preset) { return $false }
+        }
+        return $true
+    } catch { return $false }      # not to be read: nobody knows
+}
 # What makes every pack fail in the models' place, whatever is free there: a link that leads nowhere now, or a format whose
 # files end at 4 GB. Says so and returns $true.
 # In an update into a new folder, beside the download's own preset, and with a file put here by hand before the first run, no model of
-# basalt_config.json was ever in this models\; nor after runs that installed the runtime alone. An unplugged drive is none of these: nothing can be made there.
+# basalt_config.json was ever in this models\; nor after runs that installed the runtime alone, unless an entry written by hand says that
+# somebody put packs there. An unplugged drive is none of these: nothing can be made there.
 function Test-NewModelsPlace {
-    return (-not (Test-Path -LiteralPath $generatedPath) -and ($tookOld -or $firstRun -or -not (Test-Path -LiteralPath $script:StateFile) -or @($state.models).Count -eq 0) -and [IO.Directory]::Exists([IO.Path]::GetPathRoot((Get-ModelsPlace))))
+    return (-not (Test-Path -LiteralPath $generatedPath) -and ($tookOld -or $firstRun -or -not (Test-Path -LiteralPath $script:StateFile) -or (@($state.models).Count -eq 0 -and (Test-OnlyPresetNamed))) -and [IO.Directory]::Exists([IO.Path]::GetPathRoot((Get-ModelsPlace))))
 }
 $script:makeModelsPlace = ""
 function Test-NoPlace($Plan) {
