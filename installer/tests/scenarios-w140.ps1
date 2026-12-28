@@ -40,6 +40,13 @@ Scenario "w140-advanced-time-taken-out" {
     Check "a time taken out by hand is named as never, and stays out" ($code -eq 0 -and (Test-Taken "262k" "yes" "0") -and $null -eq (Get-Entry "qwen4").'idle-unload')
 }
 
+Scenario "w140-advanced-gpu-number" {
+    Install (@("-Models", "qwen4") + $link)
+    Edit-Cfg { param($c) $c.models[0].vision = 0 }
+    Install @("-Source", $packs, "-Link") (@("1", "n", "y") + $unclear)
+    Check "image input on a GPU given by its number, 0, is on" ($code -eq 0 -and (Test-Taken "262k" "yes" "30") -and (Get-Entry "qwen4").vision -eq 0 -and (Test-ServerReads))
+}
+
 # ---- the runtime alone first, then models\ made a link to a folder nobody has made: the folder is made, as before
 Scenario "w140-link-after-runtime-alone" {
     $to = Join-Path $Work "Emerald models later"; $m = Join-Path $script:root "models"

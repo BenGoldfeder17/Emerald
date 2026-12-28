@@ -96,6 +96,9 @@ function Get-LeftContext($Item) {
     return "$n"
 }
 
+# Whether Enter leaves a model with image input: "dynamic", "cpu" or the number of a GPU, 0 too, which PowerShell takes for false.
+function Test-LeftSees($Item) { $v = Get-LeftSetting $Item "vision"; return ($v -ne $null -and "$v".Trim() -notin "", "off", "False") }
+
 # "Advanced settings": context size, image input, cache size. Enter leaves what there is.
 function Read-AdvancedSettings {
     $long = @($targets | Where-Object { $script:LongContext.ContainsKey($_.Model.Key) })
@@ -111,7 +114,7 @@ function Read-AdvancedSettings {
     }
     foreach ($s in $targets) {
         if (-not $s.Model.VisionCost -or $s -eq $deskDiveItem) { continue }
-        $v = Get-LeftSetting $s "vision"; $sees = [bool]$v -and "$v" -ne "off"
+        $sees = Test-LeftSees $s
         $yn = if ($sees) { "[Y/n]" } else { "[y/N]" }
         $a = Read-Answer "Image input for $(Get-ServedName $s) (takes $($s.Model.VisionCost))? $yn" { param($t) ConvertTo-YesNo $t } $script:YesNoHint $(if ($sees) { "yes" } else { "no" })
         if ($a -ne $null) { $askedVision[$s.Model.Key] = $a }
