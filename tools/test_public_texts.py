@@ -280,6 +280,6 @@ def test_the_steps_of_an_update_can_be_followed():
 
 def test_the_list_of_changed_replies_names_what_the_other_texts_name():
     entry = (ROOT / "docs/known-issues.md").read_text(encoding="utf-8").split('<a id="changed-replies">')[1].split("\n### ")[0]
-    new = entry.split("new in 1.3.2:")[1].split("If you come from 1.3.0")[0]
-    for change in ("Strict Open XML", "inputSchema", "Cascade-3", "Muse", "Qwen4"):
+    new = entry.split("new in 1.3.2")[1].split("The others came with 1.3.0")[0]
+    for change in ("Strict Open XML", "inputSchema", "Cascade-3", "Muse", "Qwen4", "transparent", "reasoning", "seed: -1"):
         assert change in new, change

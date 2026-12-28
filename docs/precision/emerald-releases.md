@@ -15,10 +15,10 @@ Every figure here was measured with the engine of the published archive on one R
 | Muse Glimmer 1.5 30B | chats, short set | 20,894 | 0.0511 | 93.32% | x1.070 |
 | Mistral 5 Nano | chats, short set | 26,133 | 0.0054 | 97.16% | x1.006 |
 
-1.3.1 changed nothing here: all 125,819 rows of the check, the abliterated model included, are those of 1.3.0, bit for bit (measured
+1.3.1 (not published on its own) changed nothing here: all 125,819 rows of the check, the abliterated model included, are those of 1.3.0, bit for bit (measured
 with its release candidate, whose engine is built from the same source).
 
-1.3.2 changed nothing here either: all 125,819 rows are those of 1.3.1, byte for byte. Cascade-3 is not in this check. Its two new
+1.3.2 changed nothing here either: all 125,819 rows are those of 1.3.0 and internal 1.3.1, byte for byte. Cascade-3 is not in this check. Its two new
 kernels were compared with the old ones instead: the same bits in every output of the tests, and the same text and probabilities in the
 replies about documents of up to 68,000 tokens.
 

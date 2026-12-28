@@ -233,8 +233,8 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       </div>
     </div>
 
-    <h3 class="since__head" id="since-131">What 1.3.1 repaired</h3>
-    <p class="since__lead">If you come from 1.3.0, these repairs are new to you as well.</p>
+    <h3 class="since__head" id="since-131">Included from 1.3.1 (not published on its own)</h3>
+    <p class="since__lead">1.3.1 was not published on its own, so every update from 1.3.0 includes these repairs and breaking changes.</p>
     <div class="notes repairs">
       <div>
         <h3>Chats go on</h3>
@@ -245,8 +245,8 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
         <p>When Windows or the GPU has no memory left, the running replies are lost <a class="link" href="known-issues/#memory-limit">in fewer cases</a>. When a model leaves out a tag of a tool call, stray lines end up in a written file <a class="link" href="known-issues/#tool-tags-in-files">in fewer cases</a>, and a broken call no longer ends in an empty reply.</p>
       </div>
       <div>
-        <h3>Your log stays private</h3>
-        <p>When you open Emerald to your network without an API key, other devices can no longer read the log, the last requests or the settings, or control the server, unless you allow the controls with the setting <code>network-control</code>. They can still <a class="link" href="known-issues/#open-network">use the models</a>.</p>
+        <h3>Breaking changes from 1.3.0</h3>
+        <p>Without an API key, <code>/api/logs</code>, <code>/api/monitor</code>, <code>/status</code> and the Logs, Requests and settings pages are locked to <code>localhost</code> (your network name or IP counts as another device), and remote server controls return <code>403</code> unless you set <code>"network-control": true</code> under <code>"server"</code>; <a class="link" href="known-issues/#open-network">using the models stays open</a>. <code>/v1/cache/clear</code> can now return <code>202</code> instead of <code>504</code>, <code>seed: -1</code> is now random, and Qwen4 renders transparent PNGs on white (white text on transparent is no longer readable).</p>
       </div>
     </div>
     <p class="after"><a class="link" href="known-issues/#changed-replies">Which replies change with an update</a></p>
@@ -335,7 +335,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
   <div class="wrap">
     <div class="head">
       <h2>Choosing a model</h2>
-      <p>Start with Qwen4-35B-A3B. You can install several and add more later: one is loaded at a time, and a request loads the model it names in 6 to 11&nbsp;s, Mistral&nbsp;5 in about 17&nbsp;s (measured with 1.3.1).</p>
+      <p>Start with Qwen4-35B-A3B. You can install several and add more later: one is loaded at a time, and a request loads the model it names in 6 to 11&nbsp;s, Mistral&nbsp;5 in about 17&nbsp;s (measured on the unpublished 1.3.1 build).</p>
     </div>
     <ul class="models">
       <li>
@@ -607,7 +607,7 @@ for part in answer:
       <!-- known-issues-top:start -->
 <ul class="ki-top">
   <li><a href="known-issues/#memory-limit">Emerald can still stop when Windows runs out of RAM plus page file</a><p>Windows counts GPU memory against RAM plus page file. It is built that way. When both are used up it refuses new memory, even while RAM still looks free. A model may then not load. While Emerald runs, a refusal usually costs only the one save, picture, video or long prompt that needed the memory, and the other replies go on. A refusal inside a reply&#x27;s own work still ends the engine. The engine is then started again, and all running replies are lost. We tested this with small test programs that Windows refused memory, not with a laptop that had really run out.</p></li>
-  <li><a href="known-issues/#video-holds-others">While Emerald reads a video or many pictures, the other replies stand still</a><p>Before the model can read them, pictures and videos are converted, and nothing else runs meanwhile. A clip of one minute took 28 seconds with Muse. 44 scanned pages took 32 seconds with Qwen4, 82 with Mistral 5 and 88 with Muse. Since 1.3.1 a request with more than about 57 such pages is read in groups, and other requests get their turn between two groups; a group can take about two minutes. A new request hears nothing in that time. We read in the code that a request also hears nothing while it waits for a model that is being loaded. A program that gives up after 30 or 60 seconds of silence then ends its request.</p></li>
+  <li><a href="known-issues/#video-holds-others">While Emerald reads a video or many pictures, the other replies stand still</a><p>Before the model can read them, pictures and videos are converted, and nothing else runs meanwhile. A clip of one minute took 28 seconds with Muse. 44 scanned pages took 32 seconds with Qwen4, 82 with Mistral 5 and 88 with Muse. Since 1.3.2 a request with more than about 57 such pages is read in groups, and other requests get their turn between two groups; a group can take about two minutes. A new request hears nothing in that time. We read in the code that a request also hears nothing while it waits for a model that is being loaded. A program that gives up after 30 or 60 seconds of silence then ends its request.</p></li>
   <li><a href="known-issues/#thinking-temperature"><code>thinking_temperature</code> also reaches the first words of the answer</a><p>This setting gives the thinking a temperature of its own. The change to the answer&#x27;s temperature comes some words late. A one-line answer of Mistral 5 was the same for six seeds at an answer temperature of 2.5, because all of it still had the temperature of the thinking.</p></li>
   <li><a href="known-issues/#muse-tool-results">Muse can take the result of one tool for that of another</a><p>The results are matched to the calls by their order. A result that comes after a missing one gets the wrong tool&#x27;s name. In our test, without the model, the time of day arrived as the result of the mail tool.</p></li>
 </ul>
@@ -618,7 +618,7 @@ for part in answer:
       <h2>Tests of 1.3.2</h2>
       <p>All on the laptop of the measurements.</p>
       <ul class="tests">
-        <li><b>Same text as 1.3.1.</b> 13 requests on each of the five models, at temperature 0 and with fixed seeds: all 65 replies are the same. So are all 580 replies to requests with tools.</li>
+        <li><b>Same text as 1.3.0 and internal 1.3.1.</b> 13 requests on each of the five models, at temperature 0 and with fixed seeds: all 65 replies are unchanged. Against the unpublished 1.3.1 build, all 580 replies to requests with tools (564 right, every call valid) are word for word the same.</li>
         <li><b>The programs and the installer.</b> 3,776 tests of the server, 1,048 of the tools, 482 C++ tests and 1,222 checks of the installer passed.</li>
         <li><b>Four at once (tested with 1.3.0).</b> At temperature&nbsp;0, four requests gave the text each gives alone, on all five models, also while other programs kept the CPU busy.</li>
         <li><b>Long documents (tested with 1.3.0).</b> Three conversations of 193,000&nbsp;tokens answered together with Qwen4 in 5.5&nbsp;s. With the 1M setting it read 949,417&nbsp;tokens in 194&nbsp;s. These long texts are copies of one document.</li>
