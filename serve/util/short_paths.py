@@ -35,7 +35,10 @@ def know(*words) -> None:
     for w in words:
         if isinstance(w, str) and _ROOTED.match(w):
             _folders.extend(f for f in (w.rstrip("\\/"), re.sub(r"[\\/]+[^\\/]*$", "", w)) if f and f not in _folders)
-    temp = tempfile.gettempdir()
+    try:
+        temp = tempfile.gettempdir()
+    except OSError:                             # no temp folder can be written (a full disk): the start goes on without it
+        temp = None
     roots = dict.fromkeys((HOME, *_TEMP_ROOTS, *([temp] if temp and _ROOTED.match(temp) else ()), *_folders))
     known = [rf"(?:{_pattern(f)})[\\/]+" for f in sorted(roots, key=len, reverse=True) if f.strip("\\/")]
     _home = re.compile(rf"(?<![\w\\/]){_pattern(HOME)}(?![\w\\/]|\.\w)" if HOME.strip("\\/~") else r"(?!)", re.IGNORECASE)

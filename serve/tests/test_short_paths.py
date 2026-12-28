@@ -69,6 +69,12 @@ class Short(unittest.TestCase):
                 short_paths.know()
                 self.check(("a/b ~ /", "a/b ~ /"), ("C:\\a\\b.basalt", "b.basalt"))
 
+    def test_no_temp_folder_can_be_written(self):
+        """A full disk or a blocked TEMP: the server names its models' folders all the same, and starts."""
+        with mock.patch("tempfile.gettempdir", side_effect=FileNotFoundError(2, "No usable temporary directory found")):
+            short_paths.know("D:/My Models/m.basalt")
+        self.check(("cannot open D:/My Models/m.basalt", "cannot open m.basalt"), ("/tmp/x.log is full", "x.log is full"))
+
     def test_what_is_no_path_stays(self):
         self.check(*((t, t) for t in (
             "the GPU is in use by another program: 512 MiB of VRAM free, the model needs 900 (min_free_vram_mib)",
