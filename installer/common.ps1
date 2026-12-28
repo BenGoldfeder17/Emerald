@@ -381,6 +381,8 @@ public static class EmeraldFile {
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern bool GetVolumePathNameW(string fileName, StringBuilder volPath, uint len);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool GetVolumeNameForVolumeMountPointW(string mountPoint, StringBuilder volName, uint len);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     static extern bool GetVolumeInformationW(string root, StringBuilder volName, uint volLen, out uint serial, out uint maxComp, out uint flags, StringBuilder fsName, uint fsLen);
 
     static Info GetInfo(string path) {
@@ -402,7 +404,12 @@ public static class EmeraldFile {
     }
     public static string VolumeRoot(string path) {
         var sb = new StringBuilder(1024);
-        return GetVolumePathNameW(path, sb, (uint) sb.Capacity) ? sb.ToString() : "";
+        if (!GetVolumePathNameW(path, sb, (uint) sb.Capacity)) return "";
+        string v = sb.ToString();
+        if (v.Length <= 3) return v;
+        var guid = new StringBuilder(128);
+        if (GetVolumeNameForVolumeMountPointW(v, guid, (uint) guid.Capacity)) return v;
+        return System.IO.Path.GetPathRoot(path) ?? "";
     }
     public static string DriveFormat(string root) {
         uint s, m, fl; var fs = new StringBuilder(64);
