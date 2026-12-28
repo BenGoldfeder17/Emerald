@@ -46,12 +46,13 @@ int main() {
         volatile uint32_t word = 0;
         word = 7;
         store_fence();
+        device_store_fence();
         const uint32_t seen = word;
         load_fence();
         static const char line[128] = {1};
         prefetch(line);
         prefetch(line + 64, false);
-        check(seen == 7 && line[0] == 1, "store_fence, load_fence and prefetch return");
+        check(seen == 7 && line[0] == 1, "store_fence, device_store_fence, load_fence and prefetch return");
     }
 
     check(f16_round(1.0f) == 1.0f && f16_round(-2.5f) == -2.5f && f16_round(0.0f) == 0.0f, "f16_round exact values");

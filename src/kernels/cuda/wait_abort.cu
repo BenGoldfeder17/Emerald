@@ -1,6 +1,7 @@
 // src/kernels/cuda/wait_abort.cu - see include/basalt/kernels/wait_abort.hpp.
 #include "basalt/kernels/wait_abort.hpp"
 #include "basalt/log.hpp"
+#include "basalt/platform/system.hpp"
 
 #include <cuda_runtime.h>
 
@@ -134,6 +135,8 @@ void wait_abort_release() {
         volatile unsigned long long* const w = g_abort_host[d].load(std::memory_order_acquire);
         if (w != nullptr && *w == 0) *w = code;   // a wait's own code stays
     }
+    // System-scope barrier so GPU DMA observers see the abort word before any subsequent wake flag store.
+    basalt::platform::device_store_fence_host();
 }
 
 void wait_abort_clear() {
@@ -141,6 +144,7 @@ void wait_abort_clear() {
         volatile unsigned long long* const w = g_abort_host[d].load(std::memory_order_acquire);
         if (w != nullptr) *w = 0;
     }
+    basalt::platform::device_store_fence_host();
 }
 
 }  // namespace basalt::kernels

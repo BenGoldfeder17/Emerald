@@ -118,6 +118,21 @@ inline void store_fence() {
 #endif
 }
 
+/// System-scope barrier ordering host stores for an external DMA observer (a GPU polling mapped host memory).
+/// On Arm64, `store_fence()` (`dmb ishst`) only orders within the CPU's inner shareable domain; `dmb sy` orders to
+/// the system domain so a GPU observing a wake flag is guaranteed to see earlier stores (such as the abort word) first.
+inline void device_store_fence() {
+#if defined(_M_ARM64)
+    __dmb(_ARM64_BARRIER_SY);
+#elif defined(__aarch64__)
+    __asm__ volatile("dmb sy" ::: "memory");
+#elif defined(BASALT_ARCH_X86)
+    _mm_mfence();
+#else
+    store_fence();
+#endif
+}
+
 /// After the load that saw another agent's flag, before the loads of what the flag covers. x86 keeps loads in program
 /// order and needs nothing. Arm64 may satisfy the later loads first (they would read what was there before the
 /// flag rose): `dmb ishld` holds them until the flag's load has completed.

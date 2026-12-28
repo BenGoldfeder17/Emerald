@@ -14,7 +14,9 @@
 #include "basalt/log.hpp"
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -22,30 +24,129 @@ namespace basalt::core {
 using namespace verify_detail;
 
 namespace verify_detail {
-std::atomic<Verifier*> g_live[kLiveMax];
-std::atomic<const Verifier*> g_diag_verifier{nullptr};
+namespace {
+// Immortal registry so async OS console-ctrl / watchdog callbacks never touch a destroyed mutex during exit.
+struct LiveRegistry {
+    std::mutex mu;
+    std::condition_variable cv;
+    Verifier* slots[kLiveMax] = {};
+    const Verifier* diag = nullptr;
+    int active = 0;   // active callbacks inspecting snapshotted live verifiers
+};
+
+LiveRegistry& live_registry() {
+    static auto* const reg = new LiveRegistry();
+    return *reg;
+}
+
+struct ActiveGuard {
+    LiveRegistry& reg;
+    ~ActiveGuard() {
+        bool notify = false;
+        {
+            std::lock_guard<std::mutex> lk(reg.mu);
+            notify = (--reg.active == 0);
+        }
+        if (notify) reg.cv.notify_all();
+    }
+};
+}  // namespace
+
+void register_live_verifier(Verifier* v) {
+    LiveRegistry& r = live_registry();
+    {
+        std::lock_guard<std::mutex> lk(r.mu);
+        r.diag = v;
+        int empty = -1;
+        for (int i = 0; i < kLiveMax; ++i) {
+            if (r.slots[i] == v) {
+                empty = -1;
+                break;
+            }
+            if (r.slots[i] == nullptr && empty < 0) empty = i;
+        }
+        if (empty >= 0) r.slots[empty] = v;
+    }
+    diag_verify_fn().store(&diag_active_verifier);
+    release_gpu_fn().store(&release_live_verifiers);
+}
+
+void unregister_live_verifier(Verifier* v) {
+    LiveRegistry& r = live_registry();
+    std::unique_lock<std::mutex> lk(r.mu);
+    if (r.diag == v) r.diag = nullptr;
+    for (Verifier*& slot : r.slots)
+        if (slot == v) slot = nullptr;
+    // Wait until any in-flight console_end / watchdog callback finishes using its snapshot before *v is destroyed.
+    r.cv.wait(lk, [&] { return r.active == 0; });
+}
+
 void diag_active_verifier(std::FILE* f) {
+    LiveRegistry& r = live_registry();
+    const Verifier* snap[kLiveMax] = {};
     int live = 0;
-    for (auto& slot : g_live) live += slot.load() != nullptr ? 1 : 0;
+    const Verifier* diag = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(r.mu);
+        for (Verifier* slot : r.slots)
+            if (slot != nullptr) snap[live++] = slot;
+        diag = r.diag;
+        if (live == 0 && diag == nullptr) return;
+        ++r.active;
+    }
+    const ActiveGuard guard{r};
     if (live > 1) {   // a layer split's stages (and a pipelined pair's chains): each one's window
-        for (auto& slot : g_live)
-            if (const Verifier* v = slot.load()) v->diag(f);
+        for (int i = 0; i < live; ++i) snap[i]->diag(f);
         return;
     }
-    if (const Verifier* v = g_diag_verifier.load()) v->diag(f);
+    if (diag != nullptr) diag->diag(f);
 }
-// every live verifier (a layer split has one per stage), for the release before the engine ends
+
+// Every live verifier (a layer split has one per stage), for the release before the engine ends.
+// Pass 1 raises abort and wake flags on every verifier immediately; pass 2 polls all streams under one shared
+// deadline so multi-verifier shutdown fits well within Windows' ~5 s CTRL_CLOSE_EVENT window.
 void release_live_verifiers(std::FILE* f) {
-    for (auto& slot : g_live)
-        if (Verifier* v = slot.load()) {
-            const Clock::time_point t0 = Clock::now();
-            const bool done = v->release_gpu_waits(5000);
-            if (f != nullptr)
-                std::fprintf(f, "basalt: released the verify window's GPU waits: the GPU %s\n",
-                             done ? ("finished in " + std::to_string((long long) ms_since(t0)) + " ms").c_str()
-                                  : "did not finish within 5 s");
+    constexpr int kSharedReleaseTimeoutMs = 4500;
+    LiveRegistry& r = live_registry();
+    Verifier* live[kLiveMax] = {};
+    int n = 0;
+    {
+        std::lock_guard<std::mutex> lk(r.mu);
+        for (Verifier* slot : r.slots)
+            if (slot != nullptr) live[n++] = slot;
+        if (n == 0) return;
+        ++r.active;
+    }
+    const ActiveGuard guard{r};
+    for (int i = 0; i < n; ++i) live[i]->signal_gpu_waits();
+    const Clock::time_point t0 = Clock::now();
+    bool finished[kLiveMax] = {};
+    long long elapsed_ms[kLiveMax] = {};
+    for (;;) {
+        int remaining = 0;
+        for (int i = 0; i < n; ++i) {
+            if (finished[i]) continue;
+            if (live[i]->gpu_stream_ready()) {
+                finished[i] = true;
+                elapsed_ms[i] = (long long) ms_since(t0);
+            } else {
+                ++remaining;
+            }
         }
-    if (f != nullptr) std::fflush(f);
+        if (remaining == 0) break;
+        if (ms_since(t0) > kSharedReleaseTimeoutMs) {
+            gpu_left_running().store(true);
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (f != nullptr) {
+        for (int i = 0; i < n; ++i)
+            std::fprintf(f, "basalt: released the verify window's GPU waits: the GPU %s\n",
+                         finished[i] ? ("finished in " + std::to_string(elapsed_ms[i]) + " ms").c_str()
+                                     : "did not finish within 4.5 s");
+        std::fflush(f);
+    }
 }
 std::string released_note(bool drained) {
     return drained ? "; its GPU waits were released and the GPU finished"
@@ -53,11 +154,11 @@ std::string released_note(bool drained) {
 }
 }
 
-bool Verifier::release_gpu_waits(int timeout_ms) {
+void Verifier::signal_gpu_waits() {
     released_.store(true);
     // the bounded device waits (mid chain, commit finisher, the host's answers) fall through; set before the flags, which let the plan's copy go on
     basalt::kernels::wait_abort_release();
-    basalt::platform::store_fence();
+    basalt::platform::device_store_fence();
     // the words the spin kernels read (wait_flag_ge, wait_flag_ge_or) are mapped host memory, so a store here reaches
     // them with no API call; UINT32_MAX is past every ring.  (The skip words are device memory, but wait_flag_ge_or
     // also returns on its flag.)  A host function raising flag B later only raises.
@@ -79,19 +180,26 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
         }
         dm_->tag_dirty = true;
     }
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    basalt::platform::store_fence();
+    basalt::platform::device_store_fence();
+}
+
+bool Verifier::gpu_stream_ready() const {
+    if (cs_ == nullptr) return true;
+    const OnDevice on_device(device_);
+    return cudaStreamQuery(cs_) != cudaErrorNotReady;
+}
+
+bool Verifier::release_gpu_waits(int timeout_ms) {
+    signal_gpu_waits();
+    if (cs_ == nullptr) return true;
     const OnDevice on_device(device_);
     const Clock::time_point t0 = Clock::now();
-    for (cudaStream_t s : {cs_}) {
-        if (s == nullptr) continue;
-        while (cudaStreamQuery(s) == cudaErrorNotReady) {
-            if (ms_since(t0) > timeout_ms) {
-                gpu_left_running().store(true);
-                return false;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    while (cudaStreamQuery(cs_) == cudaErrorNotReady) {
+        if (ms_since(t0) > timeout_ms) {
+            gpu_left_running().store(true);
+            return false;
         }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return true;
 }

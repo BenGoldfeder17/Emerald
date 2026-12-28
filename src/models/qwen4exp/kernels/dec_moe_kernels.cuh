@@ -180,7 +180,8 @@ __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer
         dm_stat_record(stats, plan, layer);
         return;
     }
-    if (plan->counts[2] > 0 && (trigger & 2) == 0) while (doorbell_load_relaxed(const_cast<const uint32_t*>(peer_done)) < ring) spin_pause();
+    if (plan->counts[2] > 0 && (trigger & 2) == 0)
+        host_wait([&] { return doorbell_load_relaxed(const_cast<const uint32_t*>(peer_done)) >= ring; }, abort, 7u, 100u);
     if (plan->counts[3] > 0) host_wait([&] { return *host_flag >= ring; }, abort, 6u);
     __threadfence_system();
     pdl_wait();   // started during the down kernel: its rows are complete once this returns
