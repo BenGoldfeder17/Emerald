@@ -174,7 +174,7 @@ int doctor_subcommand(int argc, char** argv) {
         std::fflush(stdout);
         return 0;
     }
-    if (!cli.error.empty()) {
+    if (!cli.error.empty() && !cli.json) {
         basalt::log::error("basalt doctor", "%s", cli.error.c_str());
         return 2;
     }
@@ -183,7 +183,8 @@ int doctor_subcommand(int argc, char** argv) {
     for (std::string& w : cli.server_argv) words.push_back(w.data());
     ServerArgs sa;
     if (!read_server_args((int) words.size(), words.data(), sa)) return 2;
-    const bool report = cli.report, json = cli.json;
+    if (!cli.error.empty()) sa.problems.push_back(cli.error);   // a failed check of the JSON object
+    const bool report = cli.report && !cli.json, json = cli.json;
     // --models-dir is read by serve/doctor.py alone, and the working directory changes below: its path is made absolute here
     for (size_t i = 0; i + 1 < sa.args.size(); ++i) {
         if (sa.args[i] != "--models-dir") continue;

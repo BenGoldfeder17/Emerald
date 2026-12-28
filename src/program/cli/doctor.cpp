@@ -187,7 +187,7 @@ const char* doctor_usage() {
            "  --config FILE      path to basalt_config.json\n"
            "  --model FILE       path to a .basalt model file (or pass MODEL.basalt directly)\n"
            "  --python PY        Python interpreter to use for serve/doctor.py\n"
-           "  --models-dir DIR   folder whose free disk space is checked when no model file is named\n"
+           "  --models-dir DIR   folder whose free disk space is reported, in place of the model's own\n"
            "  -h, --help         show this help text and exit\n";
 }
 
@@ -195,6 +195,8 @@ DoctorCli parse_doctor_args(int argc, const char* const* argv) {
     DoctorCli out;
     if (argc >= 1 && argv != nullptr && argv[0] != nullptr) out.server_argv.push_back(argv[0]);
     if (argc >= 2 && argv != nullptr && argv[1] != nullptr) out.server_argv.push_back(argv[1]);
+    // --json counts wherever it stands: a word that cannot be read ends the loop below, and the answer is one JSON object all the same
+    for (int i = 2; i < argc; ++i) out.json = out.json || (argv[i] != nullptr && std::strcmp(argv[i], "--json") == 0);
     bool have_model = false;
     bool prev_unknown_flag = false;
     auto joined = [](const std::string& a, const char* flag) -> const char* {
@@ -213,7 +215,6 @@ DoctorCli parse_doctor_args(int argc, const char* const* argv) {
             continue;
         }
         if (a == "--json") {
-            out.json = true;
             prev_unknown_flag = false;
             continue;
         }

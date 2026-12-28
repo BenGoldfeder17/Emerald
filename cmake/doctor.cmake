@@ -50,6 +50,10 @@ if(BUILD_TESTING)
   # the same with --json: the document is about the file that was named
   basalt_cpu_test(NAME doctor_json_model_test COMMAND basalt doctor --json ${CMAKE_BINARY_DIR}/no-such.basalt)
   set_tests_properties(doctor_json_model_test PROPERTIES PASS_REGULAR_EXPRESSION "file not found: [^\"]*no-such\\.basalt")
+  # a command line that cannot be read is a failed check of the document: whoever asked for --json reads nothing else
+  basalt_cpu_test(NAME doctor_json_arguments_test COMMAND basalt doctor --json ${CMAKE_BINARY_DIR}/no-such.basalt second.basalt)
+  set_tests_properties(doctor_json_arguments_test PROPERTIES
+    PASS_REGULAR_EXPRESSION "\"id\": \"arguments\",[\r\n ]+\"status\": \"fail\",[\r\n ]+\"message\": \"[^\"]*second\\.basalt")
   add_executable(platform_cublas_library_test ${CMAKE_CURRENT_LIST_DIR}/../tests/platform/cublas_library_test.cpp)
   target_link_libraries(platform_cublas_library_test PRIVATE cublas_library)
   basalt_embed_manifest(platform_cublas_library_test)

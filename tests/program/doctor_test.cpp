@@ -201,6 +201,12 @@ int main() {
             const DoctorCli c = parse({"basalt", "doctor", "--python"});
             check(!c.error.empty() && has(c.error, "needs a value"), "cli: missing option value is diagnosed");
         }
+        {   // the caller of --json reads one object also when a word cannot be read, so the parser has to have seen it
+            check(parse({"basalt", "doctor", "a.basalt", "b.basalt", "--json"}).json, "cli: --json behind the word that cannot be read");
+            check(parse({"basalt", "doctor", "--json", "--models-dir"}).json, "cli: --json before a missing value");
+            check(parse({"basalt", "doctor", "--report", "--json"}).json, "cli: --json beside --report");
+            check(!parse({"basalt", "doctor", "a.basalt", "b.basalt"}).json, "cli: no --json where none was given");
+        }
     }
     return failures != 0;
 }
