@@ -68,3 +68,25 @@ try {
         if (Test-Path -LiteralPath $real) { Remove-Item -LiteralPath $real -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
+
+# ---- a printed command runs where the text says: in both shells, or, for some letters in the folder's name, in PowerShell
+Scenario "fix-command-says-its-shell" {
+    $note = "\[note\] the commands printed here are for PowerShell, not for a command prompt"
+    $print = '. "$I\common.ps1"; "1: $(Get-InstallCommand "-SkipModel")"; "2: $(Get-InstallCommand "-Verify")"'
+    foreach ($c in @("plain", "Emerald [1] it's here", $true), @("dollar", 'Emerald $HOME', $false), @("backtick", 'Emerald `n', $false),
+        @("curly", "Emerald $([char]0x201C)new$([char]0x201D)", $false), @("both", "it$([char]0x2019)s `$5", $false)) {
+        $i = Join-Path $Work "$($c[1])\installer"; [void][IO.Directory]::CreateDirectory($i)
+        try {
+            Copy-Item -LiteralPath (Join-Path $script:root "installer\common.ps1") -Destination $i
+            [IO.File]::WriteAllText((Join-Path $i "install.ps1"), 'param([switch]$SkipModel, [string]$StartMenuName) "reached $SkipModel"')
+            # the command as the script has it: a redirected window would lose the letters outside the code page
+            Invoke-Unit "shell-$($c[0])" "$print`r`n[IO.File]::WriteAllText(`"`$W\command.txt`", (Get-InstallCommand '-SkipModel'))" $i
+            $cmd = [IO.File]::ReadAllText((Join-Path $Work "unit-shell-$($c[0])\command.txt"))
+            if ($c[2]) { Check "$($c[0]): nothing is said about the shell" ($code -eq 0 -and $text -notmatch "command prompt") }
+            else { Check "$($c[0]): it is said once, before the first command, that they are for PowerShell" ($code -eq 0 -and [regex]::Matches($text, $note).Count -eq 1 -and $text.IndexOf("[note]") -lt $text.IndexOf("1: ")) }
+            Invoke-Typed $cmd $env:SystemRoot
+            Check "$($c[0]): the command runs in PowerShell" ($code -eq 0 -and $text -match "reached True")
+            if ($c[2]) { Invoke-Typed $cmd $env:SystemRoot -Cmd; Check "$($c[0]): and in a command prompt" ($code -eq 0 -and $text -match "reached True") }
+        } finally { Remove-Item -LiteralPath (Join-Path $Work $c[1]) -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}

@@ -289,16 +289,16 @@ function Read-YesNo([string]$Prompt, [bool]$Default) {
     return $a
 }
 
-# Quotes a path for a printed command: double quotes work in both PowerShell and cmd.exe; single quotes are used when
-# the path holds $, backtick or a double quote so PowerShell does not expand them.
+# Quotes a path for a printed command. Double quotes do in PowerShell and in a command prompt. In a path with $, a backtick or a curly
+# double quote PowerShell needs single quotes, which a command prompt does not know: that is said once, before the first such command.
 function Format-CommandPath([string]$Path) {
-    if ($Path -match '[\$`"]') { return "'" + $Path.Replace("'", "''") + "'" }
-    return "`"$Path`""
+    if ($Path -notmatch '[$`"\u201C-\u201E]') { return "`"$Path`"" }
+    if (-not $script:saidShell) { $script:saidShell = $true; Say "note" "the commands printed here are for PowerShell, not for a command prompt, because of the characters in the name $Path" }
+    return "'" + ($Path -replace "['\u2018-\u201B]", '$0$0') + "'"
 }
 
-# The command that runs the installer with these options, for every text that tells the user to. Whole, because Windows' default
-# policy refuses a script called by its name, and with the full path, so that it runs from any folder, in PowerShell and in a
-# command prompt.
+# The command that runs the installer with these options, for every text that tells the user to. Whole, because Windows' default policy refuses
+# a script called by its name, and with the full path, so that it runs from any folder. In which shell: see Format-CommandPath.
 function Get-InstallCommand([string]$Options) { return "powershell -ExecutionPolicy Bypass -File $(Format-CommandPath (Join-Path $PSScriptRoot 'install.ps1')) $Options" }
 
 # Strict integer conversion: rejects $null, [bool], empty/whitespace strings and non-integers (returns $null).
