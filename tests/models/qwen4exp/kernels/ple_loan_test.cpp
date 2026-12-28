@@ -31,10 +31,29 @@ constexpr uint64_t kRowBytes = kHd / 32 * 18;
 constexpr uint64_t kRows = (160ull << 20) / kRowBytes + 11;   // two pieces of 64 MiB and one of 32
 int failures = 0;
 
-void check(const std::string& what, bool ok) {
+void diag_gpu_state(const TableLoan* loan, const char* where) {
+    size_t raw_free = 0, raw_total = 0, lent_free = 0, lent_total = 0, unlent_free = 0, unlent_total = 0;
+    const cudaError_t raw_err = cudaMemGetInfo(&raw_free, &raw_total);
+    (void) basalt::core::gpu_mem_info(&lent_free, &lent_total);
+    (void) basalt::core::gpu_mem_info_unlent(&unlent_free, &unlent_total);
+    std::printf("DIAG [%s] cudaMemGetInfo(%s): free=%.1f MiB / total=%.1f MiB; unlent=%.1f MiB; lent=%.1f MiB",
+                where, cudaGetErrorString(raw_err), (double) raw_free / 1048576.0, (double) raw_total / 1048576.0,
+                (double) unlent_free / 1048576.0, (double) lent_free / 1048576.0);
+    if (loan != nullptr)
+        std::printf("; loan held=%.1f MiB first_row=%u full=%d margin=%.1f MiB",
+                    (double) loan->held_bytes() / 1048576.0, loan->first_row(), loan->full() ? 1 : 0,
+                    (double) loan->margin() / 1048576.0);
+    std::printf("\n");
+    std::fflush(stdout);
+}
+
+void check(const std::string& what, bool ok, const TableLoan* loan = nullptr) {
     std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
     std::fflush(stdout);
-    if (!ok) ++failures;
+    if (!ok) {
+        diag_gpu_state(loan, what.c_str());
+        ++failures;
+    }
 }
 
 template <typename T>
@@ -192,9 +211,9 @@ void captures_beside_its_thread(k::PleTable& table, Reader& reader) {
     loan.stop();
     std::printf("INFO %d captures, %d failed (%s); the table was there %d times and gave way %d times\n", captures, failed, why.c_str(), times_full,
                 times_given);
-    check("no capture is ended by the loan's thread", failed == 0 && captures > 200);
-    check("the rows are the host's bits meanwhile", wrong == 0);
-    check("it filled and gave back beside them", times_full >= 2 && times_given >= 1);
+    check("no capture is ended by the loan's thread", failed == 0 && captures > 200, &loan);
+    check("the rows are the host's bits meanwhile", wrong == 0, &loan);
+    check("it filled and gave back beside them", times_full >= 2 && times_given >= 1, &loan);
     cudaStreamDestroy(cs);
     (void) cudaFree(scratch);
 
@@ -205,10 +224,10 @@ void captures_beside_its_thread(k::PleTable& table, Reader& reader) {
         return ok();
     };
     loan.start();
-    check("the table returns", within(10, [&] { return loan.full(); }) && reader.window(true, card) && card == reader.n);
-    check("a table nobody reads goes back", within(12, [&] { return loan.held_bytes() == 0; }));
-    check("the rows come from the SSD then too", reader.window(true, card) && card == 0);
-    check("and it is there again after the next reader", within(5, [&] { return loan.full(); }) && reader.window(true, card) && card == reader.n);
+    check("the table returns", within(10, [&] { return loan.full(); }) && reader.window(true, card) && card == reader.n, &loan);
+    check("a table nobody reads goes back", within(12, [&] { return loan.held_bytes() == 0; }), &loan);
+    check("the rows come from the SSD then too", reader.window(true, card) && card == 0, &loan);
+    check("and it is there again after the next reader", within(5, [&] { return loan.full(); }) && reader.window(true, card) && card == reader.n, &loan);
     loan.stop();
 }
 
@@ -290,9 +309,12 @@ void run(const std::string& path) {
     // a loan of its own for what follows, as the engine starts one
     const uint64_t rest = free_now(false) + table.loan()->held_bytes();
     table.set_loan(nullptr);
-    o.keep = rest - (160ull << 20) - 2 * o.slack - (64ull << 20);
-    o.least = o.keep - (256ull << 20);
+    const uint64_t need_room = (160ull << 20) + 2 * o.slack + (64ull << 20);
+    o.keep = rest > need_room ? rest - need_room : 0;
+    o.least = o.keep > (256ull << 20) ? o.keep - (256ull << 20) : 0;
     o.take_s = 0.05;
+    std::printf("INFO second loan budget: rest=%.1f MiB, keep=%.1f MiB, least=%.1f MiB\n",
+                (double) rest / 1048576.0, (double) o.keep / 1048576.0, (double) o.least / 1048576.0);
     if (!k::ple_loan_open(table, o, why)) { check("a second loan: " + why, false); return; }
     Reader again(table, 7);
     if (again.ok) captures_beside_its_thread(table, again);
