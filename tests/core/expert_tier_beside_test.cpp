@@ -50,6 +50,14 @@ struct Pack {
     const uint8_t* at(int l, int e) const { return data.data() + ((size_t) l * kExperts + (size_t) e) * (size_t) blob; }
 };
 
+// The free card memory at moments where the tier holds the same. Windows' desktop and other programs take and free some at any time, 8 to
+// 32 MiB at once, and the tier goes by what it finds, as it should. The checks here know what it finds only while nobody else does that.
+struct Steady {
+    int64_t low = INT64_MAX, high = INT64_MIN;
+    void at(uint64_t bytes) { low = std::min(low, (int64_t) bytes), high = std::max(high, (int64_t) bytes); }
+    int64_t moved() const { return high < low ? 0 : high - low; }
+};
+
 // Every place the tier names holds the expert's bytes; [card, RAM, either] counts over the layers.
 void verify(core::ExpertTier& tier, const Pack& p, int (&n)[3]) {
     std::vector<uint8_t> got((size_t) p.blob);
@@ -100,7 +108,7 @@ int main() {
     const uint64_t one_each = (uint64_t) kLayers * ((p.blob + 255) / 256 * 256);
     const uint64_t granule = core::vmm::granularity();
 
-    for (const bool lone : {true, false}) {
+    const auto round = [&](bool lone, Steady& held, bool& other_plan) -> int {
         core::ExpertTierSpec sp;
         sp.area = "basalt test";
         sp.name = lone ? "beside-lone" : "beside-twice";
@@ -151,6 +159,15 @@ int main() {
             return 1;
         }
         tier.set_refill_fence([](int) {});
+        // 7 or 8 rows stay when the plan found the free memory that was read above
+        const int64_t stay = kTotal - kHomes - (int64_t) (tier.beside_past() / one_each);
+        other_plan = stay < 6 || stay > 9;
+        const auto read = [&] {
+            const bool ok = core::device_memory(-1, free_b, total_b, why);
+            held.at(free_b + tier.ext_bytes());
+            return ok;
+        };
+        CHECK(core::settle_allocations(why) && read());
         CHECK(tier.elastic() && tier.main_card_homes() == kHomes && tier.slots() == kLayers * kTotal);
         int n[3];
         tier.settle();
@@ -191,10 +208,10 @@ int main() {
         // a prompt closes some rows: the room is there, what stays is whole, and as many experts as slots went
         const int64_t slots = tier.slots();
         const uint64_t before = tier.ext_bytes();
-        CHECK(core::settle_allocations(why) && core::device_memory(-1, free_b, total_b, why));
+        CHECK(core::settle_allocations(why) && read());
         const uint64_t ask = free_b - tier.free_floor() + 5 * one_each;
         CHECK(tier.yield_beside(ask, 0));
-        CHECK(core::device_memory(-1, free_b, total_b, why));
+        CHECK(read());
         CHECK(free_b >= ask + tier.free_floor());
         CHECK(tier.slots() < slots && tier.slots() >= slots - kLayers * (int64_t) (6 + granule / one_each + 1) && tier.ext_bytes() < before);
         verify(tier, p, n);
@@ -244,11 +261,11 @@ int main() {
 
         // a floor above what is free: nothing opens past it, and a later grow takes the rest
         tier.shrink();
-        CHECK(core::settle_allocations(why) && core::device_memory(-1, free_b, total_b, why));
+        CHECK(core::settle_allocations(why) && read());
         tier.set_free_floor((int64_t) ((free_b - 10 * one_each) >> 20));
         tier.grow();
         CHECK(tier.slots() < slots);
-        CHECK(core::device_memory(-1, free_b, total_b, why) && free_b >= tier.free_floor());
+        CHECK(read() && free_b >= tier.free_floor());
         verify(tier, p, n);
         tier.set_free_floor(-1);
         tier.grow();
@@ -256,7 +273,7 @@ int main() {
         for (int step = 420; step < 460; ++step) window(step, 6);
         verify(tier, p, n);
         // the commit charge short: the rows past those a tier that closes them whole would hold go back, and no others open
-        CHECK(core::device_memory(-1, free_b, total_b, why));
+        CHECK(read());
         CHECK(tier.beside_owed(free_b) == 0);
         commit = core::policy::kBesideCommitShort - 1;
         const uint64_t owed = tier.beside_owed(free_b);
@@ -266,7 +283,7 @@ int main() {
         tier.grow();
         const int64_t first = tier.slots();
         CHECK(first == slots - (int64_t) (owed / one_each) * kLayers && first > kLayers * kHomes);
-        CHECK(core::device_memory(-1, free_b, total_b, why) && tier.beside_owed(free_b) == 0);
+        CHECK(read() && tier.beside_owed(free_b) == 0);
         commit = 0;   // and those stay whatever is left
         CHECK(tier.beside_owed(free_b) == 0);
         tier.shrink();
@@ -287,7 +304,29 @@ int main() {
         CHECK(!tier.tier_failed());
         std::printf("  %s: at most %d of %d experts in memory (%d homes, %d RAM places, %d slots beside a layer)\n", lone ? "alone" : "twice", most,
                     kLayers * kExperts, kHomes, kRam, kTotal - kHomes);
-    }
+        return 0;
+    };
+    for (const bool lone : {true, false})
+        for (int turn = 1;; ++turn) {
+            const int before = g_fail;
+            Steady empty, held;
+            bool other_plan = false;
+            const auto read = [&] {
+                uint64_t free_b = 0, total_b = 0;
+                std::string why;
+                CHECK(core::settle_allocations(why) && core::device_memory(-1, free_b, total_b, why));
+                empty.at(free_b);
+            };
+            read();
+            if (const int rc = round(lone, held, other_plan); rc == 77) return rc;
+            read();
+            // a failure counts, unless others moved the memory meanwhile: then the round is run again
+            const int64_t moved = std::max(empty.moved(), held.moved());
+            if (g_fail == before || turn == 20 || (moved < (2 << 20) && !other_plan)) break;
+            std::printf("  others moved the card's memory during this round (%.1f MiB%s): once more\n", (double) moved / (1 << 20),
+                        other_plan ? ", also before the plan" : "");
+            g_fail = before;
+        }
     cudaFreeHost(h_rows);
     platform::close_fd(fd);
     std::printf("expert_tier_beside_test: %s\n", g_fail ? "FAILED" : "ok");
