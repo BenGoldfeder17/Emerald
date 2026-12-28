@@ -289,10 +289,43 @@ function Read-YesNo([string]$Prompt, [bool]$Default) {
     return $a
 }
 
+# Quotes a path for a printed command: double quotes work in both PowerShell and cmd.exe; single quotes are used when
+# the path holds $, backtick or a double quote so PowerShell does not expand them.
+function Format-CommandPath([string]$Path) {
+    if ($Path -match '[\$`"]') { return "'" + $Path.Replace("'", "''") + "'" }
+    return "`"$Path`""
+}
+
 # The command that runs the installer with these options, for every text that tells the user to. Whole, because Windows' default
 # policy refuses a script called by its name, and with the full path, so that it runs from any folder, in PowerShell and in a
 # command prompt.
-function Get-InstallCommand([string]$Options) { return "powershell -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'install.ps1')`" $Options" }
+function Get-InstallCommand([string]$Options) { return "powershell -ExecutionPolicy Bypass -File $(Format-CommandPath (Join-Path $PSScriptRoot 'install.ps1')) $Options" }
+
+# Strict integer conversion: rejects $null, [bool], empty/whitespace strings and non-integers (returns $null).
+function ConvertTo-SafeInt64($Value) {
+    if ($Value -eq $null -or $Value -is [bool]) { return $null }
+    if ($Value -is [string]) {
+        $t = $Value.Trim()
+        if ($t -notmatch '^-?\d+$') { return $null }
+        $out = [int64]0
+        if ([int64]::TryParse($t, [Globalization.NumberStyles]::Integer, [Globalization.CultureInfo]::InvariantCulture, [ref]$out)) { return $out }
+        return $null
+    }
+    if ($Value -is [int] -or $Value -is [int64] -or $Value -is [int16] -or $Value -is [byte] -or $Value -is [uint16] -or $Value -is [uint32]) { return [int64]$Value }
+    if ($Value -is [decimal] -or $Value -is [double] -or $Value -is [single]) {
+        $d = [double]$Value
+        if ([double]::IsNaN($d) -or [double]::IsInfinity($d) -or [Math]::Truncate($d) -ne $d -or $d -lt [double][int64]::MinValue -or $d -gt 9223372036854774784.0) { return $null }
+        return [int64]$d
+    }
+    return $null
+}
+function Get-PortNumber($Value, [int]$Default) {
+    $n = ConvertTo-SafeInt64 $Value
+    if ($n -ne $null -and $n -ge 1 -and $n -le 65535) { return [int]$n }
+    return $Default
+}
+# An entry with "base" instead of "model" is an adapter on another entry's model: it has no pack, and is nobody's but the user's.
+function Test-AdapterEntry($Entry) { return [bool]($Entry["base"] -and -not $Entry["model"]) }
 
 function Get-ModelEntry([string]$Token) {
     $t = $Token.Trim().ToLowerInvariant()
@@ -304,6 +337,22 @@ function Get-ModelEntry([string]$Token) {
     return $null
 }
 
+# Whether a Start Menu folder name is a single plain folder name (no separators, wildcards, quotes, control chars or trailing dots).
+function Test-StartMenuName([string]$Name) {
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
+    if ($Name.Trim() -cne $Name) { return $false }
+    if ($Name -match '^\.+$' -or $Name.EndsWith('.')) { return $false }
+    if ($Name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) { return $false }
+    foreach ($c in $Name.ToCharArray()) { if ([char]::IsControl($c)) { return $false } }
+    if ($Name -match '^(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)') { return $false }
+    return $true
+}
+function Assert-StartMenuName([string]$Name) {
+    if (-not (Test-StartMenuName $Name)) {
+        throw "bad Start Menu folder name '$Name': use a single folder name without path separators, quotes, wildcards or trailing dots."
+    }
+}
+
 # Throws unless $Path is the base folder itself or below it. Every deletion in these scripts goes through this.
 function Assert-Inside([string]$Path, [string]$Base) {
     $p = [IO.Path]::GetFullPath($Path).TrimEnd('\')
@@ -313,9 +362,90 @@ function Assert-Inside([string]$Path, [string]$Base) {
     }
 }
 
+# Win32 file and volume helpers: hard links without wildcard parsing, volume-aware file identity, link count, atomic replace,
+# and volume-mount-aware free space and filesystem lookup. Compiled once on demand.
+$script:FileCode = @"
+using System; using System.ComponentModel; using System.Runtime.InteropServices; using System.Text; using Microsoft.Win32.SafeHandles;
+public static class EmeraldFile {
+    [StructLayout(LayoutKind.Sequential)] struct Info { public uint Attributes, C1, C2, A1, A2, W1, W2, Volume, SizeHigh, SizeLow, Links, IdHigh, IdLow; }
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle file, out Info info);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool MoveFileExW(string from, string to, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool CreateHardLinkW(string fileName, string existingFileName, IntPtr reserved);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool GetDiskFreeSpaceExW(string dir, out ulong avail, out ulong total, out ulong free);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool GetVolumePathNameW(string fileName, StringBuilder volPath, uint len);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool GetVolumeNameForVolumeMountPointW(string mountPoint, StringBuilder volName, uint len);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool GetVolumeInformationW(string root, StringBuilder volName, uint volLen, out uint serial, out uint maxComp, out uint flags, StringBuilder fsName, uint fsLen);
+
+    static Info GetInfo(string path) {
+        using (var h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+            if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+            Info i;
+            if (!GetFileInformationByHandle(h, out i)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return i;
+        }
+    }
+    public static int Links(string path) { return (int) GetInfo(path).Links; }
+    public static string Id(string path) { Info i = GetInfo(path); return i.Volume + ":" + i.IdHigh + ":" + i.IdLow; }
+    public static void Replace(string from, string to) { if (!MoveFileExW(from, to, 1 | 8)) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    public static void HardLink(string path, string target) { if (!CreateHardLinkW(path, target, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    public static long FreeBytes(string path) {
+        ulong a, t, f;
+        if (!GetDiskFreeSpaceExW(path, out a, out t, out f)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return (long) a;
+    }
+    public static string VolumeRoot(string path) {
+        var sb = new StringBuilder(1024);
+        if (!GetVolumePathNameW(path, sb, (uint) sb.Capacity)) return "";
+        string v = sb.ToString();
+        if (v.Length <= 3) return v;
+        var guid = new StringBuilder(128);
+        if (GetVolumeNameForVolumeMountPointW(v, guid, (uint) guid.Capacity)) return v;
+        return System.IO.Path.GetPathRoot(path) ?? "";
+    }
+    public static string DriveFormat(string root) {
+        uint s, m, fl; var fs = new StringBuilder(64);
+        return GetVolumeInformationW(root, null, 0, out s, out m, out fl, fs, (uint) fs.Capacity) ? fs.ToString() : "";
+    }
+}
+"@
+function Initialize-FileCode { if (-not ("EmeraldFile" -as [type])) { Add-Type -TypeDefinition $script:FileCode } }
+# Which file a path names (volume serial + file ID), the same for hard links and behind linked folders; "" when unavailable.
+function Get-FileId([string]$Path) { try { Initialize-FileCode; return [EmeraldFile]::Id($Path) } catch { return "" } }
+
 function Format-GB([double]$Bytes) { return ("{0:N1} GB" -f ($Bytes / 1GB)) }
-# Free on the drive of a folder; $null when Windows does not say (a network folder).
-function Get-FreeBytes([string]$Path) { try { return [int64](New-Object IO.DriveInfo ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))).AvailableFreeSpace } catch { return $null } }
+# Volume mount point root of a path (handles letterless volume mounts as well as drive letters).
+function Get-VolumeRoot([string]$Path) {
+    try {
+        $full = [IO.Path]::GetFullPath($Path)
+        try { Initialize-FileCode; $v = [EmeraldFile]::VolumeRoot($full); if ($v) { return $v } } catch { }
+        return [IO.Path]::GetPathRoot($full)
+    } catch { return "" }
+}
+# Free on the volume of a folder (including letterless volume mount points); $null when Windows does not say.
+function Get-FreeBytes([string]$Path) {
+    try {
+        $full = [IO.Path]::GetFullPath($Path)
+        $probe = $full
+        while ($probe -and -not [IO.Directory]::Exists($probe)) {
+            $up = [IO.Path]::GetDirectoryName($probe)
+            if (-not $up -or $up -ieq $probe) { $probe = ""; break }
+            $probe = $up
+        }
+        if ($probe) {
+            try { Initialize-FileCode; return [EmeraldFile]::FreeBytes($probe) } catch { }
+        }
+        return [int64](New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($full))).AvailableFreeSpace
+    } catch { return $null }
+}
 
 # ---- this computer. Step 1 of install.ps1 judges what Get-ComputerFacts finds (install-checks.ps1); a new check of the
 # computer gets its fact here and its verdict there.
@@ -468,7 +598,7 @@ function Save-VerifiedStamp([string]$FilePath, [string]$Sha256, [string]$Check =
         sha256   = $Sha256.ToLowerInvariant()
         check    = $Check
     }
-    New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($script:StateDir)
     [IO.File]::WriteAllText($script:VerifiedFile, ($store | ConvertTo-Json -Depth 8))
 }
 
@@ -537,7 +667,7 @@ function Get-Download([string]$Url, [string]$Dest, [int64]$ExpectedSize = 0, [sw
     if ($script:OnFetch) { & $script:OnFetch }      # install.ps1 keeps the computer awake from the first download on
     $part = $Dest + ".part"
     $dir = Split-Path -Parent $Dest
-    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force $dir | Out-Null }
+    if ($dir) { [void][IO.Directory]::CreateDirectory($dir) }
     $have0 = [int64]0
     if (Test-Path -LiteralPath $part) {
         $have0 = (Get-Item -LiteralPath $part).Length
@@ -725,7 +855,7 @@ function Resolve-ModelPath([string]$ModelValue) {
 function Format-ServerAddress($Srv) {
     $hostName = "127.0.0.1"; $port = $script:DefaultPort
     if ($Srv -ne $null) {
-        if ($Srv["port"]) { $port = [int]$Srv["port"] }
+        $port = Get-PortNumber $Srv["port"] $script:DefaultPort
         $h = [string]$Srv["host"]
         if ($h -in "::", "::1") { $hostName = "[::1]" }
         elseif ($h -and $h -notin "0.0.0.0", "localhost") { $hostName = if ($h.Contains(":")) { "[$h]" } else { $h } }
@@ -810,8 +940,8 @@ function Show-PortHelp([string]$ConfigPath) {
     $srv = $null; try { $srv = (Read-Config $ConfigPath)["server"] } catch { return }
     $hostName = "127.0.0.1"; $port = $script:DefaultPort
     if ($srv -ne $null -and $srv["host"]) { $hostName = [string]$srv["host"] }
-    if ($srv -ne $null -and $srv["port"]) { $port = [int]$srv["port"] }
-    $web = 0; if ($srv -ne $null -and $srv["web-port"]) { $web = [int]$srv["web-port"] }
+    if ($srv -ne $null) { $port = Get-PortNumber $srv["port"] $script:DefaultPort }
+    $web = if ($srv -ne $null) { Get-PortNumber $srv["web-port"] 0 } else { 0 }
     $all = @(@{ Key = "port"; Number = $port; Host = $hostName; Other = $web })
     if ($web) { $all += @{ Key = "web-port"; Number = $web; Host = $(if ($srv["web-host"]) { [string]$srv["web-host"] } else { "127.0.0.1" }); Other = $port } }
     foreach ($c in $all) {
@@ -875,7 +1005,7 @@ function Test-FollowsConfig([string]$Now, [string]$Want) {
     return -not ($Matches[1] -ieq "localhost" -and $Want -match ('^http://(127\.0\.0\.1|\[::1\])' + $Matches[2] + '/v1$'))
 }
 function Save-DeskDiveAddress([string]$Address) {
-    if (-not (Test-Path -LiteralPath $script:StateDir)) { New-Item -ItemType Directory -Force $script:StateDir | Out-Null }
+    [void][IO.Directory]::CreateDirectory($script:StateDir)
     [IO.File]::WriteAllText($script:DeskDiveAddressFile, $Address)
 }
 # Copies a file to <name>.bak-<time> before it is replaced or removed; returns the copy's name.

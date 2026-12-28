@@ -27,7 +27,7 @@ function Get-BegunModels($Begun) {
 # name in models.verified.json says that the model is still wanted. It ends by itself: the right pack writes its own there, and a
 # choice without the model deletes it. The list then names the model as long as the .bad- file is there, and Enter leaves it out.
 function Write-VerifiedStore($Store) {
-    New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($script:StateDir)
     [IO.File]::WriteAllText($script:VerifiedFile, ($Store | ConvertTo-Json -Depth 8))
 }
 function Save-AsideNote($Model) {
@@ -35,25 +35,50 @@ function Save-AsideNote($Model) {
     $store[$Model.FileName] = [ordered]@{ size = [int64]0; mtimeUtc = ""; sha256 = ""; check = "aside" }
     Write-VerifiedStore $store
 }
-# -SkipModel between the two runs writes the configuration without the model. Its entry waits in the note, with what tells the user's
-# settings from the installer's: the entry that the installer wrote last, and what was chosen for the model.
+# -SkipModel between the two runs writes the configuration without the model. Its entries (including any duplicate entries
+# for the same pack) and its adapters wait in the note, with what tells the user's settings from the installer's.
 function Save-AsideEntries {
     $store = Get-VerifiedStore; $n = 0
-    foreach ($l in $lost) {
-        if ($l.Model -eq $null -or -not (Test-AsideNote $l.Model)) { continue }
-        $keep = @{ entry = $l.Now; generated = (Get-GeneratedEntry $l.Model); choices = $state.choices.($l.Model.Key) }
-        foreach ($k in $keep.Keys) { $store[$l.Model.FileName] | Add-Member -Force -NotePropertyName $k -NotePropertyValue $keep[$k] }
+    foreach ($m in $script:ModelCatalog) {
+        if (-not (Test-AsideNote $m)) { continue }
+        $mine = @($lost | Where-Object { $_.Model -eq $m } | ForEach-Object { $_.Now })
+        if ($mine.Count -eq 0) { continue }
+        $myNames = @($mine | ForEach-Object { if ($_["alias"]) { [string]$_["alias"] } else { $m.Alias } })
+        $myAdapters = @($script:allAdapters | Where-Object { $myNames -ccontains [string]$_.Now["base"] } | ForEach-Object { $_.Now })
+        $rec = $store[$m.FileName]
+        $updated = [ordered]@{
+            size      = [int64]$rec.size
+            mtimeUtc  = [string]$rec.mtimeUtc
+            sha256    = [string]$rec.sha256
+            check     = [string]$rec.check
+            entry     = $mine[0]
+            entries   = @($mine)
+            adapters  = @($myAdapters)
+            generated = (Get-GeneratedEntry $m)
+            choices   = $(if ($state -ne $null -and $state.choices -ne $null) { $state.choices.($m.Key) } else { $null })
+        }
+        $store[$m.FileName] = $updated
         $n++
     }
     if ($n -gt 0) { Write-VerifiedStore $store }
 }
 function Get-AsideEntries {      # also for a good pack that somebody has put there by now
+    $store = Get-VerifiedStore
     foreach ($m in $script:ModelCatalog) {
-        $rec = (Get-VerifiedStore)[$m.FileName]
-        if ([string]$rec.check -ne "aside" -or $rec.entry -eq $null -or (Get-Served $m) -ne $null -or @($lost | Where-Object { $_.Model -eq $m }).Count -gt 0) { continue }
+        $rec = $store[$m.FileName]
+        if ($rec -eq $null -or [string]$rec.check -ne "aside" -or ($rec.entry -eq $null -and $rec.entries -eq $null) -or (Get-Served $m) -ne $null -or @($lost | Where-Object { $_.Model -eq $m }).Count -gt 0) { continue }
         if ($rec.generated -ne $null -and $generated -ne $null -and (Get-GeneratedEntry $m) -eq $null) { [void]$generated["models"].Add((ConvertTo-Ordered $rec.generated)) }
-        if ($rec.choices -ne $null -and $state.choices -ne $null) { $state.choices | Add-Member -Force -NotePropertyName $m.Key -NotePropertyValue $rec.choices }
-        @{ Model = $m; Now = (ConvertTo-Ordered $rec.entry); Later = $true }
+        if ($rec.choices -ne $null -and $state -ne $null -and $state.choices -ne $null) { $state.choices | Add-Member -Force -NotePropertyName $m.Key -NotePropertyValue $rec.choices }
+        $list = if ($rec.entries -ne $null) { @($rec.entries) } else { @($rec.entry) }
+        foreach ($e in $list) { @{ Model = $m; Now = (ConvertTo-Ordered $e); Later = $true } }
+        if ($rec.adapters -ne $null) {
+            foreach ($a in @($rec.adapters)) {
+                $ord = ConvertTo-Ordered $a
+                if (@($script:adapters | Where-Object { [string]$_.Now["alias"] -ceq [string]$ord["alias"] -and [string]$_.Now["base"] -ceq [string]$ord["base"] }).Count -eq 0) {
+                    $script:adapters += @{ Now = $ord; Later = $true }
+                }
+            }
+        }
     }
 }
 function Test-PackThere($Model) { return (Test-Path -LiteralPath (Join-Path $modelsDir $Model.FileName) -PathType Leaf) }
@@ -182,14 +207,14 @@ function Resume-Begun($Given) {
     foreach ($p in $b.vision.PSObject.Properties) { $askedVision[$p.Name] = [bool]$p.Value }
     if ($b.withVideo) { $script:WithVideo = $true }
     if ($b.noHelper) { $script:NoHelper = $true }
-    if ($b.diskCacheGiB) { $script:DiskCacheGiB = [int]$b.diskCacheGiB }
-    if ($b.idleMinutes -ne $null) { $script:IdleMinutes = [int]$b.idleMinutes; $script:idleGiven = $true }
-    if ($b.port) { $script:Port = [int]$b.port }
+    $nDisk = ConvertTo-SafeInt64 $b.diskCacheGiB; if ($nDisk -ne $null -and $nDisk -ge 1 -and $nDisk -le 4096) { $script:DiskCacheGiB = [int]$nDisk }
+    $nIdle = ConvertTo-SafeInt64 $b.idleMinutes; if ($nIdle -ne $null -and $nIdle -ge 0 -and $nIdle -le 10080) { $script:IdleMinutes = [int]$nIdle; $script:idleGiven = $true }
+    $nPort = ConvertTo-SafeInt64 $b.port; if ($nPort -ne $null -and $nPort -ge 1 -and $nPort -le 65535) { $script:Port = [int]$nPort }
     if ($b.resetConfig) { $script:ResetConfig = $true }
     if ($b.oldSettings -ne $null) { $script:oldAnswer = [bool]$b.oldSettings }
     if ($b.autostart) { $script:Autostart = $true }
     if (-not $Source -and $b.source -and (Test-Path -LiteralPath $b.source)) { $script:Source = [string]$b.source; $script:ownSource = $true; if ($b.link) { $script:Link = $true } }
-    if ($b.startMenuName -and -not $Given.ContainsKey("StartMenuName")) { $script:StartMenuName = [string]$b.startMenuName }
+    if ($b.startMenuName -and -not $Given.ContainsKey("StartMenuName") -and (Test-StartMenuName ([string]$b.startMenuName))) { $script:StartMenuName = [string]$b.startMenuName }
     Write-Host ""
     return $true
 }
@@ -199,7 +224,6 @@ function Resume-Begun($Given) {
 $script:ownRecord = $false
 function Save-Begun($Given) {
     if ($DryRun) { return }
-    Clear-AsideNotes
     $chosen = @($script:ChoiceParams | Where-Object { $_ -ne "SkipModel" -and $Given.ContainsKey($_) }).Count -gt 0 -and (Get-Begun) -eq $null
     $script:ownRecord = $modelsAsked -or $resumed -or $chosen -or $picks.Count -gt 0
     if (-not $script:ownRecord) { return }
@@ -227,10 +251,10 @@ function Save-Begun($Given) {
         oldSettings   = $script:oldAnswer      # install-old.ps1; $null: there was no question
         autostart     = [bool]$Autostart
         startMenuName = $StartMenuName
-        source        = $(if ($Source) { (Resolve-Path -LiteralPath $Source).Path } else { "" })
+        source        = $(if ($Source) { (Resolve-Path -LiteralPath $Source).ProviderPath } else { "" })
         link          = [bool]$Link
     }
-    New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($script:StateDir)
     [IO.File]::WriteAllText($script:BegunPath, (ConvertTo-PlainJson $record) + "`r`n")
 }
 function Remove-Begun { if ($script:ownRecord -and (Test-Path -LiteralPath $script:BegunPath)) { Remove-Item -LiteralPath $script:BegunPath -Force } }

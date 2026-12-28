@@ -19,7 +19,7 @@ function Set-Lnk([string]$Path, $Def) {
         [EmeraldLink]::Save($Path, $ps, (Get-LnkArguments $Def), $root, $Def.Icon, $Def.Name)
         if (-not (Test-Lnk $Path $Def)) { throw "it reads back differently" }
         Say-Ok "created '$($Def.Name)'"
-    } catch { Say-Warn "the shortcut '$($Def.Name)' could not be made ($($_.Exception.Message)). This command does the same: powershell -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot $Def.Script)`"" }
+    } catch { Say-Warn "the shortcut '$($Def.Name)' could not be made ($($_.Exception.Message)). This command does the same: powershell -ExecutionPolicy Bypass -File $(Format-CommandPath (Join-Path $PSScriptRoot $Def.Script))" }
 }
 $script:LinkCode = @"
 using System; using System.Text; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes;
@@ -48,16 +48,28 @@ public static class EmeraldLink {
 function Read-Lnk([string]$Path) {
     try {
         $b = [IO.File]::ReadAllBytes($Path); $t = @{}
-        if ([BitConverter]::ToInt32($b, 0) -ne 76) { return $null }
+        if ($b.Length -lt 76 -or [BitConverter]::ToInt32($b, 0) -ne 76) { return $null }
         $flags = [BitConverter]::ToInt32($b, 20); $at = 76
-        if ($flags -band 1) { $at += 2 + [BitConverter]::ToUInt16($b, $at) }      # the target's item list
-        if ($flags -band 2) { $at += [BitConverter]::ToInt32($b, $at) }           # where the target lies
+        if ($flags -band 1) {
+            if ($at + 2 -gt $b.Length) { return $null }
+            $at += 2 + [BitConverter]::ToUInt16($b, $at)
+        }
+        if ($flags -band 2) {
+            if ($at + 4 -gt $b.Length) { return $null }
+            $step = [BitConverter]::ToInt32($b, $at)
+            if ($step -lt 4) { return $null }
+            $at += $step
+        }
         foreach ($bit in 4, 8, 16, 32) {      # description, relative path, working folder, arguments: a length and the text, when there
             $t[$bit] = ""
             if (-not ($flags -band $bit)) { continue }
+            if ($at + 2 -gt $b.Length) { return $null }
             $n = [BitConverter]::ToUInt16($b, $at); $at += 2
-            if ($flags -band 128) { $t[$bit] = [Text.Encoding]::Unicode.GetString($b, $at, 2 * $n); $at += 2 * $n }
-            else { $t[$bit] = [Text.Encoding]::Default.GetString($b, $at, $n); $at += $n }
+            $bytes = if ($flags -band 128) { 2 * $n } else { $n }
+            if ($at + $bytes -gt $b.Length) { return $null }
+            if ($flags -band 128) { $t[$bit] = [Text.Encoding]::Unicode.GetString($b, $at, $bytes) }
+            else { $t[$bit] = [Text.Encoding]::Default.GetString($b, $at, $bytes) }
+            $at += $bytes
         }
         return @{ Folder = $t[16]; Arguments = $t[32] }
     } catch { return $null }
@@ -72,9 +84,16 @@ function Test-Lnk([string]$Path, $Def) {
 function Test-SameFile([string]$A, [string]$B) {
     if ($A -ieq $B) { return $true }
     if (-not (Test-Path -LiteralPath $A) -or -not (Test-Path -LiteralPath $B)) { return $false }
-    if ((Get-Item -LiteralPath $A -Force).CreationTimeUtc -ne (Get-Item -LiteralPath $B -Force).CreationTimeUtc) { return $false }
-    $id = & fsutil.exe file queryFileID $A; if ($LASTEXITCODE -ne 0) { return $false }
-    return ("$id" -eq "$(& fsutil.exe file queryFileID $B)")
+    $idA = Get-FileId $A; $idB = Get-FileId $B
+    if ($idA -and $idB) { return ($idA -ceq $idB) }
+    $ia = Get-Item -LiteralPath $A -Force; $ib = Get-Item -LiteralPath $B -Force
+    if ($ia.CreationTimeUtc -ne $ib.CreationTimeUtc -or $ia.Length -ne $ib.Length) { return $false }
+    $id1 = "$(& fsutil.exe file queryFileID $A 2>$null)"; if ($LASTEXITCODE -ne 0 -or -not $id1) { return $false }
+    $id2 = "$(& fsutil.exe file queryFileID $B 2>$null)"; if ($LASTEXITCODE -ne 0 -or -not $id2 -or $id1 -ne $id2) { return $false }
+    $ra = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($A)); $rb = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($B))
+    $v1 = "$(& fsutil.exe fsinfo volumeinfo $ra 2>$null | Select-String 'Volume Serial Number')"; if ($LASTEXITCODE -ne 0 -or -not $v1) { return $false }
+    $v2 = "$(& fsutil.exe fsinfo volumeinfo $rb 2>$null | Select-String 'Volume Serial Number')"; if ($LASTEXITCODE -ne 0 -or -not $v2) { return $false }
+    return ($v1 -ceq $v2)
 }
 # Whose a shortcut is, by the script it runs: "own" (this folder's), "other" (an Emerald in another folder), "gone" (a script that
 # is not there any more), "else" (it runs something else), "unread" or "none". Folder is that Emerald's; Plain: with no option added.
@@ -87,10 +106,18 @@ function Get-LnkOwner([string]$Path) {
     $m = [regex]::Match($l.Arguments, '(?i)"([^"<>|]+\\installer\\((?:start|stop)-emerald|start-deskdive|uninstall)\.ps1)"')
     if (-not $m.Success) { $o.Kind = "else"; return $o }
     $script = $m.Groups[1].Value; $o.Script = "$($m.Groups[2].Value).ps1"
-    $o.Folder = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($script)); $o.Plain = $l.Arguments.Trim() -ieq "-NoProfile -ExecutionPolicy Bypass -File `"$script`""
+    try {
+        if ($script -match '[*?]' -or $script.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) { $o.Kind = "else"; return $o }
+        $rootPath = [IO.Path]::GetPathRoot($script)
+        $instDir = [IO.Path]::GetDirectoryName($script)
+        $folder = if ($instDir) { [IO.Path]::GetDirectoryName($instDir) } else { "" }
+        if (-not $rootPath -or -not $folder) { $o.Kind = "else"; return $o }
+        $o.Folder = $folder
+    } catch { $o.Kind = "else"; return $o }
+    $o.Plain = $l.Arguments.Trim() -ieq "-NoProfile -ExecutionPolicy Bypass -File `"$script`""
     if (Test-SameFile $script (Join-Path $PSScriptRoot $o.Script)) { $o.Kind = "own" }
     elseif (Test-Path -LiteralPath $script) { $o.Kind = "other" }
-    else { $o.Away = -not [IO.Directory]::Exists([IO.Path]::GetPathRoot($script)); $o.Kind = if ($o.Away) { "other" } else { "gone" } }
+    else { $o.Away = -not [IO.Directory]::Exists($rootPath); $o.Kind = if ($o.Away) { "other" } else { "gone" } }
     return $o
 }
 
@@ -135,7 +162,9 @@ function Set-Autostart($A, $Def) {
         else { Say-Dry "create $($A.Path) so Emerald starts when you sign in" }
         return
     }
-    New-Item -ItemType Directory -Force (Split-Path -Parent $A.Path) | Out-Null
+    Assert-StartMenuName $StartMenuName
+    Assert-Inside $A.Path (Get-StartupFolder)
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $A.Path))
     Set-Lnk $A.Path $Def
     if (-not (Test-Lnk $A.Path $Def)) {      # Set-Lnk said why
         if ($A.Owner.Kind -eq "other" -and -not $A.Off) { Say-Warn "Windows goes on starting the Emerald in $($A.From) when you sign in. To have it start this one: delete $($A.Path), then run $(Get-InstallCommand "-SkipModel -Autostart")" }
@@ -148,7 +177,10 @@ function Set-Autostart($A, $Def) {
 
 # Step 7 of install.ps1. $Record is what this run has written to install.json; its "autostart" follows what came of the shortcut.
 function Install-Shortcuts($Record) {
-    $menuDir = Join-Path ([Environment]::GetFolderPath("Programs")) $StartMenuName
+    Assert-StartMenuName $StartMenuName
+    $programs = [Environment]::GetFolderPath("Programs")
+    $menuDir = Join-Path $programs $StartMenuName
+    Assert-Inside $menuDir $programs
     $ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     $defs = @(
         @{ Name = "Start Emerald";     Script = "start-emerald.ps1"; Extra = ""; Icon = $exe },
@@ -160,12 +192,14 @@ function Install-Shortcuts($Record) {
     }
     foreach ($d in $defs) {
         $p = Join-Path $menuDir ($d.Name + ".lnk")
+        Assert-Inside $p $menuDir
         if (Test-Lnk $p $d) { Say-Ok "already done: $($d.Name)" }
         elseif ($DryRun) { Say-Dry "create shortcut '$($d.Name)' in $menuDir" }
-        else { New-Item -ItemType Directory -Force $menuDir | Out-Null; Set-Lnk $p $d }
+        else { [void][IO.Directory]::CreateDirectory($menuDir); Set-Lnk $p $d }
     }
     if (-not $enableDeskDive) {
         $p = Join-Path $menuDir "Start DeskDive.lnk"
+        Assert-Inside $p $menuDir
         $o = Get-LnkOwner $p; $from = if ($o.Kind -eq "other" -and -not $o.Away) { " of the Emerald in $($o.Folder)" } else { "" }
         # this one's, a dead one, or the old version's: the Start Menu is this version's from here on, and the old folder may be deleted
         if ((Test-Lnk $p @{ Script = "start-deskdive.ps1" }) -or $o.Kind -eq "gone" -or $from) {

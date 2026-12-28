@@ -15,35 +15,10 @@ $script:helperUndo = Join-Path $script:helperDir "undo"
 $script:helperNote = ""                                         # why it is missing, for the last screen
 $script:helperSpare = [int64](64MB)                              # undo\ and the pack's new list of tensors
 
-# How many names (hard links) a file has, and a rename onto a file that is there, in one step.
-$script:FileCode = @"
-using System; using System.ComponentModel; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
-public static class EmeraldFile {
-    [StructLayout(LayoutKind.Sequential)] struct Info { public uint Attributes, C1, C2, A1, A2, W1, W2, Volume, SizeHigh, SizeLow, Links, IdHigh, IdLow; }
-    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle file, out Info info);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string from, string to, uint flags);
-    public static int Links(string path) {
-        using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
-            Info i; if (!GetFileInformationByHandle(f.SafeFileHandle, out i)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            return (int) i.Links;
-        }
-    }
-    public static string Id(string path) {
-        using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
-            Info i; if (!GetFileInformationByHandle(f.SafeFileHandle, out i)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            return i.Volume + ":" + i.IdHigh + ":" + i.IdLow;
-        }
-    }
-    public static void Replace(string from, string to) { if (!MoveFileExW(from, to, 1 | 8)) throw new Win32Exception(Marshal.GetLastWin32Error()); }
-}
-"@
-function Initialize-FileCode { if (-not ("EmeraldFile" -as [type])) { Add-Type -TypeDefinition $script:FileCode } }
 # Whether a pack may be used by another folder as well. When Windows does not tell, it counts as shared.
 function Test-SharedPack([string]$Path) {
     try { Initialize-FileCode; return ([EmeraldFile]::Links($Path) -ne 1) } catch { return $true }
 }
-# Which file a path names, the same for each of its hard links and behind a linked folder; "" when Windows does not tell.
-function Get-FileId([string]$Path) { try { Initialize-FileCode; return [EmeraldFile]::Id($Path) } catch { return "" } }
 # Who uses the pack, in words, or "". The engine lets others write to a pack it has open, so Windows would not refuse it: asked are
 # every Emerald server that runs, of this folder or another, because one whose model is unloaded after a pause has the pack closed
 # and opens it with the next request, and the file itself (no program may have it open). In doubt the pack counts as used.
@@ -118,7 +93,7 @@ function Remove-HelperItem([string]$Path) {
 # One installer at a time works on the helper. The lock is a file in its folder, which goes when it is closed; $null when another
 # installer has it. Whoever changes anything there or in the pack has it first.
 function Open-HelperLock {
-    if (-not (Test-Path -LiteralPath $script:helperDir)) { New-Item -ItemType Directory -Force $script:helperDir | Out-Null }
+    [void][IO.Directory]::CreateDirectory($script:helperDir)
     try { return (New-Object IO.FileStream((Join-Path $script:helperDir "lock"), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)) } catch { return $null }
 }
 function Close-HelperLock($Lock) {      # and the folder, when nothing is left in it
@@ -181,8 +156,8 @@ function Show-HelperPlan($Plan, [int64]$OtherBytes) {
         $m = $item.Model; $h = $m.Helper
         if ($h -eq $null) { continue }
         if ($item.Helper -in "add", "copy" -and $item.HelperBytes -gt 0) {
-            $place = Get-ModelsPlace; $free = Get-FreeBytes $place
-            $sameDrive = [IO.Path]::GetPathRoot($place) -ieq [IO.Path]::GetPathRoot($root)
+            $place = Get-ModelsPlace; $free = Get-FreeBytes $place; $realRoot = Get-RealFolder $root
+            $sameDrive = ((Get-DriveName $place) -ieq (Get-DriveName $realRoot)) -and ((Get-VolumeRoot $place) -ieq (Get-VolumeRoot $realRoot))
             if ($free -ne $null -and $free - $OtherBytes -lt $item.HelperBytes) {
                 Set-HelperNote $m ("adding it needs {0} of free disk space{1}{2}, and {3} are left" -f (Format-Size $item.HelperBytes), $(if ($item.Helper -eq "copy") { ", because the pack is shared with another folder and is not changed there: this folder needs a copy of its own" }),
                     $(if ($OtherBytes -gt 0) { " beside what this run and the first start take" }), (Format-Size ([Math]::Max([int64]0, $free - $OtherBytes))))

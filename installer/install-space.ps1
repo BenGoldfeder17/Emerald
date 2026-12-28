@@ -5,17 +5,28 @@
 
 # "C:" of a path.
 function Get-DriveName([string]$Path) { return [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)).TrimEnd('\') }
-# "NTFS", "exFAT", ...; $null when Windows does not say (a network folder).
-function Get-DriveFormat([string]$Path) { try { return (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))).DriveFormat } catch { return $null } }
+# "NTFS", "exFAT", ... (handles letterless volume mount points too); $null when Windows does not say (a network folder).
+function Get-DriveFormat([string]$Path) {
+    try {
+        $vr = Get-VolumeRoot $Path
+        if ($vr) {
+            try { Initialize-FileCode; $fmt = [EmeraldFile]::DriveFormat($vr); if ($fmt) { return $fmt } } catch { }
+        }
+        return (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))).DriveFormat
+    } catch { return $null }
+}
 
-# Why -Link cannot link this file into the models' place, as a sentence; $null when it can. Either side can lie behind a link,
-# as when models\ of the old folder and of this one lead to the same other drive.
+# Why -Link cannot link this file into the models' place, as a sentence; $null when it can. Either side can lie behind a link
+# or a volume mount point, as when models\ of the old folder and of this one lead to the same other drive.
 $script:packsAway = ""      # the folder of a pack that -Link cannot link because it is on another drive
 function Get-NoLinkReason([string]$From, [string]$Name) {
-    $place = Get-ModelsPlace; $real = Get-RealFolder ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($From)))
-    if ((Get-DriveName $real) -ine (Get-DriveName (Get-RealFolder $place))) {
+    $place = Get-ModelsPlace
+    $real = [IO.Path]::GetDirectoryName((Get-RealFolder $From))
+    $rFrom = Get-VolumeRoot $real; $rTo = Get-VolumeRoot $place
+    if ((Get-DriveName $real) -ine (Get-DriveName $place) -or ($rFrom -and $rTo -and $rFrom -ine $rTo)) {
         $script:packsAway = $real
-        return "-Link works only within one drive; $Name is on another one ($(Get-DriveName $real)) and will be copied."
+        $where = if ((Get-DriveName $real) -ine (Get-DriveName $place)) { Get-DriveName $real } else { $rFrom.TrimEnd('\') }
+        return "-Link works only within one drive; $Name is on another one ($where) and will be copied."
     }
     $format = Get-DriveFormat $place
     if ($format -and $format -notin "NTFS", "ReFS") { return "-Link needs a drive formatted as NTFS or ReFS, and $(Get-DriveName $place) is ${format}: $Name will be copied." }
@@ -44,8 +55,9 @@ function Get-EmeraldAround([string]$Path) {
 }
 # models\ is a link into the old Emerald, as after the command below: who deletes that folder deletes every model of this one.
 function Show-ModelsAway {
-    if ((Get-ModelsPlace) -ieq $modelsDir) { return }
-    $real = Get-RealFolder $modelsDir; $other = Get-EmeraldAround $real
+    $real = Get-ModelsPlace
+    if ($real -ieq $modelsDir -or $real -ieq (Join-Path (Get-RealFolder $root) "models")) { return }
+    $other = Get-EmeraldAround $real
     if ($other) { Say "note" "models\ here leads into another Emerald, and the models of this one are only there: $real. So do not delete $other before you have moved them out. INSTALL.txt says how, under `"To get rid of the old folder`"." }
 }
 # For packs on another drive that do not fit as copies: they can be used where they are.
@@ -53,23 +65,27 @@ function Write-PacksAway {
     if (-not $script:packsAway) { return }
     Write-Host "       Or use the packs where they are, without a copy: make models\ here a link to their folder, with this command in"
     Write-Host "       Terminal, and run the installer again (a models\ that is there already has to be renamed first):"
-    Write-Host "       cmd /c mklink /J `"$modelsDir`" `"$($script:packsAway)`""
+    Write-Host "       cmd /c mklink /J $(Format-CommandPath $modelsDir) $(Format-CommandPath $script:packsAway)"
     $other = Get-EmeraldAround $script:packsAway
     if ($other) { Write-Host "       They then stay in the folder of that Emerald, so do not delete $other after it. INSTALL.txt says how to move them out." }
 }
 # What makes every pack fail in the models' place, whatever is free there: a link that leads nowhere now, or a format whose
 # files end at 4 GB. Says so and returns $true.
+$script:makeModelsPlace = ""
 function Test-NoPlace($Plan) {
+    $script:makeModelsPlace = ""
     $place = Get-ModelsPlace
-    if (@($Plan).Count -gt 0 -and $place -ine $modelsDir -and -not [IO.Directory]::Exists($place)) {
+    $modelsPrefix = $modelsDir.TrimEnd('\') + '\'
+    $lostInModels = @($lost | Where-Object { -not $_.Later -and $_.Now["model"] -and (Resolve-ModelPath ([string]$_.Now["model"])).StartsWith($modelsPrefix, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+    $needPlace = @($Plan).Count -gt 0 -or $lostInModels -or (Test-Path -LiteralPath $generatedPath)
+    $realOwn = Join-Path (Get-RealFolder $root) "models"
+    if ($needPlace -and $place -ine $modelsDir -and $place -ine $realOwn -and -not [IO.Directory]::Exists($place)) {
         # mklink also works before the folder is made. In an installed Emerald the models were in it: then a drive is away.
-        $drive = [IO.Directory]::Exists([IO.Path]::GetPathRoot($place)); $new = $drive -and -not (Test-Path -LiteralPath $generatedPath)
+        $drive = [IO.Directory]::Exists([IO.Path]::GetPathRoot($place)); $new = $drive -and -not (Test-Path -LiteralPath $generatedPath) -and -not $lostInModels
         if ($new -and $DryRun) { Say-Dry "make the folder $place, where models\ leads" }
-        elseif ($new) {
-            try { [void][IO.Directory]::CreateDirectory($place); Say-Ok "made the folder $place, where models\ leads" }
-            catch { Say-Fail "models\ is a link to $place, which is not there and cannot be made: $($_.Exception.Message)"; return $true }
-        } else {
-            $again = if ($drive) { " If the folder was deleted, make it again: mkdir `"$place`"" }
+        elseif ($new) { $script:makeModelsPlace = $place }
+        else {
+            $again = if ($drive) { " If the folder was deleted, make it again: mkdir $(Format-CommandPath $place)" }
             Say-Fail "models\ is a link to $place, which is not there now. Connect that drive, or let models\ lead to another folder.$again"
             return $true
         }
@@ -86,8 +102,11 @@ function Test-NoPlace($Plan) {
 # each drive, as tables by "C:": Want with everything, for the cache's sum, and Taken without the floor, for the page file.
 function Test-DiskSpace($Plan, [int64]$Program, [int64]$Models, [int64]$Table, $TableFor) {
     if (Test-NoPlace $Plan) { $script:fatal = $true; return @{ Want = @{}; Taken = @{} } }
-    $here = Get-DriveName $root; $there = Get-DriveName (Get-ModelsPlace)
-    $split = $here -ine $there
+    $realRoot = Get-RealFolder $root; $place = Get-ModelsPlace
+    $rootVol = Get-VolumeRoot $realRoot; $placeVol = Get-VolumeRoot $place
+    $here = Get-DriveName $realRoot; $there = Get-DriveName $place
+    $split = ($here -ine $there) -or ($rootVol -and $placeVol -and $rootVol -ine $placeVol)
+    if ($split -and $here -ieq $there) { $there = $placeVol.TrimEnd('\') }
     $floor = if ($Table -gt 0) { $script:TableFloorBytes } else { [int64]0 }
     $modelsWant = $Models + $Table + $floor
     $null = Show-HelperPlan $Plan $(if ($split) { $modelsWant } else { $Program + $modelsWant })      # install-helper.ps1
@@ -100,7 +119,7 @@ function Test-DiskSpace($Plan, [int64]$Program, [int64]$Models, [int64]$Table, $
     $tableNote = { param($on) "It will run, but $($TableFor -join " and ") reads new text 21 to 34% slower when $on has no room for its table (11.5 GB, written at the first start while 4 GB stay free)." }
     if (-not $split -or ($Models -eq 0 -and $modelsWant -eq 0)) {
         $need = $Program + $Models; $want = $Program + $modelsWant
-        $free = Get-FreeBytes $root
+        $free = Get-FreeBytes $realRoot
         if ($free -eq $null) { return $result }
         $needGB = [Math]::Ceiling($want / 1GB)
         if ($free -lt $need) {
@@ -112,7 +131,7 @@ function Test-DiskSpace($Plan, [int64]$Program, [int64]$Models, [int64]$Table, $
         if ($free -lt $want) { Say-Warn ("Only {0:N1} GB is free on {1} and this selection needs about {2} GB. {3}" -f ($free / 1GB), $here, $needGB, (& $tableNote "the disk")) }
         else { Say-Ok ("free disk space: {0:N0} GB (need about {1} GB)" -f ($free / 1GB), $needGB) }
     } else {
-        $freeHere = Get-FreeBytes $root; $freeThere = Get-FreeBytes (Get-ModelsPlace)
+        $freeHere = Get-FreeBytes $realRoot; $freeThere = Get-FreeBytes $place
         $short = $false      # not $fatal: another check of step 1 may have set that already
         $hereGB = [Math]::Ceiling($Program / 1GB); $thereGB = [Math]::Ceiling($modelsWant / 1GB)
         if ($freeHere -ne $null -and $freeHere -lt $Program) {

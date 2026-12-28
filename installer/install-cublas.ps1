@@ -47,7 +47,7 @@ function Get-CublasFromNvidia {
 function Expand-Cublas([string]$Zip, [string[]]$Names) {
     $new = Join-Path $dlDir "cublas-new"
     if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
-    New-Item -ItemType Directory -Force $new | Out-Null
+    [void][IO.Directory]::CreateDirectory($new)
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $za = [IO.Compression.ZipFile]::OpenRead($Zip)
     try {
@@ -115,5 +115,5 @@ function Install-Cublas {
         Stop-Install $(if ($why -match "the installer again") { $why } else { "$($why.TrimEnd('.')). Run the installer again." })
     }
     # both archives, whole or begun, from this run or an older one
-    Get-ChildItem -LiteralPath $dlDir -Force | Where-Object { $_.Name -match '^(nvidia_cublas-|libcublas|cublas-new$)' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $dlDir -Force | Where-Object { $_.Name -match '^(nvidia_cublas-|libcublas|cublas-new$)' } | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
 }

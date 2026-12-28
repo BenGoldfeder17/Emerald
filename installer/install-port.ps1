@@ -8,10 +8,10 @@ $script:serverPort = $script:DefaultPort; $script:forcePort = $false
 function Select-Port {
     $new = $current -eq $null -or $firstRun -or $ResetConfig
     $srv = $null; if (-not $new) { $srv = $current["server"] }
-    $own = $srv -ne $null -and $srv["port"]
+    $own = $srv -ne $null -and (Get-PortNumber $srv["port"] 0) -gt 0
     $hostName = "127.0.0.1"; if ($srv -ne $null -and $srv["host"]) { $hostName = [string]$srv["host"] }
-    $web = 0; if ($srv -ne $null -and $srv["web-port"]) { $web = [int]$srv["web-port"] }
-    $now = $script:DefaultPort; if ($own) { $now = [int]$srv["port"] }
+    $web = if ($srv -ne $null) { Get-PortNumber $srv["web-port"] 0 } else { 0 }
+    $now = if ($own) { Get-PortNumber $srv["port"] $script:DefaultPort } else { $script:DefaultPort }
     $want = $now; if ($Port) { $want = $Port }
     if ($Port -and $Port -eq $web) { Stop-Install "-Port $Port is the `"web-port`" of your basalt_config.json; the two must differ. Nothing was changed." }
     # a new configuration also stays away from a port that another program merely shares

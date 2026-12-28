@@ -109,7 +109,7 @@ function Install-Video {
         }
         Say-Ok "SHA-256 matches the pinned value"
         if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
-        New-Item -ItemType Directory -Force $new | Out-Null
+        [void][IO.Directory]::CreateDirectory($new)
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $files = [ordered]@{}; $za = [IO.Compression.ZipFile]::OpenRead($zip)
         try {
