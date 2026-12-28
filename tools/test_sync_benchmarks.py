@@ -392,7 +392,8 @@ class SyncBenchmarksTests(unittest.TestCase):
     def test_typed_speeds_in_the_words_of_the_form_give_a_line(self) -> None:
         # the form asks for "solo decode, 4-slot, prefill"
         for typed in ("solo 146, 4-slot 368", "146 solo, 368 in four", "4-slot: 368", "Writing 146, reading 7,110", "generation 146",
-                      "Generation speed is 146", "speed: 146", "tok/s: 146, 304, 102"):
+                      "Generation speed is 146", "speed: 146", "tok/s: 146, 304, 102",
+                      "146 (1x), 368 (4×)", "368 (4x)"):
             with self.subTest(typed):
                 self.assertEqual(len(self.typed_cells(typed)), 1)
         for spam in ("Buy crypto 1", "a 4-slot server, 2 of them", "read my blog", "143 / 304 / 102"):

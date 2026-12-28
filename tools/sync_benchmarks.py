@@ -180,8 +180,8 @@ _SPEED_WORDS = "conv|struct|prose|prefill|essay|code|decode|chat|tok|t/s|tps"
 TYPED_SPEED_RE = re.compile(r"\d(?:k\))?[^a-z]{0,12}(?:SPEED)|\b(?:SPEED)[a-z]{0,10}[^a-z0-9]{1,6}\d".replace(
     "SPEED", _SPEED_WORDS), re.IGNORECASE | re.ASCII)   # a number beside what it measures
 # The other words of the form, for a post without a pasted table: beside a table they do not push it aside. "slot" counts only before its
-# number, so that "a 4-slot server" alone is no speed.
-FORM_SPEED_RE = re.compile(r"\d[^a-z]{0,12}(?:SPEED)|\b(?:tok/s|slot|SPEED)[a-z]{0,10}[^a-z0-9]{1,6}(?:(?:is|at) )?\d".replace(
+# number, so that "a 4-slot server" alone is no speed. The form's example marks a speed by its slots, "368 (4×)".
+FORM_SPEED_RE = re.compile(r"\d[^a-z]{0,12}(?:SPEED)|\b(?:tok/s|slot|SPEED)[a-z]{0,10}[^a-z0-9]{1,6}(?:(?:is|at) )?\d|\d\s*\(\d{1,2}\s?[x×]\)".replace(
     "SPEED", "solo|speed|read|writ|generat"), re.IGNORECASE | re.ASCII)
 PAREN_ASIDE_RE = re.compile(r"\s*\([^()]*\)")
 HARDWARE_CELL_MAX = 72   # "ASUS ProArt P16 H7606, RTX Spark N1X, 128 GB (96 GB GPU share)" is 66
