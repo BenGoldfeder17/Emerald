@@ -654,7 +654,7 @@ def build_held_since(nodes: list[dict]) -> dict[tuple, dict[str, tuple[str, int,
 
 def parse_opening_post(node: dict, held_since: dict[tuple, dict[str, tuple[str, int, int]]] | None = None) -> list[dict]:
     """The lines of a discussion's opening post: one for each model it holds a community row of, else one for the form's model
-    when the form or a pasted bench table has figures. A question gives none."""
+    when the form or a pasted bench table has figures. A question gives none, and neither does a post whose rows are all copies."""
     number = int(node.get("number") or 0)
     body = str(node.get("body") or "")
     created_at = str(node.get("createdAt") or "")[:10]
@@ -662,12 +662,14 @@ def parse_opening_post(node: dict, held_since: dict[tuple, dict[str, tuple[str, 
     sections = parse_sections(body)
     author = author_of(node).lower()
     written = (str(node.get("createdAt") or ""), number, 0)
-    raw_rows = community_rows(body)
+    written_rows = raw_rows = community_rows(body)
     if held_since is not None:
         raw_rows = [
             row for row in raw_rows
             if not any(since < written for who, since in held_since.get(row_figures(row), {}).items() if who != author)
         ]
+    if written_rows and not raw_rows:   # a wholly copied post: its typed speeds and tables are the other person's too
+        return []
     rows = newest_rows(raw_rows, posted)
 
     hardware = pick_section(sections, ("hardware & gpu share", "hardware", "setup", "machine", "device"))
