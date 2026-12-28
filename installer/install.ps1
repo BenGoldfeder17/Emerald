@@ -480,7 +480,7 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
     $partBytes = if (Test-Path -LiteralPath $partPath) { [int64](Get-Item -LiteralPath $partPath).Length } else { [int64]0 }
     $srcFile = $null; $addBytes = [int64]0
     if ($s.Path -ine $dest) { $action = "elsewhere" }                     # the config names the pack in another folder
-    elseif ($SkipModel -and -not $modelsAsked -and -not $Verify) { $action = "keep" }      # typed or resumed; Enter at the list has them checked
+    elseif ($SkipModel -and $skipTyped -and -not $Verify) { $action = "keep" }      # install-resume.ps1; Enter at the list has them checked
     elseif (Test-HelperCut $dest $m) { $action = "cut" }                  # an earlier run was writing its helper model into it
     elseif (Test-PackSize $dest $m) {
         $action = switch (Get-KnownState $dest $m) { "verified" { "verified" } "header" { "header" } default { "unchecked" } }

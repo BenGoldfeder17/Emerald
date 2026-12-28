@@ -409,10 +409,9 @@ Scenario "fix-misc-medium-low" {
     Reset-Tree
     Install (@("-Models", "muse", "-NoDeskDive") + $link)
     Remove-Item -LiteralPath (& $notes) -Force
-    $begunObj = [ordered]@{ version = 1; at = (Get-Date).ToString("s"); models = @(); brought = @(); removeModel = @(); skipModel = $true; deskDive = $false; deskDiveModel = ""; deskDiveMode = ""; homeModel = ""; context = ""; allVision = $null; vision = @{}; withVideo = $false; noHelper = $false; diskCacheGiB = 0; idleMinutes = $null; port = 0; resetConfig = $false; oldSettings = $null; autostart = $false; startMenuName = $StartMenuName; source = ""; link = $false }
-    [IO.File]::WriteAllText((Join-Path $script:root ".emerald\begun.json"), ($begunObj | ConvertTo-Json -Depth 6))
+    Install-On (Get-CutAt "Install-Cublas") @("-SkipModel", "-Port", "8090", "-NonInteractive"); $cut = $code -eq 9
     Install @("-NonInteractive")
-    Check "resumed -SkipModel does not hash unchecked packs" ($code -eq 0 -and $text -match "not looked at \(-SkipModel\)" -and $text -notmatch "hashing")
+    Check "resumed -SkipModel does not hash unchecked packs" ($cut -and $code -eq 0 -and $text -match "going on with it" -and $text -match "not looked at \(-SkipModel\)" -and $text -notmatch "hashing")
 
     # Finding 16: Start-Awake failure leaves $awake = $false (Stop-Awake does not retry) & Copy-Pack holds awake
     Reset-Tree
@@ -526,4 +525,29 @@ Scenario "fix-not-declined-survives" {
     Install @() (@("none") + $enterAll); $cut = $code -eq 1 -and (Get-Notes) -match '"aside"'
     Install @() $enterAll
     Check "'none' before the damage was found: the next run brings it back" ($cut -and (Test-MuseBack $want))
+}
+
+# ---- Enter at the list is not -SkipModel: the run that goes on still checks packs that nobody has checked
+Scenario "fix-resumed-enter-checks-packs" {
+    foreach ($kind in "good", "content", "size") {
+        Reset-Tree; New-Item -ItemType Directory -Force (Join-Path $root "models") | Out-Null
+        Copy-Item -LiteralPath (Join-Path $packs $names["qwen4"]) -Destination (Get-PackPath "qwen4")
+        Install @("-SkipModel", "-NoDeskDive", "-NonInteractive")
+        if ($kind -eq "content") { New-Pack (Get-PackPath "qwen4") "a bad copy" } elseif ($kind -eq "size") { New-Pack (Get-PackPath "qwen4") "short" 5000000 }
+        Install-On (Get-CutAt "Find-PathUv") @() $enterAll; $cut = $code -eq 9 -and (Test-Path -LiteralPath (& $begunFile))
+        if ($kind -eq "good") {      # cut off a second time: what the first run was told is still known
+            Install-On (Get-CutAt "Find-PathUv") @() $enterAll; $cut = $cut -and $code -eq 9
+            $rec = [IO.File]::ReadAllText((& $begunFile))
+        }
+        Install @() $enterAll
+        if ($kind -eq "good") { Check "Enter at the list, cut off twice: the next run checks the pack" ($cut -and $code -eq 0 -and $text -match "hashing Qwen4" -and $text -notmatch "not looked at" -and (Get-Notes) -match $sha["qwen4"]) }
+        elseif ($kind -eq "content") { Check "a damaged one is refused there" ($cut -and $code -eq 1 -and @(Get-Bad).Count -eq 1 -and $text -match "run the installer again to download the right one") }
+        else { Check "one of another size is named there" ($cut -and $text -match "does not have the pack's size" -and $text -notmatch "not looked at") }
+    }
+    # 1.3.1 and older versions wrote skipModel alone, whoever had meant it: checked rather than passed over
+    Reset-Tree; Install (@("-Models", "qwen4", "-NoDeskDive") + $link); Remove-Item -LiteralPath (& $notes) -Force
+    $o = $rec | ConvertFrom-Json; foreach ($k in "skipTyped", "declined") { $o.PSObject.Properties.Remove($k) }
+    [IO.File]::WriteAllText((& $begunFile), ($o | ConvertTo-Json -Depth 6))
+    Install @("-NonInteractive")
+    Check "the record of an earlier version: the packs are checked" ($code -eq 0 -and $o.skipModel -eq $true -and $text -match "going on with it" -and $text -match "hashing Qwen4")
 }

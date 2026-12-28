@@ -190,7 +190,9 @@ function Write-Begun($Begun) {
 }
 
 # Asks whether to go on, and then sets the parameters as if this run had been given them. Returns whether it goes on.
+$script:skipTyped = $false      # -SkipModel was typed, in this run or the one it goes on with. $SkipModel is also set by "none" at the list
 function Resume-Begun($Given) {
+    $script:skipTyped = [bool]$Given["SkipModel"]
     if ($CheckModelOnHub) { return $false }
     $b = Get-Begun
     if ($b -eq $null) { return $false }
@@ -207,6 +209,7 @@ function Resume-Begun($Given) {
     foreach ($k in $script:Models) { $script:fitAsked[$k] = $true }      # it was asked, or is only warned about
     $script:RemoveModel = @($b.removeModel | Where-Object { $_ } | ForEach-Object { [string]$_ })
     $script:SkipModel = [bool]$b.skipModel -and $script:Models.Count -eq 0
+    $script:skipTyped = $script:SkipModel -and $b.skipTyped -eq $true      # 1.3.1 and older did not write it: then the packs are checked
     if ($b.deskDive -ne $null) { if ($b.deskDive) { $script:DeskDive = $true } else { $script:NoDeskDive = $true } }
     if ($b.deskDiveModel) { $script:DeskDiveModel = [string]$b.deskDiveModel }
     if ($b.deskDiveMode) { $script:DeskDiveMode = [string]$b.deskDiveMode }
@@ -251,6 +254,7 @@ function Save-Begun($Given) {
         removeModel   = @($RemoveModel | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         skipModel     = [bool]$SkipModel
         deskDive      = $(if ($deskDiveAsked -or $DeskDive -or $NoDeskDive) { [bool]$enableDeskDive } else { $null })
+        skipTyped     = [bool]$script:skipTyped
         declined      = $declined
         deskDiveModel = $(if ($enableDeskDive) { $DeskDiveModel } else { "" })
         deskDiveMode  = $(if ($enableDeskDive) { $DeskDiveMode } else { "" })
