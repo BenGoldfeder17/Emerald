@@ -239,7 +239,8 @@ void run(const std::string& path) {
     basalt::ngram::LoanOptions o;
     o.slack = 64ull << 20;
     o.calm_s = 0;
-    o.keep = free_now(false) - (160ull << 20) - 2 * o.slack - (64ull << 20);   // room for the table and little more
+    // Room for the table and 256 MiB more: Windows' desktop and other programs take and free up to 130 MiB at once while this runs.
+    o.keep = free_now(false) - (160ull << 20) - 2 * o.slack - (256ull << 20);
     o.least = o.keep;
     o.host_keep = 1ull << 30;   // (what else runs on this machine is not the test's matter)
     o.host_low = 512ull << 20;
@@ -256,7 +257,6 @@ void run(const std::string& path) {
     Reader small(table, 7), large(table, 5000);   // 80,000 rows: more than the grid's blocks
     check("buffers", small.ok && large.ok);
     if (failures) return;
-    const uint64_t before = free_now(true);
     size_t card = 0;
     for (int piece = 0; piece <= 3; ++piece) {
         for (const bool packed : {true, false}) {
@@ -264,13 +264,24 @@ void run(const std::string& path) {
             const bool a = small.window(packed, card), b = large.window(packed, card);
             check(what, a && b && (piece == 0 ? card == 0 : piece == 3 ? card == large.n : card > 0 && card < large.n));
         }
-        if (piece < 3) check("a piece is filled", table.loan()->fill_next());
+        if (piece < 3) check("a piece is filled", table.loan()->fill_next(), table.loan());
     }
-    const uint64_t with = free_now(true), without = free_now(false);
-    check("the memory it holds counts as free", with + (48ull << 20) > before && before + (48ull << 20) > with && without + (100ull << 20) < with);
+
+    // Filled, the table counts as free: as much is free then as before. Others may take or free some in between, so a difference is
+    // measured again with the table given back and filled anew. A wrong count differs every time.
+    bool counts = false;
+    for (int turn = 0; turn < 20 && !counts; ++turn) {
+        table.loan()->want(160ull << 20, basalt::core::LentAsk::Refused);
+        const uint64_t held = table.loan()->held_bytes(), before = free_now(true);
+        while (table.loan()->fill_next()) {}
+        const uint64_t with = free_now(true), without = free_now(false);
+        counts = held == 0 && table.loan()->full() && with + (48ull << 20) > before && before + (48ull << 20) > with && without + (100ull << 20) < with;
+        if (!counts) std::printf("INFO free before %.1f MiB, with the table %.1f, without its part %.1f: measured again\n", (double) before / 1048576.0, (double) with / 1048576.0, (double) without / 1048576.0);
+    }
+    check("the memory it holds counts as free", counts, table.loan());
 
     // someone else takes memory through the driver's functions
-    const uint64_t take = 512ull << 20;
+    const uint64_t take = 1ull << 30;
     uint8_t* va = basalt::core::vmm::reserve(take);
     const unsigned long long h = va != nullptr ? basalt::core::vmm::map(va, take) : 0;
     check("a large take succeeds and the table goes", h != 0 && table.loan()->held_bytes() == 0);
