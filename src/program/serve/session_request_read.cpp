@@ -720,7 +720,9 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
             }
             const auto t0 = Clock::now();
             if (!rt_.next_batch_window()) failed = true;
-            if (!failed && rt_.round_stalled()) {
+            if (failed) {
+                unpaced.store(true, std::memory_order_release);
+            } else if (rt_.round_stalled()) {
                 stalled = rt_.round_ended();
                 unpaced.store(true, std::memory_order_release);
             } else {   // (after a stall: they run again, and the steps are paced from here on)
