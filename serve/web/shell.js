@@ -39,18 +39,35 @@ const BTShell = (function () {
     show(name, true);
   }
 
+  // the engine's notice that the GPU's clock is probably stuck (engine.slow): a line under the top bar in both views, there until the
+  // engine takes it back. It pushes the page and the chat drawer down by its height
+  let times = 0;
+  function slow() {
+    const el = document.getElementById("slow"), text = times ? BTI18N.t("ui.slowClock", { n: times }) : "";
+    if (el.textContent !== text) el.textContent = text;           // said once by a screen reader, not with every state
+    el.hidden = !text;
+    document.documentElement.style.setProperty("--slow", `${text ? el.offsetHeight : 0}px`);
+  }
+  function noticed(data) {
+    const e = (data && data.engine) || {}, was = times;
+    times = e.slow === "clock" && e.slow_times > 0 && (data.live || {}).state !== "unloaded" ? e.slow_times : 0;
+    if (times || was !== times) slow();
+  }
+
   // a language switch: the page title is the shell's; each view and the bar redraw themselves from their own subscriptions
-  BTI18N.onChange(() => { if (current) document.title = VIEWS[current].title(); });
+  BTI18N.onChange(() => { if (current) document.title = VIEWS[current].title(); slow(); });
 
   function init() {
     BTBar.init(document.getElementById("top"), viewOf(location.pathname));
     BTLock.init(() => { connect(); if (BTViews[current].unlocked) BTViews[current].unlocked(); });
     connect = BTBar.follow(data => {
+      noticed(data);
       const v = BTViews[current];
       if (v && v.state) v.state(data);
       if (typeof BTChat !== "undefined" && BTChat) BTChat.sync();     // the drawer names the model it sends to
     });
     document.addEventListener("click", onClick);
+    window.addEventListener("resize", slow);
     window.addEventListener("popstate", () => show(viewOf(location.pathname), true));
     show(viewOf(location.pathname), false);
   }

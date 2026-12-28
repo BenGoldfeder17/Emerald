@@ -169,6 +169,7 @@ window.BASALT_LOCALES.ko = {
   "ui.thisComputerOnly": "서버가 실행 중인 컴퓨터에서 localhost 또는 127.0.0.1로 열었을 때만 보입니다. 다른 기기에서는 서버를 API 키로 시작하면 보입니다.",
   "ui.controlsClosed": "서버가 실행 중인 컴퓨터에서 localhost 또는 127.0.0.1로 열었을 때만 할 수 있습니다. 다른 기기에서는 서버 설정의 network-control이 true이거나 API 키가 있으면 할 수 있습니다.",
   "ui.chatLoads": "로드된 모델이 없습니다. 채팅에서 메시지를 보내면 모델이 로드됩니다.",
+  "ui.slowClock": "응답이 시작 직후보다 약 {n}배 느립니다. GPU 클럭이 고정된 것이 원인일 가능성이 큽니다. GPU를 사용하는 다른 프로그램을 닫고 1분 정도 기다리세요. 계속 느리면 작업을 저장하고 Stop Emerald를 클릭한 다음 노트북을 최대 절전 모드로 전환하세요.",
   "support.monthlyOrOneTime": "정기 또는 1회 후원",
   "support.oneTime": "1회 후원",
   "pricing.input": "입력",

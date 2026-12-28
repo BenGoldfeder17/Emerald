@@ -169,6 +169,7 @@ window.BASALT_LOCALES.zh = {
   "ui.thisComputerOnly": "仅在运行服务器的电脑上通过 localhost 或 127.0.0.1 打开时可见。用 API 密钥启动服务器后，其他设备也能看到。",
   "ui.controlsClosed": "只有在运行服务器的电脑上通过 localhost 或 127.0.0.1 打开时才能执行此操作。若服务器配置中的 network-control 设为 true，或使用 API 密钥，其他设备也可以。",
   "ui.chatLoads": "还没有加载模型。在聊天中发送一条消息即可加载。",
+  "ui.slowClock": "回复速度比启动后慢约 {n} 倍，很可能是因为 GPU 频率卡住了。请关闭其他使用 GPU 的程序并等待一分钟。如果仍然很慢，请保存你的工作，点击 Stop Emerald，然后让笔记本电脑休眠。",
   "support.monthlyOrOneTime": "按月或一次性",
   "support.oneTime": "一次性",
   "pricing.input": "输入",

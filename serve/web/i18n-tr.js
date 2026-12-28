@@ -169,6 +169,7 @@ window.BASALT_LOCALES.tr = {
   "ui.thisComputerOnly": "Bu yalnızca sunucunun çalıştığı bilgisayarda, localhost veya 127.0.0.1 olarak açıldığında görünür. Diğer cihazlar, sunucu bir API anahtarıyla başlatılırsa görür.",
   "ui.controlsClosed": "Bu yalnızca sunucunun çalıştığı bilgisayarda, localhost veya 127.0.0.1 olarak açıldığında yapılabilir. Diğer cihazlar, sunucunun yapılandırmasında network-control true ise ya da bir API anahtarıyla yapabilir.",
   "ui.chatLoads": "Model yüklenmedi. Sohbette gönderilen bir mesaj modeli yükler.",
+  "ui.slowClock": "Yanıtlar başlangıçtan sonrakine göre yaklaşık {n} kat daha yavaş; bunun nedeni büyük olasılıkla GPU saat hızının takılı kalması. GPU kullanan diğer programları kapatın ve bir dakika bekleyin. Yavaşlık sürerse çalışmanızı kaydedin, Stop Emerald'a tıklayın, ardından dizüstü bilgisayarı hazırda bekletme moduna alın.",
   "support.monthlyOrOneTime": "aylık ya da tek seferlik",
   "support.oneTime": "tek seferlik",
   "pricing.input": "Girdi",

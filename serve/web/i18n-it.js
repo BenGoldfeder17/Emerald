@@ -169,6 +169,7 @@ window.BASALT_LOCALES.it = {
   "ui.thisComputerOnly": "Visibile solo sul computer su cui gira il server, aperto come localhost o 127.0.0.1. Gli altri dispositivi lo vedono se il server viene avviato con una chiave API.",
   "ui.controlsClosed": "Si può fare solo sul computer su cui gira il server, aperto come localhost o 127.0.0.1. Gli altri dispositivi possono farlo se la sua configurazione imposta network-control su true, oppure con una chiave API.",
   "ui.chatLoads": "Nessun modello caricato. Un messaggio nella chat ne carica uno.",
+  "ui.slowClock": "Le risposte sono circa {n} volte più lente che dopo l'avvio, probabilmente perché la frequenza della GPU è bloccata. Chiudi gli altri programmi che usano la GPU e aspetta un minuto. Se resta lento, salva il tuo lavoro, fai clic su Stop Emerald, poi iberna il portatile.",
   "support.monthlyOrOneTime": "mensile o una tantum",
   "support.oneTime": "una tantum",
   "pricing.input": "Input",

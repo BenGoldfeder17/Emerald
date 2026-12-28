@@ -169,6 +169,7 @@ window.BASALT_LOCALES.hu = {
   "ui.thisComputerOnly": "Ezt csak az a számítógép látja, amelyen a szerver fut, localhost vagy 127.0.0.1 címen megnyitva. Más eszközök akkor látják, ha a szerver API-kulccsal indul.",
   "ui.controlsClosed": "Ezt csak azon a számítógépen lehet megtenni, amelyen a szerver fut, localhost vagy 127.0.0.1 címen megnyitva. Más eszközökön akkor lehet, ha a konfigurációban a network-control értéke true, vagy API-kulccsal.",
   "ui.chatLoads": "Nincs betöltött modell. Egy üzenet a csevegésben betölt egyet.",
+  "ui.slowClock": "A válaszok nagyjából {n}× annyi ideig tartanak, mint az indítás után, valószínűleg azért, mert a GPU órajele beragadt. Zárd be a GPU-t használó többi programot, és várj egy percet. Ha továbbra is lassú, mentsd a munkádat, kattints a Stop Emerald parancsra, majd hibernáld a laptopot.",
   "support.monthlyOrOneTime": "havonta vagy egyszeri",
   "support.oneTime": "egyszeri",
   "pricing.input": "Bemenet",

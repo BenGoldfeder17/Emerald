@@ -21,6 +21,8 @@ the icons: Chat, Share, the cogwheel and the `...` menu.
   changes every label, the chat's included, and nothing the model reads.
 - **The API key:** a server started with `api-key` shows a lock screen until the key is pasted; the console keeps it for the
   browser tab and sends it in the `Authorization` header, never in the address.
+- **A yellow line under the bar** says that replies run much slower than before, probably because the GPU's clock is stuck, and
+  what to do. It goes by itself when the usual speed is back.
 
 The footer has the totals (below) and a heart that opens Support Basalt: the project's sponsorship links, and a community
 benchmark run as the way to help without money. It never opens by itself.

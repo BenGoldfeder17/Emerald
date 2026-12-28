@@ -14,6 +14,7 @@ function boot(url) {
   const setUrl = u => { const x = new URL(u, "http://h/"); loc.href = x.href; loc.pathname = x.pathname; };
   setUrl(url);
   const doc = {
+    documentElement: { style: { setProperty(k, v) { this[k] = v; } } },
     title: "", getElementById: id => els[id] || (els[id] = mkEl(id)),
     addEventListener: (t, f) => { listeners[t] = f; },
   };
@@ -133,6 +134,32 @@ for (const [file, name] of [["app.js", "console"], ["monitor.js", "requests"]]) 
   assert.ok(bar.indexOf('data-act="config"') > 0 && bar.indexOf('data-act="config"') < bar.indexOf('menu("more"'), "the cogwheel stands before the menu");
   assert.ok(!/morePop[^]*?data-act="config"[^]*?function sharePop/.test(bar), "and the menu has no entry of its own for the config");
   assert.ok(bar.includes('data-view="console"') && bar.includes('data-view="requests"'));
+}
+// the engine says that the GPU's clock is probably stuck: one line under the top bar in either view, with room for it above the chat
+// drawer, until the engine takes it back, is unloaded or cannot be reached
+{
+  const b = boot("/"), line = () => b.els.slow, at = () => b.doc.documentElement.style["--slow"];
+  b.ctx.BTI18N.t = (k, p) => p ? `${k} ${p.n}` : k;
+  const on = { live: { state: "idle" }, engine: { slow: "clock", slow_times: 9 } };
+  b.ctx.onState({ live: { state: "idle" }, engine: {} });
+  assert.ok(!line() && !at(), "nothing was said, nothing is drawn");
+  b.doc.getElementById("slow").offsetHeight = 42;
+  for (const off of [{ ...on, engine: { slow: "none", slow_times: 9 } }, { ...on, engine: {} }, { ...on, engine: { slow: "later", slow_times: 2 } }, { ...on, engine: { slow: "clock" } },
+    { ...on, live: { state: "unloaded" } }, {}, null]) {
+    b.ctx.onState(on);
+    assert.deepEqual([line().hidden, line().textContent, at()], [false, "ui.slowClock 9", "42px"]);
+    b.ctx.onState(off);
+    assert.deepEqual([line().hidden, line().textContent, at()], [true, "", "0px"], JSON.stringify(off));
+  }
+  b.ctx.onState(on);
+  b.click("requests");
+  assert.equal(line().hidden, false, "the Requests page has it too");
+  line().offsetHeight = 60; b.listeners.resize();
+  assert.equal(at(), "60px", "a narrower window: more lines");
+  b.ctx.BTI18N.t = (k, p) => p ? `otra ${p.n}` : k;
+  b.ctx.onLang("es");
+  assert.equal(line().textContent, "otra 9");
+  assert.ok(/<p class="slow" id="slow" role="status" hidden><\/p>/.test(web("index.html")) && web("app.css").includes("calc(var(--bar) + var(--slow, 0px))"));
 }
 // a language switch re-titles the page in place
 {
