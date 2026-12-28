@@ -29,6 +29,7 @@ struct TestRuntime final : Runtime {
     bool activate_on_request = false;
     bool finish_on_window = false;
     bool refuse_memory = false;
+    bool refuse_shared = false;   // inside a request's own scope, in work that others share
 
     TestRuntime(basalt::program::CommonOptions& opts, basalt::core::ModelFile& mf,
                 std::string& err_s, const int64_t& nv,
@@ -45,6 +46,10 @@ struct TestRuntime final : Runtime {
     void sleep_command(bool, std::string&, std::string&) override {}
     Flow run_request() override {
         if (refuse_memory) throw std::bad_alloc();
+        if (refuse_shared) {
+            const bool own = basalt::platform::with_host_memory([] { basalt::platform::shared_work([] { throw std::bad_alloc(); }); });
+            CHECK(!own && "a request's scope took a refusal that is not its own");
+        }
         if (activate_on_request && !bs.empty()) bs[0].active = true;
         return Flow::next;
     }
@@ -104,6 +109,12 @@ void test_between_requests_dispatch() {
     rt.in_lines.push_back("GEN 1 1,2");
     CHECK(rt.run_requests() == 1);
     rt.refuse_memory = false;
+
+    // So does one in work that several requests share, through the scope of the request it happened in: with one ERR.
+    rt.refuse_shared = true;
+    rt.in_lines.push_back("GEN 1 1,2");
+    CHECK(rt.run_requests() == 1);
+    rt.refuse_shared = false;
 
     // 6. QUIT does not fire between_requests (at_exit saves on exit).
     rt.in_lines.push_back("QUIT");

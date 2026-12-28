@@ -9,6 +9,7 @@
 // throw, and with nothing left to give Windows ends the process (0xC00000FD) whose stack needs one more page.
 #pragma once
 
+#include <exception>
 #include <new>
 #include <string>
 #include <system_error>
@@ -39,6 +40,19 @@ bool with_host_memory(Work&& work) {
         if (!host_refused(e)) throw;
         return false;
     }
+}
+
+/// What a refusal becomes in work that several requests share: no scope of one request takes it (`with_host_memory` lets it
+/// through), and the serve loop ends the engine at it, as at a refusal outside every scope.
+struct SharedRefusal final : std::exception {
+    const char* what() const noexcept override { return "the host refused an allocation"; }
+};
+
+/// Runs `work` that may lie inside a request's scope without being that request's own: a refusal in it leaves as
+/// SharedRefusal, thrown after the catch block has ended.
+template <class Work>
+void shared_work(Work&& work) {
+    if (!with_host_memory(std::forward<Work>(work))) throw SharedRefusal{};
 }
 
 /// `out` takes `text`, or is empty when the host refused it the memory: for the reason of a refusal, which must not

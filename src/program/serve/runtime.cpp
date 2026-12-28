@@ -804,12 +804,21 @@ int Runtime::run_requests() {
         // What the engine can go on without is let go where it was asked for (platform/refused.hpp). A refused allocation
         // of the work itself ends the engine here, with its cause in the log and on the protocol, not as an unhandled C++
         // exception that the process reports as a crash.
-        if (!basalt::platform::with_host_memory([&] { flow = dispatch(); })) {
+        bool shared = false;   // work that several requests share, inside one request's scope (shared_work)
+        if (!basalt::platform::with_host_memory([&] {
+                try {
+                    flow = dispatch();
+                } catch (const basalt::platform::SharedRefusal&) {
+                    shared = true;
+                }
+            }) || shared) {
+            flow = Flow::error;
             basalt::platform::HostMemory hm;
             (void) basalt::platform::host_available_memory(hm);
+            std::string note;
+            (void) basalt::platform::with_host_memory([&] { note = basalt::platform::commit_headroom_note(); });
             basalt::log::error("basalt serve", "out of memory: the host refused an allocation (%llu MiB free of RAM%s); "
-                               "the engine stops", (unsigned long long) (hm.physical().available >> 20),
-                               basalt::platform::commit_headroom_note().c_str());
+                               "the engine stops", (unsigned long long) (hm.physical().available >> 20), note.c_str());
             std::printf("ERR out of memory: the host refused an allocation\n");
             std::fflush(stdout);
         }

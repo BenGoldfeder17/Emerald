@@ -175,6 +175,8 @@ bool SessionRuntime::write_beside(basalt::core::ConversationSource& src, std::st
             }, [&] { return round_stalled(); });
         } catch (const std::bad_alloc&) {
             failed = true;
+        } catch (const basalt::platform::SharedRefusal&) {
+            failed = true;
         }
         window_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         seg = Clock::now();
