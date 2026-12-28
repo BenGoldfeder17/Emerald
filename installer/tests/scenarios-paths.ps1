@@ -8,12 +8,12 @@ Scenario "x64-terminal" {
     Check "an x64 terminal on this ARM64 machine is not taken for an x64 Windows" ($t -match "Windows on ARM64" -and $t -match "Dry run finished")
 }
 Scenario "link-other-drive" {
-    $letter = @("Y", "X", "W", "V", "U", "T") | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
+    $own = Get-OwnLetter @("Y", "X", "W", "V", "U", "T"); $letter = $own.Letter      # scenarios-space.ps1
     & subst.exe "${letter}:" $packs
     try {
         Install @("-Models", "muse", "-Source", "${letter}:\", "-Link", "-NonInteractive")
         Check "-Link from another drive says it copies" ($code -eq 0 -and $text -match "\[WARN\][^\n]*-Link" -and (Test-Pack "muse"))
-    } finally { & subst.exe "${letter}:" /D }
+    } finally { & subst.exe "${letter}:" /D; $own.Hold.ReleaseMutex(); $own.Hold.Dispose() }
 }
 
 # Windows PowerShell 5.1 reads [ ] in the file a hard link is made from as a pattern

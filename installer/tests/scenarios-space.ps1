@@ -1,10 +1,23 @@
 # scenarios-space.ps1 - scenarios about the room on the drives, when models\ is a link to another one. Dot-sourced by
 # run-scenarios.ps1 after scenarios-memory.ps1, whose New-PageFile they use.
 
+# A drive letter that no other part of this test takes until it is given back (Dispose of .Hold). The parts run side by side, and a
+# letter whose drive is "unplugged" for a moment looks free: another part put its own drive there, and the unplugged one was back.
+function Get-OwnLetter([string[]]$Letters) {
+    foreach ($l in $Letters) {
+        $hold = New-Object Threading.Mutex $false, "Local\emerald-installer-test-drive-$l"
+        $mine = try { $hold.WaitOne(0) } catch { $_.Exception.GetBaseException() -is [Threading.AbandonedMutexException] }      # its part was ended
+        if ($mine -and -not (Test-Path "${l}:\")) { return @{ Letter = $l; Hold = $hold } }
+        if ($mine) { $hold.ReleaseMutex() }
+        $hold.Dispose()
+    }
+    throw "no drive letter is free for the test: $Letters"
+}
+
 # Runs $Body with models\ a link to a drive of its own: a subst drive over an empty folder, given to $Body as "R:".
 # -NoLink: the drive is there, and models\ is not.
 function Use-OtherDrive([scriptblock]$Body, [switch]$NoLink) {
-    $letter = @("R", "S", "T", "U", "V", "W") | Where-Object { -not (Test-Path "${_}:\") } | Select-Object -First 1
+    $own = Get-OwnLetter @("R", "S", "T", "U", "V", "W", "X", "Y"); $letter = $own.Letter
     $store = Join-Path $Work "other drive"
     if (Test-Path -LiteralPath $store) { Remove-Item -LiteralPath $store -Recurse -Force }
     New-Item -ItemType Directory -Force $store | Out-Null
@@ -17,6 +30,7 @@ function Use-OtherDrive([scriptblock]$Body, [switch]$NoLink) {
     } finally {
         if (Test-Path -LiteralPath $models) { [IO.Directory]::Delete($models) }      # the junction alone
         & subst.exe "${letter}:" /D
+        $own.Hold.ReleaseMutex(); $own.Hold.Dispose()
     }
 }
 # Runs $Body with an older Emerald's folder whose models\ is a link to $To.
