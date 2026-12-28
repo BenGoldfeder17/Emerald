@@ -183,6 +183,8 @@ What you never changed gets the values of the new version.
    To name the old folder yourself, run this in Terminal in the new folder (with
    -NonInteractive the installer needs it, and then takes the settings without asking):
       powershell -ExecutionPolicy Bypass -File installer\install.ps1 -Source "C:\Old\models" -Link
+   The old folder has to be on a drive of this computer and still have its bin\basalt.exe.
+   Without it the installer says that the settings do not come along, and how to get them.
    If the new folder is installed already, with other settings, the same command asks
    whether the old ones are to take their place (Enter: no). With -NonInteractive they do not.
    Nothing in the old folder is changed. Files you keep in it yourself, such as a model of

@@ -639,3 +639,43 @@ Scenario "fix-update-makes-models-folder" {
         [IO.Directory]::Delete((Join-Path $script:root "models"))
     }
 }
+
+# ---- what an update leaves behind is said
+Scenario "fix-old-without-program" {
+    New-OldEmerald; $e = Join-Path $oldDir "bin\basalt.exe"
+    Remove-Item -LiteralPath $e -Force
+    Install ((& $takeOld) + "-NonInteractive")
+    Check "its basalt.exe is gone: it says that the settings do not come along, why, and the way" ($code -eq 0 -and (Get-Cfg).server.port -ne 8099 -and $text -match "\[note\] the settings of [^\n]*Emerald before do not come along: [^\n]*bin\\basalt\.exe[^\n]*not there[^\n]*run the installer again")
+    [IO.File]::WriteAllText($e, "a page that a scanner put there")
+    Install ((& $takeOld) + "-NonInteractive")
+    Check "it is no program: the same" ($code -eq 0 -and $text -match "\[note\] the settings of [^\n]*Emerald before do not come along: [^\n]*bin\\basalt\.exe[^\n]*not a program")
+    Remove-Item -LiteralPath $e -Force; New-HardLinkOrCopy (Join-Path $script:root "bin\basalt.exe") $e
+    Install (& $takeOld) (@("y") + $enterAll)
+    Check "put back, the same command takes them" ($code -eq 0 -and (Test-OldSettings) -and $text -notmatch "do not come along")
+    Reset-Tree
+    Install (@("-Models", "muse", "-NoDeskDive") + $link)
+    Check "a folder of packs is no old Emerald: nothing is said" ($code -eq 0 -and $text -notmatch "do not come along")
+    Use-TwoTrees {      # found through the Start Menu
+        param($a, $b)
+        Remove-Item -LiteralPath (Join-Path $a "bin\basalt.exe") -Force
+        Install @("-DryRun") $enterAll
+        Check "found through the Start Menu: said as well" ($code -eq 0 -and $text -match "\[note\] the settings of [^\n]*Emerald A do not come along: [^\n]*bin\\basalt\.exe[^\n]*-Source")
+        Install (@("-Models", "qwen4", "-NoDeskDive") + $link); Install @("-SkipModel", "-NonInteractive")
+        Check "not any more once this folder is installed" ($code -eq 0 -and $text -notmatch "do not come along")
+    }
+}
+Scenario "fix-nested-menu-name" {      # -DryRun and no -StartMenuName: the real Start Menu is only read
+    $inst = Join-Path $script:root "installer\install.ps1"
+    Install @("-SkipModel", "-NonInteractive")
+    Edit-Json (Join-Path $script:root ".emerald\install.json") { param($s) $s.startMenuName = "AI tools\Emerald" }
+    Invoke-Script $inst @("-SkipModel", "-NonInteractive", "-DryRun")
+    $said = "\[WARN\] [^\n]*'AI tools\\Emerald'[^\n]*startMenuName[^\n]*not a valid folder name[^\n]*'Emerald'"
+    Check "a nested name in this folder's record is replaced by Emerald, and that is said once" ($code -eq 0 -and [regex]::Matches($text, $said).Count -eq 1 -and $text -match "would: create shortcut 'Start Emerald' in [^\n]*\\Programs\\Emerald\b")
+    Install @("-SkipModel", "-NonInteractive", "-DryRun")
+    Check "with -StartMenuName there is nothing to say" ($code -eq 0 -and $text -notmatch "AI tools")
+    Install-On (Get-CutAt "Install-Cublas") @("-SkipModel", "-Port", "8090", "-NonInteractive")
+    Edit-Json (& $begunFile) { param($b) $b.startMenuName = "AI tools\Emerald" }
+    Edit-Json (Join-Path $script:root ".emerald\install.json") { param($s) $s.startMenuName = "Emerald" }
+    Invoke-Script $inst @("-NonInteractive", "-DryRun")
+    Check "the same in the record of a run that was cut off" ($code -eq 0 -and $text -match "going on with it" -and [regex]::Matches($text, $said).Count -eq 1)
+}

@@ -226,7 +226,7 @@ function Resume-Begun($Given) {
     if ($b.oldSettings -ne $null) { $script:oldAnswer = [bool]$b.oldSettings }
     if ($b.autostart) { $script:Autostart = $true }
     if (-not $Source -and $b.source -and (Test-Path -LiteralPath $b.source)) { $script:Source = [string]$b.source; $script:ownSource = $true; if ($b.link) { $script:Link = $true } }
-    if ($b.startMenuName -and -not $Given.ContainsKey("StartMenuName") -and (Test-StartMenuName ([string]$b.startMenuName))) { $script:StartMenuName = [string]$b.startMenuName }
+    Use-MenuName $b.startMenuName $script:BegunPath $Given      # install-old.ps1
     Write-Host ""
     return $true
 }
@@ -251,11 +251,11 @@ function Save-Begun($Given) {
         at            = (Get-Date).ToString("s")
         models        = @($picks | Where-Object { $begunOthers -notcontains $_.Key } | ForEach-Object { $_.Key })
         brought       = @($begunOthers)
+        declined      = $declined
         removeModel   = @($RemoveModel | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         skipModel     = [bool]$SkipModel
-        deskDive      = $(if ($deskDiveAsked -or $DeskDive -or $NoDeskDive) { [bool]$enableDeskDive } else { $null })
         skipTyped     = [bool]$script:skipTyped
-        declined      = $declined
+        deskDive      = $(if ($deskDiveAsked -or $DeskDive -or $NoDeskDive) { [bool]$enableDeskDive } else { $null })
         deskDiveModel = $(if ($enableDeskDive) { $DeskDiveModel } else { "" })
         deskDiveMode  = $(if ($enableDeskDive) { $DeskDiveMode } else { "" })
         homeModel     = $(if ($homeChosen -and $homeItem -ne $null) { Get-ServedName $homeItem } else { "" })

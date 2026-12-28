@@ -70,6 +70,17 @@ function Test-OldFolder([string]$Path) {
     $realPath = (Get-RealFolder $Path).TrimEnd('\'); $realRoot = (Get-RealFolder $root).TrimEnd('\')
     return ($Path.TrimEnd('\') -ine $root.TrimEnd('\') -and $realPath -ine $realRoot -and -not (Test-SameFile (Join-Path $Path "installer\common.ps1") (Join-Path $PSScriptRoot "common.ps1")))
 }
+# An Emerald whose settings stay behind because Test-OldFolder does not take it for one: says so and why. A folder of packs alone has none.
+function Show-NotOld([string]$Path) {
+    foreach ($f in "basalt_config.json", ".emerald\basalt_config.generated.json") { if (-not (Test-Path -LiteralPath (Join-Path $Path $f) -PathType Leaf)) { return } }
+    $exe = Join-Path $Path "bin\basalt.exe"; $again = Get-InstallCommand "-Source $(Format-CommandPath (Join-Path $Path "models")) -Link"
+    if ($Path.StartsWith("\\")) { $why = "it is on a network share. To take them, copy that folder to a drive of this computer and run the installer again with -Source and the models folder of the copy." }
+    elseif (-not (Test-PeFile $exe)) {
+        $what = if (Test-Path -LiteralPath $exe) { "is not a program, or cannot be read" } else { "is not there; it was deleted, or a virus scanner took it away" }
+        $why = "$exe $what. To take them, put the file back from the download of that version and run the installer again: $again"
+    } else { return }      # this folder itself
+    Say "note" "the settings of $Path do not come along: $why"
+}
 # -Source names it, its folder models or a pack in that; else a run that installed no model here, and took the Start Menu over, noted
 # it in install.json with the answer about its settings; else the Start Menu, when "Start Emerald" is still another folder's.
 function Find-OldFolder {
@@ -92,6 +103,7 @@ function Find-OldFolder {
         }
         foreach ($cand in $candidates) {
             if (Test-OldFolder $cand) { if ($cand -ieq $noted -and $state.oldSettings) { $script:oldAnswer = $true }; return $cand }
+            Show-NotOld $cand
         }
     }
     if ($noted) {
@@ -99,7 +111,8 @@ function Find-OldFolder {
         if (Test-OldFolder $noted) { $script:oldByMenu = $true; return $noted }
     }
     $o = Get-LnkOwner (Join-Path (Join-Path ([Environment]::GetFolderPath("Programs")) $StartMenuName) "Start Emerald.lnk")
-    if ($o.Kind -ne "other" -or $o.Away -or -not (Test-OldFolder $o.Folder)) { return "" }
+    if ($o.Kind -ne "other" -or $o.Away) { return "" }
+    if (-not (Test-OldFolder $o.Folder)) { if (-not $Source -and -not (Test-Path -LiteralPath $generatedPath)) { Show-NotOld $o.Folder }; return "" }
     $script:oldByMenu = $true
     return $o.Folder
 }
@@ -304,10 +317,7 @@ function Set-OldSettings($c, $was, $Given) {
     $s = Read-OldState
     if ($s -ne $null) {
         $script:state = $s
-        if ($s.startMenuName -and -not $resumed -and -not $Given.ContainsKey("StartMenuName")) {
-            if (Test-StartMenuName ([string]$s.startMenuName)) { $script:StartMenuName = [string]$s.startMenuName }
-            else { Say-Warn "startMenuName in $oldFolder\.emerald\install.json is not a valid folder name and was left out." }
-        }
+        if (-not $resumed) { Use-MenuName $s.startMenuName "$oldFolder\.emerald\install.json" $Given }
     }
 }
 # -Source names an old Emerald, and this folder is installed already with settings that are not from there. They are replaced only

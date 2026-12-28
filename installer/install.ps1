@@ -127,7 +127,7 @@ if ($CheckModelOnHub) { exit (Test-Hub) }
 
 # ---------------------------------------------------------------- what is installed now
 $state = Repair-State (Get-StateInfo)      # install-old.ps1
-if ($state -ne $null -and $state.startMenuName -and -not $PSBoundParameters.ContainsKey("StartMenuName") -and (Test-StartMenuName ([string]$state.startMenuName))) { $StartMenuName = [string]$state.startMenuName }
+if ($state -ne $null) { Use-MenuName $state.startMenuName $script:StateFile $PSBoundParameters }      # install-old.ps1
 $askedVision = @{}; $idleGiven = $PSBoundParameters.ContainsKey("IdleMinutes")
 $resumed = Resume-Begun $PSBoundParameters      # install-resume.ps1: a run that was cut off goes on with its choices
 
