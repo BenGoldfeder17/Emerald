@@ -857,7 +857,7 @@ if ($served.Count -eq 0) {
     if ($newText -ceq $nowText) { Say-Ok "already right: basalt_config.json ($what)" }
     elseif ($DryRun) { Say-Dry "write basalt_config.json ($what)$(if ($current -ne $null) { ", with what you changed in it" })$(if (Test-Path -LiteralPath $cfgPath) { "; the present file is kept as a .bak file" })" }
     else {
-        $kept = if (Test-Path -LiteralPath $cfgPath) { "; the file before it is $(Backup-File $cfgPath)" } else { "" }
+        Save-TotalsModel $cfgPath; $kept = if (Test-Path -LiteralPath $cfgPath) { "; the file before it is $(Backup-File $cfgPath)" } else { "" }
         [IO.File]::WriteAllText($cfgPath, $newText)
         Say-Ok "wrote basalt_config.json ($what)$kept"
     }

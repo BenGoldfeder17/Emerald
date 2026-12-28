@@ -462,6 +462,19 @@ function Get-DeskDiveText {
 }
 # The counts and prices of "Pricing and totals" on Emerald's page: basalt_config.totals.json, and one for each model when there are
 # several (serve\totals.py). Not .prev.json, a count that was closed. One that this folder has stays.
+# With one model the server's counts and prices lie in basalt_config.totals.json. Since 1.4.0 the file names its model, and the server
+# takes it along when more models come (serve\totals.py). A file of 1.3.2 or older has no name yet: $Config, the settings it was
+# counted under, gives it. Without that the counts would start at zero.
+function Save-TotalsModel([string]$Config) {
+    $f = Join-Path $root "basalt_config.totals.json"; $new = "$f.new"
+    try {
+        if (-not (Test-Path -LiteralPath $f) -or -not (Test-Path -LiteralPath $Config)) { return }
+        $m = @((Read-Config $Config)["models"] | Where-Object { -not (Test-AdapterEntry $_) }); $text = [IO.File]::ReadAllText($f)
+        if ($m.Count -ne 1 -or -not $m[0]["alias"] -or $text -notmatch '"requests"' -or $text -match '"model"\s*:') { return }
+        [IO.File]::WriteAllText($new, $text.Insert($text.IndexOf("{") + 1, "`r`n  `"model`": $(ConvertTo-JsonString ([string]$m[0]["alias"])),"))
+        [IO.File]::Replace($new, $f, [NullString]::Value)      # whole or not at all
+    } catch { } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue } }
+}
 function Copy-OldTotals {
     if (-not $tookOld -or $served.Count -eq 0) { return }      # no model yet: a later run takes them
     $come = @(Get-ChildItem -LiteralPath $oldFolder -Filter "basalt_config.totals*.json" -File -ErrorAction SilentlyContinue |
@@ -473,7 +486,7 @@ function Copy-OldTotals {
         try { [IO.File]::Copy($f.FullName, (Join-Path $root $f.Name)); $n++ }
         catch { Say-Warn "$($f.FullName), with counts and prices of Emerald's page, could not be copied: $($_.Exception.GetBaseException().Message) Before you start Emerald, copy it into $root yourself if you want to keep them." }
     }
-    if ($n -gt 0) { Say-Ok "the counts and prices of `"Pricing and totals`" come from $oldFolder" }
+    if ($n -gt 0) { Save-TotalsModel (Join-Path $oldFolder "basalt_config.json"); Say-Ok "the counts and prices of `"Pricing and totals`" come from $oldFolder" }
 }
 function Copy-OldDeskDive {
     if (-not $oldToml -or -not $enableDeskDive) { return }

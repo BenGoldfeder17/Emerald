@@ -118,3 +118,28 @@ Scenario "w140-link-own-models-by-hand" {
         }
     } finally { & cmd.exe /c "rmdir `"$m`""; if (Test-Path -LiteralPath $away) { Remove-Item -LiteralPath $away -Recurse -Force } }
 }
+
+# ---- the counts of a single model (serve\totals.py) get its name, so that the server takes them along when more models come
+Scenario "w140-totals-name" {
+    $f = Join-Path $root "basalt_config.totals.json"; $read = { [IO.File]::ReadAllText($f) }
+    try {
+        Install (@("-Models", "qwen4", "-NoDeskDive") + $link)
+        $alias = (Get-Cfg).models[0].alias
+        [IO.File]::WriteAllText($f, "{`"requests`": 812, `"day`": `"2026-12-28`"}")
+        Install (@("-Models", "qwen4,muse", "-NoDeskDive", "-DryRun") + $link)
+        Check "a dry run writes nothing into it" ($code -eq 0 -and (& $read) -ceq "{`"requests`": 812, `"day`": `"2026-12-28`"}")
+        Install (@("-Models", "qwen4,muse", "-NoDeskDive") + $link)
+        $now = (& $read) | ConvertFrom-Json
+        Check "one model becomes two: the file names the one it was counted for, and the counts stay" ($code -eq 0 -and $alias -and $now.model -ceq $alias -and $now.requests -eq 812 -and $now.day -eq "2026-12-28" -and (Get-Cfg).models.Count -eq 2)
+        [IO.File]::WriteAllText($f, "{`"requests`": 5}")
+        Install @("-RemoveModel", "muse", "-NonInteractive")
+        Check "two models before: nobody knows whose counts these are, the file stays" ($code -eq 0 -and (& $read) -ceq "{`"requests`": 5}")
+        foreach ($odd in "", "{", "{`"requests`": 7, `"model`": `"mine`"}") {
+            [IO.File]::WriteAllText($f, $odd)
+            Install (@("-Models", "qwen4,muse", "-NoDeskDive") + $link); $same = (& $read) -ceq $odd
+            Install @("-RemoveModel", "muse", "-NonInteractive")
+            Check "'$odd' stays as it is, and the installation goes on" ($same -and $code -eq 0)
+        }
+        Check "nothing is left beside it" (@(Get-ChildItem -LiteralPath $root -File -Filter "basalt_config.totals*").Count -eq 1)
+    } finally { Get-ChildItem -LiteralPath $root -File -Filter "basalt_config.totals*" | Remove-Item -Force }
+}
