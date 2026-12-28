@@ -11,6 +11,7 @@ from unittest import mock
 
 from serve import handler, server, start_checks
 from serve.config import build_parser
+from serve.engine.errors import EngineDied
 from serve.frontend import ChatTemplate
 from serve.router import Router
 from serve.service import Service
@@ -266,6 +267,19 @@ class Control(CoResident):
         status, out = self.control("/v1/cache/clear")
         self.assertEqual((status, out["status"], out["conversations"]), (200, "ok", 1))
         self.assertEqual({r["model"]: r.get("error") for r in out["models"]}, {"A": "the engine refused", "B": None})
+
+        # When every loaded model fails, return a failure status (409 on refusal, 503 when any died), never 200 "ok".
+        def died():
+            raise EngineDied("the engine is not running")
+
+        for a_fn, b_fn, want_status in ((refuse, refuse, 409), (died, died, 503), (refuse, died, 503)):
+            with self.subTest(want_status=want_status):
+                self.engines["A"].clear_cache, self.engines["B"].clear_cache = a_fn, b_fn
+                status, out = self.control("/v1/cache/clear")
+                self.assertEqual(status, want_status, out)
+                self.assertIn("error", out)
+                self.assertIn("A:", out["error"]["message"])
+                self.assertIn("B:", out["error"]["message"])
 
     def test_vram_applies_to_every_loaded_model(self):
         self.chat("A")

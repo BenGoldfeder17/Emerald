@@ -404,11 +404,14 @@ class EngineControl:
             run = self._run
             while True:
                 earlier = run.cache_owed                  # an earlier call's late answer is not this one's
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return queued
                 if not earlier:
                     self._send("CACHE CLEAR", target=(run.proc, run.wlock))
                     run.cache_owed = True
                 try:
-                    line = run.cache_q.get(timeout=max(0.0, deadline - time.monotonic()))
+                    line = run.cache_q.get(timeout=left)
                 except queue.Empty:
                     return queued
                 run.cache_owed = False

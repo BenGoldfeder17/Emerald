@@ -247,6 +247,39 @@ class ProcessClearCache(unittest.TestCase):
         e._pump()
         self.assertEqual(e.conversation, {})
 
+    def test_no_spurious_command_sent_after_deadline(self):
+        # Case 1: deadline elapses while acquiring cache_lock (another caller just finished)
+        e, clock = self.fake(), [100.0]
+
+        class SlowLock:
+            def acquire(self, timeout=None):
+                clock[0] += timeout
+                return True
+
+            def release(self):
+                pass
+
+        e.cache_lock = SlowLock()
+        with mock.patch("time.monotonic", lambda: clock[0]):
+            out = e.clear_cache(timeout=2.0)
+        self.assertEqual(out["status"], "queued")
+        self.assertEqual(self.writes, [])
+
+        # Case 2: deadline elapses while draining an earlier caller's late answer
+        e, clock = self.fake(), [200.0]
+        e._run.cache_owed = True
+
+        def late_get(timeout=0.0):
+            clock[0] += timeout + 0.1
+            return "CACHE conversations=5\n"
+
+        e.cache_q.get = late_get
+        with mock.patch("time.monotonic", lambda: clock[0]):
+            out = e.clear_cache(timeout=2.0)
+        self.assertEqual(out["status"], "queued")
+        self.assertEqual(self.writes, [])
+        self.assertFalse(e._run.cache_owed)
+
 
 if __name__ == "__main__":
     unittest.main()
