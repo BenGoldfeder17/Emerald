@@ -54,6 +54,7 @@ public:
     int prefills = 0, ends = 0;
     int64_t position = 0;
     int32_t last_pick = -1;
+    int32_t behind = -1;   // the token behind the read, which an engine may look at: a prompt's last one is always there
 
     bool copies_cells() const override { return engine_.supported; }
     Result prepare() override {
@@ -73,6 +74,7 @@ public:
         lazy_pending_ = false;
         engine_.head = nullptr;
         cells_.assign(r.tokens, r.tokens + r.n_tokens);
+        behind = r.tokens[r.n_tokens];
         history_ = cells_;
         position = r.n_tokens;
         state_ = 11;
@@ -284,6 +286,9 @@ void successful_copy() {
               "current and source-advanced checkpoints use the same earlier extent");
     for (const auto& session : f.owners)
         check(session->prefills == 1 && session->ends == 1, "only one source read and one short dirty read per destination");
+    check(f.owners[0]->behind == f.prompt.back(), "the source's read has the prompt's last token behind it");
+    for (size_t i = 1; i < f.owners.size(); ++i)
+        check(f.owners[i]->behind == (f.prompt[32] + 1) % kVocab, "a short dirty read has a token behind it too");
     check(f.output.summary().find("10 copies, 40 greedy/logit/native-logprob rows identical, max |d_logprob|=0: PASSED") != std::string::npos,
           "summary states exact native probability scope and measured delta");
     check(f.output.report.find("current source to slot 5") != std::string::npos &&

@@ -101,11 +101,12 @@ Result check_session_copy(ModelSession* const* sessions, int n, const std::vecto
     if (Result r = source.set_history(prompt.data(), pos); !r.ok()) return r;
     Checkpoint checkpoint;
     if (Result r = save(source, pos, transfers, checkpoint); !r.ok()) return r;
-    std::vector<int32_t> other(prompt.begin(), prompt.begin() + (ptrdiff_t) std::min<int64_t>(pos, 32));
+    // one token more than is read: an engine looks at the token behind the read too, which is the last one of a prompt
+    std::vector<int32_t> other(prompt.begin(), prompt.begin() + (ptrdiff_t) std::min<int64_t>(pos, 32) + 1);
     for (int32_t& token : other) token = (int32_t) (((int64_t) token + 1) % vocab);
     for (int i = 1; i < n; ++i) {
         ModelSession& destination = *sessions[i];
-        if (Result r = read(destination, other.data(), (int) other.size()); !r.ok()) return r;
+        if (Result r = read(destination, other.data(), (int) other.size() - 1); !r.ok()) return r;
         if (Result r = restore(source, prompt, transfers, checkpoint); !r.ok()) return r;
         for (const bool advanced : {false, true}) {
             const std::string where = "session copy " + std::string(advanced ? "advanced" : "current") +
