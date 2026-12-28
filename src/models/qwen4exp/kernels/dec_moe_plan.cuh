@@ -193,8 +193,8 @@ __device__ void dm_xring_doorbells(const DmRouteArgs& a, const int32_t* nx) {
                                  (a.rows ? 1u << 29 : 0u) | (a.peer_f32 && nx[q] > 0 ? 1u << 27 : 0u));
 }
 
-// both tiers' words polled together, each one's landing time kept (S[2] the peer, S[4] the CPU pool, S[3] both); both
-// waits observe the abort word so multi-GPU peer mode exits cleanly on abort instead of spinning until TDR
+// both tiers' words polled together, each one's landing time kept (S[2] the peer, S[4] the CPU pool, S[3] both). Both
+// waits end with the abort word. (--wait-stats runs this; the peer loops of the combine kernels have no such end.)
 __device__ void dm_poll_tiers(const DmPlan* plan, const volatile uint32_t* peer_done, const volatile uint32_t* host_flag,
                               uint32_t ring, unsigned long long* S, unsigned long long* abort) {
     bool pd = plan->counts[2] == 0, cd = plan->counts[3] == 0;
