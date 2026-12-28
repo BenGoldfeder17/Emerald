@@ -394,7 +394,7 @@ function Copy-OldTotals {
     if ($n -gt 0) { Say-Ok "the counts and prices of `"Pricing and totals`" come from $oldFolder" }
 }
 function Copy-OldDeskDive {
-    if (-not $oldToml) { return }
+    if (-not $oldToml -or -not $enableDeskDive) { return }
     if ($served.Count -eq 0) { $script:tomlText = ""; return }      # no model yet: a later run takes it
     $have = Test-Path -LiteralPath $deskdiveToml
     if ($have -and [IO.File]::ReadAllText($deskdiveToml) -ceq $tomlText) { return }

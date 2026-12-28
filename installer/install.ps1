@@ -426,9 +426,13 @@ if ($served.Count -eq 0) {
         if ($picks.Contains($_.Model)) { "$n (picked)" } else { "$n (installed)" }
     }) -join ", "))
 }
+$modelsPrefix = $modelsDir.TrimEnd('\') + '\'
+$modelsPlaceNow = Get-ModelsPlace
+$modelsPlaceAway = $modelsPlaceNow -ine $modelsDir -and $modelsPlaceNow -ine (Join-Path (Get-RealFolder $root) "models") -and -not [IO.Directory]::Exists($modelsPlaceNow)
 if (-not $firstRun) {      # the download's own config names a Qwen4 that nobody has installed yet
     foreach ($l in $lost) {
         if ($l.Later -or ($l.Model -ne $null -and (Get-Served $l.Model) -ne $null)) { continue }
+        if ($modelsPlaceAway -and $l.Now["model"] -and (Resolve-ModelPath ([string]$l.Now["model"])).StartsWith($modelsPrefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
         if ($tookOld -and (Write-OldLeft $l)) { continue }
         Say-Warn "'$($l.Now['model'])' is in basalt_config.json but not on the disk$(if ($served.Count -gt 0) { "; its entry is taken out" }). Pick the model again to download it."
     }
@@ -526,6 +530,10 @@ if (-not $fatal) { Show-DiskCache $space.Want }      # install-cache.ps1
 if ($served.Count -eq 0) { if ($Port) { Say-Warn "-Port does nothing without a model." } }
 elseif (-not $fatal) { Select-Port }      # install-port.ps1
 if (-not $fatal) { Show-BatteryHint $modelPlan }      # install-awake.ps1
+if (-not $fatal -and -not $DryRun -and $script:makeModelsPlace) {
+    try { [void][IO.Directory]::CreateDirectory($script:makeModelsPlace); Say-Ok "made the folder $($script:makeModelsPlace), where models\ leads" }
+    catch { Say-Fail "models\ is a link to $($script:makeModelsPlace), which is not there and cannot be made: $($_.Exception.Message)"; $fatal = $true }
+}
 if ($fatal) {
     if ($modelsAsked) { Save-Begun $PSBoundParameters }
     Write-Host ""
@@ -645,9 +653,13 @@ foreach ($item in $modelPlan) {
             if ($linkTable) { Say-Dry "link $table as well" }
             continue
         }
-        $good = Test-PackHeader $srcFile $m; $srcHash = ""      # read before anything is linked: when that fails, nothing is left here
+        $good = Test-PackHeader $srcFile $m; $srcHash = ""      # read before anything is linked or copied: when that fails, nothing is left here
+        if (-not $good) { Say-Fail "$srcFile is not a .basalt pack (wrong header)."; Stop-RefusedPack $srcFile }
         if (-not (Test-PackSize $srcFile $m)) { Say-Fail "$srcFile has $((Get-Item -LiteralPath $srcFile).Length) bytes, so it is not the $($m.FileName) this installer expects ($($m.Size) bytes)."; Stop-RefusedPack $srcFile }
-        if ($act -eq "link" -and $good -and $m.Hashes.Count -gt 0) { $srcHash = Read-PackHash $srcFile $m }
+        if ($act -eq "link" -and $m.Hashes.Count -gt 0) {
+            $srcHash = Read-PackHash $srcFile $m
+            if ((Get-PackHashes $m) -notcontains $srcHash) { Say-Fail "$($m.FileName) has SHA-256 $srcHash, which is not the pinned one."; Stop-RefusedPack $srcFile }
+        }
         [void][IO.Directory]::CreateDirectory($modelsDir)
         Move-OtherAside $dest
         if ($act -eq "link") {
@@ -762,6 +774,7 @@ Write-Host "Step 5: configuration (basalt_config.json & DeskDive)" -ForegroundCo
 $finalCfg = $null
 if ($served.Count -eq 0) {
     Say-Ok $(if (Test-Path -LiteralPath $cfgPath) { "no model is installed, so basalt_config.json stays as it is" } else { "no model is installed yet, so there is no basalt_config.json; the installer writes it with the first model$(if ($tookOld) { ", and your settings from $oldFolder come along then" })" })
+    if (-not $DryRun) { Clear-AsideNotes }
 } else {
     if ($homeItem -ne $null -and $served.IndexOf($homeItem) -ne 0) { $served.Remove($homeItem); $served.Insert(0, $homeItem) }      # clients that take the first model get this one
     $newEntries = New-Object System.Collections.ArrayList; $entries = New-Object System.Collections.ArrayList
@@ -828,6 +841,7 @@ if ($served.Count -eq 0) {
         [void][IO.Directory]::CreateDirectory($script:StateDir)
         $record = [ordered]@{ version = 2; models = $newEntries; engine = $newEngine; server = $newServer }
         [IO.File]::WriteAllText($generatedPath, (ConvertTo-PlainJson $record) + "`r`n")
+        Clear-AsideNotes
         Save-AsideEntries
     }
 }
@@ -872,7 +886,7 @@ if ($enableDeskDive) {
         }
     }
     if ($deskDiveItem.Model.DeskDiveNote) { Say-Ok "note: with DeskDive $(Get-ServedName $deskDiveItem) is $($deskDiveItem.Model.DeskDiveNote); Qwen4 is the fastest" }
-} elseif ($tomlText) {
+} elseif ($tomlText -and (Test-Path -LiteralPath $deskdiveToml)) {
     if ($DryRun) { Say-Dry "put deskdive.toml away as a .bak file (DeskDive is off)" }
     else {
         $kept = Backup-File $deskdiveToml

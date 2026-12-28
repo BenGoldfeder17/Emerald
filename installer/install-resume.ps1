@@ -199,7 +199,6 @@ function Resume-Begun($Given) {
 $script:ownRecord = $false
 function Save-Begun($Given) {
     if ($DryRun) { return }
-    Clear-AsideNotes
     $chosen = @($script:ChoiceParams | Where-Object { $_ -ne "SkipModel" -and $Given.ContainsKey($_) }).Count -gt 0 -and (Get-Begun) -eq $null
     $script:ownRecord = $modelsAsked -or $resumed -or $chosen -or $picks.Count -gt 0
     if (-not $script:ownRecord) { return }
