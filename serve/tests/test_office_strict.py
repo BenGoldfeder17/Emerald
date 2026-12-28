@@ -131,9 +131,27 @@ class StrictExcelDates(unittest.TestCase):
 
     def test_a_value_no_calendar_reads_stays_as_it_is_written(self):
         rows = "".join(f'<row><c s="{s}" t="d"><v>{v}</v></c></row>' for s, v in
-                       ((1, "soon"), (1, "2025-13-45"), (1, "1812-01-01"), (0, "2025-12-25"), (1, "PT"), (1, "")))
+                       ((1, "soon"), (1, "2025-13-45"), (1, "1812-01-01"), (0, "2025-12-25"), (1, "PT"), (1, ""),
+                        (1, "25:00:00"), (1, "12:60:00"), (1, "12:00:60"), (1, "99:99:99"),
+                        (1, "2025-12-25T25:00:00"), (1, "2025-12-25T")))
         self.assertEqual(read(workbook(rows, styles(14)), "d.xlsx"),
-                         "[sheet S]\nsoon\n2025-13-45\n1812-01-01\n2025-12-25\nPT")
+                         "[sheet S]\nsoon\n2025-13-45\n1812-01-01\n2025-12-25\nPT\n25:00:00\n12:60:00\n12:00:60\n"
+                         "99:99:99\n2025-12-25T25:00:00\n2025-12-25T")
+        # Out-of-range whole durations stay as written instead of leaking huge raw serial numbers.
+        for fmt, val, pr in (("hh:mm", "PT999999984H", ""),
+                             ("[h]:mm", "PT999999984H", ""),
+                             ("yyyy-mm-dd", "PT999999984H", ""),
+                             ("yyyy-mm-dd", "PT71027088H", '<workbookPr date1904="1"/>')):
+            with self.subTest(fmt=fmt, val=val, pr=pr):
+                row = f'<row><c s="1" t="d"><v>{val}</v></c></row>'
+                self.assertEqual(read(workbook(row, styles(fmt), pr), "d.xlsx"), f"[sheet S]\n{val}")
+
+    def test_non_ascii_and_oversized_shared_string_indices_do_not_crash(self):
+        shared = f"<sst {S}><si><t>zero</t></si></sst>"
+        huge = "9" * 5000
+        rows = f'<row><c t="s"><v>0</v></c><c t="s"><v>²</v></c><c t="s"><v>{huge}</v></c></row>'
+        data = workbook(rows, more={"xl/sharedStrings.xml": shared})
+        self.assertEqual(read(data, "u.xlsx"), f"[sheet S]\nzero | ² | {huge}")
 
 
 class NoText(unittest.TestCase):
@@ -141,13 +159,16 @@ class NoText(unittest.TestCase):
 
     def test_a_file_without_text_says_so(self):
         empty_word = office({"word/document.xml": f"<w:document {W}><w:body><w:p><w:r><w:drawing/></w:r></w:p></w:body></w:document>"})
+        empty_table = office({"word/document.xml": f"<w:document {W}><w:body><w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl></w:body></w:document>"})
+        empty_nested = office({"word/document.xml": f"<w:document {W}><w:body><w:tbl><w:tr><w:tc><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl></w:body></w:document>"})
         other_word = office({"word/document.xml": '<document xmlns="urn:not-a-word-we-know"><body><p/></body></document>'})
         pictures = office({"ppt/presentation.xml": f'<p:presentation xmlns:p="x" {R}><p:sldIdLst><p:sldId r:id="rId1"/>'
                            '</p:sldIdLst></p:presentation>',
                            "ppt/_rels/presentation.xml.rels": f'<Relationships {PR}><Relationship Id="rId1" '
                            'Target="slides/slide1.xml"/></Relationships>',
                            "ppt/slides/slide1.xml": f'<p:sld xmlns:p="x" {A}/>'})
-        for name, data, before in (("e.docx", empty_word, ""), ("o.docx", other_word, ""),
+        for name, data, before in (("e.docx", empty_word, ""), ("t.docx", empty_table, ""), ("n.docx", empty_nested, ""),
+                                   ("o.docx", other_word, ""),
                                    ("p.pptx", pictures, "[slide 1]\n\n\n"),
                                    ("e.xlsx", workbook('<row><c s="1"/></row>'), "[sheet S]\n\n\n")):
             with self.subTest(name), mock.patch("builtins.print") as said:

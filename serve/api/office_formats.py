@@ -148,7 +148,7 @@ def cell_value(raw: str, cell, styles: list, date1904: bool) -> str:
 
 # A t="d" cell, which "Strict Open XML" writes for every number in a date's or a time's style: a day, a time of day or both,
 # or a duration as PT37H30M0.000S. (What Excel 365 wrote on 26 December 2026.)
-_ISO = re.compile(r"(?:(\d{4}-\d\d-\d\d)(?:T|$))?(?:(\d\d):(\d\d)(?::(\d\d(?:\.\d+)?))?Z?)?")
+_ISO = re.compile(r"(?:(\d{4}-\d\d-\d\d)(?:$|T(?=\d)))?(?:(\d\d):(\d\d)(?::(\d\d(?:\.\d+)?))?Z?)?")
 _DURATION = re.compile(r"PT(?=\d)(?:(\d{1,9})H)?(?:(\d{1,9})M)?(?:(\d{1,9}(?:\.\d+)?)S)?")
 
 
@@ -161,6 +161,8 @@ def iso_value(text: str, cell, styles: list, date1904: bool) -> str:
         day, hours, minutes, seconds = None, *duration.groups()
     elif moment and text:
         day, hours, minutes, seconds = moment.groups()
+        if hours is not None and not (int(hours) < 24 and int(minutes) < 60 and float(seconds or 0) < 60):
+            return text
     else:
         return text
     number = (int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds or 0)) / 86400
@@ -173,15 +175,20 @@ def iso_value(text: str, cell, styles: list, date1904: bool) -> str:
             return text
     stored = repr(number)
     shown = cell_value(stored, cell, styles, date1904)
-    if shown == stored and (day and number >= _FIRST_STAMP or not _whole_time(number, cell, styles)):
+    if shown == stored and (day and number >= _FIRST_STAMP or not _whole_time(number, cell, styles, date1904)):
         return text
     return shown.removesuffix(".0")
 
 
-def _whole_time(number: float, cell, styles: list) -> bool:
+def _whole_time(number: float, cell, styles: list, date1904: bool = False) -> bool:
     """Whether an ordinary file shows `number` itself too: a whole number in a time's format names no day."""
     k = _index(cell.get("s") or "0")
-    return number >= 0 and number == int(number) and 0 <= k < len(styles) and styles[k] is not None
+    if not (0 <= number < _LAST_DAY and number == int(number) and 0 <= k < len(styles)):
+        return False
+    style = styles[k]
+    if style is None or style.elapsed:
+        return False
+    return not style.date or (not date1904 and number in (0, 60))
 
 
 def _clock(ticks: int, hour_format: str) -> str:
