@@ -694,6 +694,31 @@ Scenario "fix-old-without-program" {
         Check "not any more once this folder is installed" ($code -eq 0 -and $text -notmatch "do not come along")
     }
 }
+Scenario "fix-old-10-without-program" {      # 1.0.0 and 1.1.0 left no record: their file is copied by hand, for which no program is needed
+    New-OldEmerald; $e = Join-Path $oldDir "bin\basalt.exe"; $file = Join-Path $oldDir "basalt_config.json"
+    Remove-Item -LiteralPath (Join-Path $oldDir ".emerald") -Recurse -Force
+    Remove-Item -LiteralPath $e -Force
+    $said = "\[note\] [^\n]*basalt_config\.json does not come along: beside it is no record[^\n]*copy it to "
+    Install ((& $takeOld) + "-NonInteractive")
+    Check "it says that the settings do not come along, and how to use the file" ($code -eq 0 -and (Get-Cfg).server.port -ne 8099 -and [regex]::Matches($text, $said).Count -eq 1 -and $text -notmatch "put the file back")
+    Reset-Tree; Copy-Item -LiteralPath $file -Destination (& $cfgFile)
+    Install ((& $takeOld) + @("-Models", "qwen4,muse", "-NonInteractive"))
+    Check "copied as it says: the settings are used, and nothing is said" ($code -eq 0 -and (Get-Cfg).server.port -eq 8099 -and $text -notmatch "not come along")
+    Reset-Tree
+    $good = [IO.File]::ReadAllText($file); [IO.File]::WriteAllText($file, "{ not a configuration")
+    Install ((& $takeOld) + @("-Models", "qwen4", "-NonInteractive"))
+    Check "a file that cannot be read: said, and the update goes on" ($code -eq 0 -and $text -match "\[note\] the settings of [^\n]*Emerald before do not come along: its basalt_config\.json cannot be read")
+    [IO.File]::WriteAllText($file, $good)
+    $share = "\\localhost\" + $oldDir.Replace(":", "$")
+    if (Test-Path -LiteralPath $share) {
+        Reset-Tree
+        Install @("-Source", (Join-Path $share "models"), "-NonInteractive")
+        Check "on a network share: the same" ($code -eq 0 -and $text -match $said)
+    } else { Write-Host "      no share of this drive here: the network case is not checked" }
+    Reset-Tree; Copy-Shipped; Copy-Item -LiteralPath (& $cfgFile) -Destination $file -Force; Reset-Tree
+    Install ((& $takeOld) + @("-Models", "qwen4", "-NonInteractive"))
+    Check "nobody changed that file: there is nothing to say" ($code -eq 0 -and $text -notmatch "not come along")
+}
 Scenario "fix-nested-menu-name" {      # -DryRun and no -StartMenuName: the real Start Menu is only read
     $inst = Join-Path $script:root "installer\install.ps1"
     Install @("-SkipModel", "-NonInteractive")

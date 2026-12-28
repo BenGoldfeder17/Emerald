@@ -70,10 +70,22 @@ function Test-OldFolder([string]$Path) {
     $realPath = (Get-RealFolder $Path).TrimEnd('\'); $realRoot = (Get-RealFolder $root).TrimEnd('\')
     return ($Path.TrimEnd('\') -ine $root.TrimEnd('\') -and $realPath -ine $realRoot -and -not (Test-SameFile (Join-Path $Path "installer\common.ps1") (Join-Path $PSScriptRoot "common.ps1")))
 }
+# 1.0.0 and 1.1.0 left no record beside basalt_config.json, so it can only be used as it is.
+function Show-NoRecord([string]$File) {
+    Say "note" "$File does not come along: beside it is no record of what its installer had written, so nobody can tell your changes from the settings of that version. To use the file as it is, stop this run, copy it to $root and run the installer again."
+}
 # An Emerald whose settings stay behind because Test-OldFolder does not take it for one: says so and why. A folder of packs alone has none.
 function Show-NotOld([string]$Path) {
-    foreach ($f in "basalt_config.json", ".emerald\basalt_config.generated.json") { if (-not (Test-Path -LiteralPath (Join-Path $Path $f) -PathType Leaf)) { return } }
-    $exe = Join-Path $Path "bin\basalt.exe"; $again = Get-InstallCommand "-Source $(Format-CommandPath (Join-Path $Path "models")) -Link"
+    $file = Join-Path $Path "basalt_config.json"; $exe = Join-Path $Path "bin\basalt.exe"
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return }
+    if (-not (Test-Path -LiteralPath (Join-Path $Path ".emerald\basalt_config.generated.json") -PathType Leaf)) {      # its program would not help
+        if (-not $Path.StartsWith("\\") -and (Test-PeFile $exe)) { return }      # this folder itself
+        try { if ((Test-Path -LiteralPath $cfgPath) -and -not (Test-Shipped (Read-Config $cfgPath))) { return } } catch { return }      # this folder has its own
+        try { if (-not (Test-Shipped (Read-Config $file))) { Show-NoRecord $file } }
+        catch { Say "note" "the settings of $Path do not come along: its basalt_config.json cannot be read" }
+        return
+    }
+    $again = Get-InstallCommand "-Source $(Format-CommandPath (Join-Path $Path "models")) -Link"
     if ($Path.StartsWith("\\")) { $why = "it is on a network share. To take them, copy that folder to a drive of this computer and run this with the copy's name: $(Get-InstallCommand '-Source "C:\the copy\models" -Link')" }
     elseif (-not (Test-PeFile $exe)) {
         $what = if (Test-Path -LiteralPath $exe) { "is not a program, or cannot be read" } else { "is not there; it was deleted, or a virus scanner took it away" }
@@ -289,7 +301,7 @@ function Use-OldSettings($Given) {
     }
     $was = Read-OldRecord
     if ($was -eq $null) {      # 1.0.0 and 1.1.0 left none
-        if (-not $mine -and -not $quiet -and -not (Test-Shipped $c)) { Say "note" "$there does not come along: beside it is no record of what its installer had written, so nobody can tell your changes from the settings of that version. To use the file as it is, stop this run, copy it to $root and run the installer again." }
+        if (-not $mine -and -not $quiet -and -not (Test-Shipped $c)) { Show-NoRecord $there }
         return
     }
     if ($mine) { Say-Ok "basalt_config.json is the one of ${oldFolder}: what you changed is kept, what its installer had set gets this version's values" }
