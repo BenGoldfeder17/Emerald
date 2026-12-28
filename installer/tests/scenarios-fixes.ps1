@@ -115,6 +115,10 @@ Scenario "fix-disconnected-models-skipmodel" {
         $beforeOnly = [IO.File]::ReadAllText((& $cfgFile))
         Install @("-SkipModel", "-NonInteractive")
         Check "disconnected models\ with only catalog model: -SkipModel fails cleanly" ($code -eq 1 -and (Get-Step 1) -match "\[FAIL\] models\\ is a link to $([regex]::Escape($d))\\, which is not there now" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $beforeOnly)
+        # The same file in a folder that was never installed, put there by hand: nothing can be made on a drive that is away
+        Remove-Item -LiteralPath (Join-Path $script:root ".emerald\install.json"), (Join-Path $script:root ".emerald\basalt_config.generated.json") -Force
+        Install @("-SkipModel", "-NonInteractive")
+        Check "the same without a record: it stops too, and no entry is said to go" ($code -eq 1 -and (Get-Step 1) -match "\[FAIL\] models\\ is a link to $([regex]::Escape($d))\\, which is not there now" -and $text -notmatch "taken out" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $beforeOnly)
         [IO.Directory]::Delete((Join-Path $script:root "models"))
     }
     # Case C: fresh link to non-existent folder must NOT be created when Step 1 is fatal
@@ -652,15 +656,6 @@ Scenario "fix-copied-file-makes-models-folder" {      # basalt_config.json was p
             Install ((& $takeOld) + @("-Models", "qwen4,muse", "-NonInteractive"))
             Check "${case}: the folder is made, and the settings stay" ($code -eq 0 -and (Get-Step 1) -match "made the folder [^\n]*Models of the new one" -and (Get-Cfg).server.port -eq $(if ($case -eq "the old file") { 8099 } else { 8111 }) -and (Test-Path -LiteralPath (Join-Path $to $names["muse"])))
         } finally { & cmd.exe /c "rmdir `"$m`"" }
-    }
-    Reset-Tree
-    Use-OtherDrive {
-        param($d)
-        Copy-Item -LiteralPath (Join-Path $oldDir "basalt_config.json") -Destination (& $cfgFile); $cfg = [IO.File]::ReadAllText((& $cfgFile))
-        & subst.exe $d /D
-        Install @("-SkipModel", "-NonInteractive")
-        Check "a drive that is unplugged still stops it, and no entry is said to go" ($code -eq 1 -and (Get-Step 1) -match "\[FAIL\] models\\ is a link to $([regex]::Escape($d))\\, which is not there now" -and $text -notmatch "taken out" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $cfg)
-        [IO.Directory]::Delete((Join-Path $script:root "models"))
     }
 }
 
