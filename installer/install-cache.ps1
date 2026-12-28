@@ -87,6 +87,15 @@ function Get-CacheHolds([double]$GiB) {
     return ("{0:0.#} GiB holds about {1}" -f $GiB, ($parts -join ", "))
 }
 
+# The context Enter leaves a model with: "262k", "1m", or the number of tokens written by hand.
+function Get-LeftContext($Item) {
+    $n = ConvertTo-SafeInt64 (Get-LeftSetting $Item "max-context")
+    if ($n -eq $null) { return $Item.Context }
+    if ($n -eq 1048576) { return "1m" }
+    if ($n -eq 262144 -or $n -eq (Get-Context262 $Item.Model)) { return "262k" }
+    return "$n"
+}
+
 # "Advanced settings": context size, image input, cache size. Enter leaves what there is.
 function Read-AdvancedSettings {
     $long = @($targets | Where-Object { $script:LongContext.ContainsKey($_.Model.Key) })
@@ -94,14 +103,17 @@ function Read-AdvancedSettings {
         Write-Host "  1m: conversations of up to 1M tokens. Qwen4 then keeps each token's cache in 4 bits instead of 8, a little less"
         Write-Host "  accurate, with a 32 GiB conversation cache on disk. Muse reads prompts 15 to 30% slower and a little more accurately,"
         Write-Host "  with a 16 GiB cache on disk."
-        $a = Read-Answer ("Context for {0}: 262k or 1m [default: {1}]" -f (($long | ForEach-Object { Get-ServedName $_ }) -join ", "), $long[0].Context) `
-            { param($t) if ($t -in "262k", "1m") { $t.ToLowerInvariant() } } "Enter 262k or 1m." $long[0].Context "Unrecognized context '{0}': 262k or 1m. Nothing was changed."
+        $left = @($long | ForEach-Object { Get-LeftContext $_ })
+        $shown = if (@($left | Sort-Object -Unique).Count -eq 1) { $left[0] } else { (0..($long.Count - 1) | ForEach-Object { "$(Get-ServedName $long[$_]) $($left[$_])" }) -join ", " }
+        $a = Read-Answer ("Context for {0}: 262k or 1m [default: {1}]" -f (($long | ForEach-Object { Get-ServedName $_ }) -join ", "), $shown) `
+            { param($t) if ($t -in "262k", "1m") { $t.ToLowerInvariant() } } "Enter 262k or 1m." $shown "Unrecognized context '{0}': 262k or 1m. Nothing was changed."
         if ($a) { $script:Context = $a }
     }
     foreach ($s in $targets) {
         if (-not $s.Model.VisionCost -or $s -eq $deskDiveItem) { continue }
-        $yn = if ($s.Vision) { "[Y/n]" } else { "[y/N]" }
-        $a = Read-Answer "Image input for $(Get-ServedName $s) (takes $($s.Model.VisionCost))? $yn" { param($t) ConvertTo-YesNo $t } $script:YesNoHint $(if ($s.Vision) { "yes" } else { "no" })
+        $v = Get-LeftSetting $s "vision"; $sees = [bool]$v -and "$v" -ne "off"
+        $yn = if ($sees) { "[Y/n]" } else { "[y/N]" }
+        $a = Read-Answer "Image input for $(Get-ServedName $s) (takes $($s.Model.VisionCost))? $yn" { param($t) ConvertTo-YesNo $t } $script:YesNoHint $(if ($sees) { "yes" } else { "no" })
         if ($a -ne $null) { $askedVision[$s.Model.Key] = $a }
     }
     Read-VideoAnswer      # video.ps1

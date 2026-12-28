@@ -397,7 +397,28 @@ function Get-IdleChoice([bool]$Given) {
     if ($Given -or $ResetConfig -or $current -eq $null -or $firstRun) { return @{ Minutes = $IdleMinutes; Saved = $IdleMinutes; Given = $Given } }
     return @{ Minutes = 0; Saved = ""; Given = $false }
 }
-function Read-IdleMinutes([int]$Default) {      # $null: take the default
+# What Enter leaves in a model's entry, by the rules of step 6: the advanced settings name this as their default, also where
+# basalt_config.json was changed by hand. A setting that stands under "engine" instead counts too. $null: in neither.
+function Get-LeftSetting($Item, [string]$Key) {
+    $e = $Item.Now
+    if ($Item.Model -ne $null) {
+        $isHome = ($Item -eq $homeItem); $e = New-Entry $Item $isHome
+        if (-not $ResetConfig -and $Item.Now -ne $null) {
+            $forced = @($Item.Forced)
+            if ($isHome -and ($idle.Given -or ($homeNow -and (Get-ServedName $Item) -cne $homeNow))) { $forced += "idle-unload" }
+            $e = Merge-Settings $Item.Now (Get-GeneratedEntry $Item.Model) $e $forced $held
+        }
+    }
+    if ($e.Contains($Key)) { return $e[$Key] }
+    if (-not $ResetConfig -and $current -ne $null -and $current["engine"].Contains($Key)) { return $current["engine"][$Key] }
+    return $null
+}
+function Get-IdleSeconds($Raw) {      # "idle-unload" as a file has it; 0: never
+    $s = 0.0
+    if ($Raw -ne $null -and $Raw -isnot [bool]) { [void][double]::TryParse(([string]$Raw), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$s) }
+    return $s
+}
+function Read-IdleMinutes($Default) {      # $null: take the default
     return Read-Answer "Minutes without a request before the model is unloaded, 0 for never [default: $Default]" `
         { param($t) if ($t -match '^\d{1,5}$' -and [int]$t -le 10080) { [int]$t } } "Enter a whole number of minutes, 0 to 10080." "$Default" `
         "Unrecognized time '{0}': a whole number of minutes, 0 to 10080. Nothing was changed."
@@ -405,7 +426,7 @@ function Read-IdleMinutes([int]$Default) {      # $null: take the default
 function Set-IdleChoice($Idle, [int]$Minutes) { $Idle.Minutes = $Minutes; $Idle.Saved = $Minutes; $Idle.Given = $true }
 function Read-IdleChoice($Idle) {
     Write-Host "  The screen stays on while a model is loaded. Unloaded after a pause, it is loaded again by the next request."
-    $a = Read-IdleMinutes $Idle.Minutes
+    $a = Read-IdleMinutes ([Math]::Round((Get-IdleSeconds (Get-LeftSetting $homeItem "idle-unload")) / 60, 1))
     if ($null -ne $a) { Set-IdleChoice $Idle $a }
 }
 # An update keeps a configuration without this setting, in which the model never leaves. A run at a keyboard asks about it once
@@ -424,8 +445,7 @@ function Read-IdleOnce($Idle) {
 }
 function Write-IdleNote($Cfg) {     # for the last screen, from what the config says
     $raw = if ($Cfg.models[0].Contains("idle-unload")) { $Cfg.models[0]["idle-unload"] } else { $Cfg.engine["idle-unload"] }
-    $s = 0.0
-    if ($raw -ne $null -and $raw -isnot [bool]) { [void][double]::TryParse(([string]$raw), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$s) }
+    $s = Get-IdleSeconds $raw
     Write-Host ""
     if ($s -gt 0) {
         Write-Host "After $([Math]::Round($s / 60, 1)) minutes without a request the model is unloaded, so that the screen can turn off. The next request"
