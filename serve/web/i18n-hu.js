@@ -246,6 +246,7 @@ window.BASALT_LOCALES.hu = {
   "chat.send": "Küldés",
   "chat.stop": "Leállítás",
   "chat.newChat": "Új csevegés",
+  "chat.save": "Csevegés mentése fájlba",
   "chat.thinking": "Gondolkodás",
   "chat.thinkOn": "Gondolkodás bekapcsolva",
   "chat.thinkOff": "Gondolkodás kikapcsolva",

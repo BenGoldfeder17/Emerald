@@ -348,9 +348,10 @@ function chatProposalText(p) {
 // the change in the config editor.
 // `c`: { p, state: open, saving or saved, changed, error }
 const CHAT_CHECK = `<svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5l3 3 6-7"/></svg>`;
+const chatCardName = (p, t) => p.block === "entry" ? t({ add: "chat.cfgAdd", remove: "chat.cfgDrop" }[p.op] || "chat.cfgEntry", { name: p.name }) : t({ engine: "chat.cfgEngine", server: "chat.cfgServer" }[p.block] || "chat.cfgCli");
 function chatCard(c, i, t) {
   const p = c.p, notes = [], say = (text, cls = "") => notes.push(`<p${cls}>${chatEsc(text)}</p>`);
-  const name = p.block === "entry" ? t({ add: "chat.cfgAdd", remove: "chat.cfgDrop" }[p.op] || "chat.cfgEntry", { name: p.name }) : t({ engine: "chat.cfgEngine", server: "chat.cfgServer" }[p.block] || "chat.cfgCli");
+  const name = chatCardName(p, t);
   const val = v => Array.isArray(v) ? `[${v.map(val).join(", ")}]` : JSON.stringify(v);
   const row = (cls, op, x, v) => `<span class="${cls}">${op} ${chatEsc(`${JSON.stringify(x.key)}: ${val(v)}`)}</span>`;
   const code = p.paste && p.op !== "remove" ? chatEsc(p.add) : p.changes.map(x => (x.from === null ? "" : row("rm", "-", x, x.from)) + (x.to === null ? "" : row("ad", "+", x, x.to))).join("");
@@ -726,6 +727,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     root.querySelector("[data-send]").classList.toggle("q", streaming);
     const cx = root.querySelector("[data-ctx]"), cl = docsErr ? t("chat.ctxNoDocs", { reason: docsErr }) : t(S.ctx ? "chat.ctxOn" : "chat.ctxOff");
     cx.title = cl; cx.setAttribute("aria-label", cl); cx.setAttribute("aria-pressed", String(on())); cx.disabled = !!docsErr;
+    root.querySelector("[data-save]").disabled = streaming || !S.msgs.length;
     const line = root.querySelector(".cx");
     line.hidden = !on();
     line.textContent = on() ? t("chat.ctxLine", { n: `~${saltyTokens >= 1000 ? `${(saltyTokens / 1000).toFixed(1)}k` : saltyTokens}` }) : "";
@@ -765,6 +767,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       chat_template_kwargs: { enable_thinking: !!S.think } };
     if (tools) body.tools = tools;
     if (!S.think) body.reasoning_effort = "none";
+    m.model = sending;                                  // the saved file names it
     const t0 = performance.now(), acc = [];
     let first = 0, chunks = 0, usage = null, timings = null, end = 0, finish = null;
     try {
@@ -842,10 +845,24 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   }
   function newChat() { ctl?.abort(); S.msgs = []; S.draft = ""; ta.value = ""; resize(); save(); chrome(); draw(); ta.focus(); }
 
+  // Save (chat-save.js): a tool call is the words of its row, a suggested change with its settings and whether it was applied
+  function toolLine(c, res) {
+    const p = toolParts(c), o = res && toolOutcome(c, res), card = res && res.card;
+    const set = card && card.p.op !== "remove" ? card.p.changes.map(x => `${x.key} ${x.to === null ? "-" : JSON.stringify(x.to)}`).join(", ") : "";
+    const arg = card ? chatCardName(card.p, t) + (set && `: ${set}`) : p.arg;
+    const end = o ? o.text : card && card.state === "saved" ? t("chat.cfgApplied") : "";
+    return `${p.verb}${arg ? `: ${arg}` : ""}${end ? ` (${end})` : ""}`;
+  }
+  function saveFile() {
+    const now = new Date(), b = (BTBar.snapshot() || {}).build || {};
+    chatDownload(chatFileName(now), chatMarkdown(S.msgs, { t, tool: toolLine, version: b.version, date: now.toLocaleString(BTI18N.tag, { dateStyle: "long", timeStyle: "short" }) }));
+  }
+
   function build() {
     root = document.createElement("aside");
     root.id = "chat"; root.inert = true; root.setAttribute("data-i18n-aria-label", "chat.title");
     root.innerHTML = `<div class="chd"><span class="mw"><span class="mdl"></span><span class="pk" hidden></span><span class="cx" hidden></span></span><span class="grow"></span>`
+      + `<button type="button" class="x sv" data-save data-i18n-aria-label="chat.save" data-i18n-title="chat.save"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.5"/><path d="M4.8 7.2L8 10.4l3.2-3.2"/><path d="M3 13.5h10"/></svg></button>`
       + `<button type="button" class="x nw" data-new data-i18n-aria-label="chat.newChat" data-i18n-title="chat.newChat"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>`
       + `<button type="button" class="x" data-close data-i18n-aria-label="chat.close" data-i18n-title="chat.close"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`
       + `</div><div class="clog" role="log" aria-live="off"></div>`
@@ -868,6 +885,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       if (b.hasAttribute("data-send")) send();
       else if (b.hasAttribute("data-buddy")) nextTip();
       else if (b.hasAttribute("data-close")) setOpen(false);
+      else if (b.hasAttribute("data-save")) saveFile();
       else if (b.hasAttribute("data-new")) newChat();
       else if (b.hasAttribute("data-think")) { S.think = !S.think; save(); chrome(); }
       else if (b.hasAttribute("data-ctx")) { if (!docsErr) { S.ctx = !S.ctx; save(); chrome(); } }

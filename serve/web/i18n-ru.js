@@ -246,6 +246,7 @@ window.BASALT_LOCALES.ru = {
   "chat.send": "Отправить",
   "chat.stop": "Стоп",
   "chat.newChat": "Новый чат",
+  "chat.save": "Сохранить чат в файл",
   "chat.thinking": "Размышление",
   "chat.thinkOn": "Думать: вкл",
   "chat.thinkOff": "Думать: выкл",

@@ -246,6 +246,7 @@ window.BASALT_LOCALES.ar = {
   "chat.send": "إرسال",
   "chat.stop": "إيقاف",
   "chat.newChat": "محادثة جديدة",
+  "chat.save": "حفظ المحادثة في ملف",
   "chat.thinking": "التفكير",
   "chat.thinkOn": "التفكير يعمل",
   "chat.thinkOff": "التفكير متوقف",

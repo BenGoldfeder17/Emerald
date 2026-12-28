@@ -417,7 +417,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
             "textarea": makeNode("textarea"),
             "[data-think]": makeNode("button"),
             "[data-send]": makeNode("button"),
-            "[data-ctx]": makeNode("button"),
+            "[data-ctx]": makeNode("button"), "[data-save]": makeNode("button"),
             ".cx": makeNode("span"),
             ".mdl": makeNode("span"),
             ".pk": makeNode("span"),

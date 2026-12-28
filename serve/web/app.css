@@ -822,9 +822,10 @@ a.tot { color: inherit; text-decoration: none; }
 #chat { transform: translateX(100%); visibility: hidden; transition: transform .2s ease, visibility 0s linear .2s; }
 #chat.open { transform: none; visibility: visible; transition: transform .2s ease; }
 @media (prefers-reduced-motion: reduce) { #chat, #chat.open { transition: none; } }
-#chat .x { display: grid; place-items: center; width: 28px; height: 28px; margin-right: -6px; border-radius: 4px; color: var(--fg-3); }
-#chat .x:hover { color: var(--fg); background: var(--surface); }
-#chat .x.nw { margin-right: -8px; }
+#chat .x { display: grid; flex: none; place-items: center; width: 28px; height: 28px; margin-right: -6px; border-radius: 4px; color: var(--fg-3); }
+#chat .x:hover:not(:disabled) { color: var(--fg); background: var(--surface); }
+#chat .x:disabled { opacity: .5; cursor: not-allowed; }
+#chat .x.nw, #chat .x.sv { margin-right: -8px; }
 #chat .x.nw .ic { width: 18px; height: 18px; }
 /* the composer: one box holding the thinking brain and the field */
 #chat .cbox { flex: 1; min-width: 0; display: flex; align-items: flex-end; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }

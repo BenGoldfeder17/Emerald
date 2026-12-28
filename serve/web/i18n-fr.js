@@ -246,6 +246,7 @@ window.BASALT_LOCALES.fr = {
   "chat.send": "Envoyer",
   "chat.stop": "Arrêter",
   "chat.newChat": "Nouveau chat",
+  "chat.save": "Enregistrer le chat dans un fichier",
   "chat.thinking": "Réflexion",
   "chat.thinkOn": "Réflexion activée",
   "chat.thinkOff": "Réflexion désactivée",

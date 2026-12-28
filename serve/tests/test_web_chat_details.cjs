@@ -1,6 +1,6 @@
 "use strict";
 /* The chat drawer (chat.js) on a small page stand-in that parses markup: a reply that was cut off, the keyboard focus over a redraw,
-   and the address of Salty's documentation search. */
+   the address of Salty's documentation search, and the Save button. */
 (async () => {
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
@@ -80,7 +80,7 @@ assert.ok(CUT, "the line has its text");
 
 /* one drawer over `store`; `answer(body, asked)` gives the pieces of a streamed reply, `get(url)` the JSON of a read */
 function open({ store = new Map(), msgs, salty = false, answer, get, bar } = {}) {
-  const document = makePage(), frames = [], urls = [];
+  const document = makePage(), frames = [], urls = [], files = [];
   if (msgs) store.set("basalt.chat", JSON.stringify({ msgs, think: true, ctx: salty, draft: "" }));
   const enc = new TextEncoder();
   const ctx = {
@@ -98,12 +98,14 @@ function open({ store = new Map(), msgs, salty = false, answer, get, bar } = {})
   };
   vm.runInNewContext(web("marked.js"), ctx);
   vm.runInNewContext(web("chat.js") + "\nglobalThis.BTChat = BTChat;", ctx);
+  vm.runInNewContext(web("chat-save.js"), ctx);
+  ctx.chatDownload = (name, text) => files.push({ name, text });
   const root = document.body.children[0], $ = sel => root.querySelector(sel);
   const draw = () => { while (frames.length) frames.shift()?.(); };
   const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(r => setImmediate(r)); draw(); };
   const say = async text => { $("textarea").value = text; $("[data-send]").click(); await settle(); };
   ctx.BTChat.toggle(); draw();
-  return { ctx, document, store, urls, root, $, draw, settle, say, msgs: () => ctx.BTChat.state().msgs, text: () => $(".clog").textContent };
+  return { ctx, document, store, urls, files, root, $, draw, settle, say, msgs: () => ctx.BTChat.state().msgs, text: () => $(".clog").textContent };
 }
 const part = (delta, finish_reason = null) => ({ choices: [{ delta, finish_reason }] });
 
@@ -198,6 +200,35 @@ const part = (delta, finish_reason = null) => ({ choices: [{ delta, finish_reaso
     assert.ok(q.startsWith("context ") && long.startsWith(q.slice(8)) && [...q.slice(8)].length > 490, "the start of the question, whole characters");
   }
   assert.ok((await ask("word ".repeat(20000), "질".repeat(60000))).url.length < 12000, "a runaway query of the model's is cut too");
+}
+
+/* ---- Save: the chat as a file, with the model that wrote each reply; off while there is nothing to save or a reply is under way ---- */
+{
+  let during;
+  const bar = { build: { version: "1.4.0", commit: "abc" } };
+  const card = { state: "saved", p: { op: "set", block: "engine", name: "engine", changes: [{ key: "gpu", from: 0, to: 1 }, { key: "kv", from: "fp8", to: null }], notes: [], paste: "" } };
+  const h = open({ bar, answer: () => { during = h.$("[data-save]").disabled; return [part({ content: "```\nhalf" }), part({}, "length")]; } });
+  assert.equal(h.$("[data-save]").disabled, true, "an empty chat");
+  await h.say("private words");
+  assert.deepEqual([during, h.$("[data-save]").disabled], [true, false]);
+  h.$("[data-save]").click();
+  assert.equal(h.files.length, 1);
+  const { name, text } = h.files[0];
+  assert.match(name, /^emerald-chat-\d{4}-\d\d-\d\d-\d{4}\.md$/);
+  assert.ok(text.startsWith("# Chat\n\nEmerald 1.4.0 · `m` · ") && text.endsWith(`## User\n\nprivate words\n\n## Assistant\n\n\`\`\`\nhalf\n\`\`\`\n\n*${CUT}*\n`), text);
+  const again = open({ store: h.store, bar });
+  assert.equal(again.$("[data-save]").disabled, false, "after a reload");
+  again.$("[data-save]").click();
+  assert.equal(again.files[0].text.replace(/· [^·]*$/m, ""), text.replace(/· [^·]*$/m, ""), "the same file, the model of the reply included");
+  again.$("[data-new]").click();
+  assert.equal(again.$("[data-save]").disabled, true, "a new chat is empty");
+  // Salty's rounds: a line each, the change he suggested with what became of it, never a result's text
+  const call = (id, name, args) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
+  const s = open({ msgs: [{ role: "user", content: "q" }, { role: "assistant", content: "", stats: { tokens: 1 }, tool_calls: [call("a", "live_state", {}), call("b", "read_doc", { path: "running.md", section: "Start" }), call("c", "search_docs", { query: "x" }), call("d", "suggest_config", { target: "engine" })] },
+    { role: "tool", tool_call_id: "a", content: "RESULT" }, { role: "tool", tool_call_id: "b", content: "RESULT" }, { role: "tool", tool_call_id: "c", content: "Error: RESULT" }, { role: "tool", tool_call_id: "d", content: "RESULT", card },
+    { role: "assistant", content: "ok" }] });
+  s.$("[data-save]").click();
+  assert.ok(s.files[0].text.endsWith('## Assistant\n\n`Live state`\n\n`Read: docs/running.md · Start`\n\n`Search docs: x (error)`\n\n`Suggest a change: Engine: gpu 1, kv - (Applied)`\n\nok\n'), s.files[0].text);
 }
 
 /* ---- a very long word: Edge takes minutes to lay out a kerned one, so its bubble and the field go without kerning ---- */

@@ -246,6 +246,7 @@ window.BASALT_LOCALES.tr = {
   "chat.send": "Gönder",
   "chat.stop": "Durdur",
   "chat.newChat": "Yeni sohbet",
+  "chat.save": "Sohbeti dosyaya kaydet",
   "chat.thinking": "Düşünüyor",
   "chat.thinkOn": "Düşünme açık",
   "chat.thinkOff": "Düşünme kapalı",
