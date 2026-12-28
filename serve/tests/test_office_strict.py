@@ -176,6 +176,21 @@ class NoText(unittest.TestCase):
                 self.assertTrue(text.startswith(before + self.NOTE), text)
                 self.assertIn(name, said.call_args.args[0])
 
+    def test_a_table_with_text_keeps_its_blank_rows_and_cells(self):
+        def table(*rows):
+            return "<w:tbl>" + "".join("<w:tr>" + "".join(f"<w:tc>{c}</w:tc>" for c in row) + "</w:tr>" for row in rows) + "</w:tbl>"
+
+        def p(text=""):
+            return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" if text else "<w:p/>"
+
+        nested = table((p("n1"), p()), (p(), p()), (p(), p("n2")))
+        for name, body, want in (("rows", table((p("Name"), p("Date")), (p(), p()), (p("c"), p())), "Name | Date\n |\nc |"),
+                                 ("nested", table((p("x"), nested)), "x | n1 ;  ;  n2"),
+                                 ("nested, no text", table((p("x"), table((p(),), (p(),)))), "x |")):
+            with self.subTest(name):
+                data = office({"word/document.xml": f"<w:document {W}><w:body>{body}</w:body></w:document>"})
+                self.assertEqual(read(data, "t.docx"), want)
+
     def test_a_file_with_text_has_no_note(self):
         for name, data in (("d.docx", office({"word/document.xml": f"<w:document {W}><w:body><w:p><w:r><w:t>a</w:t></w:r></w:p>"
                                                                    "</w:body></w:document>"})),

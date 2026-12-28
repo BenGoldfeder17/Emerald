@@ -756,9 +756,8 @@ def _docx(root) -> str:
                 found.append("".join(out))
             elif child.tag == f"{_W}tbl":
                 rows = [[" ".join(lines(cell, True)).strip() for cell in inside(row, f"{_W}tc")] for row in inside(child, f"{_W}tr")]
-                rows = [row for row in rows if any(row)]
-                if rows:
-                    found += ["; ".join(" ".join(c for c in row if c) for row in rows)] if in_cell else [" | ".join(row) for row in rows]
+                if any(map(any, rows)):                  # a table without text is none; in others a blank row or cell has its place
+                    found += ["; ".join(" ".join(row) for row in rows)] if in_cell else [" | ".join(row) for row in rows]
             elif child.tag in around:
                 found += lines(child, in_cell)
         return found
