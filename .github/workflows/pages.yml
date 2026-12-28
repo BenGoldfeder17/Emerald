@@ -38,8 +38,10 @@ jobs:
 
       # A gap, @@SHA256-OF-<version>@@ or [[what is missing]], is filled in when the archive is final. Until then the old site stays.
       # Pages only: pictures and fonts can hold the bytes @@, and a script has [[ in its code.
+      # A gap counts in any shape, also over two lines or without its end. Code goes through: a@@b, and [[ before a list of numbers or strings.
       - name: No page has a gap
-        run: '! grep -rnE --include="*.html" "@@[A-Z][A-Z0-9._-]*@@|\[\[[^][]+\]\]" site'
+        run: |
+          ! grep -rnE --include="*.html" '@@[A-Z]|@@[a-z0-9._-]+@@|\[\[[[:space:]]*([^][:space:]0-9"'\''[-]|$|[0-9][0-9.,]*[[:space:]]*[A-Za-z%])' site
 
       - name: Set up Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d   # v6.0.0

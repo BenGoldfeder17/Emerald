@@ -248,9 +248,12 @@ def test_the_site_cannot_go_out_with_a_gap(tmp_path):
     page = tmp_path / "site/install/index.html"
     whole = page.read_text(encoding="utf-8")
     # Ordinary syntax like a@@b or [[1], [2]] is not a placeholder and must not block publishing.
-    page.write_text(whole.replace("</main>", "<p><code>a@@b</code> <code>[[1], [2]]</code></p></main>"), encoding="utf-8")
-    assert run().returncode == 0, "non-placeholder syntax blocked publishing"
-    for gap in (SUM_GAP, "[[result: ...]]"):
+    for code in ("a@@b", "@@ -1,2 +1,3 @@", "[[1], [2]]", '[["a", "b"], ["c"]]', "[['x']]", "[[-1.5, 2], [3]]", "[[ 1, 2 ]]", "[[]]", "[[[0]]]"):
+        page.write_text(whole.replace("</main>", f"<p><code>{code}</code></p></main>"), encoding="utf-8")
+        assert run().returncode == 0, f"non-placeholder syntax blocked publishing: {code}"
+    # a gap may run over two lines, hold brackets of its own or have lost its end
+    for gap in (SUM_GAP, "[[result: ...]]", "[[what is\nmissing]]", "[[\nthe figure]]", "[[result: [n] of 65]]", "[[65 of 65]]", "[[...]]",
+                "@@SHA256-OF-1.3.2", "@@sha256@@"):
         page.write_text(whole.replace("</main>", f"<p>{gap}</p></main>"), encoding="utf-8")
         assert gap in page.read_text(encoding="utf-8")
         assert run().returncode != 0, f"the site goes out with {gap}"
