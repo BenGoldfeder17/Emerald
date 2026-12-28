@@ -78,8 +78,9 @@ const words = (() => { const c = { window: {} }; vm.runInNewContext(web("i18n-en
 const CUT = words["chat.cut"];
 assert.ok(CUT, "the line has its text");
 
-/* one drawer over `store`; `answer(body, asked)` gives the pieces of a streamed reply, `get(url)` the JSON of a read */
-function open({ store = new Map(), msgs, salty = false, answer, get, bar } = {}) {
+/* one drawer over `store`; `answer(body, asked)` gives the pieces of a streamed reply, `get(url)` the JSON of a read,
+   `read(n)` runs before the n-th piece is handed over */
+function open({ store = new Map(), msgs, salty = false, answer, get, bar, read } = {}) {
   const document = makePage(), frames = [], urls = [], files = [];
   if (msgs) store.set("basalt.chat", JSON.stringify({ msgs, think: true, ctx: salty, draft: "" }));
   const enc = new TextEncoder();
@@ -93,7 +94,8 @@ function open({ store = new Map(), msgs, salty = false, answer, get, bar } = {})
       urls.push(url);
       if (o?.method !== "POST") return { ok: true, status: 200, json: async () => get?.(url) ?? { results: [] } };
       const parts = answer(JSON.parse(o.body)).map(d => ({ value: enc.encode(`data: ${JSON.stringify(d)}\n\n`), done: false }));
-      return { ok: true, status: 200, body: { getReader: () => ({ read: async () => parts.shift() || { done: true } }) } };
+      let n = 0;
+      return { ok: true, status: 200, body: { getReader: () => ({ read: async () => { read?.(++n); return parts.shift() || { done: true }; } }) } };
     },
   };
   vm.runInNewContext(web("marked.js"), ctx);
@@ -135,6 +137,26 @@ const part = (delta, finish_reason = null) => ({ choices: [{ delta, finish_reaso
   assert.ok(!d.text().includes(CUT));
   d.msgs()[1].cut = true; d.$("[data-think]").click(); d.ctx.BTChat.toggle(); d.ctx.BTChat.toggle(); d.draw();
   assert.ok(d.text().includes(CUT));
+}
+
+/* ---- a reload in the middle of a reply: the half reply says that it was stopped, on the page and in the saved file ---- */
+{
+  const STOP = words["chat.stopped"], q = { role: "user", content: "q" };
+  const load = m => { const h = open({ msgs: [q, m] }); h.$("[data-save]").click(); return [h.text().split(STOP).length - 1, h.files[0].text.split(`*${STOP}*`).length - 1]; };
+  // the drawer is shut and opened while the reply runs: that stores what is there so far, and then the page is loaded again
+  let stored;
+  const store = new Map(), h = open({ store, answer: () => [part({ reasoning_content: "hmm" }), part({ content: "half a rep" }), part({ content: "ly, whole" }), part({}, "stop")],
+    read: n => { if (n === 3) { h.ctx.BTChat.toggle(); h.ctx.BTChat.toggle(); stored = store.get("basalt.chat"); } } });
+  await h.say("write");
+  assert.equal(JSON.parse(stored).msgs[1].content, "half a rep");
+  assert.deepEqual(load(JSON.parse(stored).msgs[1]), [1, 1], "half a reply");
+  assert.deepEqual(load(h.msgs()[1]), [0, 0], "a reply that ran to its end, from a server that sends no figures");
+  assert.ok(!h.text().includes(STOP));
+  const m = { role: "assistant", content: "", reasoning: "", stats: null };
+  assert.deepEqual(load({ ...m, reasoning: "hm" }), [1, 1], "nothing but thinking so far");
+  assert.deepEqual(load(m), [1, 1], "nothing at all so far");
+  assert.deepEqual(load({ ...m, content: "half", stopped: true }), [1, 1], "stopped by hand: said once");
+  assert.deepEqual(load({ ...m, content: "half", error: "Failed: gone" }), [0, 0], "a reply that failed says that instead");
 }
 
 /* ---- the focus stays on the control that was pressed ---- */
@@ -226,7 +248,7 @@ const part = (delta, finish_reason = null) => ({ choices: [{ delta, finish_reaso
   const call = (id, name, args) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
   const s = open({ msgs: [{ role: "user", content: "q" }, { role: "assistant", content: "", stats: { tokens: 1 }, tool_calls: [call("a", "live_state", {}), call("b", "read_doc", { path: "running.md", section: "Start" }), call("c", "search_docs", { query: "x" }), call("d", "suggest_config", { target: "engine" })] },
     { role: "tool", tool_call_id: "a", content: "RESULT" }, { role: "tool", tool_call_id: "b", content: "RESULT" }, { role: "tool", tool_call_id: "c", content: "Error: RESULT" }, { role: "tool", tool_call_id: "d", content: "RESULT", card },
-    { role: "assistant", content: "ok" }] });
+    { role: "assistant", content: "ok", stats: { tokens: 1 } }] });
   s.$("[data-save]").click();
   assert.ok(s.files[0].text.endsWith('## Assistant\n\n`Live state`\n\n`Read: docs/running.md · Start`\n\n`Search docs: x (error)`\n\n`Suggest a change: Engine: gpu 1, kv - (Applied)`\n\nok\n'), s.files[0].text);
 }

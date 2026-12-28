@@ -474,8 +474,8 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   // a suggested change in the drawer: Apply opens it in the config editor and posts nothing; the editor's Save (BTChat.apply)
   // sends the change and the revision, never text; a conflict shows the new lines and waits
   {
-    const msgs = () => [{ role: "user", content: "use both" }, { role: "assistant", content: "", tool_calls: [call("c1", "suggest_config", { target: "q" })] },
-      { role: "tool", tool_call_id: "c1", content: "told", card: { p: prop, state: "open" } }, { role: "assistant", content: "Here." }];
+    const msgs = () => [{ role: "user", content: "use both" }, { role: "assistant", content: "", tool_calls: [call("c1", "suggest_config", { target: "q" })], stats: { tokens: 3 } },
+      { role: "tool", tool_call_id: "c1", content: "told", card: { p: prop, state: "open" } }, { role: "assistant", content: "Here.", stats: { tokens: 3 } }];
     const settle = async h => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); h.flushRaf(); return h.html().join(""); };
     const boot = (answer, initialMsgs = msgs()) => {
       const posts = [];
@@ -491,7 +491,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
       return { ...h, posts, opened, msg, saveIn: i => h.ctx.BTChat.apply(msg(i)) };
     };
     let h = boot(() => [200, { status: "saved", backup: "b.prev.json" }]), html = await settle(h);
-    assert.match(html, /<div class="cm a wc"><div class="bb">.*Here\.<\/p>\s*<div class="cfg"[^>]*title="Model: q&lt;b&gt;".*data-cs="2".*<\/div><\/div><\/div><\/div>$/s, "in the bubble, under the words");
+    assert.match(html, /<div class="cm a wc"><div class="bb">.*Here\.<\/p>\s*<div class="cfg"[^>]*title="Model: q&lt;b&gt;".*data-cs="2".*<\/div><\/div><\/div><div class="st">[^<]+<\/div><\/div>$/s, "in the bubble, under the words");
     h.click(["data-cs"], { cs: "2" }); await settle(h);
     assert.deepEqual([h.opened.length, h.opened[0] === h.msg(2), h.posts.length, h.msg(2).card.state], [1, true, 0, "open"], "Apply opens the editor and writes nothing");
     h.saveIn(2); h.saveIn(2);

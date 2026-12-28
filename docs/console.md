@@ -43,7 +43,8 @@ fresh. To keep a chat longer, save it as a file.
   one of Salty's that broke in a later round before any text goes whole, with what he wrote and looked up in the rounds before. When the
   browser's storage for the tab is full (about 5 million characters), a reload brings back the conversation without the failed messages.
 - **A reply that was cut off:** a line under the text says so when the reply reached its length limit or the end of the
-  context. What was written stays in the conversation. When the context is full, start a new chat.
+  context. What was written stays in the conversation. When the context is full, start a new chat. A reply that was still
+  being written when the page was reloaded shows "Stopped".
 - **Thinking on or off:** sends `enable_thinking` to the chat template; off also sends `reasoning_effort: "none"`. A reply's
   thinking folds into a Thinking row above the answer.
 - **Salty on or off:** the console's assistant (below). Off, a request carries no system message and no tools, only the

@@ -918,9 +918,9 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   // a language switch: the drawer's words (data-i18n) were re-applied by BTI18N; the controls and the turns redraw from the state
   // held here, so the draft, the messages, the scroll and a reply still streaming stay as they are
   BTI18N.onChange(() => { if (!root) return; chrome(); draw(false); });
-  // an interrupted stream in a stored copy is a stopped reply, and a save cut off by a reload can be pressed again
+  // a reply without figures was still under way when it was stored: a stopped one. A save cut off by a reload can be pressed again
   S.msgs.forEach(m => { if (m.card && m.card.state === "saving") m.card.state = "open"; });
-  S.msgs.forEach(m => { if (m.role === "assistant" && !m.stats && !m.error && !m.stopped && !m.content && !m.reasoning) m.stopped = true; });
+  S.msgs.forEach(m => { if (m.role === "assistant" && !m.stats && !m.error) m.stopped = true; });
   // a copy stored by 1.3.0 does not mark a turn that failed: an error and nothing else (at the tool limit there are figures)
   S.msgs.forEach(m => { if (m.role === "assistant" && m.error && !m.content && !m.stats && !m.tool_calls) m.failed = true; });
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", build); else build();
