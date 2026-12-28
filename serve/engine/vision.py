@@ -518,7 +518,6 @@ class Vision:
             tag = uuid.uuid4().hex[:8]                                 # per attempt, as for an image
             directory = self._ensure_workdir()
             vid, part, out = directory / f"{key}-{tag}.vid", directory / f"{key}-{tag}.part", directory / f"{key}.sve"
-            published = False
             try:
                 vid.write_bytes(data)
                 line = self._encv(vid, part, words)
@@ -526,11 +525,9 @@ class Vision:
                     raise encoder_refusal("video", line[4:] if line.startswith("ERR") else "the vision encoder stopped")
                 rows = video_rows(line)
                 os.replace(part, out)                                  # published whole
-                published = True
             finally:
                 _unlink_quietly(vid)
-                if not published:
-                    _unlink_quietly(part)
+                _unlink_quietly(part)                                  # there only when the attempt failed
             self.videos[key] = rows
             blob, _ = self._remember(key, out, rows.groups * rows.rows)
             return self._carried(key, blob)
@@ -598,7 +595,6 @@ class Vision:
             tag = uuid.uuid4().hex[:8]
             directory = self._ensure_workdir()
             img, part, out = directory / f"{key}-{tag}.img", directory / f"{key}-{tag}.part", directory / f"{key}.sve"
-            published = False
             try:
                 img.write_bytes(data)
                 line = self._enc(img, part)
@@ -606,11 +602,9 @@ class Vision:
                     raise encoder_refusal("image", line[4:] if line.startswith("ERR") else "the vision encoder stopped")
                 info = debug.encoded(line)
                 os.replace(part, out)                                  # published whole: a reader never sees half of it
-                published = True
             finally:                                                   # also when the pipe is gone or the disk full
                 _unlink_quietly(img)
-                if not published:
-                    _unlink_quietly(part)
+                _unlink_quietly(part)                                  # there only when the attempt failed
             blob, _ = self._remember(key, out, info.tokens, info.fit)
             learn(self, data, info.tokens)
             debug.note(info)
