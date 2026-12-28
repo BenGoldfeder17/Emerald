@@ -112,8 +112,8 @@ function Add-DoctorProblem([string]$Id, [string]$Message) {
         }
         "port"   {
             $srv = $null; try { $srv = (Read-Config (Join-Path $root "basalt_config.json"))["server"] } catch { }
-            $at = $script:DefaultPort; $hostName = "127.0.0.1"
-            if ($srv -ne $null -and $srv["port"]) { $at = [int]$srv["port"] }
+            $at = if ($srv -ne $null) { Get-PortNumber $srv["port"] $script:DefaultPort } else { $script:DefaultPort }
+            $hostName = "127.0.0.1"
             if ($srv -ne $null -and $srv["host"]) { $hostName = [string]$srv["host"] }
             $user = Get-PortUser $hostName $at
             if ($user -ne $null -and $Message -notmatch "in use by") { $Message += ": it is used by $user" }

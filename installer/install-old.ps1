@@ -139,8 +139,13 @@ function Read-OldRecord { try { return (Read-Config (Join-Path $oldFolder ".emer
 function Read-OldState { try { return (Repair-State ([IO.File]::ReadAllText((Join-Path $oldFolder ".emerald\install.json")) | ConvertFrom-Json)) } catch { return $null } }
 # An install.json, the old folder's or this one's, without numbers that are none: as if nothing had been chosen there.
 function Repair-State($State) {
+    if ($State -eq $null) { return $null }
     foreach ($k in "diskCacheGiB", "diskCacheAutoGiB", "diskCacheAutoModels", "idleMinutes") {
-        if ($State -ne $null -and "$($State.$k)" -ne "" -and -not (($State.$k -as [int]) -ge 0)) { $State.PSObject.Properties.Remove($k) }
+        if ($State.PSObject.Properties.Name -notcontains $k) { continue }
+        $v = $State.$k
+        if ($v -eq $null -or "$v" -eq "") { continue }
+        $n = ConvertTo-SafeInt64 $v
+        if ($n -eq $null -or $n -lt 0 -or $n -gt [int]::MaxValue) { $State.PSObject.Properties.Remove($k) }
     }
     return $State
 }
@@ -165,19 +170,22 @@ function Get-OwnChanges($Cfg, $Was) {
     }
 }
 
-# A number that is none would stop this installer later on, and did not let the old Emerald start: back to what its installer had set.
-function Repair-Numbers($Cfg, $Was) {
+# A number that is none would stop this installer later on, and did not let Emerald start: back to what its installer had set.
+function Repair-Numbers($Cfg, $Was, [switch]$Local) {
     $bad = @(foreach ($g in (Get-Groups $Cfg)) {
-        $w = if ($g.Contains("model")) { Find-Entry $Was ([string]$g["model"]) } elseif ($g -eq $Cfg["server"]) { $Was["server"] } else { $Was["engine"] }
-        foreach ($k in "port", "web-port", "max-context", "idle-unload", $script:DiskKey) {
+        $w = if ($Was -eq $null) { $null } elseif ($g.Contains("model")) { Find-Entry $Was ([string]$g["model"]) } elseif ($g -eq $Cfg["server"]) { $Was["server"] } else { $Was["engine"] }
+        foreach ($k in "port", "web-port", "max-context", "idle-unload", "conversation-cache-mib", $script:DiskKey) {
             if (-not $g.Contains($k)) { continue }
-            $n = if ($g[$k] -isnot [bool]) { $g[$k] -as [int64] }
-            if ($n -ne $null -and ($k -notlike "*port" -or ($n -ge 0 -and $n -le 65535))) { continue }
+            $n = ConvertTo-SafeInt64 $g[$k]
+            if ($n -ne $null -and $n -ge 0 -and ($k -notlike "*port" -or $n -le 65535)) { continue }
             if ($w -ne $null -and $w.Contains($k)) { $g[$k] = $w[$k] } else { $g.Remove($k) }
             $k
         }
     })
-    if ($bad.Count -gt 0) { Say-Warn "not a number that can be used in the old basalt_config.json, and not taken along: $($bad -join ', ')" }
+    if ($bad.Count -gt 0) {
+        if ($Local) { Say-Warn "not a number that can be used in basalt_config.json, and left out: $($bad -join ', ')" }
+        else { Say-Warn "not a number that can be used in the old basalt_config.json, and not taken along: $($bad -join ', ')" }
+    }
 }
 
 # ---- paths. A relative one meant the old folder. What came with the download is here too; anything else stays where it is, and the
@@ -318,18 +326,39 @@ function Add-OldEntries {
     try { $c = Read-Config (Join-Path $oldFolder "basalt_config.json") } catch { return }
     $was = Read-OldRecord; $s = Read-OldState
     if ($was -eq $null) { return }
-    Repair-Numbers $c $was; Move-OldPaths $c
+    Repair-Numbers $c $was
     foreach ($e in $c["models"]) {
-        $m = Get-ModelByFile ([string]$e["model"])
+        if (Test-AdapterEntry $e) { continue }
+        $m = Get-ModelByFile ([string]$e["model"]); $full = Get-OldPath ([string]$e["model"])
+        if ($m -ne $null -and $full -and [IO.Path]::GetDirectoryName($full) -ieq (Join-Path $oldFolder "models")) { $e["model"] = "models/" + $m.FileName }
         if ($m -eq $null -or $e["model"] -cne "models/$($m.FileName)" -or (Find-Entry $current $m.FileName) -ne $null) { continue }
         foreach ($k in $script:GoneSettings) { $e.Remove($k) }
-        $script:oldEntries += @{ Model = $m; Now = $e; Later = $true }
+        $script:staying = @()
+        foreach ($k in @($e.Keys)) { if ($script:PathSettings -contains $k) { $e[$k] = Convert-OldPath $e[$k] } }
+        $script:oldEntries += @{ Model = $m; Now = $e; Later = $true; Staying = @($script:staying) }
         $w = Find-Entry $was $m.FileName
         if ($w -ne $null -and (Find-Entry $generated $m.FileName) -eq $null) { [void]$generated["models"].Add($w) }
         if ($state.choices -ne $null -and $s -ne $null -and $s.choices.($m.Key) -ne $null) { $state.choices | Add-Member -Force -NotePropertyName $m.Key -NotePropertyValue $s.choices.($m.Key) }
     }
     $names = @($oldEntries | ForEach-Object { [string]$_.Now["alias"] })
-    foreach ($e in $c["models"]) { if ((Test-AdapterEntry $e) -and $names -ccontains [string]$e["base"]) { $script:oldAdapters += @{ Now = $e; Later = $true } } }
+    foreach ($e in $c["models"]) {
+        if ((Test-AdapterEntry $e) -and $names -ccontains [string]$e["base"]) {
+            $script:staying = @()
+            foreach ($k in @($e.Keys)) { if ($script:PathSettings -contains $k) { $e[$k] = Convert-OldPath $e[$k] } }
+            $script:oldAdapters += @{ Now = $e; Later = $true; Staying = @($script:staying) }
+        }
+    }
+}
+# Notes any files in the old folder that newly added models or adapters still refer to.
+function Show-AddedOldStaying {
+    $used = @()
+    foreach ($o in $oldEntries) { if ($o.Staying -and (Get-Served $o.Model) -ne $null) { $used += $o.Staying } }
+    foreach ($a in $oldAdapters) {
+        if ($a.Staying -and @($adapters | Where-Object { [object]::ReferenceEquals($_, $a.Now) }).Count -gt 0) { $used += $a.Staying }
+    }
+    if ($used.Count -gt 0) {
+        Say "note" "Emerald goes on using these from the old folder, so keep them: $(@($used | Select-Object -Unique) -join ', '). To delete that folder, move them first and change their paths in basalt_config.json."
+    }
 }
 # The models the old folder serves whose packs are in -Source: what Enter takes, and -NonInteractive without -Models. One whose pack
 # there is damaged is downloaded. When the old file cannot be read, every good pack that is there.
@@ -344,7 +373,7 @@ function Get-OldModels {
 # After the choice: a model of the old folder that this one does not get.
 function Write-OldLeft($Lost) {
     if ($Lost.Model -eq $null -or -not (Test-Path -LiteralPath (Join-Path $oldFolder "models\$($Lost.Model.FileName)"))) { return $false }
-    $from = if ($Source) { " -Source `"$((Resolve-Path -LiteralPath $Source).ProviderPath)`"$(if ($Link) { " -Link" })" } else { "" }
+    $from = if ($Source) { " -Source $(Format-CommandPath ((Resolve-Path -LiteralPath $Source).ProviderPath))$(if ($Link) { " -Link" })" } else { "" }
     Say "note" "$($Lost.Model.Alias) is served in $oldFolder and not here. To bring it along, before you delete that folder: $(Get-InstallCommand "-Models $($Lost.Model.Key)$from")"
     return $true
 }

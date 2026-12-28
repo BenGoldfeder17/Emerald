@@ -11,7 +11,8 @@ function Get-CacheModels { return @($served | Where-Object { $_.Model -ne $null 
 # What this run still puts on the drive of the cache: the packs that are not there yet, and their table copies.
 function Get-PendingBytes {
     $sum = [int64]0
-    if ((Get-DriveName (Get-ModelsPlace)) -ine (Get-DriveName $env:USERPROFILE)) { return $sum }
+    $place = Get-ModelsPlace; $prof = Get-RealFolder $env:USERPROFILE
+    if ((Get-DriveName $place) -ine (Get-DriveName $prof) -or (Get-VolumeRoot $place) -ine (Get-VolumeRoot $prof)) { return $sum }
     $tables = @()      # the models that hold the same table share one copy
     foreach ($s in (Get-CacheModels)) {
         if (Test-Path -LiteralPath $s.Path) { continue }
@@ -52,8 +53,9 @@ function Get-OwnDiskMiB {
     if ($ResetConfig -or $current -eq $null) { return $null }
     $recorded = $generated -ne $null -and $generated["engine"] -ne $null -and $generated["engine"].Contains($script:DiskKey)
     if (-not $current["engine"].Contains($script:DiskKey)) { if ($recorded) { return 0 } else { return $null } }      # taken out, or never there
-    $now = [int64]$current["engine"][$script:DiskKey]
-    if ($recorded -and [int64]$generated["engine"][$script:DiskKey] -eq $now) { return $null }
+    $now = ConvertTo-SafeInt64 $current["engine"][$script:DiskKey]
+    if ($now -eq $null) { return $null }
+    if ($recorded -and (ConvertTo-SafeInt64 $generated["engine"][$script:DiskKey]) -eq $now) { return $null }
     return $now
 }
 

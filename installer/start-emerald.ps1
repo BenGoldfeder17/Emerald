@@ -29,7 +29,10 @@ elseif (-not (Test-Path -LiteralPath $cfgPath)) {
 else {
     try {
         $missingModels = @()
-        foreach ($m in (Read-Config $cfgPath)["models"]) { if (-not (Test-Path -LiteralPath (Resolve-ModelPath ([string]$m["model"])))) { $missingModels += [string]$m["model"] } }
+        foreach ($m in (Read-Config $cfgPath)["models"]) {
+            if (Test-AdapterEntry $m) { continue }      # adapter entry: no pack of its own
+            if (-not $m["model"] -or -not (Test-Path -LiteralPath (Resolve-ModelPath ([string]$m["model"])) -PathType Leaf)) { $missingModels += [string]$m["model"] }
+        }
         if ($missingModels.Count -gt 0) {
             $problem = "missing model pack(s): $($missingModels -join ', '). Run 'Install Emerald' again to download them."
         }

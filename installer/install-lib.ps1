@@ -42,8 +42,6 @@ function Get-ServedName($Item) {     # what clients call it
     if ($Item.Model -ne $null) { return $Item.Model.Alias }
     return ($Item.Path -split '[\\/]')[-1]
 }
-# An entry with "base" instead of "model" is an adapter on another entry's model: it has no pack, and is nobody's but the user's.
-function Test-AdapterEntry($Entry) { return [bool]($Entry["base"] -and -not $Entry["model"]) }
 # Those of $adapters whose model is served, by the name they give it; the others go with it.
 function Select-Adapters {
     foreach ($a in $adapters) {
@@ -134,12 +132,18 @@ function Read-PackHash([string]$File, $Model) {
     try { return (Get-LargeFileSha256 $File) } catch { Stop-Unreadable $File $Model $_.Exception }
 }
 function Copy-Pack([string]$From, [string]$To, $Model) {
+    Start-Awake
     try { Copy-Item -LiteralPath $From -Destination $To -Force -ErrorAction Stop }
     catch {
         $why = $_.Exception
         [void](Test-PackHeader $From $Model)      # stops when it is the file the copy is made from
-        $said = $why.GetBaseException().Message.Trim().TrimEnd('.')
-        if (($why.GetBaseException().HResult -band 0xFFFF) -in 23, 1117) {      # either drive can say this, so the source is read once
+        $base = $why.GetBaseException()
+        $said = $base.Message.Trim().TrimEnd('.')
+        $code = if (($base.HResult -band 0x7FFF0000) -eq 0x00070000) { $base.HResult -band 0xFFFF } else { 0 }
+        if ($code -in 39, 112) {
+            Stop-Install "Copying $From to $To did not work: there is no room left on $(Get-DriveName (Get-RealFolder $To)) ($said). Free some space there and run the installer again."
+        }
+        if ($code -in 23, 1117) {      # either drive can say this, so the source is read once
             Say-Do "copying stopped ($said); looking whether $From can be read, 1 to 3 minutes"
             try { [void](Get-LargeFileSha256 $From) } catch { Stop-Unreadable $From $Model $_.Exception }
             Stop-Install "Writing to $To did not work ($said). $From can be read and stays as it is, so the drive that it was copied to may be going bad. Check that drive, then run the installer again."
@@ -418,16 +422,18 @@ function Read-IdleOnce($Idle) {
     Set-IdleChoice $Idle $(if ($null -eq $a) { $IdleMinutes } else { $a })
 }
 function Write-IdleNote($Cfg) {     # for the last screen, from what the config says
-    $s = if ($Cfg.models[0].Contains("idle-unload")) { $Cfg.models[0]["idle-unload"] } else { $Cfg.engine["idle-unload"] }
+    $raw = if ($Cfg.models[0].Contains("idle-unload")) { $Cfg.models[0]["idle-unload"] } else { $Cfg.engine["idle-unload"] }
+    $s = 0.0
+    if ($raw -ne $null -and $raw -isnot [bool]) { [void][double]::TryParse(([string]$raw), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$s) }
     Write-Host ""
-    if ([double]$s -gt 0) {
-        Write-Host "After $([Math]::Round([double]$s / 60, 1)) minutes without a request the model is unloaded, so that the screen can turn off. The next request"
+    if ($s -gt 0) {
+        Write-Host "After $([Math]::Round($s / 60, 1)) minutes without a request the model is unloaded, so that the screen can turn off. The next request"
         Write-Host "loads it again and waits for that. To keep it loaded, run this in Terminal, then stop and start Emerald:"
     } else {
         Write-Host "The model stays loaded until you stop Emerald, and the screen stays on as long. To have it unloaded after 30 minutes"
         Write-Host "without a request, run this in Terminal, then stop and start Emerald:"
     }
-    Write-Host "  $(Get-InstallCommand "-SkipModel -IdleMinutes $(if ([double]$s -gt 0) { 0 } else { 30 })")"
+    Write-Host "  $(Get-InstallCommand "-SkipModel -IdleMinutes $(if ($s -gt 0) { 0 } else { 30 })")"
 }
 
 # ---------------------------------------------------------------- DeskDive

@@ -156,8 +156,8 @@ function Show-HelperPlan($Plan, [int64]$OtherBytes) {
         $m = $item.Model; $h = $m.Helper
         if ($h -eq $null) { continue }
         if ($item.Helper -in "add", "copy" -and $item.HelperBytes -gt 0) {
-            $place = Get-ModelsPlace; $free = Get-FreeBytes $place
-            $sameDrive = [IO.Path]::GetPathRoot($place) -ieq [IO.Path]::GetPathRoot($root)
+            $place = Get-ModelsPlace; $free = Get-FreeBytes $place; $realRoot = Get-RealFolder $root
+            $sameDrive = ((Get-DriveName $place) -ieq (Get-DriveName $realRoot)) -and ((Get-VolumeRoot $place) -ieq (Get-VolumeRoot $realRoot))
             if ($free -ne $null -and $free - $OtherBytes -lt $item.HelperBytes) {
                 Set-HelperNote $m ("adding it needs {0} of free disk space{1}{2}, and {3} are left" -f (Format-Size $item.HelperBytes), $(if ($item.Helper -eq "copy") { ", because the pack is shared with another folder and is not changed there: this folder needs a copy of its own" }),
                     $(if ($OtherBytes -gt 0) { " beside what this run and the first start take" }), (Format-Size ([Math]::Max([int64]0, $free - $OtherBytes))))

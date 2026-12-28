@@ -19,7 +19,7 @@ function Set-Lnk([string]$Path, $Def) {
         [EmeraldLink]::Save($Path, $ps, (Get-LnkArguments $Def), $root, $Def.Icon, $Def.Name)
         if (-not (Test-Lnk $Path $Def)) { throw "it reads back differently" }
         Say-Ok "created '$($Def.Name)'"
-    } catch { Say-Warn "the shortcut '$($Def.Name)' could not be made ($($_.Exception.Message)). This command does the same: powershell -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot $Def.Script)`"" }
+    } catch { Say-Warn "the shortcut '$($Def.Name)' could not be made ($($_.Exception.Message)). This command does the same: powershell -ExecutionPolicy Bypass -File $(Format-CommandPath (Join-Path $PSScriptRoot $Def.Script))" }
 }
 $script:LinkCode = @"
 using System; using System.Text; using System.Runtime.InteropServices; using System.Runtime.InteropServices.ComTypes;
@@ -48,16 +48,28 @@ public static class EmeraldLink {
 function Read-Lnk([string]$Path) {
     try {
         $b = [IO.File]::ReadAllBytes($Path); $t = @{}
-        if ([BitConverter]::ToInt32($b, 0) -ne 76) { return $null }
+        if ($b.Length -lt 76 -or [BitConverter]::ToInt32($b, 0) -ne 76) { return $null }
         $flags = [BitConverter]::ToInt32($b, 20); $at = 76
-        if ($flags -band 1) { $at += 2 + [BitConverter]::ToUInt16($b, $at) }      # the target's item list
-        if ($flags -band 2) { $at += [BitConverter]::ToInt32($b, $at) }           # where the target lies
+        if ($flags -band 1) {
+            if ($at + 2 -gt $b.Length) { return $null }
+            $at += 2 + [BitConverter]::ToUInt16($b, $at)
+        }
+        if ($flags -band 2) {
+            if ($at + 4 -gt $b.Length) { return $null }
+            $step = [BitConverter]::ToInt32($b, $at)
+            if ($step -lt 4) { return $null }
+            $at += $step
+        }
         foreach ($bit in 4, 8, 16, 32) {      # description, relative path, working folder, arguments: a length and the text, when there
             $t[$bit] = ""
             if (-not ($flags -band $bit)) { continue }
+            if ($at + 2 -gt $b.Length) { return $null }
             $n = [BitConverter]::ToUInt16($b, $at); $at += 2
-            if ($flags -band 128) { $t[$bit] = [Text.Encoding]::Unicode.GetString($b, $at, 2 * $n); $at += 2 * $n }
-            else { $t[$bit] = [Text.Encoding]::Default.GetString($b, $at, $n); $at += $n }
+            $bytes = if ($flags -band 128) { 2 * $n } else { $n }
+            if ($at + $bytes -gt $b.Length) { return $null }
+            if ($flags -band 128) { $t[$bit] = [Text.Encoding]::Unicode.GetString($b, $at, $bytes) }
+            else { $t[$bit] = [Text.Encoding]::Default.GetString($b, $at, $bytes) }
+            $at += $bytes
         }
         return @{ Folder = $t[16]; Arguments = $t[32] }
     } catch { return $null }
@@ -94,10 +106,18 @@ function Get-LnkOwner([string]$Path) {
     $m = [regex]::Match($l.Arguments, '(?i)"([^"<>|]+\\installer\\((?:start|stop)-emerald|start-deskdive|uninstall)\.ps1)"')
     if (-not $m.Success) { $o.Kind = "else"; return $o }
     $script = $m.Groups[1].Value; $o.Script = "$($m.Groups[2].Value).ps1"
-    $o.Folder = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($script)); $o.Plain = $l.Arguments.Trim() -ieq "-NoProfile -ExecutionPolicy Bypass -File `"$script`""
+    try {
+        if ($script -match '[*?]' -or $script.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) { $o.Kind = "else"; return $o }
+        $rootPath = [IO.Path]::GetPathRoot($script)
+        $instDir = [IO.Path]::GetDirectoryName($script)
+        $folder = if ($instDir) { [IO.Path]::GetDirectoryName($instDir) } else { "" }
+        if (-not $rootPath -or -not $folder) { $o.Kind = "else"; return $o }
+        $o.Folder = $folder
+    } catch { $o.Kind = "else"; return $o }
+    $o.Plain = $l.Arguments.Trim() -ieq "-NoProfile -ExecutionPolicy Bypass -File `"$script`""
     if (Test-SameFile $script (Join-Path $PSScriptRoot $o.Script)) { $o.Kind = "own" }
     elseif (Test-Path -LiteralPath $script) { $o.Kind = "other" }
-    else { $o.Away = -not [IO.Directory]::Exists([IO.Path]::GetPathRoot($script)); $o.Kind = if ($o.Away) { "other" } else { "gone" } }
+    else { $o.Away = -not [IO.Directory]::Exists($rootPath); $o.Kind = if ($o.Away) { "other" } else { "gone" } }
     return $o
 }
 

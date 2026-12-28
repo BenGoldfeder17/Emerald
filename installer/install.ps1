@@ -145,7 +145,10 @@ $facts = Get-ComputerFacts; $gpu = Select-Gpu $facts      # what this computer i
 $onDiskText = if ($current -ne $null) { ConvertTo-PlainJson $current } else { "" }
 Use-OldSettings $PSBoundParameters
 Show-OldGone
-if ($current -ne $null -and -not $ResetConfig) { Remove-GoneSettings $current }
+if ($current -ne $null -and -not $ResetConfig) {
+    Remove-GoneSettings $current
+    if (-not $tookOld) { Repair-Numbers $current $generated -Local }
+}
 
 # The preset that an archive before 1.3.2 put over the user's file (unzipped again to repair or update it): what was installed comes back.
 # What its "network-control" says is taken over.
@@ -384,7 +387,10 @@ foreach ($s in $served) {
     if ($ResetConfig) { continue }
     $old = if ($state -ne $null -and $state.choices -ne $null) { $state.choices.($s.Model.Key) } else { $null }
     if ($old -ne $null -and $old.context) { $s.Context = [string]$old.context }
-    elseif ($s.Now -ne $null -and $script:LongContext.ContainsKey($s.Model.Key) -and [int64]$s.Now["max-context"] -ge 1048576) { $s.Context = "1m" }
+    elseif ($s.Now -ne $null -and $script:LongContext.ContainsKey($s.Model.Key)) {
+        $mc = ConvertTo-SafeInt64 $s.Now["max-context"]
+        if ($mc -ne $null -and $mc -ge 1048576) { $s.Context = "1m" }
+    }
     if ($old -ne $null -and $old.vision -ne $null) { $s.Vision = [bool]$old.vision }
 }
 $diskGiB = if ($ResetConfig -or $state -eq $null -or -not $state.diskCacheGiB) { 0 } else { [int]$state.diskCacheGiB }      # 0: not chosen
@@ -437,7 +443,9 @@ if (-not $firstRun) {      # the download's own config names a Qwen4 that nobody
         Say-Warn "'$($l.Now['model'])' is in basalt_config.json but not on the disk$(if ($served.Count -gt 0) { "; its entry is taken out" }). Pick the model again to download it."
     }
 }
+$script:allAdapters = @($adapters)
 $adapters = @(Select-Adapters)      # install-lib.ps1
+Show-AddedOldStaying                # install-old.ps1
 foreach ($m in $script:ModelCatalog) {
     if ((Get-Served $m) -eq $null -and $served.Count -gt 0 -and (Test-PackSize (Join-Path $modelsDir $m.FileName) $m)) {
         Say-Ok "$($m.Alias) is in models\ but not served; to add it without a download: $(Get-InstallCommand "-Models $($m.Key)")"
@@ -472,7 +480,7 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
     $partBytes = if (Test-Path -LiteralPath $partPath) { [int64](Get-Item -LiteralPath $partPath).Length } else { [int64]0 }
     $srcFile = $null; $addBytes = [int64]0
     if ($s.Path -ine $dest) { $action = "elsewhere" }                     # the config names the pack in another folder
-    elseif ($PSBoundParameters.ContainsKey("SkipModel") -and $SkipModel -and -not $Verify) { $action = "keep" }      # typed; Enter at the list has them checked
+    elseif ($SkipModel -and -not $modelsAsked -and -not $Verify) { $action = "keep" }      # typed or resumed; Enter at the list has them checked
     elseif (Test-HelperCut $dest $m) { $action = "cut" }                  # an earlier run was writing its helper model into it
     elseif (Test-PackSize $dest $m) {
         $action = switch (Get-KnownState $dest $m) { "verified" { "verified" } "header" { "header" } default { "unchecked" } }
@@ -501,13 +509,20 @@ foreach ($m in $script:ModelCatalog) {     # in catalog order: the abliterated Q
             }
         } else {
             $action = "download"
-            $addBytes = [Math]::Max([int64]0, $m.Size - $partBytes) + [int64](2GB)
-            if ($m.Key -eq "qwen4-abliterated" -and ((Get-Served $q4) -ne $null -or (Test-PackSize $q4Path $q4))) {
-                # the delta writes the 34.4 GB pack from the installed Qwen4 and a temporary 4.2 GB file
-                $deltaPart = Join-Path $dlDir "basalt-p3-delta.bin.part"
-                $deltaHave = if (Test-Path -LiteralPath $deltaPart) { [int64](Get-Item -LiteralPath $deltaPart).Length } else { [int64]0 }
-                $addBytes = $m.Size
-                $needBytes += [Math]::Max([int64]0, $m.DeltaSize - $deltaHave) + [int64](1GB)      # the delta stays in .emerald
+            $partComplete = Test-PackSize $partPath $m
+            $addBytes = if ($partComplete) { [int64]0 } else { [Math]::Max([int64]0, $m.Size - $partBytes) + [int64](2GB) }
+            $q4Served = Get-Served $q4
+            $q4InModels = ($q4Served -ne $null -and $q4Served.Path -ieq $q4Path) -or (Test-PackSize $q4Path $q4)
+            if ($m.Key -eq "qwen4-abliterated" -and -not $partComplete -and $q4InModels) {
+                # the delta writes the 34.4 GB pack from the installed Qwen4 and a temporary 4.2 GB file; any existing .part is deleted first
+                $deltaBin = Join-Path $dlDir "basalt-p3-delta.bin"
+                $deltaPart = $deltaBin + ".part"
+                $deltaHave = if (Test-Path -LiteralPath $deltaBin -PathType Leaf) { [int64](Get-Item -LiteralPath $deltaBin).Length }
+                             elseif (Test-Path -LiteralPath $deltaPart -PathType Leaf) { [int64](Get-Item -LiteralPath $deltaPart).Length }
+                             else { [int64]0 }
+                $addBytes = [Math]::Max([int64]0, $m.Size - $partBytes)
+                $deltaNeed = [Math]::Max([int64]0, $m.DeltaSize - $deltaHave)
+                if ($deltaNeed -gt 0) { $needBytes += $deltaNeed + [int64](1GB) }      # the delta stays in .emerald
             }
         }
     }
@@ -710,8 +725,10 @@ foreach ($item in $modelPlan) {
 
     # A pack from Hugging Face: the abliterated one as a delta on the installed Qwen4 when that is the right revision.
     $url = "https://huggingface.co/$($m.Repo)/resolve/$($m.Revision)/"
+    $q4Served = Get-Served $q4
+    $q4InModels = ($q4Served -ne $null -and $q4Served.Path -ieq $q4Path) -or (Test-PackSize $q4Path $q4)
     if ($DryRun) {
-        if ($m.Key -eq "qwen4-abliterated" -and ((Get-Served $q4) -ne $null -or (Test-PackSize $q4Path $q4))) { Say-Dry "download the 4.2 GB delta from $($m.Repo) and apply it to $q4Path (the whole 34.4 GB pack when that is another revision)" }
+        if ($m.Key -eq "qwen4-abliterated" -and -not (Test-PackSize $part $m) -and $q4InModels) { Say-Dry "download the 4.2 GB delta from $($m.Repo) and apply it to $q4Path (the whole 34.4 GB pack when that is another revision)" }
         else { Say-Dry "download $($m.FileName) ($(Format-GB $m.Size)) from $($m.Repo) @ $($m.Revision.Substring(0,8)) into models\ (resumable), then check its SHA-256" }
         continue
     }
@@ -743,7 +760,14 @@ foreach ($item in $modelPlan) {
         $dRc = Invoke-DeltaApply $venvPy $deltaPy $q4Path $deltaBin $part $m.Size $outHash
         if ($dRc -ne 0) {
             Say-Do "looking whether $($q4.FileName) can be read, 1 to 3 minutes"
-            try { [void](Get-LargeFileSha256 $q4Path) } catch { Stop-Unreadable $q4Path $q4 $_.Exception }
+            try { $q4Hash = Get-LargeFileSha256 $q4Path } catch { Stop-Unreadable $q4Path $q4 $_.Exception }
+            if ($q4Hash -ine $m.DeltaBaseHash) {
+                if ((Get-PackHashes $q4) -notcontains $q4Hash) {
+                    if (-not (Confirm-Pack $q4Path $q4Path $q4 "aside" $q4Hash)) { exit 1 }
+                }
+                Save-VerifiedStamp $q4Path $q4Hash
+                Stop-Install "$($q4.FileName) has SHA-256 $q4Hash, not the revision the delta was made from. Run the installer again."
+            }
             Stop-Install "Applying the delta failed (exit $dRc); the reason is above. Run the installer again."
         }
         if (-not (Confirm-Pack $part $dest $m "delete" ([string]$outHash["sha256"]))) { exit 1 }

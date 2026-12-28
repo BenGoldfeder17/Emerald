@@ -6,7 +6,8 @@
 # closed window ends it with the process. Windows ends it about 5 minutes after the sleep time on battery, and closing
 # the lid still puts the computer to sleep.
 
-$script:awake = $false      # asked for, or tried
+$script:awake = $false           # held by Windows
+$script:awakeFailed = $false     # Windows refused it; do not retry or warn again
 
 $script:AwakeCode = @'
 public static class EmeraldAwake {
@@ -22,10 +23,12 @@ function Set-Awake([bool]$On) {
 }
 
 function Start-Awake {
-    if ($script:awake) { return }
+    if ($script:awake -or $script:awakeFailed) { return }
     $script:awake = $true      # before the call: a run that is stopped right after it still takes it back
     try { Set-Awake $true }
     catch {      # application control can refuse what Add-Type builds
+        $script:awake = $false
+        $script:awakeFailed = $true
         Say-Warn "Windows did not let the installer keep this computer awake, and a download stops while it sleeps: until the installer is done, keep the charger connected and the lid open, and do not let it go to sleep."
     }
 }
