@@ -373,6 +373,16 @@ class CopiedRows(unittest.TestCase):
         self.assertEqual(self.authors(comment(1, fenced(self.HONEST), "bob"), again), ["bob"])
         self.assertEqual(self.authors(comment(1, fenced(self.HONEST)), body=fenced(self.HONEST), lastEditedAt="2026-12-21T00:00:00Z"), [])
 
+    def test_a_wholly_copied_post_gets_no_line_from_its_typed_speeds_or_table(self) -> None:
+        row = fenced(community_row(decode_conv_tps=171.0))
+        for name, body in (("typed", FORM + row), ("table", without_results() + BENCH_TABLE + row)):
+            with self.subTest(name):
+                bob = discussion(body, number=6, author={"login": "bob"}, createdAt="2026-12-14T12:00:00Z")
+                mallory = discussion(body, number=99, author={"login": "mallory"}, createdAt="2026-12-20T00:00:00Z")
+                _, table, _, _ = sync([mallory, bob])
+                self.assertIn("[@bob]", "\n".join(table))
+                self.assertNotIn("[@mallory]", "\n".join(table))
+
     def test_a_copy_in_another_discussion_gets_no_line(self) -> None:
         # Bob posts an honest row in discussion #6 (both opening-post and reply variants); Mallory copies it into discussion #99
         # either as an opening post or as a reply. Global held_since blocks both cross-discussion spoofs.
