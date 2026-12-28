@@ -1,0 +1,57 @@
+# scenarios-w140.ps1 - scenarios of what came with 1.4.0. Dot-sourced by run-scenarios.ps1.
+
+# ---- the advanced settings name as the default what Enter leaves, also where basalt_config.json was changed by hand
+# A redirected Read-Host shows no prompt, so three unclear answers to every question make the installer say each default.
+$unclear = @("zz") * 24
+# The defaults taken, in the order of the questions.
+function Get-Taken { return ([regex]::Matches($text, 'Taking the default: ([^\r\n]+)') | ForEach-Object { $_.Groups[1].Value.Trim() }) -join " | " }
+# Qwen4 picked again at the list (so it is the one asked about), no DeskDive, the home model, "yes" to the advanced settings.
+function Install-Advanced([string]$HomeAnswer = "") { Install @("-Source", $packs, "-Link") (@("1", "n", $HomeAnswer, "y") + $unclear) }
+# context | image input of Qwen4 | cache on disk | idle time, with "video input" (no) between the middle two where it is asked
+function Test-Taken([string]$Context, [string]$Vision, [string]$Idle) {
+    $t = Get-Taken
+    $ok = $t -match ("^" + [regex]::Escape($Context) + " \| $Vision( \| no)? \| [0-9.]+ GiB \| " + [regex]::Escape($Idle) + "$")
+    if (-not $ok) { Write-Host "      taken: $t" }
+    return $ok
+}
+Scenario "w140-advanced-defaults" {
+    Install (@("-Models", "qwen4,muse") + $link)
+    Install-Advanced
+    Check "the installer's own file: its values are named" ($code -eq 0 -and (Test-Taken "262k" "yes" "30"))
+    Remove-IdleSetting      # no record of a time, as before that setting
+    Edit-Cfg { param($c) $c.models[0] | Add-Member -NotePropertyName "idle-unload" -NotePropertyValue 7200 -Force; $c.models[0].'max-context' = 1048576; $c.models[0].vision = "off" }
+    Install-Advanced
+    Check "values written by hand are named: 1m, no image input, 120 minutes" ($code -eq 0 -and (Test-Taken "1m" "no" "120"))
+    Check "and Enter leaves them" ((Get-Entry "qwen4").'idle-unload' -eq 7200 -and (Get-Entry "qwen4").'max-context' -eq 1048576 -and (Get-Entry "qwen4").vision -eq "off" -and (Test-ServerReads))
+    Edit-Cfg { param($c) $c.models[0].'idle-unload' = 90; $c.models[0].'max-context' = 524288 }
+    Install-Advanced
+    Check "a context that is neither of the two, and a time under two minutes" ($code -eq 0 -and (Test-Taken "524288" "no" "1.5") -and (Get-Entry "qwen4").'idle-unload' -eq 90 -and (Get-Entry "qwen4").'max-context' -eq 524288)
+    Edit-Cfg { param($c) $c.models[0].PSObject.Properties.Remove("idle-unload"); $c.engine | Add-Member -NotePropertyName "idle-unload" -NotePropertyValue 900 -Force }
+    Install-Advanced
+    Check "a time under engine is named" ($code -eq 0 -and (Test-Taken "524288" "no" "15") -and $null -eq (Get-Entry "qwen4").'idle-unload')
+    Edit-Cfg { param($c) $c.engine.PSObject.Properties.Remove("idle-unload"); $c.models[0] | Add-Member -NotePropertyName "idle-unload" -NotePropertyValue 7200 -Force }
+    Install-Advanced "muse"      # the new home model gets this run's time, so that is what is named: not its 60 s as a guest
+    Check "with another home model: the time it gets" ($code -eq 0 -and (Test-Taken "524288" "no" "0") -and $null -eq (Get-Entry "muse").'idle-unload')
+}
+Scenario "w140-advanced-time-taken-out" {
+    Install (@("-Models", "qwen4,muse") + $link)
+    Edit-Cfg { param($c) $c.models[0].PSObject.Properties.Remove("idle-unload") }      # the record still says 30
+    Install-Advanced
+    Check "a time taken out by hand is named as never, and stays out" ($code -eq 0 -and (Test-Taken "262k" "yes" "0") -and $null -eq (Get-Entry "qwen4").'idle-unload')
+}
+
+# ---- the runtime alone first, then models\ made a link to a folder nobody has made: the folder is made, as before
+Scenario "w140-link-after-runtime-alone" {
+    $to = Join-Path $Work "Emerald models later"; $m = Join-Path $script:root "models"
+    foreach ($d in $to, $m) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+    Copy-Shipped; Edit-Cfg { param($c) $c.server.port = 8123 }      # the preset with a port of one's own
+    Install @("-SkipModel", "-NonInteractive")
+    Check "the runtime alone installs" ($code -eq 0)
+    & cmd.exe /c "mklink /J `"$m`" `"$to`"" | Out-Null
+    try {
+        Install (@("-Models", "muse", "-NoDeskDive") + $link)
+        if ($code -ne 0) { Write-Host "      step 1: $(Get-Step 1)" }
+        Check "the folder is made and the model goes into it" ($code -eq 0 -and (Get-Step 1) -match "made the folder [^\n]*Emerald models later" -and (Test-Path -LiteralPath (Join-Path $to $names["muse"])))
+        Check "the port stays" ((Get-Cfg).server.port -eq 8123)
+    } finally { & cmd.exe /c "rmdir `"$m`"" }
+}
