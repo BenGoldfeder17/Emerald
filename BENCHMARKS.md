@@ -1,6 +1,6 @@
 # Benchmarks
 
-Recent runs on RTX Spark N1X (`sm_121`, Windows on Arm) and other Blackwell hardware. Post new runs in the [Benchmarks](https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks) category of Discussions ([submit a run](https://github.com/BenGoldfeder17/Emerald/discussions/new?category=benchmarks)).
+Recent runs on RTX Spark N1X (`sm_121`, Windows on Arm) and other Blackwell hardware. Post new runs in the [Benchmarks](https://github.com/BenGoldfeder17/Emerald/discussions/categories/benchmarks) category of Discussions ([submit a run](https://github.com/BenGoldfeder17/Emerald/discussions/new?category=benchmarks)). New runs are added to the table below by the maintainer, so it can take some days.
 
 <!-- BENCHMARKS:START -->
 | Date | By | Hardware | Model | Speed (tok/s) | Run |

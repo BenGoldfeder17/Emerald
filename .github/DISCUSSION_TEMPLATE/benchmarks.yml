@@ -2,7 +2,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Share an Emerald benchmark run on RTX Spark N1X or other Blackwell hardware. Keep the summary fields short so your row fits cleanly in the [main-page table](https://github.com/BenGoldfeder17/Emerald#recent-benchmarks) and [`BENCHMARKS.md`](https://github.com/BenGoldfeder17/Emerald/blob/main/BENCHMARKS.md), and put full tables or config files in the notes box below. A further run can go into a reply: paste its COMMUNITY ROW as a json code block and it gets a line of its own. Questions belong in the Q&A category: a post without figures gets no line.
+        Share an Emerald benchmark run on RTX Spark N1X or other Blackwell hardware. Keep the summary fields short so your row fits cleanly in the [main-page table](https://github.com/BenGoldfeder17/Emerald#recent-benchmarks) and [`BENCHMARKS.md`](https://github.com/BenGoldfeder17/Emerald/blob/main/BENCHMARKS.md), and put full tables or config files in the notes box below. A further run can go into a reply: paste its COMMUNITY ROW as a json code block and it gets a line of its own. Questions belong in the Q&A category: a post without figures gets no line. New runs are added to the tables by the maintainer, so it can take some days.
 
   - type: input
     id: hardware
