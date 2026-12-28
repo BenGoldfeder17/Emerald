@@ -685,20 +685,43 @@ void on_its_own_thread() {
 }
 
 void start_resets_asleep_and_gave() {
-    Fake f;
-    f.free = 17 * (int64_t) MiB;
-    LoanOptions o = options();
-    o.idle_s = 0.05;
-    TableLoan loan(kRows, kRow, o, f.ops());
-    while (loan.fill_next()) {}
-    std::this_thread::sleep_for(std::chrono::milliseconds(80));
-    loan.ease();   // puts loan asleep_ = true
-    check("asleep after idle", loan.held_bytes() == 0 && !loan.fill_next());
-    // Restarting via start() must reset asleep_ and gave_ so filling resumes immediately without a new reader
-    { auto r = loan.reading(); }   // recent read would delay filling for kQuiet if gave_ stayed true
-    loan.start();
-    check("start() resets asleep_ and gave_ and refills immediately", soon([&] { return loan.full(); }));
-    loan.stop();
+    // 1) asleep_ reset: after idle_rule() puts the loan asleep, start() wakes and refills without a new reader
+    {
+        Fake f;
+        f.free = 17 * (int64_t) MiB;
+        LoanOptions o = options();
+        o.idle_s = 0.25;
+        TableLoan loan(kRows, kRow, o, f.ops());
+        while (loan.fill_next()) {}
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        loan.ease();   // puts loan asleep_ = true
+        check("asleep after idle", loan.held_bytes() == 0 && !loan.fill_next());
+        loan.start();
+        check("start() resets asleep_ and refills without a new reader", soon([&] { return loan.full(); }));
+        loan.stop();
+    }
+    // 2) gave_ reset: after a take sets gave_ = true, a recent read would delay filling for kQuiet (3 s) unless start() clears gave_
+    {
+        Fake f;
+        f.free = 17 * (int64_t) MiB;
+        TableLoan loan(kRows, kRow, options(), f.ops());
+        while (loan.fill_next()) {}
+        loan.want(2 * MiB, LentAsk::Refused);   // sets gave_ = true and gave_at_ = now
+        f.free = 17 * (int64_t) MiB;
+        { auto r = loan.reading(); }   // recent read: turn() would block filling for kQuiet (3 s) if gave_ stayed true
+        const auto t0 = std::chrono::steady_clock::now();
+        loan.start();
+        bool refilled_fast = false;
+        for (int i = 0; i < 120; ++i) {
+            if (loan.full()) {
+                refilled_fast = std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1500);
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        check("start() resets gave_ and refills immediately despite recent read", refilled_fast);
+        loan.stop();
+    }
 }
 
 void retire_keeps_unsettled_pieces() {

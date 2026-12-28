@@ -235,7 +235,15 @@ bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t
     hold_calls_ = has_grammar_ && !tool_form().call_start.empty() && pv_.header_end >= 0 && !call_names_.empty();
     header_open_ = -1;
     role_.clear();
-    std::string prefilled_tool;
+    if (!rg.grammar) {
+        if (!ban_think_) return true;
+        state_.blocks = state_.thinking = false;
+        text_only_ = !rg.calls && pv_.answer_open >= 0;
+        state_.phase = Phase::answer;
+        on_ = true;
+        return true;
+    }
+    state_.st = GrammarState(rg.grammar, rg.triggers);
     if (hold_calls_) {
         size_t last = 0;
         for (int32_t t : pv_.framing)
@@ -281,29 +289,18 @@ bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t
             if (at == n_prompt) {
                 state_.opens = true;
                 const auto tool = std::find(call_names_.begin(), call_names_.end(), to);
-                if (tool != call_names_.end()) prefilled_tool = *tool;
+                if (tool != call_names_.end() && !state_.st.active()) {
+                    if (state_.st.start(form.call_head + *tool + form.call_join_end)) {
+                        state_.opens = false;
+                        state_.draft = Draft::none;
+                    }
+                }
             } else {
                 state_.opens = true;
                 for (size_t j = at; j < n_prompt; ++j)
                     if (prompt[j] >= 0 && (size_t) prompt[j] < pv_.vocab->size())
                         note_said(state_, (int32_t) prompt[j], pv_.vocab->bytes((int32_t) prompt[j]));
             }
-        }
-    }
-    if (!rg.grammar) {
-        if (!ban_think_) return true;
-        state_.blocks = state_.thinking = false;
-        text_only_ = !rg.calls && pv_.answer_open >= 0;
-        state_.phase = Phase::answer;
-        on_ = true;
-        return true;
-    }
-    state_.st = GrammarState(rg.grammar, rg.triggers);
-    if (!prefilled_tool.empty() && !state_.st.active()) {
-        const ToolForm& form = tool_form();
-        if (state_.st.start(form.call_head + prefilled_tool + form.call_join_end)) {
-            state_.opens = false;
-            state_.draft = Draft::none;
         }
     }
     // A reply of blocks under a grammar from the first answer token: thinking blocks, then the answer block. A lazy
