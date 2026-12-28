@@ -652,6 +652,12 @@ Scenario "fix-old-without-program" {
     Remove-Item -LiteralPath $e -Force; New-HardLinkOrCopy (Join-Path $script:root "bin\basalt.exe") $e
     Install (& $takeOld) (@("y") + $enterAll)
     Check "put back, the same command takes them" ($code -eq 0 -and (Test-OldSettings) -and $text -notmatch "do not come along")
+    $share = "\\localhost\" + $oldDir.Replace(":", "$")
+    if (Test-Path -LiteralPath $share) {      # Windows shares its drives with administrators
+        Reset-Tree
+        Install @("-Source", (Join-Path $share "models"), "-NonInteractive")
+        Check "on a network share: it says so, and the way" ($code -eq 0 -and (Get-Cfg).server.port -ne 8099 -and $text -match "\[note\] the settings of \\\\localhost\\[^\n]*Emerald before do not come along: it is on a network share\.[^\n]*installer\\install\.ps1`" -Source `"C:\\the copy\\models`" -Link")
+    } else { Write-Host "      no share of this drive here: the network case is not checked" }
     Reset-Tree
     Install (@("-Models", "muse", "-NoDeskDive") + $link)
     Check "a folder of packs is no old Emerald: nothing is said" ($code -eq 0 -and $text -notmatch "do not come along")

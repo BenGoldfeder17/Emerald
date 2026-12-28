@@ -74,7 +74,7 @@ function Test-OldFolder([string]$Path) {
 function Show-NotOld([string]$Path) {
     foreach ($f in "basalt_config.json", ".emerald\basalt_config.generated.json") { if (-not (Test-Path -LiteralPath (Join-Path $Path $f) -PathType Leaf)) { return } }
     $exe = Join-Path $Path "bin\basalt.exe"; $again = Get-InstallCommand "-Source $(Format-CommandPath (Join-Path $Path "models")) -Link"
-    if ($Path.StartsWith("\\")) { $why = "it is on a network share. To take them, copy that folder to a drive of this computer and run the installer again with -Source and the models folder of the copy." }
+    if ($Path.StartsWith("\\")) { $why = "it is on a network share. To take them, copy that folder to a drive of this computer and run this with the copy's name: $(Get-InstallCommand '-Source "C:\the copy\models" -Link')" }
     elseif (-not (Test-PeFile $exe)) {
         $what = if (Test-Path -LiteralPath $exe) { "is not a program, or cannot be read" } else { "is not there; it was deleted, or a virus scanner took it away" }
         $why = "$exe $what. To take them, put the file back from the download of that version and run the installer again: $again"
