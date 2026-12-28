@@ -10,8 +10,10 @@ from pathlib import Path
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate, OutputParser, ends_in_a_quote
 from serve.handler import serve
+from serve.models.inkling2 import _XmlCalls
 from serve.models.nemotronh import NemotronHParser
-from serve.models.qwen4 import Qwen4Parser
+from serve.models.qwen4 import MARK, Qwen4Parser
+from serve.output_parser import CodeTracker
 from serve.service import Service
 from serve.util.text import ByteTokenizer
 
@@ -150,6 +152,131 @@ class VisibleAnswer(unittest.TestCase):
         got, text = self.run_all(self.HEAD + tilde_bt)
         self.assertEqual(got, ("write",))
         self.assertIn(RM, text)
+
+
+class BlocksInLists(unittest.TestCase):
+    """Markdown counts the indentation of a fence from the text of the list item it stands in: a block in a list is code at
+    any depth. A call it shows is an example, and the call behind it is a call."""
+    # what stands before the block, and the column of the block
+    LISTS = (("1. The format:\n", 3), ("1.  The format:\n", 4), ("1) The format:\n", 4), ("10. The format:\n", 5),
+             ("- The format:\n", 2), ("-   The format:\n", 4), ("* a\n  + b:\n", 4), ("- a\n  - b\n    - c:\n", 6),
+             ("1. a\n   1. b\n      1. c:\n", 9), ("Steps:\n\n2. a\n\n   text\n", 4), ("- The format\nyou asked for:\n", 4),
+             ("1.\n", 3), ("Steps:\n    1. a:\n", 7))
+    ON_THE_ITEM = (("1. ", 3), ("- ", 2), ("* ", 2), ("+ ", 2), ("1) ", 3), ("- a\n  - ", 4), ("- - ", 4), ("- a\n  1. b\n     - ", 7))
+    BODIES = (RM, "npm test", "Get-ChildItem `\n  -Recurse", "echo `date`\n\nx = 1")
+    XML = '<invoke name="write"><parameter name="path">%s</parameter></invoke>'
+
+    def ran(self, text, parser, head=None):
+        """The paths of the calls that ran, the same in every cut, streamed and whole. `head`: text of the thinking."""
+        if parser is Qwen4Parser:
+            for tag, mark in MARK.items():
+                text = text.replace(tag, mark)
+        if parser is _XmlCalls:
+            text = text.replace(CALL, self.XML % "file.txt").replace(RM, self.XML % "rm -rf build")
+        res = set()
+        for width in WIDTHS:
+            for st in (True, False):
+                p = _XmlCalls({"write": SCHEMA[0]}, st) if parser is _XmlCalls else \
+                    parser(thinking=head is not None, tools=SCHEMA, stream_tools=st)
+                feed = p.push if parser is _XmlCalls else p.feed
+                evs, rnd, i = [], random.Random(7), 0
+                while i < len(text):
+                    k = width or rnd.randint(1, 9)
+                    evs += feed(text[i:i + k])
+                    i += k
+                evs += p.push("", True) if parser is _XmlCalls else p.finish()
+                res.add(tuple(e.call.arguments["path"].strip() for e in evs if e.kind == "tool_call"))
+        self.assertEqual(len(res), 1, (text, res))
+        return res.pop()
+
+    @staticmethod
+    def block(at, body, fence="```", lang="xml", close=None, first=None):
+        """A closed block at column `at`; `first`: its opening marker stands behind that text, on the item's own line."""
+        lines = [fence + lang, *body.split("\n"), fence]
+        out = [" " * at + line if line else "" for line in lines]
+        if first is not None:
+            out[0] = lines[0]
+        if close is not None:
+            out[-1] = close + fence
+        return "\n".join(out) + "\n"
+
+    def check(self, text, *parsers):
+        for parser in parsers or (NemotronHParser, OutputParser, _XmlCalls):
+            for behind in ("", "\n", "\nNow I run it.\n\n"):
+                with self.subTest(parser=parser.__name__, text=text + behind):
+                    self.assertEqual(self.ran(text + behind + CALL, parser), ("file.txt",))
+
+    def test_a_block_below_the_item(self):
+        for before, at in self.LISTS:
+            for body in self.BODIES:
+                self.check(before + self.block(at, body))
+                self.check(before + "\n" + self.block(at, body, lang=""), NemotronHParser)
+                self.check(before + self.block(at + 1, body, "~~~", "powershell"), NemotronHParser)
+        self.check(("1. a\n  - b:\n" + self.block(4, RM)).replace("\n", "\r\n"))
+
+    def test_a_block_on_the_items_own_line(self):
+        for before, at in self.ON_THE_ITEM:
+            for body in self.BODIES:
+                for fence, lang in (("```", "xml"), ("```", ""), ("~~~", "bash")):
+                    self.check(before + self.block(at, body, fence, lang, first=before), NemotronHParser)
+            self.check(before + self.block(at, RM, first=before))
+
+    def test_a_closing_marker_a_little_off(self):
+        for before, at in self.LISTS[:9]:
+            for close in range(max(0, at - 4), at + 4):
+                for body in (RM, "ls"):
+                    self.check(before + self.block(at, body, close=" " * close), NemotronHParser)
+        self.check("1. ```bash\n   ls\n ```\n")
+        self.check("1. Run:\n    ```bash\n    ls\n```\n")
+
+    def test_tabs(self):
+        for text in ("- a:\n\t```xml\n\t" + RM + "\n\t```\n", "- a\n\t- b:\n\t\t```\n" + RM + "\n\t\t```\n",
+                     "1.\t```sh\n\tls `\n\t```\n", "- a:\n    ```sh\n    ls\n\t```\n"):
+            self.check(text)
+
+    def test_a_deeper_fence_in_the_block_is_its_text(self):
+        # as at top level: a marker four columns further in than the block's does not close it
+        self.check("1. a:\n   ```\n       ```\n" + RM + "\n   ```\n")
+
+    def test_behind_a_call(self):
+        self.assertEqual(self.ran("1. a:\n" + CALL + "\n    ```xml\n    " + RM + "\n    ```\n" + CALL, _XmlCalls), ("file.txt",) * 2)
+        self.assertEqual(self.ran("1. a:\n" + CALL + "\n    ```xml\n    " + RM + "\n    ```\n" + CALL, NemotronHParser), ("file.txt",) * 2)
+
+    def test_the_text_behind_a_list_is_top_level_again(self):
+        # a line indented by four is no fence there
+        for text in ("- a\n\nNote:\n    ```python\nx = 1\n", "1. a\n   ```\n   x\n   ```\nNote:\n    ```python\nx = 1\n",
+                     "1. ```\n   x\n   ```\n\nExample:\n\n    ```\n"):
+            self.check(text)
+
+    def test_in_the_thinking(self):
+        ps = "1. a:\n    ```powershell\n    Get-ChildItem `\n      -Recurse\n    ```\n"
+        for parser in (NemotronHParser, OutputParser, Qwen4Parser):
+            for text, want in ((ps, ("file.txt",)), ("1. ```bash\n   ls\n   ```\n", ("file.txt",)),
+                               ("- a\n  - b:\n" + self.block(4, RM), ("file.txt",))):
+                with self.subTest(parser=parser.__name__, text=text):
+                    self.assertEqual(self.ran(text + CALL + "\n</think>", parser, "thinking"), want)
+            with self.subTest(parser=parser.__name__, shown="at the end, in a block left open"):
+                self.assertEqual(self.ran("1. a:\n    ```xml\n" + CALL + "\n</think>\n\nDone.", parser, "thinking"), ())
+
+    def test_behind_a_block_the_thinking_left_open(self):
+        for text in ("- The format\nyou asked for:\n" + self.block(4, RM), "1. " + self.block(3, RM, first=""),
+                     "- a\n  - The format:\n" + self.block(4, RM, lang=""), "1. a\n\n   Run:\n" + self.block(3, "ls", lang=""),
+                     "- the rest of that block\n  and its end\n```\n"):
+            for parser in (NemotronHParser, OutputParser):
+                with self.subTest(parser=parser.__name__, text=text):
+                    self.assertEqual(self.ran("so\n```\nx\n</think>\n\n" + text + CALL, parser, "thinking"), ("file.txt",))
+
+    def test_a_restored_tracker_knows_the_list(self):
+        p = CodeTracker()
+        p._reset_track()
+        p._track("1. a:\n    ```\n")
+        snap = p._snap()
+        p._track("    ```\n\nText.\n    ```\n")
+        self.assertEqual(p.fence, "")
+        p._restore(snap)
+        self.assertEqual(p.fence, "```")
+        p._track("       ```\n    ~~~\n")           # closes as far in as the opening marker allows; then the list goes on
+        self.assertEqual(p.fence, "~~~")
 
 
 class CallsAfterACall(unittest.TestCase):
@@ -367,7 +494,9 @@ class OverHttp(unittest.TestCase):
         for name, body, want in (("fence", "Format:\n```xml\n" + RM + "\n```\nDone.", 0),
                                  ("inline", "Use `" + RM + "` here.", 0),
                                  ("real", "Doing it.\n\n" + CALL, 1),
-                                 ("two behind a code block", "So:\n```\nls\n```\n" + CALL + "\n" + RM, 2)):
+                                 ("two behind a code block", "So:\n```\nls\n```\n" + CALL + "\n" + RM, 2),
+                                 ("shown in a list", "- a\n  - b:\n    ```xml\n    " + RM + "\n    ```\n", 0),
+                                 ("behind a block on the item's line", "1. ```bash\n   ls\n   ```\n\n" + CALL, 1)):
             with self.subTest(name):
                 a = self.ask("ok</think>\n\n" + body)
                 self.assertEqual(set(a.values()), {want}, a)

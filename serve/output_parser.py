@@ -137,6 +137,7 @@ class JsonPrefix:
 
 
 _BACKTICK_RUN = re.compile(r"`+")
+_LIST_ITEM = re.compile(r"\s*(?:(?:[-*+]|\d{1,9}[.)])(?:\s+|$))+")     # the markers a list item's line starts with
 
 
 class CodeTracker:
@@ -149,6 +150,9 @@ class CodeTracker:
     _prev_blank, _indented = False, False
     fence_inherited = False       # the fence is the thinking's, still open where the answer began
     block_cont = False            # the answer wrote a line of that block (an indented one) since the thinking ended
+    fence_reach = 3               # the last column a line can start in that closes the fence
+    in_list = False               # the text is in a list, where a fence can stand at any column
+    _lazy = False                 # the last line was text, which an unindented line behind it goes on with
     dquotes = 0                   # unescaped double quotes on the lines the text has finished
 
     @property
@@ -173,22 +177,24 @@ class CodeTracker:
 
     def _reset_track(self, keep_fence: bool = False) -> None:
         """Forget the current line and the open spans; `keep_fence`: the fence the text is inside still holds, so the
-        answer's fence lines pair up as the model wrote them. Such a fence is the thinking's and never hides a call."""
+        answer's fence lines pair up as the model wrote them. Such a fence is the thinking's and never hides a call. A list
+        goes on behind a call; only the end of the thinking ends it."""
         self.fence = self.fence if keep_fence else ""
         self.fence_inherited = bool(self.fence)
         self._line_parts = []
         self.par_runs, self.par_open = 0, False
         self._prev_blank, self._indented = False, False
-        self.block_cont = False
+        self.block_cont = self._lazy = False
+        self.in_list = self.in_list and not keep_fence
         self.dquotes = 0
 
     def _snap(self) -> tuple:
         return (self.fence, self.line, self.par_runs, self.par_open, self._prev_blank, self._indented,
-                self.fence_inherited, self.block_cont, self.dquotes)
+                self.fence_inherited, self.block_cont, self.dquotes, self.fence_reach, self.in_list, self._lazy)
 
     def _restore(self, snap: tuple) -> None:
         self.fence, self.line, self.par_runs, self.par_open, self._prev_blank, self._indented, \
-            self.fence_inherited, self.block_cont, self.dquotes = snap
+            self.fence_inherited, self.block_cont, self.dquotes, self.fence_reach, self.in_list, self._lazy = snap
 
     def _track(self, text: str) -> str:
         """Follow the answer text that has gone out: the open code fence (``` or ~~~), the current line, the runs of
@@ -221,25 +227,32 @@ class CodeTracker:
             if '"' in line:
                 self.dquotes += len(_DQUOTE.findall(line))
             s = line.lstrip()
-            indent = len(line) - len(line.lstrip(" "))
-            fs = line[indent:] if indent <= 3 else ""
             was_fenced = bool(self.fence)
+            item = _LIST_ITEM.match(line) if s and (not was_fenced or self.fence_inherited) else None
+            if item:
+                self.in_list = True
+            elif s and not (was_fenced and not self.fence_inherited or self._lazy or line[0].isspace()):
+                self.in_list = False                      # unindented text that goes on with no line ends the list
+            # A fence is indented 0-3 spaces, counted from the text of the list item it stands in; it can also open on the
+            # item's own line. Models put a block in a list a little off, so there it may open at any column.
+            fs = line[item.end():] if item else s
+            column = len(line[:len(line) - len(fs)].expandtabs(4)) if fs[:1] in ("`", "~") else 0
+            opener = self._opens_fence(fs) if self.in_list or column <= 3 else ""
             if self.fence:
-                # CommonMark §4.5: a closing fence is indented 0-3 spaces, with at least as many of the same
-                # character as opened it and only optional trailing whitespace (so ``` inside ```` or ```python
-                # cannot close it).
-                run = len(fs) - len(fs.lstrip(self.fence[0]))
-                closes = bool(fs) and run >= len(self.fence) and not fs[run:].strip()
-                if closes and (not self.fence_inherited or self.block_cont):
-                    # the thinking's block, picked up by the answer and closed where it wrote it. A bare marker
-                    # after a line of the answer's own prose opens a block of its own instead.
+                # CommonMark §4.5: a closing fence has at least as many of the same character as opened it and only
+                # optional trailing whitespace (so ``` inside ```` or ```python cannot close it).
+                run = len(s) - len(s.lstrip(self.fence[0]))
+                closes = run >= len(self.fence) and column <= self.fence_reach and not s[run:].strip()
+                if closes and (not self.fence_inherited or self.block_cont and column <= self.fence_reach - 3 * self.in_list):
+                    # the thinking's block, picked up by the answer and closed where it wrote it. A bare marker after a
+                    # line of the answer's own prose, or further in in its list, opens a block of its own instead.
                     self.fence, self.fence_inherited = "", False
-                elif self.fence_inherited and (opener := self._opens_fence(fs)):
+                elif self.fence_inherited and opener:
                     # the answer opens a block of its own behind the thinking's abandoned fence: this one is the
                     # model's, so a call inside is an example. Inside the answer's own block such a line is its text
-                    self.fence, self.fence_inherited = opener, False
-            elif opener := self._opens_fence(fs):
-                self.fence, self.fence_inherited = opener, False
+                    self.fence, self.fence_inherited, self.fence_reach = opener, False, column + 3 if self.in_list else 3
+            elif opener:
+                self.fence, self.fence_inherited, self.fence_reach = opener, False, column + 3 if self.in_list else 3
             elif not s:
                 self.par_runs, self.par_open = 0, False   # a paragraph ends here
             elif (self._prev_blank or self._indented) and line.startswith(("    ", "\t")):
@@ -256,6 +269,7 @@ class CodeTracker:
                 # a line of the block the answer picked up, or a line of the answer's own prose: only the first
                 # lets a bare marker behind it close the thinking's block
                 self.block_cont = line[:1].isspace()
+            self._lazy = bool(s) and (self.fence_inherited or not (was_fenced or self.fence))
             # An indented (four spaces or a tab) code block starts after a blank line and runs until a line that is
             # not indented; a call written in one is an example, not a call.
             if was_fenced or self.fence:
@@ -275,15 +289,15 @@ class CodeTracker:
     def _end_line(self, broken: bool) -> None:
         """A call follows the text so far: it ends the line and its paragraph. `broken`: a line break stood before the call,
         so the line can also open a fence; one the call stands on cannot, or that fence would hide the next call."""
-        fence, inherited = self.fence, self.fence_inherited
+        fence = self.fence, self.fence_inherited, self.fence_reach
         self._track("\n")
         if self.fence and not broken:
-            self.fence, self.fence_inherited = fence, inherited
-        self.par_runs, self.par_open, self._prev_blank, self._indented = 0, False, False, False
+            self.fence, self.fence_inherited, self.fence_reach = fence
+        self.par_runs, self.par_open, self._prev_blank, self._indented, self._lazy = 0, False, False, False, False
 
     @staticmethod
     def _opens_fence(fs: str) -> str:
-        """The opening fence marker if `fs` (after 0-3 leading spaces) opens a CommonMark §4.5 fence, else ''."""
+        """The opening fence marker if `fs` (behind its indentation) opens a CommonMark §4.5 fence, else ''."""
         if len(fs) < 3 or fs[0] not in ("`", "~"):
             return ""
         run = len(fs) - len(fs.lstrip(fs[0]))

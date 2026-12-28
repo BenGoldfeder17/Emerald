@@ -502,8 +502,10 @@ class _XmlCalls(frontend.CodeTracker):
                 out.append(Event("content", self._track(t)))
         while self.buf:
             if self.lead and not self.pend:
-                self.buf = self.buf.lstrip()
-                self.lead = not self.buf
+                text = self.buf.lstrip()
+                self._track(self.buf[:len(self.buf) - len(text)])       # not sent, but it says how far in a fence stands
+                self._prev_blank = False
+                self.buf, self.lead = text, not text
                 if not self.buf:
                     break
             if not self.pend:
@@ -539,7 +541,8 @@ class _XmlCalls(frontend.CodeTracker):
                 continue
             for name, params in r[1]:
                 out += self._call(name, params)
-            self.buf, self.lead = body[r[2]:], True
+            self.buf, self.lead = body[len(body[:r[2]].rstrip()):], True
+            self._track("\n")               # the line before the call has ended: it can be a list item's
             self._reset_track()
         if final and self.buf:
             content(self.buf)
