@@ -49,7 +49,8 @@ function Find-OtherFFmpeg {
     return ""
 }
 
-function Test-Sees($Item) { return ($Item.Vision -or $Item -eq $deskDiveItem) }
+# Whether a model takes images after this run: as basalt_config.json will have it, not the record of an earlier choice.
+function Test-Sees($Item) { return ((Test-LeftSees $Item) -or $Item -eq $deskDiveItem) }
 function Get-VideoItems($Items) { foreach ($s in $Items) { if ($s.Model -ne $null -and $script:VideoModels -contains $s.Model.Key) { $s } } }
 
 # The question beside the one about image input: for the models that read video and will take images.

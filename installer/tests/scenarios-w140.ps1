@@ -47,6 +47,21 @@ Scenario "w140-advanced-gpu-number" {
     Check "image input on a GPU given by its number, 0, is on" ($code -eq 0 -and (Test-Taken "262k" "yes" "30") -and (Get-Entry "qwen4").vision -eq 0 -and (Test-ServerReads))
 }
 
+# ---- image input turned off by hand: the record still says on, the file counts for video too
+Scenario "w140-video-image-input-off" {
+    Reset-Video
+    Install (@("-Models", "qwen4") + $link)
+    Edit-Cfg { param($c) $c.models[0].vision = "off" }
+    Install @("-Source", $packs, "-Link") (@("1", "n", "y") + $unclear)
+    Check "left off, video is not offered for it" ($code -eq 0 -and (Test-Taken "262k" "no" "30") -and $text -notmatch "Video input needs FFmpeg" -and (Get-Entry "qwen4").vision -eq "off" -and (Get-VideoRequests) -eq 0)
+    Install @("-Source", $packs, "-Link") (@("1", "n", "y", "", "y", "y") + $unclear)
+    Check "switched on again, video is offered and works" ($code -eq 0 -and $text -match "Video input needs FFmpeg" -and (Get-Entry "qwen4").vision -eq "dynamic" -and ((Get-FFmpegFiles) -join ",") -eq $script:allSix)
+    Remove-FFmpegFiles; Edit-Cfg { param($c) $c.models[0].vision = "off" }
+    Install @("-SkipModel", "-WithVideo", "-NonInteractive")
+    Check "-WithVideo switches image input on, and says so" ($code -eq 0 -and $text -match "video needs image input, so it is on now for Qwen4" -and (Get-Entry "qwen4").vision -eq "dynamic" -and ((Get-FFmpegFiles) -join ",") -eq $script:allSix)
+    Remove-FFmpegFiles
+}
+
 # ---- the runtime alone first, then models\ made a link to a folder nobody has made: the folder is made, as before
 Scenario "w140-link-after-runtime-alone" {
     $to = Join-Path $Work "Emerald models later"; $m = Join-Path $script:root "models"
