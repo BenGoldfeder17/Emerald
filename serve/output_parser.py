@@ -216,31 +216,34 @@ class CodeTracker:
                 buf_parts.clear()
             else:
                 line = part
+            if line.endswith("\r"):
+                line = line[:-1]
             if '"' in line:
                 self.dquotes += len(_DQUOTE.findall(line))
             s = line.lstrip()
+            indent = len(line) - len(line.lstrip(" "))
+            fs = line[indent:] if indent <= 3 else ""
             was_fenced = bool(self.fence)
             if self.fence:
-                # CommonMark: a fence closes only against a line of at least as many of the same character as
-                # opened it, with no trailing non-whitespace text (so ``` inside ```` or ```python cannot close it).
-                run = len(s) - len(s.lstrip(self.fence[0]))
-                closes = run >= len(self.fence) and not s[run:].strip()
+                # CommonMark §4.5: a closing fence is indented 0-3 spaces, with at least as many of the same
+                # character as opened it and only optional trailing whitespace (so ``` inside ```` or ```python
+                # cannot close it).
+                run = len(fs) - len(fs.lstrip(self.fence[0]))
+                closes = bool(fs) and run >= len(self.fence) and not fs[run:].strip()
                 if closes and (not self.fence_inherited or self.block_cont):
                     # the thinking's block, picked up by the answer and closed where it wrote it. A bare marker
                     # after a line of the answer's own prose opens a block of its own instead.
                     self.fence, self.fence_inherited = "", False
-                elif self.fence_inherited and s[:3] in ("```", "~~~"):
+                elif self.fence_inherited and (opener := self._opens_fence(fs)):
                     # the answer opens a block of its own behind the thinking's abandoned fence: this one is the
                     # model's, so a call inside is an example. Inside the answer's own block such a line is its text
-                    opener = len(s) - len(s.lstrip(s[0]))
-                    if (s[0] * 3) not in s[opener:]:
-                        self.fence, self.fence_inherited = s[0] * opener, False
-            elif s[:3] in ("```", "~~~"):
-                run = len(s) - len(s.lstrip(s[0]))
-                if (s[0] * 3) not in s[run:]:
-                    self.fence, self.fence_inherited = s[0] * run, False
+                    self.fence, self.fence_inherited = opener, False
+            elif opener := self._opens_fence(fs):
+                self.fence, self.fence_inherited = opener, False
             elif not s:
                 self.par_runs, self.par_open = 0, False   # a paragraph ends here
+            elif (self._prev_blank or self._indented) and line.startswith(("    ", "\t")):
+                pass                                      # indented code block: backticks here are code, not inline spans
             elif "`" in line:
                 # The runs of backticks pair up across the paragraph, and a span stays open only while the run that
                 # opened it ENDED its line ("wrapped `example"). A run with text after it is a stray character:
@@ -277,6 +280,16 @@ class CodeTracker:
         if self.fence and not broken:
             self.fence, self.fence_inherited = fence, inherited
         self.par_runs, self.par_open, self._prev_blank, self._indented = 0, False, False, False
+
+    @staticmethod
+    def _opens_fence(fs: str) -> str:
+        """The opening fence marker if `fs` (after 0-3 leading spaces) opens a CommonMark §4.5 fence, else ''."""
+        if len(fs) < 3 or fs[0] not in ("`", "~"):
+            return ""
+        run = len(fs) - len(fs.lstrip(fs[0]))
+        if run < 3 or (fs[0] == "`" and "`" in fs[run:]):
+            return ""
+        return fs[0] * run
 
     @staticmethod
     def _backtick_runs(line: str) -> int:
@@ -812,7 +825,7 @@ class OutputParser(CodeTracker):
         while True:
             if self.state == "reasoning" or (self.state == "content" and self.think_open):
                 if self.lead:                                   # newlines after the call
-                    stripped = self.buf.lstrip("\n")
+                    stripped = self.buf.lstrip("\r\n")
                     if not stripped:
                         self.buf = ""
                         return out
@@ -869,7 +882,7 @@ class OutputParser(CodeTracker):
                 self._reset_track(keep_fence=True)
             elif self.state == "content":
                 if self.lead:                                   # newlines after </think> or a call
-                    stripped = self.buf.lstrip("\n")
+                    stripped = self.buf.lstrip("\r\n")
                     if not stripped:
                         self.buf = ""
                         return out
@@ -878,7 +891,7 @@ class OutputParser(CodeTracker):
                 if i < 0:
                     # hold a partial tag and the newlines before it: a following tool call drops them
                     j = len(self.buf) - self._hold(self.buf, self.openers)
-                    while self.trim_newlines and j > 0 and self.buf[j - 1] == "\n":
+                    while self.trim_newlines and j > 0 and self.buf[j - 1] in "\r\n":
                         j -= 1
                     if j > 0:
                         out.append(Event("content", self._track(self.buf[:j])))
@@ -907,7 +920,7 @@ class OutputParser(CodeTracker):
                         self.buf = self.buf[i + len(self.call_open):]
                         continue
                 if i and (self.buf[:i].strip() or not self.trim_newlines):
-                    out.append(Event("content", self._track(self.buf[:i].rstrip("\n") if self.trim_newlines else self.buf[:i])))
+                    out.append(Event("content", self._track(self.buf[:i].rstrip("\r\n") if self.trim_newlines else self.buf[:i])))
                 self._end_line(self.buf[:i].endswith("\n"))
                 self._open_call(i)
             elif self.thought_call:
@@ -962,7 +975,7 @@ class OutputParser(CodeTracker):
             # an opener still held for the function's name: the cap cut the call before the parser entered it
             at = self.buf.find(self.call_open)
             if at >= 0 and self._awaits_call(self.buf[self._body_at(self.buf, at):].lstrip()):
-                self.buf = self.buf[:at].rstrip("\n") if self.trim_newlines else self.buf[:at]
+                self.buf = self.buf[:at].rstrip("\r\n") if self.trim_newlines else self.buf[:at]
         if thinks and self.buf == self.think_close:     # the output ends on a held tag: the thinking's end
             self.buf, self.state, self.think_open = "", "content", False
         if self.buf:
