@@ -235,6 +235,7 @@ bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t
     hold_calls_ = has_grammar_ && !tool_form().call_start.empty() && pv_.header_end >= 0 && !call_names_.empty();
     header_open_ = -1;
     role_.clear();
+    std::string prefilled_tool;
     if (hold_calls_) {
         size_t last = 0;
         for (int32_t t : pv_.framing)
@@ -245,12 +246,49 @@ bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t
             if (join.ends_with(tool_form().call_head)) join.remove_suffix(tool_form().call_head.size());
             role_ = trim(join);
         }
-        // the reply starts in its first message's header, which the prompt has begun: <start>role
+        // Check whether the prompt ends inside a message header (<start>role ...) or inside a message body after
+        // header_end (e.g. prefilled to=self<|message|> or to=tool<|message|>).
         size_t at = n_prompt;
-        while (at > 0 && prompt[at - 1] != header_open_ && prompt[at - 1] != pv_.header_end) --at;
-        state_.header = at > 0 && prompt[at - 1] == header_open_;
-        for (; state_.header && at < n_prompt; ++at)
-            if (prompt[at] >= 0 && (size_t) prompt[at] < pv_.vocab->size()) state_.said += pv_.vocab->bytes((int32_t) prompt[at]);
+        while (at > 0) {
+            const int64_t tok = prompt[at - 1];
+            if (tok == header_open_ || tok == pv_.header_end ||
+                (tok >= 0 && (size_t) tok < pv_.vocab->size() && (is_framing((int32_t) tok) || is_end((int32_t) tok))))
+                break;
+            --at;
+        }
+        if (at > 0 && prompt[at - 1] == header_open_) {
+            state_.header = true;
+            for (; at < n_prompt; ++at)
+                if (prompt[at] >= 0 && (size_t) prompt[at] < pv_.vocab->size()) state_.said += pv_.vocab->bytes((int32_t) prompt[at]);
+        } else if (at > 0 && prompt[at - 1] == pv_.header_end) {
+            const size_t hdr_end = at - 1;
+            size_t h = hdr_end;
+            const size_t h_min = hdr_end > 64 ? hdr_end - 64 : 0;
+            while (h > h_min) {
+                const int64_t tok = prompt[h - 1];
+                if (tok == header_open_ || tok == pv_.header_end ||
+                    (tok >= 0 && (size_t) tok < pv_.vocab->size() && (is_framing((int32_t) tok) || is_end((int32_t) tok))))
+                    break;
+                --h;
+            }
+            std::string hdr_text;
+            for (size_t j = h; j < hdr_end; ++j)
+                if (prompt[j] >= 0 && (size_t) prompt[j] < pv_.vocab->size()) hdr_text += pv_.vocab->bytes((int32_t) prompt[j]);
+            const bool has_open = h > 0 && prompt[h - 1] == header_open_;
+            const std::string_view to = has_open ? recipient(hdr_text, role_) : bare_recipient(hdr_text);
+            const ToolForm& form = tool_form();
+            if (!to.empty() && to == form.think_to) state_.draft = Draft::text;
+            if (at == n_prompt) {
+                state_.opens = true;
+                const auto tool = std::find(call_names_.begin(), call_names_.end(), to);
+                if (tool != call_names_.end()) prefilled_tool = *tool;
+            } else {
+                state_.opens = true;
+                for (size_t j = at; j < n_prompt; ++j)
+                    if (prompt[j] >= 0 && (size_t) prompt[j] < pv_.vocab->size())
+                        note_said(state_, (int32_t) prompt[j], pv_.vocab->bytes((int32_t) prompt[j]));
+            }
+        }
     }
     if (!rg.grammar) {
         if (!ban_think_) return true;
@@ -261,6 +299,13 @@ bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t
         return true;
     }
     state_.st = GrammarState(rg.grammar, rg.triggers);
+    if (!prefilled_tool.empty() && !state_.st.active()) {
+        const ToolForm& form = tool_form();
+        if (state_.st.start(form.call_head + prefilled_tool + form.call_join_end)) {
+            state_.opens = false;
+            state_.draft = Draft::none;
+        }
+    }
     // A reply of blocks under a grammar from the first answer token: thinking blocks, then the answer block. A lazy
     // grammar (tool calls) finds its own start.
     state_.blocks = pv_.block_header >= 0 && !rg.triggers.lazy();
@@ -333,8 +378,6 @@ Guard::Hold Guard::hold_call(State& s, int32_t token, const std::string& b) cons
         if (unnamed(s)) return Hold::refused;
         if (std::string_view(s.said).ends_with(form.call_start)) return Hold::refused;   // the tag broke off
         const std::string_view to = s.header ? recipient(s.said, role_) : bare_recipient(s.said);
-        if (!to.empty()) s.draft = to == form.think_to ? Draft::text : Draft::none;
-        else if (s.draft != Draft::none) s.draft = Draft::text;   // a bare header end stays in the same message
         const auto tool = std::find(call_names_.begin(), call_names_.end(), to);
         return tool != call_names_.end() && s.st.start(form.call_head + *tool + form.call_join_end) ? Hold::started : Hold::pass;
     }
@@ -360,6 +403,12 @@ bool Guard::tag_after_draft(const State& s, const std::string& b) const {
 
 void Guard::note_said(State& s, int32_t token, const std::string& b) const {
     if (s.st.active() || is_framing(token)) {
+        if (!s.st.active() && token == pv_.header_end) {
+            const ToolForm& form = tool_form();
+            const std::string_view to = s.header ? recipient(s.said, role_) : bare_recipient(s.said);
+            if (!to.empty()) s.draft = to == form.think_to ? Draft::text : Draft::none;
+            else if (s.draft != Draft::none) s.draft = Draft::text;   // a bare header end stays in the same message
+        }
         s.said.clear();
         s.opens = !s.st.active() && token == pv_.header_end;
         if (!s.opens) s.draft = Draft::none;
@@ -603,16 +652,33 @@ Guard::DraftRefinement Guard::refine_drafts(int32_t* drafts, int n_in, int max_k
         if (!need_full) return res;
     }
     // 3. Inactive lazy grammar: nothing can be proposed while inactive, and copying unbounded regex trigger tails
-    //    on every free-text window would scale with generated length.
+    //    on every free-text window would scale with generated length. Do not skip merely because has_patterns() is
+    //    true; only short-circuit when the tail is already large AND no hold_calls_ state or draft token interacts
+    //    with headers, framing, or call/draft tags.
     if (!state_.st.active() && !state_.blocks) {
         if (n_in == 0) return res;
-        if (state_.st.has_patterns() || state_.st.tail_size() > 64) {
-            if (!ban_think_) return res;
-            const int kept = check_ban_only();
-            res.n = res.kept = kept;
-            res.pruned = kept < n_in;
-            if (record_stats && res.pruned) drafts_pruned_ += (int64_t) (n_in - kept);
-            return res;
+        if (state_.st.tail_size() > 64) {
+            bool need_full = false;
+            if (hold_calls_) {
+                need_full = state_.opens || state_.header || state_.draft == Draft::open || state_.draft == Draft::closed;
+                for (int i = 0; !need_full && i < n_in; ++i) {
+                    const int32_t tok = drafts[i];
+                    if (tok == pv_.header_end || tok == header_open_ || is_framing(tok)) {
+                        need_full = true;
+                    } else if (tok >= 0 && (size_t) tok < pv_.vocab->size()) {
+                        const std::string& b = pv_.vocab->bytes(tok);
+                        if (b.find('<') != std::string::npos || b.find('>') != std::string::npos) need_full = true;
+                    }
+                }
+            }
+            if (!need_full) {
+                if (!ban_think_) return res;
+                const int kept = check_ban_only();
+                res.n = res.kept = kept;
+                res.pruned = kept < n_in;
+                if (record_stats && res.pruned) drafts_pruned_ += (int64_t) (n_in - kept);
+                return res;
+            }
         }
     }
     const auto t0 = std::chrono::steady_clock::now();
