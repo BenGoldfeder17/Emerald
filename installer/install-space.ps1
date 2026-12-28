@@ -10,7 +10,7 @@ function Get-DriveFormat([string]$Path) {
     try {
         $vr = Get-VolumeRoot $Path
         if ($vr) {
-            try { Initialize-FileCode; $fmt = [EmeraldFile]::DriveFormat($vr); if ($fmt) { return $fmt } } catch { }
+            try { Initialize-FileCode; $fmt = $script:FileClass::DriveFormat($vr); if ($fmt) { return $fmt } } catch { }
         }
         return (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))).DriveFormat
     } catch { return $null }

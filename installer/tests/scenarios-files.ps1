@@ -144,16 +144,17 @@ foreach ($s in "mine", "same-size", "other") { $script:serves = $s; "server with
 
 # ---- hard links: the class that an older installer loaded in the same window, and Windows' own words when it refuses
 $script:olderClass = @'
-Add-Type -TypeDefinition 'public static class EmeraldFile { public static int Links(string p) { return 1; } public static string Id(string p) { return "1:0:0"; } public static void Replace(string a, string b) { throw new System.Exception("old"); } }'
+Add-Type -TypeDefinition 'public static class EmeraldFile { public static int Links(string p) { return 1; } public static string Id(string p) { return "1:0:0"; } public static void Replace(string a, string b) { throw new System.Exception("old"); } public static string DriveFormat(string r) { return "old"; } }'
 '@
 Scenario "fix-hard-links" {
     $body = @'
-. "$I\common.ps1"; . "$I\install-lib.ps1"; . "$I\install-onedrive.ps1"; . "$I\install-shortcuts.ps1"; $modelsDir = "$W\models"; . "$I\install-helper.ps1"
+. "$I\common.ps1"; . "$I\install-lib.ps1"; . "$I\install-onedrive.ps1"; . "$I\install-space.ps1"; . "$I\install-shortcuts.ps1"; $modelsDir = "$W\models"; . "$I\install-helper.ps1"
 foreach ($f in "a", "b") { [IO.File]::WriteAllText("$W\$f.txt", "x") }
 try { New-HardLink "$W\hard [1].txt" "$W\a.txt"; "link: $(Test-SameFile "$W\a.txt" "$W\hard [1].txt")" } catch { "link: $($_.Exception.Message)" }
 "two files: $(Test-SameFile "$W\a.txt" "$W\b.txt")"
 "shared: $(Test-SharedPack "$W\a.txt")"
 "free space and drive: $((Get-FreeBytes $W) -gt 0) $(Get-VolumeRoot $W)"
+"format: $(Get-DriveFormat $W)"
 foreach ($c in @("no\folder\x.txt", 3), @("b.txt", 183)) {
     try { New-HardLink "$W\$($c[0])" "$W\a.txt"; "refused $($c[1]): no" } catch { "refused $($c[1]): $($_.Exception.Message -ceq (New-Object ComponentModel.Win32Exception $c[1]).Message)" }
 }
@@ -161,6 +162,7 @@ foreach ($c in @("no\folder\x.txt", 3), @("b.txt", 183)) {
     foreach ($w in "a new window", "a window with an older installer's class") {
         Invoke-Unit "hard-links" $(if ($w -like "*older*") { "$($script:olderClass)`r`n$body" } else { $body })
         Check "${w}: hard links, file numbers and free space work" ((Test-Says "link" "True") -and (Test-Says "two files" "False") -and (Test-Says "shared" "True") -and (Test-Says "free space and drive" "True $([IO.Path]::GetPathRoot($Work))"))
+        Check "${w}: the drive's format is this installer's own answer" (Test-Says "format" (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Work))).DriveFormat)
         Check "${w}: a refused link is reported with Windows' own sentence" ((Test-Says "refused 3" "True") -and (Test-Says "refused 183" "True"))
     }
     Invoke-Unit "older-after-this" ('. "$I\common.ps1"; Initialize-FileCode; "methods: $(@("Links", "Id", "Replace" | Where-Object { ("EmeraldFile" -as [type]).GetMethod($_) }).Count)"')
