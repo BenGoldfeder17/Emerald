@@ -306,10 +306,11 @@ void run(const std::string& path) {
     std::printf("INFO %d windows, %d with rows from both sides, %d pieces came, %d takes\n", windows, mixed, came.load(), gone.load());
     check("pieces come and go under a reader: the host's bits", bad == 0 && windows > 20 && mixed > 0 && gone > 3 && came > 3);
 
-    // a loan of its own for what follows, as the engine starts one
+    // a loan of its own for what follows, as the engine starts one. Its room is larger than the first one's: other programs and
+    // the captures themselves take memory while it runs, and with 64 MiB the table did not always return.
     const uint64_t rest = free_now(false) + table.loan()->held_bytes();
     table.set_loan(nullptr);
-    const uint64_t need_room = (160ull << 20) + 2 * o.slack + (64ull << 20);
+    const uint64_t need_room = (160ull << 20) + 2 * o.slack + (256ull << 20);
     o.keep = rest > need_room ? rest - need_room : 0;
     o.least = o.keep > (256ull << 20) ? o.keep - (256ull << 20) : 0;
     o.take_s = 0.05;

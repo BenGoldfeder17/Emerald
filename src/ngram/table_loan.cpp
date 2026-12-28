@@ -26,7 +26,6 @@ TableLoan::TableLoan(uint64_t n_rows, uint32_t row_bytes, LoanOptions options, L
     : n_rows_(n_rows), row_bytes_(row_bytes), bytes_(n_rows * row_bytes), o_(options), ops_(std::move(ops)),
       first_row_((uint32_t) n_rows), keep_(options.keep), least_(options.least), started_at_(Clock::now()), from_(bytes_) {
     going_.reserve(16);
-    in_air_.reserve(16);
 }
 
 TableLoan::~TableLoan() {
@@ -38,16 +37,6 @@ TableLoan::~TableLoan() {
 void TableLoan::start() {
     if (thread_.joinable()) return;
     stop_ = false;
-    asleep_ = false;
-    asleep_read_ = 0;
-    gave_ = false;
-    seen_free_ = 0;
-    moved_ = false;
-    fill_from_ = {};
-    {
-        const std::lock_guard<std::mutex> lk(take_mu_);
-        gave_at_ = {};
-    }
     owner_ = std::this_thread::get_id();
     started_at_ = Clock::now();
     thread_ = std::thread([this] { run(); });
@@ -59,10 +48,6 @@ void TableLoan::stop() {
         stop_ = true;
     }
     run_cv_.notify_all();
-    {
-        const std::lock_guard<std::mutex> lk(air_mu_);
-    }
-    air_cv_.notify_all();
     if (thread_.joinable()) thread_.join();
 }
 
@@ -70,41 +55,14 @@ TableLoan::Reading TableLoan::reading() {
     read_at_ns_.store(Clock::now().time_since_epoch().count(), std::memory_order_relaxed);
     Reading r;
     r.lock_ = std::shared_lock<std::shared_mutex>(read_mu_);
-    r.era_ = era_.load(std::memory_order_acquire);   // (it changes under the exclusive side only)
+    r.era_ = era_.load() & 1;   // (it changes under the exclusive side only)
     r.loan_ = this;
-    {
-        const std::lock_guard<std::mutex> lk(air_mu_);
-        if (!in_air_.empty() && in_air_.back().first == r.era_) {
-            ++in_air_.back().second;
-        } else {
-            bool found = false;
-            for (auto& [e, c] : in_air_) {
-                if (e == r.era_) {
-                    ++c;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) in_air_.push_back({r.era_, 1});
-        }
-    }
+    ++in_air_[r.era_];
     return r;
 }
 
-void TableLoan::ended(uint64_t era) {
-    bool notify = false;
-    {
-        const std::lock_guard<std::mutex> lk(air_mu_);
-        for (auto it = in_air_.begin(); it != in_air_.end(); ++it) {
-            if (it->first != era) continue;
-            if (--it->second == 0) {
-                in_air_.erase(it);
-                notify = true;
-            }
-            break;
-        }
-    }
-    if (notify) air_cv_.notify_all();
+void TableLoan::ended(unsigned era) {
+    --in_air_[era];
 }
 
 size_t TableLoan::below(const uint32_t* rows, size_t n, uint32_t first, uint32_t* out) {
@@ -135,18 +93,10 @@ uint64_t TableLoan::raise(uint64_t bytes) {
     return to - old;
 }
 
-uint64_t TableLoan::drop_going(bool settled) {
+uint64_t TableLoan::drop_going() {
     if (going_.empty()) return 0;
     uint64_t freed = 0;
-    bool any_dropped = false;
-    size_t keep = 0;
-    for (size_t i = 0; i < going_.size(); ++i) {
-        const Going g = going_[i];
-        if (!settled && g.need_settle) {
-            going_[keep++] = g;
-            continue;
-        }
-        any_dropped = true;
+    for (const Going& g : going_) {
         for (uint64_t at = g.from; at < g.to;) {
             const uint64_t end = std::min(bytes_, (at / o_.piece + 1) * o_.piece);
             // off the count before it is free: the engine may read the free memory at this moment
@@ -156,12 +106,10 @@ uint64_t TableLoan::drop_going(bool settled) {
             at = end;
         }
     }
-    going_.resize(keep);
-    if (any_dropped) {
-        gave_ = true;
-        room_at_ = {};
-        gave_at_ = Clock::now();
-    }
+    going_.clear();
+    gave_ = true;
+    room_at_ = {};
+    gave_at_ = Clock::now();
     return freed;
 }
 
@@ -169,43 +117,26 @@ uint64_t TableLoan::give_back(uint64_t bytes) {
     uint64_t going = 0;
     for (const Going& g : going_) going += g.to - g.from;   // the thread's: nobody's either
     if (bytes > going) (void) raise(bytes - going);
-    if (going_.empty()) return 0;
-    if (!ops_.settle()) {
-        // The device failed: its memory stays where work may still read it; do not let retire() drop it unsettled.
-        for (Going& g : going_) g.need_settle = true;
-        return 0;
-    }
-    return drop_going(true);
+    if (going_.empty() || !ops_.settle()) return 0;   // the device failed: its memory stays where work may still read it
+    return drop_going();
 }
 
 uint64_t TableLoan::retire(uint64_t bytes) {
     uint64_t gone = 0;
-    uint64_t wait_era = 0;
+    unsigned era = 0;
     {
         const std::lock_guard<std::mutex> lk(take_mu_);
         gone = raise(bytes);
         if (gone == 0) return 0;
-        wait_era = era_.load(std::memory_order_acquire) - 1;
+        era = (era_.load() - 1) & 1;
     }
-    // Without take_mu_: the owner takes memory meanwhile, and its work may wait for it.
-    {
-        std::unique_lock<std::mutex> lk(air_mu_);
-        const auto drained = [&] {
-            return stop_.load() ||
-                   std::none_of(in_air_.begin(), in_air_.end(),
-                                [wait_era](const auto& p) { return p.first <= wait_era; });
-        };
-        while (!drained()) air_cv_.wait_for(lk, std::chrono::milliseconds(1), drained);
-        if (stop_.load()) return 0;   // the destructor drops them
+    // Without a lock: the owner takes memory meanwhile, and its work may wait for it.
+    for (int i = 0; in_air_[era].load() > 0; ++i) {
+        if (stop_) return 0;   // the destructor drops them
+        std::this_thread::sleep_for(i < 20 ? std::chrono::microseconds(100) : std::chrono::microseconds(1000));
     }
     const std::lock_guard<std::mutex> lk(take_mu_);
-    // If an owner give_back() ran meanwhile and ops_.settle() failed, every pending piece is marked need_settle and
-    // must stay until a future give_back() settles the device.
-    const bool all_unsettled =
-        !going_.empty() &&
-        std::all_of(going_.begin(), going_.end(), [](const Going& g) { return g.need_settle; });
-    if (all_unsettled) return 0;
-    (void) drop_going(false);   // drops only entries not waiting on ops_.settle() (unless the owner already dropped them)
+    (void) drop_going();   // unless the owner has
     moved_ = true;
     return gone;
 }
@@ -369,7 +300,6 @@ void TableLoan::idle_rule() {
     if (o_.idle_s <= 0 || held_bytes() == 0 || since(used) < o_.idle_s) return;
     asleep_ = true;
     asleep_read_ = read;
-    const uint64_t takes_before = takes_.load();
     uint64_t gave = 0;
     // a few pieces at a time: whoever comes now keeps what is left
     while (!stop_ && held_bytes() > 0 && read_at_ns_.load(std::memory_order_relaxed) == read) {
@@ -377,13 +307,7 @@ void TableLoan::idle_rule() {
         if (went == 0) break;   // what is left waits for the owner, whose wait for the device failed
         gave += went;
     }
-    if (takes_.load() == takes_before) {
-        const std::lock_guard<std::mutex> lk(take_mu_);
-        if (takes_.load() == takes_before) {
-            gave_at_ = {};   // do not retain the calm_s delay on wake
-            gave_ = false;   // it returns as after the start, beside the request that wakes it
-        }
-    }
+    gave_ = false;   // it returns as after the start, beside the request that wakes it
     if (gave > 0)
         basalt::log::info("basalt ple", "the n-gram table gave its %.2f GiB of GPU memory back: no request for %.0f s; it returns with the next one",
                           gib(gave), o_.idle_s);

@@ -134,7 +134,7 @@ public:
         friend class TableLoan;
         TableLoan* loan_ = nullptr;
         std::shared_lock<std::shared_mutex> lock_;
-        uint64_t era_ = 0;
+        unsigned era_ = 0;
     };
     Reading reading();
 
@@ -175,17 +175,16 @@ private:
     using Clock = std::chrono::steady_clock;
     struct Going {   // rows no reader gets any more, their memory still there
         uint64_t from, to;
-        bool need_settle = false;   // true when give_back()'s ops_.settle() failed: only a settled give_back() may drop it
     };
     void run();
     void turn();                                 // one round of the thread: gives back, fills a piece, waits
     void watch_others();
     void idle_rule();
-    void ended(uint64_t era);
+    void ended(unsigned era);
     bool owner() const { return owner_.load() == std::thread::id{} || owner_.load() == std::this_thread::get_id(); }
     double since(Clock::time_point t) const { return std::chrono::duration<double>(Clock::now() - t).count(); }
     uint64_t raise(uint64_t bytes);              // `take_mu_` held: that much leaves the readers' sight; how much did
-    uint64_t drop_going(bool settled);           // `take_mu_` held, nothing reads them: their memory goes back; how much did
+    uint64_t drop_going();                       // `take_mu_` held, nothing reads them: their memory goes back; how much did
     uint64_t give_back(uint64_t bytes);          // the owner's, `take_mu_` held: raise, wait for the device, drop
     uint64_t retire(uint64_t bytes);             // the thread's, no lock held: raise, wait for the readers, drop
     void set_from(uint64_t from);                // the first held byte, and the row it makes the first
@@ -206,13 +205,10 @@ private:
     std::atomic<uint64_t> asked_{0};             // what other threads want, for the thread to give back
     std::atomic<std::thread::id> owner_{};       // none before start(): every caller is taken for it
 
-    // Readers' work that is not finished, keyed by monotonic 64-bit era.  The thread bumps `era_` under the exclusive
-    // side of `read_mu_` when it raises `first_row()`, and the raised rows are safe to drop once every active reader
-    // with `era <= wait_era` has ended (no 2-slot wraparound conflation).
-    std::atomic<uint64_t> era_{0};
-    std::mutex air_mu_;
-    std::condition_variable air_cv_;
-    std::vector<std::pair<uint64_t, int>> in_air_;
+    // Readers' work that is not finished, by the era it began in.  The thread starts an era when it raises first_row(), and the
+    // rows are read no more once the era before has nobody left.
+    std::atomic<unsigned> era_{0};
+    std::atomic<int> in_air_[2] = {};
 
     std::atomic<uint64_t> keep_, least_;         // the margins now: o_'s, or what set_margin asked for
 
