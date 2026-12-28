@@ -27,7 +27,7 @@ function Get-BegunModels($Begun) {
 # name in models.verified.json says that the model is still wanted. It ends by itself: the right pack writes its own there, and a
 # choice without the model deletes it. The list then names the model as long as the .bad- file is there, and Enter leaves it out.
 function Write-VerifiedStore($Store) {
-    New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($script:StateDir)
     [IO.File]::WriteAllText($script:VerifiedFile, ($Store | ConvertTo-Json -Depth 8))
 }
 function Save-AsideNote($Model) {
@@ -189,7 +189,7 @@ function Resume-Begun($Given) {
     if ($b.oldSettings -ne $null) { $script:oldAnswer = [bool]$b.oldSettings }
     if ($b.autostart) { $script:Autostart = $true }
     if (-not $Source -and $b.source -and (Test-Path -LiteralPath $b.source)) { $script:Source = [string]$b.source; $script:ownSource = $true; if ($b.link) { $script:Link = $true } }
-    if ($b.startMenuName -and -not $Given.ContainsKey("StartMenuName")) { $script:StartMenuName = [string]$b.startMenuName }
+    if ($b.startMenuName -and -not $Given.ContainsKey("StartMenuName") -and (Test-StartMenuName ([string]$b.startMenuName))) { $script:StartMenuName = [string]$b.startMenuName }
     Write-Host ""
     return $true
 }
@@ -230,7 +230,7 @@ function Save-Begun($Given) {
         source        = $(if ($Source) { (Resolve-Path -LiteralPath $Source).Path } else { "" })
         link          = [bool]$Link
     }
-    New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($script:StateDir)
     [IO.File]::WriteAllText($script:BegunPath, (ConvertTo-PlainJson $record) + "`r`n")
 }
 function Remove-Begun { if ($script:ownRecord -and (Test-Path -LiteralPath $script:BegunPath)) { Remove-Item -LiteralPath $script:BegunPath -Force } }

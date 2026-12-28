@@ -120,13 +120,14 @@ if ($WithVideo -and $NoVision) { Stop-Install "-WithVideo needs image input; do 
 if ($DeskDiveModel -or $DeskDiveMode) { $DeskDive = $true }
 if ($Source -and -not (Test-Path -LiteralPath $Source)) { Stop-Install "-Source '$Source' does not exist. Nothing was changed." }
 if ($Link -and -not $Source) { Say-Warn "-Link does nothing without -Source." }
+try { Assert-StartMenuName $StartMenuName } catch { Stop-Install "$($_.Exception.Message) Nothing was changed." }
 
 # ---------------------------------------------------------------- hub check only
 if ($CheckModelOnHub) { exit (Test-Hub) }
 
 # ---------------------------------------------------------------- what is installed now
 $state = Repair-State (Get-StateInfo)      # install-old.ps1
-if ($state -ne $null -and $state.startMenuName -and -not $PSBoundParameters.ContainsKey("StartMenuName")) { $StartMenuName = [string]$state.startMenuName }
+if ($state -ne $null -and $state.startMenuName -and -not $PSBoundParameters.ContainsKey("StartMenuName") -and (Test-StartMenuName ([string]$state.startMenuName))) { $StartMenuName = [string]$state.startMenuName }
 $askedVision = @{}; $idleGiven = $PSBoundParameters.ContainsKey("IdleMinutes")
 $resumed = Resume-Begun $PSBoundParameters      # install-resume.ps1: a run that was cut off goes on with its choices
 
@@ -562,7 +563,7 @@ elseif ((Test-Path -LiteralPath $localUv) -and ((& $localUv --version) -match [r
         $h = (Get-FileHash -LiteralPath $uvZip -Algorithm SHA256).Hash
         if ($h -ine $uvSha) { Remove-Item -LiteralPath $uvZip -Force; throw "SHA-256 of the uv download does not match the pinned value ($h)." }
         Say-Ok "uv SHA-256 matches the pinned value"
-        New-Item -ItemType Directory -Force $uvDir | Out-Null
+        [void][IO.Directory]::CreateDirectory($uvDir)
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $za = [IO.Compression.ZipFile]::OpenRead($uvZip)
         try {
@@ -604,7 +605,7 @@ else {
         if ($LASTEXITCODE -ne 0 -and -not $script:ProxyRefused -and -not $script:CertRefused) { Invoke-UvWithOtherPython $uv $uvArgs }
         if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice $script:CertUrl } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again.$(Get-UnusedProxyHint)$UvHint" }) }
     } finally { Pop-Location }
-    New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($script:StateDir)
     [IO.File]::WriteAllText($stampFile, $stamp)
     Say-Ok "Python environment ready"
 }
@@ -647,7 +648,7 @@ foreach ($item in $modelPlan) {
         $good = Test-PackHeader $srcFile $m; $srcHash = ""      # read before anything is linked: when that fails, nothing is left here
         if (-not (Test-PackSize $srcFile $m)) { Say-Fail "$srcFile has $((Get-Item -LiteralPath $srcFile).Length) bytes, so it is not the $($m.FileName) this installer expects ($($m.Size) bytes)."; Stop-RefusedPack $srcFile }
         if ($act -eq "link" -and $good -and $m.Hashes.Count -gt 0) { $srcHash = Read-PackHash $srcFile $m }
-        New-Item -ItemType Directory -Force $modelsDir | Out-Null
+        [void][IO.Directory]::CreateDirectory($modelsDir)
         Move-OtherAside $dest
         if ($act -eq "link") {
             try {
@@ -678,7 +679,7 @@ foreach ($item in $modelPlan) {
             else { Say-Dry "download $($m.Repo) @ $($m.Revision.Substring(0,8)) (63 GB BF16), convert it with tools\convert\convert.py to $dest (19.7 GB), then delete the download" }
             continue
         }
-        New-Item -ItemType Directory -Force $modelsDir | Out-Null
+        [void][IO.Directory]::CreateDirectory($modelsDir)
         Move-OtherAside $dest
         $preSha = ""
         if (Test-Converted $part $m) { Say-Ok "the conversion was finished by an earlier run" }
@@ -702,7 +703,7 @@ foreach ($item in $modelPlan) {
         else { Say-Dry "download $($m.FileName) ($(Format-GB $m.Size)) from $($m.Repo) @ $($m.Revision.Substring(0,8)) into models\ (resumable), then check its SHA-256" }
         continue
     }
-    New-Item -ItemType Directory -Force $modelsDir, $dlDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($modelsDir); [void][IO.Directory]::CreateDirectory($dlDir)
     Move-OtherAside $dest
     $partDone = Test-PackSize $part $m
     if ($m.Key -eq "qwen4-abliterated" -and -not $partDone -and (Test-DeltaBase $m)) {
@@ -824,7 +825,7 @@ if ($served.Count -eq 0) {
         Say-Ok "wrote basalt_config.json ($what)$kept"
     }
     if (-not $DryRun) {
-        New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+        [void][IO.Directory]::CreateDirectory($script:StateDir)
         $record = [ordered]@{ version = 2; models = $newEntries; engine = $newEngine; server = $newServer }
         [IO.File]::WriteAllText($generatedPath, (ConvertTo-PlainJson $record) + "`r`n")
         Save-AsideEntries
@@ -882,7 +883,7 @@ if ($enableDeskDive) {
 
 # This run's choices, for the next one. With the config they belong to, before anything else can be cut off.
 if (-not $DryRun) {
-    New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($script:StateDir)
     $keys = New-Object System.Collections.ArrayList; $choices = [ordered]@{}
     foreach ($s in $served) {
         if ($s.Model -eq $null) { continue }

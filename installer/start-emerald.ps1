@@ -52,7 +52,7 @@ catch {
     if ((Test-Refused $code $null) -or $sac -eq 1) { Write-Host (Get-RefusalAdvice $sac) }
     Read-Host "Press Enter to close"; exit 1
 }
-New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+[void][IO.Directory]::CreateDirectory($script:StateDir)
 [IO.File]::WriteAllText($script:PidFile, ("{0}|{1}" -f $p.Id, $p.StartTime.ToFileTimeUtc()))
 try { $p.WaitForExit() } finally {
     if (-not $p.HasExited) { try { Stop-Process -Id $p.Id -Force } catch { } }

@@ -50,10 +50,25 @@ function Remove-GoneSettings($Cfg) {
 }
 
 # ---------------------------------------------------------------- the old folder
+function Test-PeFile([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
+    try {
+        $fs = [IO.File]::Open($Path, "Open", "Read", "ReadWrite, Delete")
+        try {
+            $b = New-Object byte[] 4096; $n = $fs.Read($b, 0, $b.Length)
+            if ($n -lt 64 -or $b[0] -ne 0x4D -or $b[1] -ne 0x5A) { return $false }
+            $pe = [BitConverter]::ToInt32($b, 60)
+            if ($pe -lt 0 -or $pe + 4 -gt $n) { return $false }
+            return ($b[$pe] -eq 0x50 -and $b[$pe + 1] -eq 0x45 -and $b[$pe + 2] -eq 0 -and $b[$pe + 3] -eq 0)
+        } finally { $fs.Close() }
+    } catch { return $false }
+}
 function Test-OldFolder([string]$Path) {
+    if (-not $Path -or $Path.StartsWith("\\")) { return $false }
     if (-not (Test-Path -LiteralPath (Join-Path $Path "basalt_config.json") -PathType Leaf)) { return $false }
-    if (-not (Test-Path -LiteralPath (Join-Path $Path "bin\basalt.exe")) -and -not (Test-Path -LiteralPath (Join-Path $Path ".emerald"))) { return $false }
-    return ($Path -ine $root.TrimEnd('\') -and -not (Test-SameFile (Join-Path $Path "installer\common.ps1") (Join-Path $PSScriptRoot "common.ps1")))
+    if (-not (Test-PeFile (Join-Path $Path "bin\basalt.exe"))) { return $false }
+    $realPath = (Get-RealFolder $Path).TrimEnd('\'); $realRoot = (Get-RealFolder $root).TrimEnd('\')
+    return ($Path.TrimEnd('\') -ine $root.TrimEnd('\') -and $realPath -ine $realRoot -and -not (Test-SameFile (Join-Path $Path "installer\common.ps1") (Join-Path $PSScriptRoot "common.ps1")))
 }
 # -Source names it, its folder models or a pack in that; else a run that installed no model here, and took the Start Menu over, noted
 # it in install.json with the answer about its settings; else the Start Menu, when "Start Emerald" is still another folder's.
@@ -61,9 +76,22 @@ function Find-OldFolder {
     $noted = if ($state -ne $null -and -not (Test-Path -LiteralPath $generatedPath)) { ([string]$state.oldFolder).TrimEnd('\') } else { "" }
     if ($Source) {
         $p = (Resolve-Path -LiteralPath $Source).ProviderPath.TrimEnd('\')
-        for ($i = 0; $i -lt 3 -and $p; $i++) {
-            if (Test-OldFolder $p) { if ($p -ieq $noted -and $state.oldSettings) { $script:oldAnswer = $true }; return $p }
-            $p = [IO.Path]::GetDirectoryName($p)
+        $candidates = @()
+        if (Test-Path -LiteralPath $p -PathType Leaf) {
+            $parent = [IO.Path]::GetDirectoryName($p)
+            if ($parent -and [IO.Path]::GetFileName($parent) -ieq "models") {
+                $grand = [IO.Path]::GetDirectoryName($parent)
+                if ($grand) { $candidates += $grand }
+            }
+        } else {
+            $candidates += $p
+            if ([IO.Path]::GetFileName($p) -ieq "models") {
+                $parent = [IO.Path]::GetDirectoryName($p)
+                if ($parent) { $candidates += $parent }
+            }
+        }
+        foreach ($cand in $candidates) {
+            if (Test-OldFolder $cand) { if ($cand -ieq $noted -and $state.oldSettings) { $script:oldAnswer = $true }; return $cand }
         }
     }
     if ($noted) {
@@ -237,7 +265,10 @@ function Set-OldSettings($c, $was, $Given) {
     $s = Read-OldState
     if ($s -ne $null) {
         $script:state = $s
-        if ($s.startMenuName -and -not $resumed -and -not $Given.ContainsKey("StartMenuName")) { $script:StartMenuName = [string]$s.startMenuName }
+        if ($s.startMenuName -and -not $resumed -and -not $Given.ContainsKey("StartMenuName")) {
+            if (Test-StartMenuName ([string]$s.startMenuName)) { $script:StartMenuName = [string]$s.startMenuName }
+            else { Say-Warn "startMenuName in $oldFolder\.emerald\install.json is not a valid folder name and was left out." }
+        }
     }
 }
 # -Source names an old Emerald, and this folder is installed already with settings that are not from there. They are replaced only

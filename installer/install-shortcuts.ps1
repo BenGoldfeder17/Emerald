@@ -72,9 +72,16 @@ function Test-Lnk([string]$Path, $Def) {
 function Test-SameFile([string]$A, [string]$B) {
     if ($A -ieq $B) { return $true }
     if (-not (Test-Path -LiteralPath $A) -or -not (Test-Path -LiteralPath $B)) { return $false }
-    if ((Get-Item -LiteralPath $A -Force).CreationTimeUtc -ne (Get-Item -LiteralPath $B -Force).CreationTimeUtc) { return $false }
-    $id = & fsutil.exe file queryFileID $A; if ($LASTEXITCODE -ne 0) { return $false }
-    return ("$id" -eq "$(& fsutil.exe file queryFileID $B)")
+    $idA = Get-FileId $A; $idB = Get-FileId $B
+    if ($idA -and $idB) { return ($idA -ceq $idB) }
+    $ia = Get-Item -LiteralPath $A -Force; $ib = Get-Item -LiteralPath $B -Force
+    if ($ia.CreationTimeUtc -ne $ib.CreationTimeUtc -or $ia.Length -ne $ib.Length) { return $false }
+    $id1 = "$(& fsutil.exe file queryFileID $A 2>$null)"; if ($LASTEXITCODE -ne 0 -or -not $id1) { return $false }
+    $id2 = "$(& fsutil.exe file queryFileID $B 2>$null)"; if ($LASTEXITCODE -ne 0 -or -not $id2 -or $id1 -ne $id2) { return $false }
+    $ra = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($A)); $rb = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($B))
+    $v1 = "$(& fsutil.exe fsinfo volumeinfo $ra 2>$null | Select-String 'Volume Serial Number')"; if ($LASTEXITCODE -ne 0 -or -not $v1) { return $false }
+    $v2 = "$(& fsutil.exe fsinfo volumeinfo $rb 2>$null | Select-String 'Volume Serial Number')"; if ($LASTEXITCODE -ne 0 -or -not $v2) { return $false }
+    return ($v1 -ceq $v2)
 }
 # Whose a shortcut is, by the script it runs: "own" (this folder's), "other" (an Emerald in another folder), "gone" (a script that
 # is not there any more), "else" (it runs something else), "unread" or "none". Folder is that Emerald's; Plain: with no option added.
@@ -135,7 +142,9 @@ function Set-Autostart($A, $Def) {
         else { Say-Dry "create $($A.Path) so Emerald starts when you sign in" }
         return
     }
-    New-Item -ItemType Directory -Force (Split-Path -Parent $A.Path) | Out-Null
+    Assert-StartMenuName $StartMenuName
+    Assert-Inside $A.Path (Get-StartupFolder)
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $A.Path))
     Set-Lnk $A.Path $Def
     if (-not (Test-Lnk $A.Path $Def)) {      # Set-Lnk said why
         if ($A.Owner.Kind -eq "other" -and -not $A.Off) { Say-Warn "Windows goes on starting the Emerald in $($A.From) when you sign in. To have it start this one: delete $($A.Path), then run $(Get-InstallCommand "-SkipModel -Autostart")" }
@@ -148,7 +157,10 @@ function Set-Autostart($A, $Def) {
 
 # Step 7 of install.ps1. $Record is what this run has written to install.json; its "autostart" follows what came of the shortcut.
 function Install-Shortcuts($Record) {
-    $menuDir = Join-Path ([Environment]::GetFolderPath("Programs")) $StartMenuName
+    Assert-StartMenuName $StartMenuName
+    $programs = [Environment]::GetFolderPath("Programs")
+    $menuDir = Join-Path $programs $StartMenuName
+    Assert-Inside $menuDir $programs
     $ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     $defs = @(
         @{ Name = "Start Emerald";     Script = "start-emerald.ps1"; Extra = ""; Icon = $exe },
@@ -160,12 +172,14 @@ function Install-Shortcuts($Record) {
     }
     foreach ($d in $defs) {
         $p = Join-Path $menuDir ($d.Name + ".lnk")
+        Assert-Inside $p $menuDir
         if (Test-Lnk $p $d) { Say-Ok "already done: $($d.Name)" }
         elseif ($DryRun) { Say-Dry "create shortcut '$($d.Name)' in $menuDir" }
-        else { New-Item -ItemType Directory -Force $menuDir | Out-Null; Set-Lnk $p $d }
+        else { [void][IO.Directory]::CreateDirectory($menuDir); Set-Lnk $p $d }
     }
     if (-not $enableDeskDive) {
         $p = Join-Path $menuDir "Start DeskDive.lnk"
+        Assert-Inside $p $menuDir
         $o = Get-LnkOwner $p; $from = if ($o.Kind -eq "other" -and -not $o.Away) { " of the Emerald in $($o.Folder)" } else { "" }
         # this one's, a dead one, or the old version's: the Start Menu is this version's from here on, and the old folder may be deleted
         if ((Test-Lnk $p @{ Script = "start-deskdive.ps1" }) -or $o.Kind -eq "gone" -or $from) {

@@ -19,7 +19,7 @@ if ($p -eq $null) {
 }
 Write-Host "Stopping Emerald (pid $($p.Id))..."
 # tells start-emerald.ps1 that this exit was asked for, so its window closes instead of waiting for Enter
-New-Item -ItemType Directory -Force $script:StateDir | Out-Null
+[void][IO.Directory]::CreateDirectory($script:StateDir)
 [IO.File]::WriteAllText((Join-Path $script:StateDir "stop.requested"), "")
 # /T ends the server's own child processes (its Python helper) too; nothing else.
 & taskkill.exe /PID $p.Id /T /F | Out-Null

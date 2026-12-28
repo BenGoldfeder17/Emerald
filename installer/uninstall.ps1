@@ -21,8 +21,8 @@ $root = $script:EmeraldRoot
 if ((Get-OurServer) -ne $null) { Say-Fail "Emerald is running. Click 'Stop Emerald' first, then uninstall."; if ($Pause) { Read-Host "Press Enter to close" }; exit 1 }
 
 $state = Get-StateInfo
-if (-not $StartMenuName) { if ($state -ne $null -and $state.startMenuName) { $StartMenuName = $state.startMenuName } else { $StartMenuName = "Emerald" } }
-if ($StartMenuName -match '[\\/:]' -or $StartMenuName -match '^\.+$') { Say-Fail "bad Start Menu folder name"; exit 1 }
+if (-not $StartMenuName) { if ($state -ne $null -and $state.startMenuName) { $StartMenuName = [string]$state.startMenuName } else { $StartMenuName = "Emerald" } }
+Assert-StartMenuName $StartMenuName
 
 Write-Host "This removes the Emerald in $root"
 Write-Host "What goes: its shortcuts ('$StartMenuName' in the Start Menu), its Python environment, the downloaded uv, deskdive.toml, the cuBLAS and FFmpeg libraries it downloaded, and the encoded pictures its servers left in the temp folder."
@@ -84,12 +84,14 @@ function Remove-Shortcut([string]$Path, [string]$Base, [string]$Where) {
     if ($o.Kind -eq "other") { Say-Ok "'$([IO.Path]::GetFileNameWithoutExtension($Path))' in the $Where belongs to the Emerald in $($o.Folder)$(if ($o.Away) { ' (its drive is not connected now)' }), left there" }
     else { Say-Ok "$Path runs something else, left there" }
 }
-$menuDir = Join-Path ([Environment]::GetFolderPath("Programs")) $StartMenuName
+$programsDir = [Environment]::GetFolderPath("Programs")
+$menuDir = Join-Path $programsDir $StartMenuName
+Assert-Inside $menuDir $programsDir
 foreach ($n in "Start Emerald", "Stop Emerald", "Start DeskDive", "Uninstall Emerald") { Remove-Shortcut (Join-Path $menuDir "$n.lnk") $menuDir "Start Menu" }
 if ((Test-Path -LiteralPath $menuDir) -and -not $DryRun) {
     $rest = @(Get-ChildItem -LiteralPath $menuDir -Force)
     if ($rest.Count -eq 0) {
-        Assert-Inside $menuDir ([Environment]::GetFolderPath("Programs"))
+        Assert-Inside $menuDir $programsDir
         if ($why = Remove-Held $menuDir) { Say-Warn "could not remove the empty folder $menuDir ($why)" } else { Say-Ok "removed folder $menuDir" }
     } elseif (@($rest | Where-Object { $_.Name -notin $script:left }).Count -gt 0) {
         Say-Warn "left $menuDir because it holds other files"

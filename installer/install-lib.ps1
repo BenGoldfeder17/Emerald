@@ -190,7 +190,7 @@ function Confirm-Pack([string]$Path, [string]$Dest, $Model, [string]$OnBad, [str
 # where it goes. Returns the exit code of hf-fetch.py.
 function Save-FromHub([string]$Repo, [string]$File, [string]$Revision, [string]$Part) {
     $hfDir = Join-Path $modelsDir ".hf-download"
-    New-Item -ItemType Directory -Force $hfDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($hfDir)
     Invoke-ThroughProxy { & $venvPy -I (Join-Path $PSScriptRoot "hf-fetch.py") $Repo $File $Revision $hfDir | Out-Host }
     $rc = $LASTEXITCODE
     if ($rc -eq 0) { Move-Item -LiteralPath (Join-Path $hfDir $File) -Destination $Part -Force }
@@ -324,8 +324,11 @@ function Get-VenvKind([string]$Python) {
     $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     try { return "$(& $Python -I -c 'import sysconfig; print(sysconfig.get_platform(), sysconfig.get_python_version())' 2>$null)".Trim() } catch { return "" } finally { $ErrorActionPreference = $old }
 }
-# Windows PowerShell 5.1 reads -Target as a pattern: without this a folder with [ ] in its name is not found.
+# Creates a hard link directly through kernel32 so [ ] and backticks in either path are never treated as patterns.
 function New-HardLink([string]$Path, [string]$Target) {
+    $ok = $false
+    try { Initialize-FileCode; $ok = $true } catch { }
+    if ($ok) { [EmeraldFile]::HardLink($Path, $Target); return }
     New-Item -ItemType HardLink -Path $Path -Target ([Management.Automation.WildcardPattern]::Escape($Target.Replace('`', '``'))) | Out-Null
 }
 function Test-Running([string]$Exe) { try { [IO.File]::Open($Exe, "Open", "ReadWrite", "None").Close(); return $false } catch { return $true } }
