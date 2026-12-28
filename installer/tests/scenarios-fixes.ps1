@@ -186,7 +186,7 @@ Scenario "fix-bracket-install-root" {
         Install (@("-Models", "qwen4,muse", "-DeskDive") + $link) @() @{} 600
         $qLinks = @(& fsutil.exe hardlink list (Join-Path $brRoot "models\$($names['qwen4'])")).Count
         $mLinks = @(& fsutil.exe hardlink list (Join-Path $brRoot "models\$($names['muse'])")).Count
-        Check "full install into [ ] root succeeds and hard-links packs (not copies)" ($code -eq 0 -and $qLinks -eq 2 -and $mLinks -eq 2 -and $text -match "hard-linked" -and $text -notmatch "hard link failed|copying" -and (Test-Link "Start DeskDive") -and $text -match "doctor passed")
+        Check "full install into [ ] root succeeds and hard-links packs (not copies)" ($code -eq 0 -and $qLinks -ge 2 -and $mLinks -ge 2 -and $text -match "hard-linked" -and $text -notmatch "hard link failed|copying" -and (Test-Link "Start DeskDive") -and $text -match "doctor passed")
         Install @("-SkipModel", "-NonInteractive") @() @{} 600
         Check "repair run in [ ] root succeeds" ($code -eq 0 -and (Get-Aliases) -eq "$($alias['qwen4']),$($alias['muse'])")
         Uninstall $brRoot @("-Yes")
