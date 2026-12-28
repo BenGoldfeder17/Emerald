@@ -231,6 +231,11 @@ bool PromptPath::unpark(std::string& err) {
     c = Carve{static_cast<uint8_t*>(base_)};
     layout(c, m_->geo(), use_draft, has_stq, cells, mx8, min_stage_bytes);
     if (zero_) cudaMemset(zero_, 0, sizeof(float));
+    if (a16_) {
+        const Geometry& g = m_->geo();
+        const size_t stride = std::max((size_t) g.n_embd, (size_t) g.n_head * g.hd);
+        cudaMemset(a16_, 0, (size_t) kA16Rows * stride * sizeof(uint16_t));
+    }
     return true;
 }
 
@@ -441,8 +446,12 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
             p.dst = qg_, p.ld_dst = QG;
             mx::run(p, st);
         } else if (w.stq_qgkv.blob) stq_prompt_gemm(dense_of(w.stq_qgkv), tmp_, false, qg_, QG, rows, stq_, st);
-        else if (a16) product(w.qgkv, qg_, QG, a16_, std::max(rows, kA16Rows), st);
-        else fp4d::product(w.qgkv.w, w.qgkv.scale, QG, E, a4_, gs_, rows, qg_, QG, false, st);
+        else if (a16) {
+            if (rows < kA16Rows)
+                cudaMemsetAsync(a16_ + (size_t) rows * (size_t) E, 0,
+                                (size_t) (kA16Rows - rows) * (size_t) E * sizeof(uint16_t), st);
+            product(w.qgkv, qg_, QG, a16_, std::max(rows, kA16Rows), st);
+        } else fp4d::product(w.qgkv.w, w.qgkv.scale, QG, E, a4_, gs_, rows, qg_, QG, false, st);
         if (has(l, {At::Q, At::Gate, At::K, At::V})) {   // the projections' input again, not rounded to FP4
             stq_rms_norm_f32(x_, w.attn_norm, g.rms_eps, rows, E, tmp_, st);
             adapt(l, {{At::Q, qg_}, {At::Gate, qg_ + qd}, {At::K, qg_ + 2 * qd}, {At::V, qg_ + 2 * qd + kd}}, QG, tmp_);
@@ -503,6 +512,9 @@ void PromptPath::forward(int l0, int l1, int rows, int64_t pos0, const int32_t* 
             stq_prompt_gemm(dense_of(w.stq_o), att_, false, out, E, rows, stq_, st);
         } else if (a16) {
             wg::pack(att_, qd, qd, rows, a16_, st);
+            if (rows < kA16Rows)
+                cudaMemsetAsync(a16_ + (size_t) rows * (size_t) qd, 0,
+                                (size_t) (kA16Rows - rows) * (size_t) qd * sizeof(uint16_t), st);
             product(w.o, out, E, a16_, std::max(rows, kA16Rows), st);
         } else {
             fp4d::quantize(att_, rows, qd, qd, a4_, gs_, st);

@@ -73,6 +73,7 @@ private:
     uint8_t* staging_ = nullptr;
     int stage_n_ = 0;
     bool began_ = false;
+    cudaStream_t compute_ = nullptr;
     cudaStream_t copy_ = nullptr;
     cudaEvent_t copied_[2] = {}, done_[2] = {};
 };

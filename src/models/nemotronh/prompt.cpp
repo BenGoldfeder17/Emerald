@@ -157,12 +157,17 @@ bool PromptPath::begin(cudaStream_t st, std::string& err) {
         const size_t sz = 2 * (size_t) most * m.stage_slot() + 4096;
         if (cudaMalloc((void**) &staging_, sz) != cudaSuccess || cudaMemset(staging_, 0, sz) != cudaSuccess) {
             cudaGetLastError();
-            staging_ = nullptr;
+            if (staging_) {
+                cudaFree(staging_);
+                staging_ = nullptr;
+            }
+            stage_n_ = 0;
             if (m.stage_experts() > 0) tier->grow();
             err = "no device memory for prompt expert staging (" + std::to_string(sz >> 20) + " MiB)";
             return false;
         }
     }
+    compute_ = st;
     began_ = true;
     std::vector<unsigned long long> tab((size_t) g.n_moe * (size_t) NE);
     for (int mi = 0; mi < g.n_moe; ++mi) {
@@ -182,6 +187,7 @@ bool PromptPath::begin(cudaStream_t st, std::string& err) {
     if (cudaMemcpyAsync(tabs_, tab.data(), tab.size() * sizeof(unsigned long long), cudaMemcpyHostToDevice, st) != cudaSuccess ||
         cudaStreamSynchronize(st) != cudaSuccess) {
         cudaGetLastError();
+        end();
         err = "cannot write the prompt's expert tables";
         return false;
     }
@@ -191,8 +197,11 @@ bool PromptPath::begin(cudaStream_t st, std::string& err) {
 void PromptPath::end() {
     if (!began_) return;
     began_ = false;
+    const cudaStream_t compute = compute_;
+    compute_ = nullptr;
     if (staging_) {
-        cudaStreamSynchronize(copy_);
+        cudaStreamSynchronize(compute);
+        if (copy_) cudaStreamSynchronize(copy_);
         cudaFree(staging_);
         staging_ = nullptr;
         stage_n_ = 0;
@@ -223,6 +232,7 @@ void PromptPath::stage(const int32_t* tokens, int rows, int64_t pos0, cudaStream
 
 void PromptPath::chunk(const int32_t* tokens, int rows, int64_t pos0, const std::vector<SegKv>& caches,
                        float* ssm_state, float* conv_state, bool keep, cudaStream_t st) {
+    compute_ = st;
     const NemotronHModel& m = *m_;
     const Geometry& g = m.geo();
     const int E = g.n_embd;
