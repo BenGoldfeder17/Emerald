@@ -77,7 +77,9 @@ function Test-OnlyPresetNamed {
         $shipped = Read-Config $shippedCfg; $now = Read-Config $cfgPath
         $preset = & $text $shipped["models"][0]
         foreach ($e in $now["models"]) {
-            if ($e["model"] -and -not (Resolve-ModelPath ([string]$e["model"])).StartsWith($modelsDir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+            # in models\ is also what names the folder behind the link by its own path
+            $at = if ($e["model"]) { Resolve-ModelPath ([string]$e["model"]) } else { "" }
+            if ($at -and -not @(@($modelsDir, (Get-ModelsPlace)) | Where-Object { $at.StartsWith($_.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) })) { continue }
             if ((& $text $e) -cne $preset) { return $false }
         }
         return $true

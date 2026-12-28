@@ -109,5 +109,12 @@ Scenario "w140-link-own-models-by-hand" {
         Edit-Cfg { param($c) $c.models = @($c.models) + [pscustomobject]@{ model = (Join-Path $away $names["muse"]); alias = "elsewhere" } }
         Install (@("-Models", "muse", "-NoDeskDive", "-DryRun") + $link)
         Check "nor does an entry for a pack in another folder" ($code -eq 0 -and (Get-Step 1) -match "would: make the folder [^\n]*Own packs")
+        # the folder behind the link, named by its real path beside the preset's own Qwen4: somebody's packs were there, so it is away
+        Edit-Cfg { param($c) $c.models[1].model = (Join-Path $to $names["muse"]) }
+        $cfg = [IO.File]::ReadAllText((& $cfgFile))
+        foreach ($run in (@("-Models", "cascade3", "-NoDeskDive") + $link), @("-NonInteractive")) {
+            Install $run
+            Check "an entry with the folder's real path, $($run[0]): it stops, the file stays, nothing is made or fetched" ($code -eq 1 -and (Get-Step 1) -match "\[FAIL\] models\\ is a link to [^\n]*which is not there now" -and [IO.File]::ReadAllText((& $cfgFile)) -ceq $cfg -and -not [IO.Directory]::Exists($to) -and (Get-Requests) -eq "")
+        }
     } finally { & cmd.exe /c "rmdir `"$m`""; if (Test-Path -LiteralPath $away) { Remove-Item -LiteralPath $away -Recurse -Force } }
 }
