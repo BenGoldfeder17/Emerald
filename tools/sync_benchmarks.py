@@ -675,6 +675,9 @@ def parse_opening_post(node: dict, held_since: dict[tuple, dict[str, tuple[str, 
             if not any(since < written for who, since in held_since.get(row_figures(row), {}).items() if who != author)
         ]
     if written_rows and not raw_rows:   # a wholly copied post: its typed speeds and tables are the other person's too
+        # an honest post that only pastes a row to compare ends here too: the maintainer who started the sync has to hear of it
+        print(f"sync_benchmarks: warning: discussion #{number}: the opening post gives no line, every COMMUNITY ROW in it is a copy "
+              "of somebody else's (a row pasted to compare needs \"> \" in front of its lines)", file=sys.stderr)
         return []
     rows = newest_rows(raw_rows, posted)
 

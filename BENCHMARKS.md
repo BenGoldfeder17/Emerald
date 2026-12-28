@@ -39,7 +39,7 @@ What gets a line:
 
 - **The place:** only discussions in the Benchmarks category count, or ones a maintainer gave the label `benchmark`.
 - **The figures:** a row, or in a new discussion a filled model field with typed speeds or the table `basalt-bench` prints. Questions and forms without figures get none. A row with a model name the bench does not print, or with speeds no machine reaches, is left out.
-- **The limits:** a discussion holds at most 20 lines from replies, and one person at most five of a discussion's lines, the newest. The table in the README shows at most two lines from one person's posts. A later copy of somebody else's row gives no line.
+- **The limits:** a discussion holds at most 20 lines from replies, and one person at most five of a discussion's lines, the newest. The table in the README shows at most two lines from one person's posts. A later copy of somebody else's row gives no line, and an opening post whose rows are all such copies gives none at all. To paste somebody's row for comparison, put `> ` in front of each of its lines.
 - **Corrections:** edit your post and the table follows the next time the benchmark sync runs. A reply that a maintainer hides disappears on that run too.
 
 On Windows N1X rows, `vram_gib` is the GPU's share, `ram_gib` is the memory left to Windows, and the two add up to about the installed memory. `emerald_version` is the Emerald release, `engine_version` the Basalt version it is built on. `h2d_gbps` is a pinned memory-to-memory copy inside LPDDR5X, not a PCIe link rate. Rows from 1.2.0 hold the sum in both memory fields and name no Emerald release: with 1.2.0, fill in the hardware and build fields of the form.

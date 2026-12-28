@@ -383,6 +383,18 @@ class CopiedRows(unittest.TestCase):
                 self.assertIn("[@bob]", "\n".join(table))
                 self.assertNotIn("[@mallory]", "\n".join(table))
 
+    def test_a_post_left_out_for_its_copies_is_named_and_a_quoted_row_is_no_copy(self) -> None:
+        row = fenced(community_row(decode_conv_tps=171.0))
+        bob = discussion(row, number=6, author={"login": "bob"}, createdAt="2026-12-14T12:00:00Z")
+        quoted = "".join(f"> {line}\n" for line in row.splitlines())
+        for name, pasted, lines in (("as it is", row, 0), ("quoted", quoted, 1)):
+            with self.subTest(name):
+                alice = discussion(FORM + "For comparison, the row from #6:\n\n" + pasted, number=99, createdAt="2026-12-20T00:00:00Z")
+                _, table, _, err = sync([alice, bob])
+                self.assertEqual("\n".join(table).count("[@alice]"), lines)
+                self.assertEqual("discussion #99" in err and "copy" in err, lines == 0, err)
+                self.assertNotIn("discussion #6", err)
+
     def test_a_copy_in_another_discussion_gets_no_line(self) -> None:
         # Bob posts an honest row in discussion #6 (both opening-post and reply variants); Mallory copies it into discussion #99
         # either as an opening post or as a reply. Global held_since blocks both cross-discussion spoofs.
