@@ -24,6 +24,11 @@ void resample_x_avx2(const uint8_t* src, uint8_t* dst, int iw, int ih, int ow, c
 void resample_y_avx2(const uint8_t* src, uint8_t* dst, int iw, int oh, const Taps& t);
 void resample_y_row_ring_avx2(const uint8_t* ring, int ring_cap, int start_slot, int cnt,
                               const int32_t* k, uint8_t* dst_row, size_t row_bytes);
+#elif defined(BASALT_ARCH_ARM64)
+void resample_x_neon(const uint8_t* src, uint8_t* dst, int iw, int ih, int ow, const Taps& t);
+void resample_y_neon(const uint8_t* src, uint8_t* dst, int iw, int oh, const Taps& t);
+void resample_y_row_ring_neon(const uint8_t* ring, int ring_cap, int start_slot, int cnt,
+                              const int32_t* k, uint8_t* dst_row, size_t row_bytes);
 #endif
 
 }  // namespace basalt::vision::detail
