@@ -946,6 +946,7 @@ Scenario "small-ones" {
 . (Join-Path $PSScriptRoot "scenarios-control.ps1")
 . (Join-Path $PSScriptRoot "scenarios-old.ps1")
 . (Join-Path $PSScriptRoot "scenarios-refused.ps1")
+. (Join-Path $PSScriptRoot "scenarios-fixes.ps1")
 
 # ------------------------------------------------------------------ run
 $script:reqLog = Join-Path $logs "requests.log"
