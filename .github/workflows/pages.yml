@@ -38,10 +38,15 @@ jobs:
 
       # A gap, @@SHA256-OF-<version>@@ or [[what is missing]], is filled in when the archive is final. Until then the old site stays.
       # Pages only: pictures and fonts can hold the bytes @@, and a script has [[ in its code.
-      # A gap counts in any shape, also over two lines or without its end. Code goes through: a@@b, and [[ before a list of numbers or strings.
+      # A gap counts in any shape, also over two lines or without its end. Code goes through: a@@b, the "@@ -1 +1 @@" of a diff, and [[ before
+      # a list of numbers and strings. A search that fails (exit 2) has not shown that there is no gap.
       - name: No page has a gap
         run: |
-          ! grep -rnE --include="*.html" '@@[A-Z]|@@[a-z0-9._-]+@@|\[\[[[:space:]]*([^][:space:]0-9"'\''[-]|$|[0-9][0-9.,]*[[:space:]]*[A-Za-z%])' site
+          item='("[^"]*"|'\''[^'\'']*'\''|-?[0-9]+(\.[0-9]+)?|true|false|null)'
+          list="\[|\]|$item(\s*,\s*$item)*\s*(\]|,\s*([\[{]|\$))"
+          found=0
+          LC_ALL=C.UTF-8 grep -rnP --include="*.html" "@@[A-Z]|(?<![A-Za-z0-9])@@\w|@@[ \t]*[\w.-]+([ \t]+[\w.-]+)*[ \t]*@@|\[\[(?!\s*($list))" site || found=$?
+          test "$found" = 1
 
       - name: Set up Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d   # v6.0.0

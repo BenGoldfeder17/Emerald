@@ -248,15 +248,21 @@ def test_the_site_cannot_go_out_with_a_gap(tmp_path):
     page = tmp_path / "site/install/index.html"
     whole = page.read_text(encoding="utf-8")
     # Ordinary syntax like a@@b or [[1], [2]] is not a placeholder and must not block publishing.
-    for code in ("a@@b", "@@ -1,2 +1,3 @@", "[[1], [2]]", '[["a", "b"], ["c"]]', "[['x']]", "[[-1.5, 2], [3]]", "[[ 1, 2 ]]", "[[]]", "[[[0]]]"):
+    for code in ("a@@b", "@@ -1,2 +1,3 @@", "[[1], [2]]", '[["a", "b"], ["c"]]', "[['x']]", "[[-1.5, 2], [3]]", "[[ 1, 2 ]]", "[[]]", "[[[0]]]",
+                 '[["a", 1]]', "[[1, null], [true, 2]]", "[[1,\n2]]", '[["a", [1, 2]]]', "@@ -1 +1 @@ def f():", "@@ -1,2 +1,3 @@ class A:"):
         page.write_text(whole.replace("</main>", f"<p><code>{code}</code></p></main>"), encoding="utf-8")
         assert run().returncode == 0, f"non-placeholder syntax blocked publishing: {code}"
     # a gap may run over two lines, hold brackets of its own or have lost its end
     for gap in (SUM_GAP, "[[result: ...]]", "[[what is\nmissing]]", "[[\nthe figure]]", "[[result: [n] of 65]]", "[[65 of 65]]", "[[...]]",
-                "@@SHA256-OF-1.3.2", "@@sha256@@"):
+                "@@SHA256-OF-1.3.2", "@@sha256@@", "@@1.3.2-SHA256@@", "@@1.3.2 SHA256@@", "@@ SHA256 @@", "@@sha256-of-1.3.2",
+                "@@sha256 of 1.3.2@@", "@@_SHA_@@", "v@@version@@", '[["quoted" figure is missing]]', "[['quoted' figure is missing]]",
+                "[[-- missing --]]", "[[- 5 % ?]]", "[[1.3.2: speed]]", "[[1.3.2]]", "[[3?]]", "[[7,110 tok/s]]", "[[65, the figure]]"):
         page.write_text(whole.replace("</main>", f"<p>{gap}</p></main>"), encoding="utf-8")
         assert gap in page.read_text(encoding="utf-8")
         assert run().returncode != 0, f"the site goes out with {gap}"
+    # a search that fails has found nothing, which is not the same as no gap
+    shutil.rmtree(tmp_path / "site")
+    assert run().returncode != 0, "the site goes out though it could not be searched"
 
 
 # What the update texts tell people to do, each tried as written (installer runs with stand-ins): the words that have to stand in both
