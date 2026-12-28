@@ -411,16 +411,22 @@ public static class EmeraldFile {
     }
 }
 "@
-function Initialize-FileCode { if (-not ("EmeraldFile" -as [type])) { Add-Type -TypeDefinition $script:FileCode } }
+# $script:FileClass: the class, under another name when an older installer has left an EmeraldFile without the newest method in this window.
+function Initialize-FileCode {
+    foreach ($n in "EmeraldFile", "EmeraldFile2", "EmeraldFile3") {
+        if (-not ($n -as [type])) { Add-Type -TypeDefinition $script:FileCode.Replace("class EmeraldFile ", "class $n ") }
+        $script:FileClass = $n -as [type]; if ($script:FileClass.GetMethod("FinalPath")) { return }
+    }
+}
 # Which file a path names (volume serial + file ID), the same for hard links and behind linked folders; "" when unavailable.
-function Get-FileId([string]$Path) { try { Initialize-FileCode; return [EmeraldFile]::Id($Path) } catch { return "" } }
+function Get-FileId([string]$Path) { try { Initialize-FileCode; return $script:FileClass::Id($Path) } catch { return "" } }
 
 function Format-GB([double]$Bytes) { return ("{0:N1} GB" -f ($Bytes / 1GB)) }
 # Volume mount point root of a path (handles letterless volume mounts as well as drive letters).
 function Get-VolumeRoot([string]$Path) {
     try {
         $full = [IO.Path]::GetFullPath($Path)
-        try { Initialize-FileCode; $v = [EmeraldFile]::VolumeRoot($full); if ($v) { return $v } } catch { }
+        try { Initialize-FileCode; $v = $script:FileClass::VolumeRoot($full); if ($v) { return $v } } catch { }
         return [IO.Path]::GetPathRoot($full)
     } catch { return "" }
 }
@@ -435,7 +441,7 @@ function Get-FreeBytes([string]$Path) {
             $probe = $up
         }
         if ($probe) {
-            try { Initialize-FileCode; return [EmeraldFile]::FreeBytes($probe) } catch { }
+            try { Initialize-FileCode; return $script:FileClass::FreeBytes($probe) } catch { }
         }
         return [int64](New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($full))).AvailableFreeSpace
     } catch { return $null }

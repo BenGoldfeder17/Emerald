@@ -17,7 +17,7 @@ $script:helperSpare = [int64](64MB)                              # undo\ and the
 
 # Whether a pack may be used by another folder as well. When Windows does not tell, it counts as shared.
 function Test-SharedPack([string]$Path) {
-    try { Initialize-FileCode; return ([EmeraldFile]::Links($Path) -ne 1) } catch { return $true }
+    try { Initialize-FileCode; return ($script:FileClass::Links($Path) -ne 1) } catch { return $true }
 }
 # Who uses the pack, in words, or "". The engine lets others write to a pack it has open, so Windows would not refuse it: asked are
 # every Emerald server that runs, of this folder or another, because one whose model is unloaded after a pause has the pack closed
@@ -363,7 +363,7 @@ function Add-HelperNow($Model, [string]$Dest) {
     $got = Get-GoodPackHash $into $m
     if ($got -ne $h.Packs[0].Hash) { throw "the pack with it is not the expected one, so it was not used" }
     if ($shared) {
-        for ($i = 0; ; $i++) { try { [EmeraldFile]::Replace($copy, $Dest); break } catch { if ($i -ge 10) { throw "the finished copy could not take the pack's place ($($_.Exception.GetBaseException().Message)). Stop Emerald first" }; Start-Sleep -Milliseconds 500 } }
+        for ($i = 0; ; $i++) { try { $script:FileClass::Replace($copy, $Dest); break } catch { if ($i -ge 10) { throw "the finished copy could not take the pack's place ($($_.Exception.GetBaseException().Message)). Stop Emerald first" }; Start-Sleep -Milliseconds 500 } }
     }
     Save-VerifiedStamp $Dest $got
     Say-Ok "$($m.Alias) has its helper model now; the pack's SHA-256 is the pinned one ($got)"

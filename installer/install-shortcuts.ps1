@@ -88,7 +88,7 @@ function Test-SameFile([string]$A, [string]$B) {
     if ($idA -and $idB) { return ($idA -ceq $idB) }
     # Not known: a drive without file numbers (some network drives), or a computer that refuses the class. Then they are one file only
     # when that is sure: their names lead to one place, or fsutil has the same number for both, and it is one.
-    try { Initialize-FileCode; $to = [EmeraldFile]::FinalPath($A); if ($to -and $to -ieq [EmeraldFile]::FinalPath($B)) { return $true } } catch { }
+    try { Initialize-FileCode; $to = $script:FileClass::FinalPath($A); if ($to -and $to -ieq $script:FileClass::FinalPath($B)) { return $true } } catch { }
     $ia = Get-Item -LiteralPath $A -Force; $ib = Get-Item -LiteralPath $B -Force
     if ($ia.CreationTimeUtc -ne $ib.CreationTimeUtc -or $ia.Length -ne $ib.Length) { return $false }
     $id1 = "$(& fsutil.exe file queryFileID $A 2>$null)"; if ($LASTEXITCODE -ne 0 -or -not $id1) { return $false }

@@ -328,11 +328,12 @@ function Get-VenvKind([string]$Python) {
     $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     try { return "$(& $Python -I -c 'import sysconfig; print(sysconfig.get_platform(), sysconfig.get_python_version())' 2>$null)".Trim() } catch { return "" } finally { $ErrorActionPreference = $old }
 }
-# Creates a hard link directly through kernel32 so [ ] and backticks in either path are never treated as patterns.
+# Creates a hard link directly through kernel32 so [ ] and backticks in either path are never treated as patterns. Throws Windows' own
+# sentence when it refuses, without PowerShell's words around it: install.ps1 prints it.
 function New-HardLink([string]$Path, [string]$Target) {
     $ok = $false
     try { Initialize-FileCode; $ok = $true } catch { }
-    if ($ok) { [EmeraldFile]::HardLink($Path, $Target); return }
+    if ($ok) { try { $script:FileClass::HardLink($Path, $Target) } catch { throw $_.Exception.GetBaseException().Message }; return }
     New-Item -ItemType HardLink -Path $Path -Target ([Management.Automation.WildcardPattern]::Escape($Target.Replace('`', '``'))) | Out-Null
 }
 function Test-Running([string]$Exe) { try { [IO.File]::Open($Exe, "Open", "ReadWrite", "None").Close(); return $false } catch { return $true } }
