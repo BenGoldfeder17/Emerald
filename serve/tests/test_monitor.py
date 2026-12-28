@@ -169,17 +169,26 @@ class MonitorTest(unittest.TestCase):
             "city": {"type": "string", "description": "Where\nto look"}, "days": {"type": "integer"}}}
         rec = mon.begin("/v1/chat/completions", {"model": "test-model", "messages": [], "tools": [
             {"type": "function", "function": {"name": "get_weather", "description": "Weather.\nSecond line.", "parameters": schema}},
-            {"name": "search", "description": "x" * 1000, "input_schema": {"type": "object", "properties": {}}}]})
+            {"name": "search", "description": "x" * 1000, "input_schema": {"type": "object", "properties": {}}},
+            {"name": "mcp_read", "description": "Read a file", "inputSchema": {
+                "type": "object", "required": ["path"], "properties": {
+                    "path": {"type": "string", "description": "Target path"}}}},
+            {"type": "function", "function": {"name": "mcp_write", "inputSchema": {
+                "type": "object", "properties": {"body": {"type": "string"}}}}}]})
         mon.finish()
-        weather, search = rec["tools"]
+        weather, search, mcp_read, mcp_write = rec["tools"]
         self.assertEqual(weather["name"], "get_weather")
         self.assertEqual(weather["description"], "Weather. Second line.")
         self.assertEqual(weather["params"], [
             {"name": "city", "type": "string", "required": True, "description": "Where to look"},
             {"name": "days", "type": "integer", "required": False, "description": ""}])
         self.assertLess(len(search["description"]), 300)
+        self.assertEqual(mcp_read["params"], [
+            {"name": "path", "type": "string", "required": True, "description": "Target path"}])
+        self.assertEqual(mcp_write["params"], [
+            {"name": "body", "type": "string", "required": False, "description": ""}])
         self.assertNotIn("tools", mon.snapshot()["requests"][0])
-        self.assertEqual(len(mon.snapshot(rec["id"])["tools"]), 2)
+        self.assertEqual(len(mon.snapshot(rec["id"])["tools"]), 4)
 
     def test_gather_merges_every_model_newest_first(self):
         a, b = _monitor(), _monitor()

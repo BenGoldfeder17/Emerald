@@ -833,6 +833,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         family = unimplemented_family(path)   # a family with no route here is not an unknown URL
                         if family is not None:
                             self._unsupported(family)
+                        elif path.startswith("/v1/messages"):
+                            self._json(404, {"error": {"type": "not_found_error", "message": f"Invalid URL (POST {path})"}})
                         elif path.startswith("/v1/"):         # OpenAI's own shape, which clients parse
                             self._json(404, {"error": {"type": "invalid_request_error", "param": None,
                                                        "code": "unknown_url", "message": f"Invalid URL (POST {path})"}})

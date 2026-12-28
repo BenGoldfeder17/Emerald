@@ -756,7 +756,9 @@ def _docx(root) -> str:
                 found.append("".join(out))
             elif child.tag == f"{_W}tbl":
                 rows = [[" ".join(lines(cell, True)).strip() for cell in inside(row, f"{_W}tc")] for row in inside(child, f"{_W}tr")]
-                found += ["; ".join(" ".join(row) for row in rows)] if in_cell else [" | ".join(row) for row in rows]
+                rows = [row for row in rows if any(row)]
+                if rows:
+                    found += ["; ".join(" ".join(c for c in row if c) for row in rows)] if in_cell else [" | ".join(row) for row in rows]
             elif child.tag in around:
                 found += lines(child, in_cell)
         return found
@@ -786,8 +788,9 @@ def _sheet(root, shared: list[str], room: list[int], dates: list, date1904: bool
         for c in row.findall(f"{_S}c"):
             at = max(at + 1, _column(c.get("r")))
             kind, v = c.get("t"), c.find(f"{_S}v")
-            if kind == "s" and v is not None and (v.text or "").isdigit() and int(v.text) < len(shared):
-                cell = shared[int(v.text)]
+            raw_idx = v.text or "" if v is not None else ""
+            if kind == "s" and raw_idx.isascii() and raw_idx.isdigit() and len(raw_idx) < 10 and int(raw_idx) < len(shared):
+                cell = shared[int(raw_idx)]
             elif kind == "inlineStr":
                 cell = "".join(map(_cell_string, c.findall(f"{_S}is")))
             elif kind == "b" and v is not None:

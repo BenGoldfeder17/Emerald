@@ -45,7 +45,7 @@ html[dir="rtl"] #chat { right: auto; left: 0; border-left: 0; border-right: 1px 
 html[dir="rtl"] #chat.open { transform: none; }
 html[dir="rtl"] #chat .x, html[dir="rtl"] .bnp .xb { margin-right: 0; margin-left: -6px; }
 html[dir="rtl"] #chat .x.nw { margin-right: 0; margin-left: -8px; }
-html[dir="rtl"] #chat .pk .pp { left: auto; right: -12px; }
+html[dir="rtl"] #chat .pk .pp { left: auto; right: 12px; }
 html[dir="rtl"] #chat .buddy { right: auto; left: 12px; }
 html[dir="rtl"] #chat .bb ul, html[dir="rtl"] #chat .bb ol { padding-left: 0; padding-right: 20px; }
 html[dir="rtl"] #chat .bb th, html[dir="rtl"] #chat .bb td { text-align: right; }
@@ -66,4 +66,4 @@ html[dir="rtl"] #chat .cfs { padding: 0 0 0 4px; }
 /* the config file reads left to right, its bar and its problems right to left */
 html[dir="rtl"] #p-cfg .cec { direction: ltr; }
 html[dir="rtl"] #p-cfg .cl span { unicode-bidi: normal; text-align: left; }
-@media (max-width: 760px) { html[dir="rtl"] .pp, html[dir="rtl"] .pp.r { left: 12px; right: 12px; } }
+@media (max-width: 760px) { html[dir="rtl"] .pp, html[dir="rtl"] .pp.r, html[dir="rtl"] #chat .pk .pp { left: 12px; right: 12px; } }

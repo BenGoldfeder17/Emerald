@@ -143,12 +143,25 @@ class Qwen4Parser(frontend.OutputParser):
         out = self._feed_thinking(delta, final) if self.state == "reasoning" else super().feed(delta, final=final)
         return [_event_text(e) for e in out]
 
+    def _orphan_in_code(self) -> bool:
+        """Whether a held orphan in self.buf sits inside code once its leading line break finishes self.line."""
+        snap = self._snap()
+        try:
+            if self.buf.startswith("\r\n"):
+                self._track("\r\n")
+            elif self.buf.startswith("\n"):
+                self._track("\n")
+            return self._in_code()
+        finally:
+            self._restore(snap)
+
     def finish(self, capped: bool = False) -> list[frontend.Event]:
         self.capped = capped        # what would have followed a held call is unknown
-        if self.schemas and not self._in_code() and not self.think_open:
+        if self.schemas and not self.think_open:
             if self.state == "content" and self.buf.rstrip("\r\n") in self._orphans:
-                self.buf = ""
-            elif self.state == "call" and not self.buf.strip() and self.scall is None:
+                if not self._orphan_in_code():
+                    self.buf = ""
+            elif self.state == "call" and not self.buf.strip() and self.scall is None and not self._in_code():
                 self.state, self.buf = "content", ""
         return [_event_text(e) for e in super().finish(capped)]
 

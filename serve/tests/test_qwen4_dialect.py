@@ -127,8 +127,12 @@ class ParserTest(unittest.TestCase):
         for cuts in ((), tuple(range(1, 55))):
             for end in (tail, tail + "\n", "<tool_call>"):
                 self.assertEqual(split(events("Story." + end, False, tools, cuts)), ("", "Story.", []))
-            for text in ("Example:" + tail + "\nMore", "Example:\n```" + tail):
+            for text in ("Example:" + tail + "\nMore", "Example:\n```" + tail, "Example:\n~~~" + tail,
+                         "Example:\n~~~xml" + tail, "~~~\n</parameter>\n</function>\n</tool_call>"):
                 self.assertEqual(split(events(text, False, tools, cuts)), ("", text, []))
+            # An orphan after a closed fence is outside code and is stripped.
+            self.assertEqual(split(events("Example:\n~~~\nx\n~~~" + tail, False, tools, cuts)),
+                             ("", "Example:\n~~~\nx\n~~~", []))
         parser = Qwen4().parser(False, tools)
         self.assertEqual(split(parser.feed("Literal" + tail) + parser.finish())[1], "Literal" + tail)
 
@@ -138,7 +142,8 @@ class ParserTest(unittest.TestCase):
         for cuts in ((), tuple(range(1, 100))):
             reply = "Thought</think>Story." + tail + "\r\n"
             self.assertEqual(split(events(reply, True, tools, cuts)), ("Thought", "Story.", []))
-            for text in ("Example:" + tail + "\r\nMore", "Example:\r\n```" + tail):
+            for text in ("Example:" + tail + "\r\nMore", "Example:\r\n```" + tail, "Example:\r\n~~~" + tail,
+                         "Example:\r\n~~~xml" + tail):
                 self.assertEqual(split(events(text, False, tools, cuts)), ("", text, []))
         parser = Qwen4().parser(False, tools)
         self.assertEqual(split(parser.feed("Literal" + tail) + parser.finish())[1], "Literal" + tail)

@@ -694,21 +694,29 @@ class Router(RouterTurns, RouterStatus):
 
     def clear_cache(self) -> dict:
         """POST /v1/cache/clear: every loaded model's engine empties its conversation cache. The totals are over the
-        models that did; `models` has each one's figures, "queued" while it is still busy, or why it did not."""
+        models that did; `models` has each one's figures, "queued" while it is still busy, or why it did not. Raises
+        EngineDied / ValueError when every model failed."""
         # During a swap the status routes show the incoming model, which may not be loaded yet.
         others = self.loaded_models()
         active = others.pop() if others else self.shown()
         replicas = [r for svc in (active, *others) for r in self.replicas_for(svc)]
         def clear(r):
             try:
-                return {"model": r.model, "status": "ok", **r.clear_cache()}
+                return {"model": r.model, "status": "ok", **r.clear_cache()}, None
             except (ValueError, EngineDied) as e:
-                if r is active and not others:
+                if len(replicas) == 1:
                     raise
-                return {"model": r.model, "status": "error", "error": short(e)}
+                return {"model": r.model, "status": "error", "error": short(e)}, e
 
         with ThreadPoolExecutor(len(replicas)) as pool:         # at once: each may take 10 s to say that it is busy
-            rows = list(pool.map(clear, replicas))
+            results = list(pool.map(clear, replicas))
+        rows = [row for row, _ in results]
+        if all(row["status"] == "error" for row in rows):
+            errors = [err for _, err in results if err is not None]
+            message = "; ".join(f"{r['model']}: {r['error']}" for r in rows)
+            if any(isinstance(err, EngineDied) for err in errors):
+                raise EngineDied(message)
+            raise ValueError(message)
         totals = {k: sum(int(x.get(k) or 0) for x in rows) for k in ("conversations", "ram_mib", "disk_conversations", "disk_mib")}
         return {"status": "queued" if any(x["status"] == "queued" for x in rows) else "ok", **totals, "models": rows}
 

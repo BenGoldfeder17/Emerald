@@ -80,12 +80,22 @@ class MessagesErrors(unittest.TestCase):
                 anthropic_form(self, text, kind)
 
     def test_addresses_that_answer_nothing(self):
-        status, text = self.post(MESSAGES + "/nothing", {"model": "m"})
-        self.assertEqual(status, 404, text)
-        anthropic_form(self, text)
+        for method in ("POST", "GET"):
+            with self.subTest(method=method):
+                status, text = self.post(MESSAGES + "/nothing", {"model": "m"} if method == "POST" else b"", method=method)
+                self.assertEqual(status, 404, text)
+                err = anthropic_form(self, text, "not_found_error")
+                self.assertNotIn("param", err)
+                self.assertNotIn("code", err)
         status, text = self.post(MESSAGES, b"", method="GET")
         self.assertEqual(status, 405, text)
-        anthropic_form(self, text)
+        anthropic_form(self, text, "invalid_request_error")
+
+    def test_request_too_large_reports_request_too_large(self):
+        with mock.patch.object(self.server.svc, "max_payload", 32):
+            status, text = self.post(MESSAGES, {"model": "m", "messages": [{"role": "user", "content": "x" * 100}]})
+        self.assertEqual(status, 413, text)
+        anthropic_form(self, text, "request_too_large")
 
     def test_the_engine_fails(self):
         for error, code in ((EngineError("cuda went wrong"), 500), (EngineDied("the engine ended"), 503)):
@@ -96,7 +106,7 @@ class MessagesErrors(unittest.TestCase):
                         text = text.split("event: error\ndata: ")[1].split("\n")[0]
                     else:
                         self.assertEqual(status, code, text)
-                    anthropic_form(self, text)
+                    anthropic_form(self, text, "api_error")
 
     def test_the_other_apis_keep_their_form(self):
         for path in (CHAT, RESPONSES):
@@ -142,6 +152,8 @@ class FullDisk(ImageServer):
         for part in ("bob", "AppData", "basalt-vision", "Errno"):
             self.assertNotIn(part, text)
         self.assertEqual(body.get("type") == "error", path.startswith(MESSAGES), text)
+        if path.startswith(MESSAGES):
+            self.assertEqual(body["error"]["type"], "api_error", text)
 
     def test_every_api_answers_507_in_plain_words(self):
         self.vision.__class__ = FullVision
@@ -182,6 +194,76 @@ class FullDisk(ImageServer):
                     with mock.patch.object(pathlib.Path, "write_bytes", write_bytes), self.assertRaises(OSError):
                         encode()
                     self.assertEqual([p.name for p in v.dir.iterdir() if p.suffix in (".img", ".vid", ".part")], [])
+
+    def test_partial_part_files_are_unlinked_on_encode_errors_and_replace_failure(self):
+        errors = (
+            ("DiskFull", media_file.DiskFull(media_file.DISK_FULL)),
+            ("EngineDied", EngineDied("the engine ended")),
+            ("ValueError", ValueError("the encoder timed out")),
+        )
+        # Video encoding on both Vision and EngineVision, and image encoding on Vision.
+        for cls, init_args in ((Vision, ({"vision_bin": "basalt-vision", "model": "m.basalt"}, {"start": False})),
+                               (EngineVision, ({}, {}))):
+            v = cls(*init_args[0:1], **init_args[1])
+            self.addCleanup(v.close)
+            targets = [("video", "_encv", lambda data: v._encode_video(data, {}, []))]
+            if cls is Vision:
+                targets.append(("image", "_enc", lambda data: v._encode_one(data, [])))
+            for kind, method, run in targets:
+                for idx, (label, exc) in enumerate(errors):
+                    with self.subTest(cls=cls.__name__, kind=kind, error=label):
+                        def fail_after_writing(src, part, *_, err=exc):
+                            part.write_bytes(b"half-written")
+                            raise err
+
+                        with mock.patch.object(v, method, side_effect=fail_after_writing), self.assertRaises(type(exc)):
+                            run(f"{kind}-{label}-{idx}".encode())
+                        self.assertEqual([p.name for p in v.dir.iterdir() if p.suffix in (".img", ".vid", ".part")], [])
+
+                # Sidecar _readline timeout -> ValueError (RuntimeError inside _enc/_encv)
+                if cls is Vision:
+                    with self.subTest(cls=cls.__name__, kind=kind, error="timeout"):
+                        v.proc = mock.MagicMock()
+                        orig = getattr(v, method)
+
+                        def write_then_call(src, part, *args, _orig=orig):
+                            part.write_bytes(b"partial-before-timeout")
+                            return _orig(src, part, *args)
+
+                        with mock.patch.object(v, method, side_effect=write_then_call), \
+                                mock.patch.object(v, "_readline", side_effect=RuntimeError("the encoder timed out")), \
+                                self.assertRaises(ValueError):
+                            run(f"{kind}-timeout".encode())
+                        self.assertEqual([p.name for p in v.dir.iterdir() if p.suffix in (".img", ".vid", ".part")], [])
+
+                # os.replace failure after encoder succeeds and writes .part
+                with self.subTest(cls=cls.__name__, kind=kind, error="replace"):
+                    ok_line = "OK 1 2 2 10 0.5" if kind == "video" else "OK 4 2 2 10"
+
+                    def succeed_writing(src, part, *_):
+                        part.write_bytes(b"encoded-bytes")
+                        return ok_line
+
+                    with mock.patch.object(v, method, side_effect=succeed_writing), \
+                            mock.patch("serve.engine.vision.os.replace", side_effect=OSError(errno.ENOSPC, "disk full")), \
+                            self.assertRaises(OSError):
+                        run(f"{kind}-replace".encode())
+                    self.assertEqual([p.name for p in v.dir.iterdir() if p.suffix in (".img", ".vid", ".part")], [])
+
+
+class DiskFullRecognition(unittest.TestCase):
+    def test_recognizes_quota_and_windows_disk_full_errors(self):
+        self.assertTrue(media_file.disk_full(media_file.DiskFull("full")))
+        self.assertTrue(media_file.disk_full(OSError(errno.ENOSPC, "no space")))
+        if hasattr(errno, "EDQUOT"):
+            self.assertTrue(media_file.disk_full(OSError(errno.EDQUOT, "quota exceeded")))
+        for code in (39, 112, 1295):
+            e = OSError("disk full")
+            e.winerror = code
+            self.assertTrue(media_file.disk_full(e), code)
+        other = OSError(errno.ENOENT, "missing")
+        other.winerror = 2
+        self.assertFalse(media_file.disk_full(other))
 
 
 class EncoderRefusals(unittest.TestCase):

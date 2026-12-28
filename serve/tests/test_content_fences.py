@@ -87,6 +87,70 @@ class VisibleAnswer(unittest.TestCase):
         evs = p.feed("```\n" + RM + "\n```") + p.finish()
         self.assertEqual(calls(evs), [])
 
+    def test_crlf_inline_code_and_trim_newlines_streaming_invariance(self):
+        # CRLF multi-line inline code must still quote <tool_call> across all chunk widths
+        for body in ("Use `x`, then `\r\n" + RM + "\r\n`",
+                     "Look at this `\r\n" + RM + "\r\n",
+                     "Format:\r\n```xml\r\n" + RM + "\r\n```\r\nDone."):
+            with self.subTest(quoted=body[:24]):
+                got, text = self.run_all("ok</think>\r\n\r\n" + body)
+                self.assertEqual(got, ())
+                self.assertEqual(text, body)
+        # CRLF before/after </think> and before calls must agree across whole and 1-char streaming
+        for text, want_content in (("ok</think>\r\n" + CALL, ""),
+                                   ("ok</think>\r\n\r\n" + CALL, ""),
+                                   ("ok</think>\r\nHello.\r\n" + CALL, "Hello."),
+                                   ("ok</think>\r\n\r\nHello.\r\n\r\n" + CALL, "Hello."),
+                                   ("ok</think>\r\n" + CALL + "\r\n\r\n" + CALL, "")):
+            with self.subTest(call=text[:24]):
+                got, content = self.run_all(text)
+                self.assertEqual(content, want_content)
+                self.assertEqual(got, ("write",) * text.count("<tool_call>"))
+        # Without thinking, leading CRLF before a call is invariant across chunk widths too
+        res = set()
+        for width in WIDTHS:
+            for st in (True, False):
+                p = OutputParser(thinking=False, tools=SCHEMA, stream_tools=st)
+                evs = [e for i in range(0, len("\r\n" + CALL), width or 1) for e in p.feed(("\r\n" + CALL)[i:i + (width or 1)])]
+                evs += p.finish()
+                res.add((tuple(calls(evs)), "".join(e.text for e in evs if e.kind == "content")))
+        self.assertEqual(res, {(("write",), "")})
+
+    def test_commonmark_fence_indentation_and_backtick_info_strings(self):
+        # 4-space-indented or tab-indented fence lines do NOT open a fence (CommonMark §4.5)
+        for body in ("Example:\n\n    ```python\n    x = 1\n    ```\n\n" + CALL,
+                     "Example:\n\n    ```\n    x = 1\n    ```\n" + CALL,
+                     "Example:\n\n    ```\n" + CALL,
+                     "Example:\n\n    ~~~python\n    x = 1\n\n" + CALL,
+                     "Example:\n\n\t```python\n\tx = 1\n" + CALL,
+                     "Note:\n    ```python\nx = 1\n" + CALL):
+            with self.subTest(indented=body[:32]):
+                self.assertEqual(self.run_all(self.HEAD + body)[0], ("write",))
+        # 0-3 leading spaces DO open and close fences
+        for pad in ("", " ", "  ", "   "):
+            body = f"Example:\n{pad}```xml\n{RM}\n{pad}```\n{CALL}"
+            with self.subTest(pad=len(pad)):
+                got, text = self.run_all(self.HEAD + body)
+                self.assertEqual(got, ("write",))
+                self.assertIn(RM, text)
+        # 4-space-indented closing fence inside an open fence does NOT close it
+        body = "```\n    ```\n" + RM + "\n```\n" + CALL
+        got, text = self.run_all(self.HEAD + body)
+        self.assertEqual(got, ("write",))
+        self.assertIn(RM, text)
+        # Backtick fence opening whose info string contains a backtick is rejected (CommonMark §4.5)
+        for body in ("```code`\n" + CALL,
+                     "```code```\n" + CALL,
+                     "```a `b` c\n" + CALL,
+                     "  ```foo`bar\n" + CALL):
+            with self.subTest(info=body[:16]):
+                self.assertEqual(self.run_all(self.HEAD + body)[0], ("write",))
+        # Tilde fence info strings MAY contain backticks (CommonMark §4.5)
+        tilde_bt = "~~~`xml`\n" + RM + "\n~~~\n" + CALL
+        got, text = self.run_all(self.HEAD + tilde_bt)
+        self.assertEqual(got, ("write",))
+        self.assertIn(RM, text)
+
 
 class CallsAfterACall(unittest.TestCase):
     """The parser drops the line breaks before a call, and that line has ended all the same: what it closed or left open

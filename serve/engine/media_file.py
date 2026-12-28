@@ -22,9 +22,15 @@ MEDIA_NEEDED = "media rows needed "             # the engine's refusal of a requ
 MEDIA_READ_MAX = 4096                           # pictures and videos the engine has read, remembered by key
 
 
+_DISK_FULL_ERRNO = frozenset(x for x in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if x is not None)
+_DISK_FULL_WINERROR = frozenset((39, 112, 1295))  # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL, ERROR_DISK_QUOTA_EXCEEDED
+
+
 def disk_full(e: BaseException) -> bool:
-    """A write that failed for lack of room (Windows: ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL)."""
-    return isinstance(e, DiskFull) or isinstance(e, OSError) and (e.errno == errno.ENOSPC or getattr(e, "winerror", None) in (39, 112))
+    """A write that failed for lack of room (ENOSPC, EDQUOT; Windows: 39, 112, 1295)."""
+    return (isinstance(e, DiskFull)
+            or isinstance(e, OSError) and (e.errno in _DISK_FULL_ERRNO
+                                           or getattr(e, "winerror", None) in _DISK_FULL_WINERROR))
 
 
 def encoder_refusal(what: str, reason: str) -> Exception:

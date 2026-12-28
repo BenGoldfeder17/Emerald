@@ -625,7 +625,8 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   async function getJson(url, signal, body) {
     const r = await fetch(url, body ? { method: "POST", signal, headers: { "Content-Type": "application/json", ...auth() }, body: JSON.stringify(body) } : { headers: auth(), signal });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error((j.error || {}).message || `HTTP ${r.status}`), { http: true, body: j });
+    const err = (j && j.error) || {};
+    if (!r.ok) throw Object.assign(new Error(err.code === "edit-refused" ? t("cfg.refused") : err.message || `HTTP ${r.status}`), { http: true, body: j });
     return j;
   }
   const setCard = (m, c) => { m.card = { ...m.card, changed: false, error: "", ...c }; save(); draw(); };
