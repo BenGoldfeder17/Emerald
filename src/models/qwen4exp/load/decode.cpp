@@ -266,6 +266,41 @@ int decode(Context& context) {
         }
         const double pool_ms0 = drive.cpu_ms;
         const int64_t misses0 = drive.d.multi_misses, entries0 = drive.d.multi_entries;
+        if (p < n_prompt - 1) {
+            const Clock::time_point tp0 = Clock::now();
+            const int64_t serial_n = n_prompt - 1 - p;
+            for (; p < n_prompt - 1; ++p) {
+                int32_t pt = (int32_t) o.tokens[(size_t) p];
+                int32_t pv_out = 0;
+                drive.d.layers = 0;
+                drive.d.experts = 0;
+                drive.d.failed = false;
+                apply_pending(true);
+                if (!ver.run(1, &pt, p, &drive_pool_multi, &drive, &pv_out, err)) {
+                    return fatal_start_error(err);
+                }
+                if (drive.d.failed) {
+                    basalt::log::error("basalt generate", "the expert pool failed at layer %lld expert %lld: %s",
+                                       (long long) drive.d.fail_layer, (long long) drive.d.fail_expert,
+                                       drive.d.fail ? drive.d.fail : "(no message)");
+                    return 1;
+                }
+                if (!ver.commit(1, err)) {
+                    return fatal_start_error(err);
+                }
+                if (use_mtp) {
+                    const int32_t nxt = (int32_t) o.tokens[(size_t) (p + 1)];
+                    if (!mtp.prefill(ver.final_R_all(), &nxt, 1, p, err)) {
+                        return fatal_start_error(err);
+                    }
+                }
+            }
+            const double serial_ms = std::chrono::duration<double, std::milli>(Clock::now() - tp0).count();
+            prefill_ms += serial_ms;
+            x = (int32_t) o.tokens[(size_t) p];
+            basalt::log::info("basalt generate", "serial prompt %lld tokens through verify(T=1), %.1f ms",
+                              (long long) serial_n, serial_ms);
+        }
         while ((int64_t) produced.size() < o.max_new) {
             const Clock::time_point t0 = Clock::now();
             int T = S_mtp;

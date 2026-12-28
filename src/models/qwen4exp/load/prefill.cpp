@@ -31,8 +31,10 @@ int prefill(Context& context) {
     basalt::prefill::Prefill prefill;
     double prefill_batched_ms = 0;
     std::vector<std::pair<int32_t, int32_t>> lent;     // (residency index, slot) lent to the prompt path
-    const int64_t n_batched = (o.prefill_until > 0 && o.prefill_until < n_prompt - 1) ? o.prefill_until : n_prompt - 1;
-    if (o.prefill_chunk > 0 && n_prompt > 1) {
+    const int64_t n_batched = o.diag_serial_prompt ? 0
+                              : (o.prefill_until > 0 && o.prefill_until < n_prompt - 1) ? o.prefill_until
+                                                                                         : n_prompt - 1;
+    if (o.prefill_chunk > 0 && n_batched > 0) {
         void* borrow = nullptr;
         uint64_t borrow_bytes = 0;
         if (!host_res.empty() && d_res != nullptr) {
