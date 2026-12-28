@@ -38,6 +38,11 @@ class Short(unittest.TestCase):
             ("file:///C:/Users/bob/m.basalt", "file:///m.basalt"),
             ("\\\\?\\C:\\Users\\bob\\m.basalt", "\\\\?\\m.basalt"),
             ("C:\\Users\\ANNLEE~1\\AppData\\Local\\Temp\\x.bin", "x.bin"),
+            ("cannot write /tmp/basalt-vision-1a2b3c4d/k.part (errno 28)", "cannot write k.part (errno 28)"),
+            ("cannot write /tmp/k.part", "cannot write k.part"),
+            ("cannot write /var/tmp/basalt-vision-abcd1234/k.part", "cannot write k.part"),
+            ("cannot write /private/tmp/basalt-vision-abcd1234/k.part", "cannot write k.part"),
+            ("see https://example.com/tmp/keep.png and /tmp", "see https://example.com/tmp/keep.png and /tmp"),
         )
 
     def test_the_home_folder(self):

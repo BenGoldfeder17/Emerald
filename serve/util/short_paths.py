@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 
 HOME = os.path.expanduser("~")
+_TEMP_ROOTS = ("/tmp", "/var/tmp", "/private/tmp")
 _folders: list[str] = []                    # the folders of the configuration's files, as written there
 _path = _home = None
 
@@ -33,7 +35,9 @@ def know(*words) -> None:
     for w in words:
         if isinstance(w, str) and _ROOTED.match(w):
             _folders.extend(f for f in (w.rstrip("\\/"), re.sub(r"[\\/]+[^\\/]*$", "", w)) if f and f not in _folders)
-    known = [rf"(?:{_pattern(f)})[\\/]+" for f in sorted((HOME, *_folders), key=len, reverse=True) if f.strip("\\/")]
+    temp = tempfile.gettempdir()
+    roots = dict.fromkeys((HOME, *_TEMP_ROOTS, *([temp] if temp and _ROOTED.match(temp) else ()), *_folders))
+    known = [rf"(?:{_pattern(f)})[\\/]+" for f in sorted(roots, key=len, reverse=True) if f.strip("\\/")]
     _home = re.compile(rf"(?<![\w\\/]){_pattern(HOME)}(?![\w\\/]|\.\w)" if HOME.strip("\\/~") else r"(?!)", re.IGNORECASE)
     # last, for short() looks at this one: another thread may ask for a text meanwhile
     _path = re.compile(rf"(?:(?<![\w\\/])(?:{'|'.join([*known, _NETWORK])})|{_DRIVE}){_STEPS}", re.IGNORECASE)
