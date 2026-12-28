@@ -15,7 +15,8 @@ function Show-RamAdvice {
     $mib = Get-CacheMiB
     if ($current -ne $null -and $current["engine"].Contains("conversation-cache-mib")) {
         $cm = ConvertTo-SafeInt64 $current["engine"]["conversation-cache-mib"]
-        if ($cm -ne $null -and $cm -ge 0) { $mib = $cm }
+        if ($current["engine"]["conversation-cache-mib"] -is [bool]) { $mib = 0 }      # false: off
+        elseif ($cm -ne $null -and $cm -ge 0) { $mib = $cm }
     }
     if ($mib -gt 0) {
         Write-Host ("       - a smaller `"conversation-cache-mib`" under `"engine`" in basalt_config.json: conversations that wait take up to {0:0.#} GB" -f ($mib / 1024))

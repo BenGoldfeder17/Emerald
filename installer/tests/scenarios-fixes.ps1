@@ -551,3 +551,60 @@ Scenario "fix-resumed-enter-checks-packs" {
     Install @("-NonInteractive")
     Check "the record of an earlier version: the packs are checked" ($code -eq 0 -and $o.skipModel -eq $true -and $text -match "going on with it" -and $text -match "hashing Qwen4")
 }
+
+# ---- numbers that the server and the engine take are nobody's mistake
+$goodNumbers = {
+    param($c)
+    $c.models[0].'idle-unload' = 90.5
+    $c.engine.'conversation-cache-disk-mib' = $false; $c.engine.'conversation-cache-mib' = $false
+    $c.server | Add-Member "web-port" "8124"
+}
+function Test-GoodNumbers {
+    $c = Get-Cfg; $q = Get-Entry "qwen4"
+    $ok = $q.'idle-unload' -eq 90.5 -and $c.engine.'conversation-cache-disk-mib' -is [bool] -and -not $c.engine.'conversation-cache-disk-mib' -and $c.engine.'conversation-cache-mib' -is [bool] -and $c.server.'web-port' -eq "8124"
+    if (-not $ok) { Write-Host "      $($c | ConvertTo-Json -Depth 8 -Compress)" }
+    return $ok
+}
+Scenario "fix-valid-numbers-kept" {
+    Install (@("-Models", "qwen4", "-NoDeskDive") + $link)
+    Edit-Cfg $goodNumbers
+    Install @("-SkipModel", "-NonInteractive")
+    Check "in this folder's file they stay, without a warning" ($code -eq 0 -and (Test-GoodNumbers) -and $text -notmatch "not a number" -and (Test-ServerReads))
+    Check "and step 1 says that the cache on disk is off" ((Get-Step 1) -match "conversation cache on disk is off")
+    foreach ($v in 0, 0.5, "90.5", "1e3") {
+        Edit-Cfg { param($c) $c.models[0].'idle-unload' = $v }
+        Install @("-SkipModel", "-NonInteractive")
+        Check "idle-unload $($v | ConvertTo-Json) stays" ($code -eq 0 -and (Get-Entry "qwen4").'idle-unload' -eq $v -and $text -notmatch "not a number" -and (Test-ServerReads))
+    }
+    Edit-Cfg { param($c) $c.server.port = "+8099" }
+    Install @("-SkipModel", "-NonInteractive")
+    Check "a port that only the server can read keeps its number" ($code -eq 0 -and (Get-Cfg).server.port -eq 8099 -and $text -match "http://127\.0\.0\.1:8099/" -and $text -notmatch "not a number" -and (Test-ServerReads))
+    # what the server refuses: replaced or left out, as the message says
+    Edit-Cfg {
+        param($c)
+        $c.models[0].'idle-unload' = $false; $c.models[0].'max-context' = 4096.5
+        $c.server.port = 8099.5; $c.server.'web-port' = "eighty"
+        $c.engine.'conversation-cache-mib' = -1; $c.engine.'conversation-cache-disk-mib' = $true
+    }
+    Install @("-SkipModel", "-NonInteractive")
+    $c = Get-Cfg; $q = Get-Entry "qwen4"; $said = [regex]::Match($text, "(?m)^\[WARN\] not a number that can be used in basalt_config\.json: [^\n]*").Value
+    Check "what stops the server is still replaced" ($code -eq 0 -and $q.'idle-unload' -eq 1800 -and $q.'max-context' -eq 262144 -and $c.server.port -eq 8080 -and $c.server.PSObject.Properties.Name -notcontains "web-port" -and $c.engine.'conversation-cache-mib' -eq 2048 -and $c.engine.'conversation-cache-disk-mib' -ge 8192 -and (Test-ServerReads))
+    Check "and the message says by what: $said" ($said -match "[ ,]port \(replaced by the value 8080\)" -and $said -match "web-port \(left out\)" -and $said -match "idle-unload of Qwen4-35B-A3B \(replaced by the value 1800\)" -and $said -match "max-context of Qwen4-35B-A3B \(replaced by the value 262144\)" -and $said -match "conversation-cache-mib \(replaced by the value 2048\)" -and $said -match "conversation-cache-disk-mib \(replaced by the value $($c.engine.'conversation-cache-disk-mib')\)")
+    # the installer never wrote here: what it puts in is no less a replacement
+    Remove-Item -LiteralPath (Join-Path $root ".emerald\basalt_config.generated.json") -Force
+    Edit-Cfg { param($c) $c.engine.'conversation-cache-mib' = "huge" }
+    Install @("-SkipModel", "-NonInteractive")
+    $c = Get-Cfg
+    Check "without a record too" ($code -eq 0 -and $c.engine.'conversation-cache-mib' -eq 2048 -and $text -match "conversation-cache-mib \(replaced by the value 2048\)")
+}
+Scenario "fix-valid-numbers-updated" {
+    New-OldEmerald; Edit-Json (Join-Path $oldDir "basalt_config.json") $goodNumbers
+    Install ((& $takeOld) + "-NonInteractive")
+    Check "an update takes them along" ($code -eq 0 -and (Test-GoodNumbers) -and $text -notmatch "not a number" -and (Get-Cfg).server.port -eq 8099 -and (Test-ServerReads))
+    Edit-Json (Join-Path $oldDir "basalt_config.json") { param($c) $c.server.port = "eighty"; $c.models[1] | Add-Member "idle-unload" "soon" -Force }
+    Reset-Tree
+    Install ((& $takeOld) + @("-Models", "qwen4", "-NonInteractive"))
+    Check "a bad one is named with what took its place; one of a model that stays behind is not" ($code -eq 0 -and $text -match "not a number that can be used in the old basalt_config\.json: port \(replaced by the value 8080\)\s*\n")
+    Install ((& $takeOld) + @("-Models", "muse", "-NonInteractive"))
+    Check "that comes with its model, and the port is not named again" ($code -eq 0 -and $text -match "not a number that can be used in the old basalt_config\.json: idle-unload of Muse-Glimmer-1\.5-30B \([^)]+\)\s*\n" -and (Test-ServerReads))
+}

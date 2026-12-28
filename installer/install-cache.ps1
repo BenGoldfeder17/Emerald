@@ -53,7 +53,7 @@ function Get-OwnDiskMiB {
     if ($ResetConfig -or $current -eq $null) { return $null }
     $recorded = $generated -ne $null -and $generated["engine"] -ne $null -and $generated["engine"].Contains($script:DiskKey)
     if (-not $current["engine"].Contains($script:DiskKey)) { if ($recorded) { return 0 } else { return $null } }      # taken out, or never there
-    $now = ConvertTo-SafeInt64 $current["engine"][$script:DiskKey]
+    $now = if ($current["engine"][$script:DiskKey] -is [bool]) { 0 } else { ConvertTo-SafeInt64 $current["engine"][$script:DiskKey] }      # false: off
     if ($now -eq $null) { return $null }
     if ($recorded -and (ConvertTo-SafeInt64 $generated["engine"][$script:DiskKey]) -eq $now) { return $null }
     return $now

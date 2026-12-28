@@ -170,21 +170,52 @@ function Get-OwnChanges($Cfg, $Was) {
     }
 }
 
-# A number that is none would stop this installer later on, and did not let Emerald start: back to what its installer had set.
-function Repair-Numbers($Cfg, $Was, [switch]$Local) {
-    $bad = @(foreach ($g in (Get-Groups $Cfg)) {
+# The Start Menu folder that the record $From names, unless this run was given one. Earlier versions took names that are none.
+function Use-MenuName($Name, [string]$From, $Given) {
+    if (-not $Name -or $Given.ContainsKey("StartMenuName")) { return }
+    if (Test-StartMenuName ([string]$Name)) { $script:StartMenuName = [string]$Name; return }
+    Say-Warn "the Start Menu folder '$Name' (startMenuName in $From) is not a valid folder name: it has to be a single folder. The shortcuts go into '$StartMenuName' instead. Those that an earlier version made in '$Name' stay; delete them there."
+}
+
+# Whether the server and the engine take this value: they get the text of the JSON. A port is read by Python's int(), the seconds of
+# idle-unload by its float(), the others by the engine, in plain digits. false leaves a setting of the engine out, which is off (or its
+# default); for the others it is an error.
+function Test-NumberTaken([string]$Key, $Value) {
+    if ($Value -is [bool]) { return ($Key -notlike "*port" -and $Key -ne "idle-unload" -and -not $Value) }
+    $t = if ($Value -is [string]) { $Value } else { ConvertTo-PlainJson $Value }
+    if ($Key -eq "idle-unload") { return ($t -match '^\s*\+?(([0-9]+(_[0-9]+)*\.?[0-9]*|\.[0-9]+)(e[+-]?[0-9]+)?|inf|infinity)\s*$') }
+    if ($Key -like "*port") { return ($t -match '^\s*\+?[0-9]+(_[0-9]+)*\s*$' -and [double]($t -replace '[\s+_]') -le 65535) }
+    return ($t -match '^[0-9]+$' -and [double]$t -le $(if ($Key -eq "max-context") { [int64]::MaxValue } else { [int64]::MaxValue / 1MB }))
+}
+# A number that is none would stop this installer later on, and does not let Emerald start: back to what its installer had set. What
+# comes of it is said in step 5 (Show-BadNumbers), when it is known. $EntriesOnly: nothing else of this file is used.
+$script:badNumbers = @()
+function Repair-Numbers($Cfg, $Was, [switch]$EntriesOnly) {
+    foreach ($g in (Get-Groups $Cfg)) {
         $w = if ($Was -eq $null) { $null } elseif ($g.Contains("model")) { Find-Entry $Was ([string]$g["model"]) } elseif ($g -eq $Cfg["server"]) { $Was["server"] } else { $Was["engine"] }
         foreach ($k in "port", "web-port", "max-context", "idle-unload", "conversation-cache-mib", $script:DiskKey) {
             if (-not $g.Contains($k)) { continue }
-            $n = ConvertTo-SafeInt64 $g[$k]
-            if ($n -ne $null -and $n -ge 0 -and ($k -notlike "*port" -or $n -le 65535)) { continue }
+            if (Test-NumberTaken $k $g[$k]) {
+                if ($k -like "*port" -and [string]$g[$k] -match '[\s+_]') { $g[$k] = [int]($g[$k] -replace '[\s+_]') }      # "+8099", which only Python reads
+                continue
+            }
             if ($w -ne $null -and $w.Contains($k)) { $g[$k] = $w[$k] } else { $g.Remove($k) }
-            $k
+            $in = if ($g -eq $Cfg["server"]) { "server" } elseif ($g -eq $Cfg["engine"]) { "engine" } else { "" }
+            if (-not $in -or -not $EntriesOnly) { $script:badNumbers += @{ Key = $k; In = $in; Entry = $g; Old = $Cfg -ne $script:current } }
         }
-    })
-    if ($bad.Count -gt 0) {
-        if ($Local) { Say-Warn "not a number that can be used in basalt_config.json, and left out: $($bad -join ', ')" }
-        else { Say-Warn "not a number that can be used in the old basalt_config.json, and not taken along: $($bad -join ', ')" }
+    }
+}
+function Show-BadNumbers($Final) {
+    foreach ($old in $true, $false) {
+        $said = @(foreach ($b in @($badNumbers | Where-Object { $_.Old -eq $old })) {
+            $now = if ($b.In) { $Final[$b.In] }
+                   elseif ($b.Entry["model"]) { Find-Entry @{ models = @($Final["models"] | Where-Object { $_["alias"] -eq $b.Entry["alias"] }) + @($Final["models"]) } ([string]$b.Entry["model"]) }
+                   else { $Final["models"] | Where-Object { $_["base"] -and $_["alias"] -eq $b.Entry["alias"] } | Select-Object -First 1 }
+            if ($now -eq $null) { continue }      # the entry of a model that is not here
+            $of = if (-not $b.In) { " of $(if ($now["alias"]) { $now["alias"] } else { ([string]$now["model"] -split '[\\/]')[-1] })" }
+            "$($b.Key)$of $(if ($now.Contains($b.Key)) { "(replaced by the value $(ConvertTo-PlainJson $now[$b.Key]))" } else { "(left out)" })"
+        })
+        if ($said.Count -gt 0) { Say-Warn "not a number that can be used in $(if ($old) { "the old " })basalt_config.json: $(@($said | Select-Object -Unique) -join ', ')" }
     }
 }
 
@@ -326,7 +357,7 @@ function Add-OldEntries {
     try { $c = Read-Config (Join-Path $oldFolder "basalt_config.json") } catch { return }
     $was = Read-OldRecord; $s = Read-OldState
     if ($was -eq $null) { return }
-    Repair-Numbers $c $was
+    Repair-Numbers $c $was -EntriesOnly
     foreach ($e in $c["models"]) {
         if (Test-AdapterEntry $e) { continue }
         $m = Get-ModelByFile ([string]$e["model"]); $full = Get-OldPath ([string]$e["model"])

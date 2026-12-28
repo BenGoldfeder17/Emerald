@@ -147,7 +147,7 @@ Use-OldSettings $PSBoundParameters
 Show-OldGone
 if ($current -ne $null -and -not $ResetConfig) {
     Remove-GoneSettings $current
-    if (-not $tookOld) { Repair-Numbers $current $generated -Local }
+    if (-not $tookOld) { Repair-Numbers $current $generated }
 }
 
 # The preset that an archive before 1.3.2 put over the user's file (unzipped again to repair or update it): what was installed comes back.
@@ -850,7 +850,7 @@ if ($served.Count -eq 0) {
         engine  = (Merge-Settings $nowEngine $wasEngine $newEngine $forcedEngine)
         server  = (Merge-Settings $nowServer $wasServer $newServer @(@("home-model") + @(if ($script:forcePort) { "port" })))
     }
-    Show-ShareSettings
+    Show-ShareSettings; Show-BadNumbers $finalCfg      # install-old.ps1
     $newText = (ConvertTo-PlainJson $finalCfg) + "`r`n"
     $nowText = $onDiskText + "`r`n"
     $what = "{0} model(s){1}{2}" -f $served.Count, $(if ($served.Count -gt 1) { ", home model $homeName" } else { ": $homeName" }), $(if ($adapters.Count -gt 0) { ", $($adapters.Count) adapter(s)" })
