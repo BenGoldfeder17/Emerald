@@ -3,6 +3,7 @@
 #include "doctor_report.hpp"
 
 #include "basalt/core/model_format.hpp"
+#include "basalt/platform/machine_facts.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -368,6 +369,86 @@ int main() {
         check(pack_cache_name(now, header({{"meta", 9}})) == "e3560bcf261316d5", "of one that got a drafter: by the header it had before");
         check(pack_cache_name(header({{"meta", 1}}), "") == "0101010101010101", "of one without weights");
         check(pack_cache_name("no pack", "").empty() && pack_cache_name(header({}), "").empty(), "none for what is no pack");
+    }
+    {   // all documented enum values for kKeys[] are accepted and do not suppress --gpu-plan (including prompt-a16: global, kv: f32)
+        ReportSource s = sources();
+        s.takes = [](const std::string&, const std::string&) { return true; };
+        std::vector<std::string> asked;
+        s.plan = [&](const std::string&, const std::vector<std::string>& w) -> std::string { asked = w; return kFits; };
+        const auto check_enum = [&](const char* key, const char* json_val, const char* printed, bool expect_flag, const char* flag_val) {
+            asked = {"sentinel"};
+            s.config = std::string(R"({"models":[{"model":"m",")") + key + "\":" + json_val + "}]}";
+            const std::string t = report_text(made_up(), s);
+            const std::string want_set = std::string("settings: ") + key + " " + printed + "\n";
+            bool ok = has(t, want_set.c_str()) && !has(t, "not known") && asked != std::vector<std::string>{"sentinel"};
+            if (expect_flag) {
+                std::vector<std::string> want_w = {std::string("--") + key};
+                if (flag_val != nullptr && flag_val[0] != '\0') want_w.push_back(flag_val);
+                ok = ok && asked == want_w;
+            }
+            check(ok, (std::string("enum accepted without suppressing --gpu-plan: ") + key + "=" + json_val).c_str());
+        };
+        check_enum("prompt-a16", "\"global\"", "global", true, "global");
+        check_enum("prompt-a16", "\"all\"", "all", true, "all");
+        check_enum("prompt-a16", "\"off\"", "off", false, "");
+        check_enum("prompt-a16", "true", "on", true, "");
+        for (const char* v : {"fp16", "fp8", "f32", "int8", "nvfp4", "k8v4", "k8v5"})
+            check_enum("kv", (std::string("\"") + v + "\"").c_str(), v, true, v);
+        for (const char* v : {"direct", "ram", "auto", "vram"})
+            check_enum("ple-io", (std::string("\"") + v + "\"").c_str(), v, true, v);
+        for (const char* v : {"peer", "split", "tensor", "pool"})
+            check_enum("gpu-mode", (std::string("\"") + v + "\"").c_str(), v, true, v);
+        for (const char* v : {"auto", "spin", "yield", "block", "lazy"})
+            check_enum("gpu-wait", (std::string("\"") + v + "\"").c_str(), v, false, "");
+        for (const char* v : {"host", "auto"})
+            check_enum("kv-resident", (std::string("\"") + v + "\"").c_str(), v, true, v);
+        for (const char* v : {"on", "full"})
+            check_enum("kv-pool", (std::string("\"") + v + "\"").c_str(), v, true, v);
+        check_enum("expert-cache", "\"auto\"", "auto", true, "auto");
+        check_enum("vision", "\"dynamic\"", "dynamic", true, "");
+        check_enum("vision", "\"cpu\"", "cpu", false, "");
+        check_enum("vision", "\"off\"", "off", false, "");
+    }
+    {   // multi-GPU reclaim: each card is measured and reclaimed independently (no GPU 0 reclaim misattribution)
+        ReportSource s = sources();
+        // Model A on GPU 0 (idle: 35.6/36.5 GB), Model B on GPU 1 (busy: 7.0/36.5 GB)
+        s.config = R"({"models":[{"model":"models/Qwen4-35B-A3B-NVFP4.basalt","gpu":"0"},{"model":"models/Muse-Glimmer-1.5-30B-NVFP4.basalt","gpu":"1"}]})";
+        std::vector<std::vector<std::string>> calls;
+        s.plan = [&](const std::string& m, const std::vector<std::string>& w) -> std::string {
+            calls.push_back(w);
+            const auto it = std::find(w.begin(), w.end(), "--plan-reclaim-mib");
+            const std::string reclaim = (it != w.end() && it + 1 != w.end()) ? *(it + 1) : "";
+            if (has(m, "Qwen4"))
+                return R"({"cards":[{"smi":0}],"memory":{"verdict":"fits","cards":[{"free":38223224832,"total":39191576576,"used":34509633060}]}})";
+            if (reclaim.find("1:29184") != std::string::npos)
+                return R"({"cards":[{"smi":1}],"memory":{"verdict":"fits","cards":[{"free":38223224832,"total":39191576576,"used":34509633060}]}})";
+            return R"({"cards":[{"smi":1}],"memory":{"verdict":"no","cards":[{"free":7516192768,"total":39191576576}]}})";
+        };
+        const std::string t = report_text(made_up(), s);
+        check(calls.size() == 3 && has(t, "GPU 1's memory") && !has(t, "GPU 0's memory") && !has(t, "will not start"),
+              "multi-GPU: busy GPU 1 is reclaimed even after idle GPU 0 was queried first");
+        // Single multi-GPU model (--gpu 0,1) with different busy amounts on card 0 and card 1
+        s.config = R"({"models":[{"model":"models/Qwen4-35B-A3B-NVFP4.basalt","gpu":"0,1","gpu-mode":"peer"}]})";
+        std::string last_reclaim;
+        s.plan = [&](const std::string&, const std::vector<std::string>& w) -> std::string {
+            const auto it = std::find(w.begin(), w.end(), "--plan-reclaim-mib");
+            last_reclaim = (it != w.end() && it + 1 != w.end()) ? *(it + 1) : "";
+            if (!last_reclaim.empty())
+                return R"({"cards":[{"smi":0},{"smi":1}],"memory":{"verdict":"fits","cards":[{"free":38223224832,"total":39191576576,"used":34509633060},{"free":24696061952,"total":25769803776,"used":10000000000}]}})";
+            return R"({"cards":[{"smi":0},{"smi":1}],"memory":{"verdict":"no","cards":[{"free":7516192768,"total":39191576576},{"free":10737418240,"total":25769803776}]}})";
+        };
+        const std::string t2 = report_text(made_up(), s);
+        check(last_reclaim == "0:29184,1:13312" && has(t2, "GPU 0's memory") && has(t2, "GPU 1's memory"),
+              "multi-GPU: --gpu 0,1 attributes each card's own reclaim independently");
+    }
+    {   // trailing slashes on USERPROFILE / HOME do not defeat personal_names redaction
+        check(basalt::platform::home_leaf_name("C:\\Users\\Jane Doe") == "Jane Doe", "home_leaf_name: plain Windows path");
+        check(basalt::platform::home_leaf_name("C:\\Users\\Jane Doe\\") == "Jane Doe", "home_leaf_name: trailing backslash stripped");
+        check(basalt::platform::home_leaf_name("C:\\Users\\Jane Doe\\\\") == "Jane Doe", "home_leaf_name: multiple trailing backslashes stripped");
+        check(basalt::platform::home_leaf_name("/home/alice/") == "alice", "home_leaf_name: trailing slash stripped");
+        check(basalt::platform::home_leaf_name("C:\\").empty() && basalt::platform::home_leaf_name("/").empty() &&
+                  basalt::platform::home_leaf_name("").empty(),
+              "home_leaf_name: root or empty path yields empty");
     }
     std::printf("%s\n", failures ? "FAILED" : "all ok");
     return failures ? 1 : 0;

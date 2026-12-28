@@ -2,7 +2,9 @@
 #include "doctor.hpp"
 
 #include <cstdio>
+#include <initializer_list>
 #include <string>
+#include <vector>
 
 using namespace basalt::program::cli;
 
@@ -142,6 +144,63 @@ int main() {
         MachineReport no_video;
         no_video.findings = {check_video("", "", "no FFmpeg libraries found")};
         check(has(machine_json(no_video), "{\"id\":\"video\",\"status\":\"ok\""), "json: video off is no warning");
+    }
+    {   // parse_doctor_args: help, flags, positional models, duplicates, conflicts
+        auto parse = [](std::initializer_list<const char*> args) {
+            std::vector<const char*> v(args);
+            return parse_doctor_args((int) v.size(), v.data());
+        };
+        using V = std::vector<std::string>;
+        {
+            const DoctorCli c = parse({"basalt", "doctor", "--help"});
+            check(c.help && c.error.empty() && has(doctor_usage(), "--report"), "cli: doctor --help sets help");
+            const DoctorCli h = parse({"basalt", "doctor", "-h"});
+            check(h.help && h.error.empty(), "cli: doctor -h sets help");
+        }
+        {
+            const DoctorCli c = parse({"basalt", "doctor", "--python", "py.exe", "model.basalt"});
+            check(!c.help && c.error.empty() && !c.report && !c.json &&
+                      c.server_argv == V({"basalt", "doctor", "--python", "py.exe", "--model", "model.basalt"}),
+                  "cli: --python PY MODEL maps positional model to --model");
+        }
+        {
+            const DoctorCli c = parse({"basalt", "doctor", "--python=py.exe", "--report", "model.basalt"});
+            check(c.error.empty() && c.report && !c.json &&
+                      c.server_argv == V({"basalt", "doctor", "--python", "py.exe", "--model", "model.basalt"}),
+                  "cli: --python=PY --report MODEL works cleanly");
+        }
+        {
+            const DoctorCli c = parse({"basalt", "doctor", "--report", "--report", "model.basalt"});
+            check(c.error.empty() && c.report &&
+                      c.server_argv == V({"basalt", "doctor", "--model", "model.basalt"}),
+                  "cli: duplicate --report does not leak into server args");
+        }
+        {
+            const DoctorCli c = parse({"basalt", "doctor", "--json", "--json", "model.basalt"});
+            check(c.error.empty() && c.json &&
+                      c.server_argv == V({"basalt", "doctor", "--model", "model.basalt"}),
+                  "cli: duplicate --json does not leak into server args");
+        }
+        {
+            const DoctorCli c = parse({"basalt", "doctor", "a.basalt", "--report", "b.basalt"});
+            check(!c.error.empty() && has(c.error, "b.basalt"),
+                  "cli: second positional model errors instead of clobbering the first");
+        }
+        {
+            const DoctorCli c = parse({"basalt", "doctor", "--report", "--json"});
+            check(!c.error.empty() && has(c.error, "--report") && has(c.error, "--json"),
+                  "cli: conflicting --report --json is diagnosed");
+        }
+        {
+            const DoctorCli c = parse({"basalt", "doctor", "--config", "c.json", "--models-dir=md", "--port", "8080"});
+            check(c.error.empty() &&
+                      c.server_argv == V({"basalt", "doctor", "--config", "c.json", "--models-dir", "md", "--port", "8080"}),
+                  "cli: unknown flag value is not mistaken for positional model");
+        }
+        {
+            const DoctorCli c = parse({"basalt", "doctor", "--python"});
+            check(!c.error.empty() && has(c.error, "needs a value"), "cli: missing option value is diagnosed");
+        }
     }
     return failures != 0;
 }

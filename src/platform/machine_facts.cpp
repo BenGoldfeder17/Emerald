@@ -69,6 +69,12 @@ std::string home_dir() {
 #endif
 }
 
+std::string home_leaf_name(std::string home) {
+    while (!home.empty() && (home.back() == '\\' || home.back() == '/')) home.pop_back();
+    const size_t at = home.find_last_of("/\\");
+    return at != std::string::npos ? home.substr(at + 1) : std::string();
+}
+
 std::vector<std::string> personal_names() {
     std::vector<std::string> out;
     const auto add = [&](const std::string& s) {
@@ -86,9 +92,7 @@ std::vector<std::string> personal_names() {
 #else
     for (const char* v : {"USER", "LOGNAME", "HOSTNAME"}) add(variable(v));
 #endif
-    const std::string home = home_dir();
-    const size_t at = home.find_last_of("/\\");
-    if (at != std::string::npos) add(home.substr(at + 1));
+    add(home_leaf_name(home_dir()));
     return out;
 }
 

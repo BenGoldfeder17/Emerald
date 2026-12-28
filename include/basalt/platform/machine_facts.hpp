@@ -24,6 +24,9 @@ std::optional<PageFile> page_file();
 /// The user's name, the name of their folder, the computer's names and its domain's, as far as the system gives them.
 std::vector<std::string> personal_names();
 
+/// The final folder name of a home directory path, with any trailing `/` or `\` stripped; empty when there is none.
+std::string home_leaf_name(std::string home);
+
 /// The user's own folder, as Python's Path.home() finds it; empty when unknown.
 std::string home_dir();
 

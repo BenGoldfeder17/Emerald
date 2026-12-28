@@ -83,7 +83,7 @@ constexpr Key kKeys[] = {{"gpu", true}, {"gpu-mode", true}, {"max-context", true
                          {"conversation-cache-disk-queue-mib", false}, {"gpu-wait", false}, {"idle-unload", false}};
 
 // The only words a setting's value is printed as.
-constexpr const char* kWords[] = {"on", "off", "auto", "full", "all", "none", "true", "false", "fp16", "fp8", "int8", "nvfp4", "k8v4",
+constexpr const char* kWords[] = {"on", "off", "auto", "full", "all", "global", "none", "true", "false", "fp16", "fp8", "f32", "int8", "nvfp4", "k8v4",
                                   "k8v5", "direct", "ram", "vram", "dynamic", "resident", "cpu", "gpu", "external", "spin", "yield", "block", "lazy",
                                   "host", "peer", "split", "tensor", "pool"};
 
@@ -229,6 +229,11 @@ const Json* at(const Json* v, const char* key) { return v != nullptr && v->is_ob
 // What the engine's reasons say when memory is what lacks (the plan_memory of each model, core/kv_floor.hpp, core/exact_slots.hpp).
 constexpr const char* kTooLittle[] = {"out of device memory", "not enough device memory", "MiB available", "MiB free", "GiB free", "expert cache", "GiB of RAM"};
 
+struct PlanCard {
+    int smi = 0;
+    uint64_t free = 0, total = 0;
+};
+
 struct Plan {
     bool known = false;
     std::string verdict;
@@ -236,6 +241,7 @@ struct Plan {
     int card = 0;
     uint64_t free = 0, total = 0, reserve = 0, weights = 0, kv = 0, kv_full = 0, expert_bytes = 0, used = 0, ram = 0;
     uint64_t experts = 0, experts_full = 0, experts_total = 0;
+    std::vector<PlanCard> cards;
 };
 
 Plan read_plan(const std::string& answer) {
@@ -254,6 +260,15 @@ Plan read_plan(const std::string& answer) {
     const Json* chosen = at(&doc, "cards");
     if (chosen != nullptr && !chosen->items.empty()) p.card = (int) std::min<uint64_t>(number(at(&chosen->items[0], "smi")), 99);
     if (cards != nullptr && !cards->items.empty()) {
+        for (size_t j = 0; j < cards->items.size(); ++j) {
+            const Json* cj = &cards->items[j];
+            int smi = (int) j;
+            if (chosen != nullptr && j < chosen->items.size())
+                smi = (int) std::min<uint64_t>(number(at(&chosen->items[j], "smi")), 99);
+            else if (const Json* dev = at(cj, "device"); dev != nullptr)
+                smi = (int) std::min<uint64_t>(number(dev), 99);
+            p.cards.push_back({smi, number(at(cj, "free")), number(at(cj, "total"))});
+        }
         const Json* c = &cards->items[0];
         const Json *kv = at(c, "kv"), *experts = at(c, "experts");
         p.free = number(at(c, "free"));
@@ -446,9 +461,10 @@ std::string report_text(const ReportMachine& m, const ReportSource& s) {
     if (!readable) entries.clear();
 
     std::string models;
-    uint64_t gpu_free = 0, reclaim = 0;
-    int card = 0;                      // the GPU of the plans, as --gpu numbers it
-    bool asked = false;
+    uint64_t gpu_free = 0;
+    bool have_gpu_free = false;
+    std::map<int, uint64_t> reclaim_by_card;   // per-GPU reclaim bytes, keyed by --gpu / smi card number
+    std::set<int> seen_cards;
     for (size_t i = 0; i < entries.size() && i < kMostModels; ++i) {
         const Entry& e = entries[i];
         const std::string arch = guarded([&] { return s.arch(e.model); }, std::string());
@@ -468,18 +484,30 @@ std::string report_text(const ReportMachine& m, const ReportSource& s) {
         if (plan_words(e, takes, words)) {
             const auto ask = [&] {
                 std::vector<std::string> w = words;
-                if (reclaim > 0) w.insert(w.end(), {"--plan-reclaim-mib", std::to_string(card) + ":" + std::to_string(reclaim >> 20)});
+                std::string pairs;
+                for (const auto& [c, r] : reclaim_by_card) {
+                    if (r == 0) continue;
+                    if (!pairs.empty()) pairs += ',';
+                    pairs += std::to_string(c) + ":" + std::to_string(r >> 20);
+                }
+                if (!pairs.empty()) w.insert(w.end(), {"--plan-reclaim-mib", pairs});
                 return guarded([&] { return read_plan(s.plan(e.model, w)); }, Plan{});
             };
             p = ask();
-            if (!asked && p.known && p.total > 0) {   // the first answer says what is in use now
-                asked = true;
-                gpu_free = p.free;
-                card = p.card;
-                if (p.total > p.free + kBusyBytes) {
-                    reclaim = p.total - p.free - kWindowsBytes;
-                    p = ask();
+            if (p.known) {   // measure live usage once per GPU so each card gets its own reclaim
+                bool need_rerun = false;
+                for (const PlanCard& c : p.cards) {
+                    if (c.total == 0 || !seen_cards.insert(c.smi).second) continue;
+                    if (!have_gpu_free) {
+                        have_gpu_free = true;
+                        gpu_free = c.free;
+                    }
+                    if (c.total > c.free + kBusyBytes) {
+                        reclaim_by_card[c.smi] = c.total - c.free - kWindowsBytes;
+                        need_rerun = true;
+                    }
                 }
+                if (need_rerun) p = ask();
             }
         }
         models += "  the engine's plan of a start: " + plan_line(p) + "\n";
@@ -504,8 +532,13 @@ std::string report_text(const ReportMachine& m, const ReportSource& s) {
     if (!readable) out += "Models: the settings file cannot be read (bin\\basalt.exe config check says why)\n";
     else if (entries.empty()) out += "Models: none is set up\n";
     else out += "Models set up: " + std::to_string(entries.size()) + ". For this report none was loaded.\n";
-    if (reclaim > 0)
-        out += "Programs hold " + gb(reclaim + kWindowsBytes) + " GB of the GPU's memory at the moment. The plans count " + gb(reclaim) + " GB of it as free, the RAM as it is.\n";
+    if (reclaim_by_card.size() == 1 && seen_cards.size() <= 1) {
+        const uint64_t r = reclaim_by_card.begin()->second;
+        out += "Programs hold " + gb(r + kWindowsBytes) + " GB of the GPU's memory at the moment. The plans count " + gb(r) + " GB of it as free, the RAM as it is.\n";
+    } else {
+        for (const auto& [c, r] : reclaim_by_card)
+            out += "Programs hold " + gb(r + kWindowsBytes) + " GB of GPU " + std::to_string(c) + "'s memory at the moment. The plans count " + gb(r) + " GB of it as free, the RAM as it is.\n";
+    }
     return out + models;
 }
 
