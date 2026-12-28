@@ -297,6 +297,7 @@ async function chatRun({ msgs, on, stream, exec, max = SALTY_MAX_ROUNDS, capText
       }
       return "stopped";
     }
+    if (res && res.finish === "length") m.cut = true;            // out of room or at its length limit: the bubble says so
     const calls = on && res && res.finish === "tool_calls" ? res.calls || [] : [];
     if (!calls.length) return "done";
     if (last) { m.error = capText; return "capped"; }        // offered no tools and still called one
@@ -369,8 +370,11 @@ const chatSearchText = r => (r && r.results && r.results.length) ? r.results.map
 const chatToolArgs = c => { try { const a = JSON.parse(c.function.arguments || "{}"); return a && typeof a === "object" ? a : {}; } catch (_) { return null; } };
 const chatClip = (s, n) => { s = String(s ?? ""); return s.length > n ? `${s.slice(0, n)}...` : s; };
 const chatTokens = text => Math.ceil(String(text || "").length / 4);
+// the words of a documentation search: the model's query and the start of the question, each cut on whole characters. They go in an
+// address, and the server refuses one of 64 KB
+const chatQuery = (query, asked) => [query, asked].map(s => [...String(s ?? "")].slice(0, 500).join("")).join(" ").trim();
 if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens, chatTools, chatToolDeltas, chatCalls, chatRun,
-  chatLiveState, chatProposalText, chatCard, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND };
+  chatLiveState, chatProposalText, chatCard, chatSearchText, chatToolArgs, chatClip, chatQuery, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND };
 
 const BTChat = typeof document === "undefined" ? null : (function () {
   const t = (k, p) => BTI18N.t(k, p);
@@ -446,7 +450,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   const HEXRUN = () => `<span class="hx" role="img" aria-label="${chatEsc(t("chat.tsRunning"))}">`
     + `<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M5 .8l3.6 2.1v4.2L5 9.2 1.4 7.1V2.9z"/></svg>`.repeat(3) + `</span>`;
   const turnCache = new WeakMap();
-  const localeSig = () => `${BTI18N.lang || ""}\0${BTI18N.tag || ""}\0${t("chat.copyCode")}\0${t("chat.thinking")}\0${t("chat.worked")}\0${t("chat.stopped")}\0${t("chat.tvState")}\0${t("chat.tvSearch")}\0${t("chat.tvRead")}\0${t("chat.tsError")}\0${t("chat.statTokens", { n: "0" })}\0${t("chat.statIn", { n: "0" })}\0${t("chat.statOut", { n: "0" })}\0${t("chat.statRate", { n: "0" })}\0${t("chat.statTtft", { n: "0" })}`;
+  const localeSig = () => `${BTI18N.lang || ""}\0${BTI18N.tag || ""}\0${t("chat.copyCode")}\0${t("chat.thinking")}\0${t("chat.worked")}\0${t("chat.stopped")}\0${t("chat.cut")}\0${t("chat.tvState")}\0${t("chat.tvSearch")}\0${t("chat.tvRead")}\0${t("chat.tsError")}\0${t("chat.statTokens", { n: "0" })}\0${t("chat.statIn", { n: "0" })}\0${t("chat.statOut", { n: "0" })}\0${t("chat.statRate", { n: "0" })}\0${t("chat.statTtft", { n: "0" })}`;
   function turnSnapshot(g, loc, lost) {
     const first = S.msgs[g[0]];
     if (g.length === 1 && first.role === "user") {
@@ -468,7 +472,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       }
       items.push({
         i, m, role: m.role, content: m.content, reasoning: m.reasoning, toolCallId: m.tool_call_id,
-        open: !!m.open, wopen: !!m.wopen, error: m.error, stopped: !!m.stopped,
+        open: !!m.open, wopen: !!m.wopen, error: m.error, stopped: !!m.stopped, cut: !!m.cut,
         hasStats: !!st, stPrompt: st ? st.prompt : undefined, stTokens: st ? st.tokens : undefined, stRate: st ? st.rate : undefined, stTtft: st ? st.ttft : undefined,
         calls: csnap,
       });
@@ -484,7 +488,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     for (let k = 0; k < items.length; k++) {
       const s = items[k], i = g[k], m = S.msgs[i];
       if (s.i !== i || s.m !== m || s.role !== m.role || s.content !== m.content || s.reasoning !== m.reasoning || s.toolCallId !== m.tool_call_id
-        || s.open !== !!m.open || s.wopen !== !!m.wopen || s.error !== m.error || s.stopped !== !!m.stopped) return false;
+        || s.open !== !!m.open || s.wopen !== !!m.wopen || s.error !== m.error || s.stopped !== !!m.stopped || s.cut !== !!m.cut) return false;
       const st = m.stats;
       if (s.hasStats !== !!st || (st && (s.stPrompt !== st.prompt || s.stTokens !== st.tokens || s.stRate !== st.rate || s.stTtft !== st.ttft))) return false;
       const calls = Array.isArray(m.tool_calls) ? m.tool_calls : null;
@@ -540,7 +544,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         }
       }
       if (m.error) h += `<p class="er">${chatEsc(m.error)}</p>`;
-      else if (m.stopped && !live) h += `<p class="mu">${chatEsc(t("chat.stopped"))}</p>`;
+      else if ((m.stopped || m.cut) && !live) h += `<p class="mu">${chatEsc(t(m.stopped ? "chat.stopped" : "chat.cut"))}</p>`;
     }
     // the config changes this turn proposed: a card each, under the answer's words
     const cards = g.filter(i => S.msgs[i].card).map(i => chatCard(S.msgs[i].card, i, t)).join("");
@@ -577,6 +581,16 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     S.msgs.forEach((m, i) => { if (m.role === "user" || !out.length || S.msgs[out[out.length - 1][0]].role === "user") out.push([i]); else out[out.length - 1].push(i); });
     return out;
   }
+  // the control in `box` that holds the keyboard focus, as what finds it again after a redraw: a row, a card or a model by its mark,
+  // a Copy button or a link by its place among its like
+  const MARKS = ["data-cf", "data-th", "data-tl", "data-wk", "data-pm", "data-pick", "data-copy", "href"];
+  const alike = (box, k, v) => [...box.querySelectorAll(`[${k}]`)].filter(x => x.getAttribute(k) === v);
+  function held(box) {
+    const el = document.activeElement, k = el && box.contains(el) && MARKS.find(x => el.hasAttribute(x));
+    if (!k) return () => {};
+    const v = el.getAttribute(k), n = alike(box, k, v).indexOf(el);
+    return now => alike(now, k, v)[n]?.focus({ preventScroll: true });
+  }
   let frame = 0;
   // each turn is one element; only a turn whose markup changed is replaced, so a live Working row keeps its animation
   const tpl = document.createElement("template"), drawn = new WeakMap();
@@ -587,7 +601,10 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       tpl.innerHTML = h;
       const el = tpl.content.firstElementChild;
       drawn.set(el, h);
-      if (old) old.replaceWith(el); else log.appendChild(el);
+      if (!old) { log.appendChild(el); return; }
+      const refocus = held(old);
+      old.replaceWith(el);
+      refocus(el);
     });
     while (log.children.length > parts.length) log.lastElementChild.remove();
   }
@@ -661,8 +678,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       }
       if (c.function.name === "search_docs") {
         const asked = [...S.msgs].reverse().find(m => m.role === "user");      // the model's query plus the user's latest message
-        const q = `${String(a.query ?? "")} ${asked ? String(asked.content ?? "") : ""}`.trim();
-        return chatSearchText(await getJson(`api/docs/search?q=${encodeURIComponent(q)}`, signal));
+        return chatSearchText(await getJson(`api/docs/search?q=${encodeURIComponent(chatQuery(a.query, asked && asked.content))}`, signal));
       }
       if (c.function.name === "read_doc") return (await getJson(`api/docs/read?path=${encodeURIComponent(String(a.path ?? ""))}${a.section ? `&section=${encodeURIComponent(String(a.section))}` : ""}`, signal)).content;
       if (c.function.name === "suggest_config") {
@@ -727,7 +743,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       + `<span>${chatEsc(model)}</span><i class="chev" aria-hidden="true"></i></button>`
       + (picking ? `<div class="pp sm" role="menu" aria-label="${label}">${opts.map(m => `<button type="button" class="mi" role="menuitemradio" title="${chatEsc(m.id)}" aria-checked="${m.id === model}" data-pm="${chatEsc(m.id)}"${m.asleep ? ` aria-label="${chatEsc(`${m.id}, ${t("ui.asleep")}`)}"` : ""}>`
         + `<span class="tx"><span>${chatEsc(m.id)}</span></span>${m.asleep ? ZZZ : ""}${m.id === model ? CHAT_CHECK : ""}</button>`).join("")}</div>` : "");
-    if (pk._h !== h) { pk.innerHTML = h; pk._h = h; }     // a frame that changes nothing keeps the menu's focus
+    if (pk._h !== h) { const refocus = held(pk); pk.innerHTML = h; pk._h = h; refocus(pk); }
   }
   // a state frame: a picked model that is no longer loaded gives way to the default, and the header follows
   function sync() {

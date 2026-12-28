@@ -269,6 +269,7 @@ window.BASALT_LOCALES.zh = {
   "chat.pickModel": "聊天使用的模型",
   "chat.copyCode": "复制代码",
   "chat.stopped": "已停止",
+  "chat.cut": "回复到此中断：已达到长度上限或上下文末尾。",
   "chat.failed": "请求失败：{error}",
   "chat.tvConfig": "建议更改",
   "chat.tpConfig": "正在准备更改",

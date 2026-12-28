@@ -269,6 +269,7 @@ window.BASALT_LOCALES.hu = {
   "chat.pickModel": "Modell a csevegéshez",
   "chat.copyCode": "Kód másolása",
   "chat.stopped": "Leállítva",
+  "chat.cut": "A válasz itt megszakad: elérte a hosszkorlátot vagy a kontextus végét.",
   "chat.failed": "A kérés sikertelen: {error}",
   "chat.tvConfig": "Módosítás javaslata",
   "chat.tpConfig": "Módosítás előkészítése",

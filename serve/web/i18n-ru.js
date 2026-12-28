@@ -269,6 +269,7 @@ window.BASALT_LOCALES.ru = {
   "chat.pickModel": "Модель для чата",
   "chat.copyCode": "Копировать код",
   "chat.stopped": "Остановлено",
+  "chat.cut": "Ответ обрывается здесь: достигнут предел длины или конец контекста.",
   "chat.failed": "Запрос не удался: {error}",
   "chat.tvConfig": "Предложить изменение",
   "chat.tpConfig": "Подготовка изменения",

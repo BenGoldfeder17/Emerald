@@ -125,7 +125,8 @@ function turns(d) {
       }
       flush();
     } else out.push([role, plain(m.content ?? m.output ?? (m.type ? m : "")), m.role === "user" && typeof m.content === "string"]);
-    for (const t of m.tool_calls || []) tool(BTI18N.t('monitor.read.toolCall'), call(t.function?.name, t.function?.arguments));
+    // a refused request can hold anything in the place of its calls: it is shown as it was sent
+    for (const t of Array.isArray(m.tool_calls) ? m.tool_calls : m.tool_calls ? [m.tool_calls] : []) tool(BTI18N.t('monitor.read.toolCall'), t?.function ? call(t.function.name, t.function.arguments) : JSON.stringify(t, null, 2));
   }
   if (typeof req.prompt === "string") out.push(["prompt", req.prompt, true]);
   return out.filter(([, text]) => text);
@@ -213,6 +214,12 @@ function side(d) {
 
 function copyable(d) { return view === "input" ? d.input : view === "response" ? d.response : d.output || d.reasoning; }
 
+/* the open tab's text; a body that can't be read as a conversation is shown as it arrived, with the server's reason: never the request before it */
+function bodyView(d) {
+  try { return view === "read" ? readView(d) : view === "tools" ? toolsView(d) : rawView(d); }
+  catch (err) { return `<div class="mon-tx">${d.error ? turn(BTI18N.t('monitor.error'), String(d.error.message), `${d.id}:err`, { cls: "err", keep: true }) : ""}<pre class="mon-raw">${esc(d.input ?? "")}</pre></div>`; }
+}
+
 function drawDetail() {
   const d = detail;
   $("#empty").hidden = !!d; $("#sel").hidden = !d;
@@ -220,7 +227,7 @@ function drawDetail() {
   set($("#d-kick"), [`<b>POST ${esc(d.path)}</b>`, esc(d.model), `${new Date(d.started_at * 1000).toLocaleDateString(BTI18N.tag, { day: "numeric", month: "short" })} ${clock(d.started_at)}`,
     `<span class="state" data-s="${esc(d.state)}">${esc(BTI18N.stateLabel(d.state))}</span>`].map(s => `<span>${s}</span>`).join(""));
   set($("#mtabs"), VIEWS().map(([k, label]) => `<button type="button" role="tab" data-t="${k}" aria-selected="${k === view}">${esc(label)}${k === "tools" && d.tools?.length ? ` (${d.tools.length})` : ""}</button>`).join(""));
-  set($("#d-body"), view === "read" ? readView(d) : view === "tools" ? toolsView(d) : rawView(d));
+  set($("#d-body"), bodyView(d));
   set($("#d-colo"), esc(colophon(d)));
   set($("#d-side"), side(d));
 }

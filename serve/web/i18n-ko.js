@@ -269,6 +269,7 @@ window.BASALT_LOCALES.ko = {
   "chat.pickModel": "대화할 모델",
   "chat.copyCode": "코드 복사",
   "chat.stopped": "중지됨",
+  "chat.cut": "응답이 여기서 끊겼습니다. 길이 제한 또는 컨텍스트의 끝에 도달했습니다.",
   "chat.failed": "요청 실패: {error}",
   "chat.tvConfig": "변경 제안",
   "chat.tpConfig": "변경 준비 중",

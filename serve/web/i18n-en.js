@@ -269,6 +269,7 @@ window.BASALT_LOCALES.en = {
   "chat.pickModel": "Model to chat with",
   "chat.copyCode": "Copy code",
   "chat.stopped": "Stopped",
+  "chat.cut": "The reply stops here: it reached the length limit or the end of the context.",
   "chat.failed": "Request failed: {error}",
   "chat.tvConfig": "Suggest a change",
   "chat.tpConfig": "Preparing a change",

@@ -526,5 +526,36 @@ const reqRecord = (id, extra = {}) => ({
     other.view.stop();
   }
 
+  /* ---- 7. a request refused for malformed tool_calls shows its own text and the server's reason, not what was open before it ---- */
+  {
+    const bad = {
+      map: { messages: [{ role: "user", content: "ask-map" }, { role: "assistant", tool_calls: { a: 1 } }] },
+      nil: { messages: [{ role: "user", content: "ask-nil" }, { role: "assistant", tool_calls: [null, "text", { function: 5 }] }] },
+      num: { messages: [{ role: "user", content: "ask-num" }, { role: "assistant", tool_calls: 5 }] },
+      none: null,                                          // a body no reader of messages can take: shown as it came
+    };
+    const records = [reqRecord("ok1", { input: JSON.stringify({ messages: [{ role: "user", content: "EARLIER" }] }) }),
+      ...Object.entries(bad).map(([id, body]) => reqRecord(id, { state: "error", http_status: 400, output: "", input: JSON.stringify(body), error: { message: `refused <${id}>` } }))];
+    const m = bootMonitor({ fetchImpl: async url => okJson(url === "api/monitor" ? { requests: records, capacity: 10, in_flight: 0 } : records.find(r => url.endsWith(`=${r.id}`))) });
+    m.view.start();
+    await flush();
+    const body = () => m.getEl("#d-body").innerHTML;
+    assert.ok(body().includes("EARLIER"));
+    for (const [id, sent] of Object.entries(bad)) {
+      m.clickRow(id);
+      await flush();
+      assert.ok(m.getEl("#d-kick").innerHTML.includes(`model-${id}`));
+      assert.ok(!body().includes("EARLIER") && body().includes(`refused &lt;${id}&gt;`), `${id}: ${body()}`);
+      assert.ok(body().includes(sent ? `ask-${id}` : "null"), `${id}: ${body()}`);
+      assert.ok(m.getEl("#d-side").innerHTML.includes(id), `${id}: the figures beside it are its own`);
+      m.clickRow("ok1");
+      await flush();
+    }
+    m.clickRow("map");
+    await flush();
+    assert.match(body(), /tool call[^]*&quot;a&quot;: 1/i, "what stands in the place of the calls is one tool row");
+    m.view.stop();
+  }
+
   console.log("Web monitor: passed");
 })().catch(e => { console.error(e); process.exit(1); });

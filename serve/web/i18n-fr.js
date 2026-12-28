@@ -269,6 +269,7 @@ window.BASALT_LOCALES.fr = {
   "chat.pickModel": "Modèle avec qui discuter",
   "chat.copyCode": "Copier le code",
   "chat.stopped": "Arrêté",
+  "chat.cut": "La réponse s'arrête ici : elle a atteint la limite de longueur ou la fin du contexte.",
   "chat.failed": "Échec de la requête : {error}",
   "chat.tvConfig": "Suggérer une modification",
   "chat.tpConfig": "Préparation d'une modification",
