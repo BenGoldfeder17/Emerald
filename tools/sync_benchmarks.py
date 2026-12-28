@@ -140,8 +140,9 @@ query($id: ID!, $after: String) {
 MAX_REQUESTS = 400        # of one run: 40,000 threads or comments. Past it the run fails and the tables stay as they are.
 
 CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-MD_IMAGE = re.compile(r"!\[(?:\\.|[^\]])*\]\([^)]*\)")
-MD_LINK = re.compile(r"\[(?:\\.|[^\]])+\]\([^)]*\)")
+# A backslash is read in one way only, as the start of a pair: read in two ways, the time doubles with every few of them.
+MD_IMAGE = re.compile(r"!\[(?:\\.|[^\]\\])*\]\([^)]*\)")
+MD_LINK = re.compile(r"\[(?:\\.|[^\]\\])+\]\([^)]*\)")
 BARE_URL = re.compile(r"(?:(?:https?|ftp)://|//\S|www\.|mailto:|xmpp:)\S*", re.IGNORECASE)   # what the page would autolink
 EMAIL_ADDR = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 GITHUB_COMMIT_REF = re.compile(r"[\w.-]+/[\w.-]+@[0-9a-f]{7,40}\b", re.IGNORECASE | re.ASCII)

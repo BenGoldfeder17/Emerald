@@ -636,6 +636,8 @@ class OddInput(unittest.TestCase):
             "nested": '{"a":' * (n // 5), "nested gpus": nested % "gpus", "nested cpu": nested % "cpu",
             "table": "| tg conv" + " " * n + "|", "table lines": "| tg conv | 5 |\n" * (n // 14), "marks": hardware + "e" + "\u0301" * n,
             "nested version": nested % "engine_version", "nested model": '{"decode_tps":5,"model":' + "[" * 900 + "]" * 900 + "}",
+            # a bracket and backslashes: the link and image patterns could read each pair in two ways, and the time doubled with every one
+            "link backslashes": hardware + "[" + "\\" * 40, "image backslashes": hardware + "![" + "\\" * 40,
         }
         for name, body in bodies.items():
             with self.subTest(name):
