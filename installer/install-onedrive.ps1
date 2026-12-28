@@ -3,10 +3,15 @@
 # $modelsDir, $modelPlan, $DryRun, $NonInteractive, $IgnoreChecks; and sets $script:fatal. The folders are a fact of
 # common.ps1 (Get-SyncedFolders).
 
-# The one of $Folders that $Path is, or is inside of; $null when none.
+# The one of $Folders that $Path is, or is inside of; $null when none. By where both really are: the profile, OneDrive's folder or
+# this one can be reached through a link. The folder is returned as it was given, because the user knows it by that name.
 function Get-SyncedParent([string]$Path, $Folders) {
-    $p = $Path.TrimEnd('\') + '\'
-    foreach ($f in $Folders) { if ($f -and $p.StartsWith($f.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $f } }
+    $p = (Get-RealFolder $Path).TrimEnd('\') + '\'
+    foreach ($f in $Folders) {
+        if (-not $f) { continue }
+        $real = try { Get-RealFolder $f } catch { $f }
+        if ($p.StartsWith($real.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $f }
+    }
     return $null
 }
 
