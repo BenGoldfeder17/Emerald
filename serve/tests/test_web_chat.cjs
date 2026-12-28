@@ -531,6 +531,56 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
     h.saveIn(2); html = await settle(h);
     assert.ok(html.includes("</svg>Applied<") && !html.includes("Not applied"), "an error can be tried again");
     h.click(["data-cs"], { cs: "2" }); assert.equal(h.opened.length, 0, "an applied card opens nothing");
+
+    // code: "edit-refused" on Salty endpoints renders the localized cfg.refused string instead of raw server English
+    h = boot(() => [403, { error: { code: "edit-refused", message: "raw server english" } }]);
+    h.ctx.BTI18N = makeI18n("es", "es-ES", " [LOC]");
+    h.saveIn(2); html = await settle(h);
+    assert.ok(html.includes(enDict.strings["cfg.refused"] + " [LOC]"), html);
+    assert.ok(!html.includes("raw server english"), html);
+
+    // Salty propose refusal (suggest_config tool) also translates code: "edit-refused" via cfg.refused
+    {
+      const enc = new TextEncoder();
+      let turn = 0;
+      const th = bootChat({
+        btLock: { key: () => "" },
+        onFetch: async (url, o) => {
+          if (url.startsWith("api/docs/search")) return { ok: true, status: 200, json: async () => ({ results: [] }) };
+          if (url === "api/salty/propose") return { ok: false, status: 403, json: async () => ({ error: { code: "edit-refused", message: "raw server english" } }) };
+          turn++;
+          const frame = turn === 1
+            ? { choices: [{ delta: { tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "suggest_config", arguments: '{"target":"engine","changes":{"kv":"int8"}}' } }] }, finish_reason: "tool_calls" }] }
+            : { choices: [{ delta: { content: "done" }, finish_reason: "stop" }] };
+          let sent = false;
+          return { ok: true, status: 200, body: { getReader: () => ({ read: async () => sent ? { done: true } : (sent = true, { value: enc.encode(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`), done: false }) }) } };
+        },
+      });
+      th.ctx.BTI18N = makeI18n("fr", "fr-FR", " [FR]");
+      th.ctx.BTChat.toggle();
+      th.click(["data-ctx"]);
+      th.ta.value = "change kv";
+      th.click(["data-send"]);
+      await settle(th);
+      const toolMsg = th.ctx.BTChat.state().msgs.find(m => m.role === "tool");
+      assert.ok(toolMsg && toolMsg.content.includes(enDict.strings["cfg.refused"] + " [FR]"), toolMsg && toolMsg.content);
+      assert.ok(!toolMsg.content.includes("raw server english"), toolMsg.content);
+    }
+
+    // chat model picker dropdown stays constrained to the drawer on desktop and lets mobile @media rules win (LTR & RTL)
+    {
+      const appCss = fs.readFileSync(path.join(webDir, "app.css"), "utf8");
+      const rtlCss = fs.readFileSync(path.join(webDir, "rtl.css"), "utf8");
+      assert.match(appCss, /#chat \.chd \{[^}]*position:\s*relative;/);
+      assert.match(appCss, /#chat \.pk \.pp \{[^}]*max-width:\s*calc\(100% - 24px\);/);
+      const deskAt = appCss.indexOf("#chat .pk .pp {");
+      const mobAt = appCss.indexOf("@media (max-width: 760px) { #chat .pk .pp {");
+      assert.ok(deskAt > 0 && mobAt > deskAt, "mobile #chat .pk .pp rule must follow desktop rule");
+      assert.match(appCss.slice(mobAt, mobAt + 120), /left:\s*12px;\s*right:\s*12px;\s*max-width:\s*none;/);
+      assert.match(rtlCss, /html\[dir="rtl"\] #chat \.pk \.pp \{[^}]*left:\s*auto;\s*right:\s*12px;/);
+      assert.match(rtlCss, /@media \(max-width: 760px\) \{[^}]*html\[dir="rtl"\] #chat \.pk \.pp[^}]*left:\s*12px;\s*right:\s*12px;/);
+    }
+
     // saved with an edit of the person's own
     h = boot(() => [500, {}]); h.ctx.BTChat.applied(h.msg(2), "b"); html = await settle(h);
     assert.ok(html.includes("</svg>Applied<") && !h.posts.length);
