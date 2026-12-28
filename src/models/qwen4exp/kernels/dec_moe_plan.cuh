@@ -193,8 +193,8 @@ __device__ void dm_xring_doorbells(const DmRouteArgs& a, const int32_t* nx) {
                                  (a.rows ? 1u << 29 : 0u) | (a.peer_f32 && nx[q] > 0 ? 1u << 27 : 0u));
 }
 
-// both tiers' words polled together, each one's landing time kept (S[2] the peer, S[4] the CPU pool, S[3] both); only the
-// wait for the CPU pool has an end
+// both tiers' words polled together, each one's landing time kept (S[2] the peer, S[4] the CPU pool, S[3] both); both
+// waits observe the abort word so multi-GPU peer mode exits cleanly on abort instead of spinning until TDR
 __device__ void dm_poll_tiers(const DmPlan* plan, const volatile uint32_t* peer_done, const volatile uint32_t* host_flag,
                               uint32_t ring, unsigned long long* S, unsigned long long* abort) {
     bool pd = plan->counts[2] == 0, cd = plan->counts[3] == 0;
@@ -203,7 +203,12 @@ __device__ void dm_poll_tiers(const DmPlan* plan, const volatile uint32_t* peer_
         if (!cd && *host_flag >= ring) { cd = true; S[4] = dm_clock(); }
         return cd;
     }, abort, 5u, 32u);
-    while (!pd && doorbell_load_relaxed(const_cast<const uint32_t*>(peer_done)) < ring) __nanosleep(32);
+    if (!pd && (abort == nullptr || *(const volatile unsigned long long*) abort == 0)) {
+        host_wait([&] {
+            if (doorbell_load_relaxed(const_cast<const uint32_t*>(peer_done)) >= ring) { pd = true; S[2] = dm_clock(); return true; }
+            return false;
+        }, abort, 7u, 32u);
+    }
     if (!pd) S[2] = dm_clock();
     __threadfence_system();
     S[3] = dm_clock();

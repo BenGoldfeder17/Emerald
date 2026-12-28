@@ -167,18 +167,23 @@ int doctor_json(const std::string& exe, const std::string& root, const ServerArg
 }  // namespace
 
 int doctor_subcommand(int argc, char** argv) {
-    // --report and --json are this program's own words: without them a MODEL.basalt behind one is the first argument, where one is read
-    std::vector<char*> words(argv, argv + argc);
-    const auto asked = [&](const char* word) {
-        const auto at = std::find_if(words.begin() + 2, words.end(), [&](const char* w) { return std::strcmp(w, word) == 0; });
-        if (at == words.end()) return false;
-        const auto next = words.erase(at);
-        if (next != words.end() && (*next)[0] != '-') std::rotate(words.begin() + 2, next, next + 1);
-        return true;
-    };
-    const bool report = asked("--report"), json = asked("--json");
+    DoctorCli cli = parse_doctor_args(argc, argv);
+    if (cli.help) {
+        const char* text = doctor_usage();
+        std::fwrite(text, 1, std::strlen(text), stdout);
+        std::fflush(stdout);
+        return 0;
+    }
+    if (!cli.error.empty()) {
+        basalt::log::error("basalt doctor", "%s", cli.error.c_str());
+        return 2;
+    }
+    std::vector<char*> words;
+    words.reserve(cli.server_argv.size());
+    for (std::string& w : cli.server_argv) words.push_back(w.data());
     ServerArgs sa;
     if (!read_server_args((int) words.size(), words.data(), sa)) return 2;
+    const bool report = cli.report, json = cli.json;
     // --models-dir is read by serve/doctor.py alone, and the working directory changes below: its path is made absolute here
     for (size_t i = 0; i + 1 < sa.args.size(); ++i) {
         if (sa.args[i] != "--models-dir") continue;

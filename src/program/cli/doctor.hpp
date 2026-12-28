@@ -82,6 +82,17 @@ std::vector<Finding> machine_findings();
 /// is no problem.
 bool run_checks(const char* tag, const std::string& exe, const std::string& root, const ServerArgs& sa, bool quiet);
 
+/// Parsed command-line options for `basalt doctor`. Pure parser (no OS or GPU calls) so CPU tests cover it directly.
+struct DoctorCli {
+    bool help = false;
+    bool report = false;
+    bool json = false;
+    std::vector<std::string> server_argv;   ///< argv[0], argv[1], and cleaned args for read_server_args()
+    std::string error;                      ///< non-empty on malformed or conflicting options
+};
+DoctorCli parse_doctor_args(int argc, const char* const* argv);
+const char* doctor_usage();
+
 /// `basalt doctor [--config FILE | MODEL.basalt] [--python PY] [--json] [--models-dir DIR] [server args...]`: the checks,
 /// every line printed; 1 when there is a problem, else 0. With --json nothing is logged and one JSON object is written to
 /// standard output instead (docs/configuration/doctor-json.md); the exit code is the same. With --report: doctor_report.

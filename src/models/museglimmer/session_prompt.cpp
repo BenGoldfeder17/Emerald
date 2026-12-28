@@ -24,7 +24,8 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     if (ds_) ds_->rewind(r.pos);   // even an interrupted read supersedes the last offer
     std::string err;
     const cudaStream_t ps = r.beside ? sh_->prompt.beside_stream() : stream_;
-    if (r.beside) cudaStreamSynchronize(stream_);   // after the session's own work
+    if (r.beside && cudaStreamSynchronize(stream_) != cudaSuccess)
+        return {model::Status::Error, "museglimmer: the session stream failed"};   // after the session's own work
     // where the prompt ends, the rows later calls read included
     const int64_t prompt_end = r.pos + std::max<int64_t>(r.total_tokens, r.n_tokens + std::max<int64_t>(r.rows_after, 0));
     const bool pipeline = !r.beside && !r.between && split_ahead(m_.pack(), m_.cut(), m_.has_drafter());
@@ -60,11 +61,17 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
             head_rows_ = 0;     // no logits for these rows
         } else if (r.beside) {   // the side scratch, launched direct (a graph holds the scratch it was captured on)
             if (!sh_->side) return {model::Status::Error, "museglimmer: a chunk beside the windows of a start without them"};
-            x_ = sh_->side.get();
-            stage(r.tokens + t0, n, at, nullptr);
-            body(n, 0, logits_);
-            draft_commit(x_->draft.dacc, n, at, stream_);
-            x_ = sh_.get();
+            {
+                struct RestoreScratch {
+                    Shared*& ptr;
+                    Shared* saved;
+                    ~RestoreScratch() { ptr = saved; }
+                } restore{x_, x_};
+                x_ = sh_->side.get();
+                stage(r.tokens + t0, n, at, nullptr);
+                body(n, 0, logits_);
+                draft_commit(x_->draft.dacc, n, at, stream_);
+            }
             if (!check(err) || cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the prompt failed"};
             hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
         } else {
@@ -75,7 +82,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         }
         t0 += n;
         if (r.progress && (n > kRows || windows % 64 == 0 || t0 == r.n_tokens)) {
-            cudaStreamSynchronize(stream_);
+            if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the prompt failed"};
             r.progress(t0);
         }
         if (stop) break;

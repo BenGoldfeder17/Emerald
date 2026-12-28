@@ -66,6 +66,7 @@ namespace {
 BOOL WINAPI replacement_interrupt(DWORD event) { return event == CTRL_C_EVENT; }
 
 std::atomic<void (*)()> console_end_fn{nullptr};
+std::atomic<bool> console_end_installed{false};
 BOOL WINAPI console_end(DWORD) {
     if (auto fn = console_end_fn.exchange(nullptr)) fn();
     return FALSE;   // the default follows: the process ends
@@ -815,7 +816,7 @@ int spawn_and_wait(const std::vector<std::string>& argv) {
 void on_console_end(void (*fn)()) {
 #if defined(_WIN32)
     console_end_fn.store(fn);
-    (void) SetConsoleCtrlHandler(console_end, TRUE);
+    if (!console_end_installed.exchange(true)) (void) SetConsoleCtrlHandler(console_end, TRUE);
 #else
     (void) fn;
 #endif

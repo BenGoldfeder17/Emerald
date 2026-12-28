@@ -269,6 +269,29 @@ int main() {
                         }
                     }
                 }
+#elif defined(BASALT_ARCH_ARM64)
+                if (rc.ow != rc.iw) {
+                    const auto tx = detail::make_taps(rc.iw, rc.ow);
+                    std::vector<uint8_t> sx((size_t) rc.ow * rc.ih * 3), nx((size_t) rc.ow * rc.ih * 3);
+                    detail::resample_x_scalar(in.rgb.data(), sx.data(), rc.iw, rc.ih, rc.ow, tx);
+                    detail::resample_x_neon(in.rgb.data(), nx.data(), rc.iw, rc.ih, rc.ow, tx);
+                    if (sx != nx) {
+                        std::fprintf(stderr, "FAIL resample_x scalar vs neon %s (mode %d) %dx%d->%d\n",
+                                     rc.tag, mode, rc.iw, rc.ih, rc.ow);
+                        ++failures;
+                    }
+                }
+                if (rc.oh != rc.ih) {
+                    const auto ty = detail::make_taps(rc.ih, rc.oh);
+                    std::vector<uint8_t> sy((size_t) rc.iw * rc.oh * 3), ny((size_t) rc.iw * rc.oh * 3);
+                    detail::resample_y_scalar(in.rgb.data(), sy.data(), rc.iw, rc.oh, ty);
+                    detail::resample_y_neon(in.rgb.data(), ny.data(), rc.iw, rc.oh, ty);
+                    if (sy != ny) {
+                        std::fprintf(stderr, "FAIL resample_y scalar vs neon %s (mode %d) %dx%d->%d\n",
+                                     rc.tag, mode, rc.iw, rc.ih, rc.oh);
+                        ++failures;
+                    }
+                }
 #endif
             }
         }
@@ -319,6 +342,48 @@ int main() {
                 std::fprintf(stderr, "FAIL resample %dx%d->%dx%d with five taps a sample\n", c.iw, c.ih, c.ow, c.oh);
                 ++failures;
             }
+        }
+    }
+
+    // Zero/negative dimensions and truncated source buffers must return an empty Image before invoking taps().
+    {
+        int taps_called = 0;
+        const auto counting_taps = [&](int in, int out) {
+            ++taps_called;
+            return detail::make_taps(in, out);
+        };
+        const Image empty_w{0, 5, {}};
+        const Image empty_h{5, 0, {}};
+        const Image truncated{5, 5, std::vector<uint8_t>(10, 0)};
+        struct BadCase { const Image* im; int ow, oh; const char* tag; };
+        const BadCase bad[] = {
+            {&src, 0, 10, "both_ow0"},
+            {&src, 10, 0, "both_oh0"},
+            {&src, 0, 0, "both_0x0"},
+            {&src, -4, 8, "both_neg_w"},
+            {&src, 8, -4, "both_neg_h"},
+            {&src, src.w, 0, "vert_oh0"},
+            {&src, 0, src.h, "horiz_ow0"},
+            {&empty_w, 4, 4, "src_w0"},
+            {&empty_h, 4, 4, "src_h0"},
+            {&truncated, 4, 4, "src_truncated"},
+        };
+        for (const BadCase& bc : bad) {
+            const Image got_bad = resample(*bc.im, bc.ow, bc.oh, counting_taps);
+            if (got_bad.w != 0 || got_bad.h != 0 || !got_bad.rgb.empty()) {
+                std::fprintf(stderr, "FAIL bad-dim resample %s: got %dx%d (%zu bytes)\n",
+                             bc.tag, got_bad.w, got_bad.h, got_bad.rgb.size());
+                ++failures;
+            }
+        }
+        if (taps_called != 0) {
+            std::fprintf(stderr, "FAIL bad-dim resample invoked taps() %d times\n", taps_called);
+            ++failures;
+        }
+        if (!detail::make_taps(10, 0).w.empty() || !detail::make_taps(0, 10).w.empty() ||
+            !detail::make_taps(10, -2).w.empty() || !detail::make_taps(-2, 10).w.empty()) {
+            std::fprintf(stderr, "FAIL make_taps accepted non-positive dimension\n");
+            ++failures;
         }
     }
 

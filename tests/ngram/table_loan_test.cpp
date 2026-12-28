@@ -683,6 +683,124 @@ void on_its_own_thread() {
     check("the thread fills it", loan.full());
     loan.stop();
 }
+
+void start_resets_asleep_and_gave() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.idle_s = 0.05;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    loan.ease();   // puts loan asleep_ = true
+    check("asleep after idle", loan.held_bytes() == 0 && !loan.fill_next());
+    // Restarting via start() must reset asleep_ and gave_ so filling resumes immediately without a new reader
+    { auto r = loan.reading(); }   // recent read would delay filling for kQuiet if gave_ stayed true
+    loan.start();
+    check("start() resets asleep_ and gave_ and refills immediately", soon([&] { return loan.full(); }));
+    loan.stop();
+}
+
+void retire_keeps_unsettled_pieces() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.least = 2 * MiB;
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}
+    f.settles = false;
+    loan.want(2 * MiB, LentAsk::Refused);   // raises 3 pieces (0, 1, 2 MiB); settle() fails -> stays in going_
+    check("unsettled pieces stay pinned", f.dropped.empty() && loan.held_bytes() == kBytes);
+    // Low free memory triggers retire() on the remaining held pieces; it must NOT drop the unsettled pieces (0, 1, 2 MiB)
+    f.free = (int64_t) (MiB / 2);
+    loan.ease();
+    bool dropped_unsettled = false;
+    for (uint64_t off : f.dropped)
+        if (off < 3 * MiB) dropped_unsettled = true;
+    check("retire() does not drop pieces whose give_back() failed ops_.settle()", !dropped_unsettled && !f.dropped.empty());
+    // Once the device settles again, give_back() drops the previously unsettled pieces cleanly
+    f.settles = true;
+    loan.want(MiB, LentAsk::Refused);
+    check("settled give_back() drops previously unsettled pieces",
+          (int64_t) loan.held_bytes() == f.lent && f.backed.size() + f.dropped.size() == f.filled.size());
+}
+
+void era_wraparound_no_conflation() {
+    // Case 1: reader from era 0 must still block a retire() that runs after an intervening give_back() bumped era 0 -> 1 -> 2.
+    {
+        Fake f;
+        f.free = 17 * (int64_t) MiB;
+        LoanOptions o = options();
+        o.least = 2 * MiB;
+        TableLoan loan(kRows, kRow, o, f.ops());
+        while (loan.fill_next()) {}
+        auto r0 = loan.reading();   // era 0
+        r0.launched();
+        // Owner bumps era 0 -> 1
+        loan.want(MiB, LentAsk::Refused);
+        const size_t dropped_before = f.dropped.size();
+        const uint64_t held_before = loan.held_bytes();
+        f.free = (int64_t) (MiB / 2);
+        std::atomic<bool> retired{false};
+        std::thread bg([&] {
+            loan.ease();   // bumps era 1 -> 2, must still wait for r0 (era 0 <= wait_era 1)
+            retired = true;
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        check("era wraparound: retire() waits for older era-0 reader after era bumped 0->1->2",
+              !retired.load() && loan.held_bytes() == held_before);
+        r0.end();
+        bg.join();
+        check("era wraparound: retire() completes once era-0 reader ends", retired.load() && f.dropped.size() > dropped_before);
+    }
+    // Case 2: a newer era-2 reader must NOT block a retire() waiting on era 0 (old 2-slot in_air_[era & 1] conflated era 0 and era 2).
+    {
+        Fake f;
+        f.free = 17 * (int64_t) MiB;
+        LoanOptions o = options();
+        o.least = 2 * MiB;
+        TableLoan loan(kRows, kRow, o, f.ops());
+        while (loan.fill_next()) {}
+        auto r0 = loan.reading();   // era 0
+        r0.launched();
+        f.free = (int64_t) (MiB / 2);
+        std::atomic<bool> retired{false};
+        std::thread bg([&] {
+            loan.ease();   // bumps era 0 -> 1 (wait_era = 0), waits for r0
+            retired = true;
+        });
+        check("era conflation: retire() raised first_row() and waits on era 0",
+              soon([&] { return loan.first_row() > 0; }) && !retired.load());
+        const uint32_t first_after_retire = loan.first_row();
+        // Owner raises more than going_ (3 MiB) to bump era 1 -> 2, then a new reader starts in era 2 (collided with era 0 under era & 1)
+        f.free = 17 * (int64_t) MiB;
+        loan.want(4 * MiB, LentAsk::Refused);
+        check("era conflation: owner give_back() bumped era to 2", loan.first_row() > first_after_retire);
+        auto r2 = loan.reading();   // era 2
+        r2.launched();
+        // Ending r0 must unblock retire() immediately even while r2 stays active
+        r0.end();
+        check("era conflation: era-2 reader does not block retire() waiting on era 0", soon([&] { return retired.load(); }));
+        r2.end();
+        bg.join();
+    }
+}
+
+void idle_wake_has_no_calm_delay() {
+    Fake f;
+    f.free = 17 * (int64_t) MiB;
+    LoanOptions o = options();
+    o.idle_s = 0.05;
+    o.calm_s = 5.0;   // long calm delay: wake from idle_rule() must NOT wait 5 seconds
+    TableLoan loan(kRows, kRow, o, f.ops());
+    while (loan.fill_next()) {}
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    loan.ease();
+    check("idle_rule() gave all pieces back", loan.held_bytes() == 0);
+    { auto r = loan.reading(); }
+    loan.ease();   // wakes from asleep_
+    check("idle_rule() wake does not retain calm_s delay", loan.fill_next());
+}
 }  // namespace
 
 int main() {
@@ -716,6 +834,10 @@ int main() {
     the_rows_left();
     the_engines_way();
     on_its_own_thread();
+    start_resets_asleep_and_gave();
+    retire_keeps_unsettled_pieces();
+    era_wraparound_no_conflation();
+    idle_wake_has_no_calm_delay();
     std::printf("%s\n", failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }

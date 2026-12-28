@@ -259,6 +259,90 @@ void guard_calls_cases() {
         CHECK(n == (int) want.size() && std::equal(want.begin(), want.end(), out));
     }
 
+    // 1) Guard::begin() with prompt prefilled up to header_end (`to=self<|message|>`, `to=self<|message|>plan`, `to=fact<|message|>`)
+    {
+        form.trigger_pattern = "<\\|message\\|>\\n?(<atem:function_calls>)";
+        set_tool_form(form);
+        // Prefilled `<|start|>assistant to=self<|message|>` sets Draft::text so a drafted call cannot be followed by another tag
+        const auto p_self_v = ids({"<|start|>", "assistant", " to=", "self", "<|message|>"});
+        std::vector<int64_t> p_self(p_self_v.begin(), p_self_v.end());
+        {
+            Guard g(pv);
+            CHECK(g.begin(req, p_self.data(), p_self.size(), err) && g.on());
+            const auto seq = ids(cat({{"plan"}, call, {"</"}}));
+            CHECK(g.scan(seq.data(), (int) seq.size(), 0) == (int) seq.size() - 1);
+            Draws d{{id("plan")}, {}, {}};
+            int32_t tok = -1;
+            CHECK(g.redraw({}, d.draw(), d.read(), tok) == Redraw::drawn && tok == id("plan"));
+            CHECK(!d.allows(id("<")) && !d.allows(id("</")));
+        }
+        // Prefilled `<|start|>assistant to=self<|message|>plan` also preserves Draft::text
+        const auto p_self_body_v = ids({"<|start|>", "assistant", " to=", "self", "<|message|>", "plan"});
+        std::vector<int64_t> p_self_body(p_self_body_v.begin(), p_self_body_v.end());
+        {
+            Guard g(pv);
+            CHECK(g.begin(req, p_self_body.data(), p_self_body.size(), err) && g.on());
+            const auto seq = ids(cat({call, {"<"}}));
+            CHECK(g.scan(seq.data(), (int) seq.size(), 0) == (int) seq.size() - 1);
+        }
+        // Prefilled `<|start|>assistant to=fact<|message|>` activates the addressed tool call immediately
+        const auto p_fact_v = ids({"<|start|>", "assistant", " to=", "fact", "<|message|>"});
+        std::vector<int64_t> p_fact(p_fact_v.begin(), p_fact_v.end());
+        {
+            Guard g(pv);
+            CHECK(g.begin(req, p_fact.data(), p_fact.size(), err) && g.on());
+            const auto bad = ids({"plan"});
+            CHECK(g.scan(bad.data(), 1, 0) == 0);
+            const auto ok_call = ids(cat({call, kEnd}));
+            CHECK(g.scan(ok_call.data(), (int) ok_call.size(), 0) == -1);
+        }
+
+        // 2) refine_drafts() must not short-circuit when has_patterns() is true: prunes illegal drafts and extends addressed calls
+        {
+            Guard g = guard();
+            // Unnamed header: refine_drafts prunes `<|message|>`
+            int32_t d_hdr[4] = {id("<|message|>"), id("plan")};
+            const auto rh = g.refine_drafts(d_hdr, 2, 4, true, true);
+            CHECK(rh.pruned && rh.kept == 0 && rh.n == 0);
+            // Addressed tool call `to=fact<|message|>` in drafts activates grammar and appends forced opening tokens
+            int32_t d_call[32] = {id(" to="), id("fact"), id("<|message|>"), id("plan")};
+            const auto rc = g.refine_drafts(d_call, 4, 32, true, true);
+            const auto want = ids(cat({kFact, kOpen, kName, {"fact"}, kParam}));
+            CHECK(rc.pruned && rc.added && rc.kept == 3 && rc.n == (int) want.size() &&
+                  std::equal(want.begin(), want.end(), d_call));
+            // After long (>64 bytes) thought + drafted call (Draft::closed), refine_drafts still prunes `</`
+            const auto long_draft = ids(cat({thought, Text(20, "plan"), call}));
+            CHECK(g.scan(long_draft.data(), (int) long_draft.size(), 0) == -1);
+            int32_t d_tag[4] = {id("</"), id("atem")};
+            const auto rt = g.refine_drafts(d_tag, 2, 4, false, false);
+            CHECK(rt.pruned && rt.kept == 0 && rt.n == 0);
+        }
+
+        // 3) hold_call() is transactional: if accept() fails on header_end, Draft::closed must not be mutated to Draft::text
+        {
+            ToolForm bad_trig = form;
+            bad_trig.trigger_pattern = "(<\\|message\\|>)";   // matches <|message|> itself, which the call grammar rejects
+            set_tool_form(bad_trig);
+            Guard g(pv);
+            CHECK(g.begin(req, p_self.data(), p_self.size(), err) && g.on());
+            // Reach Draft::closed inside the prefilled thinking message
+            const auto to_closed = ids(cat({{"plan"}, call}));
+            CHECK(g.scan(to_closed.data(), (int) to_closed.size(), 0) == -1);
+            // Bare <|message|> passes hold_call() but fails accept() under bad_trig; state_.draft must stay Draft::closed!
+            const int32_t msg = id("<|message|>");
+            CHECK(g.scan(&msg, 1, 0) == 0);
+            // Because Draft::closed was preserved (not clobbered to Draft::text), `<` must STILL be refused
+            const int32_t lt = id("<");
+            CHECK(g.scan(&lt, 1, 0) == 0);
+            Draws d{{id("plan")}, {}, {}};
+            int32_t tok = -1;
+            CHECK(g.redraw({}, d.draw(), d.read(), tok) == Redraw::drawn && tok == id("plan"));
+            CHECK(!d.allows(id("<")) && !d.allows(id("</")));
+        }
+        form.trigger_pattern.clear();
+        set_tool_form(form);
+    }
+
     form.call_start.clear();   // a form without it: held from the whole trigger on
     set_tool_form(form);
     CHECK(refused(cat({kMsg, {"<", "atem"}, kMsg, call, kEnd})) == -1);

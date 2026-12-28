@@ -3,7 +3,10 @@
 #include "preempt_policy.hpp"
 #include "session_runtime.hpp"
 
+#include "basalt/platform/file.hpp"
+
 #include <cctype>
+#include <cerrno>
 #include <iomanip>
 #include <thread>
 
@@ -349,11 +352,66 @@ void SessionRuntime::enc_read(const std::string& cmd, bool video, std::vector<st
         void operator()(std::FILE* f) const { std::fclose(f); }
     };
     using File = std::unique_ptr<std::FILE, Close>;   // (closed whichever way this ends)
+    // Output file guard: checks ferror, fflush, and fclose (preserving errno), and removes the partial file on any
+    // write/flush/close/encode failure or exception so a full disk never leaves truncated output behind.
+    struct PartFile {
+        std::FILE* f = nullptr;
+        std::string path;
+        ~PartFile() { discard(); }
+        bool open(const std::string& p, int& err_no) {
+            discard();
+            path = p;
+            errno = 0;
+            f = basalt::platform::open_file_utf8(path, "wb");
+            if (!f) {
+                err_no = errno;
+                return false;
+            }
+            return true;
+        }
+        void discard() {
+            if (!f) return;
+            std::fclose(f);
+            f = nullptr;
+            (void) basalt::platform::remove_file(path);
+        }
+        bool finish(int& err_no) {
+            if (!f) return false;
+            std::FILE* const fo = f;
+            f = nullptr;
+            bool ok = true;
+            if (std::ferror(fo) != 0) {
+                ok = false;
+                if (err_no == 0) err_no = errno;
+            }
+            if (ok) {
+                errno = 0;
+                if (std::fflush(fo) != 0) {
+                    ok = false;
+                    err_no = errno;
+                }
+            }
+            errno = 0;
+            if (std::fclose(fo) != 0 && ok) {
+                ok = false;
+                err_no = errno;
+            }
+            if (!ok) (void) basalt::platform::remove_file(path);
+            return ok;
+        }
+    };
     const auto ms_since = [](Clock::time_point t) { return (int) std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
-    const auto write_record = [&](std::FILE* fo, const std::vector<float>& rows, int n, basalt::model::ImageGrid grid) {
+    const auto write_error = [](const char* verb, const std::string& path, int err_no) {
+        return std::string(verb) + path + (err_no != 0 ? " (errno " + std::to_string(err_no) + ")" : "");
+    };
+    const auto write_record = [&](std::FILE* fo, const std::vector<float>& rows, int n, basalt::model::ImageGrid grid, int& err_no) {
         const int32_t width = n > 0 ? (int32_t) (rows.size() / (size_t) n) : 0;
         const int32_t hdr[5] = {kEmbeddingsMagic, n, grid.nx, grid.ny, width};
-        return std::fwrite(hdr, sizeof hdr, 1, fo) == 1 && std::fwrite(rows.data(), sizeof(float), rows.size(), fo) == rows.size();
+        errno = 0;
+        const bool ok = std::fwrite(hdr, sizeof hdr, 1, fo) == 1 &&
+                        std::fwrite(rows.data(), sizeof(float), rows.size(), fo) == rows.size();
+        if (!ok) err_no = errno;
+        return ok;
     };
     if (video) {
         std::string vpath, opath;
@@ -366,22 +424,22 @@ void SessionRuntime::enc_read(const std::string& cmd, bool video, std::vector<st
         if (!session().reads_patches() && !session().reads_video()) fail = "this model reads no video";
         else if (!basalt::vision::parse_encv(cmd, vpath, opath, vo, fail)) {
         } else if (!session().reads_patches()) {   // the model's own processor
-            File out(basalt::platform::open_file_utf8(opath, "wb"));
-            const int we = errno;
-            std::FILE* const fo = out.get();
-            if (!fo) fail = "cannot write " + opath + " (errno " + std::to_string(we) + ")";
+            PartFile out;
+            int we = 0;
+            if (!out.open(opath, we)) fail = write_error("cannot write ", opath, we);
             int groups = 0;
             basalt::model::ImageGrid grid;
             std::vector<double> times;
             const auto put = [&](const std::vector<float>& rows, int n) {
-                if (write_record(fo, rows, n, {0, 0})) return true;
-                fail = "short write to " + opath;
+                if (write_record(out.f, rows, n, {0, 0}, we)) return true;
+                fail = write_error("short write to ", opath, we);
                 return false;
             };
-            if (fo) {
+            if (out.f) {
                 const basalt::model::Result er = session().encode_video(vpath, vo.fps, vo.max_frames, put, groups, grid, times);
-                if (!er.ok() && fail.empty()) fail = er.message;
-                out.reset();
+                if (!er.ok() && fail.empty()) fail = er.message.empty() ? "video encoding failed" : er.message;
+                if (!fail.empty()) out.discard();
+                else if (!out.finish(we)) fail = write_error("cannot write ", opath, we);
             }
             if (fail.empty())
                 replies.push_back("ENC OK " + std::to_string(groups) + " " + std::to_string(grid.nx) + " " + std::to_string(grid.ny) +
@@ -396,17 +454,17 @@ void SessionRuntime::enc_read(const std::string& cmd, bool video, std::vector<st
                 fail = "video has no frames";
             } else {
                 const size_t per = patches.size() / (size_t) groups;
-                File out(basalt::platform::open_file_utf8(opath, "wb"));
-                std::FILE* const fo = out.get();
-                const int we = errno;                       // the code from the failed open, taken at the failing call
-                if (!fo) fail = "cannot write " + opath + " (errno " + std::to_string(we) + ")";
+                PartFile out;
+                int we = 0;
+                if (!out.open(opath, we)) fail = write_error("cannot write ", opath, we);
                 for (int gi = 0; fail.empty() && gi < groups; ++gi) {
                     const std::vector<float> part(patches.begin() + (ptrdiff_t) (gi * per), patches.begin() + (ptrdiff_t) ((gi + 1) * per));
                     const basalt::model::Result er = session().encode_patches(part, v.canvas.w, v.canvas.h, rows);
                     if (!er.ok()) fail = er.message.empty() ? "video encoding failed" : er.message;
-                    else if (!write_record(fo, rows, nx * ny, {nx, ny})) fail = "short write to " + opath;
+                    else if (!write_record(out.f, rows, nx * ny, {nx, ny}, we)) fail = write_error("short write to ", opath, we);
                 }
-                out.reset();
+                if (!fail.empty()) out.discard();
+                else if (!out.finish(we)) fail = write_error("cannot write ", opath, we);
                 if (fail.empty())
                     replies.push_back("ENC OK " + std::to_string(groups) + " " + std::to_string(nx) + " " + std::to_string(ny) + " " +
                                       std::to_string(ms_since(te)) + " " +
@@ -431,6 +489,7 @@ void SessionRuntime::enc_read(const std::string& cmd, bool video, std::vector<st
             words.push_back(word);
         }
         if (words.empty() || words.size() % 2 != 0) fail = usage;
+        std::vector<std::string> written_paths;
         for (size_t i = 0; i + 1 < words.size() && fail.empty(); i += 2) {
             std::vector<uint8_t> bytes;
             if (const File in_file{basalt::platform::open_file_utf8(words[i], "rb")}) {
@@ -448,11 +507,22 @@ void SessionRuntime::enc_read(const std::string& cmd, bool video, std::vector<st
             if (basalt::core::diagnostics().decode_timing)
                 basalt::log::info("basalt serve", "image %zu/%zu: grid %dx%d, %d rows, encoder %d ms",
                                   i / 2 + 1, words.size() / 2, grid.nx, grid.ny, rows_n, ms_since(te));
-            std::FILE* fo = basalt::platform::open_file_utf8(words[i + 1], "wb");
-            const int we = errno;                           // the code from the failed open, before write_record/fclose touch it
-            const bool ok = fo && write_record(fo, rows, rows_n, grid);
-            if (fo) std::fclose(fo);
-            if (!ok) { fail = "cannot write " + words[i + 1] + (fo ? "" : " (errno " + std::to_string(we) + ")"); break; }
+            PartFile out;
+            int we = 0;
+            if (!out.open(words[i + 1], we)) {
+                fail = write_error("cannot write ", words[i + 1], we);
+                break;
+            }
+            if (!write_record(out.f, rows, rows_n, grid, we)) {
+                out.discard();
+                fail = write_error("short write to ", words[i + 1], we);
+                break;
+            }
+            if (!out.finish(we)) {
+                fail = write_error("cannot write ", words[i + 1], we);
+                break;
+            }
+            written_paths.push_back(words[i + 1]);
             std::string handle;
             if (retain) {
                 Block block;
@@ -468,6 +538,8 @@ void SessionRuntime::enc_read(const std::string& cmd, bool video, std::vector<st
             replies.push_back("ENC OK " + std::to_string(rows_n) + " " + std::to_string(grid.nx) + " " + std::to_string(grid.ny) + " " +
                               std::to_string(ms_since(te)) + fit + (handle.empty() ? "" : " media=" + handle));
         }
+        if (!fail.empty())
+            for (const std::string& p : written_paths) (void) basalt::platform::remove_file(p);
     }
 }
 

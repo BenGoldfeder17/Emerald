@@ -10,6 +10,7 @@
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
@@ -148,6 +149,7 @@ bool use_avx2() {
 namespace detail {
 
 Taps make_taps(int in, int out) {
+    if (in <= 0 || out <= 0) return {};
     const double scale = (double) in / out;
     const double fscale = std::max(1.0, scale);
     const double support = 2.0 * fscale;
@@ -246,6 +248,325 @@ void resample_y_scalar(const uint8_t* src, uint8_t* dst, int iw, int oh, const T
     }
 }
 
+#if defined(BASALT_ARCH_ARM64)
+
+namespace {
+
+// In-place 8x8 byte transpose using baseline AArch64 NEON intrinsics (identical to stb_image's NEON transpose).
+inline void transpose8x8_u8(uint8x8_t r[8]) {
+    auto trn8 = [](uint8x8_t& a, uint8x8_t& b) {
+        const uint8x8x2_t t = vtrn_u8(a, b);
+        a = t.val[0];
+        b = t.val[1];
+    };
+    auto trn16 = [](uint8x8_t& a, uint8x8_t& b) {
+        const uint16x4x2_t t = vtrn_u16(vreinterpret_u16_u8(a), vreinterpret_u16_u8(b));
+        a = vreinterpret_u8_u16(t.val[0]);
+        b = vreinterpret_u8_u16(t.val[1]);
+    };
+    auto trn32 = [](uint8x8_t& a, uint8x8_t& b) {
+        const uint32x2x2_t t = vtrn_u32(vreinterpret_u32_u8(a), vreinterpret_u32_u8(b));
+        a = vreinterpret_u8_u32(t.val[0]);
+        b = vreinterpret_u8_u32(t.val[1]);
+    };
+    trn8(r[0], r[1]);
+    trn8(r[2], r[3]);
+    trn8(r[4], r[5]);
+    trn8(r[6], r[7]);
+    trn16(r[0], r[2]);
+    trn16(r[1], r[3]);
+    trn16(r[4], r[6]);
+    trn16(r[5], r[7]);
+    trn32(r[0], r[4]);
+    trn32(r[1], r[5]);
+    trn32(r[2], r[6]);
+    trn32(r[3], r[7]);
+}
+
+inline void macc8_neon(int32x4_t& a0, int32x4_t& a1, uint8x8_t v, int32x4_t vk) {
+    const uint16x8_t u16 = vmovl_u8(v);
+    const int32x4_t lo = vreinterpretq_s32_u32(vmovl_u16(vget_low_u16(u16)));
+    const int32x4_t hi = vreinterpretq_s32_u32(vmovl_u16(vget_high_u16(u16)));
+    a0 = vmlaq_s32(a0, lo, vk);
+    a1 = vmlaq_s32(a1, hi, vk);
+}
+
+inline void macc16_neon(int32x4_t& a0, int32x4_t& a1, int32x4_t& a2, int32x4_t& a3, uint8x16_t v, int32x4_t vk) {
+    macc8_neon(a0, a1, vget_low_u8(v), vk);
+    macc8_neon(a2, a3, vget_high_u8(v), vk);
+}
+
+inline uint8x8_t pack8_neon(int32x4_t a0, int32x4_t a1) {
+    const int16x4_t s0 = vqmovn_s32(vshrq_n_s32(a0, kBicubicBits));
+    const int16x4_t s1 = vqmovn_s32(vshrq_n_s32(a1, kBicubicBits));
+    return vqmovun_s16(vcombine_s16(s0, s1));
+}
+
+// Transpose 8 source rows over columns [in_lo, in_hi) from interleaved RGB [row][col * 3 + ch]
+// into column-major [col - in_lo][ch][row 0..7] (24 bytes per column: 8 R, 8 G, 8 B).
+// vld3_u8 reads exactly 24 bytes (8 pixels) so reads never exceed `in_hi * 3`.
+void transpose_8rows_rgb_neon(const uint8_t* const rows[8], int in_lo, int in_hi, uint8_t* buf) {
+    int c = in_lo;
+    for (; c + 8 <= in_hi; c += 8) {
+        const size_t off = static_cast<size_t>(c) * 3;
+        uint8x8_t R[8], G[8], B[8];
+        for (int r = 0; r < 8; ++r) {
+            const uint8x8x3_t rgb = vld3_u8(rows[r] + off);
+            R[r] = rgb.val[0];
+            G[r] = rgb.val[1];
+            B[r] = rgb.val[2];
+        }
+        transpose8x8_u8(R);
+        transpose8x8_u8(G);
+        transpose8x8_u8(B);
+        for (int k = 0; k < 8; ++k) {
+            uint8_t* out = buf + static_cast<size_t>(c - in_lo + k) * 24;
+            vst1_u8(out + 0, R[k]);
+            vst1_u8(out + 8, G[k]);
+            vst1_u8(out + 16, B[k]);
+        }
+    }
+    for (; c < in_hi; ++c) {
+        uint8_t* out = buf + static_cast<size_t>(c - in_lo) * 24;
+        const size_t off = static_cast<size_t>(c) * 3;
+        for (int r = 0; r < 8; ++r) {
+            const uint8_t* p = rows[r] + off;
+            out[r] = p[0];
+            out[8 + r] = p[1];
+            out[16 + r] = p[2];
+        }
+    }
+}
+
+// Untranspose [x - x0][ch][row 0..7] back to interleaved RGB rows drows[0..rem-1] for columns [x0, x1).
+// vst3_u8 writes exactly 24 bytes (8 pixels) so writes never exceed `x1 * 3`.
+void untranspose_8rows_rgb_neon(const uint8_t* obuf, uint8_t* const drows[8], int rem, int x0, int x1) {
+    int x = x0;
+    if (rem == 8) {
+        for (; x + 8 <= x1; x += 8) {
+            uint8x8_t R[8], G[8], B[8];
+            for (int k = 0; k < 8; ++k) {
+                const uint8_t* o = obuf + static_cast<size_t>(x - x0 + k) * 24;
+                R[k] = vld1_u8(o + 0);
+                G[k] = vld1_u8(o + 8);
+                B[k] = vld1_u8(o + 16);
+            }
+            transpose8x8_u8(R);
+            transpose8x8_u8(G);
+            transpose8x8_u8(B);
+            const size_t x3 = static_cast<size_t>(x) * 3;
+            for (int r = 0; r < 8; ++r) {
+                uint8x8x3_t rgb;
+                rgb.val[0] = R[r];
+                rgb.val[1] = G[r];
+                rgb.val[2] = B[r];
+                vst3_u8(drows[r] + x3, rgb);
+            }
+        }
+    }
+    for (; x < x1; ++x) {
+        const uint8_t* o = obuf + static_cast<size_t>(x - x0) * 24;
+        const size_t x3 = static_cast<size_t>(x) * 3;
+        for (int r = 0; r < rem; ++r) {
+            drows[r][x3] = o[r];
+            drows[r][x3 + 1] = o[8 + r];
+            drows[r][x3 + 2] = o[16 + r];
+        }
+    }
+}
+
+inline void resample_y_row_two_seg_neon(const uint8_t* base0, int n0, const uint8_t* base1, int n1,
+                                        const int32_t* k, uint8_t* dst_row, size_t row, int32x4_t vround) {
+    size_t j = 0;
+    for (; j + 32 <= row; j += 32) {
+        int32x4_t a0 = vround, a1 = vround, a2 = vround, a3 = vround;
+        int32x4_t a4 = vround, a5 = vround, a6 = vround, a7 = vround;
+        const uint8_t* s = base0 + j;
+        for (int i = 0; i < n0; ++i, s += row) {
+            const int32x4_t vk = vdupq_n_s32(k[i]);
+            macc16_neon(a0, a1, a2, a3, vld1q_u8(s + 0), vk);
+            macc16_neon(a4, a5, a6, a7, vld1q_u8(s + 16), vk);
+        }
+        if (n1 > 0) {
+            s = base1 + j;
+            const int32_t* k1 = k + n0;
+            for (int i = 0; i < n1; ++i, s += row) {
+                const int32x4_t vk = vdupq_n_s32(k1[i]);
+                macc16_neon(a0, a1, a2, a3, vld1q_u8(s + 0), vk);
+                macc16_neon(a4, a5, a6, a7, vld1q_u8(s + 16), vk);
+            }
+        }
+        vst1q_u8(dst_row + j + 0, vcombine_u8(pack8_neon(a0, a1), pack8_neon(a2, a3)));
+        vst1q_u8(dst_row + j + 16, vcombine_u8(pack8_neon(a4, a5), pack8_neon(a6, a7)));
+    }
+    if (j + 16 <= row) {
+        int32x4_t a0 = vround, a1 = vround, a2 = vround, a3 = vround;
+        const uint8_t* s = base0 + j;
+        for (int i = 0; i < n0; ++i, s += row) {
+            macc16_neon(a0, a1, a2, a3, vld1q_u8(s), vdupq_n_s32(k[i]));
+        }
+        if (n1 > 0) {
+            s = base1 + j;
+            const int32_t* k1 = k + n0;
+            for (int i = 0; i < n1; ++i, s += row) {
+                macc16_neon(a0, a1, a2, a3, vld1q_u8(s), vdupq_n_s32(k1[i]));
+            }
+        }
+        vst1q_u8(dst_row + j, vcombine_u8(pack8_neon(a0, a1), pack8_neon(a2, a3)));
+        j += 16;
+    }
+    if (j + 8 <= row) {
+        int32x4_t a0 = vround, a1 = vround;
+        const uint8_t* s = base0 + j;
+        for (int i = 0; i < n0; ++i, s += row) {
+            macc8_neon(a0, a1, vld1_u8(s), vdupq_n_s32(k[i]));
+        }
+        if (n1 > 0) {
+            s = base1 + j;
+            const int32_t* k1 = k + n0;
+            for (int i = 0; i < n1; ++i, s += row) {
+                macc8_neon(a0, a1, vld1_u8(s), vdupq_n_s32(k1[i]));
+            }
+        }
+        vst1_u8(dst_row + j, pack8_neon(a0, a1));
+        j += 8;
+    }
+    for (; j < row; ++j) {
+        int32_t acc = 1 << (kBicubicBits - 1);
+        const uint8_t* s = base0 + j;
+        for (int i = 0; i < n0; ++i, s += row) acc += static_cast<int32_t>(*s) * k[i];
+        if (n1 > 0) {
+            s = base1 + j;
+            const int32_t* k1 = k + n0;
+            for (int i = 0; i < n1; ++i, s += row) acc += static_cast<int32_t>(*s) * k1[i];
+        }
+        dst_row[j] = clip8(acc >> kBicubicBits);
+    }
+}
+
+}  // namespace
+
+void resample_x_neon(const uint8_t* src, uint8_t* dst, int iw, int ih, int ow, const Taps& t) {
+    if (iw <= 0 || ih <= 0 || ow <= 0) return;
+
+    const size_t src_stride = static_cast<size_t>(iw) * 3;
+    const size_t dst_stride = static_cast<size_t>(ow) * 3;
+    const int* starts = t.start.data();
+    const int* counts = t.count.data();
+    const int32_t* weights = t.w.data();
+    const size_t ksize = static_cast<size_t>(t.ksize);
+
+    constexpr int kInTile = 512;
+    constexpr int kOutTile = 256;
+    alignas(16) uint8_t stack_buf[kInTile * 24];
+    alignas(16) uint8_t obuf[kOutTile * 24];
+    std::vector<uint8_t> heap_buf;
+
+    const int32x4_t vround = vdupq_n_s32(1 << (kBicubicBits - 1));
+
+    for (int y = 0; y < ih; y += 8) {
+        const int rem = std::min(8, ih - y);
+        const uint8_t* rows[8];
+        uint8_t* drows[8];
+        rows[0] = src + static_cast<size_t>(y) * src_stride;
+        drows[0] = dst + static_cast<size_t>(y) * dst_stride;
+        for (int r = 1; r < 8; ++r) {
+            rows[r] = (r < rem) ? rows[r - 1] + src_stride : rows[r - 1];
+            drows[r] = (r < rem) ? drows[r - 1] + dst_stride : drows[r - 1];
+        }
+
+        int x0 = 0;
+        while (x0 < ow) {
+            const int in_lo = starts[x0];
+            int in_hi = starts[x0] + counts[x0];
+            int x1 = x0 + 1;
+            while (x1 < ow && (x1 - x0) < kOutTile) {
+                const int s = starts[x1];
+                const int e = s + counts[x1];
+                if (s < in_lo || std::max(in_hi, e) - in_lo > kInTile) break;
+                if (e > in_hi) in_hi = e;
+                ++x1;
+            }
+
+            const int span = in_hi - in_lo;
+            uint8_t* buf = stack_buf;
+            if (span > kInTile) {
+                heap_buf.resize(static_cast<size_t>(span) * 24);
+                buf = heap_buf.data();
+            }
+            if (span > 0) transpose_8rows_rgb_neon(rows, in_lo, in_hi, buf);
+
+            for (int x = x0; x < x1; ++x) {
+                const int cnt = counts[x];
+                const int32_t* k = weights + static_cast<size_t>(x) * ksize;
+                const uint8_t* col = buf + static_cast<size_t>(starts[x] - in_lo) * 24;
+
+                int32x4_t accR0 = vround, accR1 = vround;
+                int32x4_t accG0 = vround, accG1 = vround;
+                int32x4_t accB0 = vround, accB1 = vround;
+
+                int i = 0;
+                for (; i + 2 <= cnt; i += 2, col += 48) {
+                    const int32x4_t vk0 = vdupq_n_s32(k[i]);
+                    macc8_neon(accR0, accR1, vld1_u8(col + 0), vk0);
+                    macc8_neon(accG0, accG1, vld1_u8(col + 8), vk0);
+                    macc8_neon(accB0, accB1, vld1_u8(col + 16), vk0);
+
+                    const int32x4_t vk1 = vdupq_n_s32(k[i + 1]);
+                    macc8_neon(accR0, accR1, vld1_u8(col + 24), vk1);
+                    macc8_neon(accG0, accG1, vld1_u8(col + 32), vk1);
+                    macc8_neon(accB0, accB1, vld1_u8(col + 40), vk1);
+                }
+                if (i < cnt) {
+                    const int32x4_t vk0 = vdupq_n_s32(k[i]);
+                    macc8_neon(accR0, accR1, vld1_u8(col + 0), vk0);
+                    macc8_neon(accG0, accG1, vld1_u8(col + 8), vk0);
+                    macc8_neon(accB0, accB1, vld1_u8(col + 16), vk0);
+                }
+
+                uint8_t* o = obuf + static_cast<size_t>(x - x0) * 24;
+                vst1_u8(o + 0, pack8_neon(accR0, accR1));
+                vst1_u8(o + 8, pack8_neon(accG0, accG1));
+                vst1_u8(o + 16, pack8_neon(accB0, accB1));
+            }
+
+            untranspose_8rows_rgb_neon(obuf, drows, rem, x0, x1);
+            x0 = x1;
+        }
+    }
+}
+
+void resample_y_row_ring_neon(const uint8_t* ring, int ring_cap, int start_slot, int cnt,
+                              const int32_t* k, uint8_t* dst_row, size_t row_bytes) {
+    if (row_bytes == 0) return;
+    const int32x4_t vround = vdupq_n_s32(1 << (kBicubicBits - 1));
+    const int n0 = std::min(cnt, ring_cap - start_slot);
+    const int n1 = cnt - n0;
+    resample_y_row_two_seg_neon(ring + static_cast<size_t>(start_slot) * row_bytes, n0,
+                                ring, n1, k, dst_row, row_bytes, vround);
+}
+
+void resample_y_neon(const uint8_t* src, uint8_t* dst, int iw, int oh, const Taps& t) {
+    if (iw <= 0 || oh <= 0) return;
+
+    const size_t row = static_cast<size_t>(iw) * 3;
+    const int32x4_t vround = vdupq_n_s32(1 << (kBicubicBits - 1));
+    const int* starts = t.start.data();
+    const int* counts = t.count.data();
+    const int32_t* weights = t.w.data();
+    const size_t ksize = static_cast<size_t>(t.ksize);
+
+    for (int y = 0; y < oh; ++y) {
+        resample_y_row_two_seg_neon(src + static_cast<size_t>(starts[y]) * row, counts[y],
+                                    nullptr, 0,
+                                    weights + static_cast<size_t>(y) * ksize,
+                                    dst + static_cast<size_t>(y) * row,
+                                    row, vround);
+    }
+}
+
+#endif  // defined(BASALT_ARCH_ARM64)
+
 }  // namespace detail
 
 namespace {
@@ -253,6 +574,9 @@ namespace {
 void resample_x(const uint8_t* src, uint8_t* dst, int iw, int ih, int ow, const Taps& t) {
 #if defined(BASALT_ARCH_X86)
     if (use_avx2()) { detail::resample_x_avx2(src, dst, iw, ih, ow, t); return; }
+#elif defined(BASALT_ARCH_ARM64)
+    detail::resample_x_neon(src, dst, iw, ih, ow, t);
+    return;
 #endif
     detail::resample_x_scalar(src, dst, iw, ih, ow, t);
 }
@@ -260,6 +584,9 @@ void resample_x(const uint8_t* src, uint8_t* dst, int iw, int ih, int ow, const 
 void resample_y(const uint8_t* src, uint8_t* dst, int iw, int oh, const Taps& t) {
 #if defined(BASALT_ARCH_X86)
     if (use_avx2()) { detail::resample_y_avx2(src, dst, iw, oh, t); return; }
+#elif defined(BASALT_ARCH_ARM64)
+    detail::resample_y_neon(src, dst, iw, oh, t);
+    return;
 #endif
     detail::resample_y_scalar(src, dst, iw, oh, t);
 }
@@ -271,6 +598,9 @@ void resample_y_row_ring(const uint8_t* ring, int ring_cap, int start_slot, int 
         detail::resample_y_row_ring_avx2(ring, ring_cap, start_slot, cnt, k, dst_row, row_bytes);
         return;
     }
+#elif defined(BASALT_ARCH_ARM64)
+    detail::resample_y_row_ring_neon(ring, ring_cap, start_slot, cnt, k, dst_row, row_bytes);
+    return;
 #endif
     detail::resample_y_row_ring_scalar(ring, ring_cap, start_slot, cnt, k, dst_row, row_bytes);
 }
@@ -279,6 +609,8 @@ void resample_y_row_ring(const uint8_t* ring, int ring_cap, int start_slot, int 
 
 Image resample(const Image& s, int ow, int oh, const std::function<Taps(int in, int out)>& taps) {
     Image d;
+    if (s.w <= 0 || s.h <= 0 || ow <= 0 || oh <= 0) return d;
+    if (s.rgb.size() < static_cast<size_t>(s.w) * static_cast<size_t>(s.h) * 3) return d;
     d.w = ow;
     d.h = oh;
     const bool hx = ow != s.w, hy = oh != s.h;
@@ -289,7 +621,6 @@ Image resample(const Image& s, int ow, int oh, const std::function<Taps(int in, 
         // intermediate image, keeping the exact same uint8 intermediate values byte for byte.
         const Taps tx = taps(s.w, ow), ty = taps(s.h, oh);
         d.rgb.resize((size_t) ow * oh * 3);
-        if (s.w <= 0 || s.h <= 0 || ow <= 0 || oh <= 0) return d;
         const int ring_cap = std::min(s.h, (ty.max_count + 15) & ~7);
         const size_t src_row = (size_t) s.w * 3;
         const size_t mid_row = (size_t) ow * 3;

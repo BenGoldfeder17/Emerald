@@ -134,4 +134,8 @@ std::optional<std::string> capture_output(const std::vector<std::string>& argv, 
 /// For waits that something else then finishes (core/gpu_wait.hpp): the length is approximate.
 void sleep_precise(int64_t micros);
 
+/// Out-of-line system-scope barrier (`compiler.hpp`'s `device_store_fence()`) for CUDA translation units that do not
+/// include host SIMD/intrinsic headers directly.
+void device_store_fence_host() noexcept;
+
 }  // namespace basalt::platform

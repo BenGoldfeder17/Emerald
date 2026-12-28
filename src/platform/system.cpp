@@ -1,6 +1,7 @@
 // src/platform/system.cpp - see include/basalt/platform/system.hpp.
 #include "basalt/platform/system.hpp"
 
+#include "basalt/platform/compiler.hpp"
 #include "basalt/platform/file.hpp"
 #include "basalt/platform/process.hpp"
 
@@ -31,6 +32,8 @@ extern "C" { extern char** environ; }
 #endif
 
 namespace basalt::platform {
+
+void device_store_fence_host() noexcept { device_store_fence(); }
 
 std::string ProcessMemory::stall_line() const {
 #if defined(_WIN32)

@@ -673,14 +673,14 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
                         : "cpu, " + (rd.nvdec_why.empty() ? std::string("NVDEC refused the stream") : rd.nvdec_why);
             out.canvas = o.canvas ? o.canvas(w, h) : fit_video((int) n, w, h, o);
             if (out.canvas.w == 0) { err = "the video's frames are " + std::to_string(w) + "x" + std::to_string(h) + ", too narrow"; return false; }
-            const auto holds_over = [&](Size s, int64_t limit) {
+            const auto holds_over = [&](Size s, int64_t limit, const char* verb) {
                 const int64_t px = n * s.w * (int64_t) s.h;
                 if (px <= limit) return false;
-                err = "the video's sampled frames would hold " + std::to_string((long long) (px >> 20)) + " megapixels; the limit is " +
-                      std::to_string((long long) (limit >> 20));
+                err = std::string("the video's sampled frames ") + verb + " " + std::to_string((long long) (px >> 20)) +
+                      " megapixels; the limit is " + std::to_string((long long) (limit >> 20));
                 return true;
             };
-            if (holds_over({w, h}, o.max_decoded_pixels) || holds_over(out.canvas, o.max_held_pixels)) return false;
+            if (holds_over({w, h}, o.max_decoded_pixels, "decode to") || holds_over(out.canvas, o.max_held_pixels, "would hold")) return false;
             out.frames.assign((size_t) n * out.canvas.w * out.canvas.h * 3, 0);
             conv.start();
         }

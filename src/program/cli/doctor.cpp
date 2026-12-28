@@ -3,6 +3,7 @@
 #include "doctor.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -174,6 +175,104 @@ std::string machine_json(const MachineReport& r) {
                ",\"message\":" + quote(f.text) + "}";
     }
     return out + "]}";
+}
+
+const char* doctor_usage() {
+    return "usage:\n"
+           "  basalt doctor [--config FILE | MODEL.basalt] [--python PY] [--json] [--models-dir DIR] [server args...]\n"
+           "  basalt doctor --report [--config FILE | MODEL.basalt]\n"
+           "\n"
+           "  --report           print a privacy-checked summary of the computer, settings and --gpu-plan results\n"
+           "  --json             write the doctor checks as one JSON object to standard output\n"
+           "  --config FILE      path to basalt_config.json\n"
+           "  --model FILE       path to a .basalt model file (or pass MODEL.basalt directly)\n"
+           "  --python PY        Python interpreter to use for serve/doctor.py\n"
+           "  --models-dir DIR   folder whose free disk space is checked when no model file is named\n"
+           "  -h, --help         show this help text and exit\n";
+}
+
+DoctorCli parse_doctor_args(int argc, const char* const* argv) {
+    DoctorCli out;
+    if (argc >= 1 && argv != nullptr && argv[0] != nullptr) out.server_argv.push_back(argv[0]);
+    if (argc >= 2 && argv != nullptr && argv[1] != nullptr) out.server_argv.push_back(argv[1]);
+    bool have_model = false;
+    bool prev_unknown_flag = false;
+    auto joined = [](const std::string& a, const char* flag) -> const char* {
+        const size_t n = std::strlen(flag);
+        return a.size() > n && a.compare(0, n, flag) == 0 && a[n] == '=' ? a.c_str() + n + 1 : nullptr;
+    };
+    for (int i = 2; i < argc; ++i) {
+        const std::string a = argv[i] != nullptr ? argv[i] : "";
+        if (a == "--help" || a == "-h") {
+            out.help = true;
+            return out;
+        }
+        if (a == "--report") {
+            out.report = true;
+            prev_unknown_flag = false;
+            continue;
+        }
+        if (a == "--json") {
+            out.json = true;
+            prev_unknown_flag = false;
+            continue;
+        }
+        if (const char* v = joined("--python")) {
+            out.server_argv.push_back("--python");
+            out.server_argv.push_back(v);
+            prev_unknown_flag = false;
+            continue;
+        }
+        if (const char* v = joined("--model")) {
+            out.server_argv.push_back("--model");
+            out.server_argv.push_back(v);
+            have_model = true;
+            prev_unknown_flag = false;
+            continue;
+        }
+        if (const char* v = joined("--config")) {
+            out.server_argv.push_back("--config");
+            out.server_argv.push_back(v);
+            prev_unknown_flag = false;
+            continue;
+        }
+        if (const char* v = joined("--models-dir")) {
+            out.server_argv.push_back("--models-dir");
+            out.server_argv.push_back(v);
+            prev_unknown_flag = false;
+            continue;
+        }
+        if (a == "--python" || a == "--model" || a == "--config" || a == "--models-dir") {
+            if (i + 1 >= argc) {
+                out.error = a + " needs a value";
+                return out;
+            }
+            out.server_argv.push_back(a);
+            out.server_argv.push_back(argv[++i] != nullptr ? argv[i] : "");
+            if (a == "--model") have_model = true;
+            prev_unknown_flag = false;
+            continue;
+        }
+        if (!a.empty() && a[0] == '-') {
+            out.server_argv.push_back(a);
+            prev_unknown_flag = (a.find('=') == std::string::npos);
+            continue;
+        }
+        if (prev_unknown_flag) {
+            out.server_argv.push_back(a);
+            prev_unknown_flag = false;
+            continue;
+        }
+        if (have_model) {
+            out.error = "unexpected argument '" + a + "': a model was already given";
+            return out;
+        }
+        out.server_argv.push_back("--model");
+        out.server_argv.push_back(a);
+        have_model = true;
+    }
+    if (out.report && out.json) out.error = "--report and --json cannot be combined";
+    return out;
 }
 
 }  // namespace basalt::program::cli

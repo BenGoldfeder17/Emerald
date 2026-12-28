@@ -191,7 +191,7 @@ void own_canvas(const std::string& clip) {
     check(read_video(clip, o, at, err) && at.frames == v.frames, "a clip at the limit on its decoded size reads" + (err.empty() ? "" : ": " + err));
     o.max_decoded_pixels -= 1;
     const bool past = !read_video(clip, o, at, err);
-    check(past && err.find("sampled frames would hold") != std::string::npos && at.frames.empty(), "one past it is refused, no frame kept: " + err);
+    check(past && err.find("sampled frames decode to") != std::string::npos && at.frames.empty(), "one past it is refused, no frame kept: " + err);
     o.max_decoded_pixels = VideoOptions{}.max_decoded_pixels;
     o.max_held_pixels -= 1;
     const bool refused = !read_video(clip, o, v, err);

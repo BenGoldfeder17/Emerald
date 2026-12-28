@@ -60,6 +60,9 @@ class LoadPlan;
 class NativeHead;
 class PeerExperts;
 struct DecMoe;
+namespace verify_detail {
+void release_live_verifiers(std::FILE* f);
+}
 
 class Verifier {
 public:
@@ -527,6 +530,9 @@ public:
     std::string profile_report();
 
 private:
+    friend void verify_detail::release_live_verifiers(std::FILE*);
+    void signal_gpu_waits();
+    bool gpu_stream_ready() const;
     struct WindowRecorder;
     PeerExperts* peer_ = nullptr;
     std::vector<PeerExperts*> xpeers_;

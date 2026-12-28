@@ -156,7 +156,12 @@ int doctor_report(const std::string& exe, const std::string& root, const ServerA
         return open_pack(real(m), file) ? architecture(file) : std::string();
     };
     s.takes = [](const std::string& flag, const std::string& arch) { return model::find_flag(flag, arch.c_str()) != nullptr; };
+    bool noted_plan = false;
     s.plan = [&](const std::string& m, const std::vector<std::string>& words) {
+        if (!noted_plan) {
+            noted_plan = true;
+            basalt::log::info("basalt doctor", "the engine is asked about each model; this takes some seconds");
+        }
         std::vector<std::string> argv = {exe, "--model", real(m), "--serve"};
         argv.insert(argv.end(), words.begin(), words.end());
         argv.push_back("--gpu-plan");
@@ -167,7 +172,6 @@ int doctor_report(const std::string& exe, const std::string& root, const ServerA
         const uint64_t there = m.empty() ? 0 : basalt::platform::disk_free_bytes(folder_of(real(m)));
         return there > 0 ? there : basalt::platform::disk_free_bytes(root);
     };
-    basalt::log::info("basalt doctor", "the engine is asked about each model; this takes some seconds");
     const std::string out = report_text(read_machine(), s);
     std::fwrite(out.data(), 1, out.size(), stdout);
     std::fflush(stdout);
