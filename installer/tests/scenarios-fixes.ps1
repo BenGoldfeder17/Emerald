@@ -444,3 +444,86 @@ Scenario "fix-misc-medium-low" {
         if (Test-Path -LiteralPath $dollarRoot) { Remove-Item -LiteralPath $dollarRoot -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }
+
+# ---- a model whose damaged file was set aside and that the user then left out, in a run that was cut off
+# Ends the run when the installer calls this function of its own, as Ctrl+C or a closed window would there.
+function Get-CutAt([string]$Function) { return [scriptblock]::Create("param(`$f) function script:$Function { [Environment]::Exit(9) }") }
+function Set-Aside([string]$Had) { Set-Installed $Had; Break-Pack (Get-PackPath "muse"); Install @("-Verify", "-NonInteractive"); if (-not ($code -eq 1 -and (Get-Notes) -match '"aside"')) { throw "Muse was not set aside" } }
+# Leaves Muse out in one of three ways, in a run that ends at the function $Cut. The second had Muse alone and gets Qwen4 in its place.
+function Deny-Muse([string]$Way, [string]$Cut) {
+    Set-Aside $(if ($Way -eq "typed 1") { "muse" } else { "qwen4,muse" })
+    if ($Way -eq "-RemoveModel") { Install-On (Get-CutAt $Cut) @("-RemoveModel", "muse", "-NonInteractive") } else { Install-On (Get-CutAt $Cut) @() (@($Way -replace "typed ", "") + $enterAll) }
+}
+function Test-MuseOut { return ($code -eq 0 -and (Get-Aliases) -eq $alias["qwen4"] -and -not (Test-Pack "muse") -and (Get-Requests) -notmatch "Muse") }
+Scenario "fix-declined-and-cut-off" {
+    Deny-Muse "typed none" "Install-Cublas"; $cut = $code -eq 9 -and (Test-Path -LiteralPath (& $begunFile))
+    Install @() $enterAll
+    Check "typed 'none', cut off in step 2, then Enter: it stays out" ($cut -and $text -match "did not finish" -and $text -match "models: no new one" -and (Test-MuseOut))
+    Install @() $enterAll
+    Check "and after that run Enter takes nothing, and the list still names it" ((Test-MuseOut) -and $text -match "\[3\] [^\n]*\[[^\n]*damaged[^\n]*\]" -and (Get-Notes) -notmatch '"aside"')
+
+    Set-Aside "muse"; Remove-Item -LiteralPath (Join-Path $serveDir $names["qwen4"]) -Force
+    Install @() (@("1") + $enterAll); $cut = $code -eq 1 -and (Test-Path -LiteralPath (& $begunFile))
+    Copy-ToHub "qwen4"
+    Install @("-NonInteractive")
+    Check "typed '1' in its place, the download failed, then -NonInteractive: only Qwen4" ($cut -and $text -match "going on with it" -and (Test-MuseOut))
+
+    Deny-Muse "-RemoveModel" "Install-Cublas"; $cut = $code -eq 9 -and (Test-Path -LiteralPath (& $begunFile))
+    Install @("-NonInteractive")
+    Check "-RemoveModel muse, cut off in step 2, then -NonInteractive: it stays out" ($cut -and $text -match "going on with it" -and (Test-MuseOut))
+
+    Set-Aside "qwen4,muse"
+    Install-On { param($f) $f.Driver = "610.12" } @() (@("none") + $enterAll); $cut = $code -eq 1 -and $text -match "Nothing was changed" -and (Get-Notes) -match '"aside"'
+    Install @() $enterAll
+    Check "typed 'none', refused in step 1, then Enter: it stays out" ($cut -and $text -match "did not finish" -and (Test-MuseOut))
+}
+Scenario "fix-declined-each-step" {      # step 3, the check of a download, step 5 before and after each file it writes, steps 6 and 7
+    foreach ($at in "Find-PathUv", "Confirm-Pack", "New-Entry", "Clear-AsideNotes", "Save-AsideEntries", "Copy-OldTotals", "Remove-Begun", "Test-Installation", "Install-Shortcuts") {
+        Deny-Muse "typed 1" $at; $cut = $code -eq 9
+        Install @("-NonInteractive")
+        Check "another model in its place, cut off at $at`: only that one" ($cut -and (Test-MuseOut))
+    }
+}
+Scenario "fix-kept-out-each-step" {
+    foreach ($way in "typed none", "-RemoveModel") {
+        foreach ($at in "Find-PathUv", "New-Entry", "Clear-AsideNotes", "Remove-Begun") {      # at the last two the configuration is without it already
+            Deny-Muse $way $at; $cut = $code -eq 9
+            Install @() $enterAll
+            Check "$way, cut off at $at`: it stays out" ($cut -and (Test-MuseOut))
+        }
+    }
+}
+Scenario "fix-declined-other-runs" {      # runs that do not go on with the one that was cut off
+    Deny-Muse "typed none" "Install-Cublas"
+    Install @("-SkipModel", "-Port", "8090", "-NonInteractive")
+    Install @("-IdleMinutes", "40", "-NonInteractive")
+    Check "runs with options of their own do not bring it back" (Test-MuseOut)
+    Install @() $enterAll
+    Check "nor does the one that goes on after them" (Test-MuseOut)
+    Deny-Muse "typed none" "Install-Cublas"
+    Install @() (@("n") + $enterAll)
+    Check "nor one that starts anew, on Enter; the list names it" ((Test-MuseOut) -and $text -match "\[3\] [^\n]*\[[^\n]*damaged[^\n]*\]")
+    Deny-Muse "typed none" "Install-Cublas"
+    Install @() (@("n", "3") + $enterAll)
+    Check "chosen again after all, it comes with its settings" (Test-MuseBack "$($alias['qwen4']),$($alias['muse'])")
+    # the record is that of an earlier run, which one with -RemoveModel leaves in place
+    Set-Aside "qwen4,muse"
+    Install-On (Get-CutAt "Install-Cublas") @("-Port", "8090", "-NonInteractive")
+    Install-On (Get-CutAt "Install-Cublas") @("-RemoveModel", "muse", "-NonInteractive"); $cut = $code -eq 9
+    Install @("-NonInteractive")
+    Check "removed while the record of an earlier run is there: the rest of that is done, without it" ($cut -and $text -match "going on with it" -and (Get-Cfg).server.port -eq 8090 -and (Test-MuseOut))
+}
+Scenario "fix-not-declined-survives" {
+    $want = "$($alias['qwen4']),$($alias['muse'])"
+    foreach ($at in "Install-Cublas", "New-Entry") {
+        Set-Aside "qwen4,muse"
+        Install-On (Get-CutAt $at) @("-SkipModel", "-Port", "8090", "-NonInteractive"); $cut = $code -eq 9
+        Install @("-NonInteractive"); Install @() $enterAll
+        Check "-SkipModel is no refusal: cut off at $at, it still comes back with its settings" ($cut -and (Test-MuseBack $want))
+    }
+    # named by nobody, and set aside in the very run that is cut off
+    Set-Installed "qwen4,muse"; Remove-Item -LiteralPath (& $notes) -Force; Break-Pack (Get-PackPath "muse")
+    Install @() (@("none") + $enterAll); $cut = $code -eq 1 -and (Get-Notes) -match '"aside"'
+    Install @() $enterAll
+    Check "'none' before the damage was found: the next run brings it back" ($cut -and (Test-MuseBack $want))
+}

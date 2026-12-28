@@ -20,7 +20,7 @@ function Get-Begun {
 $script:begunOthers = @()
 function Get-BegunModels($Begun) {
     $keys = @(@($Begun.models) + @($Begun.brought) | Where-Object { $_ })
-    return @($script:ModelCatalog | Where-Object { $keys -contains $_.Key -or (Test-AsideNote $_) })
+    return @($script:ModelCatalog | Where-Object { @($Begun.declined) -notcontains $_.Key -and ($keys -contains $_.Key -or (Test-AsideNote $_)) })
 }
 
 # ---- models that a run brings back unasked. A pack that was wrong is renamed to .bad-<time> (Confirm-Pack), and a note under its
@@ -89,15 +89,24 @@ function Test-AsideNote($Model) {
 function Test-BadFile($Model) {
     return (-not (Test-PackThere $Model) -and @(Get-ChildItem -LiteralPath $modelsDir -Filter "$($Model.FileName).bad-*" -File -ErrorAction SilentlyContinue).Count -gt 0)
 }
-# A run whose models somebody chose ends the notes of the others, and -RemoveModel those of the models it names. A model that the
-# configuration has in another folder by now needs none.
-function Clear-AsideNotes {
+# A run whose models somebody chose ends the notes of the others, and -RemoveModel those of the models it names: in step 5, with the
+# configuration, because a run that fails before has changed nothing. Until then begun.json has these models as "declined", so that no
+# run brings one back when this one is cut off. A model that the configuration has in another folder by now needs no note.
+function Test-Declined($Model) { return (@((Get-Begun).declined) -contains $Model.Key) }
+function Get-Declined {      # the models with a note that this run leaves out, or an earlier one that did not finish
     $chosen = $modelsAsked -or ($modelTokens.Count -gt 0 -and -not $SkipModel)
+    foreach ($m in $script:ModelCatalog) {
+        if ($picks.Contains($m) -or -not (Test-AsideNote $m)) { continue }
+        if ((Test-Declined $m) -or (-not $resumed -and ($chosen -or (Test-Removed $m)))) { $m }
+    }
+}
+function Clear-AsideNotes {
+    $declined = @(Get-Declined)
     $store = Get-VerifiedStore; $n = $store.Count
     foreach ($m in $script:ModelCatalog) {
         if (-not (Test-AsideNote $m)) { continue }
         $s = Get-Served $m; $elsewhere = $s -ne $null -and $s.Path -ine (Join-Path $modelsDir $m.FileName)
-        if ($elsewhere -or (-not $resumed -and (($chosen -and -not $picks.Contains($m)) -or (Test-Removed $m)))) { $store.Remove($m.FileName) }
+        if ($elsewhere -or $declined -contains $m) { $store.Remove($m.FileName) }
     }
     if ($store.Count -ne $n) { Write-VerifiedStore $store }
 }
@@ -126,7 +135,7 @@ function Get-ModelsAgain([bool]$AllGone) {
     foreach ($m in $script:ModelCatalog) {
         if ((Get-Served $m) -ne $null) { continue }      # from another folder
         $entry = @($lost | Where-Object { $_.Model -eq $m -and -not $_.Later }).Count -gt 0
-        if ((Test-AsideNote $m) -or ($entry -and ($AllGone -or (Test-AsideBefore $m)))) { $m }
+        if (((Test-AsideNote $m) -and -not (Test-Declined $m)) -or ($entry -and ($AllGone -or (Test-AsideBefore $m)))) { $m }
     }
 }
 function Get-AgainTag($Model) {      # for the list; "" when there is nothing to say
@@ -226,7 +235,13 @@ function Save-Begun($Given) {
     if ($DryRun) { return }
     $chosen = @($script:ChoiceParams | Where-Object { $_ -ne "SkipModel" -and $Given.ContainsKey($_) }).Count -gt 0 -and (Get-Begun) -eq $null
     $script:ownRecord = $modelsAsked -or $resumed -or $chosen -or $picks.Count -gt 0
-    if (-not $script:ownRecord) { return }
+    $declined = @(Get-Declined | ForEach-Object { $_.Key })
+    if (-not $script:ownRecord) {
+        if ($declined.Count -eq 0) { return }      # else -RemoveModel beside the record of another run: that one is not to bring the model back
+        $b = ConvertTo-Ordered (Get-Begun); $b["declined"] = $declined
+        [IO.File]::WriteAllText($script:BegunPath, (ConvertTo-PlainJson $b) + "`r`n")
+        return
+    }
     $see = [ordered]@{}; foreach ($k in $askedVision.Keys) { $see[$k] = [bool]$askedVision[$k] }
     $record = [ordered]@{
         version       = 1
@@ -236,6 +251,7 @@ function Save-Begun($Given) {
         removeModel   = @($RemoveModel | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         skipModel     = [bool]$SkipModel
         deskDive      = $(if ($deskDiveAsked -or $DeskDive -or $NoDeskDive) { [bool]$enableDeskDive } else { $null })
+        declined      = $declined
         deskDiveModel = $(if ($enableDeskDive) { $DeskDiveModel } else { "" })
         deskDiveMode  = $(if ($enableDeskDive) { $DeskDiveMode } else { "" })
         homeModel     = $(if ($homeChosen -and $homeItem -ne $null) { Get-ServedName $homeItem } else { "" })
