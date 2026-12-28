@@ -247,8 +247,9 @@ class ProcessClearCache(unittest.TestCase):
         e._pump()
         self.assertEqual(e.conversation, {})
 
-    def test_no_spurious_command_sent_after_deadline(self):
-        # Case 1: deadline elapses while acquiring cache_lock (another caller just finished)
+    def test_queued_means_that_a_command_is_with_the_engine(self):
+        """The time is up when this call's turn comes: the earlier caller's clear has run, so this one's own has to be sent."""
+        # Case 1: the deadline elapses while acquiring cache_lock (another caller just finished)
         e, clock = self.fake(), [100.0]
 
         class SlowLock:
@@ -262,23 +263,27 @@ class ProcessClearCache(unittest.TestCase):
         e.cache_lock = SlowLock()
         with mock.patch("time.monotonic", lambda: clock[0]):
             out = e.clear_cache(timeout=2.0)
-        self.assertEqual(out["status"], "queued")
-        self.assertEqual(self.writes, [])
+        self.assertEqual((out["status"], self.writes, e._run.cache_owed), ("queued", ["CACHE CLEAR\n"], True))
 
-        # Case 2: deadline elapses while draining an earlier caller's late answer
-        e, clock = self.fake(), [200.0]
+        # Case 2: the deadline elapses while draining an earlier caller's late answer
+        e, clock, late = self.fake(), [200.0], ["CACHE conversations=5\n"]
         e._run.cache_owed = True
 
         def late_get(timeout=0.0):
             clock[0] += timeout + 0.1
-            return "CACHE conversations=5\n"
+            if not late:
+                raise queue.Empty
+            return late.pop()
 
         e.cache_q.get = late_get
         with mock.patch("time.monotonic", lambda: clock[0]):
             out = e.clear_cache(timeout=2.0)
-        self.assertEqual(out["status"], "queued")
-        self.assertEqual(self.writes, [])
-        self.assertFalse(e._run.cache_owed)
+        self.assertEqual((out["status"], self.writes, e._run.cache_owed), ("queued", ["CACHE CLEAR\n"], True))
+
+        # Case 3: the earlier caller's command still waits, so nothing more is sent
+        e = self.fake()
+        e._run.cache_owed = True
+        self.assertEqual((e.clear_cache(timeout=0)["status"], self.writes, e._run.cache_owed), ("queued", [], True))
 
 
 if __name__ == "__main__":
