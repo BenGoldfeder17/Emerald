@@ -418,6 +418,11 @@ function Get-IdleSeconds($Raw) {      # "idle-unload" as a file has it; 0: never
     if ($Raw -ne $null -and $Raw -isnot [bool]) { [void][double]::TryParse(([string]$Raw), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$s) }
     return $s
 }
+function Get-IdleMinutes($Raw) {      # the same in minutes, to be shown: a few seconds are not 0, which means never
+    $s = Get-IdleSeconds $Raw
+    if ($s -le 0) { return 0 }
+    return [Math]::Max(0.1, [Math]::Round($s / 60, 1))
+}
 function Read-IdleMinutes($Default) {      # $null: take the default
     return Read-Answer "Minutes without a request before the model is unloaded, 0 for never [default: $Default]" `
         { param($t) if ($t -match '^\d{1,5}$' -and [int]$t -le 10080) { [int]$t } } "Enter a whole number of minutes, 0 to 10080." "$Default" `
@@ -426,7 +431,7 @@ function Read-IdleMinutes($Default) {      # $null: take the default
 function Set-IdleChoice($Idle, [int]$Minutes) { $Idle.Minutes = $Minutes; $Idle.Saved = $Minutes; $Idle.Given = $true }
 function Read-IdleChoice($Idle) {
     Write-Host "  The screen stays on while a model is loaded. Unloaded after a pause, it is loaded again by the next request."
-    $a = Read-IdleMinutes ([Math]::Round((Get-IdleSeconds (Get-LeftSetting $homeItem "idle-unload")) / 60, 1))
+    $a = Read-IdleMinutes (Get-IdleMinutes (Get-LeftSetting $homeItem "idle-unload"))
     if ($null -ne $a) { Set-IdleChoice $Idle $a }
 }
 # An update keeps a configuration without this setting, in which the model never leaves. A run at a keyboard asks about it once
@@ -448,7 +453,7 @@ function Write-IdleNote($Cfg) {     # for the last screen, from what the config 
     $s = Get-IdleSeconds $raw
     Write-Host ""
     if ($s -gt 0) {
-        Write-Host "After $([Math]::Round($s / 60, 1)) minutes without a request the model is unloaded, so that the screen can turn off. The next request"
+        Write-Host "After $(Get-IdleMinutes $raw) minutes without a request the model is unloaded, so that the screen can turn off. The next request"
         Write-Host "loads it again and waits for that. To keep it loaded, run this in Terminal, then stop and start Emerald:"
     } else {
         Write-Host "The model stays loaded until you stop Emerald, and the screen stays on as long. To have it unloaded after 30 minutes"

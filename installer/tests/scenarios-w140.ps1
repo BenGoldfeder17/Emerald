@@ -46,6 +46,13 @@ Scenario "w140-advanced-gpu-number" {
     Install @("-Source", $packs, "-Link") (@("1", "n", "y") + $unclear)
     Check "image input on a GPU given by its number, 0, is on" ($code -eq 0 -and (Test-Taken "262k" "yes" "30") -and (Get-Entry "qwen4").vision -eq 0 -and (Test-ServerReads))
 }
+Scenario "w140-advanced-two-seconds" {
+    Install (@("-Models", "qwen4") + $link)
+    Edit-Cfg { param($c) $c.models[0].'idle-unload' = 2 }
+    Install @("-Source", $packs, "-Link") (@("1", "n", "y") + $unclear)
+    Check "an idle time of two seconds is not named 0, which means never" ($code -eq 0 -and (Test-Taken "262k" "yes" "0.1") -and (Get-Entry "qwen4").'idle-unload' -eq 2)
+    Check "nor on the last screen" ($text -match "After 0\.1 minutes without a request")
+}
 
 # ---- image input turned off by hand: the record still says on, the file counts for video too
 Scenario "w140-video-image-input-off" {
