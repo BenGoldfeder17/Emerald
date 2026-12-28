@@ -69,6 +69,79 @@ try {
     }
 }
 
+# ---- a drive that has no file numbers: Windows then answers 0 for every file, or all bits set
+# The class as it is, with this answer from Windows, and fsutil with the same one.
+$script:noNumbers = @'
+function Set-Numbers([string]$To) { $script:FileCode = $script:FileCode.Replace("            return i;", "            i.IdHigh = i.IdLow = $To; return i;") }
+function fsutil.exe { $global:LASTEXITCODE = 0; if ("$args" -match "queryFileID") { "File ID is 0x$($script:zeros)" } else { "Volume Serial Number : 0x12345678" } }
+$script:zeros = "0" * 32
+'@
+Scenario "fix-drive-without-file-numbers" {
+    $body = @'
+. "$I\common.ps1"; . "$I\install-shortcuts.ps1"
+foreach ($d in "a", "b") { [void][IO.Directory]::CreateDirectory("$W\$d"); [IO.File]::WriteAllText("$W\$d\f.txt", "same"); [IO.File]::SetCreationTimeUtc("$W\$d\f.txt", [DateTime]"2026-01-02") }
+New-Item -ItemType Junction -Path "$W\link" -Target "$W\a" | Out-Null
+New-Item -ItemType HardLink -Path "$W\b\hard.txt" -Target "$W\a\f.txt" | Out-Null
+try {
+    "two files: $(Test-SameFile "$W\a\f.txt" "$W\b\f.txt")"
+    "one file through a linked folder: $(Test-SameFile "$W\a\f.txt" "$W\link\f.txt")"
+    "hard links: $(Test-SameFile "$W\a\f.txt" "$W\b\hard.txt")"
+    "number: '$(Get-FileId "$W\a\f.txt")'"
+} finally { [IO.Directory]::Delete("$W\link") }
+'@
+    $stub = { param($Numbers, $More) $body.Replace('install-shortcuts.ps1"', "install-shortcuts.ps1`"`r`n$($script:noNumbers)`r`nSet-Numbers '$Numbers'; $More") }
+    Invoke-Unit "numbers-real" $body
+    Check "a drive with numbers: two files are two, a linked folder and a hard link are the same file" ((Test-Says "two files" "False") -and (Test-Says "one file through a linked folder" "True") -and (Test-Says "hard links" "True") -and $text -match "(?m)^number: '\d+:\d+:\d+'")
+    Invoke-Unit "numbers-zero" (& $stub "0" "")
+    Check "number 0 for every file: two files with one size and time are not the same" (Test-Says "two files" "False")
+    Check "  one file reached in two ways still is" (Test-Says "one file through a linked folder" "True")
+    Check "  and 0 is no number" (Test-Says "number" "''")
+    Invoke-Unit "numbers-all-bits" (& $stub "0xFFFFFFFF" "`$script:zeros = 'f' * 32")
+    Check "all bits set: the same" ((Test-Says "two files" "False") -and (Test-Says "one file through a linked folder" "True") -and (Test-Says "number" "''"))
+    Invoke-Unit "numbers-no-class" (& $stub "0" "function Initialize-FileCode { throw 'refused' }")
+    Check "a computer that refuses the class, and fsutil says 0: two files are not the same" (Test-Says "two files" "False")
+    Invoke-Unit "numbers-no-class-real" $body.Replace('install-shortcuts.ps1"', "install-shortcuts.ps1`"`r`nfunction Initialize-FileCode { throw 'refused' }")
+    Check "a computer that refuses the class, on a drive with numbers: fsutil tells them apart" ((Test-Says "two files" "False") -and (Test-Says "one file through a linked folder" "True") -and (Test-Says "hard links" "True"))
+
+    # the uninstaller of one folder and the shortcuts of another, both on such a drive
+    $keep = $script:root; $a = Join-Path $Work "Emerald one"; $b = Join-Path $Work "Emerald two"
+    try {
+        foreach ($t in $a, $b) {
+            New-Tree $t
+            $p = Join-Path $t "installer\common.ps1"
+            [IO.File]::WriteAllText($p, [IO.File]::ReadAllText($p) + "`r`n$($script:noNumbers)`r`nSet-Numbers '0'`r`n")
+            foreach ($f in Get-ChildItem -LiteralPath (Join-Path $t "installer") -File) { [IO.File]::SetCreationTimeUtc($f.FullName, [DateTime]"2026-01-02") }
+        }
+        [void][IO.Directory]::CreateDirectory($menuDir)
+        foreach ($s in "Start Emerald", "Stop Emerald", "Uninstall Emerald") {
+            New-Lnk (Join-Path $menuDir "$s.lnk") $psExe "-NoProfile -ExecutionPolicy Bypass -File `"$b\installer\$($s.Split(' ')[0].ToLower())$(if ($s -notlike 'Un*') { '-emerald' }).ps1`""
+        }
+        New-Lnk $script:startLnk $psExe "-NoProfile -ExecutionPolicy Bypass -File `"$b\installer\start-emerald.ps1`""
+        Uninstall $a
+        Check "the uninstaller leaves the shortcuts of the other folder" ($code -eq 0 -and (Test-MenuOf $b) -and (Test-Starts $b) -and ([regex]::Matches($text, "belongs to the Emerald in [^\n]*Emerald two, left there")).Count -eq 4)
+        Uninstall $b
+        Check "and the other's own uninstaller removes them" ($code -eq 0 -and -not (Test-Path -LiteralPath $menuDir) -and -not (Test-Path -LiteralPath $script:startLnk))
+    } finally {
+        $script:root = $keep
+        foreach ($t in $a, $b) { if (Test-Path -LiteralPath $t) { Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue } }
+    }
+
+    # the helper model: is the pack of a server that runs the one to be changed?
+    Invoke-Unit "numbers-helper" (@'
+. "$I\common.ps1"
+$root = $W; $modelsDir = "$W\models"
+. "$I\install-helper.ps1"
+'@ + "`r`n" + $script:noNumbers + "`r`nSet-Numbers '0'`r`n" + @'
+foreach ($f in "mine", "same-size") { [IO.File]::WriteAllText("$W\$f.basalt", "12345") }
+[IO.File]::WriteAllText("$W\other.basalt", "1234567")
+function Get-CimInstance { return New-Object psobject -Property @{ Name = "basalt.exe"; ProcessId = 1; ExecutablePath = "C:\x\bin\basalt.exe"; CommandLine = "`"C:\x\bin\basalt.exe`" serve --model `"$W\$($script:serves).basalt`"" } }
+foreach ($s in "mine", "same-size", "other") { $script:serves = $s; "server with ${s}: '$(Get-PackServer "$W\mine.basalt")'" }
+'@)
+    Check "a server with this pack is seen" ($code -eq 0 -and $text -match "(?m)^server with mine: 'an Emerald is running that serves this pack")
+    Check "one with a pack of the same size, perhaps this one under another name: the pack counts as used" ($text -match "(?m)^server with same-size: 'an Emerald server is running [^\n]*could not be found out")
+    Check "one with a pack of another size is no reason to wait" ($text -match "(?m)^server with other: ''")
+}
+
 # ---- a printed command runs where the text says: in both shells, or, for some letters in the folder's name, in PowerShell
 Scenario "fix-command-says-its-shell" {
     $note = "\[note\] the commands printed here are for PowerShell, not for a command prompt"

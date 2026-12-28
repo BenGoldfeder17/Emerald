@@ -86,14 +86,19 @@ function Test-SameFile([string]$A, [string]$B) {
     if (-not (Test-Path -LiteralPath $A) -or -not (Test-Path -LiteralPath $B)) { return $false }
     $idA = Get-FileId $A; $idB = Get-FileId $B
     if ($idA -and $idB) { return ($idA -ceq $idB) }
+    # Not known: a drive without file numbers (some network drives), or a computer that refuses the class. Then they are one file only
+    # when that is sure: their names lead to one place, or fsutil has the same number for both, and it is one.
+    try { Initialize-FileCode; $to = [EmeraldFile]::FinalPath($A); if ($to -and $to -ieq [EmeraldFile]::FinalPath($B)) { return $true } } catch { }
     $ia = Get-Item -LiteralPath $A -Force; $ib = Get-Item -LiteralPath $B -Force
     if ($ia.CreationTimeUtc -ne $ib.CreationTimeUtc -or $ia.Length -ne $ib.Length) { return $false }
     $id1 = "$(& fsutil.exe file queryFileID $A 2>$null)"; if ($LASTEXITCODE -ne 0 -or -not $id1) { return $false }
     $id2 = "$(& fsutil.exe file queryFileID $B 2>$null)"; if ($LASTEXITCODE -ne 0 -or -not $id2 -or $id1 -ne $id2) { return $false }
+    if ($id1 -match '0x(0+|0*f{16}|f{32})\s*$') { return $false }
     $ra = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($A)); $rb = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($B))
-    $v1 = "$(& fsutil.exe fsinfo volumeinfo $ra 2>$null | Select-String 'Volume Serial Number')"; if ($LASTEXITCODE -ne 0 -or -not $v1) { return $false }
-    $v2 = "$(& fsutil.exe fsinfo volumeinfo $rb 2>$null | Select-String 'Volume Serial Number')"; if ($LASTEXITCODE -ne 0 -or -not $v2) { return $false }
-    return ($v1 -ceq $v2)
+    if ($ra -ieq $rb) { return $true }
+    # two drive letters: one volume (subst) by its serial number, which fsutil tells administrators only
+    $v = @(Get-CimInstance Win32_LogicalDisk -ErrorAction SilentlyContinue | Where-Object { $_.DeviceID -in $ra.TrimEnd('\'), $rb.TrimEnd('\') } | ForEach-Object { "$($_.VolumeSerialNumber)" })
+    return ($v.Count -eq 2 -and $v[0] -and $v[0] -ceq $v[1])
 }
 # Whose a shortcut is, by the script it runs: "own" (this folder's), "other" (an Emerald in another folder), "gone" (a script that
 # is not there any more), "else" (it runs something else), "unread" or "none". Folder is that Emerald's; Plain: with no option added.

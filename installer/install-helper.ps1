@@ -65,7 +65,10 @@ function Get-PackServer([string]$Path) {
         foreach ($x in $packs) {
             foreach ($f in (Get-Places $x[0] $own $x[1])) {
                 if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { continue }
-                if ($f -ieq $Path -or ($id -and (Get-FileId $f) -eq $id)) { return "an Emerald is running that serves this pack (pid $($p.ProcessId)$(if ($own) { ", in $own" }))" }
+                $its = Get-FileId $f
+                if ($f -ieq $Path -or ($id -and $its -eq $id)) { return "an Emerald is running that serves this pack (pid $($p.ProcessId)$(if ($own) { ", in $own" }))" }
+                # a drive without file numbers: a pack of the same size can be this one under another name
+                if (-not $id -and -not $its -and (Get-Item -LiteralPath $f).Length -eq (Get-Item -LiteralPath $Path).Length) { return $doubt }
             }
         }
         if ($unknown -or $packs.Count -eq 0) { return $doubt }

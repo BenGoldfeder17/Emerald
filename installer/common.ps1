@@ -362,39 +362,34 @@ function Assert-Inside([string]$Path, [string]$Base) {
     }
 }
 
-# Win32 file and volume helpers: hard links without wildcard parsing, volume-aware file identity, link count, atomic replace,
-# and volume-mount-aware free space and filesystem lookup. Compiled once on demand.
+# Win32 helpers: hard links without wildcard parsing, file identity, link count, atomic replace, volumes. Compiled once on demand.
 $script:FileCode = @"
 using System; using System.ComponentModel; using System.Runtime.InteropServices; using System.Text; using Microsoft.Win32.SafeHandles;
 public static class EmeraldFile {
     [StructLayout(LayoutKind.Sequential)] struct Info { public uint Attributes, C1, C2, A1, A2, W1, W2, Volume, SizeHigh, SizeLow, Links, IdHigh, IdLow; }
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
-    [DllImport("kernel32.dll", SetLastError = true)]
-    static extern bool GetFileInformationByHandle(SafeFileHandle file, out Info info);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern bool MoveFileExW(string from, string to, uint flags);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern bool CreateHardLinkW(string fileName, string existingFileName, IntPtr reserved);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern bool GetDiskFreeSpaceExW(string dir, out ulong avail, out ulong total, out ulong free);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern bool GetVolumePathNameW(string fileName, StringBuilder volPath, uint len);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern bool GetVolumeNameForVolumeMountPointW(string mountPoint, StringBuilder volName, uint len);
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    static extern bool GetVolumeInformationW(string root, StringBuilder volName, uint volLen, out uint serial, out uint maxComp, out uint flags, StringBuilder fsName, uint fsLen);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle file, out Info info);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint len, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string from, string to, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateHardLinkW(string fileName, string existingFileName, IntPtr reserved);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool GetDiskFreeSpaceExW(string dir, out ulong avail, out ulong total, out ulong free);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool GetVolumePathNameW(string fileName, StringBuilder volPath, uint len);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool GetVolumeNameForVolumeMountPointW(string mountPoint, StringBuilder volName, uint len);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool GetVolumeInformationW(string root, StringBuilder volName, uint volLen, out uint serial, out uint maxComp, out uint flags, StringBuilder fsName, uint fsLen);
 
     static Info GetInfo(string path) {
         using (var h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
             if (h.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
-            Info i;
-            if (!GetFileInformationByHandle(h, out i)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            Info i; if (!GetFileInformationByHandle(h, out i)) throw new Win32Exception(Marshal.GetLastWin32Error());
             return i;
         }
     }
     public static int Links(string path) { return (int) GetInfo(path).Links; }
-    public static string Id(string path) { Info i = GetInfo(path); return i.Volume + ":" + i.IdHigh + ":" + i.IdLow; }
+    // "" for number 0 and for all bits set: a drive without file numbers says that of every file
+    public static string Id(string path) { Info i = GetInfo(path); return (i.IdHigh | i.IdLow) == 0 || (i.IdHigh & i.IdLow) == 0xFFFFFFFF ? "" : i.Volume + ":" + i.IdHigh + ":" + i.IdLow; }
+    public static string FinalPath(string path) {      // without links, subst drives and short names; "" when Windows does not say
+        var sb = new StringBuilder(32768); using (var h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) return !h.IsInvalid && GetFinalPathNameByHandleW(h, sb, 32768, 0) < 32768 ? sb.ToString() : "";
+    }
     public static void Replace(string from, string to) { if (!MoveFileExW(from, to, 1 | 8)) throw new Win32Exception(Marshal.GetLastWin32Error()); }
     public static void HardLink(string path, string target) { if (!CreateHardLinkW(path, target, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error()); }
     public static long FreeBytes(string path) {
@@ -407,8 +402,7 @@ public static class EmeraldFile {
         if (!GetVolumePathNameW(path, sb, (uint) sb.Capacity)) return "";
         string v = sb.ToString();
         if (v.Length <= 3) return v;
-        var guid = new StringBuilder(128);
-        if (GetVolumeNameForVolumeMountPointW(v, guid, (uint) guid.Capacity)) return v;
+        var guid = new StringBuilder(128); if (GetVolumeNameForVolumeMountPointW(v, guid, (uint) guid.Capacity)) return v;
         return System.IO.Path.GetPathRoot(path) ?? "";
     }
     public static string DriveFormat(string root) {
