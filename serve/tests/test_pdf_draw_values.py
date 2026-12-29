@@ -143,6 +143,26 @@ class Values(Drawing):
                     self.assertIn("[page 1: scanned, as an image]", "".join(i.get("text", "") for i in said))
                     self.assertEqual([i["type"] for i in said].count("image"), 1)
 
+    def test_a_drawn_scan_outlasts_the_files_of_other_chats(self):
+        """A long drawn scan is larger than what the cache keeps, and drawing it again takes seconds: chats used in turn with it lose
+        their own files first, which are read again in no time."""
+        scans, notes = [], [anthropic_doc(Pdf().page(text=f"Note {k}").bytes(), f"{k}.pdf") for k in range(2)]
+        for k in range(2):
+            pdf = Pdf()
+            scan = pdf.image(jbig2(picture(850, 1100, (k, k))), 850, 1100, "/JBIG2Decode", "/DeviceGray", 1)
+            scans.append(anthropic_doc(pdf.page({"I": scan}).bytes(), f"scan{k}.pdf"))
+        one = max(len(documents.expand_documents([scan])[1]["image_url"]) for scan in scans)
+        for chats, limit, drawn in (([scans[0], *notes], 4 * one, 1), (scans, 4 * one, 2), ([*scans, notes[0]], 4 * one, 2),
+                                    (scans, one, 6)):           # they have a limit too: here none fits beside another
+            with self.subTest(chats=len(chats), limit=limit // one), mock.patch.object(documents, "_CACHE_CHARS", one // 2), \
+                    mock.patch.object(documents, "_DRAWN_CHARS", limit):
+                documents._cache.clear()
+                self.started.clear()
+                for chat in chats * 3:
+                    with documents.sources(ImageSources()):
+                        documents.expand_documents([chat])
+                self.assertEqual(len(self.started), drawn)
+
 
 if __name__ == "__main__":
     unittest.main()

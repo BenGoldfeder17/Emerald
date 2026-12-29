@@ -506,7 +506,7 @@ class Memory(PdfScans):
             self.assertEqual(read([files[0], note]), 2)
             self.assertEqual(read(files), 3)
             self.assertEqual(read([files[0]], [note]), 4)           # another chat's file still goes
-            with mock.patch.object(documents, "_REQUEST_CHARS", one * 2):
+            with mock.patch.object(documents, "_DRAWN_CHARS", one * 2):
                 self.assertGreater(read(files), 3)                  # and a request's own have a limit too
                 self.assertLessEqual(len(documents._cache), 2)
 
