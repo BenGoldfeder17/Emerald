@@ -9,8 +9,8 @@ import time
 
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine import suspend
-from serve.engine.beat import Beat
-from serve.engine.errors import EngineDied, EngineSilent, WakeBlocked
+from serve.engine.beat import Beat, Wait
+from serve.engine.errors import ClientGone, EngineDied, EngineSilent, NotSent, WakeBlocked
 from serve.engine.media_file import encoder_refusal
 from serve.util import vram
 from serve.engine.process_lines import request_err
@@ -427,12 +427,15 @@ class EngineControl:
         finally:
             self.cache_lock.release()
 
-    ENC_TIMEOUT_S = 300.0
+    ENC_TIMEOUT_S = 300.0       # an encode's longest silence: every ENC AT starts it anew (an engine without that line: the command's time)
+    ENC_WEIGHS = 16384          # the tokens an encode counts as for the prompts it passes: one that long is passed by one encode at most
 
     def encode_images(self, jobs: list, timeout: float | None = None, *, register: bool = False) -> list[str]:
         """ENC: the engine's in-process image encoder reads each (image file, output file) of `jobs` and answers one
-        `OK <n> <nx> <ny> <ms>` line per image. Caller holds the service FIFO; with batch slots the control lines are
-        taken here too (a decoding slot pauses for the encode). ValueError carries the engine's refusal."""
+        `OK <n> <nx> <ny> <ms>` line per image. The caller holds the service FIFO, unless its request runs already; with batch
+        slots the control lines are taken here too (decoding slots write in turns with the encoder). NotSent: the engine had ended
+        before the command went out. ValueError carries the engine's refusal; ClientGone: the request's client (Wait) left while it
+        waited, or while the engine read, which is told to stop: fewer lines then, if it had finished some."""
         fields = " ".join(f"{_enc_path(img)} {_enc_path(out)}" for img, out in jobs)
         return self._encode(("ENCM " if register else "ENC ") + fields, len(jobs), "image", timeout)
 
@@ -441,14 +444,15 @@ class EngineControl:
         `OK <groups> <nx> <ny> <ms> <time,...>` line. As encode_images otherwise."""
         return self._encode(f"ENCV {_enc_path(video)} {_enc_path(out)} {words}".rstrip(), 1, "video", timeout)[0]
 
-    def _retire(self, why: str) -> None:
+    def _retire(self, why: str, run=None) -> None:
         """End the engine after an encode timeout: a late reply leaves the command stream unsafe to
         reuse, so the next request restarts a fresh one; the child is stopped now, not left holding
         the VRAM the restart needs."""
-        self.ended = True
-        proc = self.proc
-        if proc is not None and proc.poll() is None and not self.silent_note:   # a live child: retirement is the cause
-            self.silent_note = why + "; the engine was retired"
+        run = self._run if run is None else run
+        run.ended = True
+        proc = run.proc
+        if proc is not None and proc.poll() is None and not run.silent_note:   # a live child: retirement is the cause
+            run.silent_note = why + "; the engine was retired"
             try:
                 proc.kill()
                 proc.wait(timeout=20)                   # restart()/close() handles one still exiting
@@ -457,37 +461,51 @@ class EngineControl:
 
     def _encode(self, command: str, replies: int, what: str, timeout: float | None) -> list[str]:
         if not self.alive():
-            raise EngineDied("the engine is not running")
+            raise NotSent("the engine is unavailable; this request was not sent")
         timeout = self.ENC_TIMEOUT_S if timeout is None else timeout
-        have_ctl = False
+        wait, have_ctl, stopped = Wait.current(), False, False
         if self.batch:
-            turn = self._take_control(threading.Event(), 1)
+            turn = self._take_control(wait, 1, beat=wait.beat, weighs=self.ENC_WEIGHS)
             try:
                 while True:
                     next(turn)
-            except StopIteration:
-                have_ctl = True
+                    wait.say()                          # it yields when a keep-alive is due, and counts it as sent
+            except StopIteration as end:
+                have_ctl = end.value
+            if not have_ctl:
+                raise ClientGone
+        run = self._run                                 # an engine started meanwhile is neither read nor ended by this encode
         try:
-            self._send(command)
+            if run.proc is None or run.ended:
+                raise NotSent("the engine is unavailable; this request was not sent")
+            target = run.proc, run.wlock
+            self._send(command, target=target)
             deadline = time.monotonic() + timeout
             got: list[str] = []
             while len(got) < replies:
+                if not stopped and wait.left() and (wait.turns is None or wait.turns.gives_up(wait)):
+                    self._send("STOP", target=target)   # its answer is still read to the end
+                    stopped = True
                 try:
-                    line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
+                    line = run.lines.get(timeout=max(0.0, min(deadline - time.monotonic(), wait.LOOK_S)))
                 except queue.Empty:
-                    self._retire(f"the {what} command timed out")
-                    raise EngineDied(f"the engine did not answer the {what} command") from None
-                if line is _WAKE:
-                    continue
+                    line = _WAKE
                 if line is None:
                     raise EngineDied("the engine ended")
-                line = line.strip()
+                line = "" if line is _WAKE else line.strip()
                 if line.startswith("ENC ERR"):
+                    if stopped and got:                 # the pictures it had finished; the caller sees that some are missing
+                        return got
+                    if stopped:
+                        raise ClientGone
                     raise encoder_refusal(what, line[8:].strip() or "the engine refused it")
                 if line.startswith("ENC OK "):
                     got.append(line[4:])
-                elif time.monotonic() > deadline:
-                    self._retire(f"the {what} command timed out")
+                elif line.startswith("ENC AT "):        # it moves; so do the slots that wait for its end
+                    run.batch_progress = time.monotonic()
+                    deadline = run.batch_progress + timeout
+                elif time.monotonic() >= deadline:
+                    self._retire(f"the {what} command timed out", run)
                     raise EngineDied(f"the engine did not answer the {what} command")
             return got
         finally:

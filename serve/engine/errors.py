@@ -29,6 +29,10 @@ class EngineDied(RuntimeError):
     """The engine process ended mid-request."""
 
 
+class NotSent(EngineDied):
+    """The engine had ended before the request was given to it: a new one can take it."""
+
+
 class EngineStartError(EngineDied):
     """The engine ended before READY; the message is its error lines, else its last log line. `shown`: the server
     printed it."""

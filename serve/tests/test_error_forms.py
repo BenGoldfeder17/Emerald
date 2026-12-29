@@ -243,7 +243,7 @@ class FullDisk(ImageServer):
             self.addCleanup(v.close)
             targets = [("video", "_encv", lambda data: v._encode_video(data, {}, []))]
             if cls is Vision:
-                targets.append(("image", "_enc", lambda data: v._encode_one(data, [])))
+                targets.append(("image", "_enc", lambda data: v._encode_pinned([data], [])))
             for kind, method, run in targets:
                 for idx, (label, exc) in enumerate(errors):
                     with self.subTest(cls=cls.__name__, kind=kind, error=label):
@@ -325,10 +325,10 @@ class EncoderRefusals(unittest.TestCase):
         for method in ("_enc", "_encv"):
             with mock.patch.object(v, method, return_value=rf"ERR cannot write {FOLDER}\k.part (errno 28)"):
                 with self.assertRaises(media_file.DiskFull):
-                    v._encode_one(b"x", []) if method == "_enc" else v._encode_video(b"y", {}, [])
+                    v._encode_pinned([b"x"], []) if method == "_enc" else v._encode_video(b"y", {}, [])
             with mock.patch.object(v, method, return_value=rf"ERR cannot read the image {FOLDER}\k.img"):
                 with self.assertRaises(ValueError) as caught:
-                    v._encode_one(b"x2", []) if method == "_enc" else v._encode_video(b"y2", {}, [])
+                    v._encode_pinned([b"x2"], []) if method == "_enc" else v._encode_video(b"y2", {}, [])
                 self.assertNotIn("bob", str(caught.exception))
 
     def test_a_full_disk_while_a_read_again_is_written(self):

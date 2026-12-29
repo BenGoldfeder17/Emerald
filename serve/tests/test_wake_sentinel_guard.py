@@ -22,11 +22,12 @@ class WakeSentinelGuardTest(unittest.TestCase):
         for line in lines:
             eng.lines.put(line)
         eng.sent = []
-        eng._send = eng.sent.append
+        eng._send = lambda text, target=None: eng.sent.append(text)
+        eng.proc, eng.ended = object(), False
         eng.info = {}
         eng.batch = 0
         eng.alive = lambda: True
-        eng._retire = lambda why: None
+        eng._retire = lambda *why: None
         return eng
 
     def test_vram_command_skips_a_stray_wake(self):

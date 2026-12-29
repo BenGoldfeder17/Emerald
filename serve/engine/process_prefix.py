@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 
 from serve.engine.beat import BEAT_S, Beat
-from serve.engine.errors import EngineDied, EngineError
+from serve.engine.errors import EngineDied, EngineError, NotSent
 from serve.prompt import ADAPTER_KEY, REPLY_KEY
 
 
@@ -25,8 +25,8 @@ class PrefixFlight:
 
 def prefix_key(sampling, embeddings, session, pin_session):
     """State-changing request keys and immutable media bytes, never image pad tokens alone."""
-    media = None
-    if embeddings:
+    media = getattr(embeddings, "digest", None)     # a MediaFile's: 44 scanned pages are 2.4 GB
+    if embeddings and media is None:
         digest = hashlib.sha256()
         try:
             with open(embeddings, "rb") as stream:
@@ -73,7 +73,7 @@ class EnginePrefixes:
                     if cancel.is_set():
                         return None
                     if self.gone() and not getattr(self, "starting", False):
-                        raise EngineDied("the engine stopped while this request waited; it was not sent")
+                        raise NotSent("the engine stopped while this request waited; it was not sent")
                     self.kept_slot()            # (drops those whose time is over, and their places)
                     cap = 64 + 4 * self.batch
                     used = sum(born == self.gen for born in permits.values())
@@ -228,7 +228,7 @@ class EnginePrefixes:
                     if not self._prefix_blocked(flight):
                         return True
                     if self.gone() and not getattr(self, "starting", False):
-                        raise EngineDied("the engine stopped while this request waited; it was not sent")
+                        raise NotSent("the engine stopped while this request waited; it was not sent")
                     self.slot_cv.wait(timeout=0.5)
                 if beat.due(time.monotonic(), self.PREFIX_BEAT_S):
                     yield None

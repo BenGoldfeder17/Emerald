@@ -12,7 +12,7 @@ from serve.frontend import (EFFORT_TIERS, ToolsWithDeferred, effort_kwargs, forc
                             mark_format, mark_think_literals, media_of, text_or_items, unmark_think_literals, with_schema)
 from serve.models import OFF_LEAD
 from serve.prompt import CTX_SLACK, ContextOverflow, PromptText, log_shortening, overflow_error, room_error
-from serve.engine.encode_groups import count_rows, encoded_ahead
+from serve.engine.encode_groups import EncodeTurns, count_rows, encoded_ahead
 from serve.engine.image_source import VIDEO as VIDEO_KIND, ImageRefused, remembered
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, _unlink_quietly
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
@@ -314,8 +314,7 @@ class ServicePrompt:
         if not self.dialect.video_pad:
             return "this model reads no video"
         if getattr(self.vision, "in_engine", False):   # the engine's encoder says whether it reads video
-            with self.fifo:
-                self.ensure_loaded()
+            self.load()                                 # which waits for nobody when it is loaded
         state = getattr(self.vision, "video_state", lambda: None)()
         return None if (state or "").startswith("on") else "this server cannot read video: " + video_off_text(state)
 
@@ -363,13 +362,7 @@ class ServicePrompt:
         answer cap with the engine (clip: cut to the room the context leaves)."""
         text, plain, cuts = self.render_text(messages, tools, kwargs)
         tail = self.dialect.nothink_lead + force if force and kwargs.get("enable_thinking", True) is False else ""
-        ctx = self.engine.max_context
-        if ctx <= 0:
-            if getattr(self.engine, "starting", False):
-                raise EngineStarting("the engine is starting (a minute or two); try again shortly")
-            ctx = getattr(self.engine, "known_ctx", 0)
-            if ctx <= 0:
-                raise EngineStarting("the engine is starting (a minute or two); try again shortly")
+        ctx = self._context()
         unset = max_new is None or max_new <= 0
         if unset:
             max_new = ctx - CTX_SLACK
@@ -458,16 +451,19 @@ class ServicePrompt:
             _refuse_images("the prompt and its images do not match")
         return out
 
+    def _context(self) -> int:
+        """The context the prompt has to fit. A request that meets a restart waits for its end, as at every load."""
+        if self.engine.max_context <= 0 and getattr(self.engine, "starting", False):
+            self.load()
+        # a failed restart leaves max_context 0: use the last known context so run() can restart the engine
+        ctx = self.engine.max_context if self.engine.max_context > 0 else getattr(self.engine, "known_ctx", 0)
+        if ctx <= 0:
+            raise EngineStarting("the engine is starting (a minute or two); try again shortly")
+        return ctx
+
     def _fit(self, ids, kwargs, max_new, force=None):
         """(ids, thinking, max_new) with the answer cap settled against the context."""
-        ctx = self.engine.max_context
-        if ctx <= 0:
-            if getattr(self.engine, "starting", False):   # starting, not an oversized prompt
-                raise EngineStarting("the engine is starting (a minute or two); try again shortly")
-            # a failed restart leaves max_context 0: use the last known context so run() can restart the engine
-            ctx = getattr(self.engine, "known_ctx", 0)
-            if ctx <= 0:
-                raise EngineStarting("the engine is starting (a minute or two); try again shortly")
+        ctx = self._context()
         room = ctx - CTX_SLACK - len(ids)
         if max_new is None or max_new <= 0 or (self.fit_max_tokens and room < 1):
             if room < 1:
@@ -683,31 +679,30 @@ class ServicePrompt:
                 raise ModelBusy("too many images are waiting to be encoded; try again shortly")
             self.images_waiting += held
         try:
-            # encode under the fifo: the encoder and a running engine must not use the GPU together. Many pictures go
-            # ahead in groups, each in a turn of its own
+            # each command to the encoder takes a turn of its own, since the encoder and a running engine must not use the GPU
+            # together, and many pictures go ahead in groups; what is encoded already waits for nobody
             pictures = [data for item, data in zip(media, datas) if item["type"] == "image"]
-            counted = None if stop else count_rows(self, pictures)      # a token count: of many pictures only the numbers
-            if counted is not None:
-                if not videos:
-                    return counted
-                places = [item["type"] for item in media]
-                media, datas = videos, [data for kind, data in zip(places, datas) if kind == "video"]
-            with encoded_ahead(self, pictures if stop else []) as ahead_ms, self.fifo:
-                if getattr(self.vision, "in_engine", False) or self._vision_down():
-                    self.ensure_loaded()
-                started = time.monotonic()
-                if not videos:
-                    self.embeddings.path, results = self.vision.encode(datas)
-                else:
-                    jobs = [(item["type"], data, None if item["type"] == "image" else
-                             {"max_tokens": self.video_max_tokens, **{k: item[k] for k in ("fps", "max_frames") if k in item}})
-                            for item, data in zip(media, datas)]
-                    self.embeddings.path, results = self.vision.encode_media(jobs)
-                ms = ahead_ms + (time.monotonic() - started) * 1000
+            with EncodeTurns(self).used() as turns:
+                counted = None if stop else count_rows(self, pictures)      # a token count: of many pictures only the numbers
+                if counted is not None:
+                    if not videos:
+                        return counted, turns.ms
+                    places = [item["type"] for item in media]
+                    media, datas = videos, [data for kind, data in zip(places, datas) if kind == "video"]
+                with encoded_ahead(self, pictures if stop else []):
+                    if self._vision_down():
+                        self.load()
+                    if not videos:
+                        self.embeddings.path, results = self.vision.encode(datas)
+                    else:
+                        jobs = [(item["type"], data, None if item["type"] == "image" else
+                                 {"max_tokens": self.video_max_tokens, **{k: item[k] for k in ("fps", "max_frames") if k in item}})
+                                for item, data in zip(media, datas)]
+                        self.embeddings.path, results = self.vision.encode_media(jobs)
         finally:
             with self.images_lock:
                 self.images_waiting -= held
         if counted is not None:
-            rows, clips = iter(counted[0]), iter(results)
-            return [next(rows if kind == "image" else clips) for kind in places], ms + counted[1]
-        return results, ms
+            rows, clips = iter(counted), iter(results)
+            results = [next(rows if kind == "image" else clips) for kind in places]
+        return results, turns.ms

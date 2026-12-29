@@ -95,6 +95,8 @@ newest-first preemption with preempted requests resuming before new ones) with t
   A reply whose thinking has reached its limit goes on as a second admission of a few tokens. It is before all waiting
   prompts, a read gives way to it however often it did before, and its slot stays its own in between (`keep_slot`),
   with the place its prompt has among the engine's held prompts.
+  A group of pictures for the encoder stands in the same line. It reads no prompt and goes before the prompts, and counts as
+  16,384 tokens against those it passes, so that several requests with many pictures cannot keep a prompt waiting.
   When the pool cannot hold the shorter request beside it, the read keeps the cells of the part it read and backs the rest
   again when it goes on; with no slot running that part too can leave VRAM, as an idle conversation does.
   When its request ends before the read goes on (the client left), the part read stays in the slot as an idle
@@ -246,6 +248,21 @@ above the reserve and a few window graphs' room, so the requests past what memor
 
 Every round runs every ready slot (vLLM's scheduler): each live slot gets a row before any slot gets draft rows, and no
 slot waits for another's turn.
+
+## Beside pictures and video
+
+An `ENC` or `ENCV` command gives the running slots turns too (`enc_turn`): while a video is decoded, between two of its pairs of
+frames and between two pictures, for half of the time the encoder had before (`kEncodeShare`), a third of the whole. What they have
+not had at a command's end comes before the first picture of the next (`ReadTurns::owe`) if one of them still runs, so pictures that several requests send one
+by one leave them the same share. Inside a picture nothing else runs. The encoder works in memory that the windows need (the prompt path's buffers on Muse Glimmer 1.5, slots
+of the expert cache on Qwen4-35B-A3B), so it gives everything back before a window with `images_done`, as at the command's end, and
+borrows again for the next picture. The more a give-back costs, the rarer the turns: the encoder works three times as long before
+the next one, 60 to 400 ms. With no slot running it keeps its memory. When every slot waits for KV room, the next turn comes
+after three seconds, or at once for a stop; such a slot waits for the command's end, as beside a read (`InRead`).
+
+A window that fails there ends the engine as elsewhere and is no refusal of the picture. When the prompt path's buffers do not come
+back from Muse's encoder within five seconds, no window may run any more (`images_lost`): the engine writes the idle conversations
+to disk and ends, and the server starts it again.
 
 ## The hooks a model provides
 

@@ -17,6 +17,7 @@ from serve.engine import process, vision
 from serve.engine.errors import EngineStartError
 from serve.engine.process import ProcessEngine
 from serve.engine.vision import Vision
+from serve.util.turn import Turn
 
 
 class Silent:
@@ -61,7 +62,7 @@ class UntimedReads(unittest.TestCase):
         silent = Silent()
         v = Vision.__new__(Vision)
         v._init_workdir("basalt-vision")
-        v.lock, v.cache, v.cache_bytes, v.pinned = threading.Lock(), {}, 0, {}
+        v.work, v.lock, v.cache, v.cache_bytes, v.pinned = Turn(), threading.Lock(), {}, 0, {}
         v.stopped = False
         v.proc = SimpleNamespace(stdin=io.StringIO(), stdout=silent, kill=silent.kill,
                                  poll=lambda: 1 if silent.killed else None)

@@ -7,7 +7,7 @@ import time
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.beat import Beat
-from serve.engine.errors import EngineDied, EngineError
+from serve.engine.errors import EngineDied, EngineError, NotSent
 from serve.engine.media_file import MEDIA_NEEDED, MediaFile
 from serve.prompt import PromptText
 from serve.engine.process_control import ProgressDeadline, _WAKE, _attach_wake
@@ -85,7 +85,7 @@ class EngineSolo:
     def _generate_once(self, ids, max_new, sampling, cancel, embeddings, session, stop_soon, pin_session, stamps=None):
         run = self._run
         if not self.alive():
-            raise EngineDied("the engine is unavailable; this request was not sent")
+            raise NotSent("the engine is unavailable; this request was not sent")
         text = ids if isinstance(ids, PromptText) else None
         tcap = (sampling or {}).get(THINK_CAP_KEY)       # the thinking tokens this run may write
         if text is not None and (embeddings or not self.info.get("text_prompt")):

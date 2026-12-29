@@ -63,7 +63,9 @@ Protocol (one line each):
     In any other GENI embeddings file each picture or video has a head with its identity ahead of its records; one that a
     conversation of the engine has read may have the head alone (docs/architecture/serving.md), and
     `ERR media rows needed <place,...>` asks for the records of those this request has to read again.
-    `ENCV <video> <out> [k=v ...]`: one `ENC OK <groups> <nx> <ny> <ms> <time,...>`, or `ENC ERR`. At start a
+    `ENCV <video> <out> [k=v ...]`: one `ENC OK <groups> <nx> <ny> <ms> <time,...>`, or `ENC ERR`. Until then an
+    `ENC AT <done> <total>` once a second at most (the pictures, or a video's frames, then its groups; total 0: not
+    known), and the slots' lines, whose windows run between; `STOP` ends it with `ENC ERR stopped`. At start a
     `VIDEO on|off ...` line says whether the encoder reads video.
   * Requests share one pipe, serialized by the service FIFO (batch: by the `ctl` lock).
 """
@@ -706,12 +708,14 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
 
     RESTART_RETRY_S = 15.0   # between restart() tries, for VRAM to be released
 
-    def restart(self, tries: int = 3):
-        """Start the engine again after it died; a start that exits before READY is retried."""
+    def restart(self, tries: int = 3, reserve: int | None = None):
+        """Start the engine again after it died; a start that exits before READY is retried. `reserve`: the VRAM (MiB) it is
+        to leave free, told before a request that waited through the restart can send anything: both answers come on the
+        same lines."""
         with self.sleep_lock:
-            self._restart(tries)
+            self._restart(tries, reserve)
 
-    def _restart(self, tries):
+    def _restart(self, tries, reserve):
         # A solo start omits batch_slots and a full grant omits the reason for a reduction.
         info = {k: v for k, v in without_slow(self.info.copy()).items() if not k.startswith("batch_slots")}
         with self.slot_cv:
@@ -739,6 +743,11 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
                     print(f"[server] warning: the engine did not start (try {i + 1} of {tries}): {e}; retrying in "
                           f"{self.RESTART_RETRY_S:g} s", flush=True)
                     time.sleep(self.RESTART_RETRY_S)
+            if reserve is not None:
+                try:
+                    self.vram(reserve)
+                except (ValueError, EngineDied) as e:
+                    print(f"[server] warning: VRAM reserve of {reserve} MiB not applied ({e})", flush=True)
         finally:
             self.loading = False
             with self.slot_cv:                   # wake the requests that waited through the restart

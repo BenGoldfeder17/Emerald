@@ -132,20 +132,48 @@ The engine looks for the longest start of the prompt it holds before anything mo
 rows (the conversation was dropped, or the history changed ahead of it), it answers `ERR media rows needed <place,...>`,
 and the server sends the request again with those rows, from its cache or encoded again.
 
-### Many pictures in one request
+### Pictures on their way through the encoder
 
-A request's new pictures go to the encoder in groups (`serve/engine/encode_groups.py`). Each group is an `ENC` command with a
-limit of 300 seconds for itself; a command past its limit ends the engine, so a long scanned document must not be one
-command. A command also borrows room on the card and gives it back (44 pages in two commands took 3 to 4 seconds longer on
-Qwen4-35B-A3B and Mistral 5 Nano, 17 on Muse Glimmer 1.5), so a group is as large as 130 seconds of estimated work: some 57 to
-80 scanned pages at 150 dpi, or three A1 plans of 16,384 tokens. On Mistral 5 Nano and Muse Glimmer 1.5 a picture counts with
-at least 1.2 seconds, so a group is 108 pictures at most: when their encoder's weights find no room in RAM they are read from
+The server first looks up what it has: a picture or video whose rows are cached, or that the engine has read, needs no encoder,
+and a request with nothing left to encode waits for nobody. The rest goes to the encoder in groups
+(`serve/engine/encode_groups.py`), each an `ENC` command of its own. The engine says `ENC AT <done> <total>` once a second while
+it reads; 300 seconds without that line end the engine. (An engine that does not know the line has 300 seconds for the command.)
+The replies that run write on meanwhile ([turns beside the encoder](continuous.md#beside-pictures-and-video)). A group is about 30 seconds of estimated work, some 13 to 18 scanned pages at 150 dpi or one A1 plan of 16,384
+tokens, since a new request may have to wait for a group's end. A further command borrows the encoder's room on the card once
+more: 0.05 seconds on Muse Glimmer 1.5, 0.15 on Qwen4-35B-A3B, nothing on Mistral 5 Nano. On Mistral 5 Nano and Muse Glimmer 1.5
+a picture counts with at least 1.2 seconds: when their encoder's weights find no room in RAM they are read from
 the file for each picture, and then the smallest takes about a second. A picture of a size not seen before counts with the
 most rows that the model may make of it (3,080 on Mistral 5 Nano, 4,096 on Muse Glimmer 1.5, 16,384 on Qwen4-35B-A3B).
 
-A group takes the service's turn (`fifo`), then the encoder's lock, then the engine's control lines, and gives all three
-back before the next one, so other requests run in between. The request's pictures stay cached until its last one is encoded.
-A client that has left by then ends its request there.
+The locks, in the order they are taken:
+
+1. The service's turn (`fifo`). An encode holds it for one command, so nobody loads, ends, resizes or puts the engine to sleep
+   meanwhile. Requests that run in slots do not wait for a turn that an encode holds (`Service.encoding`): the engine is loaded
+   then, and stays so for a request that is among the running ones (`live_reqs`). With one place, and with the separate encoder
+   process, they wait. The turn goes to whoever has waited longest (`serve/util/turn.py`), also to one that looks at its client
+   meanwhile, as a picture, a load and a queued resize do.
+2. The engine's control lines (`ctl`). Whoever holds them never waits for the turn. Here the shorter request goes first
+   ([continuous batching](continuous.md)). A picture the engine asks for again is encoded for a request that runs already: it takes
+   the lines alone.
+3. The separate encoder's pipe (`Vision.work`), for one command and its answer.
+4. The encoder's bookkeeping (`Vision.lock`), for a few lines each time: nothing is encoded, read or digested under it.
+
+Every one of these waits looks at the client twice a second and sends its stream a keep-alive after ten seconds of silence
+(`Wait` and `Beat` in `serve/engine/beat.py`), also while the client's own pictures are read, and before that while pictures, clips
+and documents named by a URL are fetched. A refusal before the first keep-alive
+is a plain 400, one after it is the stream's error event. When the client leaves during its encode, the server sends `STOP` and
+reads the answer to its end: at the next decoded frame, pair of frames or picture an `ENC OK` line for each picture that was finished,
+which stays in the cache, then `ENC ERR stopped`. A video leaves nothing. A client without a stream hears nothing while it waits, so
+it often gives up by its own clock and asks again: its encode goes on for that. It ends when somebody else needs the engine
+(`EncodeTurns.gives_up`): a text, a request or token count with other pictures, a queued resize, a request that waits for another model in
+its place, or an unload, sleep or pause, which may be answered "busy" the first time. It has a second for its client to come back, and
+goes on while a request for the same pictures waits. For a text, other pictures or a resize it ends once: when the same picture or clip is
+encoded and left again, it goes on to its end, so that two programs which rest between their tries cannot end each other's for ever.
+A request that waits while the engine ends has had nothing sent, so it starts once more on the next engine (`NotSent`), also one whose pictures waited for the lines;
+the one whose pictures were being read gets a 503.
+
+A request's rows are written to its file from the cache, a megabyte at a time and checked against the digest taken when they were
+encoded: a scanned page has 56 MB of rows on Muse Glimmer 1.5, a clip of five minutes 1.9 GB. The pictures stay cached until the file is written.
 
 When more than eight pictures may not fit the context, the first group is eight. Before it and after each group the server
 adds up the rows that are certain: pictures the cache or the engine holds, pictures encoded so far, and those still to come

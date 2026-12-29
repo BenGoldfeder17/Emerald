@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import errno
 import functools
-import hashlib
 import os
 import struct
 import threading
@@ -13,6 +12,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from serve.engine.errors import DiskFull
+from serve.util.digest import sha256
 from serve.util.short_paths import short
 
 DISK_FULL = "the server could not write its temporary files: check that its disk is not full"
@@ -85,12 +85,12 @@ def video_rows(line: str) -> VideoRows:
 
 class Media(NamedTuple):
     """A picture or video of a request: its key in the server's cache, its name for the engine (the digest of its rows as
-    they were first encoded), its rows (an image's token count or a video's VideoRows) and their verified bytes, None
-    when its name stands for them."""
+    they were first encoded), its rows (an image's token count or a video's VideoRows), and whether these go with the
+    request or its name stands for them."""
     key: str
     name: str
     rows: object
-    blob: bytes | None
+    carried: bool
     fit: tuple[int, int] | None = None   # debug canvas survives when only the name remains
 
 
@@ -122,7 +122,10 @@ class MediaFile(os.PathLike):
     """A request's embeddings file. Each picture or video has a head with its identity (from its name), then its rows; one
     the engine has read before is named by its head alone, since the conversation that read it needs no rows of it. An
     engine that has to read one again refuses the request before its first token, and `supply` puts those rows in the
-    file."""
+    file. `digest`: of the file's bytes, in so far as two files with the same one hold the same.
+
+    No picture's or video's rows are in memory whole: a scanned page has 56 MB of them on Muse Glimmer, a clip of five minutes
+    1.9 GB."""
 
     def __init__(self, vision, jobs: list, media: list[Media]):
         self.vision, self.jobs, self.path = vision, jobs, None
@@ -136,20 +139,22 @@ class MediaFile(os.PathLike):
 
     def _write(self, media: list[Media]) -> None:
         path = self.vision._ensure_workdir() / f"req-{uuid.uuid4().hex[:12]}.sve"
+        whole = []
         try:
             with open(path, "wb") as f:
-                for m in media:
+                for job, m in zip(self.jobs, media):
                     parts, rows = (m.rows.groups, m.rows.rows) if isinstance(m.rows, VideoRows) else (1, m.rows)
-                    f.write(MEDIA_HEAD.pack(MEDIA_MAGIC, parts, rows if m.blob is None else 0, 0, int(m.name[:16], 16)))
-                    if m.blob is not None:
-                        f.write(m.blob)
+                    whole.append(MEDIA_HEAD.pack(MEDIA_MAGIC, parts, 0 if m.carried else rows, 0, int(m.name[:16], 16)))
+                    f.write(whole[-1])
+                    if m.carried:
+                        whole.append(self.vision.rows_of(job, m.key, out=f)[1].encode())
         except BaseException:
             _unlink_quietly(path)
             raise
         if self.path is not None:
             _unlink_quietly(self.path)
-        self.path, self.media = path, [m._replace(blob=None) for m in media]
-        self.with_rows = {i for i, m in enumerate(media) if m.blob is not None}
+        self.path, self.digest, self.media = path, sha256(b"".join(whole)), [m._replace(carried=False) for m in media]
+        self.with_rows = {i for i, m in enumerate(media) if m.carried}
 
     def read(self) -> None:
         """The engine has read this request's prompt: from now on its media can be named."""
@@ -166,18 +171,15 @@ class MediaFile(os.PathLike):
             return False
         print(f"[server] media={len(self.jobs)} read again: {len(need - self.with_rows)} (their conversation is gone)", flush=True)
         pins = []
-        raw_keys = getattr(self.vision, "raw_keys", {})
-        with self.vision.lock:            # an image whose bytes are still as they came has to be normalized: its key says so,
-            for (kind, data, _), m in zip(self.jobs, self.media):       # and the bounded map may have dropped it since
-                if kind == "image" and (raw := hashlib.sha256(data).hexdigest()[:32]) != m.key:
-                    raw_keys[raw] = m.key
+        for job, m in zip(self.jobs, self.media):
+            self.vision.keep_name(job, m.key)
         try:
             self._write(self.vision._gather(self.jobs, pins, need))
         finally:
             self.vision._unpin(pins)
             # Keep all of this request's keys through the gather, even for a large retry.
             with self.vision.lock:
-                trim_raw_keys(raw_keys)
+                trim_raw_keys(getattr(self.vision, "raw_keys", {}))
         return True
 
 

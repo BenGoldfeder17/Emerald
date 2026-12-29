@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Iterator
 
 from serve.engine.beat import Beat
-from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
+from serve.engine.errors import ClientGone, EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.prompt import PromptText
 from serve.util.text import Detokenizer, StopMatcher, stop_strings
 from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, QUEUE_BEAT_S, RATE_SAMPLES, done_line, pass_effective,
@@ -73,14 +73,15 @@ class ServiceRaw:
             if not par:
                 got = False
                 try:
-                    while not got and not cancel.is_set():
-                        got = self.fifo.acquire(timeout=beat.left(time.monotonic(), QUEUE_BEAT_S))
-                        if got:
-                            turn.callback(self.fifo.release)
-                        elif cancel.is_set():
-                            break
-                        elif beat.due(time.monotonic(), QUEUE_BEAT_S):
-                            yield "ping", None
+                    with self.fifo.place() as place:
+                        while not got and not cancel.is_set():
+                            got = self.fifo.acquire(timeout=beat.left(time.monotonic(), QUEUE_BEAT_S), place=place)
+                            if got:
+                                turn.callback(self.fifo.release)
+                            elif cancel.is_set():
+                                break
+                            elif beat.due(time.monotonic(), QUEUE_BEAT_S):
+                                yield "ping", None
                 except BaseException:
                     with self.status_lock:
                         self.status["queued"] -= 1
@@ -96,12 +97,9 @@ class ServiceRaw:
                     return
             with turn:
                 try:
-                    with self.status_lock:
+                    with self.status_lock:      # in `live_reqs` before the load: nobody ends or resizes the engine under it from here on
                         self.status["queued"] -= 1
                         self.waiting.pop(id(wait_key), None)
-                    with (self.fifo if par else contextlib.nullcontext()):
-                        self.ensure_loaded()
-                    with self.status_lock:
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,
                                   started=time.time(), first_token=None, tool=None, tail="", max_tokens=max_new,
                                   slot=None, reused=None, thread=threading.get_ident(), api="completions",
@@ -111,6 +109,15 @@ class ServiceRaw:
                             self.status.update(st)
                         self.last_request_at = time.time()
                         rate.clear()
+                    try:
+                        if not (yield from self._loaded_turn(par, cancel, beat)):
+                            raise ClientGone
+                    except BaseException:
+                        with self.status_lock:
+                            st["busy"] = False
+                        raise
+                    with self.status_lock:
+                        st["started"] = self.last_request_at = time.time()
                     if not takes_stamps:
                         stamps["admitted"] = st["started"]
                     more = {"stamps": stamps} if takes_stamps else {}
@@ -125,9 +132,9 @@ class ServiceRaw:
                             max_new = ids.max_new
                         cap = max_new - n
                         pass_last0 = getattr(self.engine, "last", None)
-                        gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
-                                                   session=session, **more) if emb \
-                            else self.engine.generate(prompt, cap, sampling, cancel, session=session, **more)
+                        if emb:
+                            more = {**more, "embeddings": emb}
+                        gen = self._engine_run(par, not n, beat, prompt, cap, sampling, cancel, session=session, **more)
                         seg = []
                         drained = False
                         try:

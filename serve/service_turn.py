@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import time
+from contextlib import nullcontext
 
+from serve.engine.beat import Wait
+from serve.engine.errors import NotSent
 from serve.service_core import QUEUE_BEAT_S
 
 
@@ -22,6 +25,46 @@ class ServiceTurn:
                 return False
             if beat.due(time.monotonic(), QUEUE_BEAT_S):
                 yield "ping", None
+
+    def _loaded_turn(self, par, cancel, beat, ping=("ping", None)):
+        """The engine loaded for a request that stands in `live_reqs`, yielding `ping` keep-alives; False when its client left.
+        Requests that run in slots (`par`) take turns at that on the FIFO; the others hold it already. While others' pictures
+        are encoded it is loaded, and stays so for a request in `live_reqs`: the place to wait is the engine's own line."""
+        with self.fifo.place() if par else nullcontext() as place:
+            while par:
+                if self.encoding and self.loaded():
+                    return True
+                if self.fifo.acquire(timeout=Wait.LOOK_S, place=place):
+                    break
+                if cancel.is_set():
+                    return False
+                if beat.due(time.monotonic(), QUEUE_BEAT_S):
+                    yield ping
+        try:
+            self.ensure_loaded()
+        finally:
+            if par:
+                self.fifo.release()
+        return True
+
+    def _engine_run(self, par, first, beat, prompt, cap, sampling, cancel, **kw):
+        """`engine.generate`. The engine may end while a request waits for it, with nothing of the request sent: its `first`
+        run then starts once more, on the engine the request loads again."""
+        while True:
+            gen, wrote = self.engine.generate(prompt, cap, sampling, cancel, **kw), False
+            try:
+                for t in gen:
+                    wrote = wrote or t is not None
+                    yield t
+                return
+            except NotSent:
+                if wrote or not first or cancel.is_set():
+                    raise
+            finally:
+                gen.close()
+            first = False
+            if not (yield from self._loaded_turn(par, cancel, beat, ping=None)):
+                return
 
     def _unqueue(self, wait_key) -> None:
         """The request is no longer waiting."""
@@ -48,14 +91,15 @@ class ServiceTurn:
         # timeout does not abort a healthy queued request; one that left while queued gives its place up.
         got = False
         try:
-            while not got and not cancel.is_set():
-                got = self.fifo.acquire(timeout=beat.left(time.monotonic(), QUEUE_BEAT_S))
-                if got:
-                    turn.callback(self.fifo.release)
-                elif cancel.is_set():
-                    break
-                elif beat.due(time.monotonic(), QUEUE_BEAT_S):
-                    yield "ping", None
+            with self.fifo.place() as place:
+                while not got and not cancel.is_set():
+                    got = self.fifo.acquire(timeout=beat.left(time.monotonic(), QUEUE_BEAT_S), place=place)
+                    if got:
+                        turn.callback(self.fifo.release)
+                    elif cancel.is_set():
+                        break
+                    elif beat.due(time.monotonic(), QUEUE_BEAT_S):
+                        yield "ping", None
         except BaseException:                        # the consumer closed us at a ping: no longer queued
             self._unqueue(wait_key)
             raise

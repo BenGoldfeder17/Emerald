@@ -87,7 +87,7 @@ on a text document, more than 64 MiB, more than 64 million characters of text or
 of more than 64 MiB unpacked, a media type other than PDF, Word, PowerPoint, Excel or text, text that is not UTF-8, a URL or path the image rules refuse. The server keeps no files: a `file_id` or a
 `file` source is refused with the field to send instead. Citations are not produced.
 
-A long scan is encoded in groups of at least some 60 pages, and other requests get their turn in between. When its pages cannot fit
+A long scan is encoded in groups of some 13 to 18 pages, about half a minute of work each, and other requests get their turn in between. When its pages cannot fit
 the model's context, the refusal comes as soon as that is certain (`prompt (at least N tokens)`): after eight pages at the latest when
 all have one size.
 

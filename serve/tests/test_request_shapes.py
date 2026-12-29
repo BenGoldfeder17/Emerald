@@ -25,6 +25,7 @@ from serve.util.text import ByteTokenizer  # noqa: E402
 from types import SimpleNamespace  # noqa: E402
 from serve.tests.test_server import CTX, ROOT  # noqa: E402
 from serve.tests.test_engine_events import RecordingPrompt  # noqa: E402
+from serve.util.turn import Turn  # noqa: E402
 
 
 class ClientShapes(unittest.TestCase):
@@ -200,7 +201,7 @@ class ClientShapes(unittest.TestCase):
 
         v = Vision.__new__(Vision)
         v._init_workdir("basalt-vision")
-        v.lock, v.cache, v.cache_bytes, v.pinned = threading.Lock(), {}, 0, {}
+        v.work, v.lock, v.cache, v.cache_bytes, v.pinned = Turn(), threading.Lock(), {}, 0, {}
         v.proc = mock.Mock(stdin=Gone())
         with self.assertRaisesRegex(ValueError, "the vision encoder stopped"):
             v.encode([b"png"])
@@ -375,7 +376,7 @@ class GpuChoice(unittest.TestCase):
         e.lines, e.batch, e.ended, e.unloaded = q.Queue(), 0, False, False
         e.proc = SimpleNamespace(poll=lambda: None)
         sent = []
-        e._send = sent.append
+        e._send = lambda text, target=None: sent.append(text)
         for line in ("ENC OK 64 8 8 12\n", "ENC OK 16 4 4 3\n"):
             e.lines.put(line)
         self.assertEqual(e.encode_images([("/a", "/a.sve"), ("/b", "/b.sve")]), ["OK 64 8 8 12", "OK 16 4 4 3"])

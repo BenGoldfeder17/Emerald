@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import ctypes
+import inspect
 import subprocess
 import threading
 import time
 
+from serve.engine.beat import Wait
 from serve.engine.errors import EngineDied, EngineStartError, EngineStuck, GpuBusy, WakeBlocked
 from serve.util import vram
 from serve.api.grammar import grammar_spec, unenforced
@@ -146,7 +148,11 @@ class ServiceLoad:
             print(f"[server] warning: {note}, restarting it{', log ' + log if log else ''}", flush=True)
         try:
             tries = 1 if self.booting else self.start_tries   # the start-up load tries once
-            self.engine.restart(tries=tries) if tries else self.engine.restart()
+            how = {"tries": tries} if tries else {}
+            inside = "reserve" in inspect.signature(self.engine.restart).parameters      # it tells the last reserve itself
+            if inside:
+                how["reserve"] = self.vram_reserve
+            self.engine.restart(**how)
         except EngineStartError as e:                   # a line, not a traceback; the router does not print it again
             print(f"[server] error: {self.model} did not load: {e}", flush=True)
             if e.log:
@@ -155,7 +161,7 @@ class ServiceLoad:
             raise
         if again:
             print("[server] engine running again", flush=True)
-        if self.vram_reserve is not None and hasattr(self.engine, "vram"):   # reapply the last reserve
+        if not inside and self.vram_reserve is not None and hasattr(self.engine, "vram"):
             try:
                 self.engine.vram(self.vram_reserve)
             except (ValueError, EngineDied) as e:
@@ -189,12 +195,12 @@ class ServiceLoad:
                 self.vram_worker.start()
             return {"status": "pending", "reserve_mib": self.vram_queued["reserve_mib"], "replaced": replaced}
 
-    def _apply_vram(self, wait: float) -> dict | None:
+    def _apply_vram(self, wait: float, place=None) -> dict | None:
         """Apply the queued resize if the turn and the control lines come free within `wait` seconds and no request
-        runs; None otherwise. ValueError carries the engine's refusal."""
-        def take(lock):
-            return lock.acquire(timeout=wait) if wait else lock.acquire(blocking=False)
-        if not take(self.fifo):
+        runs; None otherwise. `place`: the worker's in the turn's line. ValueError carries the engine's refusal."""
+        def take(lock, **kw):
+            return lock.acquire(timeout=wait, **kw) if wait else lock.acquire(blocking=False)
+        if not take(self.fifo, place=place):
             return None
         # parallel requests do not hold the fifo, so take the control lines too: none is admitted meanwhile
         ctl = getattr(self.engine, "ctl", None) if getattr(self.engine, "batch", 0) else None
@@ -250,20 +256,26 @@ class ServiceLoad:
                     self.vram_cv.notify_all()
 
     def _vram_worker(self) -> None:
-        """Apply queued resizes at the first gap: the running requests finish, new ones wait (see `_vram_gate`)."""
+        """Apply queued resizes at the first gap: the running requests finish, new ones wait (see `_vram_gate`). Others' new
+        pictures still take turns; the worker keeps its place among them, and takes the turn only when no request runs."""
         try:
-            while not self.stopping.is_set():
-                with self.vram_cv:
-                    if self.vram_queued is None:
-                        self.vram_worker = None
-                        return
-                try:
-                    if self._apply_vram(0.2) is None:
-                        time.sleep(0.05)
-                except (ValueError, EngineDied) as e:
+            with self.fifo.place() as place:
+                while not self.stopping.is_set():
                     with self.vram_cv:
-                        self.vram_error = str(e)
-                    print(f"[server] warning: queued VRAM reserve not applied ({e})", flush=True)
+                        if self.vram_queued is None:
+                            self.vram_worker = None
+                            return
+                    with self.status_lock:
+                        running = self.live_reqs or self.status.get("busy")
+                    if running:
+                        time.sleep(0.05)
+                        continue
+                    try:
+                        self._apply_vram(0.2, place)
+                    except (ValueError, EngineDied) as e:
+                        with self.vram_cv:
+                            self.vram_error = str(e)
+                        print(f"[server] warning: queued VRAM reserve not applied ({e})", flush=True)
         finally:
             with self.vram_cv:
                 self.vram_worker = None
@@ -330,7 +342,7 @@ class ServiceLoad:
         self.last_request_at = time.time()
         if not self.external_sleep and self.loaded() and not self._vision_down() and getattr(self.engine, "asleep", False) is not True:
             return
-        with self.fifo:
+        with Wait.current().holding(self.fifo):
             self.ensure_loaded()
 
     def wait_load(self):

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Iterator
 
 from serve.engine.beat import Beat
-from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
+from serve.engine.errors import ClientGone, EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.engine.think_cap import THINK_CAP_KEY
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.lookup_views import REQUEST_KEY as LOOKUP_KEY, TOKENIZER_KEY as LOOKUP_TOK
@@ -205,8 +205,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     self._start_request(st, rate, par, wait_key, path, ids, max_new)
                     # restart a dead or unloaded engine; parallel requests serialize this start on the fifo
                     try:
-                        with (self.fifo if par else contextlib.nullcontext()):
-                            self.ensure_loaded()
+                        if not (yield from self._loaded_turn(par, cancel, beat)):
+                            raise ClientGone
                         gprompt0 = None
                         if forced_now and has_grammar:
                             if isinstance(ids, PromptText) and ids.tail:
@@ -301,10 +301,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         if isinstance(ids, PromptText) and ids.clip and not isinstance(prompt, PromptText):
                             pass_sampling = {**(pass_sampling or {}), CLIP_KEY: True}
                         pass_last0 = getattr(self.engine, "last", None)
-                        gen = self.engine.generate(prompt, cap, pass_sampling, cancel, embeddings=emb,
-
-                                                   session=session, **more) if emb \
-                            else self.engine.generate(prompt, cap, pass_sampling, cancel, session=session, **more)
+                        if emb:
+                            more = {**more, "embeddings": emb}
+                        gen = self._engine_run(par, not n, beat, prompt, cap, pass_sampling, cancel, session=session, **more)
                         n_pass0 = n
                         seg, wrap, leaving = [], False, False   # this pass's tokens; budget reached; consumer left
 

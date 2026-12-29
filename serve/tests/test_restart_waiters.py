@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.engine import lifeline
+from serve.engine.errors import EngineStartError, NotSent
 from serve.service_turn import ServiceTurn
 from serve.tests import test_parallel
 
@@ -93,26 +94,78 @@ class RestartWaiters(unittest.TestCase):
     def test_waiters_go_on_with_the_new_engine_4_slots(self):
         self.go_on(4)
 
-    def stays_down(self, slots):
+    def ends(self, slots):
+        """The engine ends while three requests wait for it. Nothing of them was sent: one of them starts it again, and each is
+        answered. The reserve somebody had set is told before any of them can send."""
         self.start(slots)
         out, threads = self.waiters(3)
+        told, e = [], self.engine
+        e.vram = lambda reserve: told.append((reserve, e.starting))
+        self.svc.vram_reserve = 2048
+        old = e.gen
         self.kill()
-        self.engine.ctl.release()
+        e.ctl.release()
         self.joined(threads)
+        self.assertEqual(out, {i: ("ok", "ok, done.") for i in range(3)})
+        self.assertEqual((e.gen, told), (old + 1, [(2048, True)]))
+        self.clean()
+
+    def test_waiters_are_answered_when_the_engine_ends_2_slots(self):
+        self.ends(2)
+
+    def test_waiters_are_answered_when_the_engine_ends_4_slots(self):
+        self.ends(4)
+
+    def test_waiters_get_a_clean_503_when_the_engine_cannot_start_again(self):
+        self.start(2)
+        out, threads = self.waiters(3)
+        self.kill()
+        with mock.patch.object(self.engine, "restart", side_effect=EngineStartError("no room")) as starts:
+            self.engine.ctl.release()
+            self.joined(threads)
         for i in range(3):
             self.assertEqual(out[i][:2], ("http", 503), out[i])
-            self.assertNotIn("list.remove", out[i][2])
-            self.assertIn("engine", out[i][2])
+            self.assertIn("no room", out[i][2])
+        self.assertEqual(starts.call_count, 3)                       # once for each, never again
         self.clean()
-        # the next request starts the engine again and is served
         self.assertEqual(self.chat("after")["choices"][0]["message"]["content"], "ok, done.")
-        self.clean()
 
-    def test_waiters_get_a_clean_503_when_the_engine_stays_down_2_slots(self):
-        self.stays_down(2)
+    def starts_again_once(self, fit):
+        """A run whose engine had ended starts once more, and only while it has written nothing."""
+        self.start(2, fit=fit)
+        real, runs = self.engine.generate, []
 
-    def test_waiters_get_a_clean_503_when_the_engine_stays_down_4_slots(self):
-        self.stays_down(4)
+        def fails(times, after):
+            def generate(*a, **kw):
+                runs.append(1)
+                if len(runs) > times:
+                    yield from real(*a, **kw)
+                    return
+                yield None
+                yield from after
+                raise NotSent("gone")
+            return generate
+        for times, after, answered in ((1, [], True), (2, [], False), (1, [111], False)):
+            for raw in (False, True):
+                with self.subTest(times=times, after=after, raw=raw):
+                    runs.clear()
+                    self.engine.generate = fails(times, after)
+                    ids = self.svc.tok.encode("hi")
+                    run = self.svc.run_raw(ids, 9, {}, threading.Event()) if raw else \
+                        self.svc.run(ids, False, None, 9, {}, threading.Event())
+                    if answered:
+                        self.assertEqual(list(run)[-1][1]["completion_tokens"], 9)
+                    else:
+                        with self.assertRaises(NotSent):
+                            list(run)
+                    self.assertEqual(len(runs), 1 if after else 2)
+                    self.assertFalse(self.svc.fifo.locked())
+
+    def test_a_run_in_a_slot_starts_again_once(self):
+        self.starts_again_once(None)
+
+    def test_a_run_in_the_only_place_starts_again_once(self):       # which holds the turn all the time
+        self.starts_again_once(0)
 
     def test_a_restart_that_fails_wakes_the_waiters(self):
         self.start(2)
@@ -129,11 +182,12 @@ class RestartWaiters(unittest.TestCase):
                 e.restart(tries=1)
         e.ctl.release()
         self.joined(threads)
-        self.assertEqual([out[i][:2] for i in range(2)], [("http", 503)] * 2, out)
+        self.assertEqual(out, {i: ("ok", "ok, done.") for i in range(2)})     # each tried once itself
         self.clean()
 
     def killed_mid_read(self, slots, others):
-        """The engine dies during a long prompt read (alone or giving way): every request ends at once with a 503."""
+        """The engine dies during a long prompt read (alone or giving way): the one it ran for ends at once with a 503,
+        those that waited, a read that gave way among them, are answered by the next engine."""
         self.start(slots)
         out, threads = {}, []
         threads.append(threading.Thread(target=self.post, args=("LONGREPLY " + "word " * 740, out, "long")))
@@ -150,7 +204,8 @@ class RestartWaiters(unittest.TestCase):
         self.joined(threads)
         self.assertLess(time.time() - t0, 20)
         self.assertTrue(all(v[0] == "ok" or v[:2] == ("http", 503) for v in out.values()), out)
-        self.assertEqual(out["long"][:2], ("http", 503), out)
+        if not others:
+            self.assertEqual(out["long"][:2], ("http", 503), out)
         self.clean()
         self.assertEqual(self.chat("after")["choices"][0]["message"]["content"], "ok, done.")
 

@@ -14,6 +14,7 @@ from serve.security import LOOPBACK_NAMES
 from serve.util.lazy import Lazy
 from serve.models import Dialect, dialect_for
 from serve.util.text import Detokenizer, control_literals
+from serve.util.turn import Turn
 from serve.engine.image_source import ImageSources
 from serve.engine.vision import VIDEO_MAX_TOKENS, Vision
 from serve.config import GRAMMAR_DEFAULT
@@ -339,17 +340,19 @@ class ServiceCore:
         # a request's own grammar needs --gbnf-grammar on and an engine started with --grammar
         self.gbnf_grammar = bool(gbnf_grammar and grammar_engine)
         self.sampling_defaults = dict(sampling_defaults or {})   # the model file's sampling defaults
-        self.fifo = threading.Lock()
+        self.fifo = Turn()
         self.vram_cv = threading.Condition()            # guards the queued resize; new requests wait while one is queued
         self.vram_queued: dict | None = None            # POST /v1/vram not yet applied: {"reserve_mib": N | None}
         self.vram_applied: dict | None = None           # the last one applied: {"reserve_mib": ..., "at": ...}
         self.vram_error: str | None = None              # why the last queued one was refused by the engine
         self.vram_worker: threading.Thread | None = None
         self.stopping = threading.Event()               # set at shutdown: nothing starts the engine again
-        self.embeddings = threading.local()           # this request's image embeddings file, and what watches its client
+        self.embeddings = threading.local()           # this request's image embeddings file
         self.api_key = ""                              # when set, /v1/* requires it
         self.network_control = False                   # without a key: whether other devices may use the controls
         self.image_sources = ImageSources()             # --image-url-host and --image-dir; remote, as is any default
+        self.encoding = False                           # an encode holds the turn, and runs in the engine beside its slots
+        self.encodes_ended = collections.deque(maxlen=1024)     # media whose encode was ended for others (EncodeTurns.gives_up)
         self.images_lock = threading.Lock()
         self.images_waiting = 0                         # bytes of read images waiting for their turn to encode
         # put a non-default reasoning effort in a system turn before the answer so the cached prefix survives

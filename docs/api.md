@@ -25,8 +25,13 @@ check that both pages still render.
   long read or reply: they are emptied when it has ended ([emptying the conversation
   cache](running.md#emptying-the-conversation-cache-post-v1cacheclear)).
 - A streamed request hears from the server at least about every 10 seconds while it waits: for its turn, a free place, memory or the
-  read of its prompt, however many of these waits follow each other. Loading a model and reading its pictures are not among them.
+  read of its prompt, however many of these waits follow each other, and while its pictures, videos and documents are fetched and
+  read. The request that itself starts the loading of the model hears nothing while it loads. Until the reply begins these signs are
+  SSE comments (`: keep-alive`), on `/v1/responses` too: a client there whose timer counts events alone needs a limit longer than the
+  reading of its longest video.
   The same holds while the model writes a call that `/v1/responses` sends in one piece at its end (`custom` tools, `tool_search`).
+- A client without a stream that gives up while its pictures or video are read can ask again: the reading goes on until somebody
+  else needs the engine, and the next try finds what is finished. A clip that was not finished is read to its end at the next try.
 - On `/v1/responses`, replayed `compaction` or `context_compaction` snapshots leave one
   `[Compacted context unavailable]` notice in the system prompt. Send readable conversation items too.
   A snapshot alone returns HTTP 400.

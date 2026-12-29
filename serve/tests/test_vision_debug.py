@@ -11,8 +11,8 @@ from PIL import Image
 from serve import service
 from serve.engine import vision_debug as debug
 from serve.engine.image_source import ImageRefused
-from serve.engine.media_file import Media, VideoRows
 from serve.tests.test_vision_cache import dynamic, sidecar
+from serve.util.turn import Turn
 
 
 def picture(w, h, rotate=False):
@@ -75,12 +75,12 @@ class VisionDebugTests(unittest.TestCase):
         v = sidecar()
         self.addCleanup(v._close_workdir)
         svc = service.Service.__new__(service.Service)
-        svc.fifo, svc.images_lock, svc.images_waiting = contextlib.nullcontext(), threading.Lock(), 0
+        svc.fifo, svc.images_lock, svc.images_waiting = Turn(), threading.Lock(), 0
         svc.vision, svc.embeddings, svc.video_max_tokens = v, SimpleNamespace(), 100
         svc._vision_down = lambda: False
         img = picture(64, 64)
         v.read_video = lambda *_: b"clip"
-        v._encode_video = lambda *_: Media("clip", "abcd", VideoRows(1, 1, [0.0]), b"video")
+        v._encv = lambda src, out, words: out.write_bytes(b"video") and "OK 1 1 1 5 0.0"
 
         def encode(src, out):
             if src.read_bytes() != img:

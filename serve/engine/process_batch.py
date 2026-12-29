@@ -9,7 +9,7 @@ from functools import cached_property
 from serve.api.lookup_views import REQUEST_KEY as LOOKUP_KEY, TOKENIZER_KEY as LOOKUP_TOK
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.beat import Beat
-from serve.engine.errors import EngineDied
+from serve.engine.errors import EngineDied, NotSent
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
 from serve.engine.think_cap import THINK_CAP_KEY
 from serve.prompt import PromptText, room_error
@@ -37,7 +37,7 @@ class EngineBatch:
         to a much shorter waiting one (BYIELD). An early-leaving consumer is STOPped/BSTOPped and drained. The prompt
         goes to the engine once, as a text it tokenizes or as ids, and every run of the request names it by handle."""
         if not self.alive():
-            raise EngineDied("the engine is unavailable; this request was not sent")
+            raise NotSent("the engine is unavailable; this request was not sent")
         self._reset_read()
         self._reset_windows()
         self._auxtl.tokens, self._auxtl.ms = 0, 0.0
@@ -222,7 +222,7 @@ class EngineBatch:
 
         def still_coming():     # at a waiting request's beat: a slot of an engine that is gone is never freed again
             if self.gone() and not getattr(self, "starting", False):
-                raise EngineDied("the engine stopped while this request waited; it was not sent")
+                raise NotSent("the engine stopped while this request waited; it was not sent")
 
         def restarted():
             nonlocal slot, slot_gen, reserved, reserved_gen, ticket, meet, epoch, turns, tight, phase

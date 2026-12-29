@@ -144,3 +144,15 @@ class RouterTurns:
             return None, wait
         self.no_follow_up.update(v for v in victims if time.time() - self.left_at.get(v, 0.0) >= FOLLOW_UP_S)
         return (head.svc, victims), None
+
+    asked_out = 0.0             # when a sleep, an unload or a pause was last asked for (time.monotonic)
+
+    def ask_out(self) -> None:
+        """A sleep, an unload or a pause is asked for. "busy" may be its answer now; an encode whose client has left ends for it,
+        so that the next try finds the engine free. The caller holds no lock."""
+        self.asked_out = time.monotonic()
+
+    def wanted_out(self, svc, since: float) -> bool:
+        """Whether `svc` is to go: a request waits for a model in its place, or `ask_out` came after `since`. Takes the lock."""
+        with self.cv:
+            return self.asked_out > since or self._wanting_out(self.primary.get(svc, svc)) is not None

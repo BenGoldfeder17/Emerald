@@ -6,6 +6,7 @@ import math
 import os
 import re
 import time
+from functools import partial
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlsplit
@@ -16,7 +17,7 @@ from serve.api.responses import error_body as responses_error_body
 from serve import ROOT
 from serve.api.documents import sources as document_sources
 from serve.api.pdf_draw import most_pages
-from serve.engine.beat import Beat
+from serve.engine.beat import Beat, Wait
 from serve.engine.media_file import DISK_FULL, disk_full
 from serve.engine.errors import (ClientGone, DiskFull, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
@@ -294,7 +295,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         except OSError:
                             raise ClientGone from None
             self.svc = on_replica(self.svc, self.turn.replica)
-            self.svc.embeddings.client = self._client_cancel        # a long encode looks between its groups
+            # the waits that follow, up to the reply: for a load, for the turn of its pictures and while they are read
+            Wait(self._client_cancel, self.beat, self._keep_alive if stream else None, partial(router.wanted_out, base_of(self.svc))).set_current()
 
         def _keep_alive(self) -> None:
             """A keep-alive now, before the reply; the stream's headers go out with the first."""
@@ -596,6 +598,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 return
             if path in ("/unload", "/load", "/api/monitor/clear") and not self._control_body():
                 return
+            if path in ("/unload", "/v1/unload", "/models/unload", "/sleep", "/pause"):
+                router.ask_out()
             if path == "/api/monitor/clear":
                 return self._json(200, clear_monitor(router.services))
             if path == "/unload":                            # unload between requests
@@ -805,6 +809,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
                 self.beat = self.svc.request_ctx.beat = Beat()   # the waits from here to the reply share it
                 self.sent = Beat(self.beat.at)
+                # its documents may be read from a slow host before it has its model's turn (_take_turn)
+                chat_stream = path in ("/v1/chat/completions", "/v1/messages", "/v1/responses") and req.get("stream")
+                Wait(self._client_cancel, self.beat, self._keep_alive if chat_stream else None).set_current()
                 # a document by URL or path follows the image rules
                 with document_sources(self._image_access(), self._client_cancel, most_pages(self.svc)):
                     if path == "/v1/responses":

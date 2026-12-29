@@ -14,6 +14,9 @@ class ImageInfo(NamedTuple):
     fit: tuple[int, int] | None
 
 
+NOT_REACHED = ImageInfo("?", 0.0, False, None)               # an earlier picture was refused: this one was not tried
+
+
 class Report(NamedTuple):
     data: list[bytes]
     infos: list[ImageInfo | None]
@@ -66,15 +69,18 @@ def note(info):
         report.infos.append(info)
 
 
-def record_batch(keys, named, results, parsed):
+def record_batch(keys, named, results, encoded_now):
+    """What became of each picture. `encoded_now`: by key, what the encoder said, None where it refused."""
     if current.get() is not None:
         for i, key in enumerate(keys):
             if i in named:
                 hit(named[i])
-            elif key in results and key not in parsed:
+            elif key in encoded_now:
+                note(encoded_now[key])
+            elif key in results:
                 hit(results[key])
             else:
-                note(parsed.get(key))
+                note(NOT_REACHED)
 
 
 @contextmanager
@@ -98,7 +104,7 @@ def put_back(kept: dict, places: list) -> None:
         return
     for i, name in enumerate(places):
         if i == len(report.infos):
-            report.infos.append(kept.get(name, ImageInfo("?", 0.0, False, None)))   # not reached: not refused either
+            report.infos.append(kept.get(name, NOT_REACHED))
         elif name in kept:
             report.infos[i] = kept[name]
 

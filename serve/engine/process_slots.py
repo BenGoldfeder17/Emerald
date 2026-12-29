@@ -6,7 +6,7 @@ import threading
 import time
 
 from serve.engine.beat import Beat
-from serve.engine.errors import EngineDied, EngineError
+from serve.engine.errors import EngineDied, EngineError, NotSent
 from serve.prompt import PromptText
 from serve.engine.process_lines import request_err
 from serve.engine.slots import LineOrder, LineWaiter
@@ -204,12 +204,12 @@ class EngineSlots:
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
     def _take_control(self, cancel, to_read: int, after_epoch: int | None = None, beat: Beat | None = None,
-                      goes_on: bool = False):
+                      goes_on: bool = False, weighs: int = 0):
         """Wait for the control lines, yielding None heartbeats; False when cancelled. `to_read`: the tokens this
         request still has to read. `after_epoch`: this read gave way. Requests with under half as much to read pass it;
-        the others wait for it, so long reads do not take turns (LineOrder). `beat`: the request's own (Beat).
-        `goes_on`: its reply is under way, and this is its next pass."""
-        entry = LineWaiter(max(1, int(to_read)), after_epoch is not None, goes_on)
+        the others wait for it, so long reads do not take turns (LineOrder, `weighs`: LineWaiter). `beat`: the request's own
+        (Beat). `goes_on`: its reply is under way, and this is its next pass."""
+        entry = LineWaiter(max(1, int(to_read)), after_epoch is not None, goes_on, weighs)
 
         with self.slot_cv:
             self.waiting += 1
@@ -220,7 +220,7 @@ class EngineSlots:
             while True:
                 if self.gone() and not getattr(self, "starting", False):
                     # engine gone and not restarting: end now rather than wait for lines nobody will answer
-                    raise EngineDied("the engine stopped while this request waited; it was not sent")
+                    raise NotSent("the engine stopped while this request waited; it was not sent")
                 with self.slot_cv:
                     turn = after_epoch is None or self.ctl_epoch > after_epoch or \
                         not LineOrder.behind(entry, self.wait_lens)
@@ -396,7 +396,7 @@ class EngineSlots:
                     q, gen = self.prompt_q, self.gen
                     if proc is not self.proc or getattr(self, "starting", False) or \
                             (expected_gen is not None and gen != expected_gen):
-                        raise EngineDied("the engine restarted before this request's prompt was sent")
+                        raise NotSent("the engine restarted before this request's prompt was sent")
                     proc.stdin.write(payload)
                     proc.stdin.flush()
             except (OSError, ValueError, AttributeError):

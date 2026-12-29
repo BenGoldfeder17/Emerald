@@ -1,10 +1,12 @@
 """The sidecar's ENC and ENCV lines: a path the encoder would split is quoted with the escapes it reads."""
 import io
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 from serve.engine.vision import Vision, _enc_path
+from serve.util.turn import Turn
 
 
 class EncPath(unittest.TestCase):
@@ -22,6 +24,7 @@ class EncPath(unittest.TestCase):
 
     def test_enc_writes_the_quoted_fields(self):
         v = Vision.__new__(Vision)
+        v.work = Turn()
         v.proc = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO("OK 7 2 2 5\n"), poll=lambda: None)
         v.stopped = False
         line = v._enc(Path(r"C:\tmp space\img.png"), Path(r"C:\tmp space\out.sve"))
@@ -33,6 +36,7 @@ class EncPath(unittest.TestCase):
         for words, tail in (("", ""), ("fps=4 max_frames=16", " fps=4 max_frames=16")):
             with self.subTest(words=words):
                 v = Vision.__new__(Vision)
+                v.work = Turn()
                 v.proc = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO("OK 2 4 8 8 0.5,1.5\n"), poll=lambda: None)
                 v.stopped = False
                 line = v._encv(Path(r"C:\tmp space\a.vid"), Path(r"C:\tmp space\a.part"), words)

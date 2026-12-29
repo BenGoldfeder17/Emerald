@@ -25,6 +25,7 @@ from serve import service_load  # noqa: E402
 from serve.handler import serve  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.util.text import ByteTokenizer  # noqa: E402
+from serve.util.turn import Turn  # noqa: E402
 from serve.tests.test_server import CTX, ROOT  # noqa: E402
 
 
@@ -277,26 +278,15 @@ class StatusHandover(unittest.TestCase):
                         second_running.set()        # the second request has its status and two tokens noted
                     yield t
 
-        class SlowRelease:
-            """A Lock whose release waits (briefly) until the thread it let in has started generating."""
-
-            def __init__(self):
-                self.lock, self.armed = threading.Lock(), False
-
-            def acquire(self, blocking=True, timeout=-1):
-                return self.lock.acquire(blocking, timeout)
-
-            def __enter__(self):
-                self.lock.acquire()
+        class SlowRelease(Turn):
+            """A Turn whose release at the end of a `with` waits (briefly) until the thread it let in has started generating."""
+            armed = False
 
             def __exit__(self, *exc):
-                self.lock.release()
+                super().__exit__(*exc)
                 if self.armed:
                     self.armed = False
                     second_running.wait(5)
-
-            def release(self):
-                self.lock.release()
 
         svc = Service(Engine(tok, "</think>\n\n" + "y" * 40, max_context=CTX), tok,
                       ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))

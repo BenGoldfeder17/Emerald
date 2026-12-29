@@ -1,4 +1,4 @@
-"""The vision sidecar's shutdown cannot split an encode's command: _quit holds self.lock across the
+"""The vision sidecar's shutdown cannot split an encode's command: _quit holds self.work across the
 QUIT round trip, the same invariant the sidecar's encodes already keep — every writer of its
 stdin serializes here. No GPU or model is used.
 """
@@ -44,7 +44,7 @@ class VisionQuitLockTest(unittest.TestCase):
     def _vision(self):
         from serve.engine.vision import Vision
         v = object.__new__(Vision)
-        v.lock = threading.Lock()
+        v.work = threading.Lock()
         v.proc = _FakeProc()
         return v
 
@@ -57,7 +57,7 @@ class VisionQuitLockTest(unittest.TestCase):
             v._quit()
             done.set()
 
-        with v.lock:                           # an encode is mid-round-trip
+        with v.work:                           # an encode is mid-round-trip
             t = threading.Thread(target=quit, daemon=True)
             t.start()
             t.join(0.3)

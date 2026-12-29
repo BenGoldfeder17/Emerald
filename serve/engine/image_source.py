@@ -28,6 +28,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from serve.engine.beat import Wait
+from serve.engine.errors import ClientGone
 from serve.security import is_ip
 
 IMAGE_MAX_BYTES = 32 << 20                      # one image's bytes, from any source
@@ -654,7 +656,8 @@ def _remember(key: tuple | None, e: ImageRefused | None, started: float = 0.0) -
 def _bounded(read, allowed: ImageSources, source: str, kind: Kind = IMAGE) -> bytes:
     """`read(watch)` with a deadline, whatever blocks it. A slow host's connection is ended at the deadline, so its
     thread ends too. A name lookup or a dead network mount cannot be ended: that thread stays until the system gives
-    up, as a daemon, and the request goes on."""
+    up, as a daemon, and the request goes on. Its stream hears something meanwhile, and ClientGone ends the wait when its client
+    has left."""
     done: queue.Queue = queue.Queue(1)
     watch = _Watch()
 
@@ -667,13 +670,20 @@ def _bounded(read, allowed: ImageSources, source: str, kind: Kind = IMAGE) -> by
             watch.close()
 
     threading.Thread(target=run, daemon=True, name="image-read").start()
-    try:
-        data, error = done.get(timeout=IMAGE_READ_S)
-    except queue.Empty:
-        watch.close()
-        message = f"the {kind.noun} source did not answer within {IMAGE_READ_S:.0f} s"
-        raise ImageRefused(message if not allowed.local else f"{message}: {shown(source)}",
-                           f"{message}: peer={shown(allowed.peer)}") from None
+    wait, deadline = Wait.current(), time.monotonic() + IMAGE_READ_S
+    while True:
+        try:
+            data, error = done.get(timeout=max(0.0, min(wait.LOOK_S, deadline - time.monotonic())))
+            break
+        except queue.Empty:
+            if wait.left():
+                watch.close()
+                raise ClientGone from None
+            if time.monotonic() >= deadline:
+                watch.close()
+                message = f"the {kind.noun} source did not answer within {IMAGE_READ_S:.0f} s"
+                raise ImageRefused(message if not allowed.local else f"{message}: {shown(source)}",
+                                   f"{message}: peer={shown(allowed.peer)}") from None
     if error is not None:
         raise error
     return data

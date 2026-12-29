@@ -1,30 +1,102 @@
-"""Many pictures of one request, encoded a group at a time. Each group is an encode command of its own, with a time limit of
-its own and a bounded amount of work; other requests get their turn between two groups, and a request that cannot fit the
-context ends as soon as that is certain instead of after its last picture.
+"""A request's pictures and videos on their way through the encoder. Each group is an encode command of its own, with a time
+limit of its own and a bounded amount of work, in a turn of its own: other requests get theirs between two groups, and a request
+that cannot fit the context ends as soon as that is certain instead of after its last picture. What is encoded already needs no
+turn.
 
-A command borrows room on the card and gives it back: 44 pages in two commands took 3 to 4 s longer than in one on Qwen4 and
-Mistral 5, and 17 s longer on Muse Glimmer. So a group is as large as the time limit safely allows, and only a long document is split.
-
-Locks, in the order they are taken: the service's turn (`fifo`), the encoder's `lock`, the engine's control lines. A group
-takes them in that order and gives all of them back before the next one: nothing is held while a request waits for its turn."""
+Locks, in the order they are taken: the service's turn (`fifo`), the engine's control lines (`ctl`), the separate encoder's pipe
+(`Vision.work`), and the encoder's bookkeeping (`Vision.lock`), held for a few lines each time: nothing is encoded, read or
+digested under it. An encode holds the turn and then takes the lines, so nobody loads, ends or resizes the engine meanwhile;
+whoever holds the lines never waits for the turn. A request that runs already, and has to send rows again, takes the lines alone.
+Requests that run in slots do not wait for a turn that an encode holds (`Service.encoding`): they go on to the lines, where
+the shorter ones go first."""
 from __future__ import annotations
 
-import hashlib
 import io
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from serve.engine import vision_debug as debug
+from serve.engine.beat import Wait
 from serve.engine.errors import ClientGone
 from serve.engine.media_file import trim_raw_keys
 from serve.prompt import CTX_SLACK, room_error
+from serve.util.digest import sha256
 
-GROUP_S = 130.0                                 # estimated work in one command, whose time limit is 300 s
+GROUP_S = 30.0                                  # estimated work in one command: how long a new request may wait for its turn
 FIRST_GROUP = 8                                 # pictures in the first command of a request that may not fit the context
-TURN_GAP_S = 0.05                               # the turn stays free this long: a plain lock does not go to who waits for it
+TURN_GAP_S = 0.05                               # the turn stays free this long, also for who looks at its client just then
 PAGE_ROWS = 2700                                # a scanned page's rows
 MOST_ROWS = 16384                               # Dialect.picture_rows: serve.models needs packages that the check of a configuration does not have
 KINDS_MAX = 4096
+
+
+class EncodeTurns:
+    """The turns a request takes while it is prepared, one for each command to the encoder. `ms`: the time they took."""
+
+    def __init__(self, svc):
+        self.svc, self.ms, self.media, self.since, self.left = svc, 0.0, frozenset(), 0.0, None
+
+    @contextmanager
+    def used(self):
+        """Every encode of this thread takes its turn here."""
+        wait = Wait.current()
+        with wait.as_current():
+            wait.turns = self
+            try:
+                yield self
+            finally:
+                wait.turns = None
+
+    @contextmanager
+    def take(self, media: frozenset):
+        svc, wait = self.svc, Wait.current()
+        in_engine = getattr(svc.vision, "in_engine", False)
+        wait.is_set()                                   # its client is watched from here on
+        with wait.holding(svc.fifo, media):
+            if in_engine or svc._vision_down():
+                svc.ensure_loaded()
+            svc.encoding = in_engine and bool(getattr(svc.engine, "batch", 0))
+            self.media, self.since, self.left = media, time.monotonic(), None
+            try:
+                yield
+            finally:
+                svc.encoding = False
+                self.ms += (time.monotonic() - self.since) * 1000
+                svc.last_request_at = time.time()       # not idle: an idle unload must not come before the next turn
+
+    def gives_up(self, wait) -> bool:
+        """Whether the encode of a client that has left ends now. A stream's does. A program that waits for a whole answer gives up by
+        its own clock, and often asks again: its encode goes on, for the cache, until somebody else needs the engine: a text, a request
+        with other pictures, a resize, another model's request, an unload or sleep. Not while somebody waits for these very media,
+        nor in the first second: a program that sent several requests leaves with all and comes back with all. Media whose encode was
+        ended for a request go on to their end the next time, since a stopped video leaves nothing: two programs that rest between
+        their tries would end each other's encodes for ever."""
+        svc, now = self.svc, time.monotonic()
+        if wait.send is not None:
+            return True
+        self.left = now if self.left is None else self.left
+        line = svc.fifo.wanted()
+        if now - self.left < 2 * wait.LOOK_S or any(wants and not self.media.isdisjoint(wants) for wants in line):
+            return False
+        if wait.wanted_out(self.since):
+            return True
+        if not (line or getattr(svc.engine, "waiting", 0) or svc.status["queued"]) or not self.media.isdisjoint(svc.encodes_ended):
+            return False
+        svc.encodes_ended.extend(self.media)
+        return True
+
+    def engine_again(self) -> None:
+        """The next engine for the turn that is taken: the last one ended before the turn's command was sent."""
+        svc = self.svc
+        passing, svc.encoding = svc.encoding, False     # until it is there the others wait for this turn, as for any load
+        svc.ensure_loaded()
+        svc.encoding = passing
+
+
+def encode_turn(media=()):
+    """The turn for one command to the encoder, which reads `media` (their names); nothing to take for a request that runs already."""
+    turns = Wait.current().turns
+    return nullcontext() if turns is None else turns.take(frozenset(media))
 
 
 def set_limits(vision, dialect) -> None:
@@ -89,31 +161,31 @@ def next_group(vision, pictures: list[bytes], most: int | None = None) -> int:
 @contextmanager
 def encoded_ahead(svc, pictures: list[bytes]):
     """Encode all but the last group of a request's new pictures, each group in a turn of its own, and keep them for the
-    request's own encode, which follows inside and finds them. Yields the ms that took. There is nothing to do for pictures
+    request's own encode, which follows inside and finds them. There is nothing to do for pictures
     that make one group, unless more than FIRST_GROUP of them may not fit the context. Raises ContextOverflow once the
     request cannot fit whatever follows."""
     if next_group(svc.vision, pictures) == len(pictures) and (len(pictures) <= FIRST_GROUP or sum(
             _likely_rows(svc.vision, data) for data in pictures) <= _room(svc)):
-        yield 0.0
+        yield
         return
     request = _Request(svc, pictures)
     try:
-        ms = request.encode()
-        yield ms
+        request.encode()
+        yield
     finally:
         request.close()
 
 
-def count_rows(svc, pictures: list[bytes]) -> tuple[list[int], float] | None:
-    """For a token count: the rows of every picture and the ms their encode took, for pictures that make more than one
+def count_rows(svc, pictures: list[bytes]) -> list[int] | None:
+    """For a token count: the rows of every picture, for pictures that make more than one
     group; None for fewer, which are encoded as for a request. No request follows, so a group's rows are not kept for it:
     those of a 600-page scan are 10 to 16 GB."""
     if next_group(svc.vision, pictures) == len(pictures):
         return None
     request = _Request(svc, pictures, count=True)
     try:
-        ms = request.encode()
-        return [request.rows[name] for name in request.places], ms
+        request.encode()
+        return [request.rows[name] for name in request.places]
     finally:
         request.close()
 
@@ -134,7 +206,7 @@ class _Request:
 
     def __init__(self, svc, pictures: list[bytes], count: bool = False):
         self.svc, self.vision, self.pins, self.lines, self.count = svc, svc.vision, [], {}, count
-        self.places = [hashlib.sha256(data).hexdigest()[:32] for data in pictures]     # a picture sent twice counts twice
+        self.places = [sha256(data)[:32] for data in pictures]     # a picture sent twice counts twice
         self.data = dict(zip(self.places, pictures))
         self.rows: dict[str, int] = {}                  # what is certain: encoded now or before
         self.kinds: dict[str, tuple | None] = {}
@@ -154,39 +226,29 @@ class _Request:
                     fit = known.fit if known else getattr(vision, "_fits", {}).get(key)
                     self.lines[name] = debug.ImageInfo(self.rows[name], 0.0, True, fit)
 
-    def encode(self) -> float:
-        svc, vision, ms = self.svc, self.vision, 0.0
-        watched = getattr(svc.embeddings, "client", None)
-        client_left = watched() if watched is not None else None                # an event, set when the client hangs up
+    def encode(self) -> None:
+        vision, wait = self.vision, Wait.current()
         most = None
         if not self.count:
             self.refuse_too_long()
-            if sum(self.rows.get(name) or _likely_rows(vision, self.data[name]) for name in self.places) > _room(svc):
+            if sum(self.rows.get(name) or _likely_rows(vision, self.data[name]) for name in self.places) > _room(self.svc):
                 most = FIRST_GROUP                      # a few pages tell how many rows a page has
         todo = [name for name in self.data if name not in self.rows]
         while (n := next_group(vision, [self.data[name] for name in todo], most)) < len(todo) or (self.count and todo):
             group, todo, most = todo[:n], todo[n:], None
-            with svc.fifo:
-                if getattr(vision, "in_engine", False) or svc._vision_down():
-                    svc.ensure_loaded()
-                started = time.monotonic()
-                self.keep_names()
-                with debug.set_aside(self.lines, group):
-                    media = vision._encode_pinned([self.data[name] for name in group], self.pins)
-                self.rows.update((name, m.rows) for name, m in zip(group, media))
-                del media                               # tens of MiB a picture: they wait in the cache's files
-                ms += (time.monotonic() - started) * 1000
-                svc.last_request_at = time.time()       # not idle: an idle unload must not take the gap
+            self.keep_names()
+            with debug.set_aside(self.lines, group):
+                media = vision._encode_pinned([self.data[name] for name in group], self.pins)
+            self.rows.update((name, m.rows) for name, m in zip(group, media))
             if self.count:
                 vision._unpin(self.pins)
                 self.pins.clear()
             else:
                 self.refuse_too_long()
             time.sleep(TURN_GAP_S)
-            if client_left is not None and client_left.is_set():
+            if wait.left():
                 raise ClientGone
         self.keep_names()
-        return ms
 
     def keep_names(self) -> None:
         """The map of converted pictures is short and shared: others may have pushed this request's out since it was read."""

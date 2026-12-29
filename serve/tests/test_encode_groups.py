@@ -33,6 +33,7 @@ from serve.models import Dialect, dialect_for
 from serve.prompt import CTX_SLACK, ContextOverflow
 from serve.service import Service
 from serve.util.text import ByteTokenizer
+from serve.util.turn import Turn
 
 ROOT = Path(__file__).resolve().parents[2]
 GROUP = encode_groups.FIRST_GROUP
@@ -70,9 +71,12 @@ class Encoder:
         eng.ENC_TIMEOUT_S = limit_s
         eng.proc = SimpleNamespace(poll=lambda: None, kill=lambda: self.killed.append(1), wait=lambda timeout=None: 0,
                                    stdin=SimpleNamespace(write=self.command, flush=lambda: None))
-        self.on_command = None
+        self.on_command, self.stops = None, 0
 
     def command(self, text):
+        if text == "STOP\n":                               # an engine without the look reads on
+            self.stops += 1
+            return
         words = shlex.split(text.replace("\\", "/"))
         assert words[0] == "ENC", text
         jobs = list(zip(words[1::2], words[2::2]))
@@ -221,7 +225,7 @@ class ManyPictures(Pictures):
         # --vision cpu: one picture a command as ever, but others get their turn and a long request ends early
         v = Vision.__new__(Vision)
         v._init_workdir("basalt-vision")
-        v.lock, v.cache, v.cache_bytes, v.pinned, v.videos, v.raw_keys = threading.Lock(), {}, 0, {}, {}, {}
+        v.work, v.lock, v.cache, v.cache_bytes, v.pinned, v.videos, v.raw_keys = Turn(), threading.Lock(), {}, 0, {}, {}, {}
         v.seen, done = ReadMedia(), []
 
         def enc(img, out):
@@ -475,19 +479,19 @@ class GroupSize(Pictures):
     """How much goes into one command."""
     A4 = (1240, 1754)                                                        # 150 dpi: 2,052 of the scripted encoder's rows
 
-    def test_fifty_scanned_pages_stay_one_command(self):
-        # a second command costs 3 to 17 s: the card's room is borrowed again
-        svc = self.service(context=262_144)
-        self.prepare(svc, self.turns([picture(n, self.A4) for n in range(50)]))
-        self.assertEqual(self.enc.commands, [50])
-
-    def test_a_book_is_split_into_commands_of_bounded_work(self):
+    def test_a_long_scan_goes_in_commands_of_half_a_minute(self):
+        # between two of them a new request gets in; another command cost 0.05 s on Muse Glimmer and 0.15 s on Qwen4
         svc = self.service(context=1_000_000)
         self.prepare(svc, self.turns([picture(n, self.A4) for n in range(160)]))
         self.assertEqual(sum(self.enc.commands), 160)
-        self.assertGreaterEqual(min(self.enc.commands[:-1]), 50)
-        # Mistral 5 took 1.9 s for such a page: well below the limit of 300 s
-        self.assertLess(max(self.enc.commands) * 1.9, 200)
+        self.assertGreaterEqual(min(self.enc.commands[:-1]), 13)
+        # Mistral 5 took 1.9 s for such a page
+        self.assertLess(max(self.enc.commands) * 1.9, 45)
+
+    def test_a_dozen_pages_stay_one_command(self):
+        svc = self.service(context=262_144)
+        self.prepare(svc, self.turns([picture(n, self.A4) for n in range(12)]))
+        self.assertEqual(self.enc.commands, [12])
 
     def test_a_book_past_the_context_starts_with_a_few_pages(self):
         svc = self.service(context=262_144)
@@ -509,7 +513,7 @@ class GroupSize(Pictures):
                 self.prepare(svc, self.turns([picture(n, (32, 32)) for n in range(350)]))
                 self.assertEqual(self.enc.killed, [])
                 self.assertEqual(sum(self.enc.commands), 350)
-                self.assertLess(max(self.enc.commands) * each_s, 150)
+                self.assertLess(max(self.enc.commands) * each_s, 60)
                 svc.drop_embeddings()
 
     def test_qwen4_small_pictures_stay_one_command(self):
@@ -518,23 +522,23 @@ class GroupSize(Pictures):
         self.prepare(svc, self.turns([picture(n) for n in range(300)]))
         self.assertEqual(self.enc.commands, [300])
 
-    def test_large_plans_go_three_at_a_time(self):
+    def test_large_plans_go_one_at_a_time(self):
         # Qwen4 took 31.6 s for one A1 plan: ten in one command passed the limit although they fit the context
         out = io.BytesIO()
         Image.new("1", (7016, 9933)).save(out, "PNG")
         plans, vision = [out.getvalue()] * 10, SimpleNamespace()
-        self.assertEqual(encode_groups.next_group(vision, plans), 3)
+        self.assertEqual(encode_groups.next_group(vision, plans), 1)
         encode_groups.learn(vision, plans[0], 3080)                          # a model that scales them down
         self.assertEqual(encode_groups.next_group(vision, plans), 10)
 
-    def test_eight_phone_photos_stay_one_command_on_models_that_scale_them_down(self):
+    def test_eight_phone_photos_on_models_that_scale_them_down(self):
         # 12 megapixels and a size the server has not seen: 4,070 rows on Muse Glimmer, 2,352 on Mistral 5
         photos = [picture(n, (4000 + 16 * n, 3000), "JPEG") for n in range(8)]
-        for arch in ("museglimmer", "mistral5"):
+        for arch, commands in (("museglimmer", [7, 1]), ("mistral5", [8])):
             with self.subTest(arch):
                 svc = self.service(context=262_144, arch=arch)
                 self.prepare(svc, self.turns(photos))
-                self.assertEqual(self.enc.commands, [8])
+                self.assertEqual(self.enc.commands, commands)
 
     def test_a_picture_of_unknown_size_counts_as_a_page(self):
         self.assertEqual(encode_groups.next_group(SimpleNamespace(), [b"no picture"] * 100),

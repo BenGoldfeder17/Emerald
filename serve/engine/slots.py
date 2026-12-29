@@ -15,13 +15,14 @@ class Waiter:
 class LineWaiter:
     """A request waiting for the control lines: the tokens it still has to read, whether it is a read that gave way, the
     tokens later requests were let read ahead of it, and whether it is a reply already under way that only goes on (its
-    thinking reached its limit, or it moves into a slot). Compared by identity."""
-    __slots__ = ("to_read", "gave_way", "passed", "goes_on")
+    thinking reached its limit, or it moves into a slot). `weighs`: the tokens it counts as for those it passes, for an encode,
+    which reads none and takes long. Compared by identity."""
+    __slots__ = ("to_read", "gave_way", "passed", "goes_on", "weighs")
 
     GOES_ON_MAX = 256       # tokens: with more to read its conversation is gone from its slot, and it waits like a new one
 
-    def __init__(self, to_read: int, gave_way: bool = False, goes_on: bool = False):
-        self.to_read, self.gave_way, self.passed = to_read, gave_way, 0
+    def __init__(self, to_read: int, gave_way: bool = False, goes_on: bool = False, weighs: int = 0):
+        self.to_read, self.gave_way, self.passed, self.weighs = to_read, gave_way, 0, weighs
         # `to_read` is the server's guess. A pass that turned out to read more, and gave way, is no exception any more: two of
         # them would give way to each other for ever.
         self.goes_on = goes_on and not gave_way and to_read <= self.GOES_ON_MAX
@@ -68,7 +69,7 @@ class LineOrder:
         for e in waiters:
             if e is w:
                 break
-            e.passed += max(w.to_read, cls.PASS_MIN)
+            e.passed += max(w.to_read, w.weighs, cls.PASS_MIN)
 
 
 class RoomWaiter:

@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 from serve.engine import vision
+from serve.engine.media_file import ReadMedia
 
 LOW_LABEL = "(ML;OICI;NW;;;LW)"
 
@@ -21,7 +22,7 @@ LOW_LABEL = "(ML;OICI;NW;;;LW)"
 def _bare(directory):
     """A Vision with just the cache state provenance touches, so the digest logic is tested without an encoder."""
     v = vision.Vision.__new__(vision.Vision)
-    v.dir, v.lock, v.cache, v.cache_bytes, v.pinned, v.videos = directory, threading.Lock(), {}, 0, {}, {}
+    v.dir, v.lock, v.cache, v.cache_bytes, v.pinned, v.videos, v.seen = directory, threading.Lock(), {}, 0, {}, {}, ReadMedia()
     return v
 
 
@@ -232,7 +233,7 @@ class LowEncoder(unittest.TestCase):
             sve = scratch / "k.sve"
             self.assertTrue(low_write(sve, "original"))     # the Low encoder publishes the cached embedding
             v._remember("k", sve, 3)                        # the server takes its digest, as a cache hit would trust it
-            self.assertEqual(v._read_verified("k"), b"original")   # intact: these are the bytes the model would get
+            self.assertEqual(v._read_verified("k")[0], b"original")   # intact: these are the bytes the model would get
             self.assertTrue(low_write(sve, "evil"))         # a same-user Low process replaces it (the exposure)
             self.assertEqual(sve.read_bytes(), b"evil")     # the overwrite landed: this is the tampering Ask #3 named
             self.assertIsNone(v._read_verified("k"))        # provenance catches it: the poisoned bytes never reach the model
@@ -252,8 +253,8 @@ class Provenance(unittest.TestCase):
             v = _bare(Path(d))
             sve = Path(d) / "k.sve"
             sve.write_bytes(b"original")
-            self.assertEqual(v._remember("k", sve, 3), (b"original", 3))   # publish hands back the bytes it digested
-            self.assertEqual(v._read_verified("k"), b"original")           # hit: the same bytes, digest matched
+            v._remember("k", sve, 3)
+            self.assertEqual(v._read_verified("k")[0], b"original")           # hit: the same bytes, digest matched
 
     def test_a_tampered_cached_sve_is_dropped_and_not_returned(self):
         with tempfile.TemporaryDirectory() as d:

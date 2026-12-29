@@ -17,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from serve.config import build_parser, model_settings  # noqa: E402
+from serve.engine.encode_groups import encode_turn
 from serve.engine import image_source  # noqa: E402
 from serve.engine.image_source import ImageRefused, ImageSources, file_url_path, image_sources_of, load_image, windows_path_refused
 from serve.engine.vision import Vision  # noqa: E402
@@ -72,6 +73,12 @@ class WaitingImages(ImageServer):
     def test_requests_waiting_for_the_turn_count_together(self):
         import serve.service_prompt as service
         self.start()
+        encode = self.vision.encode
+
+        def in_its_turn(images):
+            with encode_turn():
+                return encode(images)
+        self.vision.encode = in_its_turn
         with mock.patch.object(service, "IMAGE_WAITING_BYTES", len(PNG) + 1):
             with self.svc.fifo:                                  # a request is encoding: the next ones wait
                 out = []
