@@ -75,7 +75,7 @@ class Startup(unittest.TestCase):
                         **({"arch": arch} if arch else {})}), \
                     mock.patch.object(server, "model_plan", side_effect=plan or (lambda *a: {"devices": "0", "cards": [{"smi": 0}]})) as p, \
                     mock.patch.object(server, "flag_refused", side_effect=refused or (lambda *a: False)), \
-                    mock.patch.object(server, "engine_flags_of", return_value={"--kv", "--max-context", "--spec", "--pool-workers"}), \
+                    mock.patch.object(server, "engine_flags_of", return_value={"--kv", "--max-context", "--spec", "--pool-workers", "--adapter"}), \
                     mock.patch.object(server, "Registry", Spy), mock.patch.object(server.threading, "Thread", thread), \
                     mock.patch.object(server.time, "sleep", sleep), \
                     mock.patch.object(server, "serve", side_effect=listen or (lambda *a, **k: mock.MagicMock())):
@@ -213,6 +213,13 @@ class Startup(unittest.TestCase):
         self.assertIn("requested --kv q4_0", err.split("no model passed its checks")[-1])
         from serve.config import slots_text
         self.assertIn("requested --max-running 2", slots_text(1, 786432, "full", 2))
+
+    def test_a_model_that_takes_no_adapters_says_so(self):
+        def plan(engine_bin, path, gpu, words, mode=None, share=None):
+            raise ValueError("unknown argument: --adapter")
+        code, err, _, _ = self.run_main({"models": [{"model": "a.basalt", "kv": "fp16", "adapter": "a.basalt"}]}, plan)
+        self.assertEqual(code, 2)
+        self.assertIn('a.basalt: this model takes no adapters: take the "adapter" out of its entry, and out of the file every entry that has it as its "base"\n', err)
 
     def test_a_kv_the_entry_cannot_take_fails_it_and_a_top_level_one_is_skipped(self):
         def plan(engine_bin, path, gpu, words, mode=None, share=None):

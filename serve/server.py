@@ -250,6 +250,9 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
             # the engine's own choice and its own flag rules, printed once here; the engine then sees only these cards,
             # main first
             if isinstance(plan, ValueError):
+                if str(plan) == "unknown argument: --adapter":      # the engine's word for a flag that only other models have
+                    raise ModelError(f'{a.model}: this model takes no adapters: take the "adapter" out of its entry, and out of the file '
+                                     'every entry that has it as its "base"')
                 from serve.config import engine_groups
                 groups = engine_groups(file_engine + cli_engine)
                 kv = next((v for k, *v in reversed(groups) if k == "--kv"), [])
