@@ -98,6 +98,13 @@ class Wait:
             self.say()
         return self.is_set()
 
+    @classmethod
+    def look(cls, gone=None) -> None:
+        """At each step of work or a wait on this thread: its request hears something when it is time, and ClientGone ends it when
+        the client has left. `gone`: the client's event, for a caller that brings its own."""
+        if cls.current().left() or gone is not None and gone.is_set():
+            raise ClientGone
+
     @contextmanager
     def holding(self, turn, wants=None):
         """`turn` (serve.util.turn.Turn), waited for with looks at the client; ClientGone when it has left. `wants`: Turn.place."""

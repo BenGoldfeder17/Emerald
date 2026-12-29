@@ -22,6 +22,7 @@ from typing import NamedTuple
 
 from serve.api.pdf_draw_child import ANSWER, ASKED, LENGTH, LONG_SIDE, LONGEST, PAGES, PIXELS
 from serve.engine import lifeline
+from serve.engine.beat import Wait
 from serve.engine.errors import ClientGone
 
 MEMORY = 1 << 30                    # the process's: the file, the picture and what one page is unpacked to
@@ -124,8 +125,7 @@ class Drawer:
             self.waited += time.monotonic() - began
 
     def _drawn(self, number: int, pages: int, check: int) -> Drawn | None:
-        if self.gone is not None and self.gone.is_set():    # quick pages: no wait for one is long enough to look
-            raise ClientGone
+        Wait.look(self.gone)                    # quick pages: no wait for one is long enough to look
         began, waited = time.monotonic(), self.waited
         try:
             if self.proc is None:
@@ -153,8 +153,7 @@ class Drawer:
         began = time.monotonic()
         try:
             while not _places.acquire(timeout=0.2):
-                if self.gone is not None and self.gone.is_set():
-                    raise ClientGone
+                Wait.look(self.gone)
                 if time.monotonic() - began > WAIT_SECONDS:
                     raise _Failed("others were being drawn all the time", hung=True)
             self.placed = True
@@ -212,8 +211,7 @@ class Drawer:
             try:
                 value, error = answer.get(timeout=0.2)
             except queue.Empty:
-                if self.gone is not None and self.gone.is_set():
-                    raise ClientGone from None
+                Wait.look(self.gone)
                 if time.monotonic() > ends:
                     raise _Failed("it took too long", hung=True) from None
                 continue

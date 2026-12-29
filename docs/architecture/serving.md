@@ -160,7 +160,7 @@ The locks, in the order they are taken:
 
 Every one of these waits looks at the client twice a second and sends its stream a keep-alive after ten seconds of silence
 (`Wait` and `Beat` in `serve/engine/beat.py`), also while the client's own pictures are read, and before that while pictures, clips
-and documents named by a URL are fetched. A refusal before the first keep-alive
+and documents named by a URL are fetched and the pages of a PDF are read and drawn. A refusal before the first keep-alive
 is a plain 400, one after it is the stream's error event. When the client leaves during its encode, the server sends `STOP` and
 reads the answer to its end: at the next decoded frame, pair of frames or picture an `ENC OK` line for each picture that was finished,
 which stays in the cache, then `ENC ERR stopped`. A video leaves nothing. A client without a stream hears nothing while it waits, so

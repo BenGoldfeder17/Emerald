@@ -1,14 +1,19 @@
 """Pictures of a PDF page that pypdf hands on without their colours, and the masks they are seen through."""
 from __future__ import annotations
 
+import contextlib
 import io
+import threading
+import time
 import unittest
 import zlib
 from unittest import mock
 
 from pypdf.generic import ByteStringObject
 
-from serve.api import documents, pdf_scans
+from serve.api import documents, pdf_draw, pdf_scans
+from serve.engine.beat import Beat, Wait
+from serve.engine.errors import ClientGone
 from serve.engine.image_source import ImageRefused, ImageSources
 from serve.frontend import anthropic_to_messages, openai_to_messages
 from serve.tests.test_documents import anthropic_doc
@@ -162,6 +167,33 @@ class Values(Drawing):
                     with documents.sources(ImageSources()):
                         documents.expand_documents([chat])
                 self.assertEqual(len(self.started), drawn)
+
+    def test_a_stream_hears_something_while_its_pages_are_read_and_drawn(self):
+        """A hundred drawn pages take twenty seconds, and proxies drop a stream that is quiet for longer than fifteen."""
+        drawn, text = Pdf(), Pdf()
+        for k in range(3):
+            drawn.page({"I": drawn.image(jbig2(picture(850, 1100, (k, k))), 850, 1100, "/JBIG2Decode", "/DeviceGray", 1)})
+            text.page(text=f"Page {k}")
+        page, take = pdf_draw.Drawer._page, documents._Room.take
+
+        def slow(real):
+            return lambda *a: time.sleep(0.4) or real(*a)
+
+        def taken(timeout):
+            return time.sleep(0.2) or time.monotonic() > self.free
+        cases = {"a page is drawn": (drawn, mock.patch.object(pdf_draw.Drawer, "_page", staticmethod(slow(page)))),
+                 "a page is read": (text, mock.patch.object(documents._Room, "take", slow(take))),
+                 "others are read": (text, mock.patch.object(documents, "_parses", mock.Mock(acquire=taken))),
+                 "others are drawn": (drawn, mock.patch.object(pdf_draw, "_places", mock.Mock(acquire=taken)))}
+        for name, (pdf, slowly) in cases.items():
+            for stays in (True, False):
+                documents._cache.clear()
+                self.free, left, said = time.monotonic() + 1, threading.Event(), []
+                wait = Wait(lambda: left, Beat(), lambda: said.append(1) or (stays or left.set()))
+                with self.subTest(name, stays=stays), slowly, mock.patch.object(Wait, "EVERY_S", 0.3), wait.as_current(), \
+                        (contextlib.nullcontext() if stays else self.assertRaises(ClientGone)):
+                    pdf.read()
+                self.assertTrue(said, (name, stays))
 
 
 if __name__ == "__main__":

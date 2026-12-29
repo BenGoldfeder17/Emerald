@@ -25,7 +25,7 @@ from xml.etree import ElementTree
 
 from serve.api import office_formats, pdf_draw, pdf_scans
 from serve.earlier_turns import refusal_of, refused_document
-from serve.engine.errors import ClientGone
+from serve.engine.beat import Wait
 from serve.engine.image_source import (_WS, DOCUMENT, DOCUMENT_MAX_BYTES, ImageRefused, ImageSources, load_image,
                                        remembered)
 
@@ -318,8 +318,7 @@ class _Parse:
     def enter(self, gone=None) -> None:
         """Waits for a place, which the files that have one give back within MAX_PDF_SECONDS. Raises ClientGone when `gone` is set."""
         while not _parses.acquire(timeout=0.5):
-            if gone is not None and gone.is_set():
-                raise ClientGone
+            Wait.look(gone)
         self.held = True
 
     def leave(self) -> None:
@@ -490,6 +489,7 @@ class _Room:
         self.left -= chars
         if self.left < 0:
             raise _NoRoom(f"its text is larger than {MAX_PDF_CHARS >> 20} MiB")
+        Wait.look()
         if time.monotonic() > self.ends:
             raise _NoRoom(f"it takes longer than {MAX_PDF_SECONDS} s to read, so reading stopped")
 
