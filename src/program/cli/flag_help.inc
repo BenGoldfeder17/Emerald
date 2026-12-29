@@ -148,7 +148,7 @@
 "  --late-edit-checkpoint  --serve: keep one extra checkpoint near the end of a long text read\n"
 "                       (one running slot and a spare checkpoint, off by default)\n"
 "  --prompt-cache-tail N  --serve: also checkpoint a prompt at up to N points before its turn checkpoint\n"
-"                       (default 2; 0 = off)\n"
+"                       (default 2, Qwen4: 3; 0 = off)\n"
 "  --turn-token ID      --serve: the token that opens a chat turn (default the pack's)\n"
 "  --tail-role-token ID --serve: a turn of this role right before the last turn is left out of\n"
 "                       the conversation checkpoint (a trailing effort turn; default -1 = off)\n"

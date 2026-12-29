@@ -94,6 +94,8 @@ CASES = [
     ("mistral5", ["--route-prior"], None, "route.prior=0.0500000007"),
     ("mistral5", ["--route-tail-skip"], None, "route.tail_skip=9"),
     ("qwen4exp", ["--prompt-cache-tail", "1"], None, "prompt_cache_tail=1"),
+    ("qwen4exp", ["--max-running", "2"], None, "prompt_cache_tail=3"),          # one more than the other models
+    ("qwen4exp", ["--prompt-cache-tail", "2"], None, "prompt_cache_tail=2"),    # given, though it is the others' default
     ("qwen4exp", ["--max-running", "2"], None, "prompt_cache_every=0"),         # default 0
     ("qwen4exp", ["--prompt-cache-every", "8192"], None, "prompt_cache_every=8192"),
     ("gemma4", ["--prompt-cache-tail", "2"], 2, "unknown argument: --prompt-cache-tail"),

@@ -7,6 +7,7 @@
 #include <vector>
 
 namespace {
+using basalt::models::qwen4exp::serve::tail_count;
 using basalt::models::qwen4exp::serve::tail_points;
 using basalt::prefill::KeptState;
 using basalt::prefill::detail::in_pieces;
@@ -24,8 +25,15 @@ void points() {
     check(tail_points(0, 24043, 2, 0) == At({21995, 23787}), "a document of 24K tokens: 256 and 2,048 tokens before its turn end");
     check(tail_points(0, 24043, 1, 0) == At({23787}), "one asked: the near one");
     check(tail_points(0, 8840, 2, 0) == At({6792, 8584}), "8.8K tokens: both, so the first question may be longer than 256 tokens");
-    check(tail_points(0, 8192, 2, 0) == At({6144, 7936}) && tail_points(0, 8191, 2, 0) == At({7935}), "the farther one from 8,192 fresh tokens");
-    check(tail_points(20000, 28191, 2, 0) == At({27935}), "counted from where the read starts");
+    check(tail_points(0, 4096, 2, 0) == At({2048, 3840}) && tail_points(0, 4095, 2, 0) == At({3839}), "the farther one from 4,096 fresh tokens");
+    check(tail_points(20000, 24095, 3, 0) == At({23839}), "counted from where the read starts");
+    check(tail_points(0, 32768, 3, 0) == At({24576, 30720, 32512}) && tail_points(0, 32767, 3, 0) == At({30719, 32511}),
+          "the third one, 8,192 tokens before the turn end, from 32,768");
+    check(tail_points(20000, 52767, 3, 0) == At({50719, 52511}) && tail_points(20000, 90000, 3, 0) == At({81808, 87952, 89744}),
+          "the third one counts the read's own rows too");
+    check(tail_points(0, 70000, 2, 0) == At({67952, 69744}) && tail_points(0, 70000, 9, 0) == At({61808, 67952, 69744}),
+          "two asked: without the third; there are three at most");
+    check(tail_count(false, 2) == 3 && tail_count(true, 2) == 2 && tail_count(true, 0) == 0, "three unless the setting is given");
     check(tail_points(0, 8840, 0, 0).empty() && tail_points(0, -1, 2, 0).empty(), "none asked, or no turn checkpoint: none");
     check(tail_points(0, 3000, 2, 0) == At({2744}), "3,000 tokens too");
     check(tail_points(0, 2000, 2, 0).empty(), "a short message is read again");

@@ -8,6 +8,7 @@
 #include "basalt/model/loop/flags.hpp"
 #include "basalt/model/route_flags.hpp"
 #include "basalt/models/qwen4exp/options.hpp"
+#include "models/qwen4exp/serve/tail_points.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -169,6 +170,7 @@ std::optional<int> finish_flags(Options& o) {
     // every request is served in a slot; a K/V whose attention has no batch kernels (rotated 4-bit and K8Vx formats) runs
     // each slot's window on the verifier's solo path, the slots taking turns
     if (o.serve) o.batch = std::max(o.batch, 1);
+    o.prompt_cache_tail = serve::tail_count(o.prompt_cache_tail_given, o.prompt_cache_tail);
     if (o.resident_budget_given) {   // the resident mode with a RAM budget
         o.mmap_experts = o.resident_cpu_experts = o.resident_pin = true;
         o.resident_headroom = 0;

@@ -204,14 +204,16 @@ releases it. Set the limit to zero to skip caching.
   72 bytes a row, and are decoded on the card. The buffers hold the longest chunk of a read: 36 MiB in all where chunks
   are 16,384 tokens, as on one card that holds every expert (2 MiB more where free GPU memory holds the table meanwhile), and
   0.25 MiB with `--ple-io vram`.
-- **Tail checkpoints** (`--prompt-cache-tail N`, default 2, `0` = off): a read of 2,048 or more new tokens keeps the running state
-  256 tokens before its turn's end, and from 8,192 new tokens also 2,048 before it, for a longer question. Another chat with the same
-  document then reads only what follows the deepest one it shares. For that the first chat's question after the document may have up
-  to about 2,000 tokens, or about 240 when the message is shorter than 8,192; behind a longer question the document is read again.
-  The read does not stop at these points and gives the same bits as without them; without free memory on the card it keeps none. `--prompt-cache-every N` (off by default) also keeps the states at the last four
+- **Tail checkpoints** (`--prompt-cache-tail N`, default 3, `0` = off): a read of 2,048 or more new tokens keeps the running state
+  256 tokens before its turn's end, from 4,096 new tokens also 2,048 before it and from 32,768 also 8,192 before it, for a longer
+  question. Another chat with the same document then reads only what follows the deepest one it shares. For that the first chat's
+  question after the document may have up to about 240 tokens, about 2,000 in a message of 4,096 or more and about 8,000 in one of
+  32,768 or more; behind a longer question the document is read again.
+  The read does not stop at these points and gives the same bits as without them; each costs it some 15 to 40 ms, and without free
+  memory on the card it keeps none. `--prompt-cache-every N` (off by default) also keeps the states at the last four
   multiples of N tokens in a long message, for a prompt that changes further up. Each is 63 MiB, in the checkpoint pool
-  and in a copy of the conversation in RAM or on disk. A full pool gives up the farther ones first, then turns older than a chat's
-  last two, then the nearer ones. On one card only.
+  and in a copy of the conversation in RAM or on disk. A full pool gives up the turns of a slot older than
+  its last two first, then the farther points, then the nearer ones. On one card only.
 
 ## Drafting
 

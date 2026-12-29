@@ -8,6 +8,7 @@
 #include "prompt_parts.hpp"
 #include "state.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -395,6 +396,47 @@ void test_older_turns_leave_first() {
     CHECK(lens(chain) == L({10, 100, 150, 400, 500, 600}));
 }
 
+/// Four chats with a long document each, its three points (qwen4exp's tail_points) beside the root and two turn ends: a pool that
+/// gets short gives up the farthest point of each document, then the middle ones, and no turn end.
+void test_document_points_in_a_short_pool() {
+    basalt::program::CommonOptions opts{};
+    opts.prompt_cache = 6;
+    opts.prompt_cache_tail = 3;
+    opts.batch = 4;
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    rt.bs.resize(4);
+    rt.check_bytes = 100;
+    const std::vector<int> doc{27808, 33952, 35744};
+    for (size_t b = 0; b < 4; ++b) {
+        for (const int n : {40, doc[0], doc[1], doc[2], 36000, 36100}) {
+            const bool tail = std::find(doc.begin(), doc.end(), n) != doc.end();
+            ConvCheckpoint c = make_cp(n == 40 ? ConvCheckpoint::kRoot : tail ? ConvCheckpoint::kPeriodic : ConvCheckpoint::kTurnEnd,
+                                       std::vector<int32_t>((size_t) n, 1));
+            c.state_a.resize(100);
+            c.used = ++rt.check_clock;
+            c.read_rows = tail ? n - 40 : 0;
+            rt.bs[b].checks.push_back(std::move(c));
+        }
+    }
+    const auto held = [&](size_t n) {   // every chat holds the root, both turn ends and its n nearest points
+        for (const auto& sl : rt.bs) {
+            if (sl.checks.size() != 3 + n || sl.checks.back().ids.size() != 36100) return false;
+            for (size_t k = 0; k < n; ++k)
+                if ((int) sl.checks[1 + k].ids.size() != doc[doc.size() - n + k]) return false;
+        }
+        return true;
+    };
+    for (const auto& [room, points] : {std::pair<size_t, size_t>{24, 3}, {20, 2}, {16, 1}, {12, 0}}) {
+        rt.check_pool = room;
+        rt.trim_check_pool();
+        CHECK(held(points));
+    }
+}
+
 void test_slot_meets_media_prefix() {
     basalt::program::CommonOptions opts{};
     basalt::core::ModelFile model_file{};
@@ -486,6 +528,7 @@ int main() {
     test_stride_room();
     test_trim_waits_for_read();
     test_older_turns_leave_first();
+    test_document_points_in_a_short_pool();
     test_slot_meets_media_prefix();
     if (g_fail) return 1;
     std::printf("slot_meets_test: ok\n");
