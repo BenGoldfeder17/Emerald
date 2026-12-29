@@ -79,6 +79,14 @@ class VisibleAnswer(unittest.TestCase):
                 self.assertEqual(got, ())
                 self.assertEqual(text, body)             # nothing lost
 
+    def test_a_block_indented_with_no_break_spaces(self):
+        # as with plain spaces: the call it shows is text, the one behind it runs
+        for pad, gap in ((" " * 4, "\n"), ("\xa0" * 4, "\n"), ("\xa0 \xa0 ", "\n"), ("\xa0" * 4, "\n\n")):
+            shown = "\n".join(pad + x for x in ("```xml", *RM.split("\n"), "```"))
+            with self.subTest(pad=pad, gap=gap):
+                got, text = self.run_all(self.HEAD + "Write it so:" + gap + shown + "\n\nNow for real.\n" + CALL)
+                self.assertEqual((got, text), (("write",), "Write it so:" + gap + shown + "\n\nNow for real."))
+
     def test_an_opener_the_turn_ends_on_is_text(self):
         got, text = self.run_all(self.HEAD + "Doing it.\n<tool_call>")
         self.assertEqual(got, ())

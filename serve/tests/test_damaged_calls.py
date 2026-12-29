@@ -171,6 +171,23 @@ class DamagedCalls(unittest.TestCase):
                 self.check("plan\n" + again + one, [a], thought="plan", thinking=True)
                 self.check("plan\n" + again + one + "\n" + two + "[/think]Done.", [a, b], "Done.", "plan", thinking=True)
 
+    def test_an_opening_tag_written_twice_behind_a_call_without_its_ends(self):
+        """The next call is no part of the one before it, as when its tag stands there once. (With both ends left out, plain text may
+        be a value that shows a call: Cascade-3's reader keeps it one, whatever the number of tags.)"""
+        one, two = write(param("path", "a"), param("content", "x")), write(param("path", "b"), param("content", "y"))
+        a, b = ("write", {"path": "a", "content": "x"}), ("write", {"path": "b", "content": "y"})
+        for left_out, parsers in (("</function>\n[/call]", (Qwen4Parser,)), ("\n[/call]", PARSERS), ("</parameter>\n", PARSERS)):
+            for again in ("[call]\n", "[call]", "[call]\n[call]\n"):
+                with self.subTest(left_out=left_out, again=again):
+                    self.assertTrue(one.count(left_out))
+                    text = "".join(one.rsplit(left_out, 1)) + "\n" + again
+                    self.check(text + two, [a, b], parsers=parsers)
+                    self.check(text + NOW + "\n" + two, [a, ("now", {}), b], parsers=parsers)
+                    self.check("plan\n" + text + two + "[/think]Done.", [a, b], "Done.", "plan", thinking=True, parsers=parsers)
+        # a file that shows an opening tag twice stays one value
+        shown = "A model wrote:\n<tool_call>\n<tool_call>\n<function=write>\n<parameter=path>\nq\n</parameter>\n</function>\n</tool_call>\nand went on."
+        self.check(write(param("path", "a"), param("content", shown)) + "\n" + two, [("write", {"path": "a", "content": shown}), b])
+
     def test_an_opening_tag_written_twice_in_the_thinking(self):
         """The thinking keeps or drops a call the same way whether its tag stands there once or twice."""
         one, two = write(param("path", "a"), param("content", "x")), write(param("path", "b"), param("content", "y"))
@@ -408,6 +425,13 @@ class DamagedCalls(unittest.TestCase):
                     with self.subTest(parser=cls.__name__, body=body, stream=stream):
                         self.assertNotIn("tool_call", before)
                         self.assertEqual("tool_call" in last, not waits)
+
+    def test_the_blanks_before_a_call_do_not_depend_on_the_pieces(self):
+        for before, shown in (("  ", "  "), ("Look.\n    ", "Look.\n    "), ("Look. \n", "Look. "), ("\n\n", ""), ("- a\n \n  ", "- a\n \n  ")):
+            for stream, step in itertools.product((True, False), (1, 2, 3, 5, 10**6)):
+                with self.subTest(before=before, stream=stream, step=step):
+                    got, answer, _, _ = read(OutputParser, before + NOW + "\n  " + NOW + "\nDone.", stream, step)
+                    self.assertEqual((got, answer), ([("now", {})] * 2, shown + "  Done."))
 
     def test_made_up_replies_with_lines_left_out(self):
         """One line in ten left out, and in every third reply a tag too many: whatever is left, both ways of asking read

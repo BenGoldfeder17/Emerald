@@ -66,6 +66,41 @@ class EndsInAQuote(unittest.TestCase):
                 p.feed("QUOTE = '\"'\nx" + before + '"')
                 self.assertTrue(ends_in_a_quote(p))
 
+    def test_a_code_span_over_a_line_break_ends_with_its_backtick(self):
+        fence = "```sh\nls `\n```\n"            # a lone backtick in a block pairs none of the text's
+        for text, want in (("Run `git commit\n-m x`", False), ("It is `a\nb` and `c`", False), ("- `git log\n  --all`", False),
+                           ("Press ` first.\n\nThen `git log\n--all`", False),       # a stray one in another paragraph
+                           ("const s = `one\n\ntwo`", False), ("const s = `\n  one\n  `", False), ("x = `\n\ny\n`", False),
+                           ("```js\nconst s = `one\ntwo`", False), (fence + "Run `git commit\n-m x`", False),
+                           # one that opens a span, whatever the lines before it hold
+                           ("Run `git commit\n-m x`.\nIt stops at `", True), ("Press ` first.\nIt stops at `", True),
+                           ("It stops at\n`", True), ("Run `git commit\n-m x` until `", True), ("- `a\n  b`, `c` and (`", True), ("`a`\n\nIt\u63d0\u53d6`", True), (fence + "It\u63d0\u53d6`", True),
+                           ("```js\nconst end = `", True), ("```js\nconst a = `x\ny`;\nconst end = `", True)):
+            for width in (1, 3, 1000):
+                with self.subTest(text=text, width=width):
+                    p = OutputParser(thinking=False)
+                    for i in range(0, len(text), width):
+                        p.feed(text[i:i + width])
+                    self.assertEqual(ends_in_a_quote(p), want)
+
+    def test_a_span_pairs_with_the_run_of_its_own_length(self):
+        tick, pipe = "`` ` ``", "| `` ` `` | a backtick |\n"      # a span that shows a backtick
+        for text, want in ((f"Characters to escape:\n- {tick} (backtick)\n- `${{`", False), (f"PowerShell:\n- {tick}: escape\n- `$`: variable\n- `$env:`", False),
+                           (f"Escape {tick} and\n`${{`", False), (f"1. {tick}\n2) `a[`", False), (f"| Sign | Name |\n|---|---|\n{pipe}| `(`", False),
+                           ("- Press `\n- `${`", False), (f"Use {tick}.\n\n- `x=`", False),
+                           ("Escape ` and\n`${`", False), ("Don`t run\n`git log`", False),       # a stray one before it
+                           # a span over a line break whose last character is one that a quotation can begin behind
+                           ("Use `git commit -m\nx =`", False), ("Set `A` and `PATH=/usr/bin\n/usr/local/bin:`", False), ("It is `f(a,\nb,`", False), ("- `a\n  b(`", False),
+                           # one that opens a span
+                           (f"{tick} is the sign, and the marker is `", True), (f"Use {tick}.\n\nIt\u63d0\u53d6`", True), (f"- {tick}\n- It\u63d0\u53d6`", True),
+                           (f"- {tick}\n- the marker (`", True), ("Run `git commit\n-m x` until (`", True), ("- `a:`\n- stop=`", True), (f"{tick}\n\n```js\nconst end = `", True)):
+            for width in (1, 3, 1000):
+                with self.subTest(text=text, width=width):
+                    p = OutputParser(thinking=False)
+                    for i in range(0, len(text), width):
+                        p.feed(text[i:i + width])
+                    self.assertEqual(ends_in_a_quote(p), want)
+
     def test_the_answer_counts_only_its_own_quotes(self):
         # a quote the thinking left unpaired, and text a call check looked ahead at, are not the answer's quotes
         for thinking, text in ((True, 'He said "hi.</think>\n\n"* one\n* two"'),
@@ -126,6 +161,36 @@ class ReplyOverHttp(unittest.TestCase):
         engine, text, _ = self.run_reply(["it is `x`."])
         self.assertEqual(len(engine.requests), 1)
         self.assertEqual(text, "it is `x`.")
+
+    def test_the_turn_end_of_every_model_behind_a_code_span(self):
+        # each model's own marker as its token: behind a span that a line break divides it ends the reply, inside one that
+        # is open it is text (Muse Glimmer's and Mistral 5's end the reply there too). Written as text it is text for all
+        from serve.models.mistral5 import EOS, Mistral5
+        from serve.models.museglimmer import EOT, MuseGlimmer
+        from serve.models.nemotronh import NemotronH
+        from serve.models.qwen4 import Qwen4
+        from serve.tests.test_cut_tool_calls import TEMPLATE, Tok
+
+        def reply(dialect, lead, scripts, marker):
+            tok = Tok({*dialect.marked_controls, *dialect.stop_texts} - set(ByteTokenizer.SPECIALS))
+            engine = MockEngine(tok, ["x"], max_context=4096)
+            engine.scripts = [tok.encode(lead * (i == 0), parse_special=True) + tok.encode(s) + tok.encode(marker, parse_special=True)
+                              for i, s in enumerate(scripts)]
+            svc = Service(engine, tok, TEMPLATE, dialect=dialect)
+            out = "".join(e.text or "" for kind, e in svc.run(tok.encode("hi"), False, [], 400, {}, threading.Event())
+                          if kind == "event" and e.kind == "content")
+            return out, engine.turns
+        muse = " to=user<|message|>"
+        for dialect, marker, lead, goes_on in ((Qwen4(), IM_END, "", True), (NemotronH(), IM_END, "", True), (NemotronH(), "</s>", "", True),
+                                               (MuseGlimmer(), EOT, muse, False), (Mistral5(), EOS, "", False)):
+            wrapped, quoting = "Run `git commit\n-m x`", "A turn ends with `"
+            listed, colon = "Characters to escape:\n- `` ` `` (backtick)\n- `${`", "Set `A` and `PATH=/usr/bin\n/usr/local/bin:`"
+            typed = f"It is `{marker}\n{marker}`"
+            for scripts, want in (([wrapped, "MORE"], (wrapped, 1)), ([typed, "MORE"], (typed, 1)),
+                                  ([listed, "MORE"], (listed, 1)), ([colon, "MORE"], (colon, 1)),
+                                  ([quoting, "` here."], (f"{quoting}{marker}` here.", 2) if goes_on else (quoting, 1))):
+                with self.subTest(model=dialect.name, marker=marker, reply=scripts[0]):
+                    self.assertEqual(reply(dialect, lead, scripts, marker), want)
 
     def test_an_answer_wrapped_in_quotes_ends_at_its_closing_quote(self):
         # asked to wrap the whole reply in quotes, the model ends its last line with the closing one

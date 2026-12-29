@@ -110,7 +110,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         declared = [t.get("name") for t in tools or [] if t.get("name")]
         # The answer's text from a call opener at the start of a line is held until the reply shows whether it was a
         # call, so a reply that ends in call markup the parser did not read can be written again (once) in its place.
-        hold = ToolMarkupHold(armed=bool(declared) and isinstance(parser, OutputParser) and not force, tools=declared)
+        hold = ToolMarkupHold(armed=bool(declared) and isinstance(parser, OutputParser) and not force, tools=declared,
+                              by_id=getattr(parser, "by_id", False))
         buffered_calls = hasattr(parser, "call_retry_prompt")
         retry_call = buffered_calls and bool(declared) and not force and not hold.armed
         markup_retried = None                          # the retry's report for the done line
@@ -611,7 +612,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 # the end of the output, held as the start of a stop string, belongs to the text before it
                                 deferred_evs += hold.push([Event("content", stops.flush())])
                             rewrite = parser.call_retry_prompt if buffered and not hold.calls else None
-                            dead = dead_markup_tail(hold.text, declared) if hold.held and not (hold.calls or hold.mention) else None
+                            dead = hold.dead_tail()
                             if rewrite or dead is not None:
                                 if rewrite:
                                     names, kind = [], "bare_call" if bare else "embedded_call"
@@ -810,7 +811,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
             done["stop_sequence"] = stops.hit
         if markup_retried is not None:
             done["tool_markup_retry"] = markup_retried
-        if hold.armed and declared:                        # the reply the client got ends in markup that is no call
+        if hold.armed and declared and not hold.shown:     # the reply the client got ends in markup that is no call
             tail_markup = dead_markup_tail(hold.reply_text(), declared)
             if tail_markup is not None:
                 done["unread_tool_markup"] = {"reason": tail_markup[1],

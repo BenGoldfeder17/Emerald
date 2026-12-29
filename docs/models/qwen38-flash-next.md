@@ -119,7 +119,7 @@ machine; frames decode on the GPU with NVDEC ([video](../running.md#video)).
 - **A marker inside a quote:** a turn that writes about the end-of-turn marker ("the parser extracts `<|im_end|>`") ends
   its answer on it. Where the answer stops just inside a quote the model opened, the marker stays text and the reply goes
   on, so the answer is not cut in the middle of a sentence. A quote that closes one, as at the end of an answer wrapped
-  in quotes, opens nothing, so the marker after it ends the turn. An apostrophe inside a word is no quote at all:
+  in quotes or of a code span that began on an earlier line, opens nothing, so the marker after it ends the turn. An apostrophe inside a word is no quote at all:
   `It's called 'strata'` ends after its pair of quotes, and the marker there ends the turn. A `'` or `"` right after a
   digit is a measure (`6'9"`), so the marker after it ends the turn, also where the model did open a quote there.
 - **Replayed thinking:** an earlier turn's thinking goes back into the prompt with its tags as text, so a call written there is

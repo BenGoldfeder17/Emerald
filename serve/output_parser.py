@@ -5,8 +5,8 @@ import json
 import re
 
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START, THINK_END,
-                              THINK_QUOTE_WINDOW, Event, ToolCall, ValueEnd, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS,
-                              _decode_param, _skip_space, _text_kinds, _tool_properties, bare_value, broken_off, call_span, call_tags, hold_back,
+                              THINK_QUOTE_WINDOW, Event, ToolCall, ValueEnd, _DQUOTE, _QUOTE_OPENERS,
+                              _decode_param, _text_kinds, _tool_properties, bare_value, broken_off, call_span, call_tags, hold_back,
                               parse_tool_call, required_parameters, value_end)
 
 
@@ -137,7 +137,23 @@ class JsonPrefix:
 
 
 _BACKTICK_RUN = re.compile(r"`+")
-_LIST_ITEM = re.compile(r"\s*(?:(?:[-*+]|\d{1,9}[.)])(?:\s+|$))+")     # the markers a list item's line starts with
+_INDENTED = re.compile(r"[ \xa0]{4}|\t")          # no-break spaces indent a block too
+LONE_TICK = re.compile(r"(?<!`)`(?!`)")
+LIST_ITEM = re.compile(r"\s*(?:(?:[-*+]|\d{1,9}[.)])(?:\s+|$))+")     # the markers a list item's line starts with
+
+
+def open_ticks(runs: list[str]) -> list[int]:
+    """Which of these backtick runs are a single backtick that belongs to no code span. A span ends at the next run as long as the
+    one it began with, as in Markdown: `` ` `` shows a backtick and leaves none open."""
+    left, i = [], 0
+    while i < len(runs):
+        try:
+            i = runs.index(runs[i], i + 1)
+        except ValueError:
+            if runs[i] == "`":
+                left.append(i)
+        i += 1
+    return left
 
 
 class CodeTracker:
@@ -154,6 +170,8 @@ class CodeTracker:
     in_list = False               # the text is in a list, where a fence can stand at any column
     _lazy = False                 # the last line was text, which an unindented line behind it goes on with
     dquotes = 0                   # unescaped double quotes on the lines the text has finished
+    spans = ""                    # the backtick runs on the finished lines of the paragraph or list item, a blank before each
+    ticks = 0                     # single backticks before those, behind the last fence line, that no other one closes
 
     @property
     def line(self) -> str:
@@ -186,20 +204,22 @@ class CodeTracker:
         self._prev_blank, self._indented = False, False
         self.block_cont = self._lazy = False
         self.in_list = self.in_list and not keep_fence
-        self.dquotes = 0
+        self.dquotes, self.spans, self.ticks = 0, "", 0
 
     def _snap(self) -> tuple:
         return (self.fence, self.line, self.par_runs, self.par_open, self._prev_blank, self._indented,
-                self.fence_inherited, self.block_cont, self.dquotes, self.fence_reach, self.in_list, self._lazy)
+                self.fence_inherited, self.block_cont, self.dquotes, self.spans, self.ticks, self.fence_reach, self.in_list,
+                self._lazy)
 
     def _restore(self, snap: tuple) -> None:
         self.fence, self.line, self.par_runs, self.par_open, self._prev_blank, self._indented, \
-            self.fence_inherited, self.block_cont, self.dquotes, self.fence_reach, self.in_list, self._lazy = snap
+            self.fence_inherited, self.block_cont, self.dquotes, self.spans, self.ticks, self.fence_reach, \
+            self.in_list, self._lazy = snap
 
     def _track(self, text: str) -> str:
         """Follow the answer text that has gone out: the open code fence (``` or ~~~), the current line, the runs of
         backticks the current paragraph holds, whether the run that opened the last one ended its line, and the
-        unescaped double quotes of the finished lines. Returns the text."""
+        unescaped double quotes and the backticks of the finished lines. Returns the text."""
         if "\n" not in text:
             if text:
                 buf_parts = self._line_parts
@@ -228,7 +248,7 @@ class CodeTracker:
                 self.dquotes += len(_DQUOTE.findall(line))
             s = line.lstrip()
             was_fenced = bool(self.fence)
-            item = _LIST_ITEM.match(line) if s and (not was_fenced or self.fence_inherited) else None
+            item = LIST_ITEM.match(line) if s and (not was_fenced or self.fence_inherited) else None
             if item:
                 self.in_list = True
             elif s and not (was_fenced and not self.fence_inherited or self._lazy or line[0].isspace()):
@@ -258,7 +278,7 @@ class CodeTracker:
                 self.fence, self.fence_inherited, self.fence_reach = opener, False, column + 3 if self.in_list else 3
             elif not s:
                 self.par_runs, self.par_open = 0, False   # a paragraph ends here
-            elif block and line.startswith(("    ", "\t")):
+            elif block and _INDENTED.match(line):
                 pass                                      # indented code block: backticks here are code, not inline spans
             elif "`" in line:
                 # The runs of backticks pair up across the paragraph, and a span stays open only while the run that
@@ -268,6 +288,15 @@ class CodeTracker:
                 self.par_runs += runs
                 if runs:                                  # a line without backticks does not move the last run
                     self.par_open = line.endswith("`")
+            if bool(self.fence) != was_fenced:
+                self.spans, self.ticks = "", 0
+            elif self.fence and not self.fence_inherited or block and _INDENTED.match(line):
+                self.ticks += len(LONE_TICK.findall(line))
+            else:
+                if self.spans and (item or not s):        # a code span ends with its paragraph or its list item
+                    self.spans, self.ticks = "", self.ticks + len(open_ticks(self.spans.split()))
+                if "`" in line:
+                    self.spans += " ".join(["", *_BACKTICK_RUN.findall(line)])
             if self.fence_inherited and s:
                 # a line of the block the answer picked up, or a line of the answer's own prose: only the first
                 # lets a bare marker behind it close the thinking's block
@@ -280,7 +309,7 @@ class CodeTracker:
             elif not s:
                 self._prev_blank = True
             else:
-                self._prev_blank, self._indented = False, block and line.startswith(("    ", "\t"))
+                self._prev_blank, self._indented = False, block and bool(_INDENTED.match(line))
         tail = parts[last]
         if tail:
             buf_parts.append(tail)
@@ -312,7 +341,7 @@ class CodeTracker:
 
     def _in_indented_block(self) -> bool:
         """The current line is part of an indented code block: four spaces or a tab, after a blank line or another such line."""
-        return (self._prev_blank or self._indented) and self.line.startswith(("    ", "\t"))
+        return (self._prev_blank or self._indented) and bool(_INDENTED.match(self.line))
 
     def _in_code(self, fences: bool = True) -> bool:
         """The text so far leaves the next character inside a code fence, an indented code block, or inline code. A
@@ -324,33 +353,6 @@ class CodeTracker:
         if self.par_runs % 2 == 1 and self.par_open:
             return line_runs % 2 == 0
         return line_runs % 2 == 1
-
-def ends_in_a_quote(parser) -> bool:
-    """The answer so far ends just inside a quote the model opened: one quote character whose count on its line is
-    odd. A quote that closes one, as at the end of an answer wrapped in quotes, opens nothing: a quote right after `.`,
-    `!` or `?`, or a double quote after other text or alone on its line that pairs the answer's unescaped double
-    quotes. After a space, a tab, `(`, `[`, `{`, `:`, `=` or `,` the line's own count decides, whatever came before.
-    From the parser's `line` and `dquotes` (a parser without a `line` never ends in a quote). A turn-end marker coming
-    inside the quote is the text the model writes about, not the end of its turn. An apostrophe inside a word is no
-    quote at all: `It's called 'strata'` ends after the pair of quotes, not inside a third one. Nor is a single or
-    double quote right after a digit: it is a measure (`6'9"`)."""
-    line = getattr(parser, "line", "")
-    if not line or line[-1] not in ('"', "'", "`"):
-        return False
-    quote = line[-1]
-    if len(line) - len(line.rstrip(quote)) != 1:
-        return False                                          # ``` or "" is no opening quote
-    before = line[-2:-1]
-    if quote != "`" and (before in (".", "!", "?") or before.isdigit()):
-        return False                                          # it closes the sentence's quote, or marks a measure
-    if (quote == '"' and before not in (*_QUOTE_OPENERS, "=", ",")
-            and (getattr(parser, "dquotes", 0) + len(_DQUOTE.findall(line))) % 2 == 0):
-        return False                                          # it closes a quote an earlier line opened
-    # an apostrophe inside a word is no quote: "it's called 'strata'" holds ONE pair of quotes and an apostrophe, so
-    # the line does not end inside a quote, and a turn-end marker there ends the turn.  Single quotes after a word
-    # ("print(f'", "James'") still open one, as the line's own count says.
-    counted = _APOSTROPHE.sub("", line) if quote == "'" else line
-    return counted.count(quote) % 2 == 1
 
 
 class OutputParser(CodeTracker):
@@ -716,24 +718,12 @@ class OutputParser(CodeTracker):
         """Enter the call whose opening tag is at self.buf[i]."""
         if not (self.think_open or self.thought_call):      # the thinking is over: its end tag ends no call any more
             self.tags = call_tags(self.call_close, self.call_open, "", False, self.calls_guarded)
-        self.buf = self.buf[self._body_at(self.buf, i):]
+        self.buf = self.buf[self.tags.body_at(self.buf, i):]
         self.state = "call"
         self._skip_openers()
 
-    def _body_at(self, text: str, at: int) -> int:
-        """Where the call whose opening tag is at text[at] goes on. The same tag again with only blanks between opens nothing:
-        the model wrote it twice (Qwen4 does, behind a sentence), and read as the call's text it cost the call. Up to eight
-        more; a longer run is the text of a model that loops."""
-        at += len(self.call_open)
-        for _ in range(8):
-            again = _skip_space(text, at)
-            if not text.startswith(self.call_open, again):
-                break
-            at = again + len(self.call_open)
-        return at
-
     def _skip_openers(self) -> None:
-        """_body_at for a tag that arrives after the call was opened: tags read by their token open a call at once."""
+        """CallTags.body_at for a tag that arrives after the call was opened: tags read by their token open a call at once."""
         while (body := self.buf.lstrip()).startswith(self.call_open):
             self.buf = body[len(self.call_open):]
         self._bare = not body
@@ -757,7 +747,7 @@ class OutputParser(CodeTracker):
             stop = at + span[1]
             rest = text[stop:].lstrip()
             if rest.startswith(self.call_open):
-                body = self._body_at(rest, 0)
+                body = self.tags.body_at(rest, 0)
                 name = rest[body:].lstrip()
                 if name.startswith(FUNC_START):
                     at = len(text) - len(rest) + body
@@ -854,7 +844,7 @@ class OutputParser(CodeTracker):
                     self._track(self.buf[:c])
                     opens = not self._in_code() and not self.line.strip()
                     self._restore(snap)
-                    rest = self.buf[self._body_at(self.buf, c):].lstrip() if opens else ""
+                    rest = self.buf[self.tags.body_at(self.buf, c):].lstrip() if opens else ""
                     if opens and self._awaits_call(rest):
                         return out                  # the name has not arrived: hold until it does
                     if not (opens and rest.startswith(FUNC_START)):
@@ -925,7 +915,7 @@ class OutputParser(CodeTracker):
                         out.append(Event("content", self._track(self.buf[:i + len(self.call_open)])))
                         self.buf = self.buf[i + len(self.call_open):]
                         continue
-                    rest = self.buf[self._body_at(self.buf, i):].lstrip()
+                    rest = self.buf[self.tags.body_at(self.buf, i):].lstrip()
                     if self._awaits_call(rest):
                         return out                  # the name has not arrived: hold until it does
                     if not rest.startswith(FUNC_START):
@@ -933,8 +923,9 @@ class OutputParser(CodeTracker):
                         out.append(Event("content", self._track(self.buf[:i + len(self.call_open)])))
                         self.buf = self.buf[i + len(self.call_open):]
                         continue
-                if i and (self.buf[:i].strip() or not self.trim_newlines):
-                    out.append(Event("content", self._track(self.buf[:i].rstrip("\r\n") if self.trim_newlines else self.buf[:i])))
+                before = self.buf[:i].rstrip("\r\n") if self.trim_newlines else self.buf[:i]
+                if before:                      # blanks alone too: in smaller pieces they have gone out already
+                    out.append(Event("content", self._track(before)))
                 self._end_line(self.buf[:i].endswith("\n"))
                 self._open_call(i)
             elif self.thought_call:
@@ -988,7 +979,7 @@ class OutputParser(CodeTracker):
         if capped and self.schemas and self.state == "content" and not thinks:
             # an opener still held for the function's name: the cap cut the call before the parser entered it
             at = self.buf.find(self.call_open)
-            if at >= 0 and self._awaits_call(self.buf[self._body_at(self.buf, at):].lstrip()):
+            if at >= 0 and self._awaits_call(self.buf[self.tags.body_at(self.buf, at):].lstrip()):
                 self.buf = self.buf[:at].rstrip("\r\n") if self.trim_newlines else self.buf[:at]
         if thinks and self.buf == self.think_close:     # the output ends on a held tag: the thinking's end
             self.buf, self.state, self.think_open = "", "content", False

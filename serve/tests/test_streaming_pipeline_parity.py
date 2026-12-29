@@ -54,8 +54,9 @@ def _ref_dead_markup_tail(text: str) -> tuple[int, str] | None:
     start, reason, end = None, None, len(s)
     while True:
         part = s[:end]
-        iw = max((m.start() for m in re.finditer(re.escape(CALL_START), part) if _ref_line_start(part, m.start())),
-                 default=-1)
+        # a `<tool_call>` inside a line opens a block too when its `<function=` stands on a line of its own behind it
+        iw = max((m.start() for m in re.finditer(re.escape(CALL_START), part) if _ref_line_start(part, m.start())
+                  or re.match(r"\s*\n[ \t]*" + FUNC_START, part[m.end():])), default=-1)
         ib = max((m.start() for m in re.finditer(re.escape(FUNC_START), part) if _ref_line_start(part, m.start())),
                  default=-1)
         bare = ib > iw and (iw < 0 or CALL_END in part[iw:ib])

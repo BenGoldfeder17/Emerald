@@ -23,8 +23,14 @@ _PROSE = re.compile(r"""[ \t]*(?:[^\s\w<{\["'`*]|(?=[^\x00-\x7f])\S|(?<=[ \t])\w
 _PROSE_OR_NAME = re.compile(r'[ \t]*|[ \t]+\w[^\s<>{}()\[\]="]*[ \t]*')
 _PROSE_WITHIN = 80              # characters behind the tag that are looked at for it
 # What a call begins with behind the tag, however wrong: a tag, JSON, a code fence, or a name with its arguments right behind it.
-_CALL_BEGINS = re.compile(r"""\s*(?:<(?![-!=\s])|\{|\[\s*[{"]|```|["'`]?[\w.-]+(?:\(|["'`]?\s*[:=,]?\s*\{\s*["}]))""")
+_CALL_BEGINS = re.compile(r"""\s*(?:<(?![-!=\s])|\{|\[\s*[{"]|```|["'`]?[\w.-]+(?:\(|["'`]?\s*(?:[:=,]\s*)?\{\s*["}]))""")
 _LEAD = re.compile(r"""\s*["'`*]*(?:call|use|run|invoke|function|tool|name)\b["'`*]*\s*[:=]?\s*["'`*]*""", re.IGNORECASE)   # before a tool's name
+# what follows a tool's name where the answer writes about the tag after all: plain words up to the line's end, then a blank line and
+# a paragraph that begins with a word and holds the end of a sentence. No path, option, value or code is such a line.
+_PROSE_GOES_ON = re.compile(r"""["'`*]*(?:[ \t]+[^\W\d_][^\W\d_'\u2019-]*[,;"'`*]*)+[.:!?]?[ \t]*\r?\n[ \t]*\r?\n\s*[^\W\d_]+,?[ \t][^\n]*\w[.!?:](?:\s|\Z)""")
+# a call with both its ends, as an answer shows one
+_WHOLE_CALL = re.compile(r"<tool_call>\s*<function=[^<>\n]+>.*?</function>\s*</tool_call>", re.DOTALL)
+_BLANKS = re.compile(r"\s*")
 _CLOSE_TAIL = max(len(CALL_END), len(FUNC_END)) - 1
 
 
@@ -78,26 +84,40 @@ def _inline_backticks(text: str, at: int) -> bool:
     return span != 0
 
 
+def _call_behind(text: str, at: int, end: int) -> bool | None:
+    """Whether a call follows the `<tool_call>` at text[at], which stands inside a line: DSML markup, or a `<function=` on a line of
+    its own. None while what has arrived up to `end` may still become one."""
+    pos = _BLANKS.match(text, at + len(CALL_START), end).end()
+    rest = text[pos:min(end, pos + len(FUNC_START))]
+    for tag, may in ((_DSML, True), (FUNC_START, _line_start(text, pos))):
+        if may and rest.startswith(tag):
+            return True
+        if not rest or may and tag.startswith(rest):
+            return None
+    return False
+
+
 def _last_opener(text: str, needle: str, start: int, end: int) -> int:
     """Rightmost index in [start, end) where `needle` starts a block: at a line start, or (for `<tool_call>`) mid-line
-    outside inline backticks when DSML markup follows it (-1: none)."""
+    outside inline backticks when a call follows it (-1: none)."""
     pos = text.rfind(needle, start, end)
     while pos >= 0:
         if _line_start(text, pos):
             return pos
-        if (needle == CALL_START and not _inline_backticks(text, pos)
-                and text[pos + len(CALL_START):end].lstrip().startswith(_DSML)):
+        if needle == CALL_START and _call_behind(text, pos, end) and not _inline_backticks(text, pos):
             return pos
         pos = text.rfind(needle, start, pos)
     return -1
 
 
-def _names_a_tool(behind: str, tools) -> bool:
+def _names_a_tool(behind: str, tools, whole: bool = False) -> bool:
     """Whether the text behind a `<tool_call>` begins with a tool the request offers, as a call written in words does:
-    `bash ls -la`, `bash: ls`, `call bash`, "function: bash"."""
+    `bash ls -la`, `bash: ls`, `call bash`, "function: bash". `whole`: the reply ends with `behind`. Then it does not where only
+    words follow the name on its line and whole paragraphs behind that: "bash is what the tag needs" is about the tag."""
     lead = _LEAD.match(behind)
     for rest in {behind.lstrip("\"'`* \t\r\n"), behind[lead.end():] if lead else ""}:
-        if any(rest.startswith(name) and not re.match(r"[\w-]", rest[len(name):len(name) + 1]) for name in tools):
+        if any(rest.startswith(name) and not re.match(r"[\w-]", rest[len(name):len(name) + 1])
+               and not (whole and _PROSE_GOES_ON.match(rest, len(name))) for name in tools):
             return True
     return False
 
@@ -115,7 +135,7 @@ def _names_the_tag(text: str, at: int, end: int, tools=()) -> bool:
     call nor with the name of a tool, and no closer (a closed block around words is a call that cannot be read, unless
     the tag's own line says otherwise)."""
     behind = text[at + len(CALL_START):end]
-    if not behind.strip() or _CALL_BEGINS.match(behind) or _names_a_tool(behind, tools):
+    if not behind.strip() or _CALL_BEGINS.match(behind) or _names_a_tool(behind, tools, CALL_END not in behind):
         return False
     return CALL_END not in behind or _clear_prose(behind[:_PROSE_WITHIN], tools)
 
@@ -183,8 +203,10 @@ class ToolMarkupHold:
     may write the reply's end again, once, in place of it).  Disarmed it holds nothing; it always keeps the text it sent,
     for the done line's report."""
 
-    def __init__(self, armed: bool, tools=()):
+    def __init__(self, armed: bool, tools=(), by_id: bool = False):
         self.armed = armed
+        self.by_id = by_id                 # the model calls with the tag's own token (OutputParser.by_id)
+        self.shown = False                 # the reply ends in a call it only shows (dead_tail)
         self.tools = tuple(tools)          # the names a call may begin with
         self.held: list[Event] = []
         self._text_parts: list[str] = []
@@ -195,7 +217,7 @@ class ToolMarkupHold:
         self.fences = 0                    # ``` marks sent so far
         self._code_span = 0                # open inline backtick delimiter length on this line (0: outside)
         self._tick_run = 0                 # trailing backtick count carried across chunk boundaries
-        self._probing = False              # possible <tool_call> held until confirmed as line-start or DSML
+        self._probing = False              # possible <tool_call> held until confirmed as line-start or call
         self._probe_line_start = False     # True when the probed opener began at a line start
         self._opened = False               # the held opener is no `<tool_call>` the answer only writes about
         self.calls = False                 # a tool call came out: the reply does not end in dead markup
@@ -225,6 +247,19 @@ class ToolMarkupHold:
         """The held text is a `<tool_call>` inside a line, and no call has begun behind it: at the reply's end it is text."""
         return self._probing and not self._probe_line_start
 
+    def dead_tail(self) -> tuple[int, str] | None:
+        """dead_markup_tail of the held text at the reply's end; None when a call came out, or it is text. With `by_id` a whole
+        call behind words on its line is text too: the parser would have read one the model made, so its tag is spelled out, as
+        in "a call has this form: ...". Written again, the call it shows would run."""
+        if not self.held or self.calls or self.mention:
+            return None
+        whole = _WHOLE_CALL.match(self.text) if self.by_id and not self._probe_line_start else None
+        if whole is None:
+            return dead_markup_tail(self.text, self.tools)
+        dead = dead_markup_tail(self.text[whole.end():], self.tools)
+        self.shown = dead is None
+        return dead and (whole.end() + dead[0], dead[1])
+
     def _send(self, ev: Event) -> Event:
         if ev.text:
             self.sent.append(ev.text)
@@ -243,7 +278,7 @@ class ToolMarkupHold:
     def _opener(self, text: str) -> tuple[int, bool, bool]:
         """(at, probing, line_start) for a call opener outside a fence in `text`, or (-1, False, False).
         `probing` is True for a partial `<tool_call>` suffix across chunks or a mid-line `<tool_call>` outside inline
-        backticks whose following text may still turn out to be DSML."""
+        backticks whose following text may still turn out to be a call."""
         if "<" not in text:
             return -1, False, False
         for m in _OPENER.finditer(text):
@@ -257,11 +292,9 @@ class ToolMarkupHold:
                 continue
             if self._in_code_span_at(text, at):
                 continue
-            after = text[at + len(CALL_START):].lstrip()
-            if after.startswith(_DSML) or (after.startswith(FUNC_START) and _line_start(text, text.index(FUNC_START, at))):
-                return at, False, False         # its call follows (Cascade-3's parser takes the line breaks before the tag away)
-            if _DSML.startswith(after):
-                return at, True, False
+            follows = _call_behind(text, at, len(text))
+            if follows is not False:            # Cascade-3's parser takes the line breaks before the tag away
+                return at, follows is None, False
         max_p = min(len(CALL_START) - 1, len(text))
         for k in range(max_p, 0, -1):
             if not text.endswith(CALL_START[:k]):
@@ -308,11 +341,10 @@ class ToolMarkupHold:
                     if self._probe_line_start:
                         self._probing = False
                     else:
-                        after = held[len(CALL_START):].lstrip()
-                        if after.startswith(_DSML):
-                            self._probing = False
-                        elif _DSML.startswith(after):
+                        follows = _call_behind(held, 0, len(held))
+                        if follows is None:
                             return
+                        self._probing = not follows
                 if self._probing:
                     nxt = held.find("<", 1)
                     if nxt < 0:
@@ -337,7 +369,13 @@ class ToolMarkupHold:
                 self.closed = CALL_END in near or FUNC_END in near
                 self._close_tail = near[-_CLOSE_TAIL:]
             if self.closed and text.strip() and dead_markup_tail(self.text, self.tools) is None:
-                out += self.release()                   # text after the block: the reply goes on
+                held, at = self.text, self.text.rfind(CALL_START)
+                tag = held[held.rfind("<"):]            # a tag that comes in pieces right behind the block
+                begins = (CALL_START.startswith(tag) or FUNC_START.startswith(tag)) and \
+                    held[:-len(tag)].rstrip().endswith((CALL_END, FUNC_END))
+                # else a tag right behind it: its call may follow
+                if not begins and (at <= 0 or _call_behind(held, at, len(held)) is not None):
+                    out += self.release()               # text after the block: the reply goes on
             return
 
     def push(self, evs: list) -> list:

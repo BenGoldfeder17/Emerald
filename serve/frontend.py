@@ -22,7 +22,7 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 
 from serve.api.documents import expand_documents, has_document
 from serve.earlier_turns import LATE, REFUSED, refusal_of, settle_documents
-from serve.output_parser import CodeTracker, JsonPrefix, OutputParser, ends_in_a_quote  # noqa: F401
+from serve.output_parser import CodeTracker, JsonPrefix, OutputParser  # noqa: F401
 from serve.result_names import name_results
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START,  # noqa: F401
                               THINK_END, THINK_QUOTE_WINDOW, Event, ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS,
@@ -30,6 +30,7 @@ from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_
                               _is_string_choice_union, _param_end_info, _starts_json_object, _string_object_union, _tail, _text_kinds,
                               _tool_properties, _union_variants, call_end, forced_call, hold_back, param_end, parse_tool_call,
                               tool_choice_of)
+from serve.turn_end import ends_in_a_quote  # noqa: F401
 from serve.util.text import read_json
 
 

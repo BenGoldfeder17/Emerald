@@ -11,6 +11,7 @@ import io
 import itertools
 import json
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -44,6 +45,9 @@ ABOUT_AT_END = ("<tool_call> opens", "<tool_call> start.", "<tool_call> Tag", "<
                 "<tool_call>opens a call and more", '<tool_call> "opens" a call.', "<tool_call> [opening tag] starts a call.", "<tool_call> takes {json} behind it.",
                 "<tool_call> name=value follows it.", "<tool_call> and <function=NAME> open a call.", "<tool_call> <- opens a call", "<tool_call>  <!-- opens a call -->",
                 "<tool_call>** opens it", "<tool_call>\nThis tag opens a call.", "<tool_call>\n\n- opens a call", "<tool_call> bashing is no tool", "<tool_call> call it the opening tag")
+# such lines whose first word is also the name of a tool of the request: text once whole paragraphs follow
+ABOUT_A_TOOL = ("<tool_call> bash is what the tag needs", "<tool_call> bash tag", "<tool_call> `bash` stands behind it.", "<tool_call> call bash with it", "<tool_call>bash follows, then its values:",
+                "  <tool_call> **bash** goes here")
 # a call to a tool of the request, written in words: open, and with its closer
 WORDED = tuple(f"<tool_call>{gap}{said}" for gap in (" ", "\n", "") for said in (
     "bash ls -la /home", "bash command=ls -la", "bash: ls -la", 'bash with {"command": "ls"}', "read_file README.md now", 'call bash(command="ls")', "function: bash\ncommand: ls",
@@ -99,6 +103,38 @@ class Tail(unittest.TestCase):
                 self.assertEqual(dead_markup_tail(text, NAMES), want)
 
 
+    def test_a_line_about_the_tag_that_begins_with_a_tools_name(self):
+        other = "\n\n<tool_call>\nbash\nls -la"
+        for lead, about in itertools.product(("", "The tags:\n"), ABOUT_A_TOOL):
+            at = len(lead) + len(about) - len(about.lstrip())
+            for tail, want in (("", (at, "cut_off")), ("\n\nls -la", (at, "cut_off")), (PARAGRAPHS, None), ("\r\n\r\nThe rest is text.\r\n", None),
+                               ("\n\nThe other tag closes it.\n</tool_call>", (at, "unreadable")),
+                               (PARAGRAPHS + other, (len(lead + about + PARAGRAPHS) + 2, "cut_off"))):
+                with self.subTest(text=lead + about, tail=tail[:30]):
+                    self.assertEqual(dead_markup_tail(lead + about + tail, NAMES), want)
+        # a call in words stays one when text of its own values follows
+        for call in WORDED:
+            for tail in ("\n\nls -la /tmp", "\n\n# notes\n\nx = 1"):
+                with self.subTest(call=call, tail=tail):
+                    self.assertEqual(dead_markup_tail(call + tail, NAMES), (0, "cut_off"))
+
+    def test_a_call_behind_a_tag_inside_a_line(self):
+        cut = "<tool_call>\n<function=bash>\n<parameter=command>\nls"
+        for text, want in (("Look. " + CALL, (6, "unreadable")), ("Look. " + cut, (6, "cut_off")), ("Look.<tool_call> \n\n  <function=bash>", (5, "cut_off")),
+                           ("Look. " + CALL + "\n" + cut, (6, "cut_off")), ("Look. " + CALL + "\nDone.", None),
+                           ("Write <tool_call><function=bash> to call.", None), ("Write `<tool_call>` to call.", None)):
+            with self.subTest(text=text[:40]):
+                self.assertEqual(dead_markup_tail(text, NAMES), want)
+
+    def test_a_long_run_of_blanks_is_read_once(self):
+        started = time.perf_counter()
+        for blank in (" ", "\n"):
+            dead_markup_tail("<tool_call>x" + blank * 100000 + "y", NAMES)
+        hold = ToolMarkupHold(True, NAMES)
+        feed(hold, "Look <tool_call>" + "\n" * 20000, 1)
+        self.assertLess(time.perf_counter() - started, 5)       # a few milliseconds; minutes when each blank reads the rest again
+
+
 class Hold(unittest.TestCase):
     def test_an_opener_at_a_line_start_is_held_until_the_reply_goes_on(self):
         hold = ToolMarkupHold(armed=True)
@@ -145,6 +181,33 @@ class Hold(unittest.TestCase):
                 ends.add(dead_markup_tail(hold.text, NAMES) if hold.held else None)
             with self.subTest(reply=reply[:40]):
                 self.assertEqual(len(ends), 1, ends)
+
+    def test_a_call_behind_a_tag_inside_a_line_is_held_at_every_cut(self):
+        for reply, held in (("Look. " + CALL, CALL), ("Look.<tool_call> \n\n  <function=nosuch>\nls", None),
+                            ("Write <tool_call><function=bash> to call.", ""), ("Write <tool_call> <func to call.", ""), ("Look.<tool_call>\n<fun", ""),
+                            ("Look.<tool_call>\nnothing", ""), ("Is `<tool_call>` the tag?", "")):
+            held = reply[5:] if held is None else held
+            for cuts in (*((i,) for i in range(1, len(reply))), *((i, i + 11) for i in range(1, len(reply) - 11)), range(1, len(reply))):
+                with self.subTest(reply=reply[:30], cuts=tuple(cuts)[:3]):
+                    hold, sent = ToolMarkupHold(True, NAMES), ""
+                    for a, b in itertools.pairwise((0, *cuts, len(reply))):
+                        sent += "".join(e.text for e in hold.push([Event("content", reply[a:b])]))
+                    if hold.mention:
+                        sent += "".join(e.text for e in hold.release())
+                    self.assertEqual((sent, hold.text), (reply[:len(reply) - len(held)], held))
+
+    def test_a_second_block_right_behind_the_first_is_held_with_it(self):
+        # Cascade-3's reader takes the line breaks behind a call away; a stop string can part the second tag from its call
+        bad = "<tool_call>\n<function=bash\nls\n</tool_call>"
+        for tail, want in (("<tool_call>\n|<function=bash\nls", (0, "cut_off")), ("\n|<|tool|_call>\n|<function=bash\nls", (0, "cut_off")),
+                           ("\n|<func|tion=bash>\nls", (0, "cut_off")), ("\n|<to|p>", None), ("\n|<tool", None), ("<tool_call>|\n|<function=bash\nls\n</tool_call>", (0, "unreadable")),
+                           ("<tool_call>|\n| is the tag.", None), ("<tool_call>|", None)):
+            with self.subTest(tail=tail):
+                hold, sent = ToolMarkupHold(True, NAMES), ""
+                for piece in (bad, *tail.split("|")):
+                    sent += "".join(e.text for e in hold.push([Event("content", piece)]))
+                self.assertEqual(sent + hold.text, bad + tail.replace("|", ""))
+                self.assertEqual(dead_markup_tail(hold.text, NAMES) if hold.held else None, want)
 
     def test_an_unarmed_hold_sends_everything(self):
         hold = ToolMarkupHold(armed=False)
@@ -370,6 +433,53 @@ class Retry(unittest.TestCase):
                     out = list(svc.run(tok.encode("hi"), False, TOOLS, 2000, {}, threading.Event(), stream_tools=False))
                 text = "".join(e.text or "" for kind, e in out if kind == "event" and e.kind == "content")
                 self.assertEqual((engine.turns, text), (2, want))
+
+    def test_a_stop_string_that_begins_like_a_call_leaves_no_tag_behind(self):
+        # the matcher holds the call's `<function=` back, so it arrives behind its `<tool_call>` in a piece of its own; Qwen4
+        # writes the tag as its token or as ordinary text
+        from serve.models.qwen4 import Qwen4
+        from serve.tests.test_cut_tool_calls import Tok
+        for token, gap, stream in itertools.product((True, False), ("\n", " \n\n "), (False, True)):
+            with self.subTest(token=token, gap=gap, stream=stream):
+                tok = Tok(["<think>", "</think>", "<tool_call>", "</tool_call>", "</s>"])
+                engine = MockEngine(tok, "x", max_context=200000)
+                end = tok.encode("<|im_end|>", parse_special=True)
+                engine.scripts = [tok.encode("Let me look. <tool_call>" + gap + "<function=bash\nls\n</tool_call>", parse_special=token) + end,
+                                  tok.encode("Done.") + end]
+                svc = Service(engine, tok, Qwen4().template(""), dialect=Qwen4())
+                with contextlib.redirect_stdout(io.StringIO()):
+                    out = list(svc.run(tok.encode("hi"), False, TOOLS, 2000, {"stop": ["<function=END>"]}, threading.Event(), stream_tools=stream))
+                text = "".join(e.text or "" for kind, e in out if kind == "event" and e.kind == "content")
+                self.assertEqual((engine.turns, text), (2, "Let me look. Done."))
+
+    def test_a_whole_call_typed_behind_words_is_the_example_it_shows(self):
+        """Qwen4 calls with the tag's own token. One spelled as text behind words on its line, with the whole block behind it, was
+        taken away and asked for again: "a call has this form: ..." then ran the call it shows. One that is cut or cannot be
+        read is still written again."""
+        from serve.models.qwen4 import Qwen4
+        from serve.tests.test_cut_tool_calls import Tok
+        shown = "A call has this form: "
+        cut = "<tool_call>\n<function=bash>\n<parameter=command>\nls"
+        for (reply, typed, want), stream, stop in itertools.product((
+                (shown + CALL, True, (1, shown + CALL, 0, False)), (shown + CALL + "\n", True, (1, shown + CALL + "\n", 0, False)),
+                (shown + CALL.replace("bash", "NAME"), True, (1, shown + CALL.replace("bash", "NAME"), 0, False)),
+                (shown + CALL + "\nThat is all.", True, (1, shown + CALL + "\nThat is all.", 0, False)),
+                (shown + CALL, False, (1, shown, 1, False)),
+                (shown + cut, True, (2, shown + "Done.", 0, True)), (shown + CALL + "\n" + cut, True, (2, shown + CALL + "\nDone.", 0, True)),
+                ("Look.\n" + CALL, True, (2, "Look.\nDone.", 0, True))), (False, True), (None, ["<function=END>"])):
+            with self.subTest(reply=reply[-50:], typed=typed, stream=stream, stop=stop):
+                tok = Tok(["<think>", "</think>", "<tool_call>", "</tool_call>", "</s>"])
+                engine = MockEngine(tok, "x", max_context=200000)
+                end = tok.encode("<|im_end|>", parse_special=True)
+                engine.scripts = [tok.encode(reply, parse_special=not typed) + end, tok.encode("Done.") + end]
+                svc = Service(engine, tok, Qwen4().template(""), dialect=Qwen4())
+                with contextlib.redirect_stdout(io.StringIO()):
+                    out = list(svc.run(tok.encode("hi"), False, TOOLS, 2000, {"stop": stop} if stop else {}, threading.Event(), stream_tools=stream))
+                text = "".join(e.text or "" for kind, e in out if kind == "event" and e.kind == "content")
+                calls = sum(kind == "event" and e.kind == "tool_call" for kind, e in out)
+                done = next(x for kind, x in out if kind == "done")
+                self.assertEqual((engine.turns, text, calls, "tool_markup_retry" in done), want)
+                self.assertNotIn("unread_tool_markup", done)
 
     def test_the_restored_text_reaches_every_api(self):
         # Qwen4 (its tags are control tokens) and Cascade-3 (plain text), after a thinking of their own

@@ -65,7 +65,7 @@ class CallTags:
         self.close, self.opener, self.think_end = close, opener, think_end
         self.alone, self.guarded = alone or guarded, guarded
         self.by_token = close != CALL_END
-        shut, follows = re.escape(close), rf"{re.escape(opener)}\s*{FUNC_START}"
+        shut, follows = re.escape(close), rf"(?:{re.escape(opener)}\s*){{1,9}}{FUNC_START}"     # the model may write the tag twice (body_at)
         if think_end:
             follows += f"|{re.escape(think_end)}"
         self._follows = re.compile(rf"\s*(?:{follows})")
@@ -96,10 +96,23 @@ class CallTags:
         if ended is not None:
             return False
         if text.startswith(self.opener, at):
-            at = _skip_space(text, at + len(self.opener))
-            return None if FUNC_START.startswith(text[at:at + len(FUNC_START)]) else False
+            at = _skip_space(text, self.body_at(text, at))
+            rest = text[at:at + len(FUNC_START)]
+            return None if FUNC_START.startswith(rest) or self.opener.startswith(text[at:at + len(self.opener)]) else False
         rest = text[at:at + len(self.opener) + len(self.think_end)]
         return None if self.opener.startswith(rest) or self.think_end.startswith(rest) else False
+
+    def body_at(self, text: str, at: int) -> int:
+        """Where the call whose opening tag is at text[at] goes on. The same tag again with only blanks between opens nothing:
+        the model wrote it twice (Qwen4 does, behind a sentence), and read as the call's text it cost the call. Up to eight
+        more; a longer run is the text of a model that loops."""
+        at += len(self.opener)
+        for _ in range(8):
+            again = _skip_space(text, at)
+            if not text.startswith(self.opener, again):
+                break
+            at = again + len(self.opener)
+        return at
 
     def one(self) -> CallTags:
         """These tags for a text that is one call and no more: what stands in it does not end it."""
@@ -303,7 +316,7 @@ class Behind:
     def _call_opens(self, at: int) -> bool | None:
         """Whether the opening tag at `at` starts a call of an offered tool; None: not all there yet."""
         text = self.text
-        head = _skip_space(text, at + len(self.tags.opener)) + len(FUNC_START)
+        head = _skip_space(text, self.tags.body_at(text, at)) + len(FUNC_START)
         stop = text.find(">", head)
         if stop < 0:
             return None
