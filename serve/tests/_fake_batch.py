@@ -206,6 +206,8 @@ while True:
         f = line.split()
         slot = int(f[1]) if f[0] in ("BGEN", "SGEN") else None
         max_new = int(f[2] if slot is not None else f[1])
+        limit = next((int(x[10:].split(":")[0]) for x in f if x.startswith("think_cap=")), max_new)
+        max_new = min(max_new, limit)              # the whole reply counts as thinking: it ends on the limit
         bslot = slot if f[0] == "BGEN" else None      # SGEN: a solo run on that slot's own state
         ids = f[-1].split(",")
         if f[-1].startswith("#"):                 # a held prompt, then the ids this run adds after it

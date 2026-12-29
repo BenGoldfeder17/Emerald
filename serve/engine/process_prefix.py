@@ -74,6 +74,7 @@ class EnginePrefixes:
                         return None
                     if not self.alive() and not getattr(self, "starting", False):
                         raise EngineDied("the engine stopped while this request waited; it was not sent")
+                    self.kept_slot()            # (drops those whose time is over, and their places)
                     cap = 64 + 4 * self.batch
                     used = sum(born == self.gen for born in permits.values())
                     room = used < cap and (permit in permits or len(permits) < cap)
@@ -81,7 +82,7 @@ class EnginePrefixes:
                     if not getattr(self, "starting", False) and first is entry and room:
                         permits[permit] = self.gen
                         return permit
-                    self.slot_cv.wait(timeout=0.5 if not ping else 0)
+                    self.slot_cv.wait(timeout=min(0.5, self.kept_left()) if not ping else 0)
                 if beat.due(time.monotonic(), self.PREFIX_BEAT_S) or ping:
                     ping = False
                     yield None
@@ -94,8 +95,10 @@ class EnginePrefixes:
                 self.slot_cv.notify_all()
 
     def _release_prompt(self, permit):
+        """The place is free, unless it is kept with a slot for the reply's next pass (keep_slot)."""
         with self.slot_cv:
-            self.prompt_permits.pop(permit, None)
+            if not any(e[3] is permit for e in self.__dict__.get("slot_kept", {}).values()):
+                self.prompt_permits.pop(permit, None)
             self.slot_cv.notify_all()
 
     def _free_prompt(self, held):
@@ -173,14 +176,15 @@ class EnginePrefixes:
                    min(f.size - 1, flight.size - 1, flight.heads.get(f.handle, 0)) > ready for f in peers)
 
     def _take_prefix_control(self, cancel, size, held, ids, embeddings, sampling, session, pin_session,
-                             after_epoch=None, on_restart=None, beat=None):
+                             after_epoch=None, on_restart=None, beat=None, goes_on=False):
         """Re-elect on a fresh engine before reserving a slot or entering the admission queue."""
         while True:
             turn = after_epoch if held["gen"] == self.gen else None
-            if not (yield from self._take_control(cancel, size, after_epoch=turn, beat=beat)):
+            if not (yield from self._take_control(cancel, size, after_epoch=turn, beat=beat, goes_on=goes_on)):
                 return False
             if held["gen"] == self.gen and not getattr(self, "starting", False):
                 return True
+            goes_on = False                 # the new engine holds nothing of it
             if on_restart is not None:
                 on_restart()
             self._release_control()

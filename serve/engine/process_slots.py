@@ -203,11 +203,13 @@ class EngineSlots:
 
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
-    def _take_control(self, cancel, to_read: int, after_epoch: int | None = None, beat: Beat | None = None):
+    def _take_control(self, cancel, to_read: int, after_epoch: int | None = None, beat: Beat | None = None,
+                      goes_on: bool = False):
         """Wait for the control lines, yielding None heartbeats; False when cancelled. `to_read`: the tokens this
         request still has to read. `after_epoch`: this read gave way. Requests with under half as much to read pass it;
-        the others wait for it, so long reads do not take turns (LineOrder). `beat`: the request's own (Beat)."""
-        entry = LineWaiter(max(1, int(to_read)), after_epoch is not None)
+        the others wait for it, so long reads do not take turns (LineOrder). `beat`: the request's own (Beat).
+        `goes_on`: its reply is under way, and this is its next pass."""
+        entry = LineWaiter(max(1, int(to_read)), after_epoch is not None, goes_on)
 
         with self.slot_cv:
             self.waiting += 1
@@ -274,12 +276,80 @@ class EngineSlots:
                     and getattr(self, "admitting", 0) == 0 and len(self.admission) == 0
                     and not getattr(self.admission, "room", None))
 
-    def _shorter_waiting(self, left: int, free: int = 1) -> bool:
+    def _shorter_waiting(self, left: int, free: int = 1, yields: int = 0) -> bool:
         """A waiting request with under half as much to read as this read has `left` is worth giving way to, when `free`
-        slots are free (the one it will run in, and the one the read waits in if it holds none yet)."""
+        slots are free (the one it will run in, and the one the read waits in if it holds none yet) and the read gave way
+        fewer than YIELDS_MAX times (`yields`). A reply that only goes on has its slot, and there are only a few of them:
+        the read gives way to each."""
         with self.slot_cv:
-            return (sum(1 for b in self.slot_busy if not b) >= free and
-                    LineOrder.worth_yielding(left, self.wait_lens))
+            idle, line = sum(1 for b in self.slot_busy if not b), self.wait_lens
+            self.kept_slot()                    # (drops those whose time is over)
+            if yields >= self.YIELDS_MAX or idle - len(self.slot_kept) < free:
+                line = [w for w in line if w.goes_on]
+            return idle >= free and LineOrder.worth_yielding(left, line)
+
+    # A pass that ends with the thinking at its limit is followed by another at once. Its slot stays the request's own until
+    # then: with more requests than slots the first in line would take it, and the reply would stand still until some other
+    # one ends. The place its prompt had among the engine's held prompts (_reserve_prompt) stays with it: a next pass that
+    # queued for one would hold its slot against the very requests that have the places. `slot_kept`: slot -> [the request's
+    # stamps, until when, whether the next pass is here, the place until then]. The caller holds slot_cv, except for keep_on,
+    # keep_end and keep_none.
+    KEEP_S = 0.5            # the server needs some milliseconds from a pass's last token to the next pass
+    KEPT_MAX_S = 30.0       # that one then waits for a chunk of somebody's read at most; this is for a client that stalls
+
+    def keep_slot(self, stamps, slot: int, permit=None) -> None:
+        """`slot`, free from now on, is kept for the next pass of the request of `stamps`, and `permit`, its prompt's place."""
+        self.__dict__.setdefault("slot_kept", {})[slot] = [stamps, time.monotonic() + self.KEEP_S, False, permit]
+
+    def _drop_kept(self, slot: int) -> None:
+        """`slot` is kept no longer; a place nobody came for is free."""
+        entry = self.__dict__.get("slot_kept", {}).pop(slot, None)
+        if entry is not None and entry[3] is not None:
+            self.prompt_permits.pop(entry[3], None)
+            self.slot_cv.notify_all()
+
+    def kept_slot(self, stamps=None) -> int | None:
+        """The slot kept for the request of `stamps`; None when there is none, or its time is over."""
+        kept, now = self.__dict__.setdefault("slot_kept", {}), time.monotonic()
+        for b in [b for b, e in kept.items() if e[1] <= now]:
+            self._drop_kept(b)
+        return next((b for b, e in kept.items() if e[0] is stamps), None)
+
+    def take_kept(self, stamps) -> bool:
+        """The request of `stamps` picks its slot now: whether one was kept for it, which pick_slot then names again."""
+        slot = self.kept_slot(stamps)
+        if slot is not None:
+            self._drop_kept(slot)
+        return slot is not None
+
+    def kept_left(self) -> float:
+        """How long until a kept slot is free for everybody: nothing else wakes the requests that wait for one."""
+        self.kept_slot()
+        return min((max(0.0, e[1] - time.monotonic()) for e in self.slot_kept.values()), default=float("inf"))
+
+    def keep_on(self, stamps):
+        """The next pass is here: the slot is kept until it picks its slot (take_kept) or leaves (keep_end). Returns the place
+        of its prompt, its own again; None when no slot is kept for it."""
+        with self.slot_cv:
+            slot = self.kept_slot(stamps)
+            if slot is None:
+                return None
+            permit = self.slot_kept[slot][3]
+            self.slot_kept[slot][1:] = time.monotonic() + self.KEPT_MAX_S, True, None
+            return permit
+
+    def keep_end(self, stamps) -> None:
+        """The pass is over: a slot kept for it that it never took is free for the others."""
+        with self.slot_cv:
+            slot = self.kept_slot(stamps)
+            if slot is not None and self.slot_kept[slot][2] and self.take_kept(stamps):
+                self.slot_cv.notify_all()
+
+    def keep_none(self) -> None:
+        """A new engine: its slots hold no reply that goes on."""
+        with self.slot_cv:
+            for slot in list(self.__dict__.setdefault("slot_kept", {})):
+                self._drop_kept(slot)
 
     def _hold(self, slot: int, count: int, *, cancelled: bool = False) -> None:
         """`slot` now holds `count` tokens (the epoch moves: what a prompt's held prefix said of it is stale)."""
@@ -406,7 +476,8 @@ class EngineSlots:
         if pin_session and session is not None:
             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
                 return None
-        free = [b for b in self.slot_order if not self.slot_busy[b]]
+        self.kept_slot()                        # (drops those whose time is over)
+        free = [b for b in self.slot_order if not self.slot_busy[b] and b not in self.slot_kept]
         if not free:
             return None
 
@@ -518,6 +589,7 @@ class EngineSlots:
     def claim_slot(self, slot: int, session: str | None) -> None:
         """Bind `slot` to `session` (caller holds slot_cv), dropping whoever held it: one slot, one owner.  A session
         keeps every slot it took: its agents' conversations may run in several at once."""
+        self._drop_kept(slot)
         self.slot_thread[slot] = threading.get_ident()
         if session is None:
             return

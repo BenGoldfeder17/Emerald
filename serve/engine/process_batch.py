@@ -42,12 +42,11 @@ class EngineBatch:
         self._auxtl.tokens, self._auxtl.ms = 0, 0.0
         stamps = {} if stamps is None else stamps
         beat = Beat.of(stamps)              # one for all the waits of the request
-        permit = yield from self._reserve_prompt(cancel, beat=beat)
-        if permit is None:
-            return
-        held = None
-        aux = None
+        kept = self.keep_on(stamps)         # a reply's next pass: the place its last prompt had, and its slot waits
+        permit, held, aux = kept or object(), None, None
         try:
+            if (yield from self._reserve_prompt(cancel, permit=permit, beat=beat)) is None:
+                return
             held, n = self._begin_prefix(ids, embeddings, sampling, session, pin_session,
                                          expected_gen=self.prompt_permits[permit])
             held["permit"] = permit
@@ -60,7 +59,8 @@ class EngineBatch:
                 max_new = ids.settle(n, int(max_new), self.max_context)
                 beat.heard(time.monotonic())
                 yield None
-            if not (yield from self._wait_prefix(held.get("flight"), cancel, beat)):
+            # one with a slot has its conversation there, and an earlier prompt that begins like it may wait for that slot
+            if not (yield from self._wait_prefix(None if kept else held.get("flight"), cancel, beat)):
                 return
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session, stamps=stamps)
@@ -70,6 +70,7 @@ class EngineBatch:
                     self._prefix_release(held)
                     self._free_prompt(held)
             finally:
+                self.keep_end(stamps)
                 self._release_prompt(permit)
                 if aux is not None:
                     self._free_prompt(aux)
@@ -81,6 +82,7 @@ class EngineBatch:
         None when no place is free, or the engine refused it: the request runs without it."""
         permit = object()
         with self.slot_cv:
+            self.kept_slot()                        # (drops those whose time is over)
             if self.prompt_waiters or len(self.prompt_permits) >= 64 + 4 * self.batch:
                 return None
             self.prompt_permits[permit] = born
@@ -239,7 +241,8 @@ class EngineBatch:
         def take_control(after_epoch=None):
             return (yield from self._take_prefix_control(cancel, to_read(), held, ids, embeddings, sampling,
                                                          session, pin_session, after_epoch=after_epoch,
-                                                         on_restart=restarted, beat=beat))
+                                                         on_restart=restarted, beat=beat,
+                                                         goes_on=bool(out) or "last_slot" in (stamps or {})))
 
         todo = to_read()
         ok = yield from take_control()
@@ -276,6 +279,7 @@ class EngineBatch:
                         and not self.info.get("continuous")
                     if alone and left > 1 and any_slot:
                         solo_meets = meets()
+                        self.take_kept(stamps)
                         solo_slot = self.pick_slot(solo_meets, size(), session, pin_session, turns, tights(),
                                                    prefer=self.slot_hint(stamps))
                         if solo_slot is None:
@@ -318,8 +322,8 @@ class EngineBatch:
                             took(t)
                             yield t
                         if x is None:                       # heartbeat (a replaced engine is asked nothing)
-                            if (self._run is run and not yield_sent and not out and can_yield() and yields < self.YIELDS_MAX and
-                                    self._shorter_waiting(reading_left(), 2 if solo_slot is None else 1)):
+                            if (self._run is run and not yield_sent and not out and can_yield() and
+                                    self._shorter_waiting(reading_left(), 2 if solo_slot is None else 1, yields)):
                                 if solo_slot is None:
                                     with self.slot_cv:      # slot the partial read will wait in
                                         yield_meets = meets()
@@ -387,26 +391,30 @@ class EngineBatch:
                                            for b in self.slot_order):
                                         refresh = True
                                         break
+                                    cur_meets = meets()
+                                    own = self.take_kept(stamps)    # the next pass of a reply: its slot waits for it
                                     # a request not yet entitled to ask for room holds no place in the slot line
-                                    if self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
+                                    if own:
+                                        pass
+                                    elif self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
                                         if ticket is None:
                                             ticket = self.admission.join(session if pin_session else None)
                                     elif ticket is not None:
                                         self.admission.leave(ticket)
                                         ticket = None
-                                    cur_meets = meets()
                                     slot = self.pick_slot(cur_meets, size(), session, pin_session, turns, tights(),
                                                           prefer=self.slot_hint(stamps))
-                                    if ticket is not None and slot is not None:
+                                    if (own or ticket is not None) and slot is not None:
                                         busy_sessions = {self.slot_owner[b] for b in self.slot_order
                                                          if self.slot_busy[b] and b in self.slot_owner}
-                                        if self.admission.may_go(ticket, busy_sessions):
+                                        if own or self.admission.may_go(ticket, busy_sessions):
                                             self.note_slot_choice(slot, cur_meets, size(), session, turns)
                                             self.slot_busy[slot] = True
                                             self.claim_slot(slot, session)
                                             slot_gen, run = self.gen, self._run
-                                            self.admission.leave(ticket)
-                                            ticket = None
+                                            if ticket is not None:
+                                                self.admission.leave(ticket)
+                                                ticket = None
                                             self.slot_cv.notify_all()
                                             break
                                     slot = None
@@ -417,7 +425,7 @@ class EngineBatch:
                                         self.ctl.release()
                                         holding = False
                                         self.slot_cv.notify_all()
-                                    self.slot_cv.wait(timeout=beat.left(time.monotonic()))
+                                    self.slot_cv.wait(timeout=min(beat.left(time.monotonic()), self.kept_left()))
                                     if cancel.is_set():
                                         return
                                     if beat.due(time.monotonic()):
@@ -508,8 +516,8 @@ class EngineBatch:
 
                         def ask_yield():    # a shorter request waits: the read gives way at its next chunk boundary
                             nonlocal asked
-                            if (self._run is run and not asked and can_yield() and yields < self.YIELDS_MAX and
-                                    self._shorter_waiting(reading_left())):
+                            if (self._run is run and not asked and can_yield() and
+                                    self._shorter_waiting(reading_left(), 1, yields)):
                                 self._send(f"BYIELD {slot}")
                                 asked = True
                         for x in self._control(cancel, token, idle=ask_yield, prompt_len=size(), beat=beat):
@@ -735,6 +743,10 @@ class EngineBatch:
                         drain_slot = True
                     else:
                         self.slot_busy[slot] = False
+                        if (stamps is not None and out and len(out) < cap_limit and not cancel.is_set() and
+                                (thought_out() or stop_soon is not None and stop_soon.is_set())):
+                            # the server closes the thinking and goes on at once
+                            self.keep_slot(stamps, slot, held.get("permit"))
                         self.slot_cv.notify_all()
             if drain_slot:                         # wait outside slot_cv, the reader needs it too
                 f = self._release_slot_when_done(slot, size(), wait_s=self.BDONE_WAIT_S, cancel=cancel,

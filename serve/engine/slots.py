@@ -13,20 +13,28 @@ class Waiter:
 
 
 class LineWaiter:
-    """A request waiting for the control lines: the tokens it still has to read, whether it is a read that gave way, and
-    the tokens later requests were let read ahead of it. Compared by identity."""
-    __slots__ = ("to_read", "gave_way", "passed")
+    """A request waiting for the control lines: the tokens it still has to read, whether it is a read that gave way, the
+    tokens later requests were let read ahead of it, and whether it is a reply already under way that only goes on (its
+    thinking reached its limit, or it moves into a slot). Compared by identity."""
+    __slots__ = ("to_read", "gave_way", "passed", "goes_on")
 
-    def __init__(self, to_read: int, gave_way: bool = False):
+    GOES_ON_MAX = 256       # tokens: with more to read its conversation is gone from its slot, and it waits like a new one
+
+    def __init__(self, to_read: int, gave_way: bool = False, goes_on: bool = False):
         self.to_read, self.gave_way, self.passed = to_read, gave_way, 0
+        # `to_read` is the server's guess. A pass that turned out to read more, and gave way, is no exception any more: two of
+        # them would give way to each other for ever.
+        self.goes_on = goes_on and not gave_way and to_read <= self.GOES_ON_MAX
 
 
 class LineOrder:
     """Who goes first among the requests that wait for the control lines, by what each still has to read. A request with
     at most half as much to read passes another one, and a read that gave way lets no other pass. Each request that came
     later and goes first counts against the one it passes (at least `PASS_MIN` tokens); once they add up to what that one
-    has to read, nobody passes it any more: it waits at most about twice as long as its own read. `waiters` is in order
-    of arrival. All calls are made under the caller's lock."""
+    has to read, nobody passes it any more: it waits at most about twice as long as its own read. A reply that only goes on
+    is before all of them, for its client sees it stand still and it costs the others one short step; it had its own turn as
+    a new request before, so there are never more of them than replies under way. `waiters` is in order of arrival. All
+    calls are made under the caller's lock."""
     PASS_MIN = 256          # an admission takes the engine about as long as this many tokens, however little it reads
 
     @staticmethod
@@ -35,8 +43,8 @@ class LineOrder:
 
     @staticmethod
     def due(waiters: list[LineWaiter]) -> LineWaiter | None:
-        """The first request that has been passed enough."""
-        return next((w for w in waiters if w.passed >= w.to_read), None)
+        """The request nobody goes before: a reply that goes on, else the first that has been passed enough."""
+        return next((w for w in waiters if w.goes_on), None) or next((w for w in waiters if w.passed >= w.to_read), None)
 
     @classmethod
     def behind(cls, w: LineWaiter, waiters: list[LineWaiter]) -> bool:

@@ -92,6 +92,9 @@ newest-first preemption with preempted requests resuming before new ones) with t
   request with at most half as much left to read. What a slot or the conversation cache holds of a prompt does not count,
   so a long chat with a short new message goes ahead. A read may give way twice, and a waiting request is passed only until
   the prompts let ahead of it add up to its own. Other requests wait for a read that gave way to finish.
+  A reply whose thinking has reached its limit goes on as a second admission of a few tokens. It is before all waiting
+  prompts, a read gives way to it however often it did before, and its slot stays its own in between (`keep_slot`),
+  with the place its prompt has among the engine's held prompts.
   When the pool cannot hold the shorter request beside it, the read keeps the cells of the part it read and backs the rest
   again when it goes on; with no slot running that part too can leave VRAM, as an idle conversation does.
   When its request ends before the read goes on (the client left), the part read stays in the slot as an idle
