@@ -222,6 +222,8 @@ class EngineSlots:
                     # engine gone and not restarting: end now rather than wait for lines nobody will answer
                     raise NotSent("the engine stopped while this request waited; it was not sent")
                 with self.slot_cv:
+                    if goes_on:
+                        self.keep_longer(beat)
                     turn = after_epoch is None or self.ctl_epoch > after_epoch or \
                         not LineOrder.behind(entry, self.wait_lens)
                 if turn and self.ctl.acquire(timeout=0.5):
@@ -295,7 +297,7 @@ class EngineSlots:
     # stamps, until when, whether the next pass is here, the place until then]. The caller holds slot_cv, except for keep_on,
     # keep_end and keep_none.
     KEEP_S = 0.5            # the server needs some milliseconds from a pass's last token to the next pass
-    KEPT_MAX_S = 30.0       # that one then waits for a chunk of somebody's read at most; this is for a client that stalls
+    KEPT_MAX_S = 30.0       # for a client that stalls: a pass that waits for the lines renews it (keep_longer)
 
     def keep_slot(self, stamps, slot: int, permit=None) -> None:
         """`slot`, free from now on, is kept for the next pass of the request of `stamps`, and `permit`, its prompt's place."""
@@ -337,6 +339,13 @@ class EngineSlots:
             permit = self.slot_kept[slot][3]
             self.slot_kept[slot][1:] = time.monotonic() + self.KEPT_MAX_S, True, None
             return permit
+
+    def keep_longer(self, beat) -> None:
+        """The next pass of the request whose Beat this is still waits for the control lines, which an encode holds for as long as a
+        clip takes: its slot stays its own. The caller holds slot_cv."""
+        for entry in self.__dict__.get("slot_kept", {}).values():
+            if entry[2] and entry[0].get(Beat.KEY) is beat:
+                entry[1] = time.monotonic() + self.KEPT_MAX_S
 
     def keep_end(self, stamps) -> None:
         """The pass is over: a slot kept for it that it never took is free for the others."""

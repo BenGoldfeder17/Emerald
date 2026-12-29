@@ -4,8 +4,10 @@ import random
 import threading
 import time
 import unittest
+from unittest import mock
 
 from serve.engine.process import WakeEvent
+from serve.engine.process_slots import EngineSlots
 from serve.engine.slots import LineOrder, LineWaiter
 from serve.engine.think_cap import THINK_CAP_KEY, ThinkCap
 from serve.tests import test_parallel
@@ -145,6 +147,25 @@ class PlaceOfAReply(test_parallel.ParallelCase):
         self.assertEqual([r.error for r in (a, b, c)], [None] * 3)
         slots = [k[1] for k in self.kinds()]
         self.assertEqual((slots[0], slots[2]), (slots[0], slots[0]), self.kinds())      # a, b, a again, c
+        self.clean()
+
+    def test_its_place_outlasts_a_long_encode(self):
+        """An encode has the engine's lines for as long as a clip takes, and the place was kept for 30 s at most: another request
+        got it, and the reply stood still in the middle until some reply ended."""
+        with mock.patch.object(EngineSlots, "KEPT_MAX_S", 1.0):
+            a, b, c = self.full()
+            e = self.engine
+            for _ in e._take_control(threading.Event(), 1, weighs=e.ENC_WEIGHS):        # as _encode takes them
+                pass
+            self.until(lambda: a.ended, "its thinking is at its limit")
+            time.sleep(2.5)
+            e._release_control()
+            self.until(lambda: a.began is not None or a.error or not a.is_alive(), "the reply lost its place", seconds=5)
+            self.assertEqual((a.error, c.got), (None, [[]]))
+        for r in (a, b, c):
+            r.cancel.set()
+        for r in (a, b, c):
+            r.join(10)
         self.clean()
 
     def crowd(self):
