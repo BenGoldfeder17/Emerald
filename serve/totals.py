@@ -62,9 +62,9 @@ def totals_load_file(path: str | Path) -> dict:
     return data
 
 
-def _counted_for(path: str) -> str | None:
+def _counted_for(path: str, key: str = "model") -> str | None:
     """The model a totals file counts: its name, "" when the file does not say (1.3.2 and before), None for no file. An
-    OSError for one that cannot be read just now."""
+    OSError for one that cannot be read just now. With the `key` "pack" the name of its model file."""
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -72,7 +72,7 @@ def _counted_for(path: str) -> str | None:
         return None
     except ValueError:
         return ""
-    name = data.get("model") if isinstance(data, dict) else None
+    name = data.get(key) if isinstance(data, dict) else None
     return name if isinstance(name, str) else ""
 
 
@@ -89,12 +89,15 @@ def _is_of(holder: str | None, one: str, model: str) -> bool:
     return bool(holder) and (holder == model or mine is not None and _own_file(one, holder) == mine)
 
 
-def _next_move(one: str, model: str, several: bool) -> tuple[str, str, str, str] | None:
+def _next_move(one: str, model: str, several: bool, pack: str | None = None) -> tuple[str, str, str, str] | None:
     """The next file to move so that `model` goes on with its counts and with nobody else's: (from, to, the model it counts,
     the name it would have had if that were free), or None when all is in its place."""
     mine = _own_file(one, model)
     here, other = (mine, one) if several else (one, mine)
     holder = _counted_for(here)
+    if holder and not several and pack and (_counted_for(here, "pack") or "").lower() == pack.lower() \
+            and not _is_of(holder, one, model) and (mine is None or _counted_for(mine) is None):
+        return None                                     # the only model, with another name: it goes on
     if holder and not _is_of(holder, one, model):       # another model's: that one keeps it, under its own name
         theirs = _own_file(one, holder)
         # beside several, that name can be the one another of them is about to write
@@ -128,10 +131,11 @@ def _place_for_now(one: str, model: str, several: bool) -> str | None:
     return absent
 
 
-def totals_take_over(one: str, model: str, several: bool) -> tuple[str | None, list[tuple[str, str]]]:
+def totals_take_over(one: str, model: str, several: bool, pack: str | None = None) -> tuple[str | None, list[tuple[str, str]]]:
     """The file `model` counts in from this start on (None: in memory only), and what to say about it, as (kind, text).
 
-    What a file counts belongs to the model it names, and no start reads or writes a file that names another. One model keeps
+    What a file counts belongs to the model it names, and no start reads or writes a file that names another, but for one model
+    that got another name: it goes on when the file also names its model file, `pack`, and it has no file of its own. One model keeps
     its counts in the file `one` (totals_path_of), each of several in its own (totals_path_for_model). When one model has
     become several, or several one, the file that holds `model`'s counts is moved to where it is looked for now. Another
     model's file in that place gets that model's name, or a free one like it. A file is only ever moved, to a name no file
@@ -143,8 +147,8 @@ def totals_take_over(one: str, model: str, several: bool) -> tuple[str | None, l
     for _ in range(40):                                 # a second at the most
         try:
             # the same answer twice: the first look can fall between two moves of the other server
-            step = _next_move(one, model, several)
-            if step == _next_move(one, model, several):
+            step = _next_move(one, model, several, pack)
+            if step == _next_move(one, model, several, pack):
                 if step is None:
                     return (_own_file(one, model) if several else one), said
                 old, new, whose, wanted = step
@@ -207,6 +211,8 @@ def totals_write_file(path: str | Path, totals: dict) -> None:
     data = {"since": totals.get("since", time.time())}
     if totals.get("model"):                             # whose counts they are, for totals_take_over
         data["model"] = totals["model"]
+    if totals.get("pack"):                              # its model file, which stays when the model gets another name
+        data["pack"] = totals["pack"]
     for key in TOTALS_KEYS:
         data[key] = totals.get(key, 0)
     # pricing fields (informational, not reloaded as config)

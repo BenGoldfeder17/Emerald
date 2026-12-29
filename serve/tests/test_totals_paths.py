@@ -75,18 +75,18 @@ class OneAndSeveral(unittest.TestCase):
         self.dir = Path(temp.name)
         self.one = str(self.dir / "c.totals.json")
 
-    def write(self, name, requests, model=None):
+    def write(self, name, requests, model=None, pack=None):
         totals_write_file(self.dir / name, {"since": 5, "requests": requests, "cost_input_per_million": 2.5,
-                                            **({"model": model} if model else {})})
+                                            **({"model": model} if model else {}), **({"pack": pack} if pack else {})})
 
     def files(self):
         return {p.name: totals_load_file(p)["requests"] for p in self.dir.iterdir()}
 
-    def start(self, *models):
-        """What each model's file holds after a start with these models."""
+    def start(self, *models, pack=None):
+        """What each model's file holds after a start with these models; `pack` is the model file of all of them."""
         got = {}
         for m in models:
-            own, said = totals_take_over(self.one, m, len(models) > 1)
+            own, said = totals_take_over(self.one, m, len(models) > 1, pack)
             self.assertEqual(own, self.one if len(models) == 1 else totals_path_for_model(self.one, m))
             self.said = " / ".join(text for _, text in said)
             got[m] = totals_load_file(own).get("requests", 0)
@@ -135,6 +135,26 @@ class OneAndSeveral(unittest.TestCase):
         self.assertEqual(self.said, "Qwen 4: the counts and prices go on from c.totals.qwen4.json")
         self.write("c.totals.json", 1000, "Qwen 4")
         self.assertEqual(self.start("\U0001f642"), {"\U0001f642": 0})     # a name that can name no file of its own
+
+    def test_one_model_with_another_name_goes_on(self):
+        """Its counts started at zero and its prices were gone when its `alias` changed, or when the installer gave it one."""
+        self.write("c.totals.json", 812, "Muse-Glimmer-1.5-30B", "muse.basalt")
+        self.assertEqual(self.start("my-model", pack="Muse.basalt"), {"my-model": 812})
+        self.assertEqual(self.files(), {"c.totals.json": 812})
+        # another file, or a file that does not say which it was, is another model
+        self.assertEqual(self.start("other", pack="qwen4.basalt"), {"other": 0})
+        self.assertEqual(self.files(), {"c.totals.museglimmer1.530b.json": 812})
+        self.write("c.totals.json", 3, "other")
+        self.assertEqual(self.start("third", pack="qwen4.basalt"), {"third": 0})
+
+    def test_two_models_of_one_file_keep_their_own_counts(self):
+        self.write("c.totals.fast.json", 12, "Fast", "qwen4.basalt")
+        self.write("c.totals.smart.json", 7, "Smart", "qwen4.basalt")
+        self.assertEqual(self.start("Fast", pack="qwen4.basalt"), {"Fast": 12})
+        self.assertEqual(self.start("Smart", pack="qwen4.basalt"), {"Smart": 7})
+        self.assertEqual(self.start("Fast", "Smart", pack="qwen4.basalt"), {"Fast": 12, "Smart": 7})
+        self.write("c.totals.json", 5, "Third", "qwen4.basalt")
+        self.assertEqual(self.start("Fast", "Fourth", pack="qwen4.basalt"), {"Fast": 12, "Fourth": 0})
 
     def test_a_file_whose_model_is_not_known_is_gone_on_with(self):
         self.write("c.totals.json", 12)                      # 1.3.2 wrote no name into it

@@ -802,7 +802,8 @@ def main() -> int:
             s.cost_cache_write_per_million = a.cost_cache_write
             s.cost_cache_hit_per_million = a.cost_cache_hit
             if tp:
-                tp, said = totals_take_over(one_file, s.model, multi)     # one model can have become several, or another
+                s.totals_pack = Path(m.model).name if m.model else None
+                tp, said = totals_take_over(one_file, s.model, multi, s.totals_pack)     # one model can have become several, or another
                 for kind, text in said:
                     print(tagged(kind, text), flush=True)
                 if a.totals_reset and tp:

@@ -213,8 +213,9 @@ When one model becomes several, or several one, the counts and prices of a model
 start and says so. It goes by the model's name in the file, which 1.3.2 and older did not write; a file without a name gets it
 at the first start with that model alone. What a file counts belongs to the model it names, and no other model reads or writes it.
 A model that runs alone in the place of another begins its own counts or goes on with its own file, and the other's are kept under
-its name, or, when a file of that name is there already, under a free one like it (`<config>.totals.<model>-2.json`). So does one
-model you give another name (`alias`; its letters and digits count). When another program holds a file at the start, the server names
+its name, or, when a file of that name is there already, under a free one like it (`<config>.totals.<model>-2.json`). One model you
+give another name (`alias`) goes on with its counts and prices: the file names its model file too. One of several begins new ones with
+another name (its letters and digits count). When another program holds a file at the start, the server names
 it and leaves it as it is, and the model counts in a file of its own. To move a file by hand, rename it before the start: no file is
 ever replaced or added to another. One that names another model needs the new name in its `model` line too.
 
