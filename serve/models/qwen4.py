@@ -119,6 +119,12 @@ class Qwen4Parser(frontend.OutputParser):
     think_close, call_open, call_close = MARK["</think>"], MARK["<tool_call>"], MARK["</tool_call>"]
     holding = False         # self.buf starts with a call of the thinking whose end has not arrived
 
+    @property
+    def in_held_call(self) -> bool:
+        """Whether the thinking stands inside a call: it cannot be closed here, nor does the answer begin."""
+        return self.holding or (self.state == "reasoning" and self.buf.startswith(self.call_open)
+                                and not self.buf.rstrip().endswith(self.call_close))
+
     # An orphan closing sequence after prose, only when the final tag is an actual control token.
     _orphans = ("\n</parameter>\n</function>\n" + call_close,
                 "\r\n</parameter>\r\n</function>\r\n" + call_close)

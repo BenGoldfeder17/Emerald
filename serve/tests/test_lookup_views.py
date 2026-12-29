@@ -3,8 +3,10 @@ engine as a held prompt named `aux=<handle>` on the request's lines (serve/engin
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 
 from serve.api import lookup_views
 from serve.api.lookup_views import views_of
@@ -90,6 +92,9 @@ class Views(unittest.TestCase):
         got_all = views_of([{"role": "tool", "content": numbered}], None, "all")
         self.assertIn(FILE, got_all)
         self.assertIn(json.dumps(FILE)[1:-1], got_all)
+        # an arrow behind the number, as some clients' read tools print it; the line's own indentation stays
+        arrow = "\n".join(f"{i + 1:>6}\u2192{ln}" for i, ln in enumerate(FILE.splitlines()))
+        self.assertEqual(views_of([{"role": "tool", "content": arrow}], None, "json"), FILE)
         # numbered lines inside a JSON tool result yield both raw and unnumbered text
         got_json = views_of([{"role": "tool", "content": json.dumps({"text": numbered})}], None, "json")
         self.assertIn(FILE, got_json)
@@ -149,6 +154,22 @@ class HandOff(unittest.TestCase):
         self.assertNotIn("aux", self.runs[0])
         self.assertNotIn("aux", self.runs[1])
         self.assertEqual(e.lookup_source(), (0, 0.0))
+
+    def test_a_later_pass_of_a_reply_keeps_the_source(self):
+        # its prompt is the ids of all that was read and written; the tokenizer comes beside the texts
+        e, tok = self.engine(), ByteTokenizer()
+        later = {"_lookup_views": FILE, "_lookup_tokenizer": tok}
+        list(e.generate_batched([1, 2, 3], 4, later, threading.Event()))
+        self.assertEqual(self.held[1].text, FILE)
+        self.assertEqual(self.runs[0]["aux"], 2)
+        self.assertEqual(self.sent, ["PFREE 1", "PFREE 2"])
+        # a request with pictures has none in any pass
+        with tempfile.TemporaryDirectory(prefix="lookup-views-") as d:
+            media = Path(d) / "pictures.txt"
+            media.write_text("SVM1\n", encoding="utf-8")
+            list(e.generate_batched([1, 2, 3], 4, later, threading.Event(), embeddings=str(media)))
+        self.assertEqual(len(self.held), 3)
+        self.assertNotIn("aux", self.runs[1])
 
     def test_a_refused_second_prompt_leaves_the_request_as_it_was(self):
         e = self.engine()

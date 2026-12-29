@@ -21,7 +21,7 @@ class ServiceFinish:
             st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids),
                       generated=0, started=time.time(), first_token=None, tool=None, tail="",
                       path=path, prompt_ms=None, decode_ms=None, decoded=None, passes=None, windows=None,
-                      window_tokens=None, pass_counts={},
+                      window_tokens=None, pass_counts={}, lookup_source=(0, 0.0),
                       max_tokens=max_new, slot=None, reused=None, thread=threading.get_ident(),
                       api="anthropic" if path == "/v1/messages" else "openai",
                       model=getattr(self.request_ctx, "model", None) or self.model)
@@ -35,6 +35,9 @@ class ServiceFinish:
         """Count this pass once after draining its generator, including a soft stop or disconnect."""
         with self.status_lock:
             st["run_windows"] = st["run_tokens"] = 0
+            source = getattr(self.engine, "lookup_source", None)        # prompt lookup's second source, when the pass had one
+            if callable(source):
+                st["lookup_source"] = max(st["lookup_source"], source())    # each pass hands it over again
             if not isinstance(run_last, dict) or run_last is pass_last0:
                 return  # no new DONE
             # A partial numerator or denominator would give a misleading rate.
@@ -151,9 +154,9 @@ class ServiceFinish:
         fresh = getattr(self.engine, "last", None)
         if fresh is not None and fresh is not before:      # a DONE line arrived for this request
             timings = request_timings(seen, n, last, windows=windows, window_tokens=window_tokens)
-            source = getattr(self.engine, "lookup_source", None)        # prompt lookup's second source, when the request had one
-            if timings and callable(source) and source()[0]:
-                timings["lookup_source_tokens"], timings["lookup_source_ms"] = source()[0], round(source()[1], 1)
+            source_tokens, source_ms = st.get("lookup_source") or (0, 0.0)
+            if timings and source_tokens:
+                timings["lookup_source_tokens"], timings["lookup_source_ms"] = source_tokens, round(source_ms, 1)
             self.last_timings = dict(timings, at=int(time.time())) if timings else None
         self.last_request_at = time.time()
         now = time.time()

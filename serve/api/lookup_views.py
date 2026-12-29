@@ -24,11 +24,13 @@ import re
 from serve.util.text import read_json, whole_text
 
 REQUEST_KEY = "_lookup_views"   # in the request dict handed to the engine
+TOKENIZER_KEY = "_lookup_tokenizer"   # beside it once the prompt is ids: a reply's later passes, after its first was a text
 MIN_CHARS = 200                 # shorter strings are not worth a source
 MAX_CHARS = 512 << 10           # of all views together: the newest texts first (the engine tokenizes them per request)
 TEXT_KEYS = ("content", "text", "output", "input")
-# Numbered-line prefixes emitted by cat -n, nl, read_file, grep -n, etc.: e.g. "  12: code", "  12\tcode", " 12 | code"
-_LINE_NUM_RE = re.compile(r"^[ \t]*(\d+)(?:\t|:[ \t]?|[ \t]*\|[ \t]?)(.*)$")
+# Numbered-line prefixes emitted by cat -n, nl, read_file, grep -n, etc.: e.g. "  12: code", "  12\tcode", " 12 | code",
+# and with an arrow (U+2192), "  12\u2192code"
+_LINE_NUM_RE = re.compile(r"^[ \t]*(\d+)(?:\t|:[ \t]?|[ \t]*\|[ \t]?|\u2192)(.*)$")
 
 
 def _strip_line_numbers(text: str) -> str | None:

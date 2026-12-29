@@ -13,6 +13,7 @@ from serve.engine.beat import Beat
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.engine.think_cap import THINK_CAP_KEY
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
+from serve.api.lookup_views import REQUEST_KEY as LOOKUP_KEY, TOKENIZER_KEY as LOOKUP_TOK
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call
 from serve.prompt import CLIP_KEY, CTX_SLACK, REPLY_KEY, PromptText
 from serve.markup import TOOL_RETRY_MIN_ROOM, ToolMarkupHold, dead_markup_tail, markup_names, tool_retry_note
@@ -739,6 +740,12 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         # the engine takes no turn checkpoint inside the reply this prompt now carries
                         reply_at = base_len if reply_at is None else reply_at
                         sampling = {**(sampling or {}), REPLY_KEY: reply_at}
+                        sampling.pop(LOOKUP_TOK, None)
+                        # The next pass's prompt is ids: it keeps the second lookup source, which the engine tokenizes and
+                        # indexes for it. Not inside a call Qwen4 writes while it thinks: the thinking cannot be closed
+                        # there, so behind its limit every token up to the call's end is a pass of its own.
+                        if sampling.get(LOOKUP_KEY) and isinstance(ids, PromptText) and not getattr(parser, "in_held_call", False):
+                            sampling[LOOKUP_TOK] = self.tok
                         if has_grammar:
                             if resumed or quoted:
                                 gprompt0 = gprompt0 if gprompt0 is not None else base_len

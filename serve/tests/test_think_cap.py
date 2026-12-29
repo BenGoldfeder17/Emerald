@@ -292,6 +292,53 @@ class EngineKeepsTheLimit(unittest.TestCase):
                     self.assertEqual(len(self.runs()), 1)
                     svc.engine.close()
 
+    def test_the_answer_after_the_limit_keeps_the_second_lookup_source(self):
+        svc = self.service(4, 64)
+        source, seen = "one line of a file\n" * 40, []
+        real = svc.engine._generate_batched
+
+        def run(ids, held, *args, **kw):
+            seen.append(held.get("aux"))
+            return real(ids, held, *args, **kw)
+        with mock.patch.object(svc.engine, "_generate_batched", run):
+            done = self.ask(svc, sampling={"_lookup_views": source})[2]
+        self.assertEqual(len(seen), 2)
+        self.assertNotIn(None, seen)
+        self.assertEqual(done["timings"]["lookup_source_tokens"], len(source))
+
+    def test_a_limit_inside_a_call_in_the_thinking_does_not_hand_the_source_out_again_and_again(self):
+        # Qwen4 may write a call while it thinks. The thinking cannot be closed inside it, so behind the limit each of its
+        # tokens is a run of its own: none of those holds the second source, the runs that may write the answer do
+        from serve.models.qwen4 import Qwen4
+        tok = type("Tok", (ByteTokenizer,), {"SPECIALS": [*ByteTokenizer.SPECIALS, "<think>", "</think>", "<tool_call>", "</tool_call>"]})()
+        call = "<tool_call>\n<function=f>\n<parameter=a>\n" + "x = 1; " * 20 + "\n</parameter>\n</function>\n</tool_call>"
+        whole, answer, passes = "plan\n" + call + "</think>", "\n\nThe answer is 42.<|im_end|>", []
+
+        class Engine:
+            max_context, caps_thinking, ends_with_thinking = 8192, True, True
+
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None):
+                first = isinstance(ids, PromptText)
+                passes.append(bool(sampling.get("_lookup_views")) and (first or "_lookup_tokenizer" in sampling))
+                cap, ids = sampling.get("_think_cap") or ThinkCap(), ids.ids() if first else ids
+                said = tok.decode(ids)[len("prompt"):]
+                for t in tok.encode((whole + answer)[len(said):] if whole.startswith(said) else answer, parse_special=True)[:max_new]:
+                    cap.note(t)
+                    yield t
+                    if cap.reached:
+                        return
+        tools = [{"name": "f", "parameters": {"type": "object", "properties": {"a": {"type": "string"}}}}]
+        for heat in ({}, {"thinking_temperature": 0.9}):
+            with self.subTest(heat=heat):
+                passes.clear()
+                svc = Service(Engine(), tok, MusePrompt(), dialect=Qwen4())
+                sampling = {"temperature": 0.2, "reasoning_budget_tokens": 8, "_lookup_views": "one line of a file\n" * 9, **heat}
+                events = list(svc.run(PromptText(tok, "prompt"), True, tools, 2000, sampling, threading.Event()))
+                self.assertEqual("".join(e.text or "" for k, e in events if k == "event" and e.kind == "content").strip(), "The answer is 42.")
+                self.assertGreater(len(passes), len(tok.encode(call, parse_special=True)) - 8)
+                self.assertEqual((passes[0], passes[-1]), (True, True))
+                self.assertLess(sum(passes), 8)
+
     def test_no_limit_sends_none(self):
         svc = self.service(4, 64, thought=900)
         thought, answer, _ = self.ask(svc, sampling={"reasoning_budget_tokens": -1})

@@ -6,6 +6,7 @@ import threading
 import time
 from functools import cached_property
 
+from serve.api.lookup_views import REQUEST_KEY as LOOKUP_KEY, TOKENIZER_KEY as LOOKUP_TOK
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.beat import Beat
 from serve.engine.errors import EngineDied
@@ -50,9 +51,10 @@ class EngineBatch:
             held, n = self._begin_prefix(ids, embeddings, sampling, session, pin_session,
                                          expected_gen=self.prompt_permits[permit])
             held["permit"] = permit
-            views = (sampling or {}).get("_lookup_views")
-            if views and isinstance(ids, PromptText):
-                aux = self._hold_lookup_source(ids, views, held["gen"])
+            views = (sampling or {}).get(LOOKUP_KEY)
+            tok = ids.tok if isinstance(ids, PromptText) else None if embeddings else (sampling or {}).get(LOOKUP_TOK)
+            if views and tok is not None:
+                aux = self._hold_lookup_source(tok, views, held["gen"])
                 if aux is not None:             # named on the request's lines as aux=<handle>, while its engine lives
                     held.update(aux=aux["handle"], aux_gen=aux["gen"])
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
@@ -76,7 +78,7 @@ class EngineBatch:
                     self._free_prompt(aux)
                     self._release_prompt(aux["permit"])
 
-    def _hold_lookup_source(self, ids, views: str, born: int) -> dict | None:
+    def _hold_lookup_source(self, tok, views: str, born: int) -> dict | None:
         """Prompt lookup's second source (serve/api/lookup_views.py), held on engine `born` like a prompt: text the engine
         tokenizes and indexes, never reads. It takes one of the engine's bounded places for held prompts (_reserve_prompt);
         None when no place is free, or the engine refused it: the request runs without it."""
@@ -88,7 +90,7 @@ class EngineBatch:
             self.prompt_permits[permit] = born
         t0 = time.monotonic()
         try:
-            handle, n, gen = self._hold_prompt(PromptText(ids.tok, views, plain=[(0, len(views))]), None, expected_gen=born)
+            handle, n, gen = self._hold_prompt(PromptText(tok, views, plain=[(0, len(views))]), None, expected_gen=born)
         except Exception:
             self._release_prompt(permit)
             return None

@@ -140,7 +140,8 @@ text does not change, and neither uses context:
 - **JSON tool results.** A tool result that is a JSON value (`{"path": "a.py", "text": "..."}`) holds a file with
   `\n` and `\"` escapes, and a model whose tool calls carry raw parameter values (Qwen4's `<parameter=content>`) writes
   the file back with line breaks and quotes. The server hands the engine the strings inside JSON message contents as
-  the raw text they spell, as a second source for prompt lookup. On by default; the server setting `lookup-views`
+  the raw text they spell, as a second source for prompt lookup, and a listing with numbered lines without its numbers
+  (a tab, colon, bar or arrow behind them). On by default; the server setting `lookup-views`
   (`off`, `json`, `all`: [configuration](configuration/index.md)) turns it off or adds the reverse spelling.
 - **`prediction`** (`/v1/chat/completions`, `/v1/messages` and `/v1/responses`, OpenAI's Predicted Outputs field:
   `{"type": "content", "content": "..."}`): the text the client expects most of the reply to be, for an edit the
@@ -157,5 +158,8 @@ Measured on an RTX Spark N1X laptop (Qwen4-35B-A3B, `"spec": 64`, a request alon
 | numbered lines in a tool result | a `write_file` tool call | 220-260 | 750-770 with `prediction` |
 
 A request takes up to 512 KiB of such text: the prediction first, then the conversation's texts from the newest back.
-The engine tokenizes and indexes it for each request, without reading it through the model. Requests that carry
+The engine tokenizes and indexes it for each request, without reading it through the model. When the server closes the
+thinking at a limit, or the answer has a temperature of its own, the engine goes on in a second run, and that run gets
+it too: the same file from a JSON tool result came back at 790-820 tok/s behind such a thinking (174-227 before), and
+from a listing with arrows at 845-855 tok/s (205-258 before; both 2026-12-28, a code block). Requests that carry
 pictures, and a server started without batch slots, run without the second source.
