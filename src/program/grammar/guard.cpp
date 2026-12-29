@@ -235,6 +235,7 @@ bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t
     hold_calls_ = has_grammar_ && !tool_form().call_start.empty() && pv_.header_end >= 0 && !call_names_.empty();
     header_open_ = -1;
     role_.clear();
+    answer_to_.clear();
     if (!rg.grammar) {
         if (!ban_think_) return true;
         state_.blocks = state_.thinking = false;
@@ -244,7 +245,11 @@ bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t
         return true;
     }
     state_.st = GrammarState(rg.grammar, rg.triggers);
-    if (hold_calls_) {
+    const std::string& answer = reply_form().answer_header;
+    if (pv_.header_end >= 0 && !answer.empty() && answer.ends_with(tool_form().call_join_end) &&
+        std::find(rg.triggers.words.begin(), rg.triggers.words.end(), answer) != rg.triggers.words.end())
+        answer_to_ = recipient(std::string_view(answer).substr(0, answer.size() - tool_form().call_join_end.size()), "");
+    if (hold_calls_ || !answer_to_.empty()) {
         size_t last = 0;
         for (int32_t t : pv_.framing)
             if (const size_t at = tool_form().call_join.rfind(pv_.vocab->bytes(t)); at != std::string::npos && at >= last) header_open_ = t, last = at;
@@ -385,6 +390,12 @@ Guard::Hold Guard::hold_call(State& s, int32_t token, const std::string& b) cons
     const std::string_view text = skip_blank(body);
     if (!text.starts_with(form.call_start)) return Hold::pass;
     return s.st.start(text) ? Hold::started : Hold::refused;
+}
+
+bool Guard::opens_answer(const State& s, int32_t token) const {
+    if (answer_to_.empty() || token != pv_.header_end || s.st.active()) return false;
+    const std::string_view to = s.header ? recipient(s.said, role_) : bare_recipient(s.said);
+    return to == answer_to_ || (to.empty() && s.header);   // the parser reads a message to nobody as the answer too
 }
 
 bool Guard::unnamed(const State& s) const { return !s.st.active() && s.header && recipient(s.said, role_).empty(); }
@@ -538,7 +549,8 @@ bool Guard::feed_state(State& s, int32_t token) const {
         }
     }
     if (s.st.accept(b, token)) {
-        if (hold_calls_) note_said(s, token, b);
+        if (opens_answer(s, token)) s.st.start(reply_form().answer_header);
+        if (hold_calls_ || !answer_to_.empty()) note_said(s, token, b);
         if (s.blocks) s.phase = Phase::answer;
         s.can_open_think = false;
         return accept_ok();

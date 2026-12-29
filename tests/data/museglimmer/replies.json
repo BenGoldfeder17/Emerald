@@ -29,6 +29,9 @@
     {"name": "a call cut in a value by the token limit", "reply": " to=·fact·<|message|>·{opened}", "guard": "call", "parser": []},
     {"name": "a call cut in its tag by the token limit", "reply": " to=·fact·<|message|>·<·atem", "guard": "call", "parser": []},
     {"name": "a call cut right after it by the token limit", "reply": " to=·fact·<|message|>·{call}", "guard": "call", "parser": [["call", "fact", {"text": "plan"}]]},
-    {"name": "text to a tool", "reply": " to=·fact·<|message|>·plan·<|eot|>", "guard": "refused at 3", "parser": [["content", "plan"]]}
+    {"name": "text to a tool", "reply": " to=·fact·<|message|>·plan·<|eot|>", "guard": "refused at 3", "parser": [["content", "plan"]]},
+    {"name": "an answer whose header has a note", "reply": " to=·user· constrain=·json·<|message|>·plan·<|eot|>", "guard": "text", "parser": [["content", "plan"]]},
+    {"name": "an empty message to a tool that needs no argument", "reply": " to=·ping·<|message|>·<|eot|>", "guard": "refused at 3", "parser": [["call", "ping", {}]]},
+    {"name": "an empty message to a tool that needs one", "reply": " to=·fact·<|message|>·<|eot|>", "guard": "refused at 3", "parser": []}
   ]
 }

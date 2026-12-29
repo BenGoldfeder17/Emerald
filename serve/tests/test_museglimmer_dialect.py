@@ -440,6 +440,19 @@ class Parse(unittest.TestCase):
                 ends = [list(e) for e in merged(events + parser.finish(capped="token limit" in case["name"])) if e[0] != "args"]
                 self.assertEqual(ends, case["parser"], (case["name"], chunk))
 
+    def test_the_header_of_a_json_answer(self):
+        """The answer's header as the model may write it (noted.json): what comes behind it is the content, which the grammar holds."""
+        file = json.loads((REPLIES.parent / "noted.json").read_text(encoding="utf-8"))
+        value = file["value"].replace("\u00b7", "")
+        for case in file["cases"]:
+            text = written(case["header"].replace("\u00b7", "")) + value + M_EOT
+            for chunk in (1, 3, 7, len(text)):
+                parser = GlimmerParser(True, None)
+                parser.json_answer = True
+                events = [e for i in range(0, len(text), chunk) for e in parser.feed(text[i:i + chunk])] + parser.finish()
+                want = [["reasoning", value]] if case["before"] is None else [*case["before"], ["content", value]]
+                self.assertEqual([list(e) for e in merged(events)], want, (case["name"], chunk))
+
     def test_quoted_bare_header_stays_in_reasoning(self):
         quoted = "Literal to=user" + MESSAGE + " secret"
         for chunk in (None, 1, 3, 7):

@@ -265,7 +265,8 @@ With tools offered, a call drafted after prose in a `to=self` message stays plai
 answer can quote a call.
 
 A JSON response format holds the answer's message: the model reasons before it as always, with tools offered it may call one
-instead, and an update it writes first is returned with the reasoning, so the content is the JSON value alone. On ten short
+instead, and an update it writes first is returned with the reasoning, so the content is the JSON value alone. The value is held
+from the end of that message's header, also when the header has a note (`to=user constrain=json`) or, without tools, no name. On ten short
 texts with five schemas whose descriptions carry units, formats and codes (N1X, temperature 0, effort `low`), 7 of 50 values were
 as described with the schema enforced and not stated, 38 with it stated and the JSON written at once, and 50 with it stated and
 the model reasoning first (149 tokens a reply in place of 37).

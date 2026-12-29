@@ -1,7 +1,8 @@
 // tests/program/grammar_guard_replies_test.cpp - grammar_guard_test cases: whole Muse Glimmer replies that the server's parser
 // reads as well (tests/data/museglimmer/replies.json, serve/tests/test_museglimmer_dialect.py): split headers, quoted tags and
 // calls that are cut. The file says how each ends on both sides. And the JSON answer behind a header the server wrote, when the
-// thinking opened again (reopened.json, serve/tests/test_muse_reopened_thinking.py) (CPU only).
+// thinking opened again (reopened.json, serve/tests/test_muse_reopened_thinking.py), or whose header carries a note (noted.json)
+// (CPU only).
 #include "grammar_guard_fixture.hpp"
 
 #include "schema_internal.hpp"
@@ -132,10 +133,57 @@ void reopened_cases() {
     set_reply_form(saved_reply);
 }
 
+// A JSON answer whose header the model writes itself (noted.json): held behind every form of it that the server's parser reads as
+// the answer's, with tools in the request and without.
+void noted_answer_cases() {
+    const JsonValue file = file_of("noted.json");
+    const JsonValue *cases = file.get("cases"), *requests = file.get("requests");
+    CHECK(cases != nullptr && cases->items.size() >= 6 && requests != nullptr && requests->items.size() == 3);
+    if (cases == nullptr || requests == nullptr) return;
+    const ToolForm saved_tool = tool_form();
+    const ReplyForm saved_reply = reply_form();
+    ToolForm form = atem_form();
+    form.trigger_pattern = "<\\|message\\|>\\n?(<atem:function_calls>)";
+    ReplyForm reply;
+    reply.answer_header = " to=user<|message|>";
+    set_tool_form(form);
+    set_reply_form(reply);
+    Replies r;
+    std::string err;
+    const auto value = r.ids(pieces_of(text_at(file, "value"), file)), prose = r.ids(pieces_of(text_at(file, "prose"), file));
+    std::vector<std::vector<int32_t>> headers;
+    for (const JsonValue& c : cases->items) headers.push_back(r.ids(pieces_of(text_at(c, "header"), file)));
+    CHECK(r.load(err));
+    const int64_t prompt[] = {2, 4};   // <|start|>assistant
+    for (const JsonValue& request : requests->items) {
+        const bool tools = request.get("tools") != nullptr;
+        for (size_t i = 0; i < headers.size(); ++i) {
+            const auto scan = [&](const std::vector<int32_t>& body) {
+                std::vector<int32_t> t = headers[i];
+                t.insert(t.end(), body.begin(), body.end());
+                t.push_back(3);
+                Guard g(r.pv);
+                CHECK(g.begin(request.dump(), prompt, 2, err) && g.on());
+                return g.scan(t.data(), (int) t.size(), 0);
+            };
+            const JsonValue& c = cases->items[i];
+            const std::string want = text_at(c, tools && c.contains("with_tools") ? "with_tools" : "body");
+            const int json = scan(value), text = scan(prose);
+            const int at = (int) headers[i].size();
+            const std::string got = json == -1 && text == at ? "held" : json == -1 && text == -1 ? "free" : json == at - 1 && text == at - 1 ? "refused" : "?";
+            if (got != want) std::printf("%s, tools %d: %s (%d, %d), not %s\n", text_at(c, "name").c_str(), (int) tools, got.c_str(), json, text, want.c_str());
+            CHECK(got == want);
+        }
+    }
+    set_tool_form(saved_tool);
+    set_reply_form(saved_reply);
+}
+
 }  // namespace
 
 void guard_replies_cases() {
     reopened_cases();
+    noted_answer_cases();
     const JsonValue file = file_of("replies.json");
     std::string err;
     const JsonValue* list = file.get("replies");

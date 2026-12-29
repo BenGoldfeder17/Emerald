@@ -1,0 +1,22 @@
+{
+  "note": "A JSON format when Muse Glimmer writes the answer's header itself, with a note in it or with no name. The grammar's test (tests/program/grammar_guard_replies_test.cpp) reads each header with value and with prose behind it. body: held, the message takes the value alone; free, it takes any text; refused, the header itself may not end; with_tools: the same when the request offers tools, where that differs. The server's (serve/tests/test_museglimmer_dialect.py) reads the header with value behind it: before, what comes ahead of that content; null, the value is reasoning. A dot ends a token.",
+  "requests": [
+    {"kind": "json_object"},
+    {"kind": "json_schema", "schema": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"], "additionalProperties": false}},
+    {"kind": "json_schema", "schema": {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"], "additionalProperties": false},
+     "tools": [{"type": "function", "function": {"name": "fact", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}}]}
+  ],
+  "value": "{·\"n\"·:·5·}",
+  "prose": "plan",
+  "cases": [
+    {"name": "the plain header", "header": " to=·user·<|message|>", "body": "held", "before": []},
+    {"name": "a note", "header": " to=·user· constrain=·json·<|message|>", "body": "held", "before": []},
+    {"name": "a note in more tokens", "header": " to·=·us·er· constrain·=·json·<|message|>", "body": "held", "before": []},
+    {"name": "a note after the thinking", "header": " to=·self·<|message|>·plan·<|eom|>·<|start|>·assistant· to=·user· constrain=·json·<|message|>", "body": "held", "before": [["reasoning", "plan"]]},
+    {"name": "a note in a header with no framing before it", "header": " to=·self·<|message|>·plan· to=·user· constrain=·json·<|message|>", "body": "held", "before": [["reasoning", "plan"]]},
+    {"name": "a header with no name", "header": "<|message|>", "body": "held", "with_tools": "refused", "before": []},
+    {"name": "a later header with no name", "header": " to=·self·<|message|>·plan·<|eom|>·<|start|>·assistant·<|message|>", "body": "held", "with_tools": "refused", "before": [["reasoning", "plan"]]},
+    {"name": "the thinking with a note", "header": " to=·self· constrain=·json·<|message|>", "body": "free", "before": null},
+    {"name": "an update with a note", "header": " to=·commentary· constrain=·json·<|message|>", "body": "free", "before": null}
+  ]
+}
