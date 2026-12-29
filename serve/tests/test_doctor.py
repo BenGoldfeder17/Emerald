@@ -68,7 +68,7 @@ class Lock(unittest.TestCase):
                 continue
             for plat in platforms:
                 for minor in minors:
-                    pat = re.compile(rf"-(?:{minor}-{minor}[^-]*|cp3\d+-abi3)-.*{plat}\.whl$")
+                    pat = re.compile(rf"-(?:{minor}-{minor}[^-]*|cp3\d+-abi3|py3-none)-.*{plat}\.whl$")
                     self.assertTrue(any(pat.search(u) for u in urls),
                                     f"{pkg['name']} {pkg['version']} lacks a {minor} wheel for {plat}")
 
@@ -99,6 +99,17 @@ class Packages(unittest.TestCase):
         self.assertNotIn("numpy", line)
         self.assertIn("system's package manager", line)
         self.assertNotIn("uv sync", line)
+
+    def test_the_server_starts_without_what_only_draws_pdf_pages(self):
+        real = doctor.installed_version
+        with mock.patch.object(doctor, "installed_version", lambda name: None if name == "pypdfium2" else real(name)):
+            self.assertEqual(doctor.environment_problems(), [])
+            code, lines = run(["--quiet", "--port", str(free_port())])
+            checks, _ = doctor.python_checks(["--port", str(free_port())], None)
+        self.assertEqual((code, lines), (0, []))
+        self.assertEqual(checks[0]["status"], "warn")
+        self.assertIn("pypdfium2 is not installed, so scanned PDF pages that have to be drawn are only named to the model: run `uv sync",
+                      checks[0]["message"])
 
     def test_a_virtual_environment_is_not_externally_managed(self):
         with mock.patch.object(doctor.sys, "prefix", "/somewhere/.venv"), \

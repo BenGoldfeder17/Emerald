@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MIN_PYTHON = (3, 12)
 UV_URL = "https://docs.astral.sh/uv/getting-started/installation/"
 DISK_WARN_BYTES = 10 << 30                  # less free space than this where the models live is a warning
+NOT_NEEDED = {"pypdfium2": "scanned PDF pages that have to be drawn are only named to the model"}     # what is missing without it
 PROBLEMS = 3                                # the exit code that says the problems were named; src/program/cli/doctor_run.cpp
 
 
@@ -63,6 +64,12 @@ def emulated_python() -> str | None:
         return None
     return ("this is a Python for x64, which Windows emulates on this computer, so the server is slower: "
             f"stop the server and {sync_fix()}, which builds .venv anew with a Python for Arm")
+
+
+def left_out(installed) -> str | None:
+    """What to say of a package that the server starts without, or None: an environment that could not be renewed offline."""
+    lacks = [f"{name} is not installed, so {what}: {sync_fix()}" for name, what in NOT_NEEDED.items() if installed(name) is None]
+    return "; ".join(lacks) or None
 
 
 def locked_versions(lock_text: str) -> dict[str, str]:
@@ -129,6 +136,7 @@ def environment_problems() -> list[str]:
         wanted = locked_versions((ROOT / "uv.lock").read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         return [f"{ROOT / 'uv.lock'} cannot be read ({e}): download Basalt again"]
+    wanted = {name: version for name, version in wanted.items() if name not in NOT_NEEDED}
     line = package_problem(wanted, installed_version, managed=externally_managed())
     return [line] if line else []
 
@@ -218,9 +226,8 @@ def python_checks(argv: list[str], models_dir: str | None) -> tuple[list[dict], 
     disk = None
     if not problems:
         packages = "the packages uv.lock names" if externally_managed() else "the packages uv.lock pins"
-        emulated = emulated_python()
-        add("python", True, f"Python {sys.version.split()[0]} ({sys.executable}) with {packages}" + (f"; {emulated}" if emulated else ""),
-            warn=emulated is not None)
+        notes = [line for line in (emulated_python(), left_out(installed_version)) if line]
+        add("python", True, "; ".join([f"Python {sys.version.split()[0]} ({sys.executable}) with {packages}", *notes]), warn=bool(notes))
         try:
             for id_, ok, text in settings_checks(argv):
                 add(id_, ok, text)
