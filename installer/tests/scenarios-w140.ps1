@@ -131,6 +131,13 @@ Scenario "w140-totals-name" {
         Install (@("-Models", "qwen4,muse", "-NoDeskDive") + $link)
         $now = (& $read) | ConvertFrom-Json
         Check "one model becomes two: the file names the one it was counted for, and the counts stay" ($code -eq 0 -and $alias -and $now.model -ceq $alias -and $now.requests -eq 812 -and $now.day -eq "2026-12-28" -and (Get-Cfg).models.Count -eq 2)
+        # an entry without "alias": this run gives it one, and the counts get that name
+        Install @("-RemoveModel", "muse", "-NonInteractive")
+        Edit-Cfg { param($c) $c.models[0].PSObject.Properties.Remove("alias") }
+        [IO.File]::WriteAllText($f, "{`"requests`": 300}")
+        Install (@("-Models", "qwen4,muse", "-NoDeskDive") + $link)
+        $now = (& $read) | ConvertFrom-Json
+        Check "nor is a name needed for it: the one this run gives the entry is taken" ($code -eq 0 -and $now.model -ceq (Get-Cfg).models[0].alias -and $now.model -ceq $alias -and $now.requests -eq 300)
         [IO.File]::WriteAllText($f, "{`"requests`": 5}")
         Install @("-RemoveModel", "muse", "-NonInteractive")
         Check "two models before: nobody knows whose counts these are, the file stays" ($code -eq 0 -and (& $read) -ceq "{`"requests`": 5}")
