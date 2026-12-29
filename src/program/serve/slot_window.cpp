@@ -198,6 +198,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         return true;
     }
     std::vector<float> lp_rows;   // a logprobs slot's kept rows (row_logprobs)
+    basalt::spec::RowRedraws redraws;
     bool grammar_dead = false;    // the grammar allowed no token: the slot ends as an error after this window
     const auto failed = [&](const std::string& m) {
         std::printf("ERR %s\n", m.c_str());
@@ -229,7 +230,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         if (!sl.script_guard.check_window(
                 script_vocab.get(), out_.data(), 0, emit_a, a, max_emit, o.eos_ids, sl.bias,
                 [&](int miss, const std::vector<float>& bias, int32_t& t) {
-                    const basalt::model::Result r = s.resample_row(miss, nullptr, bias.data(), t);
+                    const basalt::model::Result r = s.resample_row(miss, redraws.next(miss), nullptr, bias.data(), t);
                     if (!r.ok()) why = r.message;
                     return r.ok();
                 }))
@@ -276,7 +277,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
             const basalt::program::grammar::Redraw verdict = sl.guard->redraw(
                 *g_bias_ptr,
                 [&](const uint32_t* allow_mask, size_t, int32_t& t) {
-                    const basalt::model::Result r = s.resample_row(miss, allow_mask, redraw_bias, t);
+                    const basalt::model::Result r = s.resample_row(miss, redraws.next(miss), allow_mask, redraw_bias, t);
                     if (!r.ok()) why = r.message;
                     return r.ok();
                 },

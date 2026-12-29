@@ -3,6 +3,7 @@
 #pragma once
 
 #include "basalt/kernels/sampler.hpp"
+#include "philox.cuh"
 
 #include <cuda_runtime.h>
 
@@ -18,6 +19,13 @@ __device__ __forceinline__ uint64_t row_counter(const SamplerParams& p, int t) {
 
 __device__ __forceinline__ uint64_t row_seed(const SamplerParams& p, int t) {
     return p.row_seeds ? p.row_seeds[t] : p.seed;
+}
+
+// The uniform of row t's pick, on every sampled path. A row drawn again after a refused token takes the stream of that
+// attempt: the row's own number is the one that chose the refused token, so with it the replacement would lean on it.
+__device__ __forceinline__ float pick_uniform(const SamplerParams& p, int t) {
+    return philox_uniform(row_seed(p, t), row_counter(p, t),
+                          p.redraw > 0 ? kPhiloxRedraw + (uint32_t) (p.redraw - 1) : (uint32_t) kPhiloxPick);
 }
 
 // `count_in_history` and the penalty application, transcribed from `llama_sampler_penalties_apply`.

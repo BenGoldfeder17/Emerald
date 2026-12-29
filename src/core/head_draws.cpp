@@ -44,13 +44,14 @@ bool HeadDraws::set_bias(const float* host, cudaStream_t stream, std::string& er
     return device_bias(d_bias_, host, stream, err);
 }
 
-bool HeadDraws::redraw(const HeadRows& h, int row, kernels::SamplerParams sp, const uint32_t* mask, const float* bias,
-                       bool reserve_wide, int32_t* d_pick, int32_t* h_pick, std::string& err) {
+bool HeadDraws::redraw(const HeadRows& h, int row, int attempt, kernels::SamplerParams sp, const uint32_t* mask,
+                       const float* bias, bool reserve_wide, int32_t* d_pick, int32_t* h_pick, std::string& err) {
     if (mask && !device_mask(mask, h.stream, err)) return false;
     if (bias && !device_bias(d_resample_bias_, bias, h.stream, err)) return false;
     sp.logit_bias = bias ? d_resample_bias_ : (bias_on_ ? d_bias_ : nullptr);
     sp.allow_mask = mask ? d_mask_ : nullptr;
     sp.counter += (uint64_t) row;
+    sp.redraw = attempt;
     if (reserve_wide && !sp.greedy && sp.temperature > 0.f &&
         kernels::sampler_list_len(sp.top_k, n_vocab_) > kernels::kSamplerNarrowMax &&
         !kernels::sampler_wide_reserve(n_vocab_, h.stream)) {

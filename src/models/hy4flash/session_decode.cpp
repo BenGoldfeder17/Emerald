@@ -98,13 +98,13 @@ model::Result Session::set_logit_bias(const float* bias) {
 }
 
 // a draw of one row again, with optional allow mask and/or bias override
-model::Result Session::resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) {
+model::Result Session::resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) {
     const core::OnDevice on(m_.device());
     std::string e;
     if (row < 0 || row >= last_rows_) return {model::Status::Error, "hy4flash: the row is not in the last window"};
     ToCard head(*this, m_.head_card());
     int32_t t = 0;
-    if (!draws_.redraw(head_rows(), row, sampling_, allow_mask, bias, true, pick_ + 24, &t, e))
+    if (!draws_.redraw(head_rows(), row, attempt, sampling_, allow_mask, bias, true, pick_ + 24, &t, e))
         return {model::Status::Error, "hy4flash: " + e};
     token = t;
     return {};

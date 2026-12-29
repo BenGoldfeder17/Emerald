@@ -22,6 +22,7 @@
 #include "basalt/program/conv_cache.hpp"
 #include "basalt/protocol.hpp"
 #include "basalt/spec/draft_policy.hpp"
+#include "basalt/spec/drawn_rows.hpp"
 #include "basalt/vision/ffmpeg_api.hpp"
 #include "basalt/vision/video.hpp"
 
@@ -315,7 +316,7 @@ public:
     int accept_drafts(int T, int n_neural);
     int tree_acc_ = -1;
     bool grammar_mutated_ = false;
-    bool resample_row(int row, int64_t, const uint32_t* allow_mask, size_t, const float* bias, int32_t& tok, std::string& e);
+    bool resample_row(int row, int attempt, const uint32_t* allow_mask, size_t, const float* bias, int32_t& tok, std::string& e);
     bool copy_logits(int row, float* out) { return rt_.session().copy_logits(row, out).ok(); }
     bool row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) {
         return rt_.session().row_logprobs(row0, n, picks, top, out).ok();

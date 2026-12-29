@@ -143,7 +143,7 @@ public:
     // session_decode.cpp
     model::Result set_logit_bias(const float* bias) override;
     bool slot_logit_bias() const override { return true; }
-    model::Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
+    model::Result resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
     model::Result row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) override;
     std::string info_words() const override;
     bool weight_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;

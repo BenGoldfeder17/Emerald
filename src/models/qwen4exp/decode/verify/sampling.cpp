@@ -135,9 +135,9 @@ bool Verifier::reserve_wide_sampler(std::string& err) {
     return false;
 }
 
-bool Verifier::resample_row(int t, int64_t pos0, const uint32_t* allow_mask, size_t n_words, const float* bias,
+bool Verifier::resample_row(int t, int attempt, int64_t pos0, const uint32_t* allow_mask, size_t n_words, const float* bias,
                             int32_t& token, std::string& err) {
-    if (next_ != nullptr) return next_->resample_row(t, pos0, allow_mask, n_words, bias, token, err);   // a layer split: the head is on the last stage
+    if (next_ != nullptr) return next_->resample_row(t, attempt, pos0, allow_mask, n_words, bias, token, err);   // a layer split: the head is on the last stage
     const OnDevice on_device(device_);
     const size_t want_words = ((size_t) n_vocab_ + 31u) / 32u;
     if (head_logits_ == nullptr || t < 0 || (allow_mask != nullptr && n_words != want_words)) {
@@ -177,6 +177,7 @@ bool Verifier::resample_row(int t, int64_t pos0, const uint32_t* allow_mask, siz
         if (hist_d_ != nullptr) { hist = hist_d_ + (size_t) t * (size_t) hist_len_; hist_n = (int) hist_len_; }
     }
     sp.allow_mask = allow_mask != nullptr ? row_mask_device_ : nullptr;
+    sp.redraw = attempt;
     sp.n_drawn = 0;
     sp.drafts = nullptr;
     if (bias != nullptr) sp.logit_bias = row_bias_device_;

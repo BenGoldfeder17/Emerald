@@ -124,6 +124,7 @@ void bench_sampled();
 int split_parity(bool bench);
 int dist_loop();
 int drawn_parity();
+int redraw_parity();
 void selftest_a(int& bad);
 void selftest_b(int& bad);
 

@@ -214,7 +214,7 @@ bool run_fixture_plain(bm::ModelSession& sess, int64_t n_vocab, const std::strin
                 return false;
             }
             int32_t resampled = -1;
-            bm::Result rr = sess.resample_row(0, nullptr, 0, resampled);
+            bm::Result rr = sess.resample_row(0, 0, nullptr, nullptr, resampled);
             if (!rr.ok() || resampled != next) {
                 std::printf("[%s] resample_row(null sampling) got %d != greedy %d (%s)\n",
                              name.c_str(), resampled, next, rr.message.c_str());
@@ -387,7 +387,7 @@ bool run_fixture_spec32(bm::ModelSession& sess, int64_t n_vocab, const std::stri
             return false;
         }
         int32_t resampled = -1;
-        if (bm::Result r = sess.resample_row(last, nullptr, nullptr, resampled); !r.ok() || resampled != row_toks[(size_t) last]) {
+        if (bm::Result r = sess.resample_row(last, 0, nullptr, nullptr, resampled); !r.ok() || resampled != row_toks[(size_t) last]) {
             std::printf("[%s spec32 full] resample_row(31) got %d != %d\n", name.c_str(), resampled, row_toks[(size_t) last]);
             return false;
         }

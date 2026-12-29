@@ -150,7 +150,7 @@ public:
     Result copy_cells_from(model::ModelSession& from, int64_t positions) override;
     Result set_logit_bias(const float* bias) override;
     // session_decode.cpp
-    Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
+    Result resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
     Result row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) override;
     Result copy_logits(int row, float* out) override;
     bool weight_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;

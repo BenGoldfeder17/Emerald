@@ -126,11 +126,11 @@ model::Result Session::set_logit_bias(const float* bias) {
     return {};
 }
 
-model::Result Session::resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) {
+model::Result Session::resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) {
     std::string e;
     if (row < 0 || row >= head_rows_) return {model::Status::Error, "nemotronh: the row is not in the last window"};
     int32_t t = 0;
-    if (!draws_.redraw(head_rows(), row, sampling_, allow_mask, bias, false, pick_ + kLoneRows + kRows, &t, e))
+    if (!draws_.redraw(head_rows(), row, attempt, sampling_, allow_mask, bias, false, pick_ + kLoneRows + kRows, &t, e))
         return {model::Status::Error, "nemotronh: " + e};
     token = t;
     return {};

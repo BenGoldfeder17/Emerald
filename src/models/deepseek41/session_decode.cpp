@@ -180,7 +180,7 @@ bool Session::ensure_exact_head(std::string& err) {
         err);
 }
 
-model::Result Session::resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) {
+model::Result Session::resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) {
     ToCard hc(*this, head_);   // the logits and draws live with the head card
     std::string e;
     if (!ensure_exact_head(e)) return {model::Status::Error, e};
@@ -190,7 +190,7 @@ model::Result Session::resample_row(int row, const uint32_t* allow_mask, const f
     sp.q_ids = nullptr;
     sp.q_p = nullptr;
     sp.q_n = 0;
-    if (!draws_.redraw(head_rows(), row, sp, allow_mask, bias, false, am_dev_, h_next_, e)) return {model::Status::Error, e};
+    if (!draws_.redraw(head_rows(), row, attempt, sp, allow_mask, bias, false, am_dev_, h_next_, e)) return {model::Status::Error, e};
     token = *h_next_;
     return {};
 }

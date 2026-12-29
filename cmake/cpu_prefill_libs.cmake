@@ -21,6 +21,7 @@ if(BUILD_TESTING)
     tests/spec/spec_suite_main.cpp
     tests/spec/suffix_drafter_test.cpp
     tests/spec/row_series_test.cpp
+    tests/spec/drawn_rows_test.cpp
     tests/spec/controller_test.cpp
     tests/spec/draft_policy_test.cpp)
   target_link_libraries(spec_tests PRIVATE spec)

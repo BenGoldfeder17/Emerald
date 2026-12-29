@@ -46,9 +46,9 @@ public:
 
     /// Row `row` of the last window drawn again with the window's sampler `sp` at draw `sp.counter + row`, under `mask`
     /// (packed, (n_vocab + 31) / 32 words; null: none) and `bias` (n_vocab floats, in place of the request's; null: the
-    /// request's). The pick lands in `h_pick[0]` through the device word `d_pick`, synced. `reserve_wide`: the wide
+    /// request's), the `attempt`-th time (SamplerParams::redraw). The pick lands in `h_pick[0]` through the device word `d_pick`, synced. `reserve_wide`: the wide
     /// sampler's buffers are made here when `sp` samples a list past the narrow path.
-    bool redraw(const HeadRows& h, int row, kernels::SamplerParams sp, const uint32_t* mask, const float* bias,
+    bool redraw(const HeadRows& h, int row, int attempt, kernels::SamplerParams sp, const uint32_t* mask, const float* bias,
                 bool reserve_wide, int32_t* d_pick, int32_t* h_pick, std::string& err);
 
     /// What failed in logprobs(): the picks' upload, or the kernel, the rows' copy back or the sync.

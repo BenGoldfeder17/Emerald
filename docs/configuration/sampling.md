@@ -168,6 +168,10 @@ GBNF (llama.cpp's syntax), `grammar_schema` a JSON schema. It takes the place of
 asks for, and a request cannot hold both tools and a grammar. Without the flag such a request gets a 400. The grammar
 of tool calls and of `response_format` on the chat APIs is `--grammar`'s.
 
+Where a grammar or `script-filter` refuses the token that was drawn, the token is drawn again among the allowed ones, with a
+random number of its own. So above temperature 0 the allowed values come as often as the model's own odds for them say, and
+repeated answers show how sure the model is. Until 1.3.2 the second draw used the first one's number and favored some values.
+
 For tag-delimited tool parameters with one shared value opener, a union of plain text and structured objects accepts
 unquoted text or a schema-checked JSON object. A leading `{` followed by `"` or `}`, ignoring whitespace around the
 brace, selects the object grammar; a string that starts that way can use a quoted JSON string. Other constrained value

@@ -111,7 +111,7 @@ void split_lookup(model::ModelSession& s, int64_t at, const std::vector<uint8_t>
         check(restore(s, state, at), "restore before split lookup");
         read(0, n, picks, probs.data());
         int32_t last = -1;
-        need(s.resample_row(n - 1, nullptr, nullptr, last), "redraw last lookup row");
+        need(s.resample_row(n - 1, 0, nullptr, nullptr, last), "redraw last lookup row");
         bool exact = last == ref[n - 1] && std::equal(picks, picks + n, ref);
         for (int i = 0; i < n; ++i) {
             need(s.copy_logits(i, row.data()), "copy split logits");

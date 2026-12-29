@@ -282,7 +282,7 @@ compact_draw(const CompactRow* __restrict__ rows, const SamplerParams p, int* __
         if (i < keep) scaled[i] = scaled[i] / prefix[keep - 1];
         __syncthreads();
         if (i == 0) {
-            const double u = (double) philox_uniform(p.seed, row_counter(p, t));
+            const double u = (double) pick_uniform(p, t);
             double v = 0.;
             result = max(0, keep - 1);
 #pragma unroll 8
@@ -328,7 +328,7 @@ compact_draw(const CompactRow* __restrict__ rows, const SamplerParams p, int* __
         }
         __syncthreads();
         const double prefix = (w > 0 ? warp_incl[w - 1] : 0.) + (lane > 0 ? lane_excl : 0.);
-        const double thr = (double) philox_uniform(p.seed, row_counter(p, t)) * warp_incl[31];
+        const double thr = (double) pick_uniform(p, t) * warp_incl[31];
         const bool hit = i < n && thr < prefix + term;
         const unsigned hits = __ballot_sync(kFullMask, hit);
         if (lane == 0 && hits) atomicMin(&pi, w * 32 + __ffs(hits) - 1);

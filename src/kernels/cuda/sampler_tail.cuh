@@ -71,7 +71,7 @@ __device__ int drawn_pick(const int* ids, Prob prob, int n, const SamplerParams&
     double mass = 0.0;
     for (int i = 0; i < n; ++i) mass += fmax(prob(i) - q_of(ids[i]), 0.0);
     if (!(mass > 0.0)) return pick;
-    const double thr = (double) philox_uniform(p.seed, row_counter(p, t)) * mass;
+    const double thr = (double) pick_uniform(p, t) * mass;
     double cum = 0.0;
     int last = -1;
     for (int i = 0; i < n; ++i) {
@@ -309,7 +309,7 @@ __device__ void sampled_tail_warp(int* sel_ids, float* sel_logit, int k, const S
     for (int i = lane; i < n_keep; i += 32) ex[i] = ex[i] / sum;
     __syncwarp();
     if (lane == 0) {
-        const float u = philox_uniform(p.seed, row_counter(p, t));
+        const float u = pick_uniform(p, t);
         double cum = 0.0;
         int pi = n_keep > 0 ? n_keep - 1 : 0;
         int pick = sel_ids[pi];

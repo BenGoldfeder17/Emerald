@@ -389,7 +389,7 @@ int main(int argc, char** argv) {
             r.tokens = &text[(size_t) (P0 + off)]; r.n_tokens = n; r.pos = P0 + off; r.row_tokens = d.pick.data();
             r.sampling = &sp; r.history = h.data(); r.history_len = kHist;
             bool ok = s0.decode_window(r).ok() && s0.row_logprobs(0, n, d.pick.data(), kTop, d.lp.data()).ok();
-            for (int i = 0; i < n; ++i) ok = ok && s0.resample_row(i, mask.data(), nullptr, d.masked[(size_t) i]).ok();
+            for (int i = 0; i < n; ++i) ok = ok && s0.resample_row(i, 1, mask.data(), nullptr, d.masked[(size_t) i]).ok();
             if (!ok) { std::fprintf(stderr, "a sampled window of %d rows failed\n", n); std::exit(1); }
             return d;
         };

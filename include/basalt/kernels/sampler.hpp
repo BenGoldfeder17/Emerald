@@ -63,6 +63,8 @@ struct SamplerParams {
     float penalty_present = 0.0f;
     uint64_t seed = 0;           // drives Philox, which is counter-based on (seed, token index)
     uint64_t counter = 0;        // absolute draw index of row 0; advance across decode calls
+    int redraw = 0;              // the rows are drawn again, for the n-th time, because a grammar or the script filter refused their
+                                 // token: the pick takes a number of its own, not the one that chose it; 0 the first draw
     const int32_t* row_offsets = nullptr;   // optional device array [n_tokens] of draw offsets (tree depth) instead of row index
     // The wide path only (a list longer than 64): optional device arrays [n_tokens] giving each row its own Philox seed and
     // absolute draw index, so rows of different requests sample in one call. A row t then draws Philox(row_seeds[t],
@@ -99,7 +101,7 @@ inline bool sampler_rows_batchable(const SamplerParams& p) {
     return !p.greedy && p.temperature > 0.0f && p.penalty_last_n <= 0 && p.think_temperature < 0.0f && p.logit_bias == nullptr &&
            p.allow_mask == nullptr && p.top_ids == nullptr && p.n_top == 0 && p.drafts == nullptr && p.q_ids == nullptr &&
            p.q_p == nullptr && p.n_drawn == 0 && !p.draw_drafts && p.xtc_prob <= 0.0f && p.row_offsets == nullptr &&
-           p.row_seeds == nullptr && p.row_counters == nullptr;
+           p.row_seeds == nullptr && p.row_counters == nullptr && p.redraw == 0;
 }
 inline bool sampler_rows_share(const SamplerParams& a, const SamplerParams& b) {
     return a.top_k == b.top_k && a.top_p == b.top_p && a.min_p == b.min_p && a.temperature == b.temperature &&

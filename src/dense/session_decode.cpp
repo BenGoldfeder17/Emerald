@@ -369,12 +369,12 @@ bool Session::batch_end(std::optional<cudaError_t> synced) {
     return ok;
 }
 
-Result Session::resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) {
+Result Session::resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) {
     if (row < 0 || row >= kWindow) return fail("resample_row: row out of range");
     std::string e;
     kernels::SamplerParams sp = sampling_;
     sp.n_drawn = 0;   // the row is drawn again under the mask, whatever its draft was
-    if (!draws_.redraw(head_rows(), row, sp, allow_mask, bias, false, st_.picks, h_picks_, e)) return fail(e);
+    if (!draws_.redraw(head_rows(), row, attempt, sp, allow_mask, bias, false, st_.picks, h_picks_, e)) return fail(e);
     token = h_picks_[0];
     return {};
 }

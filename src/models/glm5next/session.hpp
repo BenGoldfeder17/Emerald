@@ -55,7 +55,7 @@ public:
     model::Result set_logit_bias(const float* bias) override;
     /// Row `row` of the last window drawn again under optional packed bitmask `allow_mask` (`(n_vocab + 31) / 32` words;
     /// bit 0 bans) and optional per-token `bias` (`n_vocab` floats), put through the sampler the window itself ran.
-    model::Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
+    model::Result resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
     /// Two rows when the pack's next-n block runs as a drafter: the token the model already picked beside the one the
     /// drafter guessed after it.
     int max_window() const override;

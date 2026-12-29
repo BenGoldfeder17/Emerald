@@ -183,8 +183,8 @@ int SessionRequest::accept_drafts(int T, int n_neural) {
     return a;
 }
 
-bool SessionRequest::resample_row(int row, int64_t, const uint32_t* allow_mask, size_t, const float* bias, int32_t& tok, std::string& e) {
-    const basalt::model::Result r = rt_.session().resample_row(row, allow_mask, bias, tok);
+bool SessionRequest::resample_row(int row, int attempt, const uint32_t* allow_mask, size_t, const float* bias, int32_t& tok, std::string& e) {
+    const basalt::model::Result r = rt_.session().resample_row(row, attempt, allow_mask, bias, tok);
     if (!r.ok()) e = r.message;
     return r.ok();
 }

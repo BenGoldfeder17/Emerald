@@ -668,16 +668,16 @@ Result Session::copy_logits(int row, float* out) {
     return {};
 }
 
-Result Session::resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) {
+Result Session::resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) {
     const size_t n_words = allow_mask != nullptr ? ((size_t) e_.n_vocab + 31u) / 32u : 0u;
     if (solo_now()) {
         std::string err;
-        if (!e_.ver.resample_row(row, e_.solo_pos_, allow_mask, n_words, bias, token, err)) return {Status::Error, err};
+        if (!e_.ver.resample_row(row, attempt, e_.solo_pos_, allow_mask, n_words, bias, token, err)) return {Status::Error, err};
         return {};
     }
     if (row < 0 || row >= rows_) return {Status::Error, "qwen4exp: a draw outside the slot's window"};
     std::string err;
-    if (!(*e_.chain(chain_).v0).resample_row(r0_ + row, pos0_, allow_mask, n_words, bias, token, err)) return {Status::Error, err};
+    if (!(*e_.chain(chain_).v0).resample_row(r0_ + row, attempt, pos0_, allow_mask, n_words, bias, token, err)) return {Status::Error, err};
     e_.chain(chain_).out[r0_ + row] = token;
     return {};
 }

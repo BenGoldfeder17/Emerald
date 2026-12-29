@@ -231,7 +231,7 @@ public:
     model::Result set_logit_bias(const float* bias) override;
     bool slot_logit_bias() const override { return true; }
     // session_decode.cpp
-    model::Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
+    model::Result resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) override;
     model::Result row_logprobs(int row0, int n, const int32_t* picks, int top, float* out) override;
     model::Result set_low_memory(bool low, int64_t& expert_slots) override;
     model::Result set_vram_reserve(int64_t mib, int64_t& expert_slots) override;

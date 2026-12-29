@@ -147,13 +147,14 @@ Flow Request::decode_loop(B& b) {
         } else if constexpr (kSpec) {
             a = b.accept_drafts(T, n_neural);
         }
+        basalt::spec::RowRedraws redraws;
         int emit_a = a;   // last row whose pick is emitted (< e0 if grammar hits a dead end on row e0)
         if (script_guard.on && ppl == nullptr && runtime_.script_vocab) {
             const int max_emit = e0 + (int) std::max<int64_t>(0, reply_max(a, e0) - produced_n);
             if (!script_guard.check_window(
                     runtime_.script_vocab.get(), outv.data(), e0, emit_a, a, max_emit, eos_ids, req_bias,
                     [&](int miss, const std::vector<float>& bias, int32_t& t) {
-                        return b.resample_row(miss, p, nullptr, 0, bias.data(), t, runtime_.err);
+                        return b.resample_row(miss, redraws.next(miss), nullptr, 0, bias.data(), t, runtime_.err);
                     })) {
                 std::printf("ERR %s\n", runtime_.err.empty() ? "the script filter draw failed" : runtime_.err.c_str());
                 return Flow::error;
@@ -193,7 +194,7 @@ Flow Request::decode_loop(B& b) {
                 const basalt::program::grammar::Redraw verdict = gguard->redraw(
                     *g_bias_ptr,
                     [&](const uint32_t* allow_mask, size_t n_words, int32_t& t) {
-                        return b.resample_row(miss, p, allow_mask, n_words, redraw_bias, t, runtime_.err);
+                        return b.resample_row(miss, redraws.next(miss), allow_mask, n_words, redraw_bias, t, runtime_.err);
                     },
                     [&](std::vector<float>& lg) {
                         lg.resize((size_t) runtime_.n_vocab);

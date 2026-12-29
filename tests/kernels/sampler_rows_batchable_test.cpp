@@ -54,6 +54,7 @@ int run_sampler_rows_batchable_test() {
     alone([&](SamplerParams& p) { p.row_offsets = &off; }, "a row with draw offsets draws alone");
     alone([&](SamplerParams& p) { p.row_seeds = &u; }, "a row with row seeds draws alone");
     alone([&](SamplerParams& p) { p.row_counters = &u; }, "a row with row counters draws alone");
+    alone([](SamplerParams& p) { p.redraw = 1; }, "a row drawn again draws alone");
 
     SamplerParams b = plain;
     b.seed = 7, b.counter = 12345;

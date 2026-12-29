@@ -206,7 +206,7 @@ model::Result GlmSession::set_logit_bias(const float* bias) {
 /// One row of the last window, drawn again under the grammar's mask. The row's logits are where the window's own pick
 /// came from - the session's buffer for a single row, the pass's row rows otherwise - and the sampler settings are the
 /// window's, so the mask is the only thing that changes.
-model::Result GlmSession::resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) {
+model::Result GlmSession::resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) {
     // The pass has to exist already: a window is the only thing that leaves logits worth drawing from again.
     if (!forward_) return {model::Status::Error, "glm5next: no window has run, so there is nothing to draw again"};
     std::string err;
@@ -244,6 +244,7 @@ model::Result GlmSession::resample_row(int row, const uint32_t* allow_mask, cons
     sp.logit_bias = bias ? d_resample_bias_ : (bias_on_ ? d_bias_ : nullptr);
     sp.allow_mask = allow_mask ? d_mask_ : nullptr;
     sp.counter = draws_++;   // a fresh draw, so the row does not pick what its undrawn draw already picked
+    sp.redraw = attempt;
     kernels::sample_tokens(src, 1, n_vocab_, nullptr, 0, sp, pick_, stream_);
     int32_t got = -1;
     if (cudaGetLastError() != cudaSuccess || cudaStreamSynchronize(stream_) != cudaSuccess ||

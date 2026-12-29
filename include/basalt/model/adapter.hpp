@@ -403,8 +403,9 @@ public:
     virtual bool slot_logit_bias() const { return false; }
     /// Draws the token of row `row` of the last decoded window again under optional packed bitmask `allow_mask`
     /// (`(n_vocab + 31) / 32` words; bit 0 bans) and optional per-token `bias` (`n_vocab` floats, overriding the
-    /// session's active logit bias for this draw; pass `nullptr` to keep it).
-    virtual Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) { (void) row; (void) allow_mask; (void) bias; (void) token; return {Status::NotImplemented, "this model cannot draw again"}; }
+    /// session's active logit bias for this draw; pass `nullptr` to keep it). `attempt`: which draw again of this row in this
+    /// window it is, from 1 (SamplerParams::redraw): each takes a random number of its own. 0 repeats the window's own draw.
+    virtual Result resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) { (void) row; (void) attempt; (void) allow_mask; (void) bias; (void) token; return {Status::NotImplemented, "this model cannot draw again"}; }
     /// The rows of a neural draft window, including the anchor. One when drafting is off.
     virtual int max_window() const { return 1; }
     /// The rows a decode window may hold while this session's slot is the only one running, asked before each window of

@@ -201,7 +201,7 @@ int main(int argc, char** argv) {
             }
             check(lp[0][0] == lp[1][0], "slot keeps the last pick's logprob");
             int32_t redraw = -1;
-            need(s[(size_t) i]->resample_row(last, nullptr, nullptr, redraw), "redraw");
+            need(s[(size_t) i]->resample_row(last, 0, nullptr, nullptr, redraw), "redraw");
             check(redraw == rows[i][last], "slot redraws the same last pick");
             next[i] = rows[i][last], next[j] = rows[j][last];
         }

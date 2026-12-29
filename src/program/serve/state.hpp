@@ -41,6 +41,7 @@
 #include "basalt/program/tokenizer.hpp"
 #include "basalt/spec/copied_drafts.hpp"
 #include "basalt/spec/draft_policy.hpp"
+#include "basalt/spec/drawn_rows.hpp"
 #include "basalt/spec/suffix_drafter.hpp"
 
 #include <cuda_runtime.h>

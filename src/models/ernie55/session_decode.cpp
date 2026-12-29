@@ -254,7 +254,7 @@ model::Result ErnieSession::set_logit_bias(const float* bias) {
     return {};
 }
 
-model::Result ErnieSession::resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) {
+model::Result ErnieSession::resample_row(int row, int attempt, const uint32_t* allow_mask, const float* bias, int32_t& token) {
     if (row < 0 || row >= last_window_n_) return {model::Status::Error, "ernie55: resample_row out of range"};
     const ToCard head{*this, m_.head_card()};   // the window's logits stand on the head card
     std::string err;
@@ -264,6 +264,7 @@ model::Result ErnieSession::resample_row(int row, const uint32_t* allow_mask, co
     sp.logit_bias = bias ? d_resample_bias_ : (bias_on_ ? d_bias_ : nullptr);
     sp.allow_mask = allow_mask ? d_mask_ : nullptr;
     sp.counter += (uint64_t) row;
+    sp.redraw = attempt;
     const int32_t* hrow = history_len_ > 0 ? d_hist_ + (size_t) row * (size_t) history_len_ : nullptr;
     kernels::sample_tokens(d_logits_ + (size_t) row * g_.n_vocab, 1, g_.n_vocab, hrow, history_len_, sp, d_picks_,
                            stream_);

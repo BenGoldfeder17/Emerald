@@ -215,7 +215,7 @@ sampler_wide_search_kernel(const unsigned* __restrict__ keys, const int* __restr
         }
         return;
     }
-    const double thr = (double) philox_uniform(row_seed(p, t), row_counter(p, t)) * r.total2;
+    const double thr = (double) pick_uniform(p, t) * r.total2;
     double cum = pre[(size_t) t * kWideChunks + c];
     for (int i = lo; i < hi; ++i) {
         cum += er[i];
@@ -277,7 +277,7 @@ __global__ void sampler_wide_out_kernel(const unsigned* __restrict__ keys, const
             }
             const double mass = 1.0 - overlap;
             if (mass > 0.0) {
-                const double thr = (double) philox_uniform(row_seed(p, t), row_counter(p, t)) * mass;
+                const double thr = (double) pick_uniform(p, t) * mass;
                 const int C = (r.n_keep + kWideChunks - 1) / kWideChunks;
                 auto cum_before_chunk = [&](int c) {
                     const int clo = min(r.n_keep, c * C);
