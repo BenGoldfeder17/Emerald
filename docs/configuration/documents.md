@@ -54,6 +54,7 @@ pages 40-55 of a long manual without parsing it.
   presentation order (`[slide K]`, `slides="N"`), an Excel (`.xlsx`) file each sheet's rows (`[sheet NAME]`, `sheets="N"`),
   a blank cell an empty place between its neighbours. A number in a date or time format is written out as `2025-12-25`, `13:30` or
   `2025-12-25 13:30`, a duration as hours and minutes (`37:30`); other numbers are the stored value, without the cell's format.
+  How a Japanese word is read, which Word and Excel show in small letters above it, is left out.
   A line break stays a line break, a fixed hyphen stays a hyphen, and a Word formula is written on one line (`E=mc^2`,
   `(a+b)/2`, `x_1`, `√(2)`): enough to read it, not its full layout.
 - A text document (`text/*`, JSON, YAML, XML) is its text. A `content` document (Anthropic) is its own text and image blocks.

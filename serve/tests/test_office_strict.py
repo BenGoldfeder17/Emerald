@@ -60,6 +60,18 @@ class WordTabStops(unittest.TestCase):
                          "Hello | Hello")
 
 
+class WordReadingHints(unittest.TestCase):
+    def test_a_word_stands_without_the_reading_above_it(self):
+        def run(text: str) -> str:
+            return f"<w:r><w:t>{text}</w:t></w:r>"
+        ruby = ('<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="distributeSpace"/><w:lid w:val="ja-JP"/></w:rubyPr>'
+                f'<w:rt>{run("とうきょう")}</w:rt><w:rubyBase>{run("東京")}</w:rubyBase></w:ruby></w:r>')
+        body = f'<w:p>{ruby}{run("は晴れ")}</w:p><w:tbl><w:tr><w:tc><w:p>{ruby}</w:p></w:tc><w:tc><w:p>{run("9")}</w:p></w:tc></w:tr></w:tbl>'
+        data = office({"word/document.xml": f"<w:document {W}><w:body>{body}</w:body></w:document>"})
+        for form in (data, strict(data)):
+            self.assertEqual(read(form, "j.docx"), "東京は晴れ\n東京 | 9")
+
+
 class StrictOpenXml(unittest.TestCase):
     def same(self, data: bytes, name: str) -> str:
         """The text of the file, which its Strict form has to give too."""

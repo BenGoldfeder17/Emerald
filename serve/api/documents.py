@@ -798,7 +798,7 @@ def _docx(root) -> str:
     """The body's paragraphs and tables in order, a content control's in its place."""
     around = (f"{_W}sdt", f"{_W}sdtContent", f"{_W}customXml")          # what may stand around blocks, rows and cells
     unread = (f"{_MC}Fallback", f"{_W}del", f"{_W}moveFrom",            # a text box again for old readers, what a change took away
-              f"{_W}pPr")                                               # and a paragraph's settings, its tab stops among them
+              f"{_W}pPr", f"{_W}rt")                                    # a paragraph's settings (tab stops), how a word is read (ruby)
 
     math = (f"{_M}oMath", f"{_M}oMathPara")
 
