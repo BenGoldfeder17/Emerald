@@ -22,7 +22,7 @@ with its release candidate, whose engine is built from the same source).
 kernels were compared with the old ones instead: the same bits in every output of the tests, and the same text and probabilities in the
 replies about documents of up to 68,000 tokens.
 
-1.4.0: [[how many of the 125,819 rows are those of 1.3.0 in the last round; if not all, the heading of the table goes back to 1.3.2 and 1.4.0 gets its own figures]].
+1.4.0 changed nothing here either: all 125,819 rows are those of 1.3.0, byte for byte.
 It changed how a word is drawn at a temperature above 0 when a format or the script filter refuses the first pick. This check draws no words, so it does not cover that:
 [sampling](../configuration/sampling.md) describes it.
 

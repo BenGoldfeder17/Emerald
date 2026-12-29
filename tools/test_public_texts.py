@@ -386,7 +386,7 @@ SHOWN = {
     "memory-limit": (("Qwen4's engine ended at all five moments", "Muse's at two of five"), ("a refusal usually costs only",)),
     "full-gpu": (("mostly GPU memory that was refused first",), ("We read this in the code and never saw it",)),
     "video-holds-others": (("0.5 with Qwen4", "2.3 with Muse", "3 seconds with Muse", "also while their own files are fetched"), ("0.2 with Qwen4", "1.9 with Muse")),
-    "changed-replies": (("On Qwen4 a chat that now goes on from a kept place", "`script-filter` switched on"), ()),
+    "changed-replies": (("On Qwen4 and Mistral 5 a chat that now goes on from a kept place", "`script-filter` switched on"), ()),
     "pdf-drawings": (("the letters themselves are drawn as lines", "such as a logo"), ()),
     "slow-gpu-clock": (("nothing on battery and in the first minute",), ()),
 }
