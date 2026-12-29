@@ -33,7 +33,6 @@ struct VideoOptions {
     int64_t max_source_frames = 100000;   ///< pixels, and the pixels of the sampled frames held at their canvas
     int64_t max_frame_pixels = 64ll << 20;
     int64_t max_held_pixels = 256ll << 20;
-    int64_t max_decoded_pixels = INT64_MAX;   ///< and at their decoded size, for a model that cannot yet read a longer clip
     int gpu = -1;                      ///< the CUDA device NVDEC decodes on; -1: decode on the CPU
     void* cuda_context = nullptr;      ///< the caller's CUDA context on `gpu` (a CUcontext) for FFmpeg to share
     int64_t gpu_spare = -1;            ///< device bytes NVDEC may take (-1: no limit); a larger stream decodes on the CPU
@@ -43,6 +42,8 @@ struct VideoOptions {
     std::function<std::vector<int64_t>(int64_t total, double src_fps)> sample;
     std::function<Size(int w, int h)> canvas;
     std::function<Image(Image frame, Size canvas)> resize;
+    /// Asked on the calling thread for each frame that was decoded, with their number so far; false ends the read ("stopped").
+    std::function<bool(int64_t frames)> tick;
 };
 
 /// The source indices to sample from a video of `total` frames at `src_fps` (no fps: 24).

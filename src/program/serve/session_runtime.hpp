@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <exception>
 #include <iterator>
 #include <limits>
 #include <sstream>
@@ -119,8 +120,25 @@ public:
     bool vram_command(const std::string& cmd, std::string& e, bool, std::string* reply) override;
     void sleep_command(bool down, std::string& e, std::string& reply) override;
     Flow run_request() override;
-    void enc_command(const std::string& cmd) override;
-    void enc_read(const std::string& cmd, bool video, std::vector<std::string>& replies, std::string& fail);
+    // session_swap.cpp
+    Flow enc_command(const std::string& cmd) override;
+    /// The ENC, ENCM or ENCV command that runs, and the running slots' turns in it.
+    struct Encode {
+        basalt::model::ModelSession& ses;   ///< encodes; the windows between may make another session active
+        ReadTurns<Clock> turns;
+        Clock::time_point said{};           ///< when the last ENC AT went out
+        Clock::time_point rest{};           ///< no turn before: the last one found every slot without room
+        bool lent = false;                  ///< the encoder may hold memory the windows need
+        bool stopped = false;               ///< it was told to stop: what is finished stays
+        bool failed = false;                ///< a window failed, its ERR is out
+        std::exception_ptr thrown;          ///< or left with this: no refusal of the picture, it goes on to run_requests
+        int64_t windows = 0;
+        double turns_ms = 0;                ///< the turns' time, with what the encoder gave back for them
+    };
+    /// The positions each session keeps while pictures are encoded.
+    std::vector<basalt::model::ModelSession::ImageKvHold> image_holds() const;
+    bool enc_turn(Encode& en, int64_t done, int64_t total);
+    void enc_read(Encode& en, const std::string& cmd, bool video, std::vector<std::string>& replies, std::string& fail);
     MediaCache<Block> media_cache;
     // The conversations the engine holds go to the disk tier when no stored copy reaches them: the RAM tier's at exit,
     // the solo session's and every idle slot's.
@@ -261,6 +279,10 @@ private:
     bool chunk_short_ = false;
     bool stalled_ = false;     ///< round_stalled()
     Clock::time_point round_ended_{};   ///< round_ended()
+    Clock::duration windows_time_{};    ///< all that next_batch_window took
+    struct {
+        Clock::duration windows{}, at{};   ///< the share the last encode left, and windows_time_ then
+    } enc_owed_;
     bool in_read_ = false;     ///< a request reads its prompt (InRead)
 };
 

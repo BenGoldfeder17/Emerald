@@ -1,4 +1,5 @@
 // src/program/serve/commands.cpp - scheduling and protocol command dispatch.
+#include "busy.hpp"
 #include "park_due.hpp"
 #include "state.hpp"
 #include "sleep_order.hpp"
@@ -8,35 +9,6 @@
 namespace basalt::program::serve {
 
 namespace {
-// the busy clock runs while a request or a batch window does
-struct BusyClock {
-    double& total;
-    bool& on;
-    Clock::time_point t0;
-    BusyClock(double& total_, bool& on_, Clock::time_point& from) : total(total_), on(on_), t0(Clock::now()) {
-        from = t0;
-        on = true;
-    }
-    ~BusyClock() {
-        total += std::chrono::duration<double>(Clock::now() - t0).count();
-        on = false;
-    }
-};
-
-// arms the stall watchdog over a request, batch window, or heavy idle GPU/disk command
-struct BusyScope {
-    bool prev;
-    explicit BusyScope(const char* where = "request") : prev(basalt::core::progress().busy.load()) {
-        basalt::core::progress_beat();
-        basalt::core::progress_at(where);
-        basalt::core::progress().busy.store(true);
-    }
-    ~BusyScope() {
-        basalt::core::progress().busy.store(prev);
-        if (!prev) basalt::core::progress_at("idle");
-    }
-};
-
 // a batch round that comes from dispatch itself, with no prompt read or picture around it
 struct PlainRound {
     bool& on;
@@ -330,9 +302,14 @@ Flow Runtime::dispatch() {
         return Flow::next;
     }
     if (line.rfind("BYIELD", 0) == 0) return Flow::next;   // for a prompt read that has ended meanwhile
-    if (line.rfind("ENC ", 0) == 0 || line.rfind("ENCM ", 0) == 0 || line.rfind("ENCV ", 0) == 0) {   // the in-engine encoder, between requests and windows
-        enc_command(line);
-        return Flow::next;
+    if (line.rfind("ENC ", 0) == 0 || line.rfind("ENCM ", 0) == 0 || line.rfind("ENCV ", 0) == 0) {   // the in-engine encoder, between requests
+        const bool ran = batch_on();
+        const Flow flow = enc_command(line);
+        if (flow == Flow::next && ran && !batch_on()) {   // the last reply ended beside the pictures
+            stats_peer_slots();
+            slot_session(0).between_requests();
+        }
+        return flow;
     }
     if (line.rfind("VRAM", 0) == 0) {   // between requests, not a request
         std::string verr;

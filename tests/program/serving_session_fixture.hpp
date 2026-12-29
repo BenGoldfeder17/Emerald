@@ -5,8 +5,11 @@
 #include "basalt/model/beside.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <thread>
 
 namespace serving_session_test {
 using namespace basalt::program::serve;
@@ -24,6 +27,25 @@ struct Counts {
     int64_t read_tokens = 0;
 };
 
+/// An image encoder all sessions of a server share: from a picture (or a video's pair) to images_done it has what the windows work in.
+struct Pictures {
+    std::chrono::milliseconds each{0}, give_back{0};
+    int frames = 0, pairs = 0;                       ///< a video's: decoded one after the other, then encoded
+    std::function<void(int)> on_picture;             ///< as picture or pair n begins, from 1
+    std::function<Result()> on_window;
+    bool lent = false, lost = false;
+    int encoded = 0, done = 0, decoded = 0, windows = 0, lent_windows = 0;
+    uint64_t weights = 0;
+
+    void picture(std::vector<float>& rows, int& n) {
+        if (on_picture) on_picture(encoded + 1);
+        lent = true;
+        std::this_thread::sleep_for(each);
+        rows.assign(8, (float) ++encoded);
+        n = 2;
+    }
+};
+
 struct Session final : basalt::model::ModelSession {
     struct Head { uint64_t hash = 0; int64_t position = 0; } state;
     const void* owner;
@@ -38,6 +60,8 @@ struct Session final : basalt::model::ModelSession {
     int64_t max_restore_positions = -1;
     std::function<void()> on_restore, on_read, on_save;
     std::vector<int32_t> cells;
+    Pictures* pictures = nullptr;
+    int between = 0;   // calls of between_requests
 
     Session(const void* owner, Counts& counts, bool copying) : owner(owner), counts(counts), copying(copying) {}
     static uint64_t step(uint64_t h, int32_t token) { return h * 6364136223846793005ULL + uint32_t(token) + 1; }
@@ -69,6 +93,12 @@ struct Session final : basalt::model::ModelSession {
         return result;
     }
     Result decode_window(const basalt::model::DecodeRequest& r) override {
+        if (pictures != nullptr) {
+            ++pictures->windows;
+            pictures->lent_windows += pictures->lent;
+            if (pictures->on_window)
+                if (Result w = pictures->on_window(); !w.ok()) return w;
+        }
         for (int i = 0; i < r.n_tokens; ++i) {
             const auto result = feed(r.tokens + i, 1, r.pos + i);
             if (!result.ok()) return result;
@@ -198,6 +228,40 @@ struct Session final : basalt::model::ModelSession {
         if (refuse_backs > 0) { --refuse_backs; return {Status::Refused, "injected pool pressure"}; }
         return {};
     }
+    void between_requests() override { ++between; }
+    Result encode_image(const uint8_t*, size_t, std::vector<float>& rows, int& n, basalt::model::ImageGrid& grid) override {
+        if (pictures == nullptr) return {Status::NotImplemented, "no encoder"};
+        pictures->picture(rows, n);
+        grid = {2, 1};
+        return {};
+    }
+    bool reads_video() const override { return pictures != nullptr; }
+    Result encode_video(const std::string&, double, int, const std::function<bool(const std::vector<float>&, int)>& group, int& groups,
+                        basalt::model::ImageGrid& grid, std::vector<double>& times, const std::function<bool(int64_t)>& tick) override {
+        for (int i = 1; i <= pictures->frames; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!tick(i)) return {Status::Error, "stopped"};
+            ++pictures->decoded;
+        }
+        std::vector<float> rows;
+        int n = 0;
+        for (groups = 0; groups < pictures->pairs; ++groups) {
+            pictures->picture(rows, n);
+            if (!group(rows, n)) return {Status::Error, "the rows could not be written"};
+            times.push_back(groups);
+        }
+        grid = {2, 1};
+        return {};
+    }
+    void images_done() override {
+        if (pictures == nullptr) return;
+        if (pictures->lent) std::this_thread::sleep_for(pictures->give_back);
+        pictures->lent = false;
+        ++pictures->done;
+    }
+    bool images_lost() const override { return pictures != nullptr && pictures->lost; }
+    uint64_t image_weights_held() const override { return pictures != nullptr ? pictures->weights : 0; }
+    void image_weights_release() override { pictures->weights = 0; }
 };
 
 struct Model final : basalt::model::LoadedModel {

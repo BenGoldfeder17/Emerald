@@ -185,17 +185,29 @@ void own_canvas(const std::string& clip) {
         same = v.frames[i] == whole.frames[((f * 64 + 2 * y) * 96 + 2 * x) * 3 + i % 3];
     }
     check(same, "a model's own canvas and resize make the frames" + (err.empty() ? "" : ": " + err));
-    // a limit on the decoded size as well (Muse Glimmer's): at the limit the clip reads, one pixel less refuses it
-    o.max_decoded_pixels = 5 * 96 * 64;
-    Video at;
-    check(read_video(clip, o, at, err) && at.frames == v.frames, "a clip at the limit on its decoded size reads" + (err.empty() ? "" : ": " + err));
-    o.max_decoded_pixels -= 1;
-    const bool past = !read_video(clip, o, at, err);
-    check(past && err.find("sampled frames decode to") != std::string::npos && at.frames.empty(), "one past it is refused, no frame kept: " + err);
-    o.max_decoded_pixels = VideoOptions{}.max_decoded_pixels;
     o.max_held_pixels -= 1;
     const bool refused = !read_video(clip, o, v, err);
     check(refused && err.find("sampled frames would hold") != std::string::npos, "the limit on them counts that canvas: " + err);
+}
+
+// Whoever asked for the video is heard while it is decoded: `tick` is asked for every frame, and its no ends the read at once.
+// A recording without a frame count is decoded twice, the first time to count.
+void ticks(const std::string& clip, const std::string& recording) {
+    VideoOptions o;
+    Video whole, v;
+    std::string err;
+    std::vector<int64_t> seen;
+    o.tick = [&](int64_t f) { seen.push_back(f); return true; };
+    check(read_video(clip, VideoOptions{}, whole, err) && read_video(clip, o, v, err) && v.frames == whole.frames, "a clip that is asked about reads the same");
+    check(seen.size() == 25 && seen.front() == 1 && seen.back() == 25, "it is asked about at each of its 25 frames");
+    seen.clear();
+    check(read_video(recording, o, v, err) && std::count(seen.begin(), seen.end(), 1) == 2, "and while the frames are counted");
+    for (const std::string& path : {clip, recording}) {
+        int64_t last = 0;
+        o.tick = [&](int64_t f) { last = f; return f < 10; };
+        const bool ended = !read_video(path, o, v, err);
+        check(ended && err == "stopped" && last == 10, "a no at frame 10 ends it there: " + err);
+    }
 }
 
 // A recording whose picture size changes midway (ten frames of 96x64, then ten of 160x96): every frame comes to a model's own
@@ -296,6 +308,7 @@ bool fixture(const std::string& clip) {
     check(read_video(clip, VideoOptions{}, v, err) && v.groups() == 3 && err.empty(), "the clip decodes after a refusal left its reason");
     uploads(clip);
     own_canvas(clip);
+    ticks(clip, clip.substr(0, clip.find_last_of("/\\") + 1) + "recording.webm");
     upright(clip);
     changing_size(clip.substr(0, clip.find_last_of("/\\") + 1) + "resized.h264");
     // Two 3 s browser recordings beside it: no frame count and no frame rate, and in the second no length either. Their

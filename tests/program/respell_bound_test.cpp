@@ -51,7 +51,7 @@ struct TestRuntime final : Runtime {
     bool copy_to_slot(int, const std::vector<int32_t>&, std::string&) override { return false; }
     bool solo0 = false;
     bool slot0_solo() const override { return solo0; }
-    void enc_command(const std::string&) override {}
+    Flow enc_command(const std::string&) override { return Flow::next; }
     size_t spill_to_disk(bool, size_t) override { return 0; }
     bool park_idle_engine(std::string&) override { return false; }
     int64_t disk_min_tokens() const override { return 0; }

@@ -695,11 +695,13 @@ public:
     /// For a model that reads video through its own processor instead (reads_video): the video file at `path` sampled
     /// at `fps` frames a second (0: the rate the model's processor names), at most `max_frames`, encoded a two-frame group at a time: `group(rows, n)` takes each
     /// group's `n` rows (false: stop, with the writer's error); `groups`, `grid` and `times` (each group's time in
-    /// seconds, as the model's prompt writes it) describe what was given.
+    /// seconds, as the model's prompt writes it) describe what was given. `tick` is VideoOptions::tick, called while the
+    /// file is decoded and the encoder holds nothing of the card yet. `group` may call images_done and let other sessions
+    /// decode: the next group borrows again.
     virtual Result encode_video(const std::string& path, double fps, int max_frames,
                                 const std::function<bool(const std::vector<float>& rows, int n)>& group, int& groups,
-                                ImageGrid& grid, std::vector<double>& times) {
-        (void) path; (void) fps; (void) max_frames; (void) group; (void) groups; (void) grid; (void) times;
+                                ImageGrid& grid, std::vector<double>& times, const std::function<bool(int64_t)>& tick) {
+        (void) path; (void) fps; (void) max_frames; (void) group; (void) groups; (void) grid; (void) times; (void) tick;
         return {Status::NotImplemented, "this model reads no video"};
     }
     virtual bool reads_video() const { return false; }
@@ -709,6 +711,8 @@ public:
     virtual void images_begin(const std::vector<ImageKvHold>& holds) { (void) holds; }
     /// A request's pictures are encoded: the encoder gives its memory back.
     virtual void images_done() {}
+    /// True for good once images_done could not get back what it had lent to the encoder: no session may read or decode any more.
+    virtual bool images_lost() const { return false; }
     /// The host RAM the image encoder's weights hold now, and giving it back between requests: the next picture reads them
     /// again. 0 for a model that keeps them from its start.
     virtual uint64_t image_weights_held() const { return 0; }

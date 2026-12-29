@@ -569,17 +569,17 @@ Frames are sampled as the model's own processor samples them: 2 a second, 4 to 7
 and `max_frames` (4 to 768). All frames are scaled to one size so the whole video fits `video-max-tokens` (default the model's own
 video budget, 12,288 image tokens for Qwen4-35B-A3B, else 8192), and each pair of frames is read as one picture with its time in the prompt.
 Muse Glimmer reads video as Meta's vLLM port does: 2 frames a second (at most 600), each frame scaled to at most 256 cells of 56 pixels, and each 2 x 2 square of a
-frame pair's patches averaged (the release's video compression ratio of 4), so a pair is at most 256 tokens; `video-max-tokens` does not apply to it. It refuses a clip whose sampled
-frames have more than 1,024 megapixels at their own size (4K from about 65 s, 1080p from about 4 min 20 s). A clip that a phone stored lying down is turned upright as
+frame pair's patches averaged (the release's video compression ratio of 4), so a pair is at most 256 tokens; `video-max-tokens` does not apply to it. A clip that a phone stored lying down is turned upright as
 the file asks, by quarter turns and mirrored where it says so, and so is a JPEG with an orientation tag. Audio is not read.
 
 Decoding uses FFmpeg 6, 7, 8 or 9 from the machine; `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -WithVideo` adds it ([platforms](platforms.md#ffmpeg-for-video)). At start the server prints
-`video  on, FFmpeg 8 (...)`, or `video  off` with the reason, and then a video is refused with that reason. A video may be 1 GiB, in a container that holds the whole video (MP4/MOV,
-Matroska/WebM, AVI, MPEG-PS/TS, Ogg, FLV, WMV, MXF, raw H.264/HEVC/AV1 and similar); playlists, manifests and scripts are refused.
+`video  on, FFmpeg 8 (...)`, or `video  off` with the reason, and then a video is refused with that reason. A video may be 1 GiB (about 3 minutes of 4K at 50 Mbit/s) and
+10 minutes long, with at most 100,000 frames of 64 megapixels each, in a container that holds the whole video (MP4/MOV, Matroska/WebM, AVI, MPEG-PS/TS, Ogg, FLV, WMV, MXF, raw H.264/HEVC/AV1 and similar); playlists, manifests and scripts are refused.
 
 On the N1X a clip of 60 seconds (1920x1080, 24 frames a second) took 11,977 tokens and about 6 s to the first word with Qwen4-35B-A3B, and 15,778 tokens
 and about 49 s with Muse Glimmer 1.5, 28.5 s of it before the prompt is read (mean of three clips: 28.8, 28.3, 28.3 s). A second question about it began after 0.4 and 0.6 s. The free RAM of Windows went down by up to 2.0 and 2.6 GiB
-meanwhile; with Muse, 1.6 GiB of it are the image encoder's weights ([when they leave RAM](#vision---vision)).
+meanwhile; with Muse, 1.6 GiB of it are the image encoder's weights ([when they leave RAM](#vision---vision)). Longer clips on Muse, one run each: 5 minutes of 1080p took 78,179 tokens and 241 s to the first word (137 s before the prompt is read) and up to 4.4 GiB of RAM;
+10 minutes of 4K (HEVC, 10 bit, 60 frames a second, 6.8 Mbit/s) took as many tokens and 449 s beside a running reply, 133 s of it decoding.
 
 Qwen3.8-Flash-Next's frames decode on the encoder's GPU with NVDEC (H.264, HEVC, AV1, VP9 and the older codecs FFmpeg's NVDEC takes); a stream NVDEC
 refuses decodes on the CPU, with the same pixels. Qwen3.8-27B's frames always decode on the CPU. With `dynamic` the expert cache lends NVDEC the memory for the decode when no

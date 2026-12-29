@@ -147,11 +147,16 @@ struct ReadTurns {
     Duration over{};       ///< what the turns took past their share
     bool inside = false;   ///< a turn ran inside this chunk
 
+    Duration budget(std::chrono::time_point<Clock> now) const { return (now - since) / share - over; }
+    /// Whether `take` would run a window now.
+    bool due(std::chrono::time_point<Clock> now) const { return now - since >= every && budget(now) > Duration::zero(); }
+    /// A share the windows have not had yet, from work of the same kind that ended before this began.
+    void owe(Duration windows) { if (windows > Duration::zero()) since -= windows * share; }
+
     template <class Ready, class Next, class Stalled = NeverStalled>
     Turn take(bool idle, Ready ready, Next next, Stalled stalled = {}) {
         const auto start = Clock::now();
-        const Duration budget = (start - since) / share - over;
-        if (!idle && (start - since < every || budget <= Duration::zero())) return Turn::None;
+        if (!idle && !due(start)) return Turn::None;
         if (!ready()) return Turn::None;
         inside = true;
         if (idle) {   // the read waits for the SSD: a window costs it nothing
@@ -159,7 +164,7 @@ struct ReadTurns {
             since += Clock::now() - start;
             return Turn::Ran;
         }
-        return windows(start, budget, ready, next, stalled) ? Turn::Ran : Turn::Failed;
+        return windows(start, budget(start), ready, next, stalled) ? Turn::Ran : Turn::Failed;
     }
     /// False when a window failed.
     template <class Ready, class Next, class Stalled = NeverStalled>

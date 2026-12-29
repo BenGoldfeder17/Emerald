@@ -168,11 +168,12 @@ public:
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
     void images_done() override;
+    bool images_lost() const override { return images_lost_; }
     uint64_t image_weights_held() const override { return m_.encoder().held_bytes(); }
     void image_weights_release() override { m_.encoder().release_weights(); }
     model::Result encode_video(const std::string& path, double fps, int max_frames,
                                const std::function<bool(const std::vector<float>& rows, int n)>& group, int& groups,
-                               model::ImageGrid& grid, std::vector<double>& times) override;
+                               model::ImageGrid& grid, std::vector<double>& times, const std::function<bool(int64_t)>& tick) override;
     bool reads_video() const override { return m_.encoder().staged(); }
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid,
                                      const model::PrefillCallbacks&) override;
@@ -263,6 +264,7 @@ public:
 
 private:
     model::Result lend_encoder();   // session_prompt.cpp: the encoder's room from the prompt path's buffers
+    model::Result prompt_lost() const;
     void clear_graphs();
     static model::Result stale() {
         return {model::Status::Error, "museglimmer: a failed read left the conversation's state unknown: start it over or restore a checkpoint"};
@@ -346,6 +348,7 @@ private:
 
     std::vector<int32_t> hist_;
     bool stale_ = false;
+    bool images_lost_ = false;   // the encoder's room was the prompt path's, and that did not get it back
     // --gpu-wait lazy (core/gpu_wait.hpp): what this session's waits for the GPU have taken, so the host sleeps through
     // most of the next one instead of spinning a core: a decode window's by its rows, a tree window's, the drafter's
     // block (draft_end) and a prompt chunk's. Other modes wait as before.

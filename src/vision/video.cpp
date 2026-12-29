@@ -561,6 +561,7 @@ private:
 }  // namespace
 
 namespace {
+constexpr const char* kStopped = "stopped";
 bool read_video_once(const std::string& path, const VideoOptions& o, Video& out, std::string& err);
 }
 
@@ -632,6 +633,7 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
             const int cw = ff::field<int>(count.frm, ff::kFrameWidth), ch = ff::field<int>(count.frm, ff::kFrameHeight);
             if (frame_over_limit(cw, ch)) return false;
             if (++total > o.max_source_frames) break;
+            if (o.tick && !o.tick(total)) { err = kStopped; return false; }
             if (!rated && seconds <= 0 && too_long(count.span(tb))) return false;
         }
         if (r < 0) return false;
@@ -673,14 +675,11 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
                         : "cpu, " + (rd.nvdec_why.empty() ? std::string("NVDEC refused the stream") : rd.nvdec_why);
             out.canvas = o.canvas ? o.canvas(w, h) : fit_video((int) n, w, h, o);
             if (out.canvas.w == 0) { err = "the video's frames are " + std::to_string(w) + "x" + std::to_string(h) + ", too narrow"; return false; }
-            const auto holds_over = [&](Size s, int64_t limit, const char* verb) {
-                const int64_t px = n * s.w * (int64_t) s.h;
-                if (px <= limit) return false;
-                err = std::string("the video's sampled frames ") + verb + " " + std::to_string((long long) (px >> 20)) +
-                      " megapixels; the limit is " + std::to_string((long long) (limit >> 20));
-                return true;
-            };
-            if (holds_over({w, h}, o.max_decoded_pixels, "decode to") || holds_over(out.canvas, o.max_held_pixels, "would hold")) return false;
+            if (n * out.canvas.w * (int64_t) out.canvas.h > o.max_held_pixels) {
+                err = "the video's sampled frames would hold " + std::to_string((long long) (n * out.canvas.w * (int64_t) out.canvas.h >> 20)) +
+                      " megapixels; the limit is " + std::to_string((long long) (o.max_held_pixels >> 20));
+                return false;
+            }
             out.frames.assign((size_t) n * out.canvas.w * out.canvas.h * 3, 0);
             conv.start();
         }
@@ -720,6 +719,7 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
     int64_t i = 0, first = ff::kNoPts;
     int r = 1;
     while (k < (size_t) n && err.empty() && (r = rd.next(err)) == 1) {
+        if (o.tick && !o.tick(i + 1)) { err = kStopped; break; }
         const int64_t pts = ff::field<int64_t>(rd.frm, ff::kFramePts);
         if (i == 0) first = pts;
         const double t = first != ff::kNoPts && pts != ff::kNoPts ? ((double) pts - (double) first) * tick : (double) i / fps;

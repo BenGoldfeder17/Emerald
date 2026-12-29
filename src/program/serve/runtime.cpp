@@ -334,7 +334,7 @@ void Runtime::clear_conversation_cache() {
 uint64_t Runtime::release_unused() {
     uint64_t n = basalt::core::CheckpointBytes::allocator_type::release_free(1);
     basalt::model::ModelSession& s = slot_session(0);
-    if (const uint64_t held = s.image_weights_held(); held > 0) {
+    if (const uint64_t held = encoding ? 0 : s.image_weights_held(); held > 0) {
         s.image_weights_release();
         n += held;
     }

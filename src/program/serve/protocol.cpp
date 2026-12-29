@@ -493,6 +493,7 @@ int Runtime::init_protocol() {
                 continue;
             }
             if (l == "STOP") { stop_req.store(true); continue; }
+            if (l.rfind("ENC", 0) == 0) stop_req.store(false);   // an older STOP is not this command's, one behind it is
             if (l == "TRACE") {   // a flight-recorder dump on request: the recorder's ticket is taken here (its
                 // calls are thread-safe), the one answer line comes from the command thread; a TRACE while one
                 // is outstanding is dropped (the server sends one at a time).  The reader writes nothing.

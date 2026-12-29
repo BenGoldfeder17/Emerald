@@ -235,6 +235,7 @@ public:
     /// How long the image encoder's weights stay in RAM after the last picture.
     static constexpr double kImageWeightsIdle = 600;
     std::optional<Clock::time_point> last_picture;
+    bool encoding = false;   ///< an ENC, ENCM or ENCV command runs: its next picture needs those weights
     /// `CACHE CLEAR`, between requests and windows: the parked conversations leave RAM and the disk tier's conversations
     /// are deleted, none written on the way. What a request holds (its slot, its checkpoints, a conversation it took from
     /// the cache) is not touched, and a conversation dropped here is read again by the turn that would have resumed it.
@@ -258,7 +259,7 @@ public:
     /// Whether some other slot can take slot `b`'s cells below `positions` at little cost (ModelSession::copies_shared_starts).
     virtual bool checkpoint_copies(int, int64_t) const { return false; }
     virtual bool slot0_solo() const = 0;   // slot 0 of the batch windows is the solo session
-    virtual void enc_command(const std::string& cmd) = 0;
+    virtual Flow enc_command(const std::string& cmd) = 0;
     virtual size_t spill_to_disk(bool at_exit, size_t limit) = 0;
     virtual bool park_idle_engine(std::string& e) = 0;
     /// Seconds until the next conversation becomes parkable - one still inside the `kParkAfterBusy` grace - or <0
@@ -418,8 +419,8 @@ public:
     void check_room(size_t bytes);
     /// Between requests: a block or two made ahead, so that the next checkpoints do not wait for them.
     void grow_checks_ahead();
-    /// The checkpoint blocks that no checkpoint uses, all but one, and the image encoder's weights go back to the OS;
-    /// their bytes. Both come back when they are needed.
+    /// The checkpoint blocks that no checkpoint uses, all but one, and, unless pictures are being encoded, the image
+    /// encoder's weights go back to the OS; their bytes. Both come back when they are needed.
     uint64_t release_unused();
     /// The checkpoints inside a message a conversation keeps (conv_cache::inside_places), and one more place each for the
     /// late-edit checkpoint and for the start that waiting prompts share (shared_prompt_cuts): it must outlast the tail

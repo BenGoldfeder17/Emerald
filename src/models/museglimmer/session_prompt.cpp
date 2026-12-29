@@ -4,7 +4,14 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/vision/video.hpp"
 
+#include <chrono>
+#include <thread>
+
 namespace basalt::models::museglimmer {
+
+namespace {
+constexpr auto kUnparkWait = std::chrono::seconds(5);
+}
 
 // A prompt read in pieces of the canonical grid (each ends at the next multiple of kChunk of the absolute position): a
 // chunk of which the whole prompt reaches past the first decode window of rows runs the prompt path, one it ends within
@@ -99,16 +106,18 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
 
 // ---- [vision] pictures (vision/encoder.hpp): each <|patch|> run's rows are the projector's, read in place of the tokens'
 // embeddings after their norm, at plain sequential positions and under the causal mask, as a prompt's chunks are.
+// The encoder's buffers go back and are borrowed anew as often as other sessions decode between two pictures (images_done): what
+// the lender does is decided when it is asked.
 model::Result Session::lend_encoder() {
+    if (images_lost_) return prompt_lost();
     vision::ImageEncoder& enc = m_.encoder();
     if (!enc.staged()) return {model::Status::NotImplemented, "museglimmer: started without --vision"};
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the session stream failed"};
     // ENC runs between calls, each of which syncs its stream: nothing reads the prompt path's buffers until they come back
     Shared* sh = sh_.get();
-    const uint64_t spare = m_.card_spare();
-    const bool drop_graphs = m_.kv_host_vmm() && m_.kv_alias_prompt() && alone();
-    enc.set_lender({[this, sh, spare, drop_graphs](uint64_t want, std::string& e) {
-                        if (drop_graphs) clear_graphs();
+    enc.set_lender({[this, sh](uint64_t want, std::string& e) {
+                        const uint64_t spare = m_.card_spare();
+                        if (m_.kv_host_vmm() && m_.kv_alias_prompt() && alone()) clear_graphs();
                         sh->prompt.park();
                         size_t free_b = 0, total_b = 0;
                         core::gpu_mem_info(&free_b, &total_b);
@@ -120,15 +129,24 @@ model::Result Session::lend_encoder() {
                             std::to_string((unsigned long long) (free_b >> 20)) + " MiB free with the prompt path's buffers lent)";
                         return false;
                     },
-                    [sh] {
+                    [this, sh] {
+                        // the card had their room a moment ago; what another program took meanwhile may come back
                         std::string e;
-                        if (!sh->prompt.unpark(e)) {   // no prompt may run without them: the card is out of memory it just had
-                            basalt::log::error("basalt museglimmer",
-                                               "the prompt path's buffers lent to the image encoder cannot come back: %s", e.c_str());
-                            std::abort();
+                        for (const auto until = std::chrono::steady_clock::now() + kUnparkWait; !sh->prompt.unpark(e);) {
+                            if (std::chrono::steady_clock::now() >= until) {
+                                images_lost_ = true;   // no prompt and no window may run without them
+                                basalt::log::error("basalt museglimmer",
+                                                   "the prompt path's buffers lent to the image encoder cannot come back: %s", e.c_str());
+                                return;
+                            }
+                            std::this_thread::sleep_for(std::chrono::milliseconds(100));
                         }
                     }});
     return {};
+}
+
+model::Result Session::prompt_lost() const {
+    return {model::Status::Error, "museglimmer: the prompt path's buffers did not come back from the image encoder"};
 }
 
 model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows, model::ImageGrid& grid) {
@@ -143,7 +161,7 @@ model::Result Session::encode_image(const uint8_t* data, size_t bytes, std::vect
 // to the video plan as it is decoded, each pair encoded as one group; a group's time is its first frame's.
 model::Result Session::encode_video(const std::string& path, double fps, int max_frames,
                                     const std::function<bool(const std::vector<float>& rows, int n)>& group, int& groups,
-                                    model::ImageGrid& grid, std::vector<double>& times) {
+                                    model::ImageGrid& grid, std::vector<double>& times, const std::function<bool(int64_t)>& tick) {
     if (model::Result r = lend_encoder(); !r.ok()) return r;
     vision::ImageEncoder& enc = m_.encoder();
     const vision::Geometry& vg = enc.geometry();
@@ -161,7 +179,7 @@ model::Result Session::encode_video(const std::string& path, double fps, int max
         return basalt::vision::Image{r.w, r.h, std::move(r.px)};
     };
     vo.max_held_pixels = 1ll << 30;   // twice what 600 frames of the plan's largest size hold
-    vo.max_decoded_pixels = 1ll << 30;   // no other session runs while a video is encoded: until one can, a longer clip is refused
+    vo.tick = tick;
     basalt::vision::Video v;
     std::string err;
     if (!basalt::vision::read_video(path, vo, v, err)) return {model::Status::Error, "museglimmer: " + err};
@@ -185,6 +203,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     if (pos + n_rows > m_.context()) return {model::Status::Refused, "museglimmer: the prompt runs past the context"};
     if (model::Result b = kv_back(pos + n_rows); !b.ok()) return b;
     m_.encoder().release();   // the prompt path's buffers back, should a request read rows without images_done
+    if (images_lost_) return prompt_lost();
     hist_.resize((size_t) std::min<int64_t>(pos, (int64_t) hist_.size()));
     stale_ = true;   // until the rows are in
     draft_reset(pos + n_rows);   // pictures have no draft projection, even when replacing text

@@ -249,6 +249,10 @@ int adapter_generate(basalt::model::ModelSession* sess, const std::vector<int64_
                      std::chrono::duration<double, std::milli>(Clock::now() - te).count());
     }
     if (!images.empty()) sess->images_done();
+    if (sess->images_lost()) {   // (the model said why)
+        basalt::log::error("basalt generate", "the memory lent to the image encoder did not come back");
+        return 1;
+    }
     int32_t next = -1;
     int64_t pos = 0;
     AdapterTimes tm;
