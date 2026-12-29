@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from serve.config import checked_sampling  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
+from serve.engine.think_cap import ThinkCap  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.service_think import phase_sampling  # noqa: E402
@@ -165,6 +166,74 @@ class ThinkingTemperatureKeys(unittest.TestCase):
                     self.assertEqual([k for k in line if k.startswith("think_")], [], line)
                     self.assertEqual([k for k in line if k.startswith("temperature=")],
                                      [temperature] if temperature else [], line)
+
+    def test_no_word_of_an_answer_has_the_thinkings_temperature(self):
+        # every model's own form of a reply, over windows of every size, with and without a limit on the thinking
+        from serve.models import mistral5 as m5, museglimmer as mg
+        from serve.models.nemotronh import NemotronH
+        from serve.models.qwen4 import Qwen4
+
+        class Plain:
+            source = ""
+
+            def render(self, messages, **kwargs):
+                return "prompt"
+
+        def tokens(*tags):
+            return type("Tok", (ByteTokenizer,), {"SPECIALS": [*ByteTokenizer.SPECIALS, *tags]})()
+        think, bare = tokens("</s>", "<think>", "</think>", "<tool_call>", "</tool_call>"), tokens("</s>")
+        muse, mistral = tokens(*mg.OWN_TOKENS), tokens(m5.EOS, m5.THINK, m5.THINK_END, "[TOOL_CALLS]", "[ARGS]")
+
+        class Engine:
+            max_context, caps_thinking, ends_with_thinking = 8192, True, True
+
+            def __init__(self, tok, whole, window):
+                self.tok, self.whole, self.window, self.drawn = tok, whole, window, []
+
+            def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None):
+                cap = sampling.get("_think_cap") or ThinkCap()
+                rest = self.tok.encode(self.whole[len(self.tok.decode(ids)) - len("prompt"):], parse_special=True)[:max_new]
+                for at in range(0, len(rest), self.window):
+                    for t in rest[at:at + self.window]:
+                        cap.note(t)
+                        self.drawn.append(sampling["temperature"])
+                        yield t
+                        if cap.reached:
+                            return
+                    if stop_soon is not None and stop_soon.is_set():
+                        return
+        answer, replies = "The answer is 42.", []
+        for thought in ("plan ", "x `rm`", "it's fine", ""):
+            replies += [(Qwen4(), think, thought + "\n</think>\n\n", "<|im_end|>", True),
+                        (NemotronH(), think, thought + "</think>", "<|im_end|>", True),
+                        (NemotronH(), bare, thought + "</think>", "<|im_end|>", True),       # the tag in ordinary tokens
+                        (mg.MuseGlimmer(), muse, f" to=self{mg.MESSAGE}{thought}{mg.EOM}", mg.EOT, True),
+                        (m5.Mistral5(), mistral, m5.THINK + thought + m5.THINK_END, m5.EOS, True)]
+        replies += [(mg.MuseGlimmer(), muse, "", mg.EOT, False),                             # no thinking, though it may
+                    (m5.Mistral5(), mistral, "", m5.EOS, False),
+                    (m5.Mistral5(), mistral, "\n" + m5.THINK + "plan" + m5.THINK_END, m5.EOS, True),
+                    (NemotronH(), bare, 'say "</think>" and go on</think>', "<|im_end|>", None)]      # a tag it only quotes
+        limits = ({}, {"reasoning_budget_tokens": 200}, {"reasoning_budget_tokens": -1})
+        for dialect, tok, before, end, thinks in replies:
+            whole = before + ("" if not isinstance(dialect, mg.MuseGlimmer) else
+                              (mg.START + mg.ROLE if thinks else "") + f" to=user{mg.MESSAGE}") + answer + end
+            for window in (1, 7, 16, 64):
+                for limit in (*limits, *({"reasoning_budget_tokens": len(before) - k} for k in range(1, 8) if tok is bare and thinks)):  # and inside the tag
+                    with self.subTest(dialect=dialect.name, before=before, window=window, limit=limit):
+                        engine = Engine(tok, whole, window)
+                        svc = Service(engine, tok, Plain(), dialect=dialect)
+                        events = list(svc.run(tok.encode("prompt"), True, None, 2000, {
+                            "temperature": 0.2, "thinking_temperature": 0.9, **limit}, threading.Event()))
+                        said = {kind: "".join(e.text or "" for k, e in events if k == "event" and e.kind == kind)
+                                for kind in ("reasoning", "content")}
+                        self.assertEqual((said["content"].strip(), events[-1][1]["finish"]), (answer, "stop"))
+                        last = len(tok.encode(answer + end, parse_special=True))
+                        # a reply that does not think shows it with its first word: that one was drawn already
+                        shown = int(thinks is False and isinstance(dialect, m5.Mistral5))
+                        self.assertEqual(engine.drawn[-last + shown:], [0.2] * (last - shown))
+                        if thinks:
+                            thought = len(tok.encode(before.rstrip("\n"), parse_special=True))
+                            self.assertEqual(engine.drawn[:thought], [0.9] * thought)
 
     def test_request_and_default_temperature_get_closing_ids(self):
         for defaults, request, expected in (

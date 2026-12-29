@@ -256,6 +256,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     pass_hit_cap = False
                     for ev in opening:
                         yield "event", ev
+                    answer_next = False                 # the last pass ended with the thinking: this one is the answer's
+                    begun = ()                          # the last pass ended inside a close spelled in several tokens: its start
                     while True:
                         # answer now stops the engine at its own pace: the tokens it still writes are kept, so the
                         # next pass extends exactly what it holds and reads only the close
@@ -272,14 +274,21 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             budget = self.answer_budget(budget_req, max_new, budget)
                             budget_ready = True
                         cap = max_new - n
-                        may_think = parser.state == "reasoning" or (
-                            thinking and parser.state == "between" and not thinking_n and not answered)
+                        may_think = not answer_next and (parser.state == "reasoning" or (
+                            thinking and parser.state == "between" and not thinking_n and not answered))
+                        pass_sampling, phase_thinking = phase_sampling(sampling, thinking, may_think or (
+                            not answer_next and unopened(parser) and not thinking_n and not answered))
+                        phase_stopped = answer_next = False
+                        ends_here = phase_thinking and getattr(self.engine, "ends_with_thinking", False)
                         # An engine that takes the limit itself (think_cap=) ends the pass on the limit's token whatever the
                         # window, also in a pass whose limit follows from the engine's count, and only while the thinking is
-                        # open: the pass keeps the whole cap.
-                        tcap = self._pass_think_cap(parser, may_think) if thinking and (budget or not budget_ready) else None
-                        if tcap is not None and budget_ready:
-                            tcap.left = max(1, budget - thought)
+                        # open: the pass keeps the whole cap. A pass at the thinking's own temperature ends with the thinking.
+                        tcap = self._pass_think_cap(parser, may_think, ends_here) \
+                            if thinking and (budget or not budget_ready or ends_here) else None
+                        if tcap is not None:
+                            tcap.tail.extend(begun)
+                            if budget_ready:
+                                self._limit_thinking(tcap, budget, thought)
                         capped = tcap is None and bool(budget) and may_think and budget - thought < cap
                         if capped:
                             cap = max(1, budget - thought)
@@ -287,9 +296,6 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             more = {**more, "pin_session": True}
                         if takes_stamps:
                             more = {**more, "stamps": stamps}
-                        pass_sampling, phase_thinking = phase_sampling(
-                            sampling, thinking, may_think or (unopened(parser) and not thinking_n and not answered))
-                        phase_stopped = False
                         if tcap is not None:
                             pass_sampling = {**(pass_sampling or {}), THINK_CAP_KEY: tcap}
                         if isinstance(ids, PromptText) and ids.clip and not isinstance(prompt, PromptText):
@@ -337,8 +343,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     # the pass the engine settled ends on the budget only if the budget is past its cap;
                                     # a block dialect is still "between" before its thinking block opens (same rule as may_think)
                                     capped = tcap is None and bool(budget) and may_think and budget - thought >= cap
-                                    if tcap is not None and budget:     # the engine waits for it at this first item
-                                        tcap.left = max(1, budget - thought)
+                                    if tcap is not None:                # the engine waits for it at this first item
+                                        self._limit_thinking(tcap, budget, thought)
                                 if t is None:               # a progress line or a heartbeat, neither an answer
                                     if isinstance(ids, PromptText) and ids.n is not None and st.get("prompt_tokens") != ids.n:
                                         with self.status_lock:  # the engine has counted the prompt
@@ -482,6 +488,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     finish = "stop"         # no second call after a forced one
                                     break
                                 if (phase_thinking and not phase_stopped and parser.state != "reasoning"
+                                        and not (tcap is not None and tcap.ended and not tcap.missed)
                                         and not (unopened(parser) and not thinking_n and not answered)
                                         and not parser.buf and not detok.pending()):
                                     if soft is not None:
@@ -583,7 +590,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     st["prompt_ms"] = prompt_ms0
                         at_limit = tcap.reached if tcap is not None else capped and n - n_pass0 >= pass_cap
                         if drained and at_limit and not wrap and room_left >= 1 and not cancel.is_set():
-                            if parser.state == "reasoning" and thought >= budget and whole():
+                            if tcap is not None and tcap.ended:
+                                # the thinking is over, and the answer has its own temperature: also while the parser holds
+                                # the tag until the next character says whether the thinking only quoted it
+                                resumed, answer_next = True, bool(parser.buf) or parser.state in UNOPENED
+                            elif parser.state == "reasoning" and thought >= budget and whole():
                                 wrap = True             # the budget's last token: close the thinking
                             else:                       # a split tag or character, or the thinking ended on it
                                 resumed = True
@@ -740,6 +751,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         # the engine takes no turn checkpoint inside the reply this prompt now carries
                         reply_at = base_len if reply_at is None else reply_at
                         sampling = {**(sampling or {}), REPLY_KEY: reply_at}
+                        # a pass for the thinking alone has to see the close's end, also when it began in the last one
+                        begun = tcap.begun() if (resumed and tcap is not None and tcap.alone and not tcap.ended
+                                                 and parser.state == "reasoning") else ()
                         sampling.pop(LOOKUP_TOK, None)
                         # The next pass's prompt is ids: it keeps the second lookup source, which the engine tokenizes and
                         # indexes for it. Not inside a call Qwen4 writes while it thinks: the thinking cannot be closed

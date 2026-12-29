@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
-from serve.engine.think_cap import ThinkCap
+from serve.engine.think_cap import NO_LIMIT, ThinkCap
 from serve.prompt import CTX_SLACK, overflow_error
 
 
@@ -10,8 +10,9 @@ def phase_sampling(sampling, thinking: bool, in_thinking: bool):
     """A pass's sampling and whether it runs at the thinking temperature. A request may run its thinking block at
     `thinking_temperature` and its answer at `temperature`. A pass that starts inside the block is sent with the
     thinking temperature as its `temperature`; the closing tag ends the pass, so the next one starts in the answer
-    phase and takes the answer's. The engine is never given the phase keys: Qwen4 keeps one thinking phase for all
-    the requests of a window, so one request's `think_temp` drew its neighbours at that temperature too."""
+    phase and takes the answer's (a request that names one temperature for both runs as any other). The engine is
+    never given the phase keys: Qwen4 keeps one thinking phase for all the requests of a window, so one request's
+    `think_temp` drew its neighbours at that temperature too."""
     pass_sampling = sampling
     if sampling and ("thinking_temperature" in sampling or "think_close" in sampling):
         pass_sampling = {k: v for k, v in sampling.items()
@@ -21,7 +22,7 @@ def phase_sampling(sampling, thinking: bool, in_thinking: bool):
     phase_thinking = numeric and float(think_t) >= 0 and thinking and in_thinking
     if phase_thinking:
         pass_sampling = {**pass_sampling, "temperature": float(think_t)}
-    return pass_sampling, phase_thinking
+    return pass_sampling, phase_thinking and float(think_t) != (sampling.get("temperature") or 0)
 
 
 class ThinkWatch:
@@ -65,10 +66,12 @@ class ThinkWatch:
 class ServiceThink:
     """Service's thinking control inside a run: what a pass settles and how the thinking is closed."""
 
-    def _pass_think_cap(self, parser, may_think: bool) -> ThinkCap | None:
+    def _pass_think_cap(self, parser, may_think: bool, alone: bool = False) -> ThinkCap | None:
         """The limit a pass hands the engine, whose number the run fills in once it is settled; None when the engine takes
         none, or when no thinking can come. A model that opens its thinking itself is counted from there; one whose
-        opening is not known is counted from the pass's start, so a pass may end early and go on."""
+        opening is not known is counted from the pass's start, so a pass may end early and go on. `alone`: a pass for the
+        thinking alone, which ends where the thinking ends: the answer is drawn at its own temperature from its first
+        token."""
         if not getattr(self.engine, "caps_thinking", False):
             return None
         opening = self.dialect.thinking_open
@@ -79,7 +82,15 @@ class ServiceThink:
         spellings = [self.tok.encode(end, parse_special=special) for special in ((True,) if end in self.dialect.marked_controls else (True, False))]
         return ThinkCap(spellings[:1] if spellings[0] == spellings[-1] else spellings,
                         self.tok.encode(opening, parse_special=True) if opening else (),
-                        inside=parser.state == "reasoning" or not opening)
+                        inside=not opening or may_think and parser.state == "reasoning", alone=alone)
+
+    @staticmethod
+    def _limit_thinking(tcap: ThinkCap, budget, thought: int) -> None:
+        """The settled limit: what the thinking may still write."""
+        if budget:
+            tcap.left = max(1, budget - thought)
+        elif tcap.alone:
+            tcap.left = NO_LIMIT
 
     def _settle_text_cap(self, ids, thinking, max_new, cap, n_pass0, budget, budget_ready, budget_asked):
         """The engine settles a text prompt's output cap before its first token. It answers with the cap of this pass:

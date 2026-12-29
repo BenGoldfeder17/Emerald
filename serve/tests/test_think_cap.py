@@ -32,6 +32,7 @@ THOUGHT = "Weighing each option in turn, once more. "
 FAKE = r'''import queue, sys, threading, time
 root, slots, window, thought, log = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), open(sys.argv[5], "a")
 part, muse = int(sys.argv[6]), sys.argv[7] == "muse"   # part: a run alone ends after so many tokens, as on STOP
+knows = sys.argv[8]    # what INFO says of think_cap=
 sys.path.insert(0, root)
 from serve.engine.think_cap import ThinkCap
 from serve.models.museglimmer import EOM, EOT, MESSAGE, OWN_TOKENS, ROLE, START
@@ -66,7 +67,7 @@ def reader():
             lines.put(l)
     lines.put("QUIT")
 threading.Thread(target=reader, daemon=True).start()
-say("INFO text_prompt=1 think_cap=1" + (f" batch_slots={slots} slot_cache=1" if slots else ""))
+say(f"INFO text_prompt=1 think_cap={knows}" + (f" batch_slots={slots} slot_cache=1" if slots else ""))
 say("READY 4096 stop")
 THOUGHT = ("Weighing each option in turn, once more. " * (thought // 41 + 1))[:thought]
 def rest(ids):
@@ -92,7 +93,8 @@ class Run:
         self.left, self.max_new, self.n, self.stopped = rest(self.prompt), max_new, 0, False
         spec = next((w[10:] for w in f if w.startswith("think_cap=")), "")
         self.cap = ThinkCap.parse(spec) if spec else ThinkCap()
-        log.write(f"run {spec or '-'} {max_new}\n"); log.flush()
+        heat = next((w[12:] for w in f if w.startswith("temperature=")), "0")
+        log.write(f"run {spec or '-'} {max_new} {heat} {len(self.prompt)}\n"); log.flush()
     def window(self, rows):
         """(tokens, finish or None): a whole window is decoded, and what the reply may not hold is dropped."""
         out = []
@@ -224,7 +226,7 @@ class Rule(unittest.TestCase):
 class EngineKeepsTheLimit(unittest.TestCase):
     TEXT = ("one", "two", "three", "four")
 
-    def service(self, slots, window, thought=3000, part=0, muse=False):
+    def service(self, slots, window, thought=3000, part=0, muse=False, knows=1):
         d = tempfile.TemporaryDirectory(prefix="think-cap-")
         self.addCleanup(d.cleanup)
         script, self.log = Path(d.name) / "engine.py", Path(d.name) / "runs.txt"
@@ -233,7 +235,7 @@ class EngineKeepsTheLimit(unittest.TestCase):
 
         def popen(cmd, **kw):       # the engine's command line starts the script instead
             return real([sys.executable, str(script), str(ROOT), str(slots), str(window), str(thought), str(self.log), str(part),
-                         "muse" if muse else "-"], **kw)
+                         "muse" if muse else "-", str(knows)], **kw)
         with mock.patch.object(lifeline, "popen", popen):
             engine = ProcessEngine("basalt", [])
         self.addCleanup(engine.close)
@@ -420,6 +422,95 @@ class EngineKeepsTheLimit(unittest.TestCase):
                     self.ask(svc, "x" * CTX)
                 self.assertEqual(self.ask(svc)[2]["finish"], "stop")
                 svc.engine.close()
+
+
+class TheAnswersOwnTemperature(unittest.TestCase):
+    """`thinking_temperature`: the engine that knows how (INFO think_cap=2) ends the thinking's run on the close itself."""
+    service, ask, runs = EngineKeepsTheLimit.service, EngineKeepsTheLimit.ask, EngineKeepsTheLimit.runs
+    TEXT, HOT = EngineKeepsTheLimit.TEXT, {"thinking_temperature": 0.9, "temperature": 0.2}
+    UNLIMITED = {"reasoning_budget_tokens": -1}
+
+    def test_the_answer_begins_a_run_of_its_own(self):
+        for limit, clip in (({}, True), (self.UNLIMITED, True), (self.UNLIMITED, False)):
+            for slots in (0, 4):
+                for window in (7, 64):
+                    with self.subTest(limit=limit, clip=clip, slots=slots, window=window):
+                        svc = self.service(slots, window, thought=560, knows=2)
+                        thought, answer, done = self.ask(svc, clip=clip, sampling={**self.HOT, **limit})
+                        self.assertEqual((len(thought.rstrip("\n")), answer, done["finish"]), (560, "Thought 560." * 8, "stop"))
+                        first, second = self.runs()
+                        self.assertEqual((first[0].split(":")[1], first[2]), ("1e", "0.9"))
+                        if limit:
+                            self.assertEqual(first[0].split(":")[0], "2147483647", "the largest the engine reads")
+                        self.assertEqual((second[0], second[2]), ("-", "0.2"))
+                        closed = len(svc.tok.encode("</think>", parse_special=True))
+                        self.assertEqual(int(second[3]) - int(first[3]), 560 + closed, "the answer's run begins right behind the close")
+                        self.assertNotIn("reasoning_wrap_up", done)
+                        svc.engine.close()
+
+    def test_a_limit_still_ends_the_thinking(self):
+        for slots in (0, 4):
+            with self.subTest(slots=slots):
+                svc = self.service(slots, 64, knows=2)
+                thought, answer, done = self.ask(svc, sampling={**self.HOT, "reasoning_budget_tokens": 77})
+                self.assertEqual(len(thought.split("\n\nI have thought")[0]), 77)
+                self.assertEqual((done["finish"], done["reasoning_wrap_up"]), ("stop", "budget"))
+                self.assertEqual([r[2] for r in self.runs()], ["0.9", "0.2"])
+                svc.engine.close()
+
+    def test_an_engine_that_does_not_name_it_is_not_sent_it(self):
+        for limit in ({}, self.UNLIMITED):
+            with self.subTest(limit=limit):
+                svc = self.service(4, 64, thought=560, knows=1)
+                self.assertEqual(self.ask(svc, sampling={**self.HOT, **limit})[1], "Thought 560." * 8)
+                self.assertFalse([r for r in self.runs() if "e" in r[0]])
+                self.assertEqual(self.runs()[0][0] == "-", bool(limit))
+                svc.engine.close()
+
+    def test_other_requests_lines_stay_as_they_were(self):
+        for sampling in ({}, {"temperature": 0.7}, self.UNLIMITED, {"thinking_temperature": 0.7, "temperature": 0.7},
+                         {"thinking_temperature": 0}):
+            sent = []
+            for knows in (1, 2):
+                svc = self.service(4, 64, thought=560, knows=knows)
+                self.ask(svc, sampling=sampling)
+                sent.append(self.runs())
+                svc.engine.close()
+            with self.subTest(sampling=sampling):
+                self.assertEqual(sent[0], sent[1])
+                self.assertEqual(len(sent[1]), 1)
+
+    def test_two_settings_at_once(self):
+        svc = self.service(4, 64, thought=560, knows=2)
+        want = (THOUGHT * 20)[:560]
+        for _ in range(4):
+            out = {}
+            asked = {q: {} if i % 2 else {**self.HOT, "temperature": round(0.1 + i / 10, 1)} for i, q in enumerate(self.TEXT)}
+            threads = [threading.Thread(target=lambda q=q, s=s: out.update({q: self.ask(svc, q, sampling=s)[:2]})) for q, s in asked.items()]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(60)
+            self.assertEqual({q: (a.rstrip("\n"), b) for q, (a, b) in out.items()}, {q: (want, "Thought 560." * 8) for q in self.TEXT})
+        # a run at the thinking's temperature is one that ends with the thinking, and no other is
+        for spec, _, heat, _ in self.runs():
+            self.assertEqual("e:" in spec, heat == "0.9", (spec, heat))
+
+    def test_a_run_moved_inside_the_close(self):
+        for part in (561, 564, 568, 569):
+            with self.subTest(part=part):
+                svc = self.service(4, 64, thought=560, part=part, knows=2)
+                thought, answer, done = self.ask(svc, sampling=self.HOT)
+                self.assertEqual((len(thought.rstrip("\n")), answer, done["finish"]), (560, "Thought 560." * 8, "stop"))
+                svc.engine.close()
+
+    def test_muse(self):
+        for limit in ({}, self.UNLIMITED):
+            svc = self.service(4, 16, thought=400, muse=True, knows=2)
+            thought, answer, done = self.ask(svc, sampling={**self.HOT, **limit})
+            self.assertEqual((thought, answer, done["finish"]), ((THOUGHT * 20)[:400], "its own answer", "stop"))
+            self.assertEqual([r[2] for r in self.runs()], ["0.9", "0.2"])
+            svc.engine.close()
 
 
 class TheModelOpensItsThinking(unittest.TestCase):
