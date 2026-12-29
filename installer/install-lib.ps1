@@ -415,7 +415,10 @@ function Get-LeftSetting($Item, [string]$Key) {
 }
 function Get-IdleSeconds($Raw) {      # "idle-unload" as a file has it; 0: never
     $s = 0.0
-    if ($Raw -ne $null -and $Raw -isnot [bool]) { [void][double]::TryParse(([string]$Raw), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$s) }
+    if ($Raw -ne $null -and $Raw -isnot [bool]) {
+        $clean = ([string]$Raw).Trim() -replace '(?<=\d)_(?=\d)', ''
+        [void][double]::TryParse($clean, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$s)
+    }
     return $s
 }
 function Get-IdleMinutes($Raw) {      # the same in minutes, to be shown: a few seconds are not 0, which means never

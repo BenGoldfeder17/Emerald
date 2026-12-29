@@ -469,15 +469,27 @@ function Get-DeskDiveText {
 function Save-TotalsModel([string]$Config) {
     $f = Join-Path $root "basalt_config.totals.json"; $new = "$f.new"
     try {
-        if (-not (Test-Path -LiteralPath $f) -or -not (Test-Path -LiteralPath $Config)) { return }
+        if (-not (Test-Path -LiteralPath $f) -or -not (Test-Path -LiteralPath $Config)) { return $true }
         $m = @((Read-Config $Config)["models"] | Where-Object { -not (Test-AdapterEntry $_) }); $text = [IO.File]::ReadAllText($f)
-        if ($m.Count -ne 1 -or $text -notmatch '"requests"' -or $text -match '"model"\s*:') { return }
+        if ($m.Count -ne 1 -or $text -notmatch '"requests"' -or $text -match '"model"\s*:' -or $text -match '"pack"\s*:') { return $true }
+        $brace = $text.IndexOf("{")
+        if ($brace -lt 0) {
+            Say-Warn "$f does not look like a JSON object; its model name was not updated."
+            return $false
+        }
         $file = { ([string]$args[0]["model"] -split '[\\/]')[-1] }; $named = @(@($m[0]) + @($finalCfg.models | Where-Object { (& $file $_) -ieq (& $file $m[0]) }) | Where-Object { $_["alias"] })
-        if ($named.Count -eq 0) { return }
-        $says = "`r`n  `"model`": $(ConvertTo-JsonString ([string]$named[0]["alias"])),`r`n  `"pack`": $(ConvertTo-JsonString (& $file $m[0])),"
-        [IO.File]::WriteAllText($new, $text.Insert($text.IndexOf("{") + 1, $says))
+        if ($named.Count -eq 0) { return $true }
+        $parts = @()
+        if ($text -notmatch '"model"\s*:') { $parts += "`r`n  `"model`": $(ConvertTo-JsonString ([string]$named[0]["alias"]))," }
+        if ($text -notmatch '"pack"\s*:') { $parts += "`r`n  `"pack`": $(ConvertTo-JsonString (& $file $m[0]))," }
+        if ($parts.Count -eq 0) { return $true }
+        [IO.File]::WriteAllText($new, $text.Insert($brace + 1, ($parts -join "")))
         [IO.File]::Replace($new, $f, [NullString]::Value)      # whole or not at all
-    } catch { } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue } }
+        return $true
+    } catch {
+        Say-Warn "$f could not be updated with its model name: $($_.Exception.GetBaseException().Message)"
+        return $false
+    } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue } }
 }
 function Copy-OldTotals {
     if (-not $tookOld -or $served.Count -eq 0) { return }      # no model yet: a later run takes them
@@ -485,12 +497,18 @@ function Copy-OldTotals {
         Where-Object { $_.Name -match '^basalt_config\.totals(\..+)?\.json$' -and $_.Name -notlike "*.prev.json" -and -not (Test-Path -LiteralPath (Join-Path $root $_.Name)) })
     if ($come.Count -eq 0) { return }
     if ($DryRun) { Say-Dry "copy the counts and prices of `"Pricing and totals`" from $oldFolder"; return }
-    $n = 0
+    $n = 0; $copiedSingle = $false
     foreach ($f in $come) {
-        try { [IO.File]::Copy($f.FullName, (Join-Path $root $f.Name)); $n++ }
+        try {
+            [IO.File]::Copy($f.FullName, (Join-Path $root $f.Name)); $n++
+            if ($f.Name -ieq "basalt_config.totals.json") { $copiedSingle = $true }
+        }
         catch { Say-Warn "$($f.FullName), with counts and prices of Emerald's page, could not be copied: $($_.Exception.GetBaseException().Message) Before you start Emerald, copy it into $root yourself if you want to keep them." }
     }
-    if ($n -gt 0) { Save-TotalsModel (Join-Path $oldFolder "basalt_config.json"); Say-Ok "the counts and prices of `"Pricing and totals`" come from $oldFolder" }
+    if ($n -gt 0) {
+        $ok = if ($copiedSingle) { Save-TotalsModel (Join-Path $oldFolder "basalt_config.json") } else { $true }
+        if ($ok) { Say-Ok "the counts and prices of `"Pricing and totals`" come from $oldFolder" }
+    }
 }
 function Copy-OldDeskDive {
     if (-not $oldToml -or -not $enableDeskDive) { return }

@@ -38,7 +38,7 @@ function chatRender(src, copyLabel = "Copy code") {
 }
 // a word of more than 1,000 Latin characters: with kerning Edge can take the square of its length to lay it out (a run of one letter:
 // 3 seconds at 50,000, minutes at a million), so the bubble or field that holds one is drawn without
-const chatLong = s => String(s || "").split(/[^!-\u024f]+/).some(w => w.length > 1000) ? " nk" : "";
+const chatLong = s => /[!-\u024f]{1001}/.test(String(s || "")) ? " nk" : "";
 // a reply's thinking and its answer: the stream's reasoning_content, else a leading <think> block in the text
 function chatSplit(m) {
   let think = m.reasoning || "", body = m.content || "", closed = true;

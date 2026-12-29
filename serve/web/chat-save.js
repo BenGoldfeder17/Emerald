@@ -12,6 +12,7 @@ function chatLine(s) {
 // a message that ends where it ends: a code block, comment or HTML tag it left open (a reply that was cut off) would take in every
 // turn after it, so it is closed; one the reader gives up on (chatRender) goes into a code block whole
 const CHAT_ENDS = ["-->", "</script>", "</style>", "</pre>", "</textarea>", "?>", "]]>", ">"];
+const CHAT_LEAD = [[/^<!--/, "-->"], [/^<script\b/i, "</script>"], [/^<style\b/i, "</style>"], [/^<pre\b/i, "</pre>"], [/^<textarea\b/i, "</textarea>"], [/^<\?/, "?>"], [/^<!\[CDATA\[/, "]]>"], [/^</, ">"]];
 function chatShut(src) {
   const text = String(src ?? "").replace(/\r\n?/g, "\n").replace(/^\s*\n/, "").trimEnd();
   // what a heading after the text would become a part of, or null
@@ -19,8 +20,12 @@ function chatShut(src) {
   try {
     const last = open(text);
     if (!last) return text;
-    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(last.raw);
-    for (const end of fence ? [fence[1]] : CHAT_ENDS) if (!open(`${text}\n${end}`)) return `${text}\n${end}`;
+    const raw = last.raw || "";
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(raw);
+    const trimmed = raw.trimStart();
+    const hint = fence ? [fence[1]] : CHAT_LEAD.find(([re]) => re.test(trimmed))?.[1];
+    const order = fence ? [fence[1]] : hint ? [hint, ...CHAT_ENDS.filter(e => e !== hint)] : CHAT_ENDS;
+    for (const end of order) if (!open(`${raw}\n${end}`) && !open(`${text}\n${end}`)) return `${text}\n${end}`;
   } catch (_) { /* nested too deeply */ }
   const f = "`".repeat(Math.max(3, chatTicks(text) + 1));
   return `${f}\n${text}\n${f}`;

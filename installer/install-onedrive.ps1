@@ -54,6 +54,8 @@ function Get-LinkTarget([string]$Path) {
         $rest = $Matches[2].TrimStart('\')
         return $(if ($rest) { [IO.Path]::Combine($letter, $rest) } else { $letter })
     }
+    if ($to -like "\\?\UNC\*") { return "\" + $to.Substring(7) }
+    if ($to -match '^\\\\\?\\([A-Za-z]:.*)$') { return $Matches[1] }
     if ($to -like "UNC\*") { return "\" + $to.Substring(3) }
     if ($to -notmatch '^([A-Za-z]:|\\\\)') {      # a symbolic link relative to the folder it is in
         $from = [IO.Path]::GetDirectoryName($clean)
