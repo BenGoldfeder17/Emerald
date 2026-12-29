@@ -169,6 +169,7 @@ class Drawer:
             self.proc = lifeline.popen([python, "-I", "-S", str(_CHILD), library(), str(MEMORY)], stdin=subprocess.PIPE,
                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, cwd=str(_CHILD.parent),
                                        creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))      # no console, so no window
+            self.proc.helper = True                 # no engine, for the server's last word
             if lifeline.WINDOWS:
                 self.job = _limited(self.proc)      # before it gets the file
         except OSError as e:

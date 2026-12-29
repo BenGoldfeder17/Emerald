@@ -204,7 +204,7 @@ def popen(args, **kw) -> subprocess.Popen:
 def reap(grace: float = 5.0) -> int:
     """End every process started through ``popen`` that still runs: terminate, then kill after ``grace`` seconds each.
     The server's stop path calls it last, so no engine outlives a server that reports itself stopped, whichever
-    engine object held it. Returns how many were still running."""
+    engine object held it. Returns how many were still running, without those marked `helper` (a PDF page being drawn)."""
     with _children_lock:
         running = [c for c in _children if c.poll() is None]
     for c in running:
@@ -223,4 +223,4 @@ def reap(grace: float = 5.0) -> int:
                 pass
         except OSError:
             pass
-    return len(running)
+    return sum(getattr(c, "helper", None) is not True for c in running)

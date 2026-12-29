@@ -42,6 +42,13 @@ class Reap(unittest.TestCase):
         self.assertIsNotNone(child.poll())
         self.assertEqual(lifeline.reap(grace=1.0), 0)
 
+    def test_a_helper_is_ended_and_not_counted_as_an_engine(self):
+        """The server says that an engine was still running when this gives more than 0: a PDF page that is being drawn is none."""
+        child = lifeline.popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        child.helper = True
+        self.assertEqual(lifeline.reap(grace=5.0), 0)
+        self.assertIsNotNone(child.poll())
+
 
 class Flags(unittest.TestCase):
     """What the Popen gets on each platform, without starting anything."""
