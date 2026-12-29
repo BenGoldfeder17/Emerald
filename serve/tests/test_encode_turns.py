@@ -631,6 +631,23 @@ class Sources(Served):
                 self.assertEqual(len(self.read), 4)
                 self.assertClean()
 
+    def test_an_answer_that_begins_while_they_are_read_names_its_request(self):
+        """The first sign of life sends the headers, and X-Request-Id is what POST /v1/answer_now takes."""
+        pages = [{"type": "input_file", "file_url": f"http://127.0.0.1:9/{n}", "filename": f"{n}.txt"} for n in range(100, 104)]
+        response = {"model": "basalt", "stream": True, "input": [{"role": "user", "content": [*pages, {"type": "input_text", "text": "<<1>>"}]}]}
+        chat = self.body(1, stream=True)
+        chat["messages"][0]["content"] = [{"type": "file", "file": {k: v for k, v in page.items() if k != "type"}} for page in pages] \
+            + chat["messages"][0]["content"]
+        for path, body in (*((path, body) for path, body, _ in self.asks()), ("/v1/chat/completions", chat), ("/v1/responses", response)):
+            with self.subTest(path=path):
+                self.start()
+                head, _, data = self.finish(self.open(body, path)).partition(b"\r\n\r\n")
+                self.assertTrue(data.startswith(b": keep-alive"))
+                rid = [line.split(b": ")[1] for line in head.split(b"\r\n") if line.startswith(b"X-Request-Id")]
+                self.assertEqual(len(rid), 1, head)
+                self.assertIn(rid[0], data)
+                self.assertClean()
+
     def test_a_client_that_leaves_is_noticed_while_they_are_read(self):
         for stream in (True, False):
             for k in range(3):

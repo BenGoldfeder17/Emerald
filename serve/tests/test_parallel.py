@@ -14,6 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 from serve.frontend import ChatTemplate
+from serve.engine.beat import Beat
+from serve.engine.errors import NotSent
 from serve.engine.process import ProcessEngine
 from serve.handler import serve
 from serve.service import Service
@@ -235,6 +237,20 @@ class GiveWayCancel(unittest.TestCase):
         list(e._generate_batched(list(range(60)), {"handle": 1, "gen": 1}, 60, 4, {}, cancel, None, None, None))
         self.assertEqual([x.split()[-1] for x in self.sent if x.startswith("BGEN ")], ["#1", "#2"], self.sent)
         self.assertLess(self.sent.index("HOLD 2"), self.sent.index("PFREE 1"), self.sent)
+
+    def test_a_wait_for_kv_room_says_what_is_due_before_it_ends(self):
+        """The beat has counted the keep-alive as sent when the look finds the engine gone."""
+        e, ended, heard = self.engine([False, True], 0, None), threading.Event(), []
+
+        def control(cancel, on_tok, **kw):
+            e._ctl_result = ("wait",)
+            if False:
+                yield None
+        e._control, e.gone = control, ended.is_set
+        with mock.patch.object(Beat, "due", lambda beat, now, every=10.0: ended.set() or True), self.assertRaises(NotSent):
+            for token in e._generate_batched(list(range(60)), {"handle": 1, "gen": 1}, 60, 4, {}, threading.Event(), None, None, None):
+                heard.append(token)
+        self.assertEqual(heard, [None])
 
 
 class ParallelCase(unittest.TestCase):

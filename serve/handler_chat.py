@@ -40,8 +40,9 @@ class ChatRoutes:
         return mode
 
     def _openai(self, req):
-        messages, tools, kw = self.svc.dialect.openai_to_messages(req)
         session = self._session_id(req)
+        self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req, session)     # its files may take long, and a sign of life sends the headers
+        messages, tools, kw = self.svc.dialect.openai_to_messages(req)
         prompt_tools, tools, force = self.svc.chat_tools(req.get("tool_choice"), tools, req.get("tools"))
         check_format(req.get("response_format"))
         kw.update(self.svc.dialect.format_kwargs(req.get("response_format")))
@@ -57,7 +58,6 @@ class ChatRoutes:
             req.get("parallel_tool_calls") is not False), tools)
         self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
         stop_strings(req)                                 # likewise a bad stop
-        self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req, session)
         req[LOGPROBS_KEY] = checked_logprobs(req)         # and a bad logprobs / top_logprobs
         req[LOOKUP_KEY] = views_of(req.get("messages"), req.get("prediction"), self._lookup_mode(tools))   # other spellings of the conversation's text, for prompt lookup
         self._take_turn(bool(req.get("stream")), messages=messages, forced=bool(force))
@@ -206,6 +206,7 @@ class ChatRoutes:
     def _responses_prepare(self, req):
         responses_api.check_request(req)
         session = self._session_id(req)
+        self._open_live(responses_api.new_id("resp"), req, session)            # before its files are read, as in _openai
         messages = responses_api.input_messages(req, self.svc.dialect.late_system)
         items = req.get("input")
         if (not getattr(self.svc, "foreign_compaction_noted", False) and isinstance(items, list)
@@ -262,7 +263,6 @@ class ChatRoutes:
             stop_strings(req)
         except ValueError as e:
             raise ResponsesError(str(e), "stop") from None
-        self._open_live(responses_api.new_id("resp"), req, session)
         self._take_turn(bool(req.get("stream")), messages=messages, forced=bool(force))
         self.svc.load()
         kw, commit = self._session_date_kw(kw, req, session)
@@ -281,8 +281,9 @@ class ChatRoutes:
         return ids, thinking, tools, max_new, asm, req, force, session, commit
 
     def _anthropic(self, req):
-        messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked, self.svc.dialect.late_system)
         session = self._session_id(req)
+        self._open_live("msg_" + uuid.uuid4().hex[:24], req, session)          # before its files are read, as in _openai
+        messages, tools, kw = anthropic_to_messages(req, self.svc.anthropic_think_unasked, self.svc.dialect.late_system)
         prompt_tools, tools, force = self.svc.chat_tools(req.get("tool_choice"), tools, req.get("tools"))
         max_new = _checked_max_tokens(req, "max_tokens")           # 0/-1: the rest of the context
         response_format = anthropic_format(req)            # structured outputs
@@ -301,7 +302,6 @@ class ChatRoutes:
         req[LOGPROBS_KEY] = checked_logprobs(req)         # Basalt's logprobs, as Chat Completions takes them
         req[LOOKUP_KEY] = views_of(req.get("messages"), req.get("prediction"), self._lookup_mode(tools))   # as Chat Completions: prompt lookup's second source
         stop_strings(req)                                 # likewise a bad stop
-        self._open_live("msg_" + uuid.uuid4().hex[:24], req, session)
         self._take_turn(bool(req.get("stream")), messages=messages, forced=bool(force))
         self.svc.load()
         kw, commit_date = self._session_date_kw(kw, req, session)

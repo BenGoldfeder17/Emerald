@@ -12,7 +12,9 @@ from pathlib import Path
 from unittest import mock
 
 from serve.engine import lifeline
+from serve.engine.beat import Beat
 from serve.engine.errors import EngineStartError, NotSent
+from serve.prompt import PromptText
 from serve.service_turn import ServiceTurn
 from serve.tests import test_parallel
 
@@ -126,9 +128,36 @@ class RestartWaiters(unittest.TestCase):
         for i in range(3):
             self.assertEqual(out[i][:2], ("http", 503), out[i])
             self.assertIn("no room", out[i][2])
-        self.assertEqual(starts.call_count, 3)                       # once for each, never again
+        self.assertEqual(starts.call_count, 1)                       # for all that waited: each start takes three tries, 15 s apart
         self.clean()
         self.assertEqual(self.chat("after")["choices"][0]["message"]["content"], "ok, done.")
+
+    def test_a_request_that_comes_after_a_failed_start_tries_again(self):
+        self.start(2)
+        self.kill()
+        with mock.patch.object(self.engine, "restart", side_effect=EngineStartError("no room")) as starts:
+            for k in (1, 2):
+                out = {}
+                self.post("one after the other", out, 0)
+                self.assertEqual((out[0][:2], starts.call_count), (("http", 503), k))
+        self.assertEqual(self.chat("after")["choices"][0]["message"]["content"], "ok, done.")
+
+    def test_a_wait_for_a_slot_says_what_is_due_before_it_ends(self):
+        """The beat counts a keep-alive as sent; the look at the engine came between and dropped it: 20 s without a word."""
+        self.start(2)
+        e = self.engine
+        busy = [threading.Thread(target=self.post, args=(f"LONGREPLY {i}", {}, i)) for i in range(2)]
+        for th in busy:
+            th.start()
+        self.until(lambda: sum(e.slot_busy) == 2)
+        ended, counted, heard = threading.Event(), [], []
+        with mock.patch.object(e, "gone", ended.is_set), self.assertRaises(NotSent), \
+                mock.patch.object(Beat, "due", lambda beat, now, every=10.0: ended.set() or counted.append(now) or True):
+            for token in e.generate(PromptText(self.svc.tok, "word word"), 8, None, threading.Event(), stamps={}):
+                heard.append(token)
+        self.assertTrue(counted)
+        self.assertEqual(heard, [None] * (1 + len(counted)))        # the first says that the length of the prompt is known
+        self.joined(busy)
 
     def starts_again_once(self, fit):
         """A run whose engine had ended starts once more, and only while it has written nothing."""

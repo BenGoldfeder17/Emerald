@@ -434,8 +434,8 @@ class EngineBatch:
                                         quiet = True
                                         break
                             if quiet:       # every slot can stay busy for minutes: tell the client, without the lock
+                                yield None  # first: the beat has counted it as sent
                                 still_coming()
-                                yield None
                                 continue
                             if refresh:
                                 if holding and (held["gen"] != self.gen or getattr(self, "starting", False)):
@@ -555,8 +555,8 @@ class EngineBatch:
                                         break
                                     self.slot_cv.wait(timeout=1.0)
                                 if beat.due(time.monotonic()):
-                                    still_coming()
                                     yield None
+                                    still_coming()
                             if cancel.is_set():
                                 return
                             if held["gen"] == self.gen:
