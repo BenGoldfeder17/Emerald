@@ -125,6 +125,8 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
             };
             if (b < 0) return save(solo_spilled, live, live_imgs, checks, adapter_cached);
             BSlot& sl = bs[(size_t) b];
+            std::optional<TurnsAside<ConvCheckpoint>> spare;   // (slot 0's went along before, from the solo chain)
+            if (b > 0) spare.emplace(sl.checks);
             save(sl.spilled, sl.ids, sl.imgs, sl.checks, sl.adapter);
         });
         // It may only lack the room of the one being written.  The ones used later wait for it: written now, they would
@@ -202,6 +204,7 @@ bool SessionRuntime::park_idle_slot(int b) {
     std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : solo_out != nullptr ? solo_out->live : live;
     std::vector<ImgKey>& imgs = b >= 0 ? bs[(size_t) b].imgs : solo_out != nullptr ? solo_out->live_imgs : live_imgs;
     std::vector<ConvCheckpoint>& cks = b >= 0 ? bs[(size_t) b].checks : solo_out != nullptr ? solo_out->checks : checks;
+    if (b > 0) (void) basalt::platform::with_host_memory([&] { drop_spare_turns(cks); });   // they take none of the tiers' room
     const uint64_t adapter = b >= 0 ? bs[(size_t) b].adapter : solo_out != nullptr ? solo_out->adapter : adapter_cached;
     const std::string who = b >= 0 ? "slot " + std::to_string(b) : std::string("the solo session");
     const auto t0 = Clock::now();

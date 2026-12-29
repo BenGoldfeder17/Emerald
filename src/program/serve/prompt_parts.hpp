@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -179,16 +180,37 @@ size_t chain_stride_victim(const std::vector<Checkpoint>& checks, size_t most = 
     return kept.size() > most ? kept.back() : checks.size();
 }
 
+/// The turn ends of a chain past what a slot needs (conv_cache::kSlotCheckpoints: its root and two latest turn ends), shortest
+/// first: neither the anchor nor an edge of the last picture is one.
+template <class Checkpoint>
+std::vector<size_t> spare_turns(const std::vector<Checkpoint>& ch) {
+    std::vector<size_t> turns, out;
+    for (size_t i = 0; i < ch.size(); ++i)
+        if (!is_stride(ch[i])) turns.push_back(i);
+    std::stable_sort(turns.begin(), turns.end(), [&](size_t a, size_t b) { return ch[a].ids.size() < ch[b].ids.size(); });
+    for (size_t k = 1; k + (basalt::program::conv_cache::kSlotCheckpoints - 1) < turns.size(); ++k) {
+        const Checkpoint& t = ch[turns[k]];
+        const auto& pictures = ch[turns.back()].imgs;
+        const bool edge = !pictures.empty() && ((t.imgs == pictures && ch[turns[k - 1]].imgs != pictures) ||
+                                                (int64_t) t.ids.size() == pictures.back().start);
+        if (!t.anchor && t.source != Checkpoint::kRoot && !edge) out.push_back(turns[k]);
+    }
+    return out;
+}
+
 /// The checkpoint the shared pool gives up first, as {chain, index}; {chains.size(), 0} when only what every chain needs is left
 /// (then conv_cache::pool_victim's rule).  In this order: a stride beside a better one of its chain; a turn end past
 /// the root, the anchor and the two latest of its chain (what a batch slot keeps, conv_cache::kSlotCheckpoints), the least
 /// recently used first; the last stride of a chain.  Of strides the one whose read was the shortest goes first, then the least
 /// recently used.  So a document's point outlasts old turns, and never takes the place of a turn a chat goes on from.
 /// `strides_only`: no turn end (after a chain was copied).
+/// `solo`: the solo session's chain. Before all of that, the others' (the slots') spare turn ends go (spare_turns): a slot
+/// holds them only in what the pool has free (conv_cache::slot_checkpoints), so they cost no other chat a checkpoint.
 template <class Checkpoint>
-std::pair<size_t, size_t> pool_spare_victim(const std::vector<std::vector<Checkpoint>*>& chains, bool strides_only = false) {
+std::pair<size_t, size_t> pool_spare_victim(const std::vector<std::vector<Checkpoint>*>& chains, bool strides_only = false,
+                                            std::optional<size_t> solo = std::nullopt) {
     const std::pair<size_t, size_t> none{chains.size(), 0};
-    std::pair<size_t, size_t> extra = none, turn = none, last = none;
+    std::pair<size_t, size_t> extra = none, turn = none, last = none, over = none;
     const auto at = [&](std::pair<size_t, size_t> v) -> const Checkpoint& { return (*chains[v.first])[v.second]; };
     const auto worse = [](const Checkpoint& a, const Checkpoint& b) {
         return a.read_rows != b.read_rows ? a.read_rows < b.read_rows : a.used < b.used;
@@ -196,20 +218,16 @@ std::pair<size_t, size_t> pool_spare_victim(const std::vector<std::vector<Checkp
     for (size_t c = 0; c < chains.size(); ++c) {
         const std::vector<Checkpoint>& ch = *chains[c];
         size_t best = ch.size();
-        std::vector<size_t> turns;
-        for (size_t i = 0; i < ch.size(); ++i) {
-            if (!is_stride(ch[i])) turns.push_back(i);
-            else if (best == ch.size() || !worse(ch[i], ch[best])) best = i;
-        }
+        for (size_t i = 0; i < ch.size(); ++i)
+            if (is_stride(ch[i]) && (best == ch.size() || !worse(ch[i], ch[best]))) best = i;
         for (size_t i = 0; i < ch.size(); ++i)
             if (is_stride(ch[i]) && i != best && (extra == none || worse(ch[i], at(extra)))) extra = {c, i};
         if (best < ch.size() && (last == none || worse(ch[best], at(last)))) last = {c, best};
-        std::stable_sort(turns.begin(), turns.end(), [&](size_t a, size_t b) { return ch[a].ids.size() < ch[b].ids.size(); });
-        for (size_t k = 1; k + (basalt::program::conv_cache::kSlotCheckpoints - 1) < turns.size(); ++k) {
-            const Checkpoint& t = ch[turns[k]];
-            if (!t.anchor && t.source != Checkpoint::kRoot && (turn == none || t.used < at(turn).used)) turn = {c, turns[k]};
-        }
+        std::pair<size_t, size_t>& mine = solo && c != *solo ? over : turn;
+        for (const size_t i : spare_turns(ch))
+            if (mine == none || ch[i].used < at(mine).used) mine = {c, i};
     }
+    if (over != none) return over;
     // with no stride anywhere the chains keep what they always did
     if (last == none) return none;
     return extra != none ? extra : turn != none && !strides_only ? turn : last;
@@ -399,6 +417,36 @@ struct StridesAside {
     }
 };
 
+/// A slot's chain without its spare turn ends (spare_turns) while this lives: a conversation that leaves for the RAM or the
+/// disk tier takes along what a slot always kept.
+template <class Checkpoint>
+struct TurnsAside {
+    std::vector<Checkpoint>& chain;
+    std::vector<Checkpoint> turns{};
+    explicit TurnsAside(std::vector<Checkpoint>& c) : chain(c) {
+        std::vector<size_t> spare = spare_turns(chain);
+        turns.reserve(spare.size());
+        std::sort(spare.rbegin(), spare.rend());
+        for (const size_t i : spare) {
+            turns.push_back(std::move(chain[i]));
+            chain.erase(chain.begin() + (std::ptrdiff_t) i);
+        }
+    }
+    TurnsAside(const TurnsAside&) = delete;
+    TurnsAside& operator=(const TurnsAside&) = delete;
+    ~TurnsAside() {   // (the chain has the room it had)
+        if (turns.empty()) return;
+        chain.insert(chain.end(), std::make_move_iterator(turns.begin()), std::make_move_iterator(turns.end()));
+        std::stable_sort(chain.begin(), chain.end(), [](const Checkpoint& a, const Checkpoint& b) { return a.ids.size() < b.ids.size(); });
+    }
+};
+
+template <class Checkpoint>
+void drop_spare_turns(std::vector<Checkpoint>& chain) {
+    TurnsAside<Checkpoint> aside(chain);
+    aside.turns.clear();
+}
+
 /// The oldest non-root checkpoint, leaving retained media boundaries and the chain's anchor (the turn end the next user
 /// turn resumes from, ConversationCheckpoint::anchor) in place while turn ends rotate, and the `tails` strides it keeps
 /// (kept_tails).  With nothing else left, the oldest that is neither the root nor a stride, and last the stride worth least.
@@ -433,8 +481,8 @@ void mark_turn_anchor(std::vector<Checkpoint>& checks, int64_t to) {
 }
 
 /// The checkpoints a batch slot keeps at admission, moved out of `checks`: the conversation's shortest (the system prompt,
-/// which other requests may share) and its longest ones, conv_cache::kSlotCheckpoints in all (its next turn, and the
-/// turn before it, where the next turn resumes when a side request ran in between), and the anchor (one more), where
+/// which other requests may share) and its longest ones, `slot_limit` in all (its next turn, the turn before it, where
+/// the next turn resumes when a side request ran in between, and those before them), and the anchor (one more), where
 /// the next user turn resumes after tool calls whose reasoning its history drops.  Includes a checkpoint whose length
 /// equals `live.size()`, which is where `in_slot` admissions leave `live` when the turn checkpoint sits at `n - 1`
 /// before any decode step runs.  `out` takes them shortest first, as a chain holds them (conv_cache.hpp); the others
@@ -445,7 +493,8 @@ void mark_turn_anchor(std::vector<Checkpoint>& checks, int64_t to) {
 template <class Checkpoint, class IdsEqual>
 void select_slot_checkpoints(std::vector<Checkpoint>& checks, const std::vector<int32_t>& live, IdsEqual ids_equal,
                              std::vector<Checkpoint>& out, int64_t media_a = -1, int64_t media_b = -1,
-                             size_t tails = basalt::program::conv_cache::kStrides) {
+                             size_t tails = basalt::program::conv_cache::kStrides,
+                             size_t slot_limit = basalt::program::conv_cache::kSlotCheckpoints) {
     std::vector<size_t> on, strides;   // the checkpoints on live's path, the strides apart
     for (size_t i = 0; i < checks.size(); ++i) {
         const Checkpoint& c = checks[i];
@@ -458,7 +507,7 @@ void select_slot_checkpoints(std::vector<Checkpoint>& checks, const std::vector<
     // the root and the longest ones; with an anchor past the root, one more. The strides have places of their own below, or
     // the two of a long message would push out the turn before it
     const bool anchored = !on.empty() && std::any_of(on.begin() + 1, on.end(), [&](size_t i) { return checks[i].anchor; });
-    const size_t most = basalt::program::conv_cache::kSlotCheckpoints + (anchored ? 1 : 0);
+    const size_t most = std::max<size_t>(slot_limit, 1) + (anchored ? 1 : 0);
     std::vector<size_t> keep;
     if (!on.empty()) {
         keep.push_back(on.front());

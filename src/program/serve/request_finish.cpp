@@ -262,14 +262,16 @@ Flow Request::complete() {
                             sl.drift_guard = drift_guard;
                             sl.bias = req_bias_present ? req_bias : std::vector<float>{};
             // the slot keeps its conversation's shortest checkpoint (the system prompt, which other requests may
-            // share) and its longest ones (its next turn, and the turn before it for a turn after a side request)
+            // share) and its longest ones (its next turn, the turn before it for a turn after a side request, and those
+            // before them for a client that shortens older messages)
             select_slot_checkpoints(runtime_.checks, runtime_.live,
                                     [](const int32_t* a, size_t n_ids, const int32_t* b) {
                                         return basalt::core::conversation_ids_equal(a, n_ids, b);
                                     },
                                     sl.checks, runtime_.req_imgs.size() > 1 ? runtime_.req_imgs.back().start : -1,
                                     media_end_boundary(runtime_.req_imgs, ids, runtime_.o.image_pad_id, runtime_.o.video_pad_id),
-                                    runtime_.inside_places());
+                                    runtime_.inside_places(),
+                                    basalt::program::conv_cache::slot_checkpoints(runtime_.o.prompt_cache));
             basalt::log::info("basalt batch", "slot %d takes %lld tokens (copied in %.1f ms)", runtime_.admit_slot,
                          (long long) runtime_.live.size(), std::chrono::duration<double, std::milli>(Clock::now() - tc0).count());
         }

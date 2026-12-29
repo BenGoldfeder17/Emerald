@@ -320,6 +320,81 @@ void test_trim_waits_for_read() {
     CHECK(rt.checks.size() == 2);
 }
 
+/// The turn ends a slot holds past its two latest (conv_cache::slot_checkpoints) take only what the pool has free: a chat
+/// that goes on turn after turn costs its neighbours no turn end and no tail.
+void test_older_turns_leave_first() {
+    basalt::program::CommonOptions opts{};
+    opts.prompt_cache = 6;
+    opts.batch = 4;
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    const auto cp = [](ConvCheckpoint::Source source, int n, uint64_t used, int64_t read = 0) {
+        ConvCheckpoint c = make_cp(source, std::vector<int32_t>((size_t) n, 1));
+        c.state_a.resize(100);
+        c.used = used;
+        c.read_rows = read;
+        return c;
+    };
+    using C = ConvCheckpoint;
+    for (const bool tails : {false, true}) {
+        TestRuntime rt(opts, model_file, err_s, nv, pv);
+        rt.bs.resize(4);
+        rt.check_bytes = 100;
+        rt.check_pool = tails ? 19 : 13;   // the neighbours, and four of the busy chat's
+        rt.check_clock = 100;
+        for (int b = 1; b < 4; ++b) {   // three idle chats, used before every turn of the busy one
+            rt.bs[(size_t) b].checks = {cp(C::kRoot, 10, (uint64_t) b), cp(C::kTurnEnd, 200, 10 + (uint64_t) b),
+                                        cp(C::kTurnEnd, 300, 20 + (uint64_t) b)};
+            if (!tails) continue;
+            rt.bs[(size_t) b].checks.push_back(cp(C::kPeriodic, 100, 5, 90));
+            rt.bs[(size_t) b].checks.push_back(cp(C::kPeriodic, 150, 5, 140));
+        }
+        std::vector<ConvCheckpoint>& busy = rt.bs[0].checks;
+        busy = {cp(C::kRoot, 10, 4)};
+        for (int t = 1; t <= 8; ++t) {   // as slot_turn_checkpoint does
+            while (busy.size() >= basalt::program::conv_cache::slot_checkpoints(opts.prompt_cache))
+                busy.erase(busy.begin() + (std::ptrdiff_t) slot_checkpoint_victim(busy));
+            busy.push_back(cp(C::kTurnEnd, 10 + 100 * t, ++rt.check_clock));
+            rt.trim_check_pool();
+        }
+        for (int b = 1; b < 4; ++b) CHECK(rt.bs[(size_t) b].checks.size() == (tails ? 5u : 3u));
+        CHECK(busy.size() == 4 && busy[0].ids.size() == 10 && busy[1].ids.size() == 610 && busy[3].ids.size() == 810);
+        // a request at work in a slot holds that slot's chain in `checks`, the solo session's stands aside
+        Runtime::SoloBook book{};
+        book.checks = {cp(C::kRoot, 10, 1), cp(C::kTurnEnd, 100, 2), cp(C::kTurnEnd, 200, 3), cp(C::kTurnEnd, 300, 3)};
+        rt.checks = std::move(busy);
+        busy.clear();
+        rt.solo_out = &book;
+        rt.check_pool += 3;
+        rt.trim_check_pool();
+        CHECK(book.checks.size() == 4 && rt.checks.size() == 3 && rt.bs[1].checks.size() == (tails ? 5u : 3u));
+        rt.solo_out = nullptr;
+    }
+    // what leaves with a conversation is what a slot always kept
+    std::vector<ConvCheckpoint> chain{cp(C::kRoot, 10, 1), cp(C::kTurnEnd, 100, 2), cp(C::kPeriodic, 150, 2), cp(C::kTurnEnd, 200, 3),
+                                      cp(C::kTurnEnd, 300, 4), cp(C::kTurnEnd, 400, 5), cp(C::kTurnEnd, 500, 6)};
+    chain[1].anchor = true;
+    for (size_t i = 4; i < chain.size(); ++i) chain[i].imgs = {{250, 7}, {350, 8}};
+    chain[4].imgs.resize(1);
+    const auto lens = [](const std::vector<ConvCheckpoint>& v) {
+        std::vector<size_t> n;
+        for (const ConvCheckpoint& c : v) n.push_back(c.ids.size());
+        return n;
+    };
+    using L = std::vector<size_t>;
+    chain.push_back(cp(C::kTurnEnd, 600, 7));
+    chain.back().imgs = {{250, 7}, {350, 8}};
+    {
+        TurnsAside<ConvCheckpoint> aside(chain);
+        CHECK(lens(chain) == L({10, 100, 150, 400, 500, 600}));   // the anchor, the tail and the end of the last picture stay
+    }
+    CHECK(lens(chain) == L({10, 100, 150, 200, 300, 400, 500, 600}));
+    drop_spare_turns(chain);
+    CHECK(lens(chain) == L({10, 100, 150, 400, 500, 600}));
+}
+
 void test_slot_meets_media_prefix() {
     basalt::program::CommonOptions opts{};
     basalt::core::ModelFile model_file{};
@@ -410,6 +485,7 @@ int main() {
     test_slot_meets_stride();
     test_stride_room();
     test_trim_waits_for_read();
+    test_older_turns_leave_first();
     test_slot_meets_media_prefix();
     if (g_fail) return 1;
     std::printf("slot_meets_test: ok\n");

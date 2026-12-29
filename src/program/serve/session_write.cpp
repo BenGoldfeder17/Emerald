@@ -250,6 +250,8 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     if (!live_ok || live.empty()) return true;
     if (o.conversation_cache_min_tokens > 0 && (int64_t) live.size() < o.conversation_cache_min_tokens) return true;
     if (basalt::core::conversation_keeps_latest_turn(checks, kept)) return true;
+    std::optional<TurnsAside<ConvCheckpoint>> spare;   // a slot's older turn ends take none of the tiers' room
+    if (solo_out != nullptr) (void) basalt::platform::with_host_memory([&] { spare.emplace(checks); });
     const bool ram_on = conversations->enabled();
     const bool handoff = bs.size() == 1 && !disk.enabled() && live_imgs.empty() && req_imgs.empty() &&
                          can_handoff_checkpoints(checks, kept);

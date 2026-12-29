@@ -672,7 +672,7 @@ bool Runtime::slot_turn_checkpoint(int b) {
     const bool has_anchor = std::any_of(sl.checks.begin(), sl.checks.end(), [](const ConvCheckpoint& k) { return k.anchor; });
     // and the strides: the tail checkpoints a new chat with the same document resumes from (--prompt-cache-tail), and the like
     const size_t tails = inside_places();
-    const size_t most = basalt::program::conv_cache::kSlotCheckpoints + (has_media_prefix ? 1 : 0) +
+    const size_t most = basalt::program::conv_cache::slot_checkpoints(o.prompt_cache) + (has_media_prefix ? 1 : 0) +
                         (has_media_end ? 1 : 0) + (has_anchor ? 1 : 0) + slot_tail_places(sl.checks, tails);
     while (sl.checks.size() >= most) {
         const size_t oldest = slot_checkpoint_victim(sl.checks, media_prefix, media_end, tails);
@@ -713,7 +713,7 @@ bool Runtime::drop_oldest_check(bool keep_roots, bool strides_only) {
         roots.push_back(checkpoint_root(*chains[i]));
         for (const ConvCheckpoint& k : *chains[i]) stamps[i].push_back(k.used);
     }
-    auto [chain, at] = pool_spare_victim(chains, strides_only);
+    auto [chain, at] = pool_spare_victim(chains, strides_only, solo_out != nullptr ? 1 : 0);   // (check_chains' order)
     if (chain == chains.size() && strides_only) return false;
     if (chain == chains.size()) std::tie(chain, at) = basalt::program::conv_cache::pool_victim(stamps, roots);
     if (chain == chains.size() || (keep_roots && at == roots[chain])) return false;

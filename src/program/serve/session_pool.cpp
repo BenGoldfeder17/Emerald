@@ -163,6 +163,7 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
     std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : live;
     std::vector<ImgKey>& imgs = b >= 0 ? bs[(size_t) b].imgs : live_imgs;
     std::vector<ConvCheckpoint>& cks = b >= 0 ? bs[(size_t) b].checks : checks;
+    if (b > 0) (void) basalt::platform::with_host_memory([&] { drop_spare_turns(cks); });   // they take none of the tiers' room
     const uint64_t adapter = b >= 0 ? bs[(size_t) b].adapter : adapter_cached;
     const std::string who = b >= 0 ? "slot " + std::to_string(b) : std::string("the solo session");
     const RestoreActive restore_active{*this};

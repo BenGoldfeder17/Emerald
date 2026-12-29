@@ -653,6 +653,7 @@ void Runtime::keep_swapped(int b) {
             image.live.ids = std::move(sl.ids);
             image.live.imgs = std::move(sl.imgs);
             image.kv = std::move(sl.swap);
+            drop_spare_turns(sl.checks);
             image.checkpoints = std::move(sl.checks);
             image.adapter = sl.adapter;
             bytes = image.bytes();
