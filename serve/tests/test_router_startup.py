@@ -295,9 +295,13 @@ class Startup(unittest.TestCase):
     def test_the_name_the_installer_writes_into_a_totals_file_is_read(self):
         """installer/install-old.ps1, Save-TotalsModel: the first line, with Windows' line end, the rest as 1.3.2 wrote it."""
         d = self.totals_folder()
-        (d / "c.totals.json").write_bytes(b'{\r\n  "model": "A",\n  "since": 5,\n  "requests": 12,\n  "cost_input_per_million": 3\n}')
+        written = b'{\r\n  "model": "A",\r\n  "pack": "%s",\n  "since": 5,\n  "requests": 12,\n  "cost_input_per_million": 3\n}'
+        (d / "c.totals.json").write_bytes(written % b"A")
         self.assertEqual(self.counts(d, "B", hold="c.totals.json")[0], {"": (12, "A", 3), "b.": (1, "B", 0)})
         self.assertEqual(self.counts(d, "A", "B")[0], {"a.": (13, "A", 3), "b.": (2, "B", 0)})
+        d = self.totals_folder()                            # the only model gets another name before it has answered here
+        (d / "c.totals.json").write_bytes(written % b"B")
+        self.assertEqual(self.counts(d, "B")[0], {"": (13, "B", 3)})
 
     def test_a_reset_of_counts_that_are_held_does_not_stop_the_start(self):
         d = self.totals_folder(one=(12, "A", 3))

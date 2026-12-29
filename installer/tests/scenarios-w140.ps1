@@ -131,6 +131,8 @@ Scenario "w140-totals-name" {
         Install (@("-Models", "qwen4,muse", "-NoDeskDive") + $link)
         $now = (& $read) | ConvertFrom-Json
         Check "one model becomes two: the file names the one it was counted for, and the counts stay" ($code -eq 0 -and $alias -and $now.model -ceq $alias -and $now.requests -eq 812 -and $now.day -eq "2026-12-28" -and (Get-Cfg).models.Count -eq 2)
+        # the model file's name as well: with it the server knows the counts of an only model that gets another name before it has answered
+        Check "and it names the model file" ($now.pack -and $now.pack -ceq ((Get-Cfg).models[0].model -split '[\\/]')[-1])
         # an entry without "alias": this run gives it one, and the counts get that name
         Install @("-RemoveModel", "muse", "-NonInteractive")
         Edit-Cfg { param($c) $c.models[0].PSObject.Properties.Remove("alias") }

@@ -465,6 +465,7 @@ function Get-DeskDiveText {
 # With one model the server's counts and prices lie in basalt_config.totals.json. Since 1.4.0 the file names its model, and the server
 # takes it along when more models come (serve\totals.py). A file of 1.3.2 or older has no name yet: $Config, the settings it was
 # counted under, gives it, or for an entry without "alias" the name it gets in this run. Without that the counts would start at zero.
+# "pack", the model's file, tells the server whose they are when an only model gets another name before it has answered here.
 function Save-TotalsModel([string]$Config) {
     $f = Join-Path $root "basalt_config.totals.json"; $new = "$f.new"
     try {
@@ -473,7 +474,8 @@ function Save-TotalsModel([string]$Config) {
         if ($m.Count -ne 1 -or $text -notmatch '"requests"' -or $text -match '"model"\s*:') { return }
         $file = { ([string]$args[0]["model"] -split '[\\/]')[-1] }; $named = @(@($m[0]) + @($finalCfg.models | Where-Object { (& $file $_) -ieq (& $file $m[0]) }) | Where-Object { $_["alias"] })
         if ($named.Count -eq 0) { return }
-        [IO.File]::WriteAllText($new, $text.Insert($text.IndexOf("{") + 1, "`r`n  `"model`": $(ConvertTo-JsonString ([string]$named[0]["alias"])),"))
+        $says = "`r`n  `"model`": $(ConvertTo-JsonString ([string]$named[0]["alias"])),`r`n  `"pack`": $(ConvertTo-JsonString (& $file $m[0])),"
+        [IO.File]::WriteAllText($new, $text.Insert($text.IndexOf("{") + 1, $says))
         [IO.File]::Replace($new, $f, [NullString]::Value)      # whole or not at all
     } catch { } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue } }
 }
