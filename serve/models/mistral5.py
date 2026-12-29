@@ -23,6 +23,8 @@ import re
 from serve import frontend
 from serve.frontend import Event, ToolCall
 from serve.models import Dialect
+from serve.prompt import PromptText
+from serve.tool_calls import required_parameters
 from serve.util.text import READ_LEVELS, read_json
 
 BOS, EOS = "<s>", "</s>"
@@ -36,6 +38,7 @@ CALL, ARGS = "[TOOL_CALLS]", "[ARGS]"
 # Only the tokens' ids can produce these marks. UTF-8 never decodes to surrogates.
 _CALL, _ARGS, _THINK, _THINK_END = "\udc00", "\udc01", "\udc02", "\udc03"
 _MARKS = {CALL: _CALL, ARGS: _ARGS, THINK: _THINK, THINK_END: _THINK_END}
+_ANY_MARK = re.compile(f"[{''.join(_MARKS.values())}]")
 _EMBEDDED_CALL = re.compile(_CALL + r"\s*[\w.-]+\s*" + _ARGS)
 IMAGE = "[IMG]"
 EFFORTS = ("low", "high", "max")      # the settings' reasoning_effort values; `high` is the release's default
@@ -43,6 +46,20 @@ TURN_JOIN = "\n\n"                    # between the texts of consecutive message
 JSON_VALUE = {"anyOf": [{"type": "object"}, {"type": "array"}]}      # the settings' schema for a json_object format
 HOLD = (THINK, THINK_END, CALL, ARGS, EOS)
 _CALL_HOLD = (CALL, EOS)
+BARE_CALL_NOTE = (EOS + INST + "Automatic note, not a message from the user: your last reply was a tool call written as plain text, so "
+                  "nothing ran. All earlier instructions still hold. If you mean to call the tool, call it now. If you only wanted to "
+                  "show the call, or were told not to make it, answer in words." + INST_END)
+# Behind a system message, which then stands right before the reply: the model takes it for a part of its own reply unless it is named.
+BARE_CALL_NOTE_SYSTEM = BARE_CALL_NOTE.replace("still hold.", "still hold, also those of the system message right before your reply: that "
+                                               "message comes from the operator of this program, not from you.")
+
+
+def ends_in_system(prompt, tokenizer) -> bool:
+    """Whether the prompt's last message is a system message: its closing token, not the same characters typed in a message."""
+    if isinstance(prompt, PromptText):
+        return prompt.body.endswith(SYSTEM_END) and all(b != len(prompt.body) for _, b in prompt.plain)
+    end = tokenizer.encode(SYSTEM_END, parse_special=True)
+    return list(prompt[-len(end):]) == end
 
 
 def _text(content) -> list:
@@ -219,6 +236,16 @@ def _unique_object(pairs: list) -> dict:
     return obj
 
 
+def _read_arguments(raw: str) -> dict | None:
+    """A call's arguments, or None when the text is not one JSON object."""
+    try:
+        args = read_json(raw, READ_LEVELS, parse_float=_finite_number, parse_constant=_finite_number,
+                         object_pairs_hook=_unique_object)
+    except ValueError:
+        return None
+    return args if isinstance(args, dict) else None
+
+
 def _unmark(text: str) -> str:
     """The text as a client reads it: every mark left in it is its token's own characters."""
     for tag, mark in _MARKS.items():
@@ -231,7 +258,13 @@ class Mistral5Parser:
     with [THINK] and closes it with [/THINK]; a call is [TOOL_CALLS]NAME[ARGS] then its arguments as one JSON object,
     up to the next call or the reply's end. The server feeds it `marked` text, in which the Detokenizer has written each of
     these four tokens as one mark: the same characters typed as ordinary text are text, and nothing is held back for them.
-    In unmarked text the characters are the markers, and text that may still grow into one is held back."""
+    In unmarked text the characters are the markers, and text that may still grow into one is held back.
+
+    The model can leave [TOOL_CALLS] out and open its reply with NAME[ARGS]{json}, mostly behind a late system message. It writes
+    the same tokens for a call it means and for one it was only asked to show, or forbidden to make, so such a reply never runs as
+    it stands. In marked text the opening is held to the reply's end: when the whole answer is one offered tool's name, the [ARGS]
+    token and one object with every required argument (`bare_call`), `call_retry_prompt` asks the model what it meant. The events are
+    the text it wrote, for a server that cannot ask. With anything behind the object, a proper call included, nothing is asked."""
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = True, *, marked: bool = False):
         self.state = "content"
@@ -250,11 +283,15 @@ class Mistral5Parser:
         self._in_str = False              # inside a JSON string of the call's arguments (its text is data, never a marker)
         self._esc = False
         self.lead = True                  # nothing of the answer written yet: leading newlines are format
+        self._tools = {t["name"]: t for t in tools or [] if t.get("name")} if marked else {}
+        self._bare: list[str] = []        # the answer's opening, held while it may be a call without its [TOOL_CALLS]
+        self._bare_args = False           # its [ARGS] is written
+        self.after_system = False         # the prompt ends in a system message (Mistral5.parser_for_prompt)
 
     @property
     def may_open(self) -> bool:
         """Nothing of the reply is written yet: the model's [THINK] may still come first."""
-        return self.state == "content" and self.lead
+        return self.state == "content" and self.lead and not self._bare
 
     def _emit(self, out: list, kind: str, text: str) -> None:
         if not text:
@@ -290,11 +327,7 @@ class Mistral5Parser:
         self._pending = None
         marked = "".join(self._args).strip()
         raw = _unmark(marked)
-        try:
-            args = read_json(raw, READ_LEVELS, parse_float=_finite_number, parse_constant=_finite_number,
-                             object_pairs_hook=_unique_object)
-        except ValueError:
-            args = None
+        args = _read_arguments(raw)
         # A missing quote can swallow another call header and accidentally form valid JSON.
         # Leave the whole span as text rather than executing either fragment.
         embedded = _EMBEDDED_CALL.search(marked)
@@ -314,6 +347,41 @@ class Mistral5Parser:
             self._emit(out, "content", CALL + self.call.name + ARGS + raw)
         self.call, self.name_done, self._args = None, False, []
         self._in_str = self._esc = False
+
+    def _hold_bare(self) -> bool:
+        """Hold the text just read while the answer may still be a call without its [TOOL_CALLS]. False: it is none, and
+        `buf` has the held text back."""
+        if self._bare_args:
+            ok = not _ANY_MARK.search(self.buf)
+        else:
+            name, args, rest = "".join((*self._bare, self.buf)).lstrip("\n").partition(self._separator)
+            self._bare_args = ok = bool(args) and name.rstrip() in self._tools and not _ANY_MARK.search(rest)
+            if name and not args:
+                ok = name.rstrip() in self._tools or any(t.startswith(name) for t in self._tools)
+        if ok:
+            self._bare.append(self.buf)
+            self.buf = ""
+        else:
+            self._drop_bare()
+        return ok
+
+    def _drop_bare(self) -> None:
+        self.buf = "".join((*self._bare, self.buf))
+        self._bare, self._bare_args = [], False
+
+    @property
+    def bare_call(self) -> bool:
+        """The answer so far is one whole call without its [TOOL_CALLS]."""
+        if not self._bare_args:
+            return False
+        name, _, raw = "".join(self._bare).partition(self._separator)
+        name, raw = name.strip(), raw.strip()
+        args, tool = _read_arguments(raw), self._tools.get(name)
+        if args is None or tool is None or not required_parameters(tool) <= args.keys():
+            return False
+        params = tool.get("parameters")
+        return not (isinstance(params, dict) and params.get("additionalProperties") is False
+                    and not args.keys() <= set(params.get("properties") or ()))
 
     def _next_call(self, buf: str) -> int:
         """Where the next call starts in a call's arguments: the first [TOOL_CALLS] outside a JSON string (-1: none).
@@ -351,6 +419,9 @@ class Mistral5Parser:
             self.buf = buf[len(buf) - keep:]
             return False
         if self.state == "content":
+            if self._tools and self.lead and self._hold_bare():
+                return False
+            buf = self.buf
             think, call = buf.find(self._think), buf.find(self._opener) if self.tools_offered else -1
             if think >= 0 and (call < 0 or think < call):
                 self._emit(out, "content", buf[:think])
@@ -398,6 +469,12 @@ class Mistral5Parser:
         out: list = []
         while self._step(out):
             pass
+        if self._bare:
+            if not capped and self.bare_call:
+                self.call_retry_prompt = BARE_CALL_NOTE_SYSTEM if self.after_system else BARE_CALL_NOTE
+            self._drop_bare()
+            self._tools = {}
+            self._step(out)
         if self.state == "call":
             if self.name_done:
                 self._args.append(self.buf)
@@ -454,6 +531,11 @@ class Mistral5(Dialect):
 
     def parser(self, thinking, tools, stream_tools=True):
         return Mistral5Parser(thinking=thinking, tools=tools, stream_tools=stream_tools, marked=True)
+
+    def parser_for_prompt(self, prompt, tokenizer, thinking, tools, stream_tools=True, grammar=None):
+        parser = self.parser(thinking, tools, stream_tools=stream_tools)
+        parser.after_system = ends_in_system(prompt, tokenizer)
+        return parser
 
     def literal_tags(self, controls):
         return frontend.literal_tags(controls)

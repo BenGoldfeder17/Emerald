@@ -592,7 +592,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             else:                       # a split tag or character, or the thinking ended meanwhile
                                 resumed = True
                         # Prose can precede a fresh call. A client may already be acting on a tool event.
-                        buffered = (retry_call and not hold.calls and not thinking_closed and parser.state == "call"
+                        # A whole call without its opener may be one the model was only asked to show: it is asked too.
+                        bare = getattr(parser, "bare_call", False)
+                        buffered = (retry_call and not hold.calls and not thinking_closed and (parser.state == "call" or bare)
                                     and finish == "stop" and stops is None and not pass_hit_cap and markup_retried is None)
                         unclosed = (hold.armed and not hold.calls and parser.state == "call"
                                     and finish == "stop" and stops is None and not pass_hit_cap and markup_retried is None)
@@ -612,7 +614,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             dead = dead_markup_tail(hold.text, declared) if hold.held and not (hold.calls or hold.mention) else None
                             if rewrite or dead is not None:
                                 if rewrite:
-                                    names, kind = [], "embedded_call"
+                                    names, kind = [], "bare_call" if bare else "embedded_call"
                                     extra = self.tok.encode(rewrite, parse_special=True)
                                 else:
                                     names = [x for x in markup_names(hold.text) if x not in declared]
@@ -654,6 +656,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     # the note replaces any uncounted EOS with its leading turn marker
                                     max_new -= len(extra) - (eos_dropped if rest_of_ctx else 0)
                                     # Keep the reasoning and progress, without giving the model the broken calls to copy.
+                                    # A whole call without its opener has no `call_start`: the note speaks of it, so it stays.
                                     if rewrite and call_start is not None:
                                         prompt = ids + raw_ids[:call_start] + extra
                                     else:

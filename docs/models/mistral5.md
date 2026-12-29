@@ -266,6 +266,33 @@ in 12 conversations whose instructions change, 11 replies followed the change, a
   as ordinary text is fine.
   The server drops a call cut short by the token cap. A call with no parameters needs an explicit `{}`.
   While a call is buffered, Chat Completions sends empty deltas and Messages sends `ping` events to keep the stream alive.
+- A call without its opener: behind a late system message (hook output, token counts), the model sometimes writes
+  `name[ARGS]{json}` and leaves `[TOOL_CALLS]` out. It writes the same tokens for a call it means and for one you only asked to see
+  or told it not to make. So such a reply never runs as it stands. When it is the whole answer, the name is an offered tool, `[ARGS]`
+  is the model's own token and the object is valid and has every required argument, the server asks the model once: call the
+  tool now if you mean it, answer in words if not. You get the second reply in its place, a call or words. Its thinking follows
+  the thinking of the first in `reasoning_content`.
+  - Without a second reply you get the first text, as in 1.3.2: with stop strings, a forced call or too little room, when the server
+    has closed the thinking, and when the second try brings no answer and no call.
+  - Streamed on an N1X, four requests at a time: a short example lost its call as text in 2 of 60 replies before and in none of
+    60 now, and one with a JSON system message in 8 of 8 before and none of 8 now. The second reply took 18 to 39 s in the first
+    example and 8 to 45 s in the other, because the model thinks again. The question names a system message that stands right before the
+    reply: with it the call kept the index which that message asks for in 11 of 11 replies, without it in 1 of 11.
+  - When the user had forbidden the call or only wanted to see it (72 replies, a JSON system message last), the model was asked in 3
+    and answered in words each time. In 3 others it wrote a proper call by itself, which runs in every version. When a system message
+    right behind a tool's result forbade every tool, it called one in 12 of 21 replies by itself, and in 5 of 20 after it was
+    asked. The question is no safeguard: keep your program's confirmation on for tools that change things.
+  - With anything behind the object, another call included, nothing is asked: it stays text, and only the proper call runs. So when
+    several calls come at once and only the first lacks its opener (2 of 60), that first one still arrives as text.
+- Behind a system message that follows a tool's result, the model often skips its thinking (19 of 60 replies) and follows the
+  message less: it kept to an operator's policy sent there as a system message in 4 of 20 replies, and in 17 of 20 when the same
+  words were the user's text.
+- Claude Code sends hook output and token counts as such system messages. This makes it send them as the user's text in
+  `<system-reminder>` tags (tried with 2.1.358): a file `mistral5.json` with
+  `{"modelPicker": {"options": [{"model": "Mistral-5-Nano-Preview", "behavesAs": "claude-opus-4-7"}]}}`, then
+  `claude --model Mistral-5-Nano-Preview --settings mistral5.json`. In that form 30 of 30 replies to the short example began with
+  their thinking and made a proper call. The setting also makes Claude Code's own system prompt four times as long (29,000
+  characters; `CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT=1` keeps it at 7,000) and its default effort `xhigh`, which is `max` here; `--effort high` sets it back.
 - Structured output: a `json_schema` response format writes the request's schema into `[MODEL_SETTINGS]` beside the effort,
   and `json_object` the schema of any object or array, as the release's tokenizer does. The grammar holds the reply to the
   format as before.
