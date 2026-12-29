@@ -13,7 +13,7 @@ from unittest import mock
 
 from serve.engine import lifeline
 from serve.engine.beat import Beat
-from serve.engine.errors import EngineStartError, NotSent
+from serve.engine.errors import EngineStartError, GpuBusy, NotSent
 from serve.prompt import PromptText
 from serve.service_turn import ServiceTurn
 from serve.tests import test_parallel
@@ -150,6 +150,18 @@ class RestartWaiters(unittest.TestCase):
             self.joined(threads)
         self.assertEqual(({k: v[:2] for k, v in out.items()}, starts.call_count), ({k: ("http", 503) for k in range(3)}, 1))
         self.clean()
+
+    def test_a_failed_start_holds_no_request(self):
+        """What is kept of the failure for those who wait: with its traceback it held the body of the request that met it."""
+        self.start(2)
+        self.kill()
+        for failure in (EngineStartError("no room", "its log"), GpuBusy("taken")):
+            with self.subTest(failure=type(failure).__name__):
+                with mock.patch.object(self.engine, "restart", side_effect=failure):
+                    self.post("a long document", out := {}, 0)
+                kept = self.svc.load_failed
+                self.assertEqual((out[0][:2], type(kept), str(kept), kept.__traceback__), (("http", 503), type(failure), str(failure), None))
+        self.assertEqual(self.chat("after")["choices"][0]["message"]["content"], "ok, done.")
 
     def test_a_request_that_comes_after_a_failed_start_tries_again(self):
         self.start(2)

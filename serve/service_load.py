@@ -19,6 +19,13 @@ from serve.util.short_paths import short
 WAKE_SETTLE_S = 15.0    # after a sleep of the computer: no idle unload while the display and the driver come back
 
 
+def _like(e):
+    """A fresh error like a failed load's. The one that was raised holds its traceback, and with it the request that met it."""
+    if isinstance(e, EngineStartError):
+        return EngineStartError(str(e), e.log)
+    return (type(e) if isinstance(e, (GpuBusy, EngineStuck)) else EngineDied)(str(e))
+
+
 class ServiceLoad:
     """Service's model lifecycle: load, unload, the VRAM reserve, park, sleep, wake and the idle timers."""
     load_failures, load_failed = 0, None        # how many loads failed; the last load's error, None when it worked (ensure_loaded)
@@ -86,8 +93,7 @@ class ServiceLoad:
             return
         e = self.load_failed
         if e is not None and seen is not None and seen != self.load_failures:
-            raise EngineStartError(str(e), e.log) if isinstance(e, EngineStartError) else \
-                (type(e) if isinstance(e, (GpuBusy, EngineStuck)) else EngineDied)(str(e))
+            raise _like(e)
         self.load_kind = "wake" if getattr(self.engine, "asleep", False) is True else "weights"
         self.loading = True
         try:
@@ -98,7 +104,7 @@ class ServiceLoad:
             # A cold load can outlast the idle timeout. Refresh it before releasing the fifo.
             self.last_request_at = time.time()
         except (EngineDied, EngineStuck, GpuBusy) as e:
-            self.load_failures, self.load_failed = self.load_failures + 1, e
+            self.load_failures, self.load_failed = self.load_failures + 1, _like(e)
             if self.booting:                            # the requests queued behind it get this, not a second try
                 self.boot_error = e if isinstance(e, EngineStartError) else EngineStartError(str(e))
             raise
