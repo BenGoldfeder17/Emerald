@@ -52,9 +52,10 @@ class EncodeTurns:
         svc, wait = self.svc, Wait.current()
         in_engine = getattr(svc.vision, "in_engine", False)
         wait.is_set()                                   # its client is watched from here on
+        seen = svc.load_failures
         with wait.holding(svc.fifo, media):
             if in_engine or svc._vision_down():
-                svc.ensure_loaded()
+                svc.ensure_loaded(seen)
             svc.encoding = in_engine and bool(getattr(svc.engine, "batch", 0))
             self.media, self.since, self.left = media, time.monotonic(), None
             try:

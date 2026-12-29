@@ -132,6 +132,25 @@ class RestartWaiters(unittest.TestCase):
         self.clean()
         self.assertEqual(self.chat("after")["choices"][0]["message"]["content"], "ok, done.")
 
+    def test_a_waiter_that_sees_the_end_only_after_the_failed_start_gets_it_too(self):
+        """A wait looks at the engine now and then: the first to see that it is gone has tried to start it by then."""
+        self.start(2)
+        out, threads = self.waiters(3)
+        real, late = self.svc._loaded_turn, []
+
+        def turn(*a, **kw):
+            if kw.get("ping", 1) is None and late:              # not the first one to see it
+                self.until(lambda: self.svc.load_failures == 1)
+            late.append(1)
+            return (yield from real(*a, **kw))
+        self.kill()
+        with mock.patch.object(self.engine, "restart", side_effect=EngineStartError("no room")) as starts, \
+                mock.patch.object(self.svc, "_loaded_turn", turn):
+            self.engine.ctl.release()
+            self.joined(threads)
+        self.assertEqual(({k: v[:2] for k, v in out.items()}, starts.call_count), ({k: ("http", 503) for k in range(3)}, 1))
+        self.clean()
+
     def test_a_request_that_comes_after_a_failed_start_tries_again(self):
         self.start(2)
         self.kill()
@@ -141,6 +160,37 @@ class RestartWaiters(unittest.TestCase):
                 self.post("one after the other", out, 0)
                 self.assertEqual((out[0][:2], starts.call_count), (("http", 503), k))
         self.assertEqual(self.chat("after")["choices"][0]["message"]["content"], "ok, done.")
+
+    def test_a_failed_start_answers_who_waited_for_the_only_place(self):
+        """Without slots a request waits for its turn before it asks for the engine, and holds the turn when it does."""
+        self.start(0)
+        out, texts = {}, ["first", "second", "third", "fourth"]
+        threads = [threading.Thread(target=self.post, args=(text, out, i)) for i, text in enumerate(texts)]
+        self.assertTrue(self.svc.fifo.acquire(timeout=5))               # as the reply before them does
+        for th in threads:
+            th.start()
+        with mock.patch.object(self.engine, "restart", side_effect=EngineStartError("no room")) as starts:
+            try:
+                self.until(lambda: self.svc.status["queued"] == 4)
+                self.kill()
+            finally:
+                self.svc.fifo.release()
+            self.joined(threads)
+        self.assertEqual(({k: v[:2] for k, v in out.items()}, starts.call_count), ({k: ("http", 503) for k in range(4)}, 1))
+        self.assertEqual(self.chat("after")["choices"][0]["message"]["content"], "ok, done.")
+
+    def test_a_failed_start_answers_nobody_once_another_worked(self):
+        """What a request saw when it began to wait may be older than a start that failed and one that worked after it."""
+        self.start(2)
+        seen = self.svc.load_failures
+        self.kill()
+        with mock.patch.object(self.engine, "restart", side_effect=EngineStartError("no room")), self.assertRaises(EngineStartError):
+            self.svc.load()
+        self.svc.load()
+        self.kill()
+        with self.svc.fifo:
+            self.svc.ensure_loaded(seen)
+        self.assertTrue(self.engine.alive())
 
     def test_a_wait_for_a_slot_says_what_is_due_before_it_ends(self):
         """The beat counts a keep-alive as sent; the look at the engine came between and dropped it: 20 s without a word."""

@@ -184,6 +184,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
         # request is admitted when the server hands it over
         beat = getattr(self.request_ctx, "beat", None) or Beat()
         stamps, takes_stamps = {Beat.KEY: beat}, "stamps" in inspect.signature(self.engine.generate).parameters
+        seen = self.load_failures                       # a load that fails while the request waits is its answer too
         kv_refused = None                               # "admit" or "grow": the KV pool had no room for it
         with self.status_lock:
             self.status["queued"] += 1
@@ -205,7 +206,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                     self._start_request(st, rate, par, wait_key, path, ids, max_new)
                     # restart a dead or unloaded engine; parallel requests serialize this start on the fifo
                     try:
-                        if not (yield from self._loaded_turn(par, cancel, beat)):
+                        if not (yield from self._loaded_turn(par, cancel, beat, seen)):
                             raise ClientGone
                         gprompt0 = None
                         if forced_now and has_grammar:

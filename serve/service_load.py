@@ -21,6 +21,7 @@ WAKE_SETTLE_S = 15.0    # after a sleep of the computer: no idle unload while th
 
 class ServiceLoad:
     """Service's model lifecycle: load, unload, the VRAM reserve, park, sleep, wake and the idle timers."""
+    load_failures, load_failed = 0, None        # how many loads failed; the last load's error, None when it worked (ensure_loaded)
 
     def _vision_down(self) -> bool:
         return self.vision is not None and hasattr(self.vision, "alive") and not self.vision.alive()
@@ -73,23 +74,31 @@ class ServiceLoad:
                     # A failed factory stays available for the normal request error path.
                     break
 
-    def ensure_loaded(self):
-        """Start the engine if it is not running, after the before_load hook and VRAM check. Caller holds fifo."""
+    def ensure_loaded(self, seen: int | None = None):
+        """Start the engine if it is not running, after the before_load hook and VRAM check. Caller holds fifo. `seen`: what
+        load_failures said when the caller began to wait for the fifo. A load that failed since then is its answer too, unless a
+        later one worked: each takes several tries, and a line of requests would go through all of them one after the other."""
         if self.external_sleep:
             raise GpuBusy("the model was put to sleep externally; POST /wake before using it")
         if self.boot_error is not None:
             raise EngineStartError(str(self.boot_error), self.boot_error.log)
         if self.loaded() and not self._vision_down() and getattr(self.engine, "asleep", False) is not True:
             return
+        e = self.load_failed
+        if e is not None and seen is not None and seen != self.load_failures:
+            raise EngineStartError(str(e), e.log) if isinstance(e, EngineStartError) else \
+                (type(e) if isinstance(e, (GpuBusy, EngineStuck)) else EngineDied)(str(e))
         self.load_kind = "wake" if getattr(self.engine, "asleep", False) is True else "weights"
         self.loading = True
         try:
             self._ensure_loaded()
+            self.load_failed = None
             if self.on_loaded is not None:
                 self.on_loaded()
             # A cold load can outlast the idle timeout. Refresh it before releasing the fifo.
             self.last_request_at = time.time()
         except (EngineDied, EngineStuck, GpuBusy) as e:
+            self.load_failures, self.load_failed = self.load_failures + 1, e
             if self.booting:                            # the requests queued behind it get this, not a second try
                 self.boot_error = e if isinstance(e, EngineStartError) else EngineStartError(str(e))
             raise
@@ -342,8 +351,9 @@ class ServiceLoad:
         self.last_request_at = time.time()
         if not self.external_sleep and self.loaded() and not self._vision_down() and getattr(self.engine, "asleep", False) is not True:
             return
+        seen = self.load_failures
         with Wait.current().holding(self.fifo):
-            self.ensure_loaded()
+            self.ensure_loaded(seen)
 
     def wait_load(self):
         """Hold the caller until a running load or wake ends, on the same fifo as a request; raises the load's error."""

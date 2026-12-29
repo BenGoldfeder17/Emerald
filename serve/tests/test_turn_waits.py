@@ -80,7 +80,7 @@ class Waits(Slots):
         # an unload or a resize looks for running requests: one that is about to use the engine has to be among them
         seen = []
         ensure = self.svc.ensure_loaded
-        self.svc.ensure_loaded = lambda: seen.append(len(self.svc.live_reqs)) or ensure()
+        self.svc.ensure_loaded = lambda *a: seen.append(len(self.svc.live_reqs)) or ensure(*a)
         for path in ("/v1/completions", "/v1/chat/completions"):
             while self.open(path).recv(1 << 16):
                 break

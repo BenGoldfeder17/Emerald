@@ -47,7 +47,7 @@ class ServiceRaw:
         params = inspect.signature(self.engine.generate).parameters
         beat = getattr(self.request_ctx, "beat", None) or Beat()
         stamps, takes_stamps = {Beat.KEY: beat}, "stamps" in params
-        kv_refused = None
+        kv_refused, seen = None, self.load_failures      # `seen` as in run
         emb = getattr(self.embeddings, "path", None)
         with self.status_lock:
             self.status["queued"] += 1
@@ -110,7 +110,7 @@ class ServiceRaw:
                         self.last_request_at = time.time()
                         rate.clear()
                     try:
-                        if not (yield from self._loaded_turn(par, cancel, beat)):
+                        if not (yield from self._loaded_turn(par, cancel, beat, seen)):
                             raise ClientGone
                     except BaseException:
                         with self.status_lock:

@@ -170,6 +170,7 @@ its place, or an unload, sleep or pause, which may be answered "busy" the first 
 goes on while a request for the same pictures waits. For a text, other pictures or a resize it ends once: when the same picture or clip is
 encoded and left again, it goes on to its end, so that two programs which rest between their tries cannot end each other's for ever.
 A request that waits while the engine ends has had nothing sent, so it starts once more on the next engine (`NotSent`), also one whose pictures waited for the lines;
+when that engine cannot start, all who waited for it get the error of the one try (`Service.load_failures`);
 the one whose pictures were being read gets a 503.
 
 A request's rows are written to its file from the cache, a megabyte at a time and checked against the digest taken when they were

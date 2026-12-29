@@ -26,8 +26,9 @@ class ServiceTurn:
             if beat.due(time.monotonic(), QUEUE_BEAT_S):
                 yield "ping", None
 
-    def _loaded_turn(self, par, cancel, beat, ping=("ping", None)):
+    def _loaded_turn(self, par, cancel, beat, seen, ping=("ping", None)):
         """The engine loaded for a request that stands in `live_reqs`, yielding `ping` keep-alives; False when its client left.
+        `seen`: ensure_loaded's, from when the request began to wait, for its turn or for the engine.
         Requests that run in slots (`par`) take turns at that on the FIFO; the others hold it already. While others' pictures
         are encoded it is loaded, and stays so for a request in `live_reqs`: the place to wait is the engine's own line."""
         with self.fifo.place() if par else nullcontext() as place:
@@ -41,7 +42,7 @@ class ServiceTurn:
                 if beat.due(time.monotonic(), QUEUE_BEAT_S):
                     yield ping
         try:
-            self.ensure_loaded()
+            self.ensure_loaded(seen)
         finally:
             if par:
                 self.fifo.release()
@@ -50,6 +51,7 @@ class ServiceTurn:
     def _engine_run(self, par, first, beat, prompt, cap, sampling, cancel, **kw):
         """`engine.generate`. The engine may end while a request waits for it, with nothing of the request sent: its `first`
         run then starts once more, on the engine the request loads again."""
+        seen = self.load_failures       # a wait looks at the engine now and then: somebody else may have tried to load it by then
         while True:
             gen, wrote = self.engine.generate(prompt, cap, sampling, cancel, **kw), False
             try:
@@ -63,7 +65,7 @@ class ServiceTurn:
             finally:
                 gen.close()
             first = False
-            if not (yield from self._loaded_turn(par, cancel, beat, ping=None)):
+            if not (yield from self._loaded_turn(par, cancel, beat, seen, ping=None)):
                 return
 
     def _unqueue(self, wait_key) -> None:
