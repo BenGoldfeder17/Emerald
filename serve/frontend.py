@@ -224,7 +224,7 @@ def _video_item(part: dict) -> dict:
     return item
 
 
-def _parts_of(content):
+def _parts_of(content, role: str = "user"):
     """The one form of message and tool result content in every API: a string without images or videos, else its list
     of text, image and video items. Documents become their text and page images first."""
     if isinstance(content, dict):
@@ -232,7 +232,7 @@ def _parts_of(content):
     elif content is not None and not isinstance(content, (str, list)):
         raise ValueError("content must be a string, list, or object")
     if has_document(content):
-        content = expand_documents(content, keep_refused=True)
+        content = expand_documents(content, keep_refused=True, system=role == "system")
         if any(refusal_of(part) for part in content):
             return _items_of(content)                 # settle_documents says what becomes of it, once every turn is known
     return _items_of(content) if _has_image(content) else _text_of(content)
@@ -769,7 +769,7 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
             raise ValueError("each message must have a string role")
         if role == "developer":
             role = "system"
-        out = {"role": role, "content": _parts_of(m.get("content"))}
+        out = {"role": role, "content": _parts_of(m.get("content"), role)}
         if role == "tool":
             out["_call_id"] = m.get("tool_call_id")
         rc = m.get("reasoning_content")
@@ -919,7 +919,7 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True,
     messages = []
     system = req.get("system")
     if system:
-        system = _parts_of(system)
+        system = _parts_of(system, "system")
         messages.append({"role": "system", "content": pin_billing_stamp(system) if isinstance(system, str) else system})
     turns = _object_list(req.get("messages"), "messages")
     last_user = max((i for i, m in enumerate(turns) if m.get("role") == "user"), default=-1)
@@ -961,7 +961,7 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True,
                 messages.append({"role": "tool", "content": tool_result(block.get("content")),
                                  "_call_id": block.get("tool_use_id")})
         if parts or calls or reasoning:
-            out = {"role": role, "content": _parts_of(parts)}
+            out = {"role": role, "content": _parts_of(parts, role)}
             if reasoning:
                 out["reasoning_content"] = "".join(reasoning)
             if calls:

@@ -112,9 +112,8 @@ _job = None
 _job_lock = threading.Lock()
 
 
-def _contain(child: subprocess.Popen) -> bool:
-    """Windows: put the child in the kill-on-close job. False, harmlessly, when that is not possible."""
-    global _job
+def job_limits():
+    """Windows: an empty JOBOBJECT_EXTENDED_LIMIT_INFORMATION."""
     import ctypes
     from ctypes import wintypes
 
@@ -126,6 +125,15 @@ def _contain(child: subprocess.Popen) -> bool:
                     ("SchedulingClass", wintypes.DWORD), ("IoCounters", ctypes.c_ulonglong * 6),
                     ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
                     ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    return Limits()
+
+
+def _contain(child: subprocess.Popen) -> bool:
+    """Windows: put the child in the kill-on-close job. False, harmlessly, when that is not possible."""
+    global _job
+    import ctypes
+    from ctypes import wintypes
 
     try:
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -139,7 +147,7 @@ def _contain(child: subprocess.Popen) -> bool:
                 job = k32.CreateJobObjectW(None, None)  # no security attributes: the handle is not inherited
                 if not job:
                     return False
-                info = Limits()
+                info = job_limits()
                 info.LimitFlags = 0x2000                # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                 if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
                     k32.CloseHandle(job)

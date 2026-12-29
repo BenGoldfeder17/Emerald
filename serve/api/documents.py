@@ -8,9 +8,11 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import functools
 import hashlib
 import io
 import logging
+import math
 import posixpath
 import re
 import threading
@@ -18,10 +20,12 @@ import time
 import urllib.parse
 import zipfile
 from collections import OrderedDict
+from typing import NamedTuple
 from xml.etree import ElementTree
 
-from serve.api import office_formats, pdf_scans
+from serve.api import office_formats, pdf_draw, pdf_scans
 from serve.earlier_turns import refused_document
+from serve.engine.errors import ClientGone
 from serve.engine.image_source import _WS, ImageRefused, ImageSources, load_image
 
 DOCUMENT_PARTS = ("document", "file", "input_file")
@@ -33,8 +37,9 @@ MAX_PDF_CHARS = 64 << 20            # characters of text from one PDF, its pages
 MAX_PDF_SECONDS = 300               # the time one PDF may take, looked at after each page, at each form field and picture
 _CACHE_ENTRIES = 32
 _CACHE_CHARS = 128 << 20            # text and images the cache keeps, the newest document whatever its size
+_AGAIN_SECONDS = 60                 # until a PDF is read again whose drawing failed; ten times as long after each such try
 
-_cache: OrderedDict[str, tuple] = OrderedDict()
+_cache: OrderedDict[str, _Kept] = OrderedDict()
 _cache_lock = threading.Lock()
 _request = threading.local()                # the image-source policy of the request this thread serves
 _parses = threading.Semaphore(2)            # PDFs are parsed outside the request turn: this bounds the CPU and memory
@@ -58,11 +63,12 @@ def has_document(content) -> bool:
     return isinstance(content, list) and any(is_document(p) for p in content)
 
 
-def expand_documents(content: list, keep_refused: bool = False) -> list:
+def expand_documents(content: list, keep_refused: bool = False, system: bool = False) -> list:
     """`content` with each document part replaced by its text and image items, in place. A document beside other
     parts is set off from them by blank lines, so a tool result's caption and the document text stay apart. One that
-    cannot be read raises, or with `keep_refused` leaves an item that holds its refusal (earlier_turns.settle_documents)."""
-    out = []
+    cannot be read raises, or with `keep_refused` leaves an item that holds its refusal (earlier_turns.settle_documents).
+    A `system` prompt cannot hold a picture, so no page is drawn for one."""
+    _request.system, out = system, []
     for k, part in enumerate(content):
         if not is_document(part):
             out.append(part)
@@ -82,14 +88,16 @@ def expand_documents(content: list, keep_refused: bool = False) -> list:
 
 
 @contextlib.contextmanager
-def sources(allowed: ImageSources):
+def sources(allowed: ImageSources, client=None, pages: int | None = None):
     """While a request is turned into messages: a document named by URL or path is read under `allowed`, the policy
-    its images get. Outside one, every such document is refused."""
-    _request.allowed = allowed
+    its images get. Outside one, every such document is refused. `client` gives the event set when the client has left. `pages`:
+    how many PDF pages the request may have drawn (pdf_draw.most_pages), counted in the order its documents are read, which
+    is their order in it. None is any number, and with 0 no page is drawn and nothing is said of it."""
+    _request.allowed, _request.client, _request.pictures, _request.pages = allowed, client, pages != 0, pages
     try:
         yield
     finally:
-        _request.allowed = None
+        _request.allowed, _request.client, _request.pictures, _request.pages = None, None, True, None
 
 
 def _fetch(source: str, name: str) -> bytes:
@@ -236,20 +244,20 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
     if media == "application/pdf" or (pdf and media in ("", "application/octet-stream")):
         if not pdf:
             raise ValueError(f"document {name!r} is not a PDF (it does not start with %PDF-)")
-        key = f"pdf:{hashlib.sha256(data).hexdigest()}:{want!r}"
-        with _cache_lock:
-            hit = _cache.get(key)
-            if hit is not None:
-                _cache.move_to_end(key)
-        if hit is None:
-            with _parses:
-                hit = _read_pdf(data, name, want)
-            with _cache_lock:
-                _cache[key] = hit
-                while len(_cache) > _CACHE_ENTRIES or (
-                        len(_cache) > 1 and sum(_chars(kept) for kept in _cache.values()) > _CACHE_CHARS):
-                    _cache.popitem(last=False)
-        pages, read, items = hit
+        draws = getattr(_request, "pictures", True) and not getattr(_request, "system", False) and pdf_draw.library() is not None
+        most = getattr(_request, "pages", None) if draws else None
+        key = f"pdf:{hashlib.sha256(data).hexdigest()}:{want!r}:{draws}"
+        hit = _kept(key, most)
+        if hit is None or _now() >= hit.again:
+            with _Parse() as parse, pdf_draw.Drawer(data, getattr(_request, "client", None), most, parse) as drawer:
+                read = _read_pdf(data, name, want, drawer if draws else None)
+            tries = (hit.tries if hit else 0) + 1
+            again = _now() + _AGAIN_SECONDS * 10 ** min(tries - 1, 9) if drawer.unlucky else math.inf
+            hit = _Kept(read, drawer.asked, again, tries)
+            _keep(f"{key}:{most}" if drawer.over else key, hit)
+        if most is not None:
+            _request.pages = most - hit.drawn
+        pages, read, items = hit.read
         return _framed(name, pages, read, context, items)
     if want is not None:
         raise ValueError(f"document {name!r}: pages are named in PDF documents only")
@@ -269,9 +277,66 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
                      "documents are)")
 
 
-def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
+class _Parse:
+    """A file's place among those that are parsed (_parses)."""
+    held = False
+
+    def __enter__(self) -> _Parse:
+        self.enter()
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.leave()
+
+    def enter(self, gone=None) -> None:
+        """Waits for a place, which the files that have one give back within MAX_PDF_SECONDS. Raises ClientGone when `gone` is set."""
+        while not _parses.acquire(timeout=0.5):
+            if gone is not None and gone.is_set():
+                raise ClientGone
+        self.held = True
+
+    def leave(self) -> None:
+        if self.held:
+            self.held = False
+            _parses.release()
+
+
+class _Kept(NamedTuple):
+    """A PDF that was read, as the cache keeps it."""
+    read: tuple                     # what _read_pdf gives
+    drawn: int                      # how many of its pages count as drawn
+    again: float                    # when it is read again: a crash or a busy machine need not last. Its chat gets another prompt then
+    tries: int                      # how many times it was read
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _kept(key: str, most: int | None) -> _Kept | None:
+    """What is kept of a PDF for a request that may have `most` more pages drawn: all of it, or the same part."""
+    with _cache_lock:
+        for name in (key, f"{key}:{most}"):
+            hit = _cache.get(name)
+            if hit is not None and (name != key or most is None or hit.drawn <= most):
+                _cache.move_to_end(name)
+                return hit
+    return None
+
+
+def _keep(key: str, hit: _Kept) -> None:
+    with _cache_lock:
+        _cache[key] = hit
+        _cache.move_to_end(key)
+        while len(_cache) > _CACHE_ENTRIES or (
+                len(_cache) > 1 and sum(_chars(kept.read) for kept in _cache.values()) > _CACHE_CHARS):
+            _cache.popitem(last=False)
+
+
+def _read_pdf(data: bytes, name: str, want, drawer=None) -> tuple[int, str | None, tuple]:
     """(pages, the pages read as named or None for all, items) for a PDF: a text item per run of text pages and an
-    image item per page read as its image. Items carry page text only; _framed adds the frame."""
+    image item per page read as its image. Items carry page text only; _framed adds the frame. `drawer` draws the pages
+    whose pictures do not give them."""
     try:
         from pypdf import PdfReader
     except ImportError:
@@ -303,8 +368,8 @@ def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
         try:
             room.take(len(body))
             fields = _filled_fields(page, room)
-            scan = pdf_scans.scan_of(page, bool(body), lambda: room.take(0), pictures) if len(body) < SPARSE_TEXT \
-                else pdf_scans.Scan()
+            scan = pdf_scans.Scan() if len(body) >= SPARSE_TEXT else pdf_scans.scan_of(
+                page, bool(body), lambda: room.take(0), pictures, drawer and functools.partial(_draw, drawer, room, k, n))
         except _NoRoom as e:
             raise ValueError(f"document {name!r}: {e} at page {k + 1} (name fewer pages with \"pages\")") from None
         filled += len(fields)
@@ -320,19 +385,40 @@ def _read_pdf(data: bytes, name: str, want) -> tuple[int, str | None, tuple]:
         items.append(_text_item("\n".join(text)))
         items.append({"type": "image_url", "image_url": scan.image})
         text = [form] if form else []
+    if drawer and drawer.over:
+        text.append(_not_drawn(drawer.over))
     if text:
         items.append(_text_item("\n".join(text)))
     if lost:
         kinds = ", ".join(sorted(set(lost.values())))
         print(f"[server] warning: document {_quoted(name)}: this server cannot read a scan ({kinds}) on {len(lost)} of its pages, "
               f"first on page {min(lost)}", flush=True)
-        if not (chars or filled or scans):
+        if not (chars or filled or scans or drawer and drawer.over):
             raise ValueError(f"document {name!r}: its pages are scans this server cannot read ({kinds}). Send them as pictures "
                              "(PNG or JPEG), or a copy with a text layer (OCR)")
     print(f"[server] document: {_quoted(name)} {n} pages" + (f", read {read}" if read else "") +
-          f", {scans} as images, {chars} chars of text" + (f", {filled} filled form fields" if filled else "") +
+          f", {scans} as images" + (f" ({drawer.drawn} drawn)" if drawer and drawer.drawn else "") +
+          (f", {len(drawer.over)} not drawn for the context" if drawer and drawer.over else "") +
+          f", {chars} chars of text" + (f", {filled} filled form fields" if filled else "") +
           f", {time.monotonic() - t0:.2f}s", flush=True)
     return n, read, tuple(items)
+
+
+def _draw(drawer, room: _Room, number: int, pages: int, check: int):
+    """A drawn page. What the file waited for its turn is not taken off its time."""
+    waited = drawer.waited
+    try:
+        return drawer.draw(number, pages, check)
+    finally:
+        room.ends += drawer.waited - waited
+
+
+def _not_drawn(pages: list[int]) -> str:
+    """What the prompt says of the pages past those a request may have drawn (pdf_draw.most_pages)."""
+    first, near, one = pages[0], pages[:8][-1], len(pages) == 1
+    return (f"[not drawn: {f'page {first}' if one else f'{len(pages)} pages, from page {first} on'}. The drawn pages of a request may "
+            f"fill half of the model's context. To see {'it, name it' if one else 'them, name them'} with \"pages\", such as "
+            f"\"{first if one else f'{first}-{near}'}\", in a request without the others]\n")
 
 
 # ------------------------------------------------------------------------------------------------ the fields of a PDF form

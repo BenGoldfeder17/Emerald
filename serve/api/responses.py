@@ -67,7 +67,7 @@ def new_id(prefix: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ request -> chat
-def _content(content, param):
+def _content(content, param, role="user"):
     """A message's (or a tool output's) content -> the template's form: a string, or text and image parts."""
     if content is None:
         return ""
@@ -118,7 +118,7 @@ def _content(content, param):
         else:
             raise ResponsesError(f"content parts of type {kind!r} are not supported (text, images, videos and files are)",
                                  f"{param}[{j}].type", "unsupported_parameter")
-    return _parts_of(parts)
+    return _parts_of(parts, "system" if role == "developer" else role)
 
 
 def _agent_history(item, param) -> str:
@@ -224,7 +224,7 @@ def input_messages(req: dict, late_system: bool = False) -> list[dict]:
     messages = []
     instructions = req.get("instructions")
     if instructions not in (None, ""):
-        messages.append({"role": "system", "content": _content(instructions, "instructions")
+        messages.append({"role": "system", "content": _content(instructions, "instructions", "system")
                          if not isinstance(instructions, str) else instructions})
     items = req.get("input")
     if items is None:
@@ -256,7 +256,7 @@ def input_messages(req: dict, late_system: bool = False) -> list[dict]:
             role = item.get("role")
             if role not in ("user", "assistant", "system", "developer"):
                 raise ResponsesError(f"unknown message role {role!r}", param + ".role")
-            content = _content(item.get("content"), param + ".content")
+            content = _content(item.get("content"), param + ".content", role)
             if role == "assistant":
                 turn(content)
             else:

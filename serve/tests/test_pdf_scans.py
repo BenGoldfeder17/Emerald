@@ -11,7 +11,7 @@ import unittest
 import zlib
 from unittest import mock
 
-from serve.api import documents
+from serve.api import documents, pdf_draw
 from serve.frontend import anthropic_to_messages
 from serve.tests.test_documents import anthropic_doc, pdf_object
 
@@ -108,6 +108,7 @@ class PdfScans(unittest.TestCase):
         from pypdf import apply_configuration
         documents._cache.clear()
         self.enterContext(apply_configuration(jbig2dec_binary=None))     # a machine that has the program would read JBIG2
+        self.enterContext(mock.patch.object(pdf_draw, "library", lambda: None))      # without PDFium; with it: test_pdf_draw.py
         self.log = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
     def assertPictures(self, urls: list, files: list):

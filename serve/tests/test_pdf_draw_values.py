@@ -1,0 +1,127 @@
+"""Pictures of a PDF page that pypdf hands on without their colours, and the masks they are seen through."""
+from __future__ import annotations
+
+import io
+import unittest
+import zlib
+from unittest import mock
+
+from pypdf.generic import ByteStringObject
+
+from serve.api import documents, pdf_scans
+from serve.tests.test_documents import anthropic_doc
+from serve.tests.test_pdf_draw import A4, Drawing, jbig2
+from serve.tests.test_pdf_scans import RED, Pdf, as_jpeg, opened, picture
+
+
+class Values(Drawing):
+    def test_values_without_their_colours_behind_a_soft_mask_or_in_the_content(self):
+        """The same fault where the finished picture does not show it, or has no object of its own: black all over."""
+        from PIL import Image
+        w, h = 160, 200
+        ramp, full = [x * 255 // (w - 1) for x in range(w)], zlib.compress(b"\xff" * w * h)
+
+        def gray(bits: int) -> bytes:
+            if bits == 16:
+                return bytes(v for x in ramp for v in (x, x)) * h
+            each = 8 // bits
+            return bytes(sum(ramp[x + k] >> (8 - bits) << (8 - bits * (k + 1)) for k in range(each)) for x in range(0, w, each)) * h
+        lab = ["/Lab", {"/WhitePoint": [0.95, 1, 1.09], "/Range": [-128, 127, -128, 127]}]
+        ink = {"/FunctionType": 2, "/Domain": [0, 1], "/C0": [0, 0, 0], "/C1": [100, 0, 0], "/N": 1}
+        named = {f"gray of {bits} bits": ("/FlateDecode", "/DeviceGray", bits, zlib.compress(gray(bits))) for bits in (2, 4, 16)}
+        named["Lab"] = ("/FlateDecode", lab, 8, zlib.compress(b"".join(bytes((v, 128, 128)) for v in ramp) * h))
+        named["an ink given in Lab"] = ("/FlateDecode", ["/Separation", "/Spot", lab, ink], 8, zlib.compress(gray(8)))
+        named["gray of 4 bits as text"] = ("/ASCIIHexDecode", "/DeviceGray", 4, gray(4).hex().encode() + b">")
+        steps, black = bytes(x >> 4 for x in ramp) * h, {**ink, "/C0": [1, 1, 1], "/C1": [0, 0, 0]}      # a palette of 16, its numbers in 8 bits
+        runs = b"".join(b"\x4f" + steps[k:k + 80] for k in range(0, len(steps), 80)) + b"\x80"
+        for name, kind, data, base, table in (
+                ("one ink", "/FlateDecode", zlib.compress(steps), ["/Separation", "/Spot", "/DeviceRGB", black], [255 - 17 * k for k in range(16)]),
+                ("one ink, runs", "/RunLengthDecode", runs, ["/Separation", "/Spot", "/DeviceRGB", black], [255 - 17 * k for k in range(16)]),
+                ("inks", "/FlateDecode", zlib.compress(steps), ["/DeviceN", ["/Spot"], "/DeviceRGB", black], [255 - 17 * k for k in range(16)]),
+                ("Lab", "/FlateDecode", zlib.compress(steps), lab, [v for k in range(16) for v in (17 * k, 128, 128)]),
+                ("gray as text", "/ASCIIHexDecode", steps.hex().encode() + b">", "/DeviceGray", [17 * k for k in range(16)])):
+            named[f"a palette of {name}"] = (kind, ["/Indexed", base, 15, ByteStringObject(bytes(table))], 8, data)
+        written = {f"gray of {bits} bits in the content": f"/CS /G /BPC {bits} /F /AHx ID {gray(bits).hex()}>" for bits in (2, 4, 16)}
+        for bits in (4, 8):
+            colours = bytes(k * 255 // ((1 << bits) - 1) for k in range(1 << bits) for _ in range(3))
+            written[f"a palette of {bits} bits in the content"] = \
+                f"/CS [/I /RGB {(1 << bits) - 1} <{colours.hex()}>] /BPC {bits} /F /AHx ID {gray(bits).hex()}>"
+
+        def seen(url: str) -> list:
+            img = opened(url).convert("RGBA")
+            img = Image.alpha_composite(Image.new("RGBA", img.size, "white"), img).convert("L")
+            return [img.getpixel((img.width * k // 16, img.height // 2)) for k in (1, 8, 15)]
+        pages = []
+        for name, (kind, space, bits, data) in named.items():
+            pages.append((name, pdf := Pdf()))
+            pdf.page({"I": pdf.image(data, w, h, kind, space, bits, **{"/SMask": pdf.image(full, w, h, "/FlateDecode", "/DeviceGray")})})
+        for name, entries in written.items():
+            pages.append((name, Pdf().page(None, f"q 612 0 0 792 0 0 cm BI /W {w} /H {h} {entries} EI Q")))
+        for name, pdf in pages:
+            with self.subTest(name):
+                text, pictures = pdf.read()
+                self.assertEqual(text, "[page 1: scanned, as an image]\n")
+                dark, middle, light = seen(pictures[0])
+                self.assertTrue(dark < 50 and 70 < middle < 190 and light > 200, (dark, middle, light))
+                self.assertRegex(self.without(pdf.page(text="Cover"))[0], "^.page 1: a scan this server cannot read")
+        pdf = Pdf()                                         # those that pypdf reads stay
+        mask = {"/SMask": pdf.image(full, w, h, "/FlateDecode", "/DeviceGray")}
+        pdf.page({"I": pdf.image(zlib.compress(b"\x0f\xff" * (w * h * 3 // 4)), w, h, "/FlateDecode", "/DeviceRGB", 4, **mask)})
+        colours = ["/Indexed", "/DeviceRGB", 15, pdf.stream(bytes(range(48)), {})]
+        pdf.page({"I": pdf.image(zlib.compress(gray(4)), w, h, "/FlateDecode", colours, 4, **mask)})
+        pdf.page(None, f"q 612 0 0 792 0 0 cm BI /W {w} /H {h} /CS /G /BPC 8 /F /AHx ID {gray(8).hex()}> EI Q")
+        pdf.page(None, f"q 612 0 0 792 0 0 cm BI /W {w} /H {h} /CS [/I /RGB 15 <{bytes(range(48)).hex()}>] /BPC 4 /F [/AHx /Fl] ID "
+                       f"{zlib.compress(gray(4)).hex()}> EI Q")
+        started, now = len(self.started), pdf.read()
+        self.assertEqual((len(self.started), len(now[1])), (started, 4))
+        self.assertTrue(now == self.without(pdf))
+
+    def test_a_palette_as_text(self):
+        """As Pillow writes a picture with a palette into a PDF: black all over for pypdf. One that ends too early keeps its note."""
+        rows = (b"\0" * 80 + b"\1" * 80) * 200
+        colours, fine = ["/Indexed", "/DeviceRGB", 1, ByteStringObject(bytes((255, 255, 255, *RED)))], rows.replace(b"\0", b"\xff")
+        for part, note in ((1, "[page 1: scanned, as an image]\n"), (2, "cannot be read by this server")):
+            end = len(rows) // part
+            for name, image in (("palette", lambda pdf: pdf.image(rows[:end].hex().encode() + b">", 160, 200, "/ASCIIHexDecode", colours)),
+                                ("gray", lambda pdf: pdf.image(zlib.compress(fine[:end]).hex().encode() + b">", 320, 200,
+                                                               ["/ASCIIHexDecode", "/FlateDecode"], "/DeviceGray", 4))):
+                with self.subTest(name, part=part):
+                    pdf = Pdf()
+                    text, pictures = pdf.page({"I": image(pdf)}).read()
+                    self.assertIn(note, text)
+                    left, right = (opened(pictures[0]).convert("RGB").getpixel((x, 100)) for x in (300, 1200))
+                    self.assertEqual((left, right[1] < 50), ((255, 255, 255), True))
+        out = io.BytesIO()
+        picture(850, 1100).quantize(16).save(out, format="PDF")
+        items = documents.expand_documents([anthropic_doc(out.getvalue(), "scan.pdf")])
+        self.assertIn("[page 1: scanned, as an image]", items[0]["text"])
+        self.assertMarked(next(i["image_url"] for i in items if i["type"] == "image_url"))
+
+    def test_a_mask_is_looked_through_once_for_the_file(self):
+        """600 pages with one picture whose mask unpacks to 70 MB, a file of 0.3 MiB, took minutes. Pictures may share one too."""
+        pdf, scan, hides = Pdf(), as_jpeg(picture(850, 1100)), pdf_scans._hides
+        large = self.mask(pdf, zlib.compress(bytes(20_000_000)), 850, 1100)
+        broken = self.mask(pdf, jbig2(picture(850, 1100)), 850, 1100, "/JBIG2Decode")      # for pypdf
+        soft = pdf.image(zlib.compress(b"\xff" * 10_000), 100, 100, "/FlateDecode", "/DeviceGray")
+        for entries in ({"/Mask": large}, {"/Mask": large, "/SMask": soft}, {"/Mask": broken}):
+            shared = pdf.image(scan, 850, 1100, "/DCTDecode", **entries)
+            for _ in range(3):
+                pdf.page({"I": shared}).page({"I": pdf.image(scan, 850, 1100, "/DCTDecode", **entries)})
+        looked = []
+        with mock.patch.object(pdf_scans, "_hides", lambda mask, *of: looked.append(mask) or hides(mask, *of)):
+            text, pictures = pdf.read()
+        self.assertEqual((text.count("scanned, as an image]"), len(pictures)), (18, 18))
+        self.assertEqual([opened(url).size for url in pictures], [(850, 1100)] * 12 + [A4] * 6)
+        self.assertEqual(len(looked), 3)
+
+    def test_only_the_bytes_of_a_masks_own_rows_count(self):
+        pdf = Pdf()
+        mask = self.mask(pdf, zlib.compress(bytes(107 * 1100) + b"\xff" * 5000), 850, 1100)
+        pdf.page({"I": pdf.jpeg(picture(850, 1100))})
+        pdf.page({"I": pdf.image(as_jpeg(picture(850, 1100)), 850, 1100, "/DCTDecode", **{"/Mask": mask})})
+        self.assertEqual([opened(url).size for url in pdf.read()[1]], [(850, 1100)] * 2)
+        self.assertEqual(self.started, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

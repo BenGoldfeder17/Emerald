@@ -43,6 +43,7 @@ class Dialect:
     video_max_tokens = 0                    # one video's merged tokens when --video-max-tokens is not given (0: the server's)
     in_engine_vision = False                # the image encoder always lives in the engine (only --vision dynamic)
     picture_rows = 16384                    # the most rows its encoder makes of a picture, which it scales down to them
+    picture_cell = 28                       # a row stands for a square of this many pixels a side, or a larger one
     picture_s = 0.0                         # seconds its encoder takes for the smallest picture when its weights are not in RAM
     vision_layers_key = ""                  # metadata for encoders stored with the text tensors instead of vision/mmproj
     effort_turn = ""                        # a trailing turn that states the reasoning effort ("{}" for its text)

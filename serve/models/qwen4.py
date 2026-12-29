@@ -230,6 +230,7 @@ class Qwen4(Qwen):
     marked_controls = MARKED
     states_schema = True
     late_system = True                  # the model's encoder writes a system turn wherever the conversation holds one
+    picture_cell = 32                   # patches of 16 pixels, two by two
     video_max_tokens = 12288    # the video processor's own budget (video_preprocessor_config.json's longest_edge)
 
     def template(self, source):

@@ -15,6 +15,7 @@ from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import ROOT
 from serve.api.documents import sources as document_sources
+from serve.api.pdf_draw import most_pages
 from serve.engine.beat import Beat
 from serve.engine.media_file import DISK_FULL, disk_full
 from serve.engine.errors import (ClientGone, DiskFull, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
@@ -803,7 +804,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
                 self.beat = self.svc.request_ctx.beat = Beat()   # the waits from here to the reply share it
                 self.sent = Beat(self.beat.at)
-                with document_sources(self._image_access()):   # a document by URL or path follows the image rules
+                # a document by URL or path follows the image rules
+                with document_sources(self._image_access(), self._client_cancel, most_pages(self.svc)):
                     if path == "/v1/responses":
                         self._responses(req)
                     elif path == "/v1/chat/completions":

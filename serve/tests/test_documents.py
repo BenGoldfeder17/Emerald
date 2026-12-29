@@ -327,7 +327,7 @@ class Scans(unittest.TestCase):
         pdf = make_scans([f"q 612 0 0 792 0 0 cm /Im{k} Do Q".encode() for k in range(3)],
                          {f"Im{k}": jpeg_xobject(scan) for k, scan in enumerate(scans)})
         self.assertEqual(self.pictures(pdf), ["data:image/jpeg;base64," + b64(scan) for scan in scans])
-        # the page that draws none of them has no scan, and one that draws two has the larger
+        self.enterContext(mock.patch.object(documents.pdf_draw, "library", lambda: None))    # where two are the larger one
         pdf = make_scans([b"", b"q 300 0 0 300 0 0 cm /Im0 Do Q q 300 0 0 300 300 0 cm /Im2 Do Q"],
                          {f"Im{k}": jpeg_xobject(scan) for k, scan in enumerate(scans)})
         items = documents.expand_documents([anthropic_doc(pdf, "scan.pdf")])
