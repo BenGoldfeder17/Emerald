@@ -11,6 +11,7 @@ from unittest import mock
 from serve.engine.errors import EngineDied, EngineError
 from serve.engine import media_file
 from serve.engine.vision import EngineVision, Vision
+from serve.frontend import ChatTemplate
 from serve.tests import test_odd_input as odd
 from serve.tests.test_image_sources import DATA, ImageServer, RecordingVision, frontends
 
@@ -42,6 +43,40 @@ class NestedTooDeeply(unittest.TestCase):
                 self.assertEqual(body["error"]["type"], "invalid_request_error")
                 self.assertEqual("param" in body["error"], path == RESPONSES, text)     # the form of /v1/responses
                 self.assertEqual(body.get("type") == "error", path.startswith(MESSAGES), text)
+
+
+class AnEmptyChat(unittest.TestCase):
+    """A chat without a message. Cascade-3's template reads the first one: the request ended without any answer."""
+    ASKS = ((CHAT, {"messages": []}), (CHAT, {"messages": [], "stream": True}), (CHAT, {}), (CHAT, {"messages": None}),
+            (MESSAGES, {"messages": [], "max_tokens": 9}), (MESSAGES, {"messages": [], "max_tokens": 9, "stream": True}),
+            (RESPONSES, {"input": []}), (RESPONSES, {"input": [], "stream": True}), (COUNT, {"messages": []}),
+            ("/apply-template", {"messages": []}))
+
+    def test_cascade_3_refuses_it_in_each_apis_form(self):
+        server = odd.Server(self, "nemotronh")
+        for path, body in self.ASKS:
+            with self.subTest(path=path, body=body):
+                status, text = server.post(path, {"model": "m", **body})
+                self.assertEqual(status, 400, text)
+                self.assertEqual("param" in json.loads(text)["error"], path == RESPONSES, text)
+                if path in (MESSAGES, COUNT):
+                    anthropic_form(self, text, "invalid_request_error")
+                error = json.loads(text)["error"]
+                self.assertEqual(error["type"], "invalid_request_error")
+                self.assertIn("send at least one message", error["message"])
+
+    def test_the_other_models_answer_it_as_before(self):
+        for name in ("qwen4", "museglimmer", "mistral5"):
+            server = odd.Server(self, name)
+            for path, body in self.ASKS:
+                with self.subTest(name=name, path=path, body=body):
+                    self.assertEqual(server.post(path, {"model": "m", **body})[0], 200)
+
+    def test_what_a_template_cannot_write_is_a_400_with_its_reason(self):
+        template = ChatTemplate("{{ messages[0].content }}{{ messages[1].content.x.y }}")
+        with self.assertRaises(ValueError) as cm:
+            template.render([{"role": "user", "content": "a"}])
+        self.assertIn("the model's chat template cannot write this chat", str(cm.exception))
 
 
 class MessagesErrors(unittest.TestCase):

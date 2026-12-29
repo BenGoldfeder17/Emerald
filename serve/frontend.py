@@ -76,8 +76,14 @@ class ChatTemplate:
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
-        return self.template.render(messages=messages, tools=tools, add_generation_prompt=add_generation_prompt,
-                                    **kwargs)
+        try:
+            return self.template.render(messages=messages, tools=tools, add_generation_prompt=add_generation_prompt,
+                                        **kwargs)
+        except TemplateRequestError:                    # the template's own refusal, in its words
+            raise
+        except jinja2.exceptions.TemplateError as e:    # it reads what the chat does not have: Cascade-3's, the first message
+            raise TemplateRequestError(f"the model's chat template cannot write this chat: {e}" if messages else
+                                       "the chat is empty: send at least one message") from e
 
 
 # ------------------------------------------------------------------------------------------------ requests
