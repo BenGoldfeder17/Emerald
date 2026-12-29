@@ -379,6 +379,7 @@ class ServiceCore:
         from serve.prometheus import PromStats
         self.prom = PromStats()                          # latency histograms & finish/draft totals for /metrics
         self.totals_path = None                          # persistent counters file (None: this start only)
+        self.totals_model = None                         # the model it counts, written into it (server.py sets both)
         self.cost_input_per_million = 0.0                # what a million input tokens costs (US dollars)
         self.cost_output_per_million = 0.0               # what a million output tokens costs
         self.cost_cache_write_per_million = None          # cache write rate (None: use input rate)
@@ -445,6 +446,9 @@ class ServiceCore:
                 file_val = saved.get(field)
                 if file_val is not None and isinstance(file_val, (int, float)):
                     setattr(self, field, float(file_val))
+            if self.totals_model and saved.get("model") != self.totals_model:
+                with self.status_lock:                   # a file of 1.3.2 says from now on whose counts it holds
+                    self._save_totals()
 
     def _save_totals(self) -> None:
         """Write the lifetime counters to disk after a request finishes.  Call with status_lock held."""
@@ -452,7 +456,7 @@ class ServiceCore:
             return
         from serve.totals import totals_write_file, totals_with_cost
         try:
-            snap = {"since": int(self.totals_since), "requests": self.requests_done, **self.totals}
+            snap = {"since": int(self.totals_since), "model": self.totals_model, "requests": self.requests_done, **self.totals}
             totals_with_cost(snap, self.cost_input_per_million, self.cost_output_per_million,
                              self.cost_cache_write_per_million, self.cost_cache_hit_per_million)
             # Save the raw cache rates, not the resolved ones: a None rate stays null in the

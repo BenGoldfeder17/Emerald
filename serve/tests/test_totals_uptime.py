@@ -54,6 +54,15 @@ class TotalsUptime(unittest.TestCase):
         with urlopen(req, timeout=5) as response:
             return json.load(response)
 
+    def test_the_file_names_its_model(self):
+        """What a later start with several models finds the counts by. A file of 1.3.2 gets the name at once, not only with the
+        next request, and keeps the rest."""
+        self.assertNotIn("model", json.loads(self.saved_path.read_text()))
+        self.service.totals_model = "Qwen 4"
+        self.service.load_totals()
+        saved = json.loads(self.saved_path.read_text())
+        self.assertEqual((saved["model"], saved["since"], saved["written"]), ("Qwen 4", self.saved_since, 1000))   # read twice here
+
     def test_totals_recover_after_access_denied(self):
         service = self.service
         with service.status_lock:

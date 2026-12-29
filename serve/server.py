@@ -764,7 +764,7 @@ def main() -> int:
         line, shared_sleep = shared_line(shared_items, [checked[i][0].idle_sleep for i in ok])
         if line:
             print(tagged("engine", line), flush=True)
-        from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
+        from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file, totals_take_over
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
         for i in ok:
@@ -784,7 +784,7 @@ def main() -> int:
                     raise ModelError(str(e)) from None
                 for replica in replicas[1:]:
                     replica.share_model_state(s)
-                tp = totals_path_of(a.totals_file, a.config)
+                tp = one_file = totals_path_of(a.totals_file, a.config)
                 if tp and multi:
                     try:
                         tp = totals_path_for_model(tp, s.model)
@@ -802,11 +802,17 @@ def main() -> int:
             s.cost_cache_write_per_million = a.cost_cache_write
             s.cost_cache_hit_per_million = a.cost_cache_hit
             if tp:
-                if a.totals_reset:
-                    prev = totals_reset_file(tp)
-                    if prev:
-                        print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
-                s.totals_path = tp
+                tp, said = totals_take_over(one_file, s.model, multi)     # one model can have become several, or another
+                for kind, text in said:
+                    print(tagged(kind, text), flush=True)
+                if a.totals_reset and tp:
+                    try:
+                        prev = totals_reset_file(tp)
+                        if prev:
+                            print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
+                    except OSError as e:                # another program holds it: the counts go on
+                        print(tagged("warning", f"the counts of {s.model} could not be reset: {e}"), flush=True)
+                s.totals_path, s.totals_model = tp, s.model
                 s.load_totals(pricing_cli)
             for replica in replicas:
                 replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))

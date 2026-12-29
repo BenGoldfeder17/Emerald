@@ -44,15 +44,139 @@ def totals_path_for_model(path: str, model: str) -> str:
 
 def totals_load_file(path: str | Path) -> dict:
     """Read a saved totals file. A missing or broken file is a first start: returns {}.
-    A file whose top-level value is not a dict (a list, string, number, etc.) is treated the same way."""
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError, ValueError):
-        return {}
+    A file whose top-level value is not a dict (a list, string, number, etc.) is treated the same way. One that another
+    program holds is asked for again for a second: a start at zero would write over it."""
+    for left in range(39, -1, -1):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            break
+        except PermissionError:
+            if not left:
+                return {}
+            time.sleep(0.025)
+        except (OSError, ValueError):
+            return {}
     if not isinstance(data, dict):
         return {}
     return data
+
+
+def _counted_for(path: str) -> str | None:
+    """The model a totals file counts: its name, "" when the file does not say (1.3.2 and before), None for no file. An
+    OSError for one that cannot be read just now."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        return ""
+    name = data.get("model") if isinstance(data, dict) else None
+    return name if isinstance(name, str) else ""
+
+
+def _own_file(one: str, name: str) -> str | None:
+    try:
+        return totals_path_for_model(one, name)
+    except ValueError:                                  # a name that names no file: counted in the single file alone
+        return None
+
+
+def _is_of(holder: str | None, one: str, model: str) -> bool:
+    """Whether a file that names `holder` counts `model`: the letters and digits decide, as for the files' names."""
+    mine = _own_file(one, model)
+    return bool(holder) and (holder == model or mine is not None and _own_file(one, holder) == mine)
+
+
+def _next_move(one: str, model: str, several: bool) -> tuple[str, str, str, str] | None:
+    """The next file to move so that `model` goes on with its counts and with nobody else's: (from, to, the model it counts,
+    the name it would have had if that were free), or None when all is in its place."""
+    mine = _own_file(one, model)
+    here, other = (mine, one) if several else (one, mine)
+    holder = _counted_for(here)
+    if holder and not _is_of(holder, one, model):       # another model's: that one keeps it, under its own name
+        theirs = _own_file(one, holder)
+        # beside several, that name can be the one another of them is about to write
+        if theirs and not several and not os.path.exists(theirs):
+            return here, theirs, holder, theirs
+        free = theirs or str(Path(one).with_suffix("")) + ".other.json"
+        n = 2
+        while os.path.exists(to := f"{free[:-5]}-{n}.json"):      # no model's file has a "-" in its name
+            n += 1
+        return here, to, holder, free
+    if holder is None and other:
+        there = _counted_for(other)
+        if _is_of(there, one, model) or there == "" and not several:      # the single file without a name can be anybody's
+            return other, here, model, here
+    return None
+
+
+def _place_for_now(one: str, model: str, several: bool) -> str | None:
+    """Where `model` counts when a file could not be moved: where its counts are, else in a file that is not there yet. None when
+    there is neither. Never a file that names another model, nor one that cannot be read: that would be written over."""
+    mine, absent = _own_file(one, model), None
+    for path in filter(None, (mine, one) if several else (one, mine)):
+        try:
+            holder = _counted_for(path)
+        except OSError:
+            continue
+        if _is_of(holder, one, model) or holder == "" and not (several and path == one):
+            return path
+        if holder is None and not absent and not (several and path == one):       # that one is for all of them
+            absent = path
+    return absent
+
+
+def totals_take_over(one: str, model: str, several: bool) -> tuple[str | None, list[tuple[str, str]]]:
+    """The file `model` counts in from this start on (None: in memory only), and what to say about it, as (kind, text).
+
+    What a file counts belongs to the model it names, and no start reads or writes a file that names another. One model keeps
+    its counts in the file `one` (totals_path_of), each of several in its own (totals_path_for_model). When one model has
+    become several, or several one, the file that holds `model`'s counts is moved to where it is looked for now. Another
+    model's file in that place gets that model's name, or a free one like it. A file is only ever moved, to a name no file
+    has, so no count is lost or counts twice, and of two servers that start together one moves it and the other finds it
+    moved. A file that does not name its model (1.3.2 and before) is gone on with where it is. When another program holds a
+    file for the whole second, the model counts for now where its counts are, or in its own file, and the next start
+    moves them."""
+    said, base, failed = [], os.path.basename, None
+    for _ in range(40):                                 # a second at the most
+        try:
+            # the same answer twice: the first look can fall between two moves of the other server
+            step = _next_move(one, model, several)
+            if step == _next_move(one, model, several):
+                if step is None:
+                    return (_own_file(one, model) if several else one), said
+                old, new, whose, wanted = step
+                os.rename(old, new)                     # on Windows never over a file that is there
+                if whose == model:
+                    said.append(("totals", f"{model}: the counts and prices go on from {base(old)}"))
+                else:
+                    taken = f" ({base(wanted)} was there already)" if new != wanted and os.path.exists(wanted) else ""
+                    said.append(("totals", f"{base(old)} held the counts and prices of {whose}: they are kept in {base(new)}{taken}"))
+                continue
+        except OSError as e:                            # the other server was faster, or a virus scanner holds it: look again
+            failed = e
+        time.sleep(0.025)
+    here = _own_file(one, model) if several else one
+    held, why = (failed and failed.filename) or one, (failed and failed.strerror) or "it changes all the time"
+    path = _place_for_now(one, model, several)
+    try:
+        whose = _counted_for(held)
+    except OSError:
+        whose = None
+    if path == held:
+        return path, [*said, ("warning", f"{held} could not be renamed: {why}. {model} goes on with its counts and prices in that file, "
+                                         "and the next start tries again")]
+    text = f"{held}{f', with the counts and prices of {whose},' if whose else ''} could not be {'renamed' if whose else 'opened'}: {why}. "
+    text += "It stays as it is. " + (f"{model} counts in {base(path)}" if path else f"{model} counts only until the server stops")
+    if whose:
+        text += ", and the next start goes on with that" if path else ""
+    elif held == here:
+        text += f". If {base(held)} counts {model}, the next start that can open it goes on with it"
+    else:
+        text += f". To go on with {base(held)}, stop the server, move {base(here)} away and start again"
+    return path, [*said, ("warning", text)]
 
 
 def _finite_number(v) -> bool:
@@ -81,6 +205,8 @@ def totals_add_saved(totals: dict, saved: dict) -> dict:
 def totals_write_file(path: str | Path, totals: dict) -> None:
     """Write the totals to a file atomically (via a temp file in the same directory)."""
     data = {"since": totals.get("since", time.time())}
+    if totals.get("model"):                             # whose counts they are, for totals_take_over
+        data["model"] = totals["model"]
     for key in TOTALS_KEYS:
         data[key] = totals.get(key, 0)
     # pricing fields (informational, not reloaded as config)

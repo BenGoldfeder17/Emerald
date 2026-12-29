@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import unittest
@@ -163,6 +164,21 @@ class Startup(unittest.TestCase):
         self.assertIn("no letters or digits", reg.slots[3].error)
         self.assertIn("would share the totals file", reg.slots[4].error)
 
+    def test_the_counts_of_the_one_model_go_along_when_a_second_is_added_and_back(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            one = Path(d) / "c.totals.json"
+            one.write_text(json.dumps({"since": 5, "requests": 12, "model": "Qwen4", "cost_input_per_million": 2.5}))
+            two = {"models": [{"model": "a.basalt", "alias": "Muse"}, {"model": "b.basalt", "alias": "Qwen4"}],
+                   "server": {"totals-file": str(one)}}
+            for models in (two["models"], two["models"][1:], two["models"]):
+                code, err, _, reg = self.run_main({**two, "models": models})
+                self.assertEqual(code, 0, err)
+                self.assertEqual([(s.svc.requests_done, s.svc.cost_input_per_million) for s in reg.slots],
+                                 [(0, 0.0), (12, 2.5)][-len(models):])
+                self.assertEqual([p.name for p in Path(d).iterdir()], ["c.totals.qwen4.json" if len(models) > 1 else one.name])
+
     def test_the_kv_formats_in_the_engines_plan_reach_the_models_row(self):
         kv = {"supported": ["fp16", "int8", "k8v5"], "default": "fp16", "experimental": ["k8v5"]}
 
@@ -184,6 +200,135 @@ class Startup(unittest.TestCase):
         """main() with two models of these aliases: (exit code, stderr, the names that serve)."""
         code, err, _, reg = self.run_main({"version": 2, "server": server, "models": [{"model": "m", "alias": a}, {"model": "n", "alias": b}]})
         return code, err, [s.svc.model for s in reg.slots if s.svc is not None] if reg else []
+
+    def counts(self, folder, *names, hold=None, share=True, argv=()):
+        """main() with these models and one request to each: ({file: (requests, model, price)}, what the start said of them).
+        `hold`: this file is open in another program during the start; without `share` that one lets nobody read it."""
+        import contextlib
+        import io
+        files = lambda: {p.name[len("c.totals."):-len("json")]: (j.get("requests"), j.get("model"), j.get("cost_input_per_million"))
+                         for p in sorted(folder.iterdir()) for j in [json.loads(p.read_text(encoding="utf-8"))]}
+        rename, opened, held = os.rename, open, folder / hold if hold else None
+
+        def busy(path):
+            if held is not None and Path(path) == held:
+                raise PermissionError(13, "in use by another process", str(path))
+
+        def renamed(a, b):
+            busy(a)
+            return rename(a, b)
+
+        def opens(path, *a, **k):
+            if not share:
+                busy(path)
+            return opened(path, *a, **k)
+        with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch("serve.totals.os.rename", renamed), \
+                mock.patch("serve.totals.open", opens, create=True), mock.patch("serve.totals.time.sleep"):
+            code, err, _, reg = self.run_main({"version": 2, "server": {"totals-file": str(folder / "c.totals.json")},
+                                               "models": [{"model": n, "alias": n} for n in names]}, argv=argv)
+        self.assertEqual(code, 0, err)
+        for slot in reg.slots:
+            with slot.svc.status_lock:                   # the other program has closed the file by now
+                slot.svc.requests_done += 1
+                slot.svc._save_totals()
+        return files(), "\n".join(line.replace(str(folder) + os.sep, "") for line in out.getvalue().splitlines() if "count" in line)
+
+    def totals_folder(self, **files):
+        """A new folder with these totals files: requests, model (None: written by 1.3.2) and price."""
+        import tempfile
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        for name, (requests, model, price) in files.items():
+            name = "c.totals.json" if name == "one" else f"c.totals.{name}.json"
+            (Path(temp.name) / name).write_text(json.dumps({"since": 5, **({"model": model} if model else {}), "requests": requests,
+                                                            "cost_input_per_million": price}))
+        return Path(temp.name)
+
+    def test_one_model_in_the_place_of_another_whose_file_is_held(self):
+        """It went on with the other's counts and prices, wrote its own name over them, and the start named a file that was not there."""
+        d = self.totals_folder(one=(1000, "A", 3))
+        for n, share in ((1, True), (2, False)):
+            now, said = self.counts(d, "B", hold="c.totals.json", share=share)
+            self.assertEqual(now, {"": (1000, "A", 3), "b.": (n, "B", 0)})
+            self.assertRegex(said, r"warning +c\.totals\.json.* could not be (renamed|opened): in use by another process\. It stays as it is\. B counts in c\.totals\.b\.json")
+        now, said = self.counts(d, "B")
+        self.assertEqual(now, {"": (3, "B", 0), "a.": (1000, "A", 3)})
+        self.assertIn("c.totals.json held the counts and prices of A: they are kept in c.totals.a.json", said)
+        self.assertEqual(self.counts(d, "A", "B")[0], {"a.": (1001, "A", 3), "b.": (4, "B", 0)})
+        self.assertEqual(self.counts(d, "A")[0], {"": (1002, "A", 3), "b.": (4, "B", 0)})
+
+    def test_a_models_own_file_that_is_held_is_gone_on_with_where_it_is(self):
+        """The run began a new one, and no later start took the old one over it: the user had to."""
+        d = self.totals_folder(one=(12, "A", 3))
+        now, said = self.counts(d, "A", "B", hold="c.totals.json")                       # one becomes several
+        self.assertEqual(now, {"": (13, "A", 3), "b.": (1, "B", 0)})
+        self.assertRegex(said, r"warning +c\.totals\.json could not be renamed: in use by another process\. A goes on with its counts and prices in that file")
+        self.assertEqual(self.counts(d, "A", "B")[0], {"a.": (14, "A", 3), "b.": (2, "B", 0)})
+        now, said = self.counts(d, "A", hold="c.totals.a.json")                          # and several one
+        self.assertEqual(now, {"a.": (15, "A", 3), "b.": (2, "B", 0)})
+        self.assertRegex(said, r"warning +c\.totals\.a\.json could not be renamed")
+        self.assertEqual(self.counts(d, "A")[0], {"": (16, "A", 3), "b.": (2, "B", 0)})
+
+    def test_a_totals_file_that_nobody_can_read_at_the_start_is_not_written_over(self):
+        d = self.totals_folder(one=(12, "A", 3))
+        now, said = self.counts(d, "A", hold="c.totals.json", share=False)
+        self.assertEqual(now, {"": (12, "A", 3), "a.": (1, "A", 0)})
+        self.assertIn("If c.totals.json counts A, the next start that can open it goes on with it", said)
+        self.assertEqual(self.counts(d, "A")[0], {"": (13, "A", 3), "a.": (1, "A", 0)})
+        d = self.totals_folder(a=(12, "A", 3), b=(7, "B", 1))
+        now, said = self.counts(d, "A", "B", hold="c.totals.a.json", share=False)        # the single file is for no one of several
+        self.assertEqual(now, {"a.": (12, "A", 3), "b.": (8, "B", 1)})
+        self.assertIn("A counts only until the server stops", said)
+        now, said = self.counts(d, "A", hold="c.totals.a.json", share=False)
+        self.assertEqual(now, {"": (1, "A", 0), "a.": (12, "A", 3), "b.": (8, "B", 1)})
+        self.assertIn("To go on with c.totals.a.json, stop the server, move c.totals.json away and start again", said)
+
+    def test_a_totals_file_without_a_name_is_gone_on_with(self):
+        for hold in (None, "c.totals.json"):                 # written by 1.3.2: nothing is moved
+            d = self.totals_folder(one=(12, None, 3))
+            self.assertEqual(self.counts(d, "A", hold=hold), ({"": (13, "A", 3)}, ""))
+            self.assertEqual(self.counts(d, "B")[0], {"": (1, "B", 0), "a.": (13, "A", 3)})
+        d = self.totals_folder(a=(12, None, 3), b=(7, None, 1))
+        self.assertEqual(self.counts(d, "A", hold="c.totals.a.json")[0], {"a.": (13, "A", 3), "b.": (7, None, 1)})
+        self.assertEqual(self.counts(d, "B")[0], {"": (8, "B", 1), "a.": (13, "A", 3)})
+
+    def test_the_name_the_installer_writes_into_a_totals_file_is_read(self):
+        """installer/install-old.ps1, Save-TotalsModel: the first line, with Windows' line end, the rest as 1.3.2 wrote it."""
+        d = self.totals_folder()
+        (d / "c.totals.json").write_bytes(b'{\r\n  "model": "A",\n  "since": 5,\n  "requests": 12,\n  "cost_input_per_million": 3\n}')
+        self.assertEqual(self.counts(d, "B", hold="c.totals.json")[0], {"": (12, "A", 3), "b.": (1, "B", 0)})
+        self.assertEqual(self.counts(d, "A", "B")[0], {"a.": (13, "A", 3), "b.": (2, "B", 0)})
+
+    def test_a_reset_of_counts_that_are_held_does_not_stop_the_start(self):
+        d = self.totals_folder(one=(12, "A", 3))
+        with mock.patch("serve.totals.totals_reset_file", side_effect=PermissionError(13, "in use")):
+            now, said = self.counts(d, "A", argv=("--totals-reset",))
+        self.assertEqual(now, {"": (13, "A", 3)})
+        self.assertRegex(said, "warning +the counts of A could not be reset")
+
+    def test_a_model_whose_place_is_taken_when_the_other_has_a_file_already(self):
+        """1.3.2 had both, then B alone, and moved nothing. A went on with B's counts and prices, its own lay unused beside them."""
+        d = self.totals_folder(one=(60, None, 7), a=(500, None, 3), b=(40, None, 7))
+        self.assertEqual(self.counts(d, "B")[0], {"": (61, "B", 7), "a.": (500, None, 3), "b.": (40, None, 7)})
+        now, said = self.counts(d, "A", hold="c.totals.json")
+        self.assertEqual(now, {"": (61, "B", 7), "a.": (501, "A", 3), "b.": (40, None, 7)})
+        now, said = self.counts(d, "A")
+        self.assertEqual(now, {"": (502, "A", 3), "b.": (40, None, 7), "b-2.": (61, "B", 7)})
+        self.assertIn("c.totals.json held the counts and prices of B: they are kept in c.totals.b-2.json (c.totals.b.json was there already)", said)
+        (d / "c.totals.json").write_text(json.dumps({"requests": 9, "model": "B"}))      # once more: the next free name
+        self.assertEqual(self.counts(d, "C")[0], {"": (1, "C", 0), "b.": (40, None, 7), "b-2.": (61, "B", 7), "b-3.": (9, "B", None)})
+
+    def test_a_file_that_names_another_model_is_not_a_models_own(self):
+        """Renamed by hand, say. With several, the other's own name may be the one it is about to write itself."""
+        d = self.totals_folder(b=(40, "A", 7))
+        self.assertEqual(self.counts(d, "B")[0], {"": (1, "B", 0), "b.": (40, "A", 7)})
+        d = self.totals_folder(b=(40, "A", 7))
+        now, said = self.counts(d, "A", "B", hold="c.totals.b.json")
+        self.assertEqual(now, {"a.": (1, "A", 0), "b.": (40, "A", 7)})
+        self.assertIn("B counts only until the server stops", said)
+        now, said = self.counts(d, "A", "B")
+        self.assertEqual(now, {"a.": (2, "A", 0), "a-2.": (40, "A", 7), "b.": (1, "B", 0)})
+        self.assertIn("c.totals.b.json held the counts and prices of A: they are kept in c.totals.a-2.json", said)
 
     def test_names_of_the_same_letters_and_digits_serve_only_without_a_totals_file(self):
         # each model's lifetime counters are kept in a file named by its letters and digits (config_check says the same)

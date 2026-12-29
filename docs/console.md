@@ -209,6 +209,15 @@ with no config file and no `totals-file` they last until the server stops. Reset
 as `.prev.json`. The same prices can be set at start, where the command line wins over the saved ones, or changed with
 `POST /api/pricing`: the `cost-*` and `totals-*` [settings](configuration/index.md).
 
+When one model becomes several, or several one, the counts and prices of a model go along: the server moves its file at the
+start and says so. It goes by the model's name in the file, which 1.3.2 and older did not write; a file without a name gets it
+at the first start with that model alone. What a file counts belongs to the model it names, and no other model reads or writes it.
+A model that runs alone in the place of another begins its own counts or goes on with its own file, and the other's are kept under
+its name, or, when a file of that name is there already, under a free one like it (`<config>.totals.<model>-2.json`). So does one
+model you give another name (`alias`; its letters and digits count). When another program holds a file at the start, the server names
+it and leaves it as it is, and the model counts in a file of its own. To move a file by hand, rename it before the start: no file is
+ever replaced or added to another. One that names another model needs the new name in its `model` line too.
+
 If access to the totals file is denied, the server warns once and tries again after each completed request.
 The next successful save includes the counts accumulated while the file was unavailable.
 
