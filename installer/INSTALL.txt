@@ -157,19 +157,13 @@ of these. Either way your settings stay: what you changed in basalt_config.json,
 or on Emerald's page, what you chose in the installer, deskdive.toml, and the counts and
 prices of "Pricing and totals" (basalt_config.totals.json, or one such file per model).
 What you never changed gets the values of the new version.
- - Switching between one model and several ("Pricing and totals"): with one model,
-   Emerald stores counts and prices in basalt_config.totals.json; with several, it keeps
-   one file per model. Whether you add or remove a model in place, update into a new
-   folder, or update over the old folder, rename the file before starting Emerald if your
-   model count crosses between one and several, or the page starts at zero:
-     1 model -> several: rename basalt_config.totals.json to that model's file:
-       Qwen4-35B-A3B:                  basalt_config.totals.qwen435ba3b.json
-       Qwen4-35B-A3B abliterated:      basalt_config.totals.qwen435ba3babliterated.json
-       Muse Glimmer 1.5 30B:           basalt_config.totals.museglimmer1.530b.json
-       Mistral 5 Nano Preview:         basalt_config.totals.mistral5nanopreview.json
-       Nemotron-Labs Cascade-3 30B:    basalt_config.totals.nemotronlabscascade330ba3b.json
-     Several models -> 1: rename the remaining model's file above to
-       basalt_config.totals.json.
+ - Switching between one model and several ("Pricing and totals"): Emerald takes the
+   counts and prices along by itself. With one model they are in
+   basalt_config.totals.json, with several in one file per model. That also holds when
+   you update from 1.3.2 or older and add a model in the same run.
+   If you had several models on 1.3.2 or older and an older basalt_config.totals.json is
+   still there, Emerald cannot tell which model it counts: move it away before you go
+   down to one model, or that model goes on with it.
  - Into a new folder: unzip the new version there and run its installer. It finds the old
    one through the Start Menu and asks "Take your settings from ...?". Enter takes them;
    at the list of models Enter then takes the models of the old folder. Press Enter at the
