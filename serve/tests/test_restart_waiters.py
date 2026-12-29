@@ -16,6 +16,7 @@ from serve.service_turn import ServiceTurn
 from serve.tests import test_parallel
 
 REAL_POPEN = subprocess.Popen
+REAL_LIFELINE_POPEN = lifeline.popen
 
 class RestartWaiters(unittest.TestCase):
     # the fake-engine helpers of test_parallel (its module, not its class, is imported: no duplicate tests)
@@ -158,6 +159,55 @@ class RestartWaiters(unittest.TestCase):
 
     def test_killed_while_reading_with_others_arriving(self):
         self.killed_mid_read(2, 2)
+
+    @unittest.skipUnless(lifeline.WINDOWS, "Windows takes seconds to end a process that holds much GPU memory")
+    def test_a_request_while_windows_still_ends_the_killed_engine(self):
+        """Until the process is gone its output stays open and poll() says that it runs. A request sent in that time
+        waits for the new engine: the old one never answers it."""
+        ends = threading.Event()
+
+        class Output:
+            def __init__(self, stream):
+                self.stream, self.close = stream, stream.close
+
+            def __iter__(self):
+                for line in self.stream:             # (not `yield from`: that closes the stream with the first reader)
+                    yield line
+                ends.wait(20)
+
+        def slow_to_end(args, **kw):
+            child = REAL_LIFELINE_POPEN(args, **kw)
+            poll, wait = child.poll, child.wait
+            child.stdout = Output(child.stdout)
+            child.poll = lambda: poll() if ends.is_set() else None
+
+            def wait_for_it(timeout=None):
+                if not ends.wait(timeout):
+                    raise subprocess.TimeoutExpired("engine", timeout)
+                return wait(timeout)
+            child.wait = wait_for_it
+            return child
+
+        self.addCleanup(ends.set)
+        with mock.patch.object(lifeline, "popen", slow_to_end):
+            self.start(4)
+        e, old = self.engine, self.engine.proc
+        self.assertTrue(e.alive())
+        old.kill()
+        self.assertIsNone(old.poll())
+        self.assertFalse(e._run.ended)
+        note, out = e.death_note(), {}
+        threads = [threading.Thread(target=self.post, args=(f"question {i}", out, i)) for i in range(3)]
+        for th in threads:
+            th.start()
+        time.sleep(1.0)
+        self.assertEqual((out, e.proc), ({}, old))           # it is started again only once the old one is gone
+        ends.set()
+        self.joined(threads)
+        self.assertEqual(out, {i: ("ok", "ok, done.") for i in range(3)})
+        self.assertIsNot(e.proc, old)
+        self.assertIn("code 1", note)                           # what is printed of its end names the exit code already
+        self.clean()
 
     def test_an_old_request_meets_a_restart_in_progress(self):
         """A request whose engine died while restart() holds the process gets EngineDied, not AttributeError."""

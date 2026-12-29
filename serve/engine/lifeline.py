@@ -158,6 +158,22 @@ def _contain(child: subprocess.Popen) -> bool:
         return False
 
 
+def exit_status(child) -> int | None:
+    """The exit status of a process that has ended or is ending, None while it runs. Windows takes about two seconds to end
+    a process that holds much GPU memory: until then its pipes are open and poll() says that it runs, but its exit code is
+    there from the first moment."""
+    status = child.poll()
+    handle = getattr(child, "_handle", None)
+    if status is None and WINDOWS and isinstance(handle, int):
+        import _winapi
+        try:
+            code = _winapi.GetExitCodeProcess(handle)
+            return None if code == _winapi.STILL_ACTIVE else code
+        except (OSError, ValueError):
+            pass
+    return status
+
+
 _children: list = []
 _children_lock = threading.Lock()
 

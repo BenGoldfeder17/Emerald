@@ -623,7 +623,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
         proc = self.proc                                 # None between restart's close and start
         if proc is None:
             proc = getattr(self, "_reaped", None)        # a reaped child keeps its exit status
-        rc = proc.poll() if proc is not None else None
+        rc = lifeline.exit_status(proc) if proc is not None else None
         if rc is None and proc is not None and getattr(self, "ended", False):
             try:                                         # its output closed: the exit status follows at once
                 rc = proc.wait(timeout=2)
@@ -650,7 +650,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
     def alive(self) -> bool:
         run = self._run
         proc = run.proc
-        return proc is not None and not run.ended and proc.poll() is None
+        return proc is not None and not run.ended and lifeline.exit_status(proc) is None
 
     def exit_code(self):
         proc = self.proc

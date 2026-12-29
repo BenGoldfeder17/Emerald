@@ -12,7 +12,8 @@ retry it: the same flags would be refused again. Any other failed start of a lat
 restart after the engine died) is retried after 15 s: once with several models configured, twice with one.
 
 When the engine dies while requests run, each of them ends with an error, also when the engine is running again before its client
-has read what had arrived. The next request starts the engine again. Requests that still wait for a slot go on with the new engine
+has read what had arrived. The next request starts the engine again; Windows can need two seconds to end an engine that holds
+much GPU memory, and a request sent in that time waits for the new one. Requests that still wait for a slot go on with the new engine
 if it comes back in time, and end with an error if not.
 
 ## External GPU ownership through unloading
