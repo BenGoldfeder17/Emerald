@@ -21,7 +21,7 @@ from serve.engine.media_file import DISK_FULL, disk_full
 from serve.engine.errors import (ClientGone, DiskFull, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerPaused, ServerStarting)
 from serve.security import (CONTROL_REFUSED, frame_ancestors, host_allowed, key_matches, may_edit, origin_allowed, page_origin,
-                            peer_of, refusal, remote_reason)
+                            passed_on, peer_of, refusal, remote_reason)
 from serve.live import AnswerNowRefused
 from serve.monitor import clear as clear_monitor, gather
 from serve.prompt import ContextOverflow
@@ -259,7 +259,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         def _image_access(self):
             """What this request may name as an image, from its own connection."""
             why = "remote-only" if shared.image_sources.remote_only else remote_reason(self.client_address, self.headers)
-            return replace(shared.image_sources, local=not why, why=why, peer=peer_of(self.client_address))
+            return replace(shared.image_sources, local=not why, why=why, peer=peer_of(self.client_address),
+                           passed_on=bool(passed_on(self.headers)))
 
         def _take_turn(self, stream: bool = False, *, messages=None, prompt: str = "", forced: bool = False) -> None:
             """Wait for this request's model to be loaded and its turn to come, which may take a swap. A stream gets

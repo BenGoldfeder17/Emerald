@@ -24,12 +24,13 @@ from typing import NamedTuple
 from xml.etree import ElementTree
 
 from serve.api import office_formats, pdf_draw, pdf_scans
-from serve.earlier_turns import refused_document
+from serve.earlier_turns import refusal_of, refused_document
 from serve.engine.errors import ClientGone
-from serve.engine.image_source import _WS, ImageRefused, ImageSources, load_image
+from serve.engine.image_source import (_WS, DOCUMENT, DOCUMENT_MAX_BYTES, ImageRefused, ImageSources, load_image,
+                                       remembered)
 
 DOCUMENT_PARTS = ("document", "file", "input_file")
-MAX_DOCUMENT_BYTES = 64 << 20       # one document's bytes after base64
+MAX_DOCUMENT_BYTES = DOCUMENT_MAX_BYTES     # one document's bytes after base64
 MAX_PAGES = 600                     # pages read from one PDF
 SPARSE_TEXT = 200                   # a page with less text is read with its main image too (a stamped scan, a slide)
 MAX_PAGE_FIELDS = 4096              # annotations looked at on one page for its form fields
@@ -66,25 +67,38 @@ def has_document(content) -> bool:
 def expand_documents(content: list, keep_refused: bool = False, system: bool = False) -> list:
     """`content` with each document part replaced by its text and image items, in place. A document beside other
     parts is set off from them by blank lines, so a tool result's caption and the document text stay apart. One that
-    cannot be read raises, or with `keep_refused` leaves an item that holds its refusal (earlier_turns.settle_documents).
-    A `system` prompt cannot hold a picture, so no page is drawn for one."""
+    cannot be read raises, or with `keep_refused` leaves an item that holds its refusal (earlier_turns.settle_documents);
+    a link known to be dead is then not asked again, and its refusal says how to (`again`). A `system` prompt cannot hold a
+    picture, so no page is drawn for one."""
     _request.system, out = system, []
     for k, part in enumerate(content):
         if not is_document(part):
             out.append(part)
             continue
+        around = k > 0, k < len(content) - 1
         try:
-            items = [dict(i) for i in _document_items(part)]
+            items = _set_off(_document_items(part, recall=keep_refused), *around)
         except ValueError as e:
             if not keep_refused:
                 raise
-            items = [refused_document(_name_of(part), e)]
-        if items and items[0]["type"] == "text" and k > 0:
-            items[0]["text"] = "\n\n" + items[0]["text"]
-        if items and items[-1]["type"] == "text" and k < len(content) - 1:
-            items[-1]["text"] += "\n\n"
+            if getattr(e, "remembered", False):
+                def again(part=part, around=around):        # when all messages are read: the last of them was another one
+                    _request.system = system
+                    return _set_off(_document_items(part), *around)
+                e.again = again
+            items = _set_off([refused_document(_name_of(part), e)], *around)
         out.extend(items)
     return out
+
+
+def _set_off(items, before: bool, after: bool) -> list:
+    """A document's items, with a blank line where other parts are `before` and `after` it."""
+    items = [dict(i) for i in items]
+    if items and items[0]["type"] == "text" and before:
+        items[0]["text"] = "\n\n" + items[0]["text"]
+    if items and items[-1]["type"] == "text" and after:
+        items[-1]["text"] += "\n\n"
+    return items
 
 
 @contextlib.contextmanager
@@ -100,11 +114,18 @@ def sources(allowed: ImageSources, client=None, pages: int | None = None):
         _request.allowed, _request.client, _request.pictures, _request.pages = None, None, True, None
 
 
-def _fetch(source: str, name: str) -> bytes:
+def _fetch(source: str, name: str, recall: bool) -> bytes:
+    """`recall`: a link that failed a moment ago gets that refusal at once."""
+    allowed = getattr(_request, "allowed", None) or ImageSources()
     try:
-        return load_image(source, getattr(_request, "allowed", None) or ImageSources())
+        known = remembered(source, allowed, DOCUMENT.noun) if recall else None
+        if known is not None:
+            raise known
+        return load_image(source, allowed, DOCUMENT)
     except ImageRefused as e:
-        raise ImageRefused(f"document {name!r}: {e}", f"document {_quoted(name)}: {e.log_line}") from e
+        refused = ImageRefused(f"document {name!r}: {e}", f"document {_quoted(name)}: {e.log_line}")
+        refused.remembered = e.remembered
+        raise refused from e
     except ValueError as e:
         raise ValueError(f"document {name!r}: {e}") from None
 
@@ -136,10 +157,12 @@ def _url_name(source: str) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ the part shapes
-def _document_items(part: dict) -> tuple:
+def _document_items(part: dict, recall: bool = False) -> tuple:
+    if refusal_of(part):                                     # the API's own (responses._content)
+        raise refusal_of(part)
     kind = part["type"]
     if kind == "document":                                   # Anthropic Messages
-        return _anthropic(part)
+        return _anthropic(part, recall)
     spec = part.get("file") if kind == "file" else part      # Chat Completions nests the fields under "file"
     if not isinstance(spec, dict):
         raise ValueError(f"a {kind} part needs a \"file\" object with file_data")
@@ -152,11 +175,11 @@ def _document_items(part: dict) -> tuple:
                          "as file_data (a data: URL)")
     if isinstance(spec.get("file_url"), str) and spec["file_url"]:
         name = _given(spec.get("filename")) or _url_name(spec["file_url"])
-        return _read(_fetch(spec["file_url"], name), "", name, None, spec.get("pages"))
+        return _read(_fetch(spec["file_url"], name, recall), "", name, None, spec.get("pages"))
     raise ValueError(f"a {kind} part needs file_data (a data: URL with the file's bytes) or file_url")
 
 
-def _anthropic(part: dict) -> tuple:
+def _anthropic(part: dict, recall: bool) -> tuple:
     src = part.get("source")
     if not isinstance(src, dict):
         raise ValueError("a document block needs a source object")
@@ -200,7 +223,7 @@ def _anthropic(part: dict) -> tuple:
         if not isinstance(src.get("url"), str) or not src["url"]:
             raise ValueError("a url document needs source.url")
         name = _given(part.get("title")) or _url_name(src["url"])
-        return _read(_fetch(src["url"], name), "", name, context, part.get("pages"))
+        return _read(_fetch(src["url"], name, recall), "", name, context, part.get("pages"))
     raise ValueError(f"document source type {kind!r} is not supported (base64, text and content are)")
 
 

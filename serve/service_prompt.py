@@ -13,7 +13,7 @@ from serve.frontend import (EFFORT_TIERS, ToolsWithDeferred, effort_kwargs, forc
 from serve.models import OFF_LEAD
 from serve.prompt import CTX_SLACK, ContextOverflow, PromptText, log_shortening, overflow_error, room_error
 from serve.engine.encode_groups import count_rows, encoded_ahead
-from serve.engine.image_source import VIDEO as VIDEO_KIND, ImageRefused
+from serve.engine.image_source import VIDEO as VIDEO_KIND, ImageRefused, remembered
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, _unlink_quietly
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
 from serve.util.text import whole_text
@@ -406,6 +406,10 @@ class ServicePrompt:
 
     def _prompt_ids(self, messages, tools, kwargs, force, image_access, media, retry=True, stop=True):
         """`stop`: raise ContextOverflow as soon as the pictures alone cannot fit, without encoding the rest."""
+        if media and retry:                             # a dead link is waited for once, not at every message
+            kept = self._without_unreadable(messages, image_access, read=False)
+            if kept is not None:
+                messages, media = kept, media_of(kept)
         images = [item["source"] for item in media if item["type"] == "image"]
         videos = [item for item in media if item["type"] == "video"]
         if images:
@@ -419,7 +423,7 @@ class ServicePrompt:
             except ContextOverflow:                     # no picture is at fault: none is tried again alone
                 raise
             except ValueError as e:                     # a refused image or video: the client gets the 400
-                kept = self._without_unreadable(messages, image_access) if retry else None
+                kept = self._without_unreadable(messages, image_access, failed=getattr(e, "source", None)) if retry else None
                 if kept is None:
                     print(f"[server] error: {e.log_line if isinstance(e, ImageRefused) else e}", flush=True)
                     raise
@@ -601,29 +605,34 @@ class ServicePrompt:
                 out[i] = {**m, "content": text_or_items(parts)}
         return out
 
-    def _without_unreadable(self, messages, image_access) -> list | None:
+    def _without_unreadable(self, messages, image_access, read=True, failed=None) -> list | None:
         """The conversation with each earlier picture and video that cannot be read on its own replaced by a note; None when
         there is none. Clients resend the whole conversation every turn, so one picture that no longer reads (a file
         gone, a link expired, a format another server took) would fail every later request. What the turn being asked
         holds (earlier_turns.asked_from) keeps the refusal, as does a source the server's policy refuses in any turn. The
-        note is the same every turn, so a reused prompt prefix stays valid."""
+        note is the same every turn, so a reused prompt prefix stays valid. Without `read` only the links that are known to
+        be dead (image_source.remembered); one that was just waited for in vain is known, so it is not asked a second time.
+        `failed`: the link that just failed; where an earlier turn's reads now, the conversation is worth another try as it is."""
         refusal_of: dict[str, ValueError | None] = {}
         out, any_out = list(messages), False
         for i, m in enumerate(messages[:asked_from(messages)]):
             content = m.get("content")
-            if not isinstance(content, list):
+            if m.get("role") == "system" or not isinstance(content, list):      # one in a system prompt is refused
                 continue
             parts = list(content)
             for n, item in enumerate(parts):
                 if not isinstance(item, dict) or item.get("type") not in OMITTED:
                     continue
                 kind = item["type"]
-                # a client may send any JSON as a source; a video is read with the sampling its part asks for
-                key = repr(sorted(item.items(), key=lambda kv: kv[0]))
-                if key not in refusal_of:
-                    refusal_of[key] = self._unreadable(item, image_access)
-                e = refusal_of[key]
+                e = remembered(item.get("source"), image_access, kind)
+                if e is None and read:
+                    # a client may send any JSON as a source; a video is read with the sampling its part asks for
+                    key = repr(sorted(item.items(), key=lambda kv: kv[0]))
+                    if key not in refusal_of:
+                        refusal_of[key] = self._unreadable(item, image_access)
+                    e = refusal_of[key]
                 if e is None:
+                    any_out = any_out or failed is not None and item.get("source") == failed
                     continue
                 if by_policy(e):
                     return None

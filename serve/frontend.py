@@ -233,8 +233,8 @@ def _parts_of(content, role: str = "user"):
         raise ValueError("content must be a string, list, or object")
     if has_document(content):
         content = expand_documents(content, keep_refused=True, system=role == "system")
-        if any(refusal_of(part) for part in content):
-            return _items_of(content)                 # settle_documents says what becomes of it, once every turn is known
+    if isinstance(content, list) and any(refusal_of(part) for part in content):
+        return _items_of(content)                     # settle_documents says what becomes of it, once every turn is known
     return _items_of(content) if _has_image(content) else _text_of(content)
 
 
@@ -833,7 +833,7 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
         if not isinstance(template_kw["terse"], bool):
             raise ValueError(f"chat_template_kwargs.terse: expected true or false, not {template_kw['terse']!r}")
         kwargs["terse"] = template_kw["terse"]
-    return settle_documents(place_late_system(messages, late_system), text_or_items), tools, kwargs
+    return settle_documents(place_late_system(messages, late_system), text_or_items, _items_of), tools, kwargs
 
 
 BILLING_HEADER = "x-anthropic-billing-header:"
@@ -981,4 +981,4 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True,
         # opt-in thinking: short helper calls that ask for none would otherwise spend their tokens thinking
         kwargs["enable_thinking"] = False
     _order_chat_tool_results(messages)
-    return settle_documents(place_late_system(messages, late_system), text_or_items), tools, kwargs
+    return settle_documents(place_late_system(messages, late_system), text_or_items, _items_of), tools, kwargs

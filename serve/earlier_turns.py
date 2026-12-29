@@ -14,7 +14,7 @@ LATE = "_late_system"       # in a message that was the system's (frontend.place
 OMITTED = {"image": "[image omitted: it could not be read]", "video": "[video omitted: it could not be read]"}
 NOT_READ = {"image": "[image omitted: images cannot be read here]", "video": "[video omitted: videos cannot be read here]"}
 NOUN = {"image": "picture", "video": "video"}
-REFUSED = "_refused"        # in a document's text item: the refusal it gets in the turn being asked
+REFUSED = "_refused"        # in the text item of a document or a stored file: the refusal it gets in the turn being asked
 
 
 def asked_from(messages) -> int:
@@ -35,6 +35,12 @@ def left_out(role, noun: str, why) -> None:
           f"{why.log_line if isinstance(why, ImageRefused) else why}", flush=True)
 
 
+def refused_media(kind: str, e: ValueError) -> dict:
+    """The item in place of a picture or video that names nothing this server can read (a file_id); see refused_document."""
+    e.noun = NOUN[kind]
+    return {"type": "text", "text": OMITTED[kind], REFUSED: e}
+
+
 def refused_document(name: str, e: ValueError) -> dict:
     """The item in place of a document that could not be read; settle_documents decides what becomes of it."""
     what = f"document {name}" if name else "document"
@@ -42,7 +48,7 @@ def refused_document(name: str, e: ValueError) -> dict:
 
 
 def refusal_of(item) -> ValueError | None:
-    """The refusal a document's item holds (a client's own JSON can name the key, never hold the error)."""
+    """The refusal an item holds (a client's own JSON can name the key, never hold the error)."""
     e = item.get(REFUSED) if isinstance(item, dict) else None
     return e if isinstance(e, ValueError) else None
 
@@ -61,23 +67,32 @@ def flat_arguments(messages: list[dict]) -> list[dict]:
     return [{**m, "tool_calls": [flat(c) for c in m["tool_calls"]]} if m.get("tool_calls") else m for m in messages]
 
 
-def settle_documents(messages: list[dict], text_of) -> list[dict]:
+def settle_documents(messages: list[dict], text_of, items_of) -> list[dict]:
     """The conversation with the notes of earlier documents kept; a refused document of the system's or of the turn being
-    asked, and one the server's policy refuses, raises its refusal. `text_of` joins the items of a message without media."""
+    asked, and one the server's policy refuses, raises its refusal. There a link that is only known to be dead is asked
+    again first. `text_of` joins the items of a message without media, `items_of` makes items of a document's parts."""
     refused = [(i, item) for i, m in enumerate(messages) if isinstance(m.get("content"), list)
                for item in m["content"] if refusal_of(item)]
     if not refused:
         return messages
     first_asked = asked_from(messages)
+    read: dict[int, list] = {}                          # by the item's id: what it is now
     for i, item in refused:
         e = item[REFUSED]
         if i >= first_asked or messages[i].get("role") == "system" or by_policy(e.__cause__ or e):
-            if isinstance(e, ImageRefused):
-                print(f"[server] error: {e.log_line}", flush=True)
-            raise e
+            try:
+                if not hasattr(e, "again"):
+                    raise e
+                read[id(item)] = items_of(e.again())
+            except ValueError as now:
+                if isinstance(now, ImageRefused):
+                    print(f"[server] error: {now.log_line}", flush=True)
+                raise
     out = list(messages)
     for i, item in refused:
-        left_out(messages[i].get("role"), "document", item[REFUSED])
-        out[i] = {**messages[i], "content": text_of([{k: v for k, v in part.items() if k != REFUSED}
-                                                     for part in messages[i]["content"]])}
+        if id(item) not in read:
+            left_out(messages[i].get("role"), getattr(item[REFUSED], "noun", "document"), item[REFUSED])
+            read[id(item)] = [{k: v for k, v in item.items() if k != REFUSED}]
+    for i in dict.fromkeys(i for i, _ in refused):
+        out[i] = {**messages[i], "content": text_of([new for part in messages[i]["content"] for new in read.get(id(part), [part])])}
     return out

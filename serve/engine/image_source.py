@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import errno
+import hashlib
 import http.client
 import ipaddress
 import ntpath
@@ -23,13 +24,19 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from serve.security import is_ip
 
 IMAGE_MAX_BYTES = 32 << 20                      # one image's bytes, from any source
 VIDEO_MAX_BYTES = 1 << 30                       # one video's bytes, from any source (a minute of 4K is 300-400 MB)
+DOCUMENT_MAX_BYTES = 64 << 20                   # one document's bytes, from any source
 IMAGE_READ_S = 60.0                             # one source's whole read, name lookup and connect included
+REMEMBER_S = 300.0                              # how long a link that failed is known to be dead (remembered)
+WAITED_S = 3.0                                  # a failure that took less is not kept (Windows reports a refused connection after 2 s)
+REMEMBERED = 256                                # how many such links are kept, the newest
 USER_AGENT = "local-server"
 USAGE = "an image must be a data: URL, an http(s) URL or a local file path"
 POLICY = "image source refused by server policy"
@@ -71,25 +78,31 @@ class Kind:
 
 IMAGE = Kind("image", "IMAGE_MAX_BYTES", USAGE)
 VIDEO = Kind("video", "VIDEO_MAX_BYTES", "a video must be a data: URL, an http(s) URL or a local file path")
+DOCUMENT = Kind("document", "DOCUMENT_MAX_BYTES", "a document must be a data: URL, an http(s) URL or a local file path")
 
 
 @dataclass(frozen=True)
 class ImageSources:
     """What one request may name. `url_hosts`: (host, port or None for the scheme's default). `dirs`: real paths.
-    `remote_only`: no request counts as local. `local`, `why` and `peer` come from the request's connection."""
+    `remote_only`: no request counts as local. `local`, `why` and `peer` come from the request's connection;
+    `passed_on`: a proxy sent it, so the peer may stand for many clients."""
     url_hosts: tuple[tuple[str, int | None], ...] = ()
     dirs: tuple[str, ...] = ()
     remote_only: bool = False
     local: bool = False
     why: str = "no-peer"
     peer: str = ""
+    passed_on: bool = False
 
 
 class ImageRefused(ValueError):
     """A refused or failed source: the text is for the client, `log_line` for the operator. `gone`: the client's text
-    is the policy's, but the source is one the policy takes that no longer reads."""
+    is the policy's, but the source is one the policy takes that no longer reads. `offline`: this machine had no network
+    to ask. `answered`: the link's server did answer, with an error or with something that broke off. `remembered`: from an
+    earlier read; the source was not asked now. `source`: the web link that was asked."""
 
-    gone = False
+    gone = offline = answered = remembered = False
+    source = None
 
     def __init__(self, message: str, log_line: str):
         super().__init__(message)
@@ -152,15 +165,19 @@ def _refused(allowed: ImageSources, what: str, detail: str = "") -> ImageRefused
                         f"{POLICY}: peer={shown(allowed.peer)} why={allowed.why} {detail}".rstrip())
 
 
-def _failed(allowed: ImageSources, message: str, detail: str = "") -> ImageRefused:
-    return ImageRefused(message, f"{message}: peer={shown(allowed.peer)} {detail}".rstrip())
+def _failed(allowed: ImageSources, message: str, detail: str = "", answered: bool = False) -> ImageRefused:
+    refused = ImageRefused(message, f"{message}: peer={shown(allowed.peer)} {detail}".rstrip())
+    refused.answered = answered
+    return refused
 
 
-def _local_failed(allowed: ImageSources, message: str, source: str, reason: str = "") -> ImageRefused:
+def _local_failed(allowed: ImageSources, message: str, source: str, reason: str = "", answered: bool = False) -> ImageRefused:
     """A local client's specific error: it names the source and the reason. The log, which other clients may read, does
     not."""
     said = f"{message} ({reason})" if reason else message
-    return ImageRefused(f"{said}: {shown(source)}", f"{message}: peer={shown(allowed.peer)}")
+    refused = ImageRefused(f"{said}: {shown(source)}", f"{message}: peer={shown(allowed.peer)}")
+    refused.answered = answered
+    return refused
 
 
 def _url_host(source: str) -> str:
@@ -404,17 +421,34 @@ def _read_local_url(source: str, allowed: ImageSources, watch: _Watch, kind: Kin
     handlers = _WatchedHTTP(), _WatchedHTTPS()
     for handler in handlers:
         handler.watch = watch
+    began = False
     try:
         with urllib.request.build_opener(*handlers).open(req, timeout=IMAGE_READ_S) as r:
+            began = True
             return _read_response(r, kind.max_bytes)
     except OverflowError:
-        raise _local_failed(allowed, f"the {kind.noun} is larger than {kind.max_bytes >> 20} MiB", source) from None
+        raise _local_failed(allowed, f"the {kind.noun} is larger than {kind.max_bytes >> 20} MiB", source,
+                            answered=True) from None
     except urllib.error.HTTPError as e:
         e.close()
-        raise _local_failed(allowed, f"the {kind.noun} URL answered HTTP {e.code}", source) from None
+        raise _local_failed(allowed, f"the {kind.noun} URL answered HTTP {e.code}", source, answered=True) from None
     except (OSError, http.client.HTTPException, ValueError) as e:
         reason = getattr(e, "reason", None) or e
-        raise _local_failed(allowed, f"the {kind.noun} URL could not be read", source, shown(reason)) from None
+        failed = _local_failed(allowed, f"the {kind.noun} URL could not be read", source, shown(reason),
+                               answered=began and not _out_of_time(e))
+        failed.offline = _no_network(reason)
+        raise failed from None
+
+
+def _no_network(e) -> bool:
+    """A name that is not found, or no way to an address: every link fails so while this machine is offline, for a moment
+    after it wakes up too, and at once. It says nothing about the link."""
+    return isinstance(e, socket.gaierror) or getattr(e, "errno", None) in (errno.ENETUNREACH, errno.EHOSTUNREACH)
+
+
+def _out_of_time(e) -> bool:
+    """The read's own time limit, not a connection that the network gave up (that one has an errno)."""
+    return isinstance(e, TimeoutError) and e.errno is None
 
 
 def _resolve(host: str, port: int) -> list[str]:
@@ -517,6 +551,7 @@ def _read_allowed_url(source: str, allowed: ImageSources, watch: _Watch, kind: K
             addresses = _resolve(host, port)
         except (OSError, UnicodeError) as e:
             fetch_failed.log_line += f" reason={shown(e)}"
+            fetch_failed.offline = _no_network(e)
             raise fetch_failed from None
         if not addresses or not all(is_public_address(a) for a in addresses):
             raise ImageRefused(f"{POLICY}: the allowed host {shown(host)} resolves to a non-public address; name the "
@@ -527,23 +562,92 @@ def _read_allowed_url(source: str, allowed: ImageSources, watch: _Watch, kind: K
                     urllib.request.HTTPErrorProcessor()):
         opener.add_handler(handler)
     req = urllib.request.Request(source, headers={"User-Agent": USER_AGENT})
+    began = False
     try:
         with opener.open(req, timeout=IMAGE_READ_S) as r:
+            began = True
             return _read_response(r, kind.max_bytes)
     except OverflowError:
-        raise _failed(allowed, f"the {kind.noun} is larger than {kind.max_bytes >> 20} MiB", f"host={shown(host)}") from None
+        raise _failed(allowed, f"the {kind.noun} is larger than {kind.max_bytes >> 20} MiB", f"host={shown(host)}",
+                      answered=True) from None
     except urllib.error.HTTPError as e:                 # with no redirect handler, every 3xx lands here too
         e.close()
         if 300 <= e.code < 400:
             moved = ImageRefused(f"{POLICY}: the {kind.noun} URL redirected, and redirects are not followed for this "
                                  f"client; name the final URL's host with --image-url-host on the server. {DATA_WORKS}",
                                  f"{POLICY}: peer={shown(allowed.peer)} redirect={e.code} host={shown(host)}")
-            moved.gone = True                           # an expired link often answers with a redirect
+            moved.gone = moved.answered = True          # an expired link often answers with a redirect
             raise moved from None
-        raise _failed(allowed, f"the {kind.noun} URL answered HTTP {e.code}", f"host={shown(host)}") from None
+        raise _failed(allowed, f"the {kind.noun} URL answered HTTP {e.code}", f"host={shown(host)}", answered=True) from None
     except (OSError, http.client.HTTPException, ValueError) as e:
         fetch_failed.log_line += f" reason={shown(e)}"
+        fetch_failed.offline = _no_network(getattr(e, "reason", None) or e)
+        fetch_failed.answered = began and not _out_of_time(e)
         raise fetch_failed from None
+
+
+# ------------------------------------------------------------------------------------------------ links that failed
+class _Failure(NamedTuple):
+    """What is kept of a link's last failure: until when it is dead (0: not yet, it failed once), when it failed, the refusal."""
+    until: float
+    at: float
+    answered: bool
+    message: str
+    log_line: str
+    gone: bool
+
+
+_dead: OrderedDict[tuple, _Failure] = OrderedDict()
+_dead_lock = threading.Lock()
+
+
+def _memory_key(source, allowed: ImageSources, noun: str) -> tuple | None:
+    """What a failed read is remembered under; None for what is never remembered: anything but a web link, and a client
+    that cannot be told from others. The client and its rights are part of it, so nobody can learn from an answer, or
+    from how fast it came, which links another client named. Links may be long: a digest stands for one."""
+    if not isinstance(source, str) or not source[:8].lower().startswith(("http://", "https://")):
+        return None
+    # behind a proxy, this machine's own address or none may be many clients
+    if not allowed.local and (allowed.why != "peer" or allowed.passed_on):
+        return None
+    client = () if allowed.local else (allowed.peer, allowed.url_hosts)
+    return noun, hashlib.sha256(source.encode("utf-8", "surrogatepass")).digest(), *client
+
+
+def remembered(source, allowed: ImageSources | None, noun: str) -> ImageRefused | None:
+    """The refusal this client's link got within the last minutes, or None. For what earlier turns hold: a chat resends its
+    dead link with every message, and each would wait for it again. load_image itself always asks."""
+    key = _memory_key(source, allowed or ImageSources(), noun)
+    if key is None:
+        return None
+    with _dead_lock:
+        failure = _dead.get(key)
+    if failure is None or failure.until <= time.monotonic():        # it stays: the next failure is not the first
+        return None
+    refused = ImageRefused(failure.message, f"{failure.log_line} (remembered)")
+    refused.gone, refused.remembered = failure.gone, True
+    return refused
+
+
+def _remember(key: tuple | None, e: ImageRefused | None, started: float = 0.0) -> None:
+    """Keep the refusal of a link that was waited for since `started`, unless it is the policy's or this machine was offline;
+    None: the link has been read. One that fails at once costs no wait, and may well read at the next message: it is not kept.
+    A link that gave nothing for so long is dead. One whose server answered (busy, or the download broke off) may be a good
+    one: it is dead when it fails so a second time in a row. Two reads at the same moment are one failure."""
+    if key is None or e is not None and (e.offline or str(e).startswith(POLICY) and not e.gone):
+        return
+    now = time.monotonic()
+    with _dead_lock:
+        last = _dead.pop(key, None)
+        if e is None or now - started < min(WAITED_S, IMAGE_READ_S / 2):
+            return
+        if e.answered and last and started < last.at:
+            _dead[key] = last
+            return
+        first = e.answered and not (last and last.answered)
+        _dead[key] = _Failure(0.0 if first else now + REMEMBER_S, now, e.answered, str(e), e.log_line, e.gone)
+        while len(_dead) > REMEMBERED:
+            _dead.popitem(last=False)
 
 
 # ------------------------------------------------------------------------------------------------ the one entry
@@ -576,8 +680,9 @@ def _bounded(read, allowed: ImageSources, source: str, kind: Kind = IMAGE) -> by
 
 
 def load_image(source, allowed: ImageSources | None = None, kind: Kind = IMAGE) -> bytes:
-    """One request image's (or, with VIDEO, video's) bytes, under the policy; no policy is the remote one with nothing
-    allowed."""
+    """One request image's (or, with VIDEO or DOCUMENT, video's or document's) bytes, under the policy; no policy is the
+    remote one with nothing allowed. A link that was waited for in vain is remembered (`remembered`, `_remember`), one that
+    reads is forgotten."""
     allowed = allowed or ImageSources()
     if not isinstance(source, str) or not source:
         raise ValueError(kind.usage)
@@ -586,7 +691,15 @@ def load_image(source, allowed: ImageSources | None = None, kind: Kind = IMAGE) 
         return _read_data(source, kind)
     if low.startswith(("http://", "https://")):
         fetch = _read_local_url if allowed.local else _read_allowed_url
-        return _bounded(lambda watch: fetch(source, allowed, watch, kind=kind), allowed, source, kind)
+        key, started = _memory_key(source, allowed, kind.noun), time.monotonic()
+        try:
+            data = _bounded(lambda watch: fetch(source, allowed, watch, kind=kind), allowed, source, kind)
+        except ImageRefused as e:
+            _remember(key, e, started)
+            e.source = source
+            raise
+        _remember(key, None)
+        return data
     if _SCHEME.match(low) and not low.startswith("file://"):
         raise ValueError(kind.usage)
     if allowed.local:

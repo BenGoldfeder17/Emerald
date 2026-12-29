@@ -9,7 +9,10 @@ from unittest import mock
 from pypdf.generic import ByteStringObject
 
 from serve.api import documents, pdf_scans
+from serve.engine.image_source import ImageRefused, ImageSources
+from serve.frontend import anthropic_to_messages, openai_to_messages
 from serve.tests.test_documents import anthropic_doc
+from serve.tests.test_earlier_media import document_part
 from serve.tests.test_pdf_draw import A4, Drawing, jbig2
 from serve.tests.test_pdf_scans import RED, Pdf, as_jpeg, opened, picture
 
@@ -121,6 +124,24 @@ class Values(Drawing):
         pdf.page({"I": pdf.image(as_jpeg(picture(850, 1100)), 850, 1100, "/DCTDecode", **{"/Mask": mask})})
         self.assertEqual([opened(url).size for url in pdf.read()[1]], [(850, 1100)] * 2)
         self.assertEqual(self.started, [])
+
+    def test_a_scan_behind_a_link_that_is_asked_again_is_drawn_for_the_user(self):
+        """A link of the last turn that is remembered as dead is read once all messages are: a system message that was read
+        last, itself with a file, has no page drawn, and must not decide so for the user's."""
+        pdf, out, dead = Pdf(), io.BytesIO(), ImageRefused("it did not answer", "x")
+        pdf.page({"I": pdf.image(jbig2(picture(850, 1100)), 850, 1100, "/JBIG2Decode", "/DeviceGray", 1)}).writer.write(out)
+        dead.remembered = True
+        ask = {"type": "text", "text": "What is on it?"}
+        rules = {"type": "document", "source": {"type": "text", "media_type": "text/plain", "data": "Answer briefly."}}
+        for turned, api in ((anthropic_to_messages, "anthropic"), (openai_to_messages, "openai")):
+            for last in ([], [{"role": "system", "content": "Tokens left: 900"}], [{"role": "system", "content": [rules]}]):
+                with self.subTest(api=api, last=last), mock.patch.object(documents, "remembered", lambda *of: dead), \
+                        mock.patch.object(documents, "load_image", lambda *of: out.getvalue()), documents.sources(ImageSources()):
+                    user = {"role": "user", "content": [document_part(api, "https://example.com/scan.pdf"), ask]}
+                    messages = turned({"model": "m", "max_tokens": 9, "messages": [user, *last]}, late_system=True)[0]
+                    said = [i for m in messages if m["role"] == "user" for i in m["content"]]
+                    self.assertIn("[page 1: scanned, as an image]", "".join(i.get("text", "") for i in said))
+                    self.assertEqual([i["type"] for i in said].count("image"), 1)
 
 
 if __name__ == "__main__":

@@ -249,7 +249,7 @@ def _loopback_host(host) -> bool:
     return name == "localhost" or loopback_peer(name) or name in ("0.0.0.0", "::")
 
 
-def _passed_on(headers) -> str:
+def passed_on(headers) -> str:
     """"" when nothing in the headers says a proxy sent the request on, else why not. Unparsable headers count too: the
     parser drops whatever follows a malformed line, which can hide a proxy's own."""
     if headers is None or headers.defects or headers.get_payload():
@@ -262,12 +262,12 @@ def _passed_on(headers) -> str:
 
 def _elsewhere(client_address, headers) -> str:
     """"" when a request comes from this machine, page or program, else why not. Only the socket peer can make a request
-    local; headers can only make it remote: a proxy's (_passed_on) or a Host that is not a loopback name."""
+    local; headers can only make it remote: a proxy's (passed_on) or a Host that is not a loopback name."""
     if not peer_of(client_address):
         return "no-peer"
     if not loopback_peer(peer_of(client_address)):
         return "peer"
-    why = _passed_on(headers)
+    why = passed_on(headers)
     if why:
         return why
     hosts = headers.get_all("Host") or []

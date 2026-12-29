@@ -35,9 +35,9 @@ import time
 import uuid
 
 from serve.api.logprobs import MAX_TOP as MAX_TOP_LOGPROBS, REQUEST_KEY as LOGPROBS_KEY
-from serve.earlier_turns import settle_documents
-from serve.frontend import (IMAGE_PARTS, VIDEO_PARTS, Event, _parts_of, effort_kwargs, place_late_system, stable_tool_order,
-                            text_or_items)
+from serve.earlier_turns import REFUSED, refused_media, settle_documents
+from serve.frontend import (IMAGE_PARTS, VIDEO_PARTS, Event, _items_of, _parts_of, effort_kwargs, place_late_system,
+                            stable_tool_order, text_or_items)
 from serve.util.text import read_json
 
 ENCRYPTED_PREFIX = "basalt.r1:"                   # our own reasoning replay strings; others' are ignored
@@ -68,7 +68,8 @@ def new_id(prefix: str) -> str:
 
 # ------------------------------------------------------------------------------------------------ request -> chat
 def _content(content, param, role="user"):
-    """A message's (or a tool output's) content -> the template's form: a string, or text and image parts."""
+    """A message's (or a tool output's) content -> the template's form: a string, or text and image parts. A file that names
+    no bytes and no address (a file_id) keeps its refusal: an earlier turn's becomes a note (earlier_turns.settle_documents)."""
     if content is None:
         return ""
     if isinstance(content, str):
@@ -96,23 +97,26 @@ def _content(content, param, role="user"):
         elif kind == "input_file":
             if not (part.get("file_data") or part.get("file_url")):
                 field = "file_id" if part.get("file_id") else "file_data"
-                raise ResponsesError("only files given as file_data (a data: URL with the file's bytes) or file_url "
-                                     "are read; this server keeps no files", f"{param}[{j}].{field}",
-                                     "unsupported_parameter")
+                part = {**part, REFUSED: ResponsesError("only files given as file_data (a data: URL with the file's bytes) or "
+                                                        "file_url are read; this server keeps no files",
+                                                        f"{param}[{j}].{field}", "unsupported_parameter")}
             parts.append(part)
         elif kind in IMAGE_PARTS:
             img = part.get("image_url")
             ok = (isinstance(img, str) and bool(img)) or (
                 isinstance(img, dict) and isinstance(img.get("url"), str) and bool(img["url"]))
             if not ok:
-                print("[server] error: an image part has no image_url", flush=True)
-                raise ResponsesError("only images given as image_url (a data: or http(s) URL) are supported; "
-                                     "this server keeps no files", f"{param}[{j}]", "unsupported_parameter")
+                parts.append(refused_media("image", ResponsesError(
+                    "only images given as image_url (a data: or http(s) URL) are supported; this server keeps no files",
+                    f"{param}[{j}]", "unsupported_parameter")))
+                continue
             parts.append({"type": "input_image", "image_url": img})
         elif kind in VIDEO_PARTS:
             if not isinstance(part.get("video_url"), str) or not part["video_url"]:
-                raise ResponsesError("only videos given as video_url (a data: or http(s) URL) are supported; "
-                                     "this server keeps no files", f"{param}[{j}]", "unsupported_parameter")
+                parts.append(refused_media("video", ResponsesError(
+                    "only videos given as video_url (a data: or http(s) URL) are supported; this server keeps no files",
+                    f"{param}[{j}]", "unsupported_parameter")))
+                continue
             parts.append({**{k: part[k] for k in ("fps", "max_frames") if k in part},
                           "type": "input_video", "video_url": part["video_url"]})
         else:
@@ -357,7 +361,7 @@ def input_messages(req: dict, late_system: bool = False) -> list[dict]:
         lead += 1
     if lead > 1:
         messages[:lead] = [{"role": "system", "content": "\n\n".join(m["content"] for m in messages[:lead])}]
-    return settle_documents(place_late_system(messages, late_system), text_or_items)
+    return settle_documents(place_late_system(messages, late_system), text_or_items, _items_of)
 
 
 def _order_tool_results(messages):
