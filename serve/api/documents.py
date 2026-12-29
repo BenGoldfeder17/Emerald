@@ -38,6 +38,7 @@ MAX_PDF_CHARS = 64 << 20            # characters of text from one PDF, its pages
 MAX_PDF_SECONDS = 300               # the time one PDF may take, looked at after each page, at each form field and picture
 _CACHE_ENTRIES = 32
 _CACHE_CHARS = 128 << 20            # text and images the cache keeps, the newest document whatever its size
+_REQUEST_CHARS = 384 << 20          # when all of it is one request's: more than its drawn pages can have (pdf_draw.most_pages)
 _AGAIN_SECONDS = 60                 # until a PDF is read again whose drawing failed; ten times as long after each such try
 
 _cache: OrderedDict[str, _Kept] = OrderedDict()
@@ -108,9 +109,11 @@ def sources(allowed: ImageSources, client=None, pages: int | None = None):
     how many PDF pages the request may have drawn (pdf_draw.most_pages), counted in the order its documents are read, which
     is their order in it. None is any number, and with 0 no page is drawn and nothing is said of it."""
     _request.allowed, _request.client, _request.pictures, _request.pages = allowed, client, pages != 0, pages
+    _request.held = set()                       # the keys of the PDFs it holds: they do not push each other out of the cache
     try:
         yield
     finally:
+        _request.held = None
         _request.allowed, _request.client, _request.pictures, _request.pages = None, None, True, None
 
 
@@ -343,17 +346,26 @@ def _kept(key: str, most: int | None) -> _Kept | None:
             hit = _cache.get(name)
             if hit is not None and (name != key or most is None or hit.drawn <= most):
                 _cache.move_to_end(name)
+                if getattr(_request, "held", None) is not None:
+                    _request.held.add(name)
                 return hit
     return None
 
 
 def _keep(key: str, hit: _Kept) -> None:
+    """Over the limit the oldest goes, those of the running request last: its next message has all of them again."""
+    held = getattr(_request, "held", None)
+    held = set() if held is None else held
     with _cache_lock:
+        held.add(key)
         _cache[key] = hit
         _cache.move_to_end(key)
-        while len(_cache) > _CACHE_ENTRIES or (
-                len(_cache) > 1 and sum(_chars(kept.read) for kept in _cache.values()) > _CACHE_CHARS):
-            _cache.popitem(last=False)
+        while len(_cache) > 1:
+            other = next((k for k in _cache if k not in held), None)
+            size = sum(_chars(kept.read) for kept in _cache.values())
+            if len(_cache) <= _CACHE_ENTRIES and size <= (_REQUEST_CHARS if other is None else _CACHE_CHARS):
+                break
+            del _cache[next(iter(_cache)) if other is None else other]
 
 
 def _read_pdf(data: bytes, name: str, want, drawer=None) -> tuple[int, str | None, tuple]:

@@ -12,6 +12,7 @@ import zlib
 from unittest import mock
 
 from serve.api import documents, pdf_draw
+from serve.engine.image_source import ImageSources
 from serve.frontend import anthropic_to_messages
 from serve.tests.test_documents import anthropic_doc, pdf_object
 
@@ -482,6 +483,32 @@ class Memory(PdfScans):
                 mock.patch.object(documents.time, "monotonic", lambda: next(now)), self.assertRaises(ValueError) as e:
             pdf.read()
         self.assertIn("'scan.pdf': it takes longer than 20 s to read, so reading stopped at page 1", str(e.exception))
+
+    def test_the_files_of_one_request_do_not_push_each_other_out(self):
+        """A long drawn scan is larger than what the cache keeps, so any PDF beside it pushed it out: it was read again at every
+        message of the chat."""
+        files = []
+        for k in range(3):
+            pdf = Pdf()
+            files.append(anthropic_doc(pdf.page({"I": pdf.jpeg(picture(400, 400, (k, k)))}).bytes(), f"{k}.pdf"))
+        note = anthropic_doc(Pdf().page(text="A note").bytes(), "note.pdf")
+        one = len(documents.expand_documents([files[0]])[1]["image_url"])
+
+        def read(*chats):
+            """How many files are read when these chats send their documents in turn, twice."""
+            documents._cache.clear()
+            with mock.patch.object(documents, "_read_pdf", wraps=documents._read_pdf) as reads:
+                for chat in chats * 2:
+                    with documents.sources(ImageSources()):
+                        documents.expand_documents(chat)
+            return reads.call_count
+        with mock.patch.object(documents, "_CACHE_CHARS", one // 2):
+            self.assertEqual(read([files[0], note]), 2)
+            self.assertEqual(read(files), 3)
+            self.assertEqual(read([files[0]], [note]), 4)           # another chat's file still goes
+            with mock.patch.object(documents, "_REQUEST_CHARS", one * 2):
+                self.assertGreater(read(files), 3)                  # and a request's own have a limit too
+                self.assertLessEqual(len(documents._cache), 2)
 
 
 if __name__ == "__main__":
