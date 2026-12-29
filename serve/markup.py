@@ -247,13 +247,14 @@ class ToolMarkupHold:
         """The held text is a `<tool_call>` inside a line, and no call has begun behind it: at the reply's end it is text."""
         return self._probing and not self._probe_line_start
 
-    def dead_tail(self) -> tuple[int, str] | None:
+    def dead_tail(self, unread: bool = False) -> tuple[int, str] | None:
         """dead_markup_tail of the held text at the reply's end; None when a call came out, or it is text. With `by_id` a whole
         call behind words on its line is text too: the parser would have read one the model made, so its tag is spelled out, as
-        in "a call has this form: ...". Written again, the call it shows would run."""
+        in "a call has this form: ...". Written again, the call it shows would run. Not so when a tag's token went out as text
+        (`unread`): the parser took all behind it for one call, a whole one too."""
         if not self.held or self.calls or self.mention:
             return None
-        whole = _WHOLE_CALL.match(self.text) if self.by_id and not self._probe_line_start else None
+        whole = _WHOLE_CALL.match(self.text) if self.by_id and not unread and not self._probe_line_start else None
         if whole is None:
             return dead_markup_tail(self.text, self.tools)
         dead = dead_markup_tail(self.text[whole.end():], self.tools)

@@ -118,6 +118,7 @@ class Qwen4Parser(frontend.OutputParser):
     by_id = True
     think_close, call_open, call_close = MARK["</think>"], MARK["<tool_call>"], MARK["</tool_call>"]
     holding = False         # self.buf starts with a call of the thinking whose end has not arrived
+    unread = False          # a `<tool_call>` token went out as the answer's text
 
     @property
     def in_held_call(self) -> bool:
@@ -147,6 +148,10 @@ class Qwen4Parser(frontend.OutputParser):
             return []
         self.holding = False
         out = self._feed_thinking(delta, final) if self.state == "reasoning" else super().feed(delta, final=final)
+        return self._as_read(out)
+
+    def _as_read(self, out: list[frontend.Event]) -> list[frontend.Event]:
+        self.unread = self.unread or any(e.kind == "content" and self.call_open in (e.text or "") for e in out)
         return [_event_text(e) for e in out]
 
     def _orphan_in_code(self) -> bool:
@@ -169,7 +174,7 @@ class Qwen4Parser(frontend.OutputParser):
                     self.buf = ""
             elif self.state == "call" and not self.buf.strip() and self.scall is None and not self._in_code():
                 self.state, self.buf = "content", ""
-        return [_event_text(e) for e in super().finish(capped)]
+        return self._as_read(super().finish(capped))
 
     def _feed_thinking(self, delta: str, final: bool) -> list[frontend.Event]:
         """The base parser's thinking, given a call only once what follows it says the thinking ends there."""

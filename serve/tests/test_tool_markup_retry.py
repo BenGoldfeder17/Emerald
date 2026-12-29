@@ -481,6 +481,29 @@ class Retry(unittest.TestCase):
                 self.assertEqual((engine.turns, text, calls, "tool_markup_retry" in done), want)
                 self.assertNotIn("unread_tool_markup", done)
 
+    def qwen4_reply(self, reply, typed, stream):
+        """(the engine's turns, the text, how many calls) of a reply of Qwen4 with its tags `typed` as text, or as its tokens."""
+        from serve.models.qwen4 import Qwen4
+        from serve.tests.test_cut_tool_calls import Tok
+        tok = Tok(["<think>", "</think>", "<tool_call>", "</tool_call>", "</s>"])
+        engine = MockEngine(tok, "x", max_context=200000)
+        end = tok.encode("<|im_end|>", parse_special=True)
+        engine.scripts = [tok.encode(reply, parse_special=not typed) + end, tok.encode("Done.") + end]
+        svc = Service(engine, tok, Qwen4().template(""), dialect=Qwen4())
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = list(svc.run(tok.encode("hi"), False, TOOLS, 2000, {}, threading.Event(), stream_tools=stream))
+        evs = [e for kind, e in out if kind == "event"]
+        return engine.turns, "".join(e.text or "" for e in evs if e.kind == "content"), sum(e.kind == "tool_call" for e in evs)
+
+    def test_a_call_behind_an_earlier_tag_token_is_asked_for_again(self):
+        """The parser opened a call at the first tag and read everything up to `</tool_call>` as one that cannot be read. The call
+        behind it is one the model made, with its own token, and not one it shows."""
+        for lead, stream in itertools.product((
+                "I use `<tool_call>` for this. ", "I use <tool_call> now.\nLet me look: ", 'Broken: <tool_call>{"name": "bash"}\nLet me look: ',
+                "The <tool_call> token opens a call.\n\nNow I call it: "), (False, True)):
+            with self.subTest(lead=lead, stream=stream):
+                self.assertEqual(self.qwen4_reply(lead + CALL, False, stream), (2, lead + "Done.", 0))
+
     def test_the_restored_text_reaches_every_api(self):
         # Qwen4 (its tags are control tokens) and Cascade-3 (plain text), after a thinking of their own
         from serve.models.nemotronh import NemotronH

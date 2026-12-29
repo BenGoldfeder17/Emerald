@@ -624,7 +624,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                 # the end of the output, held as the start of a stop string, belongs to the text before it
                                 deferred_evs += hold.push([Event("content", stops.flush())])
                             rewrite = parser.call_retry_prompt if buffered and not hold.calls else None
-                            dead = hold.dead_tail()
+                            dead = hold.dead_tail(getattr(parser, "unread", False))
                             if rewrite or dead is not None:
                                 if rewrite:
                                     names, kind = [], "bare_call" if bare else "embedded_call"
