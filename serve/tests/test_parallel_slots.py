@@ -295,8 +295,24 @@ class ParallelSlots(test_parallel.ParallelCase):
         e._bdone_last("BDONE 0 30 stop 9.0 20 40 6 100 200 10".split())             # an older engine: none, never the admission's
         self.assertNotIn("file_reads", e.last)
 
+    def start_in_turn(self, go, n, gap):
+        """`go(i)` on `n` threads, each `gap` s after the engine got the request before it (at once for a gap of 0). Counted
+        from the start of the thread, the first request could need just as long as the gap on a busy computer: both came
+        together and ran in slots, none solo. When it needed longer still, the two had changed places unnoticed."""
+        def lines():
+            return len(self.log.read_text().splitlines()) if self.log.exists() else 0
+        threads = [threading.Thread(target=go, args=(i,)) for i in range(n)]
+        for th in threads:
+            had, end = lines(), time.monotonic() + 20
+            th.start()
+            while gap and lines() == had and th.is_alive() and time.monotonic() < end:
+                time.sleep(0.005)
+            time.sleep(gap)
+        for th in threads:
+            th.join(30)
+
     def timed_chats(self, texts, gap=0.05, max_tokens=200):
-        """Each text as a streamed request started `gap` s after the previous; the `timings` of every reply."""
+        """Each text as a streamed request started `gap` s after the engine got the previous; the `timings` of every reply."""
         out = [None] * len(texts)
 
         def go(i):
@@ -312,16 +328,11 @@ class ParallelSlots(test_parallel.ParallelCase):
                         if j.get("timings"):
                             out[i] = j["timings"]
 
-        threads = [threading.Thread(target=go, args=(i,)) for i in range(len(texts))]
-        for th in threads:
-            th.start()
-            time.sleep(gap)
-        for th in threads:
-            th.join(30)
+        self.start_in_turn(go, len(texts), gap)
         return out
 
     def usages(self, texts, gap=0.05, max_tokens=200):
-        """Each text as a streamed request started `gap` s after the previous; the `usage` of every reply."""
+        """Each text as a streamed request started `gap` s after the engine got the previous; the `usage` of every reply."""
         out = [None] * len(texts)
 
         def go(i):
@@ -337,12 +348,7 @@ class ParallelSlots(test_parallel.ParallelCase):
                         if j.get("usage"):
                             out[i] = j["usage"]
 
-        threads = [threading.Thread(target=go, args=(i,)) for i in range(len(texts))]
-        for th in threads:
-            th.start()
-            time.sleep(gap)
-        for th in threads:
-            th.join(30)
+        self.start_in_turn(go, len(texts), gap)
         return out
 
     def test_cached_tokens_are_the_prompt_found_in_an_earlier_cache(self):
