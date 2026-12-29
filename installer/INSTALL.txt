@@ -197,8 +197,8 @@ What you never changed gets the values of the new version.
    starts with Windows, run it there from Terminal instead:
       powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -Autostart
    If you unzip 1.3.0 or older over a folder instead, it replaces basalt_config.json, so
-   copy that file to another place first. Before using 1.3.2's basalt_config.json with
-   1.3.0 or older, remove the "network-control" line under "server" (and the comma at
+   copy that file to another place first. Before using this version's basalt_config.json
+   with 1.3.0 or older, remove the "network-control" line under "server" (and the comma at
    the end of the line above it if it is last), or 1.3.0 refuses to start.
  - From 1.2.0: an idle model stayed loaded there. The installer asks once whether it is to
    be unloaded after a pause (see above); with -NonInteractive it stays as it was.
