@@ -73,6 +73,11 @@ _UNREAD_BACKOFF_S = 0.5                             # wait before re-peeking a s
 # authentication and a client has no reason to send them slowly; the per-read deadline (handler.HTTP_BODY_S) alone
 # lets one that sends a byte per read hold its thread for as long as it likes.
 HTTP_HEAD_S = 30.0
+# A body read line by line (/v1/completions/stream) that is refused while the client still sends it: the connection stays
+# open for what it sends until it was silent for LINGER_S, for LINGER_MAX_S and LINGER_MAX bytes at the most.
+LINGER_S = 2.0
+LINGER_MAX_S = 30.0
+LINGER_MAX = 8 << 20
 _DROP_PIECE = 64 << 10                              # a read reserves its whole size: what is dropped is read in small pieces
 
 
@@ -110,6 +115,7 @@ def body_reading(shared):
     """The mixin over make_handler's shared."""
     class BodyReading:
         """The Handler methods that read the request body and notice the client leaving."""
+        _body_open = False                             # _body_lines has begun and not come to the body's end
 
         def _chunked(self) -> bool:
             """The body is sent as Transfer-Encoding: chunked (it wins over a Content-Length, RFC 9112)."""
@@ -120,6 +126,28 @@ def body_reading(shared):
             """The request's reads carry the head's deadline until its headers are in (parse_request)."""
             super().setup()
             self.rfile = io.BufferedReader(_Deadline(self.rfile.detach(), self.connection, time.monotonic() + HTTP_HEAD_S))
+
+        def finish(self):
+            if self._body_open:
+                self._linger()
+            super().finish()
+
+        def _linger(self) -> None:
+            """The answer is out, the body is not all in: say that nothing more follows, then read what still comes and
+            drop it. A connection closed right away is reset by the next thing the client sends, and on Windows the
+            client then loses the answer it has not read yet. A client that has read it closes, which ends this at once."""
+            sock, end, dropped = self.connection, time.monotonic() + LINGER_MAX_S, 0
+            try:
+                self.wfile.flush()
+                sock.shutdown(socket.SHUT_WR)
+                sock.settimeout(LINGER_S)
+                while dropped < LINGER_MAX and time.monotonic() < end:
+                    piece = sock.recv(_DROP_PIECE)
+                    if not piece:
+                        return
+                    dropped += len(piece)
+            except OSError:                                  # silent for too long, or gone
+                pass
 
         def parse_request(self):
             try:
@@ -229,7 +257,7 @@ def body_reading(shared):
             reads carry the handler's timeout). The body ends at EOF - the zero-size chunk, or Content-Length
             bytes in - and a last line without its newline is yielded too; a trailing carriage return is
             dropped. The first line read marks the body: a drain after this point has nothing left to read."""
-            self._body_read = True
+            self._body_read = self._body_open = True
             limit = shared.max_payload if limit is None else min(limit, shared.max_payload)
             seen = 0                                   # bytes read so far, the framing's size checks count on it
 
@@ -292,6 +320,7 @@ def body_reading(shared):
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
                     yield line[:-1] if line.endswith(b"\r") else line
+            self._body_open = False
             if buf:
                 yield buf
 
