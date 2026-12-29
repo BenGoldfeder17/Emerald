@@ -328,6 +328,7 @@ Flow Request::decode_loop(B& b) {
         rec.excluded = first_win || b.window_cold();
         if (runtime_.gaps.on_window(rec)) basalt::core::trace::mark(basalt::core::trace::Site::gap_over_bar, (int64_t) rec.gap_ms);
         runtime_.trace_on_gap(rec);   // --trace-gap-ms: a gap this long dumps the flight recorder
+        runtime_.note_speed(rec, T, p, !runtime_.batch_on());
         prev_emit = emitted;
         idle0 = runtime_.gap_idle_ms;
         armed = true;

@@ -37,6 +37,13 @@ struct BusyScope {
     }
 };
 
+// a batch round that comes from dispatch itself, with no prompt read or picture around it
+struct PlainRound {
+    bool& on;
+    explicit PlainRound(bool& on_) : on(on_) { on = true; }
+    ~PlainRound() { on = false; }
+};
+
 // if a rejected SGEN/BGEN line carried a GENT `@<seq>` token handle, drop it so gent_ids never leaks
 void drop_gent_ref(Runtime& rt, const char* tail) {
     if (tail == nullptr) return;
@@ -142,6 +149,35 @@ void Runtime::trace_on_gap(const WindowRecord& rec) {
     if (const uint64_t t = r.request_dump("gap")) trace_gap_ticket_.store(t);   // trace_reply says it in the log
 }
 
+void Runtime::note_speed(const WindowRecord& rec, int rows, int64_t depth, bool alone) {
+    SlowWindow w;
+    w.end = rec.emitted;
+    w.ms = rec.window_ms - (rec.have_parts ? std::clamp(rec.parts.cpu_offload_ms, 0.0, rec.window_ms) : 0.0);
+    w.rows = rows;
+    w.depth = depth;
+    w.alone = alone;
+    w.cold = rec.excluded;
+    const auto usage = [](basalt::platform::GpuUsage& u) {
+        static const std::optional<cudaDeviceProp> card = [] {
+            int d = 0;
+            cudaDeviceProp p{};
+            return cudaGetDevice(&d) == cudaSuccess && cudaGetDeviceProperties(&p, d) == cudaSuccess ? std::optional(p) : std::nullopt;
+        }();
+        return card.has_value() && basalt::platform::read_gpu_usage(card->luid, u);
+    };
+    if (!slow_notice.on_window(w, usage)) return;
+    const int times = slow_notice.times_slower();
+    if (times == 0) {
+        basalt::log::info("basalt serve", "replies run at their usual speed again");
+        std::printf("INFO slow=none\n");
+    } else {
+        // no warning: the server shows those as they come, and it says this one itself, with what to do
+        basalt::log::info("basalt serve", "replies are about %d times slower than after the start: the GPU's clock is probably stuck", times);
+        std::printf("INFO slow=clock slow_times=%d\n", times);
+    }
+    std::fflush(stdout);
+}
+
 void Runtime::stats_tick(bool force) {
     gaps_flush();   // after every solo window and every batch round, never inside one
     if (!stats.due(Clock::now(), force)) return;
@@ -199,7 +235,7 @@ Flow Runtime::dispatch() {
                 if (!sl.swapped && sl.pend.empty() && !sl.stop) prefault_during_decode(sl.p);
                 else finish_park_prefault(true);
             }
-            if (!next_batch_window()) return Flow::error;
+            if (const PlainRound plain(plain_round); !next_batch_window()) return Flow::error;
             if (park_pool_active()) shed_if_low();
             else (void) shed_unused();
             // a slot that ended its request has its last figures out with its BDONE

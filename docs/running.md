@@ -151,6 +151,14 @@ Each request ends with one `done` line:
 - `end`: `stop`, `length`, `cancelled`, `disconnect` or `error`.
 - `hit` gives the expert cache hit rate and `pcie` the share of routed experts read over PCIe. The log and request history compute each rate from the totals across passes and omit it if a required count is missing.
 
+When replies become more than four times slower than they were since the start, one warning says that
+[the GPU's clock is probably stuck](known-issues.md#slow-gpu-clock) and what to do. Another line says when the usual speed is back.
+It takes ten seconds in a row of one reply that runs alone; the usual speed is learned from short replies too. The engine says
+nothing in the first minute, on battery, or while another program uses the GPU so much that this explains it. It also stays silent
+where it has nothing to compare with: when the clock was stuck as it started, and in a chat much longer than any before.
+A second warning comes 15 minutes after the first at the earliest, and only if replies are slow then. `GET /metrics` has the same as
+`engine.slow` (`clock`, or `none` once it is over; absent before that) and `engine.slow_times`. Windows only.
+
 ### Request timing fields
 
 The API's `timings` object and the matching `done`-line values are request-level wall-clock totals, not single-window CUDA timings. `prompt_ms` covers prompt reading; `decode_ms` covers decoding after prompt setup, including host time and gaps between decode windows or engine passes that belong to the request. A request that moves between solo and batch execution accumulates the applicable parts, so compare these fields with other request-level measurements. Use the engine log or `basalt-bench` window metrics when you need a per-window or kernel-oriented rate.

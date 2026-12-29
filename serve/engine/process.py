@@ -94,6 +94,7 @@ from serve.util.awake import display_hold, display_on_first
 from serve.util.loglevel import unstamp
 from serve.util.text import valid_think_close, valid_think_close_seq
 from serve.engine.progress import narrate_start, start_errors, start_failure_hint, start_last_line
+from serve.engine.slow_notice import without_slow
 from serve.engine.process_lines import (conversation_config, engine_line, frame_pipes,
                                         info_facts, info_kv_floors, info_kv_rooms, log_unparsed, pump_lines, relay_auto_flags,
                                         stamped_writer)
@@ -701,7 +702,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
 
     def _restart(self, tries):
         # A solo start omits batch_slots and a full grant omits the reason for a reduction.
-        info = {k: v for k, v in self.info.copy().items() if not k.startswith("batch_slots")}
+        info = {k: v for k, v in without_slow(self.info.copy()).items() if not k.startswith("batch_slots")}
         with self.slot_cv:
             self.starting = True                 # prepare() answers 503 meanwhile
         self.loading, self.load_status = True, {}

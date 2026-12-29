@@ -7,6 +7,7 @@ import time
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
 from serve.engine.process_control import slot_progress
 from serve.engine.process_lines import AUTO_FLAGS, PreemptClock, conversation_facts, engine_line, info_facts, log_unparsed
+from serve.engine.slow_notice import SlowConsole
 
 
 # Engine lines for an unrecoverable verifier: the process may stay alive and print DONE, but must take no more requests.
@@ -31,6 +32,7 @@ class EngineRun:
         self.conversation_totals = None
         self.console = ConsoleLines()
         self.preempts = PreemptClock()
+        self.slow = SlowConsole()
         self.slot_q = []
         self.lines: queue.Queue = queue.Queue()
         self.prompt_q: queue.Queue = queue.Queue()      # the engine's answers to held prompts
@@ -104,6 +106,7 @@ class EngineRun:
                     self.info.update(facts)
                     if "preempted" in facts:            # the batch scheduler's line: slots preempted from now on
                         self.preempts.note(facts["preempted"])
+                    self.slow.feed(facts)
                     continue
                 if line.startswith(CONSOLE_LINES):          # the console's figures (STATS); never a reply line
                     self.console.feed(line)
@@ -159,6 +162,7 @@ class EngineRun:
             pass
         finally:
             self.ended = True                           # output closed: it is gone
+            self.slow.close()
             if line and line.startswith("ERR"):         # why it exited, when no request read it
                 self.last_err = line[4:].strip()
             lines.put(None)

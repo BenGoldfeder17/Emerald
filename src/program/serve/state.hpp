@@ -9,6 +9,7 @@
 #include "first_token_timing.hpp"
 #include "idle_expiry.hpp"
 #include "park_route.hpp"
+#include "slow_notice.hpp"
 #include "stay_awake_sync.hpp"
 #include "think_cap.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
@@ -323,6 +324,12 @@ public:
     /// minute (commands.cpp).  An excluded window (cold: expert loads) never dumps, the same ones on_window does
     /// not judge.  Safe from any thread that runs rounds.
     void trace_on_gap(const WindowRecord& rec);
+    /// A decode window of `rows` rows at position `depth`: whether the GPU's clock is probably stuck (slow_notice.hpp).  When
+    /// that notice begins or ends the server hears it as an INFO line.  `alone`: no other reply, prompt read or picture ran
+    /// beside this window or the one before it.
+    void note_speed(const WindowRecord& rec, int rows, int64_t depth, bool alone);
+    SlowNotice slow_notice{};
+    bool plain_round = false;   ///< the round comes from dispatch itself, not from inside a prompt read, a picture or a disk write
     /// The engine leaves on an error, not a clean exit: the recorder's last dump, nothing on stdout (runtime.cpp).
     void trace_error_dump();
     // ---- decode gap warnings (decode_gaps.hpp), the command thread only
