@@ -91,7 +91,7 @@ system turn, 32 as a user turn, and 26 as a system turn that begins with "System
 mostly kept to a first system message that said otherwise.
 Generation stops on both `<|im_end|>` and `<|endoftext|>`. Sampling defaults are
 the checkpoint's `generation_config.json` (temperature
-1.0, top-p 0.95, top-k 20); request fields win.
+1.0, top-p 0.95, top-k 20); request fields win. 41 of 99 long answers in other languages held a Chinese word or the like: [`script-filter` stops it](../configuration/sampling.md#letters-of-another-script).
 
 With `reasoning_effort: "none"`, the prompt closes the thinking block. Any explanation the model writes
 afterward appears in `content`. The parser cannot tell an explanation from a quotation by its wording.

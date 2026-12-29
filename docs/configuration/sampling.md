@@ -185,6 +185,35 @@ While required parameters remain, the grammar also restricts closing tags on the
 prompt as plain text: no chat template, no thinking, no tool parsing, so a grammar there is held from the first
 generated token.
 
+## Letters of another script
+
+A model can slip a word of another script into an answer, most often a Chinese word into a German or Russian sentence. `script-filter`
+in the model's entry, or `script_filter` in a request, holds such words back; it is `off` by default.
+
+- `auto` looks at the scripts of the system message and of the last user message or tool result. A word in any other script (Chinese,
+  Japanese, Korean, Cyrillic, Thai, Arabic, Hebrew, Devanagari) is refused, and another one is drawn with these scripts made very unlikely.
+  When the model wants the same script again within 16 tokens, it is allowed for the rest of the reply.
+- `ban-cjk` never lets Chinese characters or Korean letters through, also when the question holds some. Japanese loses its Kanji.
+- `ban-latin` holds back Latin words outside code. It works only when the last user message has no Latin letters.
+
+Qwen4 does it by its own habit: others saw it with the 8-bit pack and without a drafter too (Basalt issue 1638). 24 everyday questions
+(8 German, 8 Spanish, 8 Russian), up to three seeds each, default sampling and thinking, answers of about 4,400 characters (N1X, 28 December
+2026). Answers with such a word:
+
+| | Qwen4 | Abliterated | Qwen4, `auto` | Abliterated, `auto` |
+| --- | ---: | ---: | ---: | ---: |
+| German | 6 of 17 | 11 of 17 | 0 of 17 | 0 of 17 |
+| Spanish | 3 of 16 | 2 of 17 | 0 of 16 | 0 of 17 |
+| Russian | 10 of 16 | 9 of 16 | 0 of 16 | 0 of 16 |
+
+Up to the first refused word the answers were the same, and answers without one stayed the same altogether (55 of 99). Speed did not change (a
+file written back 1,080 and 1,079 tok/s, free text 100.1 and 100.3). `auto` does not help against Latin letters inside Russian words (18 of 32
+answers with and without it).
+
+`auto` has a price: when you ask in one language for text in another script, the first word of it is refused too, and
+drawn again only when the model is very sure of it. With thinking on none of 44 such answers lost anything; in most of them the thinking had used the
+script already. With thinking off 10 of 33 were damaged, for example a translation that came in English. So send `"script_filter": "off"` with requests for translations when thinking is off.
+
 ## Thinking loops
 
 - **Single-token loops:** when one token repeats 256 times inside the thinking, the server closes the thinking and the model answers
