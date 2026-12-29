@@ -75,13 +75,17 @@ def test_k8v4_and_k8v5_are_told_apart():
 # Sentences that promised more than was done; each has an entry in the list of known issues or a condition that has to stand beside it.
 TOO_MUCH = {
     "a tag line can still end up in a file (tool-tags-in-files)": r"lines no longer end up in a file|without stray tag lines",
-    "no sign of life while pictures are read or a model loads (video-holds-others)": r"request that waits hears something",
+    "one that is not streamed, or that starts the loading of a model, still hears nothing (video-holds-others)": r"request that waits hears something",
     "a very long chat needs free RAM (long-chat-save)": r"so a restart no longer means|very long Muse chats are saved\.\*\*|Muse saves very long chats too\.",
     "documents change the text of a saved chat too (pictures-read-again)": r"only (?:to )?Qwen4 chats with a transparent picture",
     "the list of what is read again is open (pictures-read-again)": r"Chats that hold none of this go on|reads differently: a transparent picture",
     "26 tokens a second is each of two replies of Muse side by side; one alone writes 34 to 41": r"alone each writes about 26",
     "behind a block with three backticks around others they are still text (cascade3-calls-in-blocks)": r"every (?:tool )?call behind a code block arrives|Behind a block that shows other code blocks none did\.(?! Now they do when)",
     "1.3.0 has an idle time already": r"made by an earlier version has no such time",
+    "other replies still write more slowly and in jerks (video-holds-others)": r"[Oo]ther (?:chats|replies) (?:go|write) on as before while",
+    "the first shortening is still read from the system prompt on, and chats with pictures gain nothing": r"never read(?:s)? (?:the|a) (?:whole )?chat again",
+    "more of a real shortage was tried and gained nothing (memory-limit, full-gpu)": r"survives? a full (?:GPU|page file)|no longer (?:stops|ends) when (?:Windows|the GPU) (?:runs out|is full)",
+    "a scan from a scanner was not at hand": r"tested with (?:real )?(?:files|scans) from (?:a|office) scanners?",
 }
 
 
@@ -94,12 +98,13 @@ def test_no_sentence_promises_more_than_was_done():
 
 
 def test_both_pages_say_the_same_about_chats_that_are_read_again():
-    # 1.3.1 reads some scans (strips, JBIG2, turned pages) and Office files (dates, formulas, fixed hyphens, symbols, line breaks)
-    # differently than 1.3.0, and 1.3.0 read documents differently than 1.2.0: examples of kinds, for both versions
+    # 1.4.0 draws PDF pages that 1.3.2 could not read, 1.3.1 reads some scans (strips, JBIG2, turned pages) and Office files (dates, formulas,
+    # fixed hyphens, symbols, line breaks) differently than 1.3.0, and 1.3.0 read documents differently than 1.2.0: examples of kinds
     entry = (ROOT / "docs/known-issues.md").read_text(encoding="utf-8").split('<a id="pictures-read-again">')[1].split("\n### ")[0]
     row = (ROOT / "site/install/index.html").read_text(encoding="utf-8").split("<dt>Conversations saved on the disk</dt>")[1].split("</div>")[0]
     for name, text in (("docs/known-issues.md", entry), ("site/install/index.html", row)):
-        assert re.search(r"for example, a transparent picture on Qwen4, some scanned pages, some Word, Excel and PowerPoint files, or earlier thinking", text), name
+        assert re.search(r"[Ff]rom 1\.3\.2 it can be, for example, a PDF page that is drawn now, a gray picture with more than 8 bits", text), name
+        assert re.search(r"[Ff]rom 1\.3\.0 it can also be a transparent picture on Qwen4, some scanned pages, some Word, Excel and PowerPoint files, or earlier thinking", text), name
         assert re.search(r"From 1\.2\.0 .{0,40}every picture and more documents", text), name
 
 
@@ -123,7 +128,8 @@ VERSION = re.search(r'set\(EMERALD_VERSION "([^"]+)"\)', (ROOT / "cmake/emerald_
 SUM_GAP = f"@@SHA256-OF-{VERSION}@@"
 OLD_SUMS = {
     "1.3.0": "09a1d93c02d9c767f1c1a33d4b149f98bec8d731cfc6911154590fbfb20d9a7e",
-    "1.3.1": "e884b4390269ecb763011a57e5148cd0a7f151c28ca67497cbebfc83b3bd2003",   # unpublished internal build
+    "1.3.1": "e884b4390269ecb763011a57e5148cd0a7f151c28ca67497cbebfc83b3bd2003",   # built, not published when the texts of 1.4.0 were written
+    "1.3.2": "c3c4257b9f8e8a9b128293ad001abf0d4746518c2c80f0f862a69d434db19211",   # the same
 }
 
 
@@ -138,12 +144,16 @@ def test_every_archive_name_and_download_is_the_version_of_the_build():
         names = re.findall(r"emerald-v(\d+\.\d+\.\d+)-windows-arm64", text) + re.findall(r"releases/download/v(\d+\.\d+\.\d+)/", text)
         names += re.findall(rf"Download (?:Emerald{SPACE})?(\d+\.\d+\.\d+)", text) + re.findall(rf"Emerald{SPACE}(\d+\.\d+\.\d+) for Windows", text)
         names += re.findall(r"prebuilt (\d+\.\d+\.\d+)", text) + re.findall(r"laptops\. .*Version (\d+\.\d+\.\d+)", text)
+        # titles, headings and sentences that speak of the version the page is about
+        for pattern in (r"\*\*Emerald (V)\*\* is the current", r"shipped in Emerald (V)", r"Emerald (V) ships", r"<title>[^<]*?(V)</title>",
+                        r"<h[12]>(?:What is new in|Tests of|Known issues in) (V)</h[12]>", r"content=\"[^\"]*Emerald (V)[ .\"]", r"it does not say (V)"):
+            names += re.findall(pattern.replace("V", r"\d+\.\d+\.\d+"), text)
         wrong += [f"{page.relative_to(ROOT).as_posix()}: {n}" for n in names if n != VERSION]
     assert not wrong, "\n".join(sorted(set(wrong)))
 
 
-# Versions with a page under releases/tag, besides the one that is built. 1.3.1 is not among them: it was not published when the texts of
-# 1.3.2 were written, so its changes stand in the README and in the release notes of 1.3.2.
+# Versions with a page under releases/tag, besides the one that is built. 1.3.1 and 1.3.2 are not among them: neither was published when the
+# texts of 1.4.0 were written, so their changes stand in the README and in the release notes of 1.4.0.
 PUBLISHED = {"0.5.67", "0.5.68", "1.0.0", "1.2.0", "1.3.0"}
 
 
@@ -153,6 +163,17 @@ def test_no_link_leads_to_a_release_that_may_not_exist():
         for tag in re.findall(r"Emerald/releases/tag/v(\d+\.\d+\.\d+)", page.read_text(encoding="utf-8")):
             if tag not in PUBLISHED | {VERSION}:
                 wrong.append(f"{page.relative_to(ROOT).as_posix()}: {tag}")
+    assert not wrong, "\n".join(wrong)
+
+
+def test_no_page_says_whether_1_3_1_and_1_3_2_were_published():
+    # one of them may still go out before this version: a page that says "not published" is wrong from that day on
+    wrong = []
+    for page in [ROOT / "README.md", ROOT / "docs/known-issues.md", ROOT / "docs/precision/emerald-releases.md", *site_pages()]:
+        text = re.sub(r"\s+", " ", page.read_text(encoding="utf-8").replace("&nbsp;", " "))
+        for hit in re.finditer(r"[^|]{0,60}(?:unpublished|not published|never published)[^|]{0,40}", text):
+            if re.search(r"1\.3\.[12]", hit[0]):
+                wrong.append(f"{page.relative_to(ROOT).as_posix()}: {hit[0]}")
     assert not wrong, "\n".join(wrong)
 
 
@@ -273,7 +294,7 @@ FOLLOWED = {
     "models that are a link to another drive": (r"If (?:the folder )?models in the old folder is a link to another drive, first make the same link in the new folder",
         None),
     "over the old folder": (r"copy everything (?:in|inside) (?:its|the) folder emerald-v[\d.]+-windows-arm64 into the old folder",
-        r"unzip (?:the new version|it|1\.3\.2)[^.]{0,30} over the old"),
+        rf"unzip (?:the new version|it|{re.escape(VERSION)})[^.]{{0,30}} over the old"),
     "the questions behind the list of models": (r"Press Enter at the questions that follow as well",
         None),
 }
@@ -292,8 +313,93 @@ def test_the_steps_of_an_update_can_be_followed():
     assert not wrong, "\n".join(wrong)
 
 
+def _entries() -> dict[str, str]:
+    text = (ROOT / "docs/known-issues.md").read_text(encoding="utf-8")
+    return {part.split('"')[0]: part.split("\n## ")[0] for part in text.split('### <a id="')[1:]}
+
+
 def test_the_list_of_changed_replies_names_what_the_other_texts_name():
-    entry = (ROOT / "docs/known-issues.md").read_text(encoding="utf-8").split('<a id="changed-replies">')[1].split("\n### ")[0]
-    new = entry.split("new in 1.3.2")[1].split("The others came with 1.3.0")[0]
-    for change in ("Strict Open XML", "inputSchema", "Cascade-3", "Muse", "Qwen4", "transparent", "reasoning", "seed: -1"):
+    entry = _entries()["changed-replies"]
+    new = entry.split("new in 1.4.0")[1].split("In 1.3.2 and 1.3.1")[0]
+    for change in ("drawn", "more than 8 bits", "reading of a Japanese word", "file_id", "tool", "format", "thinking_temperature", "/v1/responses"):
         assert change in new, change
+    old = entry.split("In 1.3.2 and 1.3.1")[1].split("The others came with 1.3.0")[0]
+    for change in ("Strict Open XML", "inputSchema", "Cascade-3", "Muse", "Qwen4", "transparent", "reasoning", "seed: -1"):
+        assert change in old, change
+
+
+# Entries of 1.3.2's list whose fault is repaired in 1.4.0. A page that brings one back says that a repaired fault is still there.
+REPAIRED = {
+    "thinking-temperature": r"also reaches the first words of the answer",
+    "format-sampling": r"held to a format favor some values",
+    "muse-tool-results": r"take the result of one tool for that of another",
+    "cut-answer": r"does not say when an answer was cut off",
+    "document-by-path": r"named by its path or address may have 32",
+    "grey-16-bit": r"16 bits a pixel reach the model almost white",
+    "scanned-pdf": r"read only in part, or not at all",
+}
+
+
+def test_a_repaired_fault_is_no_known_issue_any_more():
+    entries, found = _entries(), []
+    found += [f"docs/known-issues.md: {name}" for name in REPAIRED if name in entries]
+    for page in [ROOT / "README.md", ROOT / "docs/known-issues.md", *site_pages()]:
+        text = re.sub(r"\s+", " ", page.read_text(encoding="utf-8").replace("&nbsp;", " "))
+        found += [f"{page.relative_to(ROOT).as_posix()}: {name}" for name, words in REPAIRED.items() if re.search(words, text)]
+    # parts of entries that stay
+    found += [f"docs/known-issues.md: {name}: {words}" for name, words in {
+        "slower-cases": "When a limit ends the thinking",             # every pass of a reply has the second source of copies now
+        "office-files": "furigana",                                   # the reading above a Japanese word is left out
+        "video": "Muse refuses clips",                                # long clips in large pictures are read
+        "video-holds-others": "nothing else runs meanwhile",          # running replies get a third of the time
+    }.items() if words in entries[name]]
+    assert not found, "\n".join(found)
+
+
+def test_what_people_can_still_meet_is_in_the_list():
+    entries = _entries()
+    for name, words in {"mistral5-late-system": "confirmation", "qwen4-foreign-words": '"script-filter": "auto"', "pdf-drawings": "Charts",
+                        "slow-gpu-clock": "Emerald tells you", "video": "10 minutes", "office-files": "Footnotes"}.items():
+        assert name in entries, name
+        assert words in entries[name], f"{name}: {words}"
+
+
+def test_nobody_is_told_to_rename_the_file_of_counts_and_prices():
+    # the server moves it by itself since 1.4.0; a file renamed by hand still works, but the long list of names is gone
+    for name in ("README.md", "site/index.html", "site/install/index.html", "installer/INSTALL.txt"):
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>|[`*]", "", (ROOT / name).read_text(encoding="utf-8")))
+        assert not re.search(r"basalt_config\.totals\.[a-z0-9.]{4,}\.json|rename the (?:totals )?file", text), name
+        if name != "site/index.html":
+            assert re.search(r"counts and prices(?: of Pricing and totals)? along by itself", text), name
+
+
+def test_every_count_of_the_known_issues_is_right():
+    # the release notes are not in the repository; a page here that counts the entries of this version has to count right
+    count = len(_entries())
+    for page in [ROOT / "README.md", *site_pages()]:
+        for hit in re.finditer(r"(\d+) (?:known issues|entries) (?:in|of) (\d+\.\d+\.\d+)", page.read_text(encoding="utf-8")):
+            assert hit[2] != VERSION or int(hit[1]) == count, f"{page.relative_to(ROOT).as_posix()}: {hit[0]}, the list has {count}"
+
+
+# What the wave's own tests showed and the texts of 1.4.0 first said too kindly: (the words an entry needs, words it must not have)
+SHOWN = {
+    "memory-limit": (("Qwen4's engine ended at all five moments", "Muse's at two of five"), ("a refusal usually costs only",)),
+    "full-gpu": (("mostly GPU memory that was refused first",), ("We read this in the code and never saw it",)),
+    "video-holds-others": (("0.5 with Qwen4", "2.3 with Muse", "3 seconds with Muse", "also while their own files are fetched"), ("0.2 with Qwen4", "1.9 with Muse")),
+    "changed-replies": (("On Qwen4 a chat that now goes on from a kept place", "`script-filter` switched on"), ()),
+    "pdf-drawings": (("the letters themselves are drawn as lines", "such as a logo"), ()),
+    "slow-gpu-clock": (("nothing on battery and in the first minute",), ()),
+}
+
+
+@pytest.mark.parametrize("name", SHOWN)
+def test_an_entry_says_what_our_own_tests_showed(name):
+    entry, (needed, refused) = _entries()[name], SHOWN[name]
+    assert not [words for words in needed if words not in entry]
+    assert not [words for words in refused if words in entry]
+
+
+def test_the_page_of_the_known_issues_shows_no_markdown():
+    # the site's list turns only links that begin with https:// into links; any other would stand there as it is typed
+    for name in ("site/index.html", "site/known-issues/index.html"):
+        assert not re.findall(r"\[[^\]\n]+\]\([^)\n]+\)", (ROOT / name).read_text(encoding="utf-8")), name

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Install Emerald 1.3.2</title>
-<meta name="description" content="How to install Emerald 1.3.2 on an RTX Spark N1X laptop: what you need, each step with what appears on the screen, updating, removing, and what to do when something goes wrong.">
+<title>Install Emerald 1.4.0</title>
+<meta name="description" content="How to install Emerald 1.4.0 on an RTX Spark N1X laptop: what you need, each step with what appears on the screen, updating, removing, and what to do when something goes wrong.">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#07120c" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#f5faf6" media="(prefers-color-scheme: light)">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Emerald">
 <meta property="og:url" content="https://bengoldfeder17.github.io/Emerald/install/">
-<meta property="og:title" content="Install Emerald 1.3.2">
+<meta property="og:title" content="Install Emerald 1.4.0">
 <meta property="og:description" content="Each step with what appears on the screen, for an RTX Spark N1X laptop. Also updating, removing and what to do when something goes wrong.">
 <meta property="og:image" content="https://bengoldfeder17.github.io/Emerald/og.png">
 <meta property="og:image:width" content="1200">
@@ -41,7 +41,7 @@
       <a href="../known-issues/">Known issues</a>
       <a href="https://github.com/BenGoldfeder17/Emerald">GitHub</a>
     </nav>
-    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.2/emerald-v1.3.2-windows-arm64.zip"><span>Download Emerald 1.3.2</span></a>
+    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.4.0/emerald-v1.4.0-windows-arm64.zip"><span>Download Emerald 1.4.0</span></a>
     <details class="menu">
       <summary class="btn"><span class="menu__shut">Menu</span><span class="menu__open">Close</span></summary>
       <nav aria-label="Menu">
@@ -64,7 +64,7 @@
       <h1>Install Emerald</h1>
       <div>
         <p>You unzip a file, double-click the installer and answer a few questions. Two real installs of 1.2.0 took 12&nbsp;minutes (Qwen4 with the abliterated model) and 21&nbsp;minutes (Cascade-3). Yours depends mostly on your internet connection.</p>
-        <div class="btn-row"><a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.2/emerald-v1.3.2-windows-arm64.zip"><span>Download Emerald 1.3.2</span></a><a class="btn" href="#options"><span>See the options for scripts</span></a></div>
+        <div class="btn-row"><a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.4.0/emerald-v1.4.0-windows-arm64.zip"><span>Download Emerald 1.4.0</span></a><a class="btn" href="#options"><span>See the options for scripts</span></a></div>
         <p class="small">A zip file of about 113&nbsp;MB, without models. The installer fetches those.</p>
       </div>
     </div>
@@ -163,7 +163,7 @@ NVIDIA NPU, 621.24, [N/A]</code></pre>
         </div>
         <figure class="screen" aria-label="The unzipped folder">
           <figcaption><span>What you have then</span></figcaption>
-          <pre><code>C:\Emerald\emerald-v1.3.2-windows-arm64\
+          <pre><code>C:\Emerald\emerald-v1.4.0-windows-arm64\
   bin\
   installer\
     INSTALL.txt
@@ -260,7 +260,7 @@ Model names to put in the "model" field of an API request (spell them exactly li
 
 After 30 minutes without a request the model is unloaded, so that the screen can turn off. The next request
 loads it again and waits for that. To keep it loaded, run this in Terminal, then stop and start Emerald:
-  powershell -ExecutionPolicy Bypass -File "C:\Emerald\emerald-v1.3.2-windows-arm64\installer\install.ps1" -SkipModel -IdleMinutes 0
+  powershell -ExecutionPolicy Bypass -File "C:\Emerald\emerald-v1.4.0-windows-arm64\installer\install.ps1" -SkipModel -IdleMinutes 0
 
 Press any key to continue . . .</code></pre>
         </figure>
@@ -273,19 +273,19 @@ Press any key to continue . . .</code></pre>
     <p>"Windows protected your PC" appears because Emerald's programs are not code-signed. A signature would tell Windows who made a file. Without one it warns about programs it does not know, whatever they do.</p>
     <p>It is right to be careful with such a file. Two checks help:</p>
     <dl class="rows">
-      <div><dt>Where it came from</dt><dd><p>Take the zip file only from <a class="link" href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.2">the release page on GitHub</a>. The buttons on this site lead to that file.</p></dd></div>
+      <div><dt>Where it came from</dt><dd><p>Take the zip file only from <a class="link" href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.4.0">the release page on GitHub</a>. The buttons on this site lead to that file.</p></dd></div>
       <div><dt>Whether it is the same file</dt><dd>
         <p>In the folder with your download, right-click an empty place, choose <b>Open in Terminal</b> and run this:</p>
         <figure class="screen" aria-label="Command for the SHA-256" data-copy="command for the SHA-256">
           <figcaption><span>Terminal</span></figcaption>
-          <pre><code><span class="arg">certutil</span> <span class="arg">-hashfile</span> <span class="arg">emerald-v1.3.2-windows-arm64.zip</span> <span class="arg">SHA256</span></code></pre>
+          <pre><code><span class="arg">certutil</span> <span class="arg">-hashfile</span> <span class="arg">emerald-v1.4.0-windows-arm64.zip</span> <span class="arg">SHA256</span></code></pre>
         </figure>
-        <p>The long line it prints has to be this one, which the <a class="link" href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.2">release notes</a> give as well:</p>
-        <!-- SHA-256 of emerald-v1.3.2-windows-arm64.zip. A new zip needs a new value here and in the release notes. The marked gap stays until the final zip exists:
+        <p>The long line it prints has to be this one, which the <a class="link" href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.4.0">release notes</a> give as well:</p>
+        <!-- SHA-256 of emerald-v1.4.0-windows-arm64.zip. A new zip needs a new value here and in the release notes. The marked gap stays until the final zip exists:
              tools/test_public_texts.py knows it, and .github/workflows/pages.yml does not publish a page that has one. -->
         <figure class="screen" data-copy="SHA-256 of the zip file" aria-label="SHA-256 of the zip file">
           <figcaption><span>SHA-256 of the zip file</span></figcaption>
-          <pre><code>c3c4257b9f8e8a9b128293ad001abf0d4746518c2c80f0f862a69d434db19211</code></pre>
+          <pre><code>@@SHA256-OF-1.4.0@@</code></pre>
         </figure>
       </dd></div>
       <div><dt>If there is no "Run anyway"</dt><dd><p>Company policies and Smart App Control can block unsigned programs altogether. The installer says so when it sees that, and <code>INSTALL.txt</code> has a section "Unsigned programs". We have <a class="link" href="../known-issues/#unsigned">not tested Emerald on such computers</a>.</p></dd></div>
@@ -315,13 +315,13 @@ The web UI will be at http://127.0.0.1:8080/ . Close this window or press Ctrl+C
         <div>
           <h3>Open the page</h3>
           <p>Type <code>http://127.0.0.1:8080/</code> into your browser's address bar, or <a class="link" href="http://127.0.0.1:8080/">open it from here</a> once Emerald runs. That address is your own laptop. If another program used port 8080, the installer chose another number: take the address that the window shows.</p>
-          <p>The page carries the name and the version number of Basalt, the engine Emerald is built on, so it does not say 1.3.2. At the top you see your model with a percentage while it loads. When the outline around its name turns green, it is ready.</p>
+          <p>The page carries the name and the version number of Basalt, the engine Emerald is built on, so it does not say 1.4.0. At the top you see your model with a percentage while it loads. When the outline around its name turns green, it is ready.</p>
           <figure class="shot">
             <div class="cut"><picture>
               <source media="(max-width: 639px)" srcset="../assets/console-chat.webp" width="838" height="1408">
               <img src="../assets/console.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="The page in a browser. On the left the speed of the last reply, 191.4 tokens a second, and a list of recent requests; on the right a chat in which Qwen4 has written a Python function that sorts minerals by hardness.">
             </picture></div>
-            <figcaption>Qwen4-35B-A3B on our test laptop, thinking turned off. It wrote this function at 191 tok/s, and its first word came after 0.06 s.</figcaption>
+            <figcaption>Qwen4-35B-A3B on our test laptop, thinking turned off. It wrote this function at 191 tok/s, and its first word came after 0.06 s. The picture was taken before 1.4.0: beside the + there is now an arrow that saves the chat as a file.</figcaption>
           </figure>
         </div>
       </li>
@@ -381,16 +381,16 @@ Enter numbers separated by commas (e.g. 1 or 1,3) or 'all' to add models. Instal
 Models to add [default: none]: <b>2</b></code></pre>
     </figure>
     <dl class="rows">
-      <div><dt>One is loaded at a time</dt><dd><p>A request loads the model it names. The change takes 6 to 11&nbsp;s, to Mistral&nbsp;5 about 17&nbsp;s (measured on the unpublished 1.3.1 build).</p></dd></div>
+      <div><dt>One is loaded at a time</dt><dd><p>A request loads the model it names. The change takes 6 to 11&nbsp;s, to Mistral&nbsp;5 about 17&nbsp;s (measured with a build of 1.3.1).</p></dd></div>
       <div><dt>Your own settings stay</dt><dd><p>What you changed in <code>basalt_config.json</code> or <code>deskdive.toml</code> is kept. The file from before is saved with the ending <code>.bak-</code> and the time.</p></dd></div>
-      <div><dt>Counts and prices (Pricing and totals)</dt><dd><p>With one model Emerald stores counts and prices in <code>basalt_config.totals.json</code>; with several, it keeps one file per model. When adding a second model (or removing back down to one), <a class="link" href="#totals-files">rename the totals file</a> before starting Emerald so the page does not start at zero.</p></dd></div>
+      <div><dt>Counts and prices (Pricing and totals)</dt><dd><p>They stay when you add a second model, or go back to one: <a class="link" href="#totals-files">Emerald takes them along</a>.</p></dd></div>
       <div><dt>To take a model out</dt><dd><p>Use <a class="link" href="#options"><code class="one">-RemoveModel</code></a>. Its file stays in the folder <code>models</code> until you delete it there.</p></dd></div>
     </dl>
   </section>
 
   <section class="part" id="update">
     <h2>Update from an older version</h2>
-    <p>1.3.2 uses the same model files as 1.3.0 and 1.2.0 (1.3.1 was not published on its own), so you can bring all of them along. The Qwen4 file of 1.0.0 works too. Your settings come along from 1.2.0 on: what you changed stays, and what you never changed gets the values of the new version.</p>
+    <p>1.4.0 uses the same model files as 1.2.0 and every version since, so you can bring all of them along. The Qwen4 file of 1.0.0 works too. Your settings come along from 1.2.0 on: what you changed stays, and what you never changed gets the values of the new version.</p>
     <ol class="do">
       <li>
         <div>
@@ -434,16 +434,16 @@ Take your settings from C:\Old? [Y/n]:</code></pre>
       </li>
     </ol>
     <dl class="rows">
-      <div><dt>Over the old folder instead</dt><dd><p>Stop Emerald and unzip the download somewhere else. Copy everything in its folder <code>emerald-v1.3.2-windows-arm64</code> into the old folder and let Windows replace the files. Then run the installer there. The download has no <code>basalt_config.json</code>, so yours stays, and so do your models.</p></dd></div>
-      <div><dt>What it still downloads</dt><dd><p>cuBLAS (147&nbsp;MB) and the Python packages, for the new folder, and FFmpeg (57&nbsp;MB) if video input was on. Qwen4's table copy of 11.5&nbsp;GB comes along with a linked model. Coming from 1.0.0, Qwen4 writes it at its first start. For a Cascade-3 from 1.2.0 the installer also gets the <a class="link" href="../known-issues/#cascade3-helper">helper model</a> (1.06&nbsp;GB). If that fails, the installation still finishes, and the next run goes on with it.</p></dd></div>
+      <div><dt>Over the old folder instead</dt><dd><p>Stop Emerald and unzip the download somewhere else. Copy everything in its folder <code>emerald-v1.4.0-windows-arm64</code> into the old folder and let Windows replace the files. Then run the installer there. The download has no <code>basalt_config.json</code>, so yours stays, and so do your models.</p></dd></div>
+      <div><dt>What it still downloads</dt><dd><p>cuBLAS (147&nbsp;MB) and the Python packages, with one new package of 4&nbsp;MB that draws PDF pages, for the new folder, and FFmpeg (57&nbsp;MB) if video input was on. Qwen4's table copy of 11.5&nbsp;GB comes along with a linked model. Coming from 1.0.0, Qwen4 writes it at its first start. For a Cascade-3 from 1.2.0 the installer also gets the <a class="link" href="../known-issues/#cascade3-helper">helper model</a> (1.06&nbsp;GB). If that fails, the installation still finishes, and the next run goes on with it.</p></dd></div>
       <div><dt>What is new in the settings since 1.2.0</dt><dd><p>In a new installation the model is unloaded after 30&nbsp;minutes without a request. With the settings of 1.2.0 it stays loaded, so the installer asks once after how many minutes to unload it (Enter: 30, 0: never). The space for conversations on the disk is 16 or 32&nbsp;GiB for each model when the drive has plenty of room, unless you chose a size yourself.</p></dd></div>
       <div><dt>Start with Windows</dt><dd><p id="autostart">If the old version started when you sign in to Windows, the new one does so as soon as it has a model and its checks pass, and the installer says so. To end it, press the Windows key and R, type <code>shell:startup</code> and delete &ldquo;Start Emerald&rdquo; there, or switch it off under Settings, Apps, Startup.</p></dd></div>
-      <div><dt>Breaking changes from 1.3.0</dt><dd><p>1.3.1 was not published on its own, so every update from 1.3.0 includes its changes. Without an API key, <code>/api/logs</code>, <code>/api/monitor</code>, <code>/status</code> and the Logs, Requests and settings pages are now locked to <code>localhost</code> (using your laptop's network name or IP counts as another device), and remote server controls return <code>403</code> unless you set <code>"network-control": true</code> under <code>"server"</code> (using the models stays open). Scripts calling <code>/v1/cache/clear</code> can now receive <code>202</code> (<code>"status": "queued"</code>) instead of <code>504</code>, <code>seed: -1</code> now chooses a random seed, and Qwen4 composites transparent PNGs on white (white text on transparent is no longer readable).</p></dd></div>
-      <div><dt>Conversations saved on the disk</dt><dd><p>They go on where they were, up to the first place that 1.3.2 reads differently. From there on a chat is <a class="link" href="../known-issues/#pictures-read-again">read again once</a>. From 1.3.0 it can be, for example, a transparent picture on Qwen4, some scanned pages, some Word, Excel and PowerPoint files, or earlier thinking that a program sends back, as well as chats of programs that send their tools with <code>inputSchema</code>. From 1.2.0 it is also every picture and more documents.</p></dd></div>
-      <div><dt>Settings you changed by hand</dt><dd><p>They come along, whether the new version goes into a new folder or over the old one. <code>relaxed-drafting</code>, <code>dump-final-r</code> and the control vectors are gone: the installer names them and leaves them out. On this laptop you can also change settings on Emerald's page: the cogwheel at the top opens the file, and Save applies from the next start on.</p></dd></div>
+      <div><dt>Breaking changes from 1.3.0</dt><dd><p>They came with 1.3.1 and are in every version since. Without an API key, <code>/api/logs</code>, <code>/api/monitor</code>, <code>/status</code> and the Logs, Requests and settings pages are now locked to <code>localhost</code> (using your laptop's network name or IP counts as another device), and remote server controls return <code>403</code> unless you set <code>"network-control": true</code> under <code>"server"</code> (using the models stays open). Scripts calling <code>/v1/cache/clear</code> can now receive <code>202</code> (<code>"status": "queued"</code>) instead of <code>504</code>, <code>seed: -1</code> now chooses a random seed, and Qwen4 composites transparent PNGs on white (white text on transparent is no longer readable).</p></dd></div>
+      <div><dt>Conversations saved on the disk</dt><dd><p>They go on where they were, up to the first place that 1.4.0 reads differently. From there on a chat is <a class="link" href="../known-issues/#pictures-read-again">read again once</a>. From 1.3.2 it can be, for example, a PDF page that is drawn now, a gray picture with more than 8 bits a pixel, or a chat in which a tool call got no result. From 1.3.0 it can also be a transparent picture on Qwen4, some scanned pages, some Word, Excel and PowerPoint files, or earlier thinking that a program sends back, as well as chats of programs that send their tools with <code>inputSchema</code>. From 1.2.0 it is also every picture and more documents.</p></dd></div>
+      <div><dt>Settings you changed by hand</dt><dd><p>They come along, whether the new version goes into a new folder or over the old one. <code>relaxed-drafting</code>, <code>dump-final-r</code> and the settings for control vectors of 1.2.0 are gone: the installer names them and leaves them out. On this laptop you can also change settings on Emerald's page: the cogwheel at the top opens the file, and Save applies from the next start on.</p></dd></div>
       <div><dt>From 1.0.0 or 1.1.0</dt><dd><p>1.0.0 and 1.1.0 kept no record of what you changed, so their settings do not come along by themselves. If you changed <code>basalt_config.json</code> there, copy it into the new folder before you run the installer. To keep the counts and prices of Pricing and totals, copy <code>basalt_config.totals*.json</code> as well.</p></dd></div>
-      <div id="totals-files"><dt>Switching between one model and several</dt><dd><p>Emerald's page keeps the counts and prices of one model in <code>basalt_config.totals.json</code>, and with several models in a file for each. Whether you add or remove a model in place, update into a new folder, or update over the old folder, rename the file before starting Emerald if your model count crosses between one and several, or the page starts at zero:</p><p><b>1 model to several:</b> rename <code>basalt_config.totals.json</code> to that model's file: <code>basalt_config.totals.qwen435ba3b.json</code> (Qwen4-35B-A3B), <code>basalt_config.totals.qwen435ba3babliterated.json</code> (Qwen4-35B-A3B abliterated), <code>basalt_config.totals.museglimmer1.530b.json</code> (Muse Glimmer&nbsp;1.5 30B), <code>basalt_config.totals.mistral5nanopreview.json</code> (Mistral&nbsp;5 Nano Preview), or <code>basalt_config.totals.nemotronlabscascade330ba3b.json</code> (Cascade-3&nbsp;30B A3B).</p><p><b>Several models to 1:</b> rename the remaining model's file above back to <code>basalt_config.totals.json</code>.</p><p>If a file with the new name is there already, move it to another place first.</p></dd></div>
-      <div><dt>Back to the old version</dt><dd><p>Stop Emerald and run the installer in the old folder again. Nothing was changed there, and <b>Start Emerald</b> is the old version's again. If Emerald starts with Windows, run it there from Terminal instead: <code>powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -Autostart</code></p><p>Do not unzip 1.3.0 or older over the new version: its <code>basalt_config.json</code> replaces yours. And before using 1.3.2's <code>basalt_config.json</code> with 1.3.0 or older, delete the <code>"network-control"</code> line under <code>"server"</code> (and, if it is the last line of its block, the comma at the end of the line above it): 1.3.0 does not recognize that key and refuses to start.</p></dd></div>
+      <div id="totals-files"><dt>Switching between one model and several</dt><dd><p>Emerald takes the counts and prices of Pricing and totals along by itself. With one model they are in <code>basalt_config.totals.json</code>, with several in a file for each model. That also holds when you update from 1.3.2 or older and add a model in the same run.</p><p>If you had several models on 1.3.2 or older and a <code>basalt_config.totals.json</code> from an earlier time is still there, Emerald cannot tell which model it counts. Move it away before you go down to one model, or that model goes on with it.</p></dd></div>
+      <div><dt>Back to the old version</dt><dd><p>Stop Emerald and run the installer in the old folder again. Nothing was changed there, and <b>Start Emerald</b> is the old version's again. If Emerald starts with Windows, run it there from Terminal instead: <code>powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -Autostart</code></p><p>Do not unzip 1.3.0 or older over the new version: its <code>basalt_config.json</code> replaces yours. And before using this version's <code>basalt_config.json</code> with 1.3.0 or older, delete the <code>"network-control"</code> line under <code>"server"</code> (and, if it is the last line of its block, the comma at the end of the line above it): 1.3.0 does not recognize that key and refuses to start.</p></dd></div>
       <div><dt>The model's name</dt><dd><p>With 1.0.0 it was another one: Qwen4 is now <code>Qwen4-35B-A3B</code>. If you install several models, correct the name in your programs.</p></dd></div>
       <div><dt>From 0.4.1 to 0.5.68</dt><dd><p>The command of step 3 works, and Qwen4 is not downloaded again. The abliterated model is then a download of 34.4&nbsp;GB.</p></dd></div>
     </dl>
@@ -454,10 +454,10 @@ Take your settings from C:\Old? [Y/n]:</code></pre>
     <p>Stop Emerald, then click <b>Uninstall Emerald</b> in the Start Menu. It names the folder it is about and asks two questions. The first is about the models: Enter keeps them, y deletes them. The second asks whether to remove Emerald: type y, because Enter cancels. The shortcuts of an Emerald in another folder stay.</p>
     <figure class="screen" aria-label="The questions of the uninstaller">
       <figcaption><span>Uninstall Emerald, shortened</span></figcaption>
-      <pre><code>This removes the Emerald in C:\Emerald\emerald-v1.3.2-windows-arm64
+      <pre><code>This removes the Emerald in C:\Emerald\emerald-v1.4.0-windows-arm64
 ...
-Also delete model packs and download caches in C:\Emerald\emerald-v1.3.2-windows-arm64\models (Qwen4-35B-A3B-NVFP4.basalt)? (Links only remove the link.) [y/N]:
-Remove the Emerald in C:\Emerald\emerald-v1.3.2-windows-arm64? [y/N]:</code></pre>
+Also delete model packs and download caches in C:\Emerald\emerald-v1.4.0-windows-arm64\models (Qwen4-35B-A3B-NVFP4.basalt)? (Links only remove the link.) [y/N]:
+Remove the Emerald in C:\Emerald\emerald-v1.4.0-windows-arm64? [y/N]:</code></pre>
     </figure>
     <dl class="rows">
       <div><dt>What it removes</dt><dd><p>The entries in the Start Menu, the Python environment, the cuBLAS files, FFmpeg's libraries, <code>deskdive.toml</code>, encoded pictures left in the temp folder, and the models if you said so.</p></dd></div>
@@ -577,14 +577,14 @@ Remove the Emerald in C:\Emerald\emerald-v1.3.2-windows-arm64? [y/N]:</code></pr
 <footer class="foot">
   <div class="wrap">
     <div class="foot__get">
-      <h2>Emerald 1.3.2 for Windows 11 on Arm</h2>
-      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.2/emerald-v1.3.2-windows-arm64.zip"><span>Download Emerald 1.3.2</span></a>
+      <h2>Emerald 1.4.0 for Windows 11 on Arm</h2>
+      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.4.0/emerald-v1.4.0-windows-arm64.zip"><span>Download Emerald 1.4.0</span></a>
     </div>
     <nav class="foot__links" aria-label="Footer">
       <a href="../install/">Install guide</a>
       <a href="../models/">Models</a>
       <a href="../known-issues/">Known issues</a>
-      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.2">Release notes</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.4.0">Release notes</a>
       <a href="https://github.com/BenGoldfeder17/Emerald">Source on GitHub</a>
       <a href="https://github.com/BenGoldfeder17/Emerald/discussions">Questions</a>
     </nav>

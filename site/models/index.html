@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Choose a model for Emerald 1.3.2</title>
+<title>Choose a model for Emerald 1.4.0</title>
 <meta name="description" content="The five models Emerald runs on an RTX Spark N1X laptop, compared: speed, memory, disk, images and context, what each is good for, and how several live together.">
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#07120c" media="(prefers-color-scheme: dark)">
@@ -12,7 +12,7 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Emerald">
 <meta property="og:url" content="https://bengoldfeder17.github.io/Emerald/models/">
-<meta property="og:title" content="Choose a model for Emerald 1.3.2">
+<meta property="og:title" content="Choose a model for Emerald 1.4.0">
 <meta property="og:description" content="Five models on one laptop, measured: which one to take, what it needs and how it behaves.">
 <meta property="og:image" content="https://bengoldfeder17.github.io/Emerald/og.png">
 <meta property="og:image:width" content="1200">
@@ -41,7 +41,7 @@
       <a href="../known-issues/">Known issues</a>
       <a href="https://github.com/BenGoldfeder17/Emerald">GitHub</a>
     </nav>
-    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.2/emerald-v1.3.2-windows-arm64.zip"><span>Download Emerald 1.3.2</span></a>
+    <a class="btn btn--primary nav__get" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.4.0/emerald-v1.4.0-windows-arm64.zip"><span>Download Emerald 1.4.0</span></a>
     <details class="menu">
       <summary class="btn"><span class="menu__shut">Menu</span><span class="menu__open">Close</span></summary>
       <nav aria-label="Menu">
@@ -183,7 +183,7 @@
       <div class="model__text">
         <h3>Good for</h3>
         <p>Coding tools, chat, screenshots and long documents. It is also the one to take when a program sends several requests together: four code requests at once make 618&nbsp;tok/s.</p>
-        <p>Several questions about one document work well, also in new chats: with 84,000&nbsp;tokens the first word of a second question comes after 0.7&nbsp;s. That needs a first question of less than about 2,000&nbsp;tokens after the document; <a class="link" href="../known-issues/#qwen4-document-reread">otherwise it is read again</a>.</p>
+        <p>Several questions about one document work well, also in new chats: with 84,000&nbsp;tokens the first word of a second question comes after 0.7&nbsp;s. That needs a first question of less than about 8,000&nbsp;tokens after so long a document; <a class="link" href="../known-issues/#qwen4-document-reread">otherwise it is read again</a>.</p>
         <figure>
           <dl class="spans" style="--max:194">
             <div style="--v:10.0"><dt>70,415&nbsp;tokens of repeated text</dt><dd>10.0&nbsp;s</dd></div>
@@ -194,6 +194,7 @@
           <figcaption>Time until Qwen4 has read a long text, and until it answers a follow-up. The long texts are copies of one document of about 8,700&nbsp;tokens; a new document of about 71,000&nbsp;tokens took 10.3&nbsp;s.</figcaption>
         </figure>
         <h3>How it behaves</h3>
+        <p>In long answers in German, Spanish or Russian it now and then uses a single Chinese word. <a class="link" href="../known-issues/#qwen4-foreign-words">A setting stops that</a>.</p>
         <p>All of its experts fit in GPU memory. Its large lookup table lies on the SSD, and a copy of it in GPU memory that nobody uses. When a conversation or <a class="link" href="../known-issues/#qwen4-free-memory">another program</a> needs that memory, the copy makes room. With the 1M context there is no such copy on a 64&nbsp;GB laptop.</p>
         <p>It thinks before it answers. A request can set how much with <code>reasoning_effort</code>: <code>xhigh</code>, <code>high</code> (what you get if you say nothing), <code>low</code>, or <code>none</code> to turn it off.</p>
         <h3>What the installer sets</h3>
@@ -258,6 +259,7 @@
         <h3>Good for</h3>
         <p>A laptop with little free disk. It also suits questions about one document in several chats: a new chat reads only your question and at most about 2,000&nbsp;tokens before it.</p>
         <h3>Less good for</h3>
+        <p>Quick answers about videos. It reads clips of up to 10&nbsp;minutes, also in 4K, but its first word about one of a minute comes after 49&nbsp;s, where Qwen4 needs 6, and about one of 5&nbsp;minutes <a class="link" href="../known-issues/#video">after 4&nbsp;minutes</a>.</p>
         <p>Very long documents. A first read takes 24.0&nbsp;s for 66,000&nbsp;tokens and 102.2&nbsp;s for 190,000. One of 840,905 tokens took 21 minutes. Take Qwen4 for those. While Muse reads, other replies go on, <a class="link" href="../known-issues/#muse-long-reads">but more slowly</a>, and the reading takes longer.</p>
         <figure>
           <dl class="spans" style="--max:53.3">
@@ -378,7 +380,7 @@
   <div class="wrap">
     <div class="head">
       <h2>Several models on one laptop</h2>
-      <p>Install as many as your disk holds. One is loaded at a time, and a request loads the model it names. The change takes 6 to 11&nbsp;s, to Mistral&nbsp;5 about 17&nbsp;s (measured on the unpublished 1.3.1 build).</p>
+      <p>Install as many as your disk holds. One is loaded at a time, and a request loads the model it names. The change takes 6 to 11&nbsp;s, to Mistral&nbsp;5 about 17&nbsp;s (measured with a build of 1.3.1).</p>
     </div>
     <ol class="turns">
       <li class="home"><h3>Qwen4 is loaded</h3><p>It is the home model here: the one Emerald loads at the start.</p></li>
@@ -415,14 +417,14 @@
 <footer class="foot">
   <div class="wrap">
     <div class="foot__get">
-      <h2>Emerald 1.3.2 for Windows 11 on Arm</h2>
-      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.3.2/emerald-v1.3.2-windows-arm64.zip"><span>Download Emerald 1.3.2</span></a>
+      <h2>Emerald 1.4.0 for Windows 11 on Arm</h2>
+      <a class="btn btn--primary" href="https://github.com/BenGoldfeder17/Emerald/releases/download/v1.4.0/emerald-v1.4.0-windows-arm64.zip"><span>Download Emerald 1.4.0</span></a>
     </div>
     <nav class="foot__links" aria-label="Footer">
       <a href="../install/">Install guide</a>
       <a href="../models/">Models</a>
       <a href="../known-issues/">Known issues</a>
-      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.3.2">Release notes</a>
+      <a href="https://github.com/BenGoldfeder17/Emerald/releases/tag/v1.4.0">Release notes</a>
       <a href="https://github.com/BenGoldfeder17/Emerald">Source on GitHub</a>
       <a href="https://github.com/BenGoldfeder17/Emerald/discussions">Questions</a>
     </nav>
