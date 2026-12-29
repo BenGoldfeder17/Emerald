@@ -504,6 +504,18 @@ class Retry(unittest.TestCase):
             with self.subTest(lead=lead, stream=stream):
                 self.assertEqual(self.qwen4_reply(lead + CALL, False, stream), (2, lead + "Done.", 0))
 
+    def test_two_whole_calls_typed_as_text_are_shown(self):
+        """One such call on lines of its own is asked for again; with two the answer shows how calls look. A broken one behind them,
+        or before a whole one, is still written again."""
+        lead, cut = "Two calls look so:", "<tool_call>\n<function=bash>\n<parameter=command>\nls"
+        broken = "<tool_call>\n<function=bash\nls\n</tool_call>"
+        for (reply, want), stream in itertools.product((
+                (lead + "\n" + CALL + "\n" + CALL, None), (lead + " " + CALL + CALL, None), (lead + " " + CALL + "\n\n" + CALL + "\n", None),
+                (CALL + "\n" + CALL + "\n" + CALL, None), (lead + "\n" + CALL + "\n" + CALL + "\n" + cut, lead + "\n" + CALL + "\n" + CALL + "\nDone."),
+                (lead + "\n" + CALL, lead + "\nDone."), (lead + "\n" + broken + "\n" + CALL, lead + "\nDone.")), (False, True)):
+            with self.subTest(reply=reply, stream=stream):
+                self.assertEqual(self.qwen4_reply(reply, True, stream), (1, reply, 0) if want is None else (2, want, 0))
+
     def test_the_restored_text_reaches_every_api(self):
         # Qwen4 (its tags are control tokens) and Cascade-3 (plain text), after a thinking of their own
         from serve.models.nemotronh import NemotronH

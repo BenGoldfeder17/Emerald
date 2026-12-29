@@ -249,17 +249,19 @@ class ToolMarkupHold:
 
     def dead_tail(self, unread: bool = False) -> tuple[int, str] | None:
         """dead_markup_tail of the held text at the reply's end; None when a call came out, or it is text. With `by_id` a whole
-        call behind words on its line is text too: the parser would have read one the model made, so its tag is spelled out, as
-        in "a call has this form: ...". Written again, the call it shows would run. Not so when a tag's token went out as text
-        (`unread`): the parser took all behind it for one call, a whole one too."""
+        call behind words on its line is text too, and so are two or more in a row: the parser would have read those the model
+        made, so their tags are spelled out, as in "a call has this form: ...". Written again, the call it shows would run. Not so
+        when a tag's token went out as text (`unread`): the parser took all behind it for one call, a whole one too."""
         if not self.held or self.calls or self.mention:
             return None
-        whole = _WHOLE_CALL.match(self.text) if self.by_id and not unread and not self._probe_line_start else None
-        if whole is None:
+        end, calls = 0, 0
+        while self.by_id and not unread and (whole := _WHOLE_CALL.match(self.text, _BLANKS.match(self.text, end).end())):
+            end, calls = whole.end(), calls + 1
+        if calls < (2 if self._probe_line_start else 1):
             return dead_markup_tail(self.text, self.tools)
-        dead = dead_markup_tail(self.text[whole.end():], self.tools)
+        dead = dead_markup_tail(self.text[end:], self.tools)
         self.shown = dead is None
-        return dead and (whole.end() + dead[0], dead[1])
+        return dead and (end + dead[0], dead[1])
 
     def _send(self, ev: Event) -> Event:
         if ev.text:
