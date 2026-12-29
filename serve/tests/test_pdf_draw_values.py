@@ -16,7 +16,7 @@ from serve.engine.beat import Beat, Wait
 from serve.engine.errors import ClientGone
 from serve.engine.image_source import ImageRefused, ImageSources
 from serve.frontend import anthropic_to_messages, openai_to_messages
-from serve.tests.test_documents import anthropic_doc
+from serve.tests.test_documents import FormPdf, anthropic_doc
 from serve.tests.test_earlier_media import document_part
 from serve.tests.test_pdf_draw import A4, Drawing, jbig2
 from serve.tests.test_pdf_scans import RED, Pdf, as_jpeg, opened, picture
@@ -147,6 +147,23 @@ class Values(Drawing):
                     said = [i for m in messages if m["role"] == "user" for i in m["content"]]
                     self.assertIn("[page 1: scanned, as an image]", "".join(i.get("text", "") for i in said))
                     self.assertEqual([i["type"] for i in said].count("image"), 1)
+
+    def test_a_client_that_leaves_among_the_fields_of_a_form_leaves_no_half_form(self):
+        """The look at the client stands where a damaged field is left out: the rest of the fields went, and the file was kept so."""
+        pdf = FormPdf()
+        for k in range(6):
+            pdf.widget(700 - 30 * k, **{"/FT": "/Tx", "/T": f"field{k}", "/V": f"value {k}"})
+        left, real, seen = threading.Event(), documents._field_value, []
+
+        def value(*a):
+            seen.append(a)
+            if len(seen) == 3:
+                left.set()
+            return real(*a)
+        with mock.patch.object(documents, "_field_value", value), Wait(lambda: left).as_current(), self.assertRaises(ClientGone):
+            pdf.read()
+        self.assertEqual((len(seen), len(documents._cache)), (3, 0))
+        self.assertEqual(pdf.read().count(": value "), 6)
 
     def test_a_drawn_scan_outlasts_the_files_of_other_chats(self):
         """A long drawn scan is larger than what the cache keeps, and drawing it again takes seconds: chats used in turn with it lose

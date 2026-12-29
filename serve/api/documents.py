@@ -26,6 +26,7 @@ from xml.etree import ElementTree
 from serve.api import office_formats, pdf_draw, pdf_scans
 from serve.earlier_turns import refusal_of, refused_document
 from serve.engine.beat import Wait
+from serve.engine.errors import ClientGone
 from serve.engine.image_source import (_WS, DOCUMENT, DOCUMENT_MAX_BYTES, ImageRefused, ImageSources, load_image,
                                        remembered)
 
@@ -636,7 +637,7 @@ def _filled_fields(page, room: _Room) -> list[str]:
             if value:
                 seen.add(id(field))
                 placed.append((*_place(widget), f"{_field_name(field, room)}: {value}"))
-        except _NoRoom:
+        except (_NoRoom, ClientGone):
             raise
         except Exception:  # noqa: BLE001  a damaged field is left out; the page still reads
             continue
