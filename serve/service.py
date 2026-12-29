@@ -259,6 +259,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         yield "event", ev
                     answer_next = False                 # the last pass ended with the thinking: this one is the answer's
                     begun = ()                          # the last pass ended inside a close spelled in several tokens: its start
+                    retry_notsent = False               # pass 2 of a bare-call re-ask may retry NotSent once
+                    fresh_turn = False                  # Mistral 5 rewrite starts a fresh assistant turn that may think again
                     while True:
                         # answer now stops the engine at its own pace: the tokens it still writes are kept, so the
                         # next pass extends exactly what it holds and reads only the close
@@ -275,10 +277,12 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                             budget = self.answer_budget(budget_req, max_new, budget)
                             budget_ready = True
                         cap = max_new - n
+                        can_think = fresh_turn or (not thinking_n and not answered)
+                        fresh_turn = False
                         may_think = not answer_next and (parser.state == "reasoning" or (
-                            thinking and parser.state == "between" and not thinking_n and not answered))
+                            thinking and parser.state == "between" and can_think))
                         pass_sampling, phase_thinking = phase_sampling(sampling, thinking, may_think or (
-                            not answer_next and unopened(parser) and not thinking_n and not answered))
+                            not answer_next and unopened(parser) and can_think))
                         phase_stopped = answer_next = False
                         ends_here = phase_thinking and getattr(self.engine, "ends_with_thinking", False)
                         # An engine that takes the limit itself (think_cap=) ends the pass on the limit's token whatever the
@@ -304,7 +308,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                         pass_last0 = getattr(self.engine, "last", None)
                         if emb:
                             more = {**more, "embeddings": emb}
-                        gen = self._engine_run(par, not n, beat, prompt, cap, pass_sampling, cancel, session=session, **more)
+                        first_pass = (not n) or retry_notsent
+                        retry_notsent = False
+                        gen = self._engine_run(par, first_pass, beat, prompt, cap, pass_sampling, cancel, session=session, **more)
                         n_pass0 = n
                         seg, wrap, leaving = [], False, False   # this pass's tokens; budget reached; consumer left
 
@@ -670,6 +676,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     max_new -= len(extra) - (eos_dropped if rest_of_ctx else 0)
                                     # Keep the reasoning and progress, without giving the model the broken calls to copy.
                                     # A whole call without its opener has no `call_start`: the note speaks of it, so it stays.
+                                    base_len = len(ids.ids()) if isinstance(ids, PromptText) else len(ids)
+                                    reply_at = base_len if reply_at is None else reply_at
+                                    sampling = {**(sampling or {}), REPLY_KEY: reply_at}
                                     if rewrite and call_start is not None:
                                         prompt = ids + raw_ids[:call_start] + extra
                                     else:
@@ -677,7 +686,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     parser = self.dialect.parser(thinking if rewrite else False, tools, stream_tools=stream_tools)
                                     parser.calls_guarded = calls_guarded
                                     detok, tail = Detokenizer(self.tok, self.marks), ""
-                                    if not rewrite:    # the markup note already closed the thinking block
+                                    retry_notsent = True
+                                    if rewrite:
+                                        fresh_turn = True
+                                    else:              # the markup note already closed the thinking block
                                         closed_early, force, budget = True, None, None
                                     parser_done, finish = False, "length"
                                     continue

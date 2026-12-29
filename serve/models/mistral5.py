@@ -353,9 +353,15 @@ class Mistral5Parser:
         `buf` has the held text back."""
         if self._bare_args:
             ok = not _ANY_MARK.search(self.buf)
+            if ok:
+                rest = "".join((*self._bare, self.buf)).partition(self._separator)[2].lstrip()
+                if rest and not rest.startswith("{"):
+                    ok = False
         else:
             name, args, rest = "".join((*self._bare, self.buf)).lstrip("\n").partition(self._separator)
-            self._bare_args = ok = bool(args) and name.rstrip() in self._tools and not _ANY_MARK.search(rest)
+            rest_stripped = rest.lstrip()
+            self._bare_args = ok = (bool(args) and name.rstrip() in self._tools and not _ANY_MARK.search(rest)
+                                    and (not rest_stripped or rest_stripped.startswith("{")))
             if name and not args:
                 ok = name.rstrip() in self._tools or any(t.startswith(name) for t in self._tools)
         if ok:

@@ -477,7 +477,9 @@ class Contained(Drawing):
     def child(self, code: str) -> Path:
         folder = self.enterContext(tempfile.TemporaryDirectory())
         path = Path(folder) / "child.py"
-        head = ("import sys, os, time, struct\nout = sys.stdout.buffer\nn, = struct.unpack('<Q', sys.stdin.buffer.read(8))\n"
+        head = ("import sys, os, time, struct\n"
+                "if sys.platform == 'win32': import ctypes; ctypes.WinDLL('kernel32').SetErrorMode(0x8003)\n"
+                "out = sys.stdout.buffer\nn, = struct.unpack('<Q', sys.stdin.buffer.read(8))\n"
                 "assert len(sys.stdin.buffer.read(n)) == n\n"
                 "def pages(k):\n    out.write(struct.pack('<i', k)); out.flush()\n"
                 "def ask():\n    return struct.unpack('<II', sys.stdin.buffer.read(8))\n")

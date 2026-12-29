@@ -67,8 +67,9 @@ class UntimedReads(unittest.TestCase):
         v.proc = SimpleNamespace(stdin=io.StringIO(), stdout=silent, kill=silent.kill,
                                  poll=lambda: 1 if silent.killed else None)
         try:
+            from serve.engine.errors import EngineDied
             with mock.patch.object(vision, "VISION_ENCODE_S", 0.3):
-                with self.assertRaises(ValueError) as cm:
+                with self.assertRaises(EngineDied) as cm:
                     v.encode([b"png"])
             self.assertIn("said nothing for", str(cm.exception))
             self.assertTrue(silent.killed)                      # ended: the next request starts a fresh one

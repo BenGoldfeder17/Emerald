@@ -133,18 +133,24 @@ def step_down() -> None:
         _fields_ = [("sid", P), ("attributes", wintypes.DWORD)]
     k32, adv = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.WinDLL("advapi32", use_last_error=True)
     k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.LocalFree.argtypes = (P,)
     adv.OpenProcessToken.argtypes = (wintypes.HANDLE, wintypes.DWORD, P)
     adv.ConvertStringSidToSidW.argtypes = (wintypes.LPCWSTR, P)
     adv.GetLengthSid.argtypes = (P,)
     adv.SetTokenInformation.argtypes = (wintypes.HANDLE, INT, P, wintypes.DWORD)
     token, sid = wintypes.HANDLE(), P()
-    if not (adv.OpenProcessToken(k32.GetCurrentProcess(), 0x88, ctypes.byref(token))        # to look and to change
-            and adv.ConvertStringSidToSidW("S-1-16-0", ctypes.byref(sid))):                 # untrusted
-        raise ctypes.WinError(ctypes.get_last_error())
-    label = Label(sid, 0x20)                            # SE_GROUP_INTEGRITY
-    if not adv.SetTokenInformation(token, 25, ctypes.byref(label), ctypes.sizeof(label) + adv.GetLengthSid(sid)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    k32.CloseHandle(token)
+    try:
+        if not (adv.OpenProcessToken(k32.GetCurrentProcess(), 0x88, ctypes.byref(token))        # to look and to change
+                and adv.ConvertStringSidToSidW("S-1-16-0", ctypes.byref(sid))):                 # untrusted
+            raise ctypes.WinError(ctypes.get_last_error())
+        label = Label(sid, 0x20)                            # SE_GROUP_INTEGRITY
+        if not adv.SetTokenInformation(token, 25, ctypes.byref(label), ctypes.sizeof(label) + adv.GetLengthSid(sid)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        if sid:
+            k32.LocalFree(sid)
+        if token:
+            k32.CloseHandle(token)
 
 
 def main() -> None:

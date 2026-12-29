@@ -48,7 +48,7 @@ def totals_load_file(path: str | Path) -> dict:
     program holds is asked for again for a second: a start at zero would write over it."""
     for left in range(39, -1, -1):
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
             break
         except PermissionError:
@@ -66,7 +66,7 @@ def _counted_for(path: str, key: str = "model") -> str | None:
     """The model a totals file counts: its name, "" when the file does not say (1.3.2 and before), None for no file. An
     OSError for one that cannot be read just now. With the `key` "pack" the name of its model file."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
     except FileNotFoundError:
         return None

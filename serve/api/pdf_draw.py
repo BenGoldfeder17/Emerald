@@ -114,15 +114,18 @@ class Drawer:
         if self.parse is None:
             return self._drawn(number, pages, check)
         self.parse.leave()
+        client_gone = False
         try:
             return self._drawn(number, pages, check)
         except ClientGone:
+            client_gone = True
             self.close()                            # before the wait below
             raise
         finally:
-            began = time.monotonic()
-            self.parse.enter(self.gone)
-            self.waited += time.monotonic() - began
+            if not client_gone:
+                began = time.monotonic()
+                self.parse.enter(self.gone)
+                self.waited += time.monotonic() - began
 
     def _drawn(self, number: int, pages: int, check: int) -> Drawn | None:
         Wait.look(self.gone)                    # quick pages: no wait for one is long enough to look

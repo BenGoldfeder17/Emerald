@@ -15,7 +15,7 @@ from pathlib import Path
 from serve.engine import lifeline, vision_debug as debug, workdir
 from serve.engine.beat import Wait
 from serve.engine.encode_groups import encode_turn, learn, next_group
-from serve.engine.errors import ClientGone, EngineError, NotSent
+from serve.engine.errors import ClientGone, EngineDied, EngineError, NotSent
 from serve.engine.image_source import VIDEO, ImageSources, load_image
 from serve.engine.media_file import Media, MediaFile, MediaManifest, ReadMedia, VideoRows, _unlink_quietly, disk_full, encoder_refusal, trim_raw_keys, \
     video_rows
@@ -307,7 +307,15 @@ class Vision:
             try:
                 return got.get(timeout=min(left, Wait.LOOK_S))
             except queue.Empty:
-                Wait.current().left()                   # the client whose picture it is hears something meanwhile
+                wait = Wait.current()
+                if wait.left() and (wait.turns is None or wait.turns.gives_up(wait)):
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    self.stopped = True
+                    self._cleanup_proc()
+                    raise ClientGone
         try:
             proc.kill()
         except OSError:
@@ -553,8 +561,10 @@ class Vision:
             try:
                 vid.write_bytes(data)
                 line = self._encv(vid, part, words)
+                if line.startswith("ERR"):
+                    raise encoder_refusal("video", line[4:].strip())
                 if not line.startswith("OK"):
-                    raise encoder_refusal("video", line[4:] if line.startswith("ERR") else "the vision encoder stopped")
+                    raise EngineDied("the vision encoder stopped")
                 rows = video_rows(line)
                 return self._remember(key, part, rows.groups * rows.rows, video=rows)
             finally:
@@ -566,24 +576,27 @@ class Vision:
         return self._ask(f"ENCV {_enc_path(video)} {_enc_path(out)} {words}".rstrip(), "video")
 
     def _ask(self, command: str, what: str) -> str:
-        """The sidecar's answer to a command; empty when it has stopped."""
+        """The sidecar's answer to a command; raises EngineDied when it stops or times out."""
         with Wait.current().holding(self.work):
             if self.proc is None:
                 self.stopped = True
-                return ""
+                raise EngineDied(f"the vision encoder stopped while reading the {what}")
             try:
                 self.proc.stdin.write(command + "\n")
                 self.proc.stdin.flush()
                 line = self._readline(VISION_ENCODE_S, f"the {what} could not be read").strip()
             except (OSError, ValueError):                   # pipe broken: the sidecar stopped
-                line = ""
+                self.stopped = True
+                self._cleanup_proc()
+                raise EngineDied(f"the vision encoder stopped while reading the {what}") from None
             except RuntimeError as e:                       # silent: the encoder was ended
                 self.stopped = True                         # alive() is False, so the next request starts it again
                 self._cleanup_proc()
-                raise ValueError(str(e)) from None
+                raise EngineDied(str(e)) from None
             if not line:
                 self.stopped = True
                 self._cleanup_proc()
+                raise EngineDied(f"the vision encoder stopped while reading the {what}")
             return line
 
     def _pin(self, key: str, pins: list[str]) -> None:
@@ -620,6 +633,7 @@ class Vision:
             key = sha256(data)[:32]
             with self.lock:
                 raw_keys[rkeys[i]] = key
+                trim_raw_keys(raw_keys)
                 take(i, key, data)
         group = {}
         try:
@@ -668,9 +682,14 @@ class Vision:
     def _encode_files(self, jobs: list):
         """The encoder's `OK <n> ...` line for each (image file, output file)."""
         for img, part in jobs:
+            wait = Wait.current()
+            if wait.left() and (wait.turns is None or wait.turns.gives_up(wait)):
+                return
             line = self._enc(img, part)
+            if line.startswith("ERR"):
+                raise encoder_refusal("image", line[4:].strip())
             if not line.startswith("OK"):
-                raise encoder_refusal("image", line[4:] if line.startswith("ERR") else "the vision encoder stopped")
+                raise EngineDied("the vision encoder stopped")
             yield line
 
     def _enc(self, img: Path, out: Path) -> str:

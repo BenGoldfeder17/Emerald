@@ -34,7 +34,7 @@ class EncodeTurns:
     """The turns a request takes while it is prepared, one for each command to the encoder. `ms`: the time they took."""
 
     def __init__(self, svc):
-        self.svc, self.ms, self.media, self.since, self.left = svc, 0.0, frozenset(), 0.0, None
+        self.svc, self.ms, self.media, self.since, self.left, self.seen = svc, 0.0, frozenset(), 0.0, None, None
 
     @contextmanager
     def used(self):
@@ -53,6 +53,7 @@ class EncodeTurns:
         in_engine = getattr(svc.vision, "in_engine", False)
         wait.is_set()                                   # its client is watched from here on
         seen = svc.load_failures
+        self.seen = seen
         with wait.holding(svc.fifo, media):
             if in_engine or svc._vision_down():
                 svc.ensure_loaded(seen)
@@ -90,7 +91,7 @@ class EncodeTurns:
         """The next engine for the turn that is taken: the last one ended before the turn's command was sent."""
         svc = self.svc
         passing, svc.encoding = svc.encoding, False     # until it is there the others wait for this turn, as for any load
-        svc.ensure_loaded()
+        svc.ensure_loaded(self.seen)
         svc.encoding = passing
 
 

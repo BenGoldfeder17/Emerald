@@ -460,7 +460,7 @@ class Beside(Served):
         reading.join(10)
         self.assertEqual(out[0][0], 503)
         self.assertIn("no engine today", out[0][1])
-        self.svc.ensure_loaded.assert_called_once_with()
+        self.svc.ensure_loaded.assert_called_once_with(0)
         self.assertClean()
 
     def test_with_one_place_a_text_waits_for_the_turn_and_hears_something(self):

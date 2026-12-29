@@ -234,8 +234,10 @@ def _is_whole(x: _Lost) -> bool | None:
             return False
         finally:
             _forget(x.stream)
-    if kind == "/FlateDecode" and (not isinstance(x.stream["/Filter"], list) or len(x.stream["/Filter"]) == 1):
-        return _has_all_values(x.stream)
+    if kind == "/FlateDecode":
+        raw_filter = x.stream["/Filter"] if "/Filter" in x.stream else x.stream["/F"] if "/F" in x.stream else None
+        if not isinstance(raw_filter, list) or len(raw_filter) == 1:
+            return _has_all_values(x.stream)
     if x.why in ("too large", "JBIG2", DEPTH.format(16)):
         return True
     if x.stream is None or kind not in ("/FlateDecode", "/LZWDecode", "/RunLengthDecode", "/ASCIIHexDecode", "/ASCII85Decode", ""):

@@ -33,7 +33,8 @@ class ServiceTurn:
         are encoded it is loaded, and stays so for a request in `live_reqs`: the place to wait is the engine's own line."""
         with self.fifo.place() if par else nullcontext() as place:
             while par:
-                if self.encoding and self.loaded():
+                if (self.encoding and self.loaded() and not self.external_sleep and self.boot_error is None
+                        and not self._vision_down() and getattr(self.engine, "asleep", False) is not True):
                     return True
                 if self.fifo.acquire(timeout=Wait.LOOK_S, place=place):
                     break

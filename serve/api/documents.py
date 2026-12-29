@@ -282,7 +282,7 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
             tries = (hit.tries if hit else 0) + 1
             again = _now() + _AGAIN_SECONDS * 10 ** min(tries - 1, 9) if drawer.unlucky else math.inf
             hit = _Kept(read, drawer.asked, again, tries)
-            _keep(f"{key}:{most}" if drawer.over else key, hit)
+            _keep(f"{key}:{most}" if drawer.over else key, hit, drop=key if drawer.over else None)
         if most is not None:
             _request.pages = most - hit.drawn
         pages, read, items = hit.read
@@ -353,7 +353,7 @@ def _kept(key: str, most: int | None) -> _Kept | None:
     return None
 
 
-def _keep(key: str, hit: _Kept) -> None:
+def _keep(key: str, hit: _Kept, drop: str | None = None) -> None:
     """Over the limit the oldest goes: first of the files that are read again in no time, then of other chats' files with drawn
     pages, those of the running request last, for its next message has all of them again."""
     held = getattr(_request, "held", None)
@@ -362,15 +362,19 @@ def _keep(key: str, hit: _Kept) -> None:
     def last(name: str) -> int:
         return 2 if name in held else 1 if _cache[name].drawn else 0
     with _cache_lock:
+        if drop is not None and drop != key:
+            stale = _cache.get(drop)
+            if stale is not None and stale.again < math.inf:
+                del _cache[drop]
         held.add(key)
         _cache[key] = hit
         _cache.move_to_end(key)
+        size = sum(_chars(kept.read) for kept in _cache.values())
         while len(_cache) > 1:
             first = min(_cache, key=last)               # the oldest of its kind: min takes the first of equal ones
-            size = sum(_chars(kept.read) for kept in _cache.values())
             if len(_cache) <= _CACHE_ENTRIES and size <= (_DRAWN_CHARS if last(first) else _CACHE_CHARS):
                 break
-            del _cache[first]
+            size -= _chars(_cache.pop(first).read)
 
 
 def _read_pdf(data: bytes, name: str, want, drawer=None) -> tuple[int, str | None, tuple]:

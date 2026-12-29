@@ -92,7 +92,8 @@ class WorkDir(unittest.TestCase):
                     proc.poll.return_value = None
                     v.proc = proc
                     v.stopped = False
-                    with self.assertRaisesRegex(ValueError, "the vision encoder stopped"):
+                    from serve.engine.errors import EngineDied
+                    with self.assertRaisesRegex(EngineDied, "the vision encoder stopped"):
                         if kind == "image":
                             v.encode([b"\x89PNG\r\n\x1a\n"])
                         else:

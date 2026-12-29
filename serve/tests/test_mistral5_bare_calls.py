@@ -250,6 +250,37 @@ class Server(calls.Base):
                 self.assertEqual(("".join(e["token"] for e in c["logprobs"]["content"] or []),
                                   "".join(e["token"] for t in c["logprobs"].get("tool_calls") or [] for e in t["content"])), want)
 
+    def test_second_pass_recovers_notsent_sets_reply_key_and_keeps_thinking_temperature(self):
+        from serve.engine.errors import NotSent
+        from serve.service import REPLY_KEY
+        call_text = "[TOOL_CALLS]" + self.BARE
+        for scripts, defaults, fail_at, want_thought, want_temps in (
+                ((self.BARE, self.MEANT), {}, 2, "I meant it.", [None, None, None]),
+                (("[THINK]Plan.[/THINK]", self.BARE, "[THINK]I meant it.[/THINK]", call_text),
+                 {"temperature": 0.9, "thinking_temperature": 0.25}, 3, "Plan.I meant it.",
+                 [0.25, 0.9, 0.25, 0.25, 0.9]),
+        ):
+            with self.subTest(fail_at=fail_at):
+                self.serve(*scripts)
+                self.svc.sampling_defaults = defaults
+                seen, run, failed = [], self.engine.generate, [False]
+
+                def generate(ids, max_new, sampling=None, *a, **k):
+                    seen.append(dict(sampling or {}))
+                    if len(seen) == fail_at and not failed[0]:
+                        failed[0] = True
+                        def die():
+                            raise NotSent("restarted before re-ask")
+                            yield  # pragma: no cover
+                        return die()
+                    return run(ids, max_new, sampling, *a, **k)
+                self.engine.generate = generate
+                got = self.whole({"messages": self.ASK, "tools": calls.TOOLS})
+                self.assertEqual(got, (want_thought, "", self.CALL, "tool_calls"))
+                self.assertEqual([s.get("temperature") for s in seen], want_temps)
+                self.assertIsNotNone(seen[fail_at - 1].get(REPLY_KEY))
+                self.assertEqual(seen[fail_at].get(REPLY_KEY), seen[fail_at - 1].get(REPLY_KEY))
+
 
 if __name__ == "__main__":
     unittest.main()
