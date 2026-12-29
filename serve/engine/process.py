@@ -660,6 +660,11 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo, EngineP
         proc = run.proc
         return proc is not None and not run.ended and lifeline.exit_status(proc) is None
 
+    def gone(self) -> bool:
+        """The process has ended. alive() says no as soon as it is ending; whoever waits can still meet the engine that comes next."""
+        run = self._run
+        return not self.alive() and (run.proc is None or run.ended or run.proc.poll() is not None)
+
     def exit_code(self):
         proc = self.proc
         if proc is None:

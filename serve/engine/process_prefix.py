@@ -72,14 +72,14 @@ class EnginePrefixes:
                 with self.slot_cv:
                     if cancel.is_set():
                         return None
-                    if not self.alive() and not getattr(self, "starting", False):
+                    if self.gone() and not getattr(self, "starting", False):
                         raise EngineDied("the engine stopped while this request waited; it was not sent")
                     self.kept_slot()            # (drops those whose time is over, and their places)
                     cap = 64 + 4 * self.batch
                     used = sum(born == self.gen for born in permits.values())
                     room = used < cap and (permit in permits or len(permits) < cap)
                     first = next((w for w in waiters if w in permits or len(permits) < cap), None)
-                    if not getattr(self, "starting", False) and first is entry and room:
+                    if self.alive() and not getattr(self, "starting", False) and first is entry and room:
                         permits[permit] = self.gen
                         return permit
                     self.slot_cv.wait(timeout=min(0.5, self.kept_left()) if not ping else 0)
@@ -227,7 +227,7 @@ class EnginePrefixes:
                         return False
                     if not self._prefix_blocked(flight):
                         return True
-                    if not self.alive() and not getattr(self, "starting", False):
+                    if self.gone() and not getattr(self, "starting", False):
                         raise EngineDied("the engine stopped while this request waited; it was not sent")
                     self.slot_cv.wait(timeout=0.5)
                 if beat.due(time.monotonic(), self.PREFIX_BEAT_S):

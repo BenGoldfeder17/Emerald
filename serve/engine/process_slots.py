@@ -218,7 +218,7 @@ class EngineSlots:
         acquired = False
         try:
             while True:
-                if not self.alive() and not getattr(self, "starting", False):
+                if self.gone() and not getattr(self, "starting", False):
                     # engine gone and not restarting: end now rather than wait for lines nobody will answer
                     raise EngineDied("the engine stopped while this request waited; it was not sent")
                 with self.slot_cv:

@@ -160,10 +160,8 @@ class RestartWaiters(unittest.TestCase):
     def test_killed_while_reading_with_others_arriving(self):
         self.killed_mid_read(2, 2)
 
-    @unittest.skipUnless(lifeline.WINDOWS, "Windows takes seconds to end a process that holds much GPU memory")
-    def test_a_request_while_windows_still_ends_the_killed_engine(self):
-        """Until the process is gone its output stays open and poll() says that it runs. A request sent in that time
-        waits for the new engine: the old one never answers it."""
+    def start_slow_to_end(self, slots):
+        """start(), with an engine that is killed at once and gone only when the event this returns is set."""
         ends = threading.Event()
 
         class Output:
@@ -190,7 +188,69 @@ class RestartWaiters(unittest.TestCase):
 
         self.addCleanup(ends.set)
         with mock.patch.object(lifeline, "popen", slow_to_end):
-            self.start(4)
+            self.start(slots)
+        return ends
+
+    def outlasts(self, wait):
+        """Requests that wait for the control lines, a prompt place or a slot when the engine is killed look at it every half
+        second. While Windows still ends it, a restart can come: they wait for it, and send nothing to the old engine."""
+        ends = self.start_slow_to_end(4)
+        e, old, busy = self.engine, self.engine.proc, []
+        if wait == "lines":
+            out, threads = self.waiters(3)
+        else:
+            out, taken = {}, {object(): e.gen for _ in range(64 + 4 * e.batch)}
+            if wait == "place":
+                e.__dict__.setdefault("prompt_permits", {}).update(taken)
+            else:
+                busy = [threading.Thread(target=self.post, args=(f"LONGREPLY {i}", {}, i)) for i in range(4)]
+                for th in busy:
+                    th.start()
+                self.until(lambda: sum(e.slot_busy) == 4)
+            threads = [threading.Thread(target=self.post, args=(f"question {i}", out, i)) for i in range(3)]
+            for th in threads:
+                th.start()
+            self.until(lambda: getattr(e, "prompt_waiting", 0) == 3 if wait == "place" else len(self.svc.live_reqs) == 7)
+        old.kill()
+        for permit in list(taken) if wait == "place" else ():
+            e._release_prompt(permit)                        # there is room now, but not on the old engine
+        time.sleep(1.2)
+        meanwhile = dict(out), e.proc
+        restarter = threading.Thread(target=e.restart)       # what the next request's ensure_loaded does
+        restarter.start()
+        self.until(lambda: e.starting)
+        if wait == "lines":
+            e.ctl.release()
+        ends.set()
+        restarter.join(60)
+        self.joined(threads + busy)
+        self.assertEqual(meanwhile, ({}, old))
+        self.assertEqual(out, {i: ("ok", "ok, done.") for i in range(3)})
+        self.clean()
+
+    @unittest.skipUnless(lifeline.WINDOWS, "Windows takes seconds to end a process that holds much GPU memory")
+    def test_a_wait_for_the_lines_outlasts_an_engine_that_is_slow_to_end(self):
+        self.outlasts("lines")
+
+    @unittest.skipUnless(lifeline.WINDOWS, "Windows takes seconds to end a process that holds much GPU memory")
+    def test_a_wait_for_a_place_outlasts_an_engine_that_is_slow_to_end(self):
+        self.outlasts("place")
+
+    @unittest.skipUnless(lifeline.WINDOWS, "Windows takes seconds to end a process that holds much GPU memory")
+    def test_a_wait_for_a_slot_outlasts_an_engine_that_is_slow_to_end(self):
+        self.outlasts("slot")
+
+    def until(self, there):
+        deadline = time.time() + 20
+        while not there() and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(there())
+
+    @unittest.skipUnless(lifeline.WINDOWS, "Windows takes seconds to end a process that holds much GPU memory")
+    def test_a_request_while_windows_still_ends_the_killed_engine(self):
+        """Until the process is gone its output stays open and poll() says that it runs. A request sent in that time
+        waits for the new engine: the old one never answers it."""
+        ends = self.start_slow_to_end(4)
         e, old = self.engine, self.engine.proc
         self.assertTrue(e.alive())
         old.kill()

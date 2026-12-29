@@ -221,7 +221,7 @@ class EngineBatch:
                     and not getattr(self, "starting", False))
 
         def still_coming():     # at a waiting request's beat: a slot of an engine that is gone is never freed again
-            if not self.alive() and not getattr(self, "starting", False):
+            if self.gone() and not getattr(self, "starting", False):
                 raise EngineDied("the engine stopped while this request waited; it was not sent")
 
         def restarted():
