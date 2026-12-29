@@ -4,7 +4,8 @@ from __future__ import annotations
 import collections
 import time
 
-LEFT = "left"
+WAITING, LEFT = "waiting", "left"
+POOL_PREFIX_CHARS = 4096
 
 # A change of model costs 6 to 14 s on a laptop, so a loaded model does a little more work before it goes. While a
 # request waits for another model, a later request for the loaded one still goes first when
@@ -27,6 +28,25 @@ KNOWN = 3
 # was already waiting while such a request ran, the change is held for this long after its end, for the next one to come.
 # A hold that was for nothing is the model's last, until requests for it follow each other that closely again.
 FOLLOW_UP_S = 1.0
+
+
+class Turn:
+    """A request's place: waiting in the queue, then granted until it leaves. A preload holds nothing once granted;
+    a `home` preload (home-model) also gives way to any request for another model queued before its load starts."""
+    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "forced", "session", "prefix", "home",
+                 "passed", "granted", "replied")
+
+    def __init__(self, svc, holds: bool = True, *, generation: bool = False, session: bytes | None = None, prefix: str = "",
+                 forced: bool = False, at: float | None = None, home: bool = False):
+        self.svc, self.holds, self.state, self.error = svc, holds, WAITING, None
+        self.at = time.time() if at is None else at
+        self.home = home
+        self.passed = 0                                 # the later requests that went ahead of it
+        self.granted = self.at                          # when it was let go
+        self.replied = True                             # the request got its reply (False: refused, given up, failed)
+        self.replica, self.generation, self.session = svc, generation, session
+        self.forced = forced
+        self.prefix = prefix[:POOL_PREFIX_CHARS]
 
 
 class RouterTurns:

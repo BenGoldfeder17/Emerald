@@ -39,8 +39,9 @@ from serve.live import LiveRequests
 from serve.parking import ModelCache
 from serve.pool_load import load_replicas_parallel, parallel_loads_admitted
 from serve.prometheus import Peaks, note_peaks
+from serve.router_home import RouterHome
 from serve.router_status import RouterStatus
-from serve.router_turns import RouterTurns
+from serve.router_turns import POOL_PREFIX_CHARS, WAITING, RouterTurns, Turn  # noqa: F401 (for the handler)
 from serve.service_core import Outcome
 from serve.session_dates import SessionDates
 from serve.service_sleep import available_ram_mib
@@ -48,14 +49,12 @@ from serve.startup import FAILED, READY, REGISTER_WAIT_S, STARTING, pick_named
 from serve.util.console import tagged
 from serve.util.short_paths import short
 
-WAITING, GRANTED, FAILED, LEFT = "waiting", "granted", "failed", "left"
-UNKNOWN_NAMES_MAX = 64      # the distinct unknown model names the home model's log line is printed for
+GRANTED, FAILED, LEFT = "granted", "failed", "left"
 PARK_BUSY_WAIT_S = 3.0      # a model's last request may still be closing its books when its turn ends
 GUARD_BEAT_S = 2.0          # how often the RAM floor is checked while models are parked
 
 POOL_SESSION_LIMIT = 1024
 POOL_PREFIX_LIMIT = 16
-POOL_PREFIX_CHARS = 4096
 
 
 def prefix_length(prompt: str, previous: str) -> int:
@@ -78,25 +77,6 @@ def gib(mib: int) -> str:
     return f"{mib / 1024:.1f} GiB"
 
 
-class Turn:
-    """A request's place: waiting in the queue, then granted until it leaves. A preload holds nothing once granted;
-    a `home` preload (home-model) also gives way to any request for another model queued before its load starts."""
-    __slots__ = ("svc", "state", "error", "holds", "at", "replica", "generation", "forced", "session", "prefix", "home",
-                 "passed", "granted", "replied")
-
-    def __init__(self, svc, holds: bool = True, *, generation: bool = False, session: bytes | None = None, prefix: str = "",
-                 forced: bool = False, at: float | None = None, home: bool = False):
-        self.svc, self.holds, self.state, self.error = svc, holds, WAITING, None
-        self.at = time.time() if at is None else at
-        self.home = home
-        self.passed = 0                                 # the later requests that went ahead of it
-        self.granted = self.at                          # when it was let go
-        self.replied = True                             # the request got its reply (False: refused, given up, failed)
-        self.replica, self.generation, self.session = svc, generation, session
-        self.forced = forced
-        self.prefix = prefix[:POOL_PREFIX_CHARS]
-
-
 def load_failure(name: str, e: Exception) -> Exception:
     """The error a waiting request gets for a failed load: the kind the API maps to its status, naming the model."""
     text = f"{name} did not load: {e}"
@@ -105,7 +85,7 @@ def load_failure(name: str, e: Exception) -> Exception:
     return (type(e) if isinstance(e, (GpuBusy, EngineStuck)) else EngineDied)(text)
 
 
-class Router(RouterTurns, RouterStatus):
+class Router(RouterTurns, RouterHome, RouterStatus):
     clock = staticmethod(time.time)                     # when a request arrived and how long it waited (tests set it)
     def __init__(self, services: list, cache_mib: int = 0, ram_floor_mib: int = 0, shared=None, registry=None, *, pools=None,
                  max_loaded: int = 1, max_queue: int = 0, queue_timeout: float = 0, pool_spread: bool = False,
@@ -264,41 +244,6 @@ class Router(RouterTurns, RouterStatus):
         if name is None:
             return self.front if self.one_name else None
         return pick_named(name, [*self.services, *self.adapted], lambda svc: svc.served_names())
-
-    def note_unknown_name(self, name: str, served) -> None:
-        """One console line the first time a request names a model no entry answers to and the home model serves it,
-        so a client sending a name that is slightly off learns why another model answered. At most UNKNOWN_NAMES_MAX
-        distinct names are remembered (a client cannot grow the set without bound); later new ones are not logged."""
-        with self.cv:
-            known = self._unknown_names
-            if name in known or len(known) >= UNKNOWN_NAMES_MAX:
-                return
-            known.add(name)
-        shown = name if len(name) <= 120 else name[:120] + "..."
-        print(f"[server] model {shown!r} is no model's name: served by home {served.model}", flush=True)
-
-    def home_service(self):
-        """The home model (home-model) once it is registered, with several models configured; else None."""
-        return self.service_for(self.home_name) if self.home_name and self.multi else None
-
-    def _come_home(self, left, why: str = "unloaded idle", idle_for: float | None = None) -> None:
-        """`left` ended on its idle-unload, or did not load (`why`): load the home model again when nothing is loaded,
-        swapping or waiting, so the next request for it finds it in place. A request for another model queued before the
-        load starts goes first (`_next_swap` drops the home turn). After a pause (`idle_for`) as long as the home model's
-        own idle-unload it stays unloaded too: nobody is there, and it would leave again."""
-        home = self.home_service()
-        if home is None or home is left:
-            return
-        if idle_for is not None and 0 < home.idle_unload_s <= idle_for:
-            return
-        with self.cv:
-            if (self.stopping or self.paused or self.slept or self._sleep_control or self._unloading or self.swap
-                    or self.active or self.queue):
-                return
-            self.queue.append(Turn(home, holds=False, home=True))
-            self._start_worker()
-            self.cv.notify_all()
-        print(f"[server] {left.model} {why}: loading {home.model} (home-model)", flush=True)
 
     def shown(self):
         """The status routes show a swap target, an externally held model, the current model, or the first."""
@@ -613,7 +558,7 @@ class Router(RouterTurns, RouterStatus):
                     self._unloading = None
                     self.cv.notify_all()
             if result == "unloaded" and idle_for is not None and self.home_name:
-                self._come_home(svc, idle_for=idle_for)
+                self._come_home(svc, idle=True)
             return result
         if self.cache is not None:
             with self.park_lock:

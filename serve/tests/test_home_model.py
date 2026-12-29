@@ -98,7 +98,7 @@ class Routing(Home):
             self.assertIn("answer of B", body)
 
     def test_the_log_keeps_a_bounded_number_of_names_on_one_line_each(self):
-        with mock.patch("serve.router.UNKNOWN_NAMES_MAX", 2):
+        with mock.patch("serve.router_home.UNKNOWN_NAMES_MAX", 2):
             for name in ("x\ny", "z" * 500, "one too many"):
                 self.router.note_unknown_name(name, self.svcs["A"])
         first, second = self.unknown_lines()
@@ -152,7 +152,7 @@ class ComingHome(Home):
         self.assertEqual(self.order(), [("start", "A"), ("end", "A")])
 
     def test_the_home_model_stays_away_when_its_own_idle_time_is_over_too(self):
-        self.svcs["A"].idle_unload_s = 40                 # B's 50 s pause is longer: nobody is there to come home for
+        self.svcs["A"].idle_unload_s = 40                 # the pause of 100 s is longer: nobody is there to come home for
         self.assertEqual(self.ask(model="B")[0], 200)
         self.settle()
         self.assertEqual(self.idle_unload("B"), "unloaded")
@@ -163,7 +163,7 @@ class ComingHome(Home):
         self.assertEqual(self.loaded(), ["A"])
 
     def test_the_home_model_that_came_back_leaves_after_its_idle_time_and_then_nothing_is_loaded(self):
-        self.svcs["A"].idle_unload_s = 60                 # longer than B's 50 s: back first, for the next question
+        self.svcs["A"].idle_unload_s = 160                # longer than the pause of 100 s: back first, for the next question
         self.svcs["A"].last_request_at = time.time() - 5000
         self.assertEqual(self.ask(model="B")[0], 200)
         self.settle()
@@ -171,12 +171,34 @@ class ComingHome(Home):
         self.wait_until(lambda: self.loaded() == ["A"])
         self.settle()
         a = self.svcs["A"]
-        self.assertEqual(self.router.unload(a, idle_for=60), "busy")   # its time counts from this load
-        a.last_request_at -= 61
-        self.assertEqual(self.router.unload(a, idle_for=60), "unloaded")
+        self.assertEqual(self.router.unload(a, idle_for=160), "busy")   # its time counts from this load
+        a.last_request_at -= 161
+        self.assertEqual(self.router.unload(a, idle_for=160), "unloaded")
         time.sleep(0.2)
         self.assertEqual(self.loaded(), [])
         self.assertEqual(self.order(), [("start", "B"), ("end", "B"), ("start", "A"), ("end", "A")])
+
+    def test_the_home_model_stays_away_after_a_night_of_sleep(self):
+        """The laptop slept: B's idle unload, due after 50 s, came hours after the last request to any model."""
+        self.svcs["A"].idle_unload_s = 1800
+        self.svcs["A"].last_request_at = time.time() - 9 * 3600
+        self.assertEqual(self.ask(model="B")[0], 200)
+        self.settle()
+        self.svcs["B"].last_request_at = time.time() - 8 * 3600
+        self.assertEqual(self.router.unload(self.svcs["B"], idle_for=50), "unloaded")
+        time.sleep(0.2)
+        self.assertEqual(self.loaded(), [])
+        self.assertEqual(self.order(), [("start", "B"), ("end", "B")])
+
+    def test_a_request_to_another_model_in_between_brings_the_home_model_back(self):
+        """The pause counts from the last request to any model, not from the last one to the model that left."""
+        self.svcs["A"].idle_unload_s = 1800
+        self.assertEqual(self.ask(model="B")[0], 200)
+        self.settle()
+        self.svcs["B"].last_request_at = time.time() - 8 * 3600
+        self.svcs["A"].last_request_at = time.time() - 30
+        self.assertEqual(self.router.unload(self.svcs["B"], idle_for=50), "unloaded")
+        self.wait_until(lambda: self.loaded() == ["A"])
 
     def test_an_unload_asked_for_does_not_load_the_home_model(self):
         self.assertEqual(self.ask(model="B")[0], 200)
