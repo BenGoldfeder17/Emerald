@@ -154,7 +154,7 @@ def dead_markup_tail(text: str, tools=()) -> tuple[int, str] | None:
     s = text.rstrip()
     start, reason, end = None, None, len(s)
     while True:
-        if reason is not None and not (s.endswith(CALL_END, 0, end) or s.endswith(FUNC_END, 0, end)):
+        if reason is not None and _line_start(s, start) and not (s.endswith(CALL_END, 0, end) or s.endswith(FUNC_END, 0, end)):
             break
         iw = _last_opener(s, CALL_START, 0, end)
         ib = _last_opener(s, FUNC_START, iw + 1, end)
@@ -170,8 +170,8 @@ def dead_markup_tail(text: str, tools=()) -> tuple[int, str] | None:
         closed = k >= 0
         if reason is None:
             reason = "unreadable" if closed or s.endswith(FUNC_END, i, end) else "cut_off"
-        elif not closed:
-            break                                   # an unclosed block before the last one: the run starts after it
+        elif not closed and _line_start(s, start):
+            break                                   # an unclosed block before the last one: the run starts after it, but not inside its text
         start = i
         end = i
         while end > 0 and s[end - 1].isspace():

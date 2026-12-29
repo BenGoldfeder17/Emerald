@@ -121,7 +121,8 @@ class Tail(unittest.TestCase):
     def test_a_call_behind_a_tag_inside_a_line(self):
         cut = "<tool_call>\n<function=bash>\n<parameter=command>\nls"
         for text, want in (("Look. " + CALL, (6, "unreadable")), ("Look. " + cut, (6, "cut_off")), ("Look.<tool_call> \n\n  <function=bash>", (5, "cut_off")),
-                           ("Look. " + CALL + "\n" + cut, (6, "cut_off")), ("Look. " + CALL + "\nDone.", None),
+                           ("<tool_call>\nbash ls -la" + CALL, (0, "unreadable")), ("Look.\n<tool_call>\nbash ls -la" + cut, (6, "cut_off")),
+                           ("<tool_call>\nbash ls -la\n" + CALL, (24, "unreadable")), ("Look. " + CALL + "\n" + cut, (6, "cut_off")), ("Look. " + CALL + "\nDone.", None),
                            ("Write <tool_call><function=bash> to call.", None), ("Write `<tool_call>` to call.", None)):
             with self.subTest(text=text[:40]):
                 self.assertEqual(dead_markup_tail(text, NAMES), want)
