@@ -321,6 +321,24 @@ void it_costs_little() {
     CHECK(l.readings - before <= 22);          // two readings a block, not one a window
 }
 
+void cold_and_deep_edge_cases() {
+    // A cold window in the middle of a block resets block_ rather than keeping a stale begin_ timestamp.
+    Laptop c = used();
+    c.reply(5, 150);
+    c.window(5000, 1, 1000, true, true);       // cold window
+    c.reply(5, 150);                           // only 5 s after cold window -> not a full 10 s block yet
+    CHECK(!c.said() && c.changes == 0);
+    c.reply(6, 150);                           // completes a fresh 10 s slow block -> fires notice
+    CHECK(c.said() && c.changes == 1);
+
+    // Deep-context (256k, ~6x slower than <4k) is learned as healthy when seen directly, rather than permanently rejected.
+    Laptop d = used();
+    d.reply(60, 90, 1, 200000);                // 6x slower than 15 ms at depth 1000 -> healthy deep context
+    CHECK(!d.said() && d.changes == 0);
+    d.reply(60, 500, 1, 200000);               // ~5.5x slower than learned 90 ms -> detects stuck clock at 200k depth
+    CHECK(d.said() && d.changes == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -342,6 +360,7 @@ int main() {
     short_slow_spells();
     no_figures();
     it_costs_little();
+    cold_and_deep_edge_cases();
     if (g_fail == 0) std::printf("slow_notice_test: ok\n");
     return g_fail == 0 ? 0 : 1;
 }

@@ -82,6 +82,9 @@ void rules() {
                                               std::to_string(b.oh) + " (got " + std::to_string(s.w) + "x" + std::to_string(s.h) + ")");
     }
     check(fit_video(4, 4000, 10, o).w == 0, "an aspect ratio past 200 is refused");
+    check(fit_video(4, 67108864, 1, o).w == 0 && fit_video(4, 1, 67108864, o).w == 0,
+          "extreme aspect ratio cannot overflow 32-bit int and bypass the 200:1 guard");
+    check(fit_video(4, 201, 1, o).w == 0 && fit_video(4, 200, 1, o).w > 0, "200:1 boundary is exact");
     // the patch row: channel, frame of the pair, row, column; a lone last frame pairs with itself
     const Size c{32, 32};
     std::vector<uint8_t> fr((size_t) 3 * 32 * 32 * 3);

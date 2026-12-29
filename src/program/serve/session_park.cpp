@@ -204,7 +204,8 @@ bool SessionRuntime::park_idle_slot(int b) {
     std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : solo_out != nullptr ? solo_out->live : live;
     std::vector<ImgKey>& imgs = b >= 0 ? bs[(size_t) b].imgs : solo_out != nullptr ? solo_out->live_imgs : live_imgs;
     std::vector<ConvCheckpoint>& cks = b >= 0 ? bs[(size_t) b].checks : solo_out != nullptr ? solo_out->checks : checks;
-    if (b > 0) (void) basalt::platform::with_host_memory([&] { drop_spare_turns(cks); });   // they take none of the tiers' room
+    std::optional<TurnsAside<ConvCheckpoint>> spare;   // keep spare turn ends if parking is refused; drop once committed
+    if (b > 0) (void) basalt::platform::with_host_memory([&] { spare.emplace(cks); });
     const uint64_t adapter = b >= 0 ? bs[(size_t) b].adapter : solo_out != nullptr ? solo_out->adapter : adapter_cached;
     const std::string who = b >= 0 ? "slot " + std::to_string(b) : std::string("the solo session");
     const auto t0 = Clock::now();
@@ -322,6 +323,7 @@ bool SessionRuntime::park_idle_slot(int b) {
     if (b >= 0) bs[(size_t) b].cached = false;
     else if (solo_out != nullptr) solo_out->live_ok = false;
     else live_ok = false;
+    if (spare) spare->turns.clear();
     ids.clear();
     imgs.clear();
     cks.clear();

@@ -204,7 +204,7 @@ std::vector<size_t> spare_turns(const std::vector<Checkpoint>& ch) {
 /// recently used first; the last stride of a chain.  Of strides the one whose read was the shortest goes first, then the least
 /// recently used.  So a document's point outlasts old turns, and never takes the place of a turn a chat goes on from.
 /// `strides_only`: no turn end (after a chain was copied).
-/// `solo`: the solo session's chain. Before all of that, the others' (the slots') spare turn ends go (spare_turns): a slot
+/// `solo`: the solo session's chain. Before all of that (unless `strides_only`), the others' (the slots') spare turn ends go (`spare_turns`): a slot
 /// holds them only in what the pool has free (conv_cache::slot_checkpoints), so they cost no other chat a checkpoint.
 template <class Checkpoint>
 std::pair<size_t, size_t> pool_spare_victim(const std::vector<std::vector<Checkpoint>*>& chains, bool strides_only = false,
@@ -227,7 +227,7 @@ std::pair<size_t, size_t> pool_spare_victim(const std::vector<std::vector<Checkp
         for (const size_t i : spare_turns(ch))
             if (mine == none || ch[i].used < at(mine).used) mine = {c, i};
     }
-    if (over != none) return over;
+    if (!strides_only && over != none) return over;
     // with no stride anywhere the chains keep what they always did
     if (last == none) return none;
     return extra != none ? extra : turn != none && !strides_only ? turn : last;

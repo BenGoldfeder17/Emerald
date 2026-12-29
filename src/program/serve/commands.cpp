@@ -6,6 +6,9 @@
 #include "trace_reply.hpp"
 #include "../cli/tokens.hpp"
 
+#include <mutex>
+#include <unordered_map>
+
 namespace basalt::program::serve {
 
 namespace {
@@ -124,17 +127,29 @@ void Runtime::trace_on_gap(const WindowRecord& rec) {
 void Runtime::note_speed(const WindowRecord& rec, int rows, int64_t depth, bool alone) {
     SlowWindow w;
     w.end = rec.emitted;
-    w.ms = rec.window_ms - (rec.have_parts ? std::clamp(rec.parts.cpu_offload_ms, 0.0, rec.window_ms) : 0.0);
+    const double off_ms = rec.have_parts ? std::clamp(rec.parts.cpu_offload_ms, 0.0, rec.window_ms) : 0.0;
+    const double gpu_ms = rec.window_ms - off_ms;
+    // If CPU offload accounts for almost the entire window, residual jitter is not a valid GPU timing sample.
+    w.ms = (off_ms > 0.0 && (gpu_ms < 0.1 || gpu_ms < 0.05 * rec.window_ms)) ? 0.0 : gpu_ms;
     w.rows = rows;
     w.depth = depth;
     w.alone = alone;
     w.cold = rec.excluded;
     const auto usage = [](basalt::platform::GpuUsage& u) {
-        static const std::optional<cudaDeviceProp> card = [] {
-            int d = 0;
-            cudaDeviceProp p{};
-            return cudaGetDevice(&d) == cudaSuccess && cudaGetDeviceProperties(&p, d) == cudaSuccess ? std::optional(p) : std::nullopt;
-        }();
+        int d = 0;
+        if (cudaGetDevice(&d) != cudaSuccess || d < 0) return false;
+        static std::mutex mu;
+        static std::unordered_map<int, std::optional<cudaDeviceProp>> cards;
+        std::optional<cudaDeviceProp> card;
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            auto it = cards.find(d);
+            if (it == cards.end()) {
+                cudaDeviceProp p{};
+                it = cards.emplace(d, cudaGetDeviceProperties(&p, d) == cudaSuccess ? std::optional(p) : std::nullopt).first;
+            }
+            card = it->second;
+        }
         return card.has_value() && basalt::platform::read_gpu_usage(card->luid, u);
     };
     if (!slow_notice.on_window(w, usage)) return;

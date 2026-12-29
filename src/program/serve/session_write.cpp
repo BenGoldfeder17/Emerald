@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <system_error>
 #include <vector>
 
 namespace basalt::program::serve {
@@ -174,6 +175,8 @@ bool SessionRuntime::write_beside(basalt::core::ConversationSource& src, std::st
                 return ok;
             }, [&] { return round_stalled(); });
         } catch (const std::bad_alloc&) {
+            failed = true;
+        } catch (const std::system_error&) {
             failed = true;
         } catch (const basalt::platform::SharedRefusal&) {
             failed = true;

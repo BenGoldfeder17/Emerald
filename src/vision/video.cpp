@@ -46,14 +46,15 @@ std::vector<int64_t> sample_indices(int64_t total, double src_fps, const VideoOp
 
 Size fit_video(int frames, int w, int h, const VideoOptions& o) {
     if (frames <= 0 || w <= 0 || h <= 0 || o.max_tokens <= 0 || o.group_tokens <= 0) return {0, 0};
+    if (std::max<int64_t>(w, h) > 200LL * std::min<int64_t>(w, h)) return {0, 0};
     constexpr int f = 32;
     double hh = h, ww = w;
     if (h < f || w < f) {   // a frame under one merged token is scaled up first, aspect kept
         const double scale = std::max((double) f / h, (double) f / w);
-        hh = (double) (int) (h * scale);
-        ww = (double) (int) (w * scale);
+        hh = std::floor(h * scale);
+        ww = std::floor(w * scale);
     }
-    if (std::max(hh, ww) / std::min(hh, ww) > 200) return {0, 0};
+    if (std::max(hh, ww) / std::min(hh, ww) > 200.0) return {0, 0};
     const int64_t max_px = (int64_t) o.max_tokens * 2048, min_px = o.min_volume;
     // the frame count rounded up to whole two-frame groups (a 1-frame clip pairs with itself)
     const int64_t t_bar = (int64_t) ((frames + 1) / 2) * 2;
@@ -389,12 +390,27 @@ public:
             throw std::bad_alloc();
     }
 
-    void push(ff::AVFrame* f, size_t slot, int cs, int range, Turn turn) {
+    bool push(ff::AVFrame* f, size_t slot, int cs, int range, Turn turn, size_t count = 1) {
         std::unique_lock<std::mutex> l(m_);
-        room_.wait(l, [&] { return q_.size() < cap_ || !error_.empty(); });
-        if (!error_.empty()) { F.av_frame_free(&f); return; }
-        q_.push_back({f, slot, cs, range, turn});
+        room_.wait(l, [&] { return q_.size() < cap_ || !error_.empty() || abort_; });
+        if (!error_.empty() || abort_) { F.av_frame_free(&f); return false; }
+        q_.push_back({f, slot, count, cs, range, turn});
         ready_.notify_one();
+        return true;
+    }
+
+    void abort() {
+        {
+            std::lock_guard<std::mutex> l(m_);
+            abort_ = true;
+        }
+        ready_.notify_all();
+        room_.notify_all();
+    }
+
+    std::string error() {
+        std::lock_guard<std::mutex> l(m_);
+        return error_;
     }
 
     /// Waits for the queued frames; returns the first error, or "".
@@ -414,7 +430,7 @@ public:
     }
 
 private:
-    struct Job { ff::AVFrame* f; size_t slot; int cs, range; Turn turn; };
+    struct Job { ff::AVFrame* f; size_t slot, count; int cs, range; Turn turn; };
 
     void run() {
         ff::SwsContext* sws = nullptr;
@@ -424,8 +440,8 @@ private:
             Job j;
             {
                 std::unique_lock<std::mutex> l(m_);
-                ready_.wait(l, [&] { return !q_.empty() || done_; });
-                if (q_.empty()) break;
+                ready_.wait(l, [&] { return !q_.empty() || done_ || abort_ || !error_.empty(); });
+                if (abort_ || !error_.empty() || q_.empty()) break;
                 j = q_.front();
                 q_.pop_front();
                 room_.notify_one();
@@ -439,6 +455,7 @@ private:
             if (!e.empty()) {
                 std::lock_guard<std::mutex> l(m_);
                 if (error_.empty()) error_ = e;
+                ready_.notify_all();
                 room_.notify_all();
             }
         }
@@ -514,7 +531,9 @@ private:
             if (F.sws_getColorspaceDetails(sws, &inv, &src_range, &tbl, &dst_range, &bri, &con, &sat) >= 0) {
                 if (j.range == ff::kRangeMpeg) src_range = 0;
                 else if (j.range == ff::kRangeJpeg) src_range = 1;
-                F.sws_setColorspaceDetails(sws, F.sws_getCoefficients(j.cs), src_range, tbl, dst_range, bri, con, sat);
+                const int* coeff = F.sws_getCoefficients(j.cs);
+                if (coeff == nullptr) coeff = inv;
+                if (coeff != nullptr) F.sws_setColorspaceDetails(sws, coeff, src_range, tbl, dst_range, bri, con, sat);
             }
             scs = j.cs;
             sr = j.range;
@@ -539,7 +558,8 @@ private:
         if (!O.resize || img.w != to.w || img.h != to.h) img = video_frame_to_canvas(img, to);
         img = upright(std::move(img), t);
         if (O.resize) img = O.resize(std::move(img), V.canvas);
-        std::memcpy(&V.frames[j.slot * img.rgb.size()], img.rgb.data(), img.rgb.size());
+        for (size_t c = 0; c < j.count; ++c)
+            std::memcpy(&V.frames[(j.slot + c) * img.rgb.size()], img.rgb.data(), img.rgb.size());
         return "";
     }
 
@@ -555,6 +575,7 @@ private:
     std::vector<std::thread> threads_;
     std::string error_;
     bool done_ = false;
+    bool abort_ = false;
     double convert_ms_ = 0;
 };
 
@@ -657,8 +678,9 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
     // to the canvas); a frame NVDEC decoded is copied to the host first, the others never leave the device.
     Converters conv(*F, a, o, out, (int) n);
     size_t k = 0;
-    // The next sample's slot takes frame `f`, turned by `turn`; false with `err` when it cannot.
-    const auto place = [&](ff::AVFrame* f, Turn turn) {
+    // The next `count` sample slots take frame `f`, turned by `turn`; false with `err` when it cannot.
+    const auto place = [&](ff::AVFrame* f, Turn turn, size_t count) {
+        if (count == 0) return true;
         const int fw = ff::field<int>(f, ff::kFrameWidth), fh = ff::field<int>(f, ff::kFrameHeight);
         if (k == 0 && pw > 0 && (fw != pw || fh != ph)) { err = F->version + ": layout check failed"; return false; }
         if (frame_over_limit(fw, fh)) return false;
@@ -696,8 +718,11 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
             job = F->av_frame_clone(f);
             if (job == nullptr) { err = "FFmpeg is out of memory"; return false; }
         }
-        conv.push(job, k, cs, range, turn);
-        ++k;
+        if (!conv.push(job, k, cs, range, turn, count)) {
+            if (err.empty()) err = conv.error();
+            return false;
+        }
+        k += count;
         return true;
     };
     // A sampled index stands for a time, index / fps after the first frame, and its slot takes the frame on screen then:
@@ -724,7 +749,18 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
         if (i == 0) first = pts;
         const double t = first != ff::kNoPts && pts != ff::kNoPts ? ((double) pts - (double) first) * tick : (double) i / fps;
         ++i;
-        while (on_screen && k < (size_t) n && slot_time(k) + late < t && place(shown.f, shown.turn)) {}
+        if (i > o.max_source_frames) {
+            err = "the video has more than " + std::to_string((long long) o.max_source_frames) + " frames";
+            break;
+        }
+        if (on_screen) {
+            size_t count = 0;
+            while (k + count < (size_t) n && slot_time(k + count) + late < t) ++count;
+            if (count > 0) {
+                if (count > 1 && o.tick && !o.tick(i)) { err = kStopped; break; }
+                if (!place(shown.f, shown.turn, count)) break;
+            }
+        }
         std::swap(rd.frm, shown.f);
         shown.turn = rd.turn;
         on_screen = true;
@@ -733,8 +769,14 @@ bool read_video_once(const std::string& path, const VideoOptions& o, Video& out,
     // the stream's end: its last frame stays on screen for as long as the stream says it lasts
     if (err.empty() && r == 0 && on_screen) {
         const double end = std::max(last, sdur > 0 && sdur != ff::kNoPts ? (double) sdur * tick : 0.0) + late;
-        while (k < (size_t) n && slot_time(k) <= end && place(shown.f, shown.turn)) {}
+        size_t count = 0;
+        while (k + count < (size_t) n && slot_time(k + count) <= end) ++count;
+        if (count > 0) {
+            if (count > 1 && o.tick && !o.tick(i)) err = kStopped;
+            else (void) place(shown.f, shown.turn, count);
+        }
     }
+    if (!err.empty()) conv.abort();
     const std::string cerr = conv.finish();
     if (err.empty()) err = cerr;
     if (!err.empty()) return false;

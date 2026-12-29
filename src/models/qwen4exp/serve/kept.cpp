@@ -40,6 +40,7 @@ void Engine::kept_take(int64_t a, int64_t n) {
     std::string err;
     if (!stage_regions(0, kept_slot_, regions, err)) return;
     const size_t bytes = basalt::core::RunningState::sum(regions);
+    if (bytes == 0) return;
     const basalt::core::OnDevice on(home_dev());
     size_t free_b = 0, total_b = 0;
     const uint64_t floor = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + kOwnHeadroom;

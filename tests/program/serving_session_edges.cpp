@@ -256,6 +256,22 @@ void serving_session_edges() {
               "mid-chunk drain leaves all shared pacing atomics cleanly reset");
         fixture.finish();
     }
+    {
+        // Critical #1: swap_in() must propagate Status::Error from pool_back() as fatal without calling restore_cells().
+        Fixture fixture(false, 0, 2);
+        const std::vector<int32_t> short_prompt(64, 7);
+        check(fixture.admit(0, fixture.hold(short_prompt), false, 8) == 0, "slot 0 starts decoding");
+        check(fixture.runtime->swap_out(0) && fixture.runtime->bs[0].swapped, "slot 0 swaps out");
+        const int restores_before = fixture.counts.host_restores;
+        fixture.sessions[0]->back_status = Status::Error;
+        bool fatal = false;
+        check(!fixture.runtime->swap_in(0, &fatal) && fatal, "swap_in reports fatal on Status::Error from pool_back");
+        check(fixture.counts.host_restores == restores_before, "swap_in does not call restore_cells after Status::Error");
+        check(!fixture.runtime->next_batch_window(), "next_batch_window aborts when swap_in hits Status::Error");
+        fixture.sessions[0]->back_status = Status::Ok;
+        fixture.runtime->bs[0].stop = true;
+        fixture.finish();
+    }
     std::error_code error;
     check(std::filesystem::remove_all(std::filesystem::path(reinterpret_cast<const char8_t*>(dir.c_str())), error) > 0 && !error,
           "all streaming file readers close before the store directory is removed");

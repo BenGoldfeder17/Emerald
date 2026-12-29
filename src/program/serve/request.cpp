@@ -1,6 +1,8 @@
 // src/program/serve/request.cpp - ordered execution of one request.
 #include "request.hpp"
 
+#include <system_error>
+
 namespace basalt::program::serve {
 
 Request::~Request() {
@@ -8,6 +10,8 @@ Request::~Request() {
         return_incoming();
     } catch (const std::bad_alloc&) {
         // Returning a cache loan is best effort while unwinding a failed request.
+        drop_incoming();
+    } catch (const std::system_error&) {
         drop_incoming();
     }
 }

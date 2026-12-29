@@ -60,6 +60,7 @@ public:
         if (part.size() == 5 && !ids(part[4], cap.tail_)) return false;
         cap.left_ = n[0];
         cap.inside_ = part[1] == "1";
+        if (cap.alone_ && !cap.inside_ && cap.open_.empty()) return false;
         cap.on_ = true;
         out = std::move(cap);
         return true;

@@ -977,6 +977,15 @@ int run_prompt_parts_test() {
         std::vector<Ck> turns{ck(10, R, 1), ck(90, T, 2)};
         check(pool_spare_victim(std::vector<std::vector<Ck>*>{&turns, &none}, true) == At{2, 0}, "no stride left: none");
 
+        // strides_only must ignore slot spare turn ends (over), while normal trimming drops slot spare turns before solo strides
+        std::vector<Ck> working{ck(10, R, 1), ck(20, T, 2), ck(30, T, 3), ck(40, T, 4)};
+        std::vector<Ck> solo_saved{ck(10, R, 5), ck(40, P, 6)};
+        std::vector<Ck> slot_ch{ck(10, R, 7), ck(20, T, 8), ck(30, T, 9), ck(40, T, 10)};
+        check(pool_spare_victim(std::vector<std::vector<Ck>*>{&working, &solo_saved, &slot_ch}, /*strides_only=*/true, size_t{1}) == At{1, 1},
+              "strides_only never evicts slot spare turn ends over strides");
+        check(pool_spare_victim(std::vector<std::vector<Ck>*>{&working, &solo_saved, &slot_ch}, /*strides_only=*/false, size_t{1}) == At{0, 1},
+              "when solo stands aside at index 1, working slot [0] spare turn goes before solo_saved [1] stride");
+
         const std::vector<basalt::core::ConversationImageKey> no_imgs;
         const auto below = [&](const std::vector<basalt::core::ConversationImageKey>&, int64_t) { return no_imgs; };
         const std::vector<Ck> source{ck(40, P), ck(50, P), ck(90, T)};

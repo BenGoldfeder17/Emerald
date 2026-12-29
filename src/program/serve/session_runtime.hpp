@@ -95,7 +95,7 @@ public:
     }
     bool next_batch_window() override;
     bool swap_out(int b);
-    bool swap_in(int b);
+    bool swap_in(int b, bool* fatal = nullptr);
     basalt::model::Result preempt_for(int b, int64_t positions, basalt::model::Result refused);
     void sched_note();
     int sched_running_ = -1, sched_swapped_ = -1;

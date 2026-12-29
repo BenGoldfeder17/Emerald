@@ -2,6 +2,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/ngram/table_loan.hpp"
+#include "basalt/platform/refused.hpp"
 #include "engine.hpp"
 
 #include "basalt/core/host_plan.hpp"
@@ -174,102 +175,113 @@ bool Engine::vram_command(const std::string& cmd, std::string& e, bool for_sleep
             return false;
         }
         // the homes are committed by now: whatever the shrink left or took is followed from the cache itself
-        const bool shrunk = xcache.shrink(keep, e);
-        const int64_t live = xcache.slots();
-        for (size_t i = 0; i < host_res.size(); ++i)
-            if (host_res[i] >= live) {
-                vram_evicted.emplace_back((int32_t) i, host_res[i]);
-                host_res[i] = basalt::core::kNotResident;
-            }
-        res_upload();
+        bool shrunk = false;
+        basalt::platform::shared_work([&] {
+            shrunk = xcache.shrink(keep, e);
+            const int64_t live = xcache.slots();
+            for (size_t i = 0; i < host_res.size(); ++i)
+                if (host_res[i] >= live) {
+                    vram_evicted.emplace_back((int32_t) i, host_res[i]);
+                    host_res[i] = basalt::core::kNotResident;
+                }
+            res_upload();
+        });
         if (!shrunk) { release_quota_homes(); return false; }
     } else if (mapped < xcache.full_bytes() || !vram_evicted.empty()) {
-        std::string gerr;
-        if (!xcache.grow(mapped + ((int64_t) free_b - want_free), gerr)) note = " (" + gerr + ")";
-        const int64_t live = xcache.slots();
-        const auto& lay = basalt::kernels::cpu::expert_layout();
-        const uint64_t* soff = xcache.slot_offsets();
-        auto fits_slot = [&](int32_t sl, int64_t l, int64_t ex) {
-            if (soff == nullptr) return true;
-            const uint64_t end = sl + 1 < xcache.full_slots() ? soff[sl + 1] : (uint64_t) xcache.full_bytes();
-            return lay.blob_size(l, ex) <= end - soff[sl];
-        };
-        std::string ferr;
-        std::vector<std::pair<int32_t, int32_t>> keep_out;
-        struct Fill { int32_t slot; const uint8_t* b; int64_t bytes; int64_t pick; };
-        std::vector<Fill> fills;
-        std::vector<char> filled(host_res.size(), 0);   // picks queued below; host_res updates land after the sync
-        for (const auto& [i, slot] : vram_evicted) {
-            if (slot >= live) { keep_out.emplace_back(i, slot); continue; }
-            const int64_t layer = i / g.n_expert;
-            int64_t pick = (host_res[(size_t) i] < 0 && !filled[(size_t) i] &&
-                            fits_slot(slot, layer, i % g.n_expert)) ? i : -1;
-            // Below the victim quota's floor, only the slot's own expert may refill it: a backed
-            // substitute would spend the reserve the quota exists to keep.
-            if (pick < 0 && slot < src.quota_floor_slots()) { keep_out.emplace_back(i, slot); continue; }
-            if (pick < 0) {   // back already (the adaptive tier): the layer's most-routed miss that fits the slot
-                float best = -1.0f;
-                for (int64_t ex = 0; ex < g.n_expert; ++ex) {
-                    const size_t j = (size_t) (layer * g.n_expert + ex);
-                    if (host_res[j] >= 0 || filled[j] || (src.complement_ready() && !src.has_resident(layer, ex)) ||
-                        !fits_slot(slot, layer, ex)) continue;
-                    const float u = drive.d.usage.empty() ? 0.0f : drive.d.usage[j];
-                    if (u > best) { best = u; pick = (int64_t) j; }
+        bool refilled_ok = true;
+        basalt::platform::shared_work([&] {
+            std::string gerr;
+            if (!xcache.grow(mapped + ((int64_t) free_b - want_free), gerr)) note = " (" + gerr + ")";
+            const int64_t live = xcache.slots();
+            const auto& lay = basalt::kernels::cpu::expert_layout();
+            const uint64_t* soff = xcache.slot_offsets();
+            auto fits_slot = [&](int32_t sl, int64_t l, int64_t ex) {
+                if (soff == nullptr) return true;
+                const uint64_t end = sl + 1 < xcache.full_slots() ? soff[sl + 1] : (uint64_t) xcache.full_bytes();
+                return lay.blob_size(l, ex) <= end - soff[sl];
+            };
+            std::string ferr;
+            std::vector<std::pair<int32_t, int32_t>> keep_out;
+            struct Fill { int32_t slot; const uint8_t* b; int64_t bytes; int64_t pick; };
+            std::vector<Fill> fills;
+            std::vector<char> filled(host_res.size(), 0);   // picks queued below; host_res updates land after the sync
+            for (const auto& [i, slot] : vram_evicted) {
+                if (slot >= live) { keep_out.emplace_back(i, slot); continue; }
+                const int64_t layer = i / g.n_expert;
+                int64_t pick = (host_res[(size_t) i] < 0 && !filled[(size_t) i] &&
+                                fits_slot(slot, layer, i % g.n_expert)) ? i : -1;
+                // Below the victim quota's floor, only the slot's own expert may refill it: a backed
+                // substitute would spend the reserve the quota exists to keep.
+                if (pick < 0 && slot < src.quota_floor_slots()) { keep_out.emplace_back(i, slot); continue; }
+                if (pick < 0) {   // back already (the adaptive tier): the layer's most-routed miss that fits the slot
+                    float best = -1.0f;
+                    for (int64_t ex = 0; ex < g.n_expert; ++ex) {
+                        const size_t j = (size_t) (layer * g.n_expert + ex);
+                        if (host_res[j] >= 0 || filled[j] || (src.complement_ready() && !src.has_resident(layer, ex)) ||
+                            !fits_slot(slot, layer, ex)) continue;
+                        const float u = drive.d.usage.empty() ? 0.0f : drive.d.usage[j];
+                        if (u > best) { best = u; pick = (int64_t) j; }
+                    }
                 }
-            }
-            if (pick < 0) continue;
-            const uint8_t* b = srcp->blob(layer, pick % g.n_expert);
-            if (b == nullptr) {
-                e = "VRAM: refilling the cache failed: an expert has no RAM copy";
-                release_quota_homes();
-                return false;
-            }
-            fills.push_back({slot, b, (int64_t) lay.blob_size(layer, pick % g.n_expert), pick});
-            filled[(size_t) pick] = 1;
-        }
-        // Without a RAM complement, faulting in thousands of individual blobs on wake serializes the disk reads.
-        // Reuse the startup loader's parallel reads, and publish the slots only once the whole pass succeeds.
-        if (!fills.empty() && o.resident_cpu_experts && srcp == &src && !src.complement_ready()) {
-            std::vector<std::pair<int32_t, int32_t>> pairs;
-            std::vector<int32_t> slots;
-            for (const Fill& f : fills) {
-                pairs.emplace_back((int32_t) (f.pick / g.n_expert), (int32_t) (f.pick % g.n_expert));
-                slots.push_back(f.slot);
-            }
-            basalt::core::LoadPlan reads;
-            basalt::core::Loader loader;
-            if (!basalt::core::plan_cache_slots(reads, src, xcache, 0, pairs.data(), slots.data(),
-                                                (int64_t) pairs.size(), ferr) || !loader.run(reads, ferr)) {
-                e = "VRAM: refilling the cache failed: " + ferr;
-                return false;
-            }
-        } else {
-            // after a SLEEP the RAM copy is registered again in address order (WAKE): the copies follow it
-            const bool repinning = src.complement_unpinned();
-            if (repinning)
-                std::sort(fills.begin(), fills.end(),
-                          [](const Fill& x, const Fill& y) { return std::less<const uint8_t*>()(x.b, y.b); });
-            for (const Fill& f : fills) {
-                if (repinning && !src.repin_wait(f.b, (uint64_t) f.bytes)) {
-                    e = "VRAM: the RAM copy could not be registered again";
+                if (pick < 0) continue;
+                const uint8_t* b = srcp->blob(layer, pick % g.n_expert);
+                if (b == nullptr) {
+                    e = "VRAM: refilling the cache failed: an expert has no RAM copy";
                     release_quota_homes();
-                    return false;
+                    refilled_ok = false;
+                    return;
                 }
-                if (!xcache.fill_slot_queued(f.slot, f.b, ferr, f.bytes)) {
+                fills.push_back({slot, b, (int64_t) lay.blob_size(layer, pick % g.n_expert), pick});
+                filled[(size_t) pick] = 1;
+            }
+            // Without a RAM complement, faulting in thousands of individual blobs on wake serializes the disk reads.
+            // Reuse the startup loader's parallel reads, and publish the slots only once the whole pass succeeds.
+            if (!fills.empty() && o.resident_cpu_experts && srcp == &src && !src.complement_ready()) {
+                std::vector<std::pair<int32_t, int32_t>> pairs;
+                std::vector<int32_t> slots;
+                for (const Fill& f : fills) {
+                    pairs.emplace_back((int32_t) (f.pick / g.n_expert), (int32_t) (f.pick % g.n_expert));
+                    slots.push_back(f.slot);
+                }
+                basalt::core::LoadPlan reads;
+                basalt::core::Loader loader;
+                if (!basalt::core::plan_cache_slots(reads, src, xcache, 0, pairs.data(), slots.data(),
+                                                    (int64_t) pairs.size(), ferr) || !loader.run(reads, ferr)) {
                     e = "VRAM: refilling the cache failed: " + ferr;
-                    release_quota_homes();
-                    return false;
+                    refilled_ok = false;
+                    return;
                 }
+            } else {
+                // after a SLEEP the RAM copy is registered again in address order (WAKE): the copies follow it
+                const bool repinning = src.complement_unpinned();
+                if (repinning)
+                    std::sort(fills.begin(), fills.end(),
+                              [](const Fill& x, const Fill& y) { return std::less<const uint8_t*>()(x.b, y.b); });
+                for (const Fill& f : fills) {
+                    if (repinning && !src.repin_wait(f.b, (uint64_t) f.bytes)) {
+                        e = "VRAM: the RAM copy could not be registered again";
+                        release_quota_homes();
+                        refilled_ok = false;
+                        return;
+                    }
+                    if (!xcache.fill_slot_queued(f.slot, f.b, ferr, f.bytes)) {
+                        e = "VRAM: refilling the cache failed: " + ferr;
+                        release_quota_homes();
+                        refilled_ok = false;
+                        return;
+                    }
+                }
+                if (!xcache.sync_queued(ferr)) { e = "VRAM: " + ferr; release_quota_homes(); refilled_ok = false; return; }
             }
-            if (!xcache.sync_queued(ferr)) { e = "VRAM: " + ferr; release_quota_homes(); return false; }
-        }
-        for (const Fill& f : fills) {
-            host_res[(size_t) f.pick] = f.slot;
-            xcache.restore(f.pick / g.n_expert, f.pick % g.n_expert, f.slot);   // the shrink retired the cache's entry
-        }
-        vram_evicted.swap(keep_out);
-        res_upload();
-        relend();
+            for (const Fill& f : fills) {
+                host_res[(size_t) f.pick] = f.slot;
+                xcache.restore(f.pick / g.n_expert, f.pick % g.n_expert, f.slot);   // the shrink retired the cache's entry
+            }
+            vram_evicted.swap(keep_out);
+            res_upload();
+            relend();
+        });
+        if (!refilled_ok) return false;
         // the slots hold the experts again: every expert in a slot below the loan has its RAM home freed (the
         // copy is the slots' now: those given up, those the loan range kept, and those the adaptive tier moved
         // back).  The loan's own slots keep theirs: a prompt overwrites them and reads those experts from RAM.

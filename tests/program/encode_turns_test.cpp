@@ -316,8 +316,14 @@ int input_of_a_child() {
     if (rt.init_protocol() != 0) return 1;
     for (std::string l; rt.next_line_within(l, 20000) == 1;) {
         if (l == "QUIT") return 0;
+        if (l == "WAIT2" || l == "WAIT3") {
+            const size_t want = l == "WAIT3" ? 3 : 2;
+            std::unique_lock<std::mutex> lk(rt.in_mu);
+            rt.in_cv.wait_for(lk, std::chrono::seconds(5), [&] { return rt.in_lines.size() >= want; });
+            continue;
+        }
         rt.trace_state_ = 0;
-        std::printf("%s %d\n", l.c_str(), (int) rt.stop_req.load());
+        std::printf("%s %d\n", l.c_str(), (int) rt.stop_requested());
         std::fflush(stdout);
     }
     return 1;
@@ -338,6 +344,12 @@ void stop_and_the_input(const std::string& self) {
         check(answer("STOP\n" + command + "\n", 1) == command + " 0\n", "an older stop is not the encode's");
         check(answer("STOP\nTRACE\n", 1) == "TRACE 1\n", "one that comes behind it is");
     }
+    check(answer("WAIT2\nENC a b\nSTOP\nENC c d\n", 2) == "ENC a b 1\nENC c d 0\n",
+          "pipelined ENC2 does not swallow STOP meant for ENC1");
+    check(answer("WAIT2\nGEN 1 1\nSTOP\nENC c d\n", 2) == "GEN 1 1 1\nENC c d 0\n",
+          "pipelined ENC does not swallow STOP meant for active GEN");
+    check(answer("WAIT3\nENC a b\nBGEN 0 1 1\nSTOP\nTRACE\n", 3) == "ENC a b 1\nBGEN 0 1 1 0\nTRACE 0\n",
+          "STOP for ENC does not leak into queued BGEN");
     (void) answer("QUIT\n", 0);
     check(basalt::platform::child_wait(child.child, 20000) == 0, "the child ends");
     basalt::platform::child_close(child.child);

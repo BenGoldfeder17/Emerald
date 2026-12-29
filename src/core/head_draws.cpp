@@ -51,6 +51,8 @@ bool HeadDraws::redraw(const HeadRows& h, int row, int attempt, kernels::Sampler
     sp.logit_bias = bias ? d_resample_bias_ : (bias_on_ ? d_bias_ : nullptr);
     sp.allow_mask = mask ? d_mask_ : nullptr;
     sp.counter += (uint64_t) row;
+    sp.row_counters = nullptr;
+    sp.row_offsets = nullptr;
     sp.redraw = attempt;
     if (reserve_wide && !sp.greedy && sp.temperature > 0.f &&
         kernels::sampler_list_len(sp.top_k, n_vocab_) > kernels::kSamplerNarrowMax &&

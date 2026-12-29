@@ -163,7 +163,8 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
     std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : live;
     std::vector<ImgKey>& imgs = b >= 0 ? bs[(size_t) b].imgs : live_imgs;
     std::vector<ConvCheckpoint>& cks = b >= 0 ? bs[(size_t) b].checks : checks;
-    if (b > 0) (void) basalt::platform::with_host_memory([&] { drop_spare_turns(cks); });   // they take none of the tiers' room
+    std::optional<TurnsAside<ConvCheckpoint>> spare;   // keep spare turn ends if yield/park is refused; drop once committed
+    if (b > 0) (void) basalt::platform::with_host_memory([&] { spare.emplace(cks); });
     const uint64_t adapter = b >= 0 ? bs[(size_t) b].adapter : adapter_cached;
     const std::string who = b >= 0 ? "slot " + std::to_string(b) : std::string("the solo session");
     const RestoreActive restore_active{*this};
@@ -250,6 +251,7 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
         noted = since;
         return false;
     }
+    if (spare) spare->turns.clear();
     session().kv_trim(0);
     if (b >= 0) bs[(size_t) b].cached = false;
     else live_ok = false;

@@ -131,6 +131,7 @@ public:
                                        basalt::model::ImageGrid& grid) override;
     basalt::model::Result encode_patches(const std::vector<float>& patches, int w, int h, std::vector<float>& rows) override;
     void images_done() override;
+    bool images_lost() const override { return e_.vis_loan_lost_.load(std::memory_order_acquire); }
     uint64_t image_weights_held() const override;
     void image_weights_release() override;
     basalt::model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid,

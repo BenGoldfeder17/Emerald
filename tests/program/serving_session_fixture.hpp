@@ -51,7 +51,7 @@ struct Session final : basalt::model::ModelSession {
     const void* owner;
     Counts& counts;
     bool copying, eligible = true, sharing_prefixes = true;
-    Status copy_status = Status::Ok, restore_status = Status::Ok;
+    Status copy_status = Status::Ok, restore_status = Status::Ok, back_status = Status::Ok;
     int refuse_backs = 0;
     int window_rows_ = 0;
     int64_t step_tokens_ = basalt::model::kStepTokens;   // what a round leaves a chunk beside it, as if this were the step
@@ -225,6 +225,7 @@ struct Session final : basalt::model::ModelSession {
         return {};
     }
     Result kv_back(int64_t) override {
+        if (back_status != Status::Ok) return {back_status, "injected pool error"};
         if (refuse_backs > 0) { --refuse_backs; return {Status::Refused, "injected pool pressure"}; }
         return {};
     }
@@ -245,10 +246,11 @@ struct Session final : basalt::model::ModelSession {
         }
         std::vector<float> rows;
         int n = 0;
-        for (groups = 0; groups < pictures->pairs; ++groups) {
+        groups = pictures->pairs;
+        for (int g = 0; g < pictures->pairs; ++g) {
             pictures->picture(rows, n);
             if (!group(rows, n)) return {Status::Error, "the rows could not be written"};
-            times.push_back(groups);
+            times.push_back(g);
         }
         grid = {2, 1};
         return {};

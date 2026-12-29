@@ -45,6 +45,10 @@ bool Engine::read_back(int b, int64_t positions, std::string& e) {
 // Positions [r.pos, r.pos + r.n_tokens) of the slot's prompt.  `r.tokens - r.pos` is the prompt from its first token (the
 // engine reads parts of one vector).  0: read; else an error in `e` (or a stop the caller found).
 int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::string& e, Session* self) {
+    if (vis_loan_lost_.load(std::memory_order_acquire)) {
+        e = "qwen4exp: the expert cache slots lent to the image encoder did not come back";
+        return 1;
+    }
     solo_leave(e);
     // tensor mode: both ranks' open commits land before the read binds the slot on either card
     if (tp.active && (!pipe_land(e) || !commit_settle(e) || !ver.wait_commit(e) || (pipe_batch_on && !ver_b.wait_commit(e)))) return 1;

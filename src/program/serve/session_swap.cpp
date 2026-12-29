@@ -67,13 +67,21 @@ basalt::model::Result SessionRuntime::preempt_for(int b, int64_t positions, basa
 }
 
 // A preempted slot back on the card when the pool backs its cells and its next window; false while it cannot.
-bool SessionRuntime::swap_in(int b) {
+// Sets *fatal = true on Status::Error (e.g. SharedRefusal from write_beside) so callers abort instead of restoring on damaged state.
+bool SessionRuntime::swap_in(int b, bool* fatal) {
+    if (fatal) *fatal = false;
     BSlot& sl = bs[(size_t) b];
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
     const int64_t want = std::min<int64_t>(sl.p + s.max_window(), o.max_context);
     // idle conversations leave VRAM for it first (pool_back), as for any running slot; the room kept for a prompt only when none is being
     // read: a whole conversation coming back would leave the rest of the read narrower chunks
-    if (const basalt::model::Result backed = pool_back(b, want, true, /*force_yield=*/true, /*last_resort=*/!in_read_); backed.status == basalt::model::Status::Refused) {
+    const basalt::model::Result backed = pool_back(b, want, true, /*force_yield=*/true, /*last_resort=*/!in_read_);
+    if (!backed.ok()) {
+        if (backed.status != basalt::model::Status::Refused) {
+            std::printf("ERR %s\n", backed.message.c_str());
+            if (fatal) *fatal = true;
+            return false;
+        }
         // the pool could not back it: say why (once a second a slot) so a stall can be told from a spin
         const double now = busy_now();
         double& said = bs[(size_t) b].resume_said;
@@ -183,7 +191,11 @@ bool SessionRuntime::next_batch_window() {
         const BSlot& sl = bs[(size_t) b];
         if (!sl.active || !sl.swapped) continue;
         if (in_chunk_) continue;     // no cells come back in the middle of another session's pass
-        if (!swap_in(b)) continue;   // a younger (smaller) one may still fit: do not wait behind it
+        bool fatal = false;
+        if (!swap_in(b, &fatal)) {
+            if (fatal) return false;
+            continue;   // a younger (smaller) one may still fit: do not wait behind it
+        }
     }
     std::vector<uint8_t> was = std::move(pool_ready_);
     pool_ready_.assign(bs.size(), 1);
@@ -353,7 +365,7 @@ bool SessionRuntime::enc_turn(Encode& en, int64_t done, int64_t total) {
         std::printf("ENC AT %lld %lld\n", (long long) done, (long long) total);
         std::fflush(stdout);
     }
-    const auto stopped = [&] { return stop_req.load() || stdin_lost.load(); };
+    const auto stopped = [&] { return stop_requested(); };
     if ((en.stopped = stopped())) return false;
     const auto ready = [&] {
         if (stopped() || !batch_on()) return false;
@@ -408,7 +420,9 @@ Flow SessionRuntime::enc_command(const std::string& cmd) {
     // the pictures of several requests are a command each, with hardly a window between two: what the replies have not had of their
     // share, and have not written since, comes before this one's first picture, as long as one of them still runs
     const auto owed = [&](const BSlot& b) { return b.active && last_picture && b.t0 < *last_picture; };
-    if (std::any_of(bs.begin(), bs.end(), owed)) en.turns.owe(enc_owed_.windows - (windows_time_ - enc_owed_.at));
+    if (std::any_of(bs.begin(), bs.end(), owed))
+        en.turns.owe(std::clamp<Clock::duration>(enc_owed_.windows - (windows_time_ - enc_owed_.at),
+                                                 Clock::duration::zero(), kEncodeTurnLatest));
     const InRead in_read(*this);
     const RestoreActive restore{*this};
     const struct Encoding {
@@ -425,7 +439,10 @@ Flow SessionRuntime::enc_command(const std::string& cmd) {
     if (en.failed) return Flow::error;
     en.ses.images_done();
     last_picture = Clock::now();
-    enc_owed_ = {batch_on() ? en.turns.budget(last_picture.value()) : Clock::duration::zero(), windows_time_};
+    enc_owed_ = {batch_on() ? std::clamp<Clock::duration>(en.turns.budget(last_picture.value()),
+                                                          Clock::duration::zero(), kEncodeTurnLatest)
+                            : Clock::duration::zero(),
+                 windows_time_};
     if (en.ses.images_lost()) {   // the model said why: the engine ends in order, and the server starts it again
         std::printf("ERR the memory lent to the image encoder did not come back\n");
         std::fflush(stdout);
@@ -526,7 +543,7 @@ void SessionRuntime::enc_read(Encode& en, const std::string& cmd, bool video, st
         vo.tick = decoding;
         basalt::vision::Video v;
         const auto te = Clock::now();
-        const auto encode_ms = [&] { return ms_since(te) - (int) en.turns_ms; };
+        const auto encode_ms = [&] { return std::max(0, ms_since(te) - (int) en.turns_ms); };
         if (!ses.reads_patches()) vo.fps = 0;   // a request that names no rate takes the model processor's
         if (!ses.reads_patches() && !ses.reads_video()) fail = "this model reads no video";
         else if (!basalt::vision::parse_encv(cmd, vpath, opath, vo, fail)) {
@@ -540,9 +557,13 @@ void SessionRuntime::enc_read(Encode& en, const std::string& cmd, bool video, st
             int64_t written = 0;
             const auto put = [&](const std::vector<float>& rows, int n) {
                 en.lent = true;
-                if (write_record(out.f, rows, n, {0, 0}, we)) return turn(++written, 0);
-                fail = write_error("short write to ", opath, we);
-                return false;
+                if (!write_record(out.f, rows, n, {0, 0}, we)) {
+                    fail = write_error("short write to ", opath, we);
+                    return false;
+                }
+                ++written;
+                if (groups > 0 && written >= groups) return true;   // final group: do not discard completed file on late STOP
+                return turn(written, groups);
             };
             if (out.f) {
                 const basalt::model::Result er = ses.encode_video(vpath, vo.fps, vo.max_frames, put, groups, grid, times, decoding);
@@ -566,9 +587,10 @@ void SessionRuntime::enc_read(Encode& en, const std::string& cmd, bool video, st
                 PartFile out;
                 int we = 0;
                 if (!out.open(opath, we)) fail = write_error("cannot write ", opath, we);
+                std::vector<float> part(per);
                 for (int gi = 0; fail.empty() && gi < groups && turn(gi, groups); ++gi) {
                     en.lent = true;
-                    const std::vector<float> part(patches.begin() + (ptrdiff_t) (gi * per), patches.begin() + (ptrdiff_t) ((gi + 1) * per));
+                    std::copy_n(patches.data() + (size_t) gi * per, per, part.data());
                     const basalt::model::Result er = ses.encode_patches(part, v.canvas.w, v.canvas.h, rows);
                     if (!er.ok()) fail = er.message.empty() ? "video encoding failed" : er.message;
                     else if (!write_record(out.f, rows, nx * ny, {nx, ny}, we)) fail = write_error("short write to ", opath, we);

@@ -23,6 +23,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     std::optional<core::OnDevice> on;
     if (r.beside) on.emplace(m_.device());
     if (stale_ && r.pos > 0) return stale();
+    if (sh_->images_lost.load(std::memory_order_acquire)) return prompt_lost();
     keep_before(r.pos);
     if (r.pos + r.n_tokens > m_.context()) return {model::Status::Refused, "museglimmer: the prompt runs past the context"};
     if (model::Result b = kv_back(r.pos + r.n_tokens); !b.ok()) return b;
@@ -109,7 +110,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
 // The encoder's buffers go back and are borrowed anew as often as other sessions decode between two pictures (images_done): what
 // the lender does is decided when it is asked.
 model::Result Session::lend_encoder() {
-    if (images_lost_) return prompt_lost();
+    if (sh_->images_lost.load(std::memory_order_acquire)) return prompt_lost();
     vision::ImageEncoder& enc = m_.encoder();
     if (!enc.staged()) return {model::Status::NotImplemented, "museglimmer: started without --vision"};
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "museglimmer: the session stream failed"};
@@ -123,18 +124,21 @@ model::Result Session::lend_encoder() {
                         core::gpu_mem_info(&free_b, &total_b);
                         if (free_b >= want + spare) return true;
                         std::string ue;
-                        if (!sh->prompt.unpark(ue)) basalt::log::error("basalt museglimmer", "the prompt path's buffers: %s", ue.c_str());
+                        if (!sh->prompt.unpark(ue)) {
+                            sh->images_lost.store(true, std::memory_order_release);
+                            basalt::log::error("basalt museglimmer", "the prompt path's buffers: %s", ue.c_str());
+                        }
                         e = "no device memory for the image encoder (" + std::to_string((unsigned long long) (want >> 20)) +
                             " MiB beside the card's " + std::to_string((unsigned long long) (spare >> 20)) + " MiB spare; " +
                             std::to_string((unsigned long long) (free_b >> 20)) + " MiB free with the prompt path's buffers lent)";
                         return false;
                     },
-                    [this, sh] {
+                    [sh] {
                         // the card had their room a moment ago; what another program took meanwhile may come back
                         std::string e;
                         for (const auto until = std::chrono::steady_clock::now() + kUnparkWait; !sh->prompt.unpark(e);) {
                             if (std::chrono::steady_clock::now() >= until) {
-                                images_lost_ = true;   // no prompt and no window may run without them
+                                sh->images_lost.store(true, std::memory_order_release);   // no prompt and no window may run without them
                                 basalt::log::error("basalt museglimmer",
                                                    "the prompt path's buffers lent to the image encoder cannot come back: %s", e.c_str());
                                 return;
@@ -184,9 +188,9 @@ model::Result Session::encode_video(const std::string& path, double fps, int max
     std::string err;
     if (!basalt::vision::read_video(path, vo, v, err)) return {model::Status::Error, "museglimmer: " + err};
     const int n = (int) v.indices.size();
+    groups = (n + 1) / 2;
     int per = 0;
     if (!enc.encode_frames(v.frames, n, v.canvas.w, v.canvas.h, group, per, err)) return {model::Status::Error, "museglimmer: " + err};
-    groups = (n + 1) / 2;
     grid = {v.canvas.w / cell, v.canvas.h / cell};
     times.clear();
     for (int g = 0; g < groups; ++g) times.push_back((double) v.indices[(size_t) (2 * g)] / (v.fps > 0 ? v.fps : 24.0));
@@ -203,7 +207,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     if (pos + n_rows > m_.context()) return {model::Status::Refused, "museglimmer: the prompt runs past the context"};
     if (model::Result b = kv_back(pos + n_rows); !b.ok()) return b;
     m_.encoder().release();   // the prompt path's buffers back, should a request read rows without images_done
-    if (images_lost_) return prompt_lost();
+    if (sh_->images_lost.load(std::memory_order_acquire)) return prompt_lost();
     hist_.resize((size_t) std::min<int64_t>(pos, (int64_t) hist_.size()));
     stale_ = true;   // until the rows are in
     draft_reset(pos + n_rows);   // pictures have no draft projection, even when replacing text

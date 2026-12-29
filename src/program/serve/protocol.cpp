@@ -255,14 +255,24 @@ bool Runtime::admit_parking(uint64_t need, basalt::core::ConversationFloor floor
     return false;
 }
 
+void Runtime::pop_front_locked(std::string& out) {
+    out = std::move(in_lines.front());
+    in_lines.pop_front();
+    if (!in_seqs.empty()) {
+        const uint64_t seq = in_seqs.front();
+        in_seqs.pop_front();
+        if (seq == kClearStopSeq) active_cmd_seq_ = 0;
+        else if (seq > 0) active_cmd_seq_ = seq;
+    }
+}
+
 bool Runtime::next_line(std::string& out) {
     const Clock::time_point t0 = Clock::now();
     std::unique_lock<std::mutex> lk(in_mu);
     in_cv.wait(lk, [&] { return !in_lines.empty() || in_eof; });
     gap_idle_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();   // idle (decode_gaps.hpp)
     if (in_lines.empty()) return false;
-    out = std::move(in_lines.front());
-    in_lines.pop_front();
+    pop_front_locked(out);
     return true;
 }
 
@@ -274,13 +284,12 @@ int Runtime::next_line_within(std::string& out, int ms) {
     gap_idle_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();   // idle (decode_gaps.hpp)
     if (!came) return 0;
     if (in_lines.empty()) return -1;
-    out = std::move(in_lines.front());
-    in_lines.pop_front();
+    pop_front_locked(out);
     return 1;
 }
 
 bool Runtime::halted() {
-    if (stop_req.load() || stdin_lost.load()) return true;
+    if (stop_requested()) return true;
     if (basalt::platform::ram_guard_level() != basalt::platform::RamLevel::Critical) return false;
     std::lock_guard<std::mutex> lock(ram_stop_mu);
     if (!ram_stop_reason.empty()) return true;
@@ -311,15 +320,27 @@ bool Runtime::halted() {
 bool Runtime::try_next_line(std::string& out) {
     std::lock_guard<std::mutex> lk(in_mu);
     if (in_lines.empty()) return false;
-    out = std::move(in_lines.front());
-    in_lines.pop_front();
+    pop_front_locked(out);
     return true;
 }
 
 void Runtime::hand_over(std::string&& to_main) {
+    const bool stoppable =
+        to_main.rfind("ENC ", 0) == 0 || to_main.rfind("ENCM ", 0) == 0 || to_main.rfind("ENCV ", 0) == 0 ||
+        to_main.rfind("GEN ", 0) == 0 || to_main.rfind("GENI ", 0) == 0 || to_main.rfind("SGEN ", 0) == 0 ||
+        to_main == kRefusedRun;
+    const bool clears_stop = to_main.rfind("BGEN ", 0) == 0;
     while (!basalt::platform::with_host_memory([&] {
         std::lock_guard<std::mutex> lk(in_mu);
-        in_lines.push_back(std::move(to_main));   // (refused, it leaves the line as it was)
+        const uint64_t seq = stoppable ? (in_seq_next_ + 1) : clears_stop ? kClearStopSeq : uint64_t{0};
+        in_seqs.push_back(seq);
+        try {
+            in_lines.push_back(std::move(to_main));   // (refused, it leaves the line as it was)
+        } catch (...) {
+            in_seqs.pop_back();
+            throw;
+        }
+        if (stoppable) ++in_seq_next_;
         in_cv.notify_one();
     })) {
         if (reader_stop_.load()) return;
@@ -361,12 +382,16 @@ int Runtime::init_protocol() {
     gent_seq = 0;
     stop_req.store(false);
     stdin_lost.store(false);   // set once at EOF: the peer is gone, so no request keeps running
+    stop_seq_.store(0);
+    in_seq_next_ = 0;
+    active_cmd_seq_ = 0;
+    in_seqs.clear();
 
     in_eof = false;
     // Places for the lines on their way to the main loop, so that handing one over needs no memory: the queue keeps the
     // places of the lines taken out of it where a block holds one line (MSVC). hand_over waits for one otherwise.
-    for (int i = 0; i < kLinesReady; ++i) in_lines.emplace_back();
-    for (int i = 0; i < kLinesReady; ++i) in_lines.pop_back();
+    for (int i = 0; i < kLinesReady; ++i) { in_lines.emplace_back(); in_seqs.emplace_back(0); }
+    for (int i = 0; i < kLinesReady; ++i) { in_lines.pop_back(); in_seqs.pop_back(); }
     {   // the first word a process takes out of a string stream sets up its locale, which ends the process when refused
         std::istringstream first("0");
         std::string word;
@@ -492,8 +517,11 @@ int Runtime::init_protocol() {
                 if (!refuse(l)) throw std::bad_alloc();
                 continue;
             }
-            if (l == "STOP") { stop_req.store(true); continue; }
-            if (l.rfind("ENC", 0) == 0) stop_req.store(false);   // an older STOP is not this command's, one behind it is
+            if (l == "STOP") {
+                std::lock_guard<std::mutex> lk(in_mu);
+                stop_seq_.store(in_seq_next_, std::memory_order_release);
+                continue;
+            }
             if (l == "TRACE") {   // a flight-recorder dump on request: the recorder's ticket is taken here (its
                 // calls are thread-safe), the one answer line comes from the command thread; a TRACE while one
                 // is outstanding is dropped (the server sends one at a time).  The reader writes nothing.

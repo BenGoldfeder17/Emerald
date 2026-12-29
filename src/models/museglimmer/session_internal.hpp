@@ -100,6 +100,7 @@ struct Shared {
     cudaEvent_t kv_copy_ready[2] = {};
     cudaEvent_t kv_copy_done[2] = {};
     PromptPath prompt;
+    std::atomic<bool> images_lost{false};   // the encoder's room was the prompt path's, and that did not get it back
     std::unique_ptr<Shared> side;
     std::unique_ptr<SplitShared> split;                                  // [split] the later cards' (split_run.hpp)
     std::vector<void*> bufs;
@@ -168,7 +169,7 @@ public:
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
     void images_done() override;
-    bool images_lost() const override { return images_lost_; }
+    bool images_lost() const override { return sh_ && sh_->images_lost.load(std::memory_order_acquire); }
     uint64_t image_weights_held() const override { return m_.encoder().held_bytes(); }
     void image_weights_release() override { m_.encoder().release_weights(); }
     model::Result encode_video(const std::string& path, double fps, int max_frames,
@@ -348,7 +349,6 @@ private:
 
     std::vector<int32_t> hist_;
     bool stale_ = false;
-    bool images_lost_ = false;   // the encoder's room was the prompt path's, and that did not get it back
     // --gpu-wait lazy (core/gpu_wait.hpp): what this session's waits for the GPU have taken, so the host sleeps through
     // most of the next one instead of spinning a core: a decode window's by its rows, a tree window's, the drafter's
     // block (draft_end) and a prompt chunk's. Other modes wait as before.
