@@ -179,6 +179,18 @@ def pack_problems(path: str) -> tuple[list[dict], list[dict]]:
     return _pack_problems(models, counters)
 
 
+def changed_entry_problems(path: str, text: str, old: str) -> list[dict]:
+    """What the packs say against the model entries that `text`, a config that `problems` has nothing against, sets otherwise than
+    `old`: each {"path", "message"}. Reading a pack's meta takes 0.1 s, so an entry that did not change is not looked at."""
+    def entries(t: str) -> list[tuple]:
+        try:
+            return [((m.path, m.argv, m.shared_words, m.own_words), m) for m in load_config_file(path, raising_parser(), [], t).models]
+        except ValueError:
+            return []
+    before = [words for words, _ in entries(old)]
+    return placed([e for words, m in entries(text) if words not in before for e in entry_problems(m.index, m)[0]])
+
+
 def placed(messages: list[str]) -> list[dict]:
     """Each distinct message as {"path", "message"}: the place it starts with, taken off it."""
     out = []

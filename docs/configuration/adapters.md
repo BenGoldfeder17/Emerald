@@ -3,6 +3,7 @@
 An adapter changes how a model answers without a second copy of it: a LoRA adapter, or a control vector. The model's weights are
 read once and stay as they are. Each adapter is a small set of numbers beside them, and it gets a model name of its own.
 Qwen3.8-Flash-Next, Qwen4-35B-A3B, Muse Glimmer 1.5, Mistral 5 Nano and DeepSeek 4.1 take adapters.
+Cascade-3 takes none: with an adapter entry on it, it does not start and says so.
 
 ```json
 {
@@ -44,7 +45,7 @@ A file name, an object, or a list of these. A list is added up into one adapter.
 | `file` | The adapter, relative to the config file: a PEFT folder or its `.safetensors` file (with `adapter_config.json` beside it), or a GGUF |
 | `scale` | How strongly it applies. `1` by default; not `0` |
 | `layers` | `[first, last]`: only these layers. All by default |
-| `mode` | For a control vector, and required unless its file names one: `add` adds it to the residual stream, `project` removes its direction from it. A LoRA takes none |
+| `mode` | For a control vector, and required unless its file names one: `add` adds it to the residual stream, `project` removes its direction from it. A LoRA takes none. For `project` a direction's length times `scale` is how much of it goes: about `1`, at most `8` |
 | `decode-only` | For a control vector only (`false` by default). When `true`, prompts run neutrally on the base model so KV, RAM, and disk caches are shared with the base model, and the vector steers only decode; the neutral prompt state is restored when the reply ends. Refused on weight or embedding LoRAs |
 
 Two strengths of one adapter are two entries.
@@ -84,6 +85,23 @@ engine setting in an adapter entry, a wrong value under `adapter`. The adapter f
 With an adapter entry configured, a request must name its model: a missing or unknown name is a 404, never an answer from the
 wrong one.
 
+On the page, the chat's model menu offers each name while the model is loaded, and the settings editor changes adapter entries like
+the others.
+
+## Tried on the RTX Spark N1X
+
+On 28 December 2026, with small random adapters made for the test (rank 4, about 1 to 100 MB), on Qwen4-35B-A3B, Muse Glimmer 1.5 and
+Mistral 5 Nano, at temperature 0:
+
+- a LoRA on the attention projections, one on most of the projections in the table above, and a `decode-only` control vector with `add`;
+  on Qwen4 also a LoRA as GGUF, one with factors for routed experts, a vector for prompts too, and one with `project`;
+- the model's own name gave the same text as without adapters; each adapter changed the text of some prompts or of all;
+- four requests at once under different names gave each reply word for word as alone;
+- on Qwen4 and Muse, the LoRAs' text was the same with and without drafts; on Qwen4, a LoRA gave the same text from its PEFT folder as
+  from a GGUF.
+
+Not tried: an adapter that somebody trained, one on the token embedding, ranks above 4, pictures with an adapter.
+
 ## Limits
 
 - **Adapters are chosen at the start.** To add or change one, restart the server.
@@ -92,7 +110,8 @@ wrong one.
   hold every expert, that can change a word of the plain model's answers too, as any other cache size does. With `gpu-mode` `split`, each
   card holds a copy, except that the factors for routed experts are only on the card that has their layers.
 - **A request with an adapter is slower than one without.** The adapter adds work to each layer it changes, more with a higher rank. A
-  small one usually costs 5 to 15 percent. Rank 64 on every projection can halve both the reading and the writing speed. With `gpu-mode` `peer`, a
+  small one usually costs 5 to 15 percent; on the N1X, one of rank 4 took Qwen4's writing without drafts from 86 to 54 tok/s.
+  Rank 64 on every projection can halve both the reading and the writing speed. With `gpu-mode` `peer`, a
   single request with an adapter also does not use the fastest path the plain model has when it runs alone.
 - **Plain and adapted requests take turns.** They run at the same time, but not in one batch, so a mix of both is slower than the same
   number of either. Requests with different adapters do share a batch.

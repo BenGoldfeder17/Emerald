@@ -17,7 +17,7 @@ from collections import Counter
 
 from serve.config import (ENGINE_FLAGS, REMOVED_SETTINGS, SERVER_FLAGS, config_name, model_settings, read_config, removed_line,
                           secret_name)
-from serve.config_check import problems, raising_parser
+from serve.config_check import changed_entry_problems, problems, raising_parser
 from serve.config_edit import (BY_HAND, ENGINE_KEYS, ENTRY_KEYS, SERVER_KEYS, ConfigEditor, Conflict, _Block, network_paths_of,
                                network_text, new_network_paths)
 from serve.start_checks import check_start, model_file_problems
@@ -28,7 +28,7 @@ SALT, BOOT = os.urandom(16), os.urandom(4).hex()    # dots and revisions of an e
 # a key and its value: a string, a list or a bare word
 PAIR = re.compile(r'("((?:[^"\\\n]|\\.)*)"\s*:\s*)("(?:[^"\\\n]|\\.)+"|\[[^\]]*\]|[^\s,"\[\]{}/]+)')
 # what the config may hold in each block, for the page to complete
-KEYS = {"server": sorted(SERVER_KEYS), "engine": sorted(ENGINE_KEYS), "entry": sorted(ENTRY_KEYS)}
+KEYS = {"server": sorted(SERVER_KEYS), "engine": sorted(ENGINE_KEYS), "entry": sorted((*ENTRY_KEYS, "base"))}      # base: an adapter entry's, no flag
 # the JSON reader's words, for a person
 SYNTAX = {"Expecting ',' delimiter": "a comma is missing after this", "Expecting ':' delimiter": "a colon is missing after the key",
           "Expecting value": "a value is missing here", "Extra data": "the file already ended before this",
@@ -229,6 +229,8 @@ def unknown(lines: _Lines) -> dict[str, str]:
             name = config_name(key)
             if name in REMOVED_SETTINGS and block != "server":      # the start ignores it: warnings()
                 continue
+            if name == "base" and block.startswith("models["):
+                continue
             if name not in SERVER_FLAGS and name not in ENGINE_FLAGS and not name.replace("-", "").startswith("apikey"):
                 near = difflib.get_close_matches(name, known, 1, 0.6)
                 out[f"{block}.{key}"] = "not a setting" + (f"; did you mean {near[0]}?" if near else "")
@@ -333,13 +335,18 @@ class ConfigText:
                           key=lambda p: p["line"])
         found = [(p["path"], p["message"]) for p in problems(self.editor.path, self.editor.engine_bin, text)]
         strange = unknown(lines) if lines else {}
-        found = [(p, m) for p, m in found if p not in strange]
+        wrong = {f"--{config_name(p.partition('.')[2])} is not an engine flag" for p in strange}      # the same key, in the engine's words
+        found = [(p, m) for p, m in found if p not in strange and m not in wrong]
         if not found and not strange:
             try:
                 settings = model_settings(raising_parser(), self.editor.cli, text=text)
                 check_start(settings)
-                for i, one in enumerate(settings):
-                    found += [(f"models[{i}].model", m.partition(": ")[2].partition(' (the "model"')[0]) for m in model_file_problems([one])]
+                for one in settings:
+                    found += [(None, m) if m.startswith("adapter of ") else
+                              (f"models[{one[0].entry_index}].model", m.partition(": ")[2].partition(' (the "model"')[0])
+                              for m in model_file_problems([one])]
+                if not found and not settings[0][0].mock_engine:
+                    found = [(p["path"], p["message"]) for p in changed_entry_problems(self.editor.path, text, old)]
             except ValueError as e:
                 found.append((None, str(e)))
         out = [{"line": lines.find(p, m) if lines else 0, "message": f"{p.rpartition('.')[2]}: {m}" if p and "." in p else m}

@@ -562,10 +562,12 @@ class ConfigEditor:
         return new, proposal
 
     def _check_model(self, at: int, text: str, changes: dict) -> None:
-        """A flag its model does not have stops an entry's start: ask the engine, which reads the file's header only."""
+        """A flag its model does not have stops an entry's start: ask the engine, which reads the file's header only. An
+        adapter entry's model is its base's."""
         if not self.engine_bin:
             return
-        path = model_settings(raising_parser(), self.cli, text=text)[at][0].model
+        path = next(a.model for a, *_ in model_settings(raising_parser(), self.cli, text=text)
+                    if at in (a.entry_index, *(e.index for e, _ in a.adapters)))
         for key, value in changes.items():
             if key not in SERVER_FLAGS and value is not None:
                 words = engine_words(key, value)

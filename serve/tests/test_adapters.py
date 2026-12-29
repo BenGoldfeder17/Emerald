@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -15,6 +16,10 @@ from serve import adapters  # noqa: E402
 from serve.adapted import AdaptedService  # noqa: E402
 from serve.config import bench_args, build_parser, load_config_file, model_settings, start_items  # noqa: E402
 from serve.config_check import problems  # noqa: E402
+from serve.config_edit import ConfigEditor  # noqa: E402
+from serve.config_text import ConfigText  # noqa: E402
+from serve.engine.modelfile import ModelFile  # noqa: E402,F401 - puts tools/ on the path
+from model_file import ModelWriter  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
@@ -97,6 +102,65 @@ class Config(Files):
             bench_args(path, "engine")
         with mock.patch("serve.config.engine_flags_of", return_value={"--adapter"}):
             self.assertEqual(bench_args(path, "engine")[-2:], ["--adapter", f"{self.here}{os.sep}always"])
+
+
+class Page(Files):
+    """A config with an adapter entry, changed on the page: as text, and by the assistant's proposals."""
+    def setUp(self):
+        super().setUp()
+        (self.here / "a").touch()
+        for name, arch in (("q.basalt", "qwen4exp"), ("m.basalt", "nemotronh")):
+            w = ModelWriter(str(self.here / name))
+            w.add_bytes("meta", json.dumps({"name": arch, "gguf_kv": {"general.architecture": arch}}).encode())
+            w.close()
+        self.path = self.file({"alias": "tone", "base": "Qwen4", "adapter": "a"}, BASE, {"alias": "other", "model": "m.basalt"}, server={"port": 8080})
+        self.editor = ConfigEditor(self.path, ["--config", self.path, "--engine-bin", "basalt"], "basalt")
+
+    def test_the_text_can_be_changed_and_saved(self):
+        tab = ConfigText(self.editor)
+        text, revision = (tab.read(None, True)[k] for k in ("text", "revision"))
+        with mock.patch("serve.config_check.engine_flags_of", return_value=None):
+            for old, new, said in (("8080", "8081", []), ('"adapter": "a"', '"adapter": {"file": "a", "scale": 0.5}', []),
+                                   ('"base": "Qwen4"', '"base": "Qwen"', ['base: no model entry has the alias "Qwen" (there is "Qwen4", "other")']),
+                                   ('"base": "Qwen4"', '"bas": "Qwen4"', ['adapter: needs "model" beside it, or "base": the alias of the model entry it adapts', "bas: not a setting"]),
+                                   ('"port": 8080', '"port": 8080, "base": "Qwen4"', ["base: not a setting"])):
+                self.assertIn(old, text)
+                got = [p["message"] for p in tab.check(text.replace(old, new), True)["problems"]]
+                self.assertEqual([m.partition("; did")[0] for m in got], said, new)
+            tab.save(text.replace("8080", "8081"), revision)
+        self.assertIn("8081", Path(self.path).read_text(encoding="utf-8"))
+        self.assertIn("base", tab.read(None, True)["keys"]["entry"])
+
+    def test_what_the_model_does_not_take_is_said_before_the_start(self):
+        tab = ConfigText(self.editor)
+        text = tab.read(None, True)["text"]
+        base, other = '"model": "q.basalt"', '"model": "m.basalt"'
+
+        def said(old, new):
+            self.assertIn(old, text)
+            return [p["message"] for p in tab.check(text.replace(old, new), True)["problems"]]
+        with mock.patch("serve.config_check.engine_flags_of", return_value={"--kv", "--adapter"}):
+            self.assertRegex(said(base, base + ', "kv": "int9"')[0], "^kv: 'int9' is not a KV format of qwen4exp")
+            self.assertRegex(said('"base": "Qwen4"', '"base": "other"')[0], r"nemotronh \(nemotronh\) does not take this setting")
+            self.assertEqual(said(base, base + ', "kv": "int8"'), [])
+            # a misspelt key once, in the page's words and not in the engine's too
+            self.assertEqual(said(base, base + ', "max-contxt": 8192'), ["max-contxt: not a setting; did you mean max-context?"])
+            self.assertEqual(said('"adapter": "a"', '"adapter": "gone"'), [f"adapter of 'tone': file not found: {self.here / 'gone'}"])
+            # what was wrong before stops no edit of another entry
+            Path(self.path).write_text(text.replace(other, other + ', "kv": "int9"'), encoding="utf-8")
+            text = tab.read(None, True)["text"]
+            self.assertEqual(said(base, base + ', "kv": "int8"'), [])
+            self.assertEqual(said("8080", "8081"), [])
+
+    def test_a_proposal_asks_the_base_entrys_model(self):
+        with mock.patch("serve.config_edit.flag_refused", return_value=False) as ask, \
+                mock.patch("serve.config_check.engine_flags_of", return_value=None):
+            self.assertEqual(self.editor.propose("tone", {"temperature": 0.2}, True)["target"], "models[0]")
+            self.assertFalse(ask.called)
+            self.editor.propose("tone", {"adapter": "m.basalt"}, True)
+            self.assertEqual(Path(ask.call_args[0][1]).name, "q.basalt")
+            self.editor.propose("other", {"spec": 6}, True)
+            self.assertEqual(Path(ask.call_args[0][1]).name, "m.basalt")
 
 
 class Requests(unittest.TestCase):
