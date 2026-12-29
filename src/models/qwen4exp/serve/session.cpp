@@ -733,7 +733,7 @@ size_t Session::running_bytes() const { return e_.running_bytes(b_); }
 Result Session::running_state(int64_t pos, bool save, basalt::core::RunningState& s) {
     if (!save) clear_drawn();
     std::string err;
-    if (!e_.slot_running_state(b_, pos, save, s, err)) return {Status::Error, err};
+    if (bool unbacked = false; !e_.slot_running_state(b_, pos, save, s, err, unbacked)) return {unbacked ? Status::Refused : Status::Error, err};
     return {};
 }
 

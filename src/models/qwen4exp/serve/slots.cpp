@@ -607,7 +607,8 @@ void Engine::running_head(int b, int64_t pos, const int32_t* ple_prev, std::vect
 }
 
 // the head holds the PLE hash's last two tokens; the regions: the main card's part, then each later stage's on its card
-bool Engine::slot_running_state(int b, int64_t pos, bool save, basalt::core::RunningState& s, std::string& e) {
+bool Engine::slot_running_state(int b, int64_t pos, bool save, basalt::core::RunningState& s, std::string& e, bool& unbacked) {
+    unbacked = false;
     solo_leave(e);
     if (!slot_kv_usable_all(b, e)) return false;
     if (!save && kv_floor > 0) {
@@ -616,6 +617,7 @@ bool Engine::slot_running_state(int b, int64_t pos, bool save, basalt::core::Run
             const int64_t have = basalt::core::session_kv_cells(stage_state(k, b));
             if (have >= 0 && have < need) {
                 e = "running state: slot " + std::to_string(b) + " is not backed through position " + std::to_string(pos);
+                unbacked = true;
                 return false;
             }
         }

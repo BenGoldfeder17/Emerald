@@ -790,7 +790,8 @@ private:
     int64_t kv_spare_bytes(const KvSide& sd, int64_t floor_slots = -1);
     int slot_kv_fits_after(int b, int64_t positions, int freed_b);
     size_t running_bytes(int b);
-    bool slot_running_state(int b, int64_t pos, bool save, basalt::core::RunningState& s, std::string& e);
+    /// `unbacked`: false because a restore at `pos` lies past the cells the slot has, which a shorter one may not.
+    bool slot_running_state(int b, int64_t pos, bool save, basalt::core::RunningState& s, std::string& e, bool& unbacked);
     void running_head(int b, int64_t pos, const int32_t* ple_prev, std::vector<uint8_t>& head) const;
     // the states a read keeps on its way for the tail checkpoints (kept.cpp)
     void kept_plan(int b, const basalt::model::PrefillRequest& r);
