@@ -23,6 +23,7 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from serve.api.documents import expand_documents, has_document
 from serve.earlier_turns import LATE, REFUSED, refusal_of, settle_documents
 from serve.output_parser import CodeTracker, JsonPrefix, OutputParser, ends_in_a_quote  # noqa: F401
+from serve.result_names import name_results
 from serve.tool_calls import (CALL_END, CALL_START, FUNC_END, FUNC_START, PARAM_END, PARAM_START,  # noqa: F401
                               THINK_END, THINK_QUOTE_WINDOW, Event, ToolCall, _APOSTROPHE, _DQUOTE, _QUOTE_OPENERS,
                               _QUOTED_OPEN, _closes_again, _decode_param, _deref, _full_close_end, _hold_prefixes,
@@ -722,7 +723,8 @@ def _tool_list(value, wrapper: str | None) -> list[dict]:
 
 
 def _order_chat_tool_results(messages: list[dict]) -> None:
-    """Restore a complete, unambiguous run of tool results to its assistant's call order."""
+    """Restore an unambiguous run of tool results to its assistant's call order, also when a call has no result, name the
+    results whose place says another call (name_results), then drop the private keys."""
     i = 0
     while i < len(messages):
         if messages[i]["role"] != "tool":
@@ -734,13 +736,15 @@ def _order_chat_tool_results(messages: list[dict]) -> None:
         prev = messages[i - 1] if i else {}
         calls = [c.get("_call_id") for c in prev.get("tool_calls") or []] if prev.get("role") == "assistant" else []
         results = [m.get("_call_id") for m in messages[i:j]]
-        if len(calls) == len(results) and all(isinstance(cid, str) and cid for cid in calls + results):
-            if len(set(calls)) == len(calls) and len(set(results)) == len(results) and set(calls) == set(results):
+        if all(isinstance(cid, str) and cid for cid in calls + results):
+            if len(set(calls)) == len(calls) and len(set(results)) == len(results) and set(results) <= set(calls):
                 rank = {cid: n for n, cid in enumerate(calls)}
                 messages[i:j] = sorted(messages[i:j], key=lambda m: rank[m["_call_id"]])
         i = j
+    name_results(messages)
     for message in messages:
         message.pop("_call_id", None)
+        message.pop("_name", None)
         for call in message.get("tool_calls") or []:
             call.pop("_call_id", None)
 
@@ -771,7 +775,7 @@ def openai_to_messages(req: dict, late_system: bool = False) -> tuple[list[dict]
             role = "system"
         out = {"role": role, "content": _parts_of(m.get("content"), role)}
         if role == "tool":
-            out["_call_id"] = m.get("tool_call_id")
+            out["_call_id"], out["_name"] = m.get("tool_call_id"), m.get("name")
         rc = m.get("reasoning_content")
         if rc is None and isinstance(m.get("reasoning"), str):      # the newer name; any other value of it is no thinking
             rc = m["reasoning"]

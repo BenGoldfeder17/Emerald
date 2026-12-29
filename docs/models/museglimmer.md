@@ -255,7 +255,10 @@ whose schema asks for no argument is then read as a call with `{}`, unless the t
 the same tool. The text of a call that ended
 behind its header is the reply when the model wrote no answer and no other call; a streamed reply brings it at its end.
 With tools offered every message names its recipient, as in training: the model may leave it out, and then tends to make
-up a tool's result in place of the call. The schema of a
+up a tool's result in place of the call. The template writes a tool's name on each result: the one of the call with the
+same id, also when other calls of the turn have no result, a message stands between two results or a result comes a round
+late. When no call has the id, it is the `name` sent with the tool message (Chat Completions), else the call that is left
+over, else `tool`. The schema of a
 `json_schema` response format is stated in the system message, as the template
 writes it. Reasoning effort `low`, `medium`, `high` and `xhigh` (8, 32, 256 and 512 in the template); `max`
 is `xhigh`, `none` and `minimal` turn the thinking off ([below](#presets-for-the-rtx-spark-n1x-emerald)), and a number picks the nearest.

@@ -542,8 +542,9 @@ def video_text(times: list[float], rows: int) -> str:
 
 class _Renderer:
     """The pack's template, with the template's own `bos_token`, transformers' `strftime_now` (the template writes the day's
-    date with it unless the render names `current_date`), each tool result named after its call (the server
-    orders a turn's results by their calls and drops the ids, so the n-th result of a run answers the turn's n-th call),
+    date with it unless the render names `current_date`), each tool result named after its call (the server orders a
+    turn's results by their calls, names those whose place says another call and drops the ids: the n-th result of a run without
+    a name answers the turn's n-th call),
     and each call's arguments as an object (the template has no JSON parser)."""
 
     def __init__(self, source: str):

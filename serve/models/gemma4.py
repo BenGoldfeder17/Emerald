@@ -468,7 +468,7 @@ class _Renderer:
     """The model's template, with three things done for it.
     Each tool result is tied to its call: the template names a result after the call whose id it carries, and the server
     drops the ids after ordering a turn's results by their calls, so the n-th result of a run gets the id of the turn's
-    n-th call (a call with no id gets one made up).
+    n-th call (a call with no id gets one made up), but for a result that brings its tool's name.
     The server hands the template each tool as its bare function object; this template reads the OpenAI wrapper around
     it, `{"type": "function", "function": {...}}`.
     Every image the template writes as `<|image|>` becomes the block the model reads, `<|image>` ... `<image|>`, which
@@ -482,7 +482,7 @@ class _Renderer:
         out, calls, n = [], [], 0
         for m in messages:
             if m.get("role") == "tool":
-                if not m.get("tool_call_id") and n < len(calls):
+                if not m.get("tool_call_id") and not m.get("name") and n < len(calls):
                     m = dict(m, tool_call_id=calls[n]["id"])
                 n += 1
             elif m.get("role") == "assistant" and m.get("tool_calls"):
