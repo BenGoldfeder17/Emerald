@@ -50,13 +50,16 @@ namespace basalt::core {
 
 
 inline void bind_batch_drawn_row(kernels::SamplerParams& sp, int t, int j, int n, const int32_t* tokens) {
-    if (sp.n_drawn > 0 && j < sp.n_drawn && j + 1 < n && sp.q_ids && sp.q_p && sp.q_n > 0) {
+    const bool refused = sp.refused_draft >= 0 && j == sp.n_drawn - 1;   // its draft is not the segment's next token
+    if (sp.n_drawn > 0 && j < sp.n_drawn && (refused || j + 1 < n) && sp.q_ids && sp.q_p && sp.q_n > 0) {
         sp.n_drawn = 1;
+        if (!refused) sp.refused_draft = -1;
         sp.drafts = tokens + t + 1;
         sp.q_ids += (size_t) j * sp.q_n;
         sp.q_p += (size_t) j * sp.q_n;
     } else {
         sp.n_drawn = sp.q_n = 0;
+        sp.refused_draft = -1;
         sp.drafts = sp.q_ids = nullptr;
         sp.q_p = nullptr;
     }

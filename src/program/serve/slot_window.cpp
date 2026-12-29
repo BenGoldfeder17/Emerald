@@ -58,7 +58,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     w.n_neural = 0;
     w.match = 0;
     w.copied_kept = 0;
-    int drawn_lead = 0;
+    const bool drawn = sp.draw_drafts && !sp.greedy && sp.temperature > 0.0f && s.draws_drafts();   // the drafter drew its drafts
+    int judged = drawn && !is_tree ? sl.n_dr_own : 0;   // the drafter's draws a row of the window keeps by their proposal
     // copied drafts (copied_drafts.hpp), as in the solo loop; a lone slot's sure ones may take the window from the drafter's
     const int available = (int) std::min<int64_t>(room, sl.max_new - sl.produced);   // no copy past the reply's end
     if (sl.sfx && most >= 2 && available >= 2) {
@@ -74,7 +75,6 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         const int rows = std::min(extra > copy && extra <= available ? extra : copy, basalt::spec::DraftPolicy::kMaxT);   // a series': a full one may borrow idle rows
         if ((size_t) rows > sl.sbuf.size()) sl.sbuf.resize((size_t) rows);
         // (of drawn drafts the drafter's own alone: whether a lookup went on behind them hangs on what was drawn)
-        const bool drawn = sp.draw_drafts && !greedy && s.draws_drafts();
         const int n_dr = drawn ? std::min(sl.n_dr, sl.n_dr_own) : sl.n_dr;
         basalt::spec::CopyChoice choice({sl.dr, sl.dprob, n_dr, is_tree, drawn, lone_round});
         const int series_most = series_room(s, rows, sl.lookup_trust);
@@ -99,7 +99,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
             w.T = c.pick.t > copy ? c.pick.t : s.window_rows_fit(c.pick.t);
             w.from_sfx = true;
             w.source = c.drafts.source();
-            drawn_lead = choice.lead(c.drafts);
+            judged = choice.lead(c.drafts);
         }
     }
     int T = w.T;
@@ -108,6 +108,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     w.win[0] = sl.x;
     std::copy_n(w.from_sfx ? sl.sbuf.data() : sl.dr, T - 1, w.win.begin() + 1);
     bool grammar_added = false;
+    int fed = T - 1;   // the drafts of its source the window feeds
+    bool cut = false;
     w.n_neural = w.from_sfx ? 0 : (T - 1);
     if (sl.guard != nullptr && sl.guard->on() && most >= 2 && !(is_tree && !w.from_sfx)) {
         const int n_in = T - 1;
@@ -127,6 +129,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
             T = w.T = gr.n + 1;
             w.from_grammar = true;
             grammar_added = gr.added;
+            cut = gr.pruned;
+            fed = gr.kept;
             (w.from_sfx ? w.copied_kept : w.n_neural) = gr.kept;
         }
     }
@@ -144,7 +148,9 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     if (T > 1 && !w.from_sfx && !w.from_grammar) w.d.tree_accepted = &w.tree_acc;
     w.d.sampling = &sp;
     w.d.drawn_drafts = !w.from_sfx && !grammar_added && T > 1;
-    w.d.drawn_lead = drawn_lead;
+    const basalt::spec::WindowDraws draws = basalt::spec::window_draws(sl.dr, judged, fed, cut);
+    w.d.drawn_lead = draws.lead;
+    w.d.refused_draft = draws.refused;
     if (sl.pen_n > 0) {
         w.history.resize((size_t) T * sl.pen_n);
         basalt::kernels::penalty_rows(sl.ids.data(), (int64_t) sl.ids.size(), w.win.data(), T, sl.pen_n, w.history.data());

@@ -205,8 +205,10 @@ DraftPolicy::Pick DraftPolicy::lookup_over(int t, double base, int lookup_k, dou
 // One-window hysteresis on a timed three-draft chain. Tiny rate differences are below the noise of
 // recent measurements, so prefer the last measured width within 1.5%. Apply the same factor to the
 // early-stop bound, but keep lookup comparisons and reported timing estimates unbiased.
-double DraftPolicy::neural_rate(int t, double expected) const {
-    const double rate = expected / cost_ms(t);
+double DraftPolicy::neural_rate(int t, double expected) const { return neural_rate(t, expected, cost_ms(t)); }
+
+double DraftPolicy::neural_rate(int t, double expected, double cost) const {
+    const double rate = expected / cost;
     return stabilize_width_ && t <= 4 && round_ >= 8 && seen_[t] == round_ ? rate * 1.015 : rate;
 }
 
@@ -228,6 +230,32 @@ int DraftPolicy::window(const float* chance, int n) const {
         if (joint >= kProbeChance) ++best_t;
     }
     return best_t;
+}
+
+// window() for the chances known at each draft, until one is left out
+int DraftPolicy::window_drawn(const float* chance, int n) const {
+    const int most = std::clamp(n + 1, 1, max_t_);
+    std::array<double, kMaxT + 1> cost{};
+    for (int t = 1; t <= most; ++t) cost[(size_t) t] = cost_ms(t);
+    double known = 1.0, joint = 1.0;   // the tokens of a window that ends at draft j, the chance that it is reached
+    double before = neural_rate(1, 1.0, cost[1]);   // the best window that leaves draft j out
+    int best_t = 1;
+    for (int j = 0; j + 1 < most; ++j) {
+        const double q = chance_rate(chance[j]);
+        double e = known, all = joint;
+        bool in = false;
+        for (int t = j + 2; t <= most && !in; ++t) {
+            e += all *= q;
+            in = neural_rate(t, e, cost[(size_t) t]) > before;
+        }
+        joint *= q;
+        // (as in window(): a size whose cost is only guessed is tried when its drafts are likely accepted)
+        if (!in && !(best_t == j + 1 && unmeasured(j + 2) && joint >= kProbeChance)) return j + 1;
+        known += joint;
+        const double r = neural_rate(j + 2, known, cost[(size_t) j + 2]);
+        if (r > before) { before = r; best_t = j + 2; }
+    }
+    return most;
 }
 
 // window()'s choice with draft j's chance known and the later ones at best_rate(): the windows without draft j are

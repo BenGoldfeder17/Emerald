@@ -130,6 +130,64 @@ std::vector<double> shares(Rows& r, const Case& c, bool own) {
     return n;
 }
 
+// A row judged on a draft given by value (SamplerParams::refused_draft) picks what it picks with that draft in the array.
+int by_value() {
+    int bad = 0;
+    constexpr int rows = 11, vocab = 300, Q = 4;   // (more rows than the wide path takes in one pass)
+    const Path at{"", 0, rows, vocab, 0, 0.0f};
+    Rows r(at, {0.4, 0.3, 0.2, 0.1});
+    std::vector<int> ids, drafts((size_t) rows), broken((size_t) rows);
+    std::vector<float> q;
+    for (int t = 0; t < rows; ++t) {
+        for (const int v : {0, 1, 2, 3}) ids.push_back(v);
+        for (const float v : {0.1f, 0.3f, 0.5f, 0.1f}) q.push_back(v);
+        drafts[(size_t) t] = t % 2 == 0 ? 2 : 1;   // (each less likely than the drafter thinks, or as likely)
+    }
+    int *d_ids = nullptr, *d_drafts = nullptr;
+    float* d_q = nullptr;
+    check(cudaMalloc(&d_ids, ids.size() * sizeof(int)), "ids");
+    check(cudaMalloc(&d_drafts, drafts.size() * sizeof(int)), "drafts");
+    check(cudaMalloc(&d_q, q.size() * sizeof(float)), "q");
+    check(cudaMemcpy(d_ids, ids.data(), ids.size() * sizeof(int), cudaMemcpyHostToDevice), "ids upload");
+    check(cudaMemcpy(d_q, q.data(), q.size() * sizeof(float), cudaMemcpyHostToDevice), "q upload");
+    for (const int n_drawn : {1, rows}) for (const int split : {0, 1, 2, 3}) {
+        broken = drafts;
+        broken[(size_t) n_drawn - 1] = 299;
+        int differ = 0, changed = 0;
+        for (int c = 0; c < 200; ++c) {
+            SamplerParams p;
+            p.top_k = split == 3 ? 0 : 20;
+            p.top_p = 1.0f;
+            p.seed = 7;
+            p.counter = (uint64_t) c * rows;
+            p.q_ids = d_ids;
+            p.q_p = d_q;
+            p.q_n = Q;
+            p.drafts = d_drafts;
+            p.n_drawn = n_drawn;
+            std::vector<int> got[3];
+            for (int k = 0; k < 3; ++k) {   // the array whole; its last entry wrong but given by value; its last entry wrong
+                const std::vector<int>& d = k == 0 ? drafts : broken;
+                check(cudaMemcpy(d_drafts, d.data(), d.size() * sizeof(int), cudaMemcpyHostToDevice), "drafts upload");
+                p.refused_draft = k == 1 ? drafts[(size_t) n_drawn - 1] : -1;
+                basalt::kernels::sample_tokens_split(split, r.logits, rows, vocab, nullptr, 0, p, r.d_out, nullptr, 0, nullptr, nullptr);
+                check(cudaMemcpy(r.out.data(), r.d_out, r.out.size() * sizeof(int), cudaMemcpyDeviceToHost), "out read");
+                got[k] = r.out;
+            }
+            differ += got[0] != got[1];
+            changed += got[0] != got[2];
+        }
+        const bool ok = differ == 0 && changed > 0;
+        std::printf("  a draft by value, split %d, %2d rows judged: %d of 200 windows differ (%d without it)%s\n", split, n_drawn,
+                    differ, changed, ok ? "" : "  *** WRONG ***");
+        bad += !ok;
+    }
+    cudaFree(d_ids);
+    cudaFree(d_drafts);
+    cudaFree(d_q);
+    return bad;
+}
+
 }  // namespace
 
 int redraw_parity() {
@@ -164,7 +222,7 @@ int redraw_parity() {
                     ok ? "" : "  *** WRONG ***");
         bad += !ok;
     }
-    return bad;
+    return bad + by_value();
 }
 
 }  // namespace sampler_parity_test

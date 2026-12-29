@@ -170,24 +170,21 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
     basalt::kernels::SamplerParams sp = slot.sampling(r);
     solo_sp_ = sp;
     sp.n_drawn = 0;
+    sp.refused_draft = -1;
     sp.drafts = nullptr;
     sp.q_ids = nullptr;
     sp.q_p = nullptr;
     sp.q_n = 0;
     const float draw_scale = (float) basalt::core::exp_flag("df2_draw_temp", 0.4);
-    const int lead = drawn_rows(r, drawn_n);
-    if (df_on && draw_scale > 0.0f && sp.draw_drafts && !sp.greedy && sp.temperature > 0.0f && lead > 0 &&
+    const basalt::spec::DrawnRows drawn = drawn_rows(r, solo_draft_, drawn_n);
+    if (df_on && draw_scale > 0.0f && sp.draw_drafts && !sp.greedy && sp.temperature > 0.0f && drawn.n > 0 &&
         solo_drawn_slot_ == owner && solo_drawn_pos_ == r.pos && solo_drawn_anchor_ == r.tokens[0]) {
-        bool match = true;
-        for (int j = 0; j < lead; ++j)
-            if (r.tokens[j + 1] != solo_draft_[j]) { match = false; break; }
-        if (match) {
-            sp.n_drawn = lead;
-            sp.drafts = dflash2.solo_ids_dev();
-            sp.q_ids = dflash2.solo_q_ids_dev();
-            sp.q_p = dflash2.solo_q_p_dev();
-            sp.q_n = dflash2.config().top_k;
-        }
+        sp.n_drawn = drawn.n;
+        sp.refused_draft = drawn.refused;
+        sp.drafts = dflash2.solo_ids_dev();
+        sp.q_ids = dflash2.solo_q_ids_dev();
+        sp.q_p = dflash2.solo_q_p_dev();
+        sp.q_n = dflash2.config().top_k;
     }
     ver.set_sampling(sp);
     // a list longer than the top_k kernels keep is sampled through sorted rows: their buffers before the window

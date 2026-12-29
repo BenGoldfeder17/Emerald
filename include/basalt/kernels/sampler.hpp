@@ -91,6 +91,8 @@ struct SamplerParams {
     const float* q_p = nullptr;
     int q_n = 0;
     int n_drawn = 0;
+    int32_t refused_draft = -1;  // the draft of row n_drawn - 1 by value, in place of drafts[n_drawn - 1]: a grammar refused it, so the
+                                 // window does not feed it, but the row is still judged on it (DecodeRequest::refused_draft)
 };
 
 // Rows of different requests can go in one wide-path call (`row_seeds`, `row_counters`) when each is a plain sampled row and

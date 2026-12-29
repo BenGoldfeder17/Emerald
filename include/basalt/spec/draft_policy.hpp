@@ -80,6 +80,10 @@ public:
 
     /// A drafter with stated chances: the window (1 + up to `n` drafts) with the most expected tokens per ms.
     int window(const float* chance, int n) const;
+    /// The same where the drafter drew its drafts (speculative sampling). A chance is stated before its own draft is drawn, but
+    /// those behind it hang on that draw, so window() keeps a draft or leaves it out by what it is, and the reply leans. Here
+    /// draft j is in when the best window holds it as far as chances 0..j tell, the later ones taken to be like the last known.
+    int window_drawn(const float* chance, int n) const;
     /// Whether window(chance, n) can hold draft `j` (from 0) when only the chances of drafts 0..j are known: the later
     /// ones are taken at the best rate a stated chance can have. False means every window of those drafts leaves draft j
     /// out, so a drafter that makes its drafts in turn can stop before it.
@@ -119,6 +123,7 @@ private:
     static int bucket(int match);
     static int chance_bin(float chance);
     double neural_rate(int t, double expected) const;  // rank near-tied neural widths with the last measured size
+    double neural_rate(int t, double expected, double cost) const;   // ... at cost_ms(t), known
     double best_rate() const;              // the highest q any stated chance gets
     bool unmeasured(int t) const;          // a size measured too few times, or too long ago, to trust its cost
     bool recent(int t) const;              // measured within the last rounds

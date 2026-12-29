@@ -179,6 +179,7 @@ bool Verifier::resample_row(int t, int attempt, int64_t pos0, const uint32_t* al
     sp.allow_mask = allow_mask != nullptr ? row_mask_device_ : nullptr;
     sp.redraw = attempt;
     sp.n_drawn = 0;
+    sp.refused_draft = -1;
     sp.drafts = nullptr;
     if (bias != nullptr) sp.logit_bias = row_bias_device_;
     basalt::kernels::sample_tokens(head_logits_ + (size_t) t * (size_t) n_vocab_, 1, (int) n_vocab_, hist, hist_n, sp,

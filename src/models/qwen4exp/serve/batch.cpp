@@ -252,23 +252,20 @@ bool Engine::slot_windows_s0(Session* const* ss, const basalt::model::DecodeRequ
             basalt::kernels::SamplerParams sp = s.sampling(r);
             s.last_sp_ = sp;
             sp.n_drawn = 0;
+            sp.refused_draft = -1;
             sp.drafts = nullptr;
             sp.q_ids = nullptr;
             sp.q_p = nullptr;
             sp.q_n = 0;
             const float draw_scale = (float) basalt::core::exp_flag("df2_draw_temp", 0.4);
-            const int lead = drawn_rows(r, std::min(drawn[i].n, s.n_dr_));
-            if (df_on && draw_scale > 0.0f && sp.draw_drafts && !sp.greedy && sp.temperature > 0.0f && lead > 0 && drawn[i].valid && (!pipe_batch_on || drawn[i].bank == (c & 1)) &&
+            const basalt::spec::DrawnRows rows = drawn_rows(r, s.dr_, std::min(drawn[i].n, s.n_dr_));
+            if (df_on && draw_scale > 0.0f && sp.draw_drafts && !sp.greedy && sp.temperature > 0.0f && rows.n > 0 && drawn[i].valid && (!pipe_batch_on || drawn[i].bank == (c & 1)) &&
                 drawn[i].pos == r.pos && drawn[i].anchor == r.tokens[0]) {
-                bool match = true;
-                for (int j = 0; j < lead; ++j)
-                    if (r.tokens[j + 1] != s.dr_[j]) { match = false; break; }
-                if (match) {
-                    sp.n_drawn = lead;
-                    sp.q_ids = dflash2.slot_q_ids_dev(s.b_, drawn[i].bank);
-                    sp.q_p = dflash2.slot_q_p_dev(s.b_, drawn[i].bank);
-                    sp.q_n = dflash2.config().top_k;
-                }
+                sp.n_drawn = rows.n;
+                sp.refused_draft = rows.refused;
+                sp.q_ids = dflash2.slot_q_ids_dev(s.b_, drawn[i].bank);
+                sp.q_p = dflash2.slot_q_p_dev(s.b_, drawn[i].bank);
+                sp.q_n = dflash2.config().top_k;
             }
             ch.v0->set_slot_sampling(s.b_, sp);
             if (g.adapters != nullptr) ch.v0->set_slot_adapter(s.b_, adapter_of(s.b_));

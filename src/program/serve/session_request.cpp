@@ -38,7 +38,10 @@ void SessionRequest::decode_stats_begin() {
 int SessionRequest::draft_window() {
     if (n_draft_ > 0 && conf_[0] > 1.5f)
         return (int) std::max<int64_t>(1, std::min<int64_t>(n_draft_ + 1, most_rows()));
-    const int T = rt_.policy->window(conf_.data(), n_draft_);
+    int T;
+    if (!draws()) T = rt_.policy->window(conf_.data(), n_draft_);
+    else if ((T = rt_.policy->window_drawn(conf_.data(), n_own_)) == n_own_ + 1)   // (behind the draws a lookup's rows, which are plain draws)
+        T = std::max(T, rt_.policy->window(conf_.data(), n_draft_));
     // (a row count the session holds a graph for: the drafts past it wait for the next window)
     return rt_.session().window_rows_fit((int) std::max<int64_t>(1, std::min<int64_t>(T, most_rows())));
 }
@@ -54,7 +57,7 @@ int64_t SessionRequest::most_rows() const {
 // expects more tokens per ms from it
 void SessionRequest::lookup_window(int& T, bool& from_sfx, int& sfx_match) {
     copied_ = 1;
-    copied_kept_ = drawn_lead_ = 0;
+    copied_kept_ = copy_lead_ = 0;
     if (!rt_.sfx || first_window || (ppl != nullptr && req_ppl_force == 0)) return;
     const int64_t room = most_rows();
     const int neural = (int) std::min<int64_t>(max_window(), room);
@@ -67,7 +70,7 @@ void SessionRequest::lookup_window(int& T, bool& from_sfx, int& sfx_match) {
                                                           req_sp.greedy, ppl != nullptr || (gguard && gguard->on()))});
     if (most < 2) return;
     const bool is_tree = n_draft_ > 0 && conf_[0] > 1.5f;
-    const bool drawn = req_sp.draw_drafts && !req_sp.greedy && req_sp.temperature > 0.0f && rt_.session().draws_drafts();
+    const bool drawn = draws();
     const int n_dr = drawn ? std::min(n_draft_, n_own_) : n_draft_;   // (whether a lookup went on behind drawn drafts hangs on what was drawn)
     basalt::spec::CopyChoice choice({drafts_.data(), conf_.data(), n_dr, is_tree, drawn, true});
     const int series_most = runtime_.series_room(rt_.session(), most, lookup_trust_);
@@ -89,7 +92,7 @@ void SessionRequest::lookup_window(int& T, bool& from_sfx, int& sfx_match) {
         T = rt_.session().window_rows_fit(c.pick.t);
         from_sfx = true;
         copied_ = c.drafts.source();
-        drawn_lead_ = choice.lead(c.drafts);
+        copy_lead_ = choice.lead(c.drafts);
     }
 }
 
@@ -97,6 +100,12 @@ void SessionRequest::fill_drafts(int T, bool from_sfx) {
     for (int i = 1; i < T; ++i) window[(size_t) i] = from_sfx ? sbuf_[(size_t) i - 1] : drafts_[(size_t) i - 1];
     own_drafts_ = !from_sfx;
     grammar_mutated_ = false;
+    judge_drafts(from_sfx, T - 1, false);
+}
+
+// which of the drafter's draws the window's rows are judged on, `fed` of its source's drafts in it (basalt/spec/drawn_rows.hpp)
+void SessionRequest::judge_drafts(bool from_sfx, int fed, bool cut) {
+    judged_ = basalt::spec::window_draws(drafts_.data(), from_sfx ? copy_lead_ : draws() && !is_tree_draft() ? n_own_ : 0, fed, cut);
 }
 
 int SessionRequest::grammar_extend_limit(int n_in, bool from_sfx, int sfx_match) const {
@@ -109,8 +118,9 @@ int SessionRequest::grammar_extend_limit(int n_in, bool from_sfx, int sfx_match)
     return lim;
 }
 
-void SessionRequest::note_grammar_draft(bool pruned, bool added, int copied_kept) {
-    copied_kept_ = copied_kept;
+void SessionRequest::note_grammar_draft(bool pruned, bool added, int kept, bool from_sfx) {
+    copied_kept_ = from_sfx ? kept : 0;
+    judge_drafts(from_sfx, kept, pruned);
     if (added) own_drafts_ = false;
     if (pruned || added) grammar_mutated_ = true;
 }
@@ -148,7 +158,8 @@ bool SessionRequest::run_window(int T, int e0, int&) {
     const bool tail_only = e0 == T - 1 && T > 1 && req_logprobs < 0 && (gguard == nullptr || !gguard->on()) &&
                            !script_guard.on && ppl == nullptr;
     d.drawn_drafts = own_drafts_ && e0 == 0 && ppl == nullptr && T > 1;
-    d.drawn_lead = e0 == 0 && ppl == nullptr ? drawn_lead_ : 0;
+    d.drawn_lead = e0 == 0 && ppl == nullptr ? judged_.lead : 0;
+    d.refused_draft = e0 == 0 && ppl == nullptr ? judged_.refused : -1;
     if (tail_only) d.next_token = &outv[(size_t) e0];
     else (T > 1 ? d.row_tokens : d.next_token) = outv.data();
     d.sampling = &req_sp;

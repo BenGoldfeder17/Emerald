@@ -59,6 +59,7 @@
 #include "basalt/program/ppl_gate.hpp"
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/spec/draft_policy.hpp"
+#include "basalt/spec/drawn_rows.hpp"
 #include "basalt/spec/suffix_drafter.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/vision/encoder_cuda.hpp"
@@ -101,10 +102,12 @@
 #include "basalt/log.hpp"
 
 namespace basalt::models::qwen4exp::serve {
-/// The window's leading rows that may keep the block drafter's draws by its proposal, of the `drawn` drafts it left: all of its own
-/// window's, or the ones a window of copied drafts was chosen for (DecodeRequest::drawn_lead). The rows behind them draw plainly.
-inline int drawn_rows(const basalt::model::DecodeRequest& r, int drawn) {
-    return std::min({r.drawn_drafts ? r.n_tokens - 1 : r.drawn_lead, r.n_tokens - 1, drawn});
+/// The window's leading rows that may keep the block drafter's draws by its proposal, of the `drawn` drafts `own` it left: all of its
+/// own window's, or the ones a window of copied drafts was chosen for (DecodeRequest::drawn_lead), and one a grammar refused behind
+/// them. The rows after those draw plainly.
+inline basalt::spec::DrawnRows drawn_rows(const basalt::model::DecodeRequest& r, const int32_t* own, int drawn) {
+    return basalt::spec::drawn_rows(r.tokens + 1, std::min(r.drawn_drafts ? r.n_tokens - 1 : r.drawn_lead, r.n_tokens - 1), own, drawn,
+                                    r.refused_draft);
 }
 namespace serve_loans = basalt::models::qwen4exp::serve;
 using engine_local::Drive;

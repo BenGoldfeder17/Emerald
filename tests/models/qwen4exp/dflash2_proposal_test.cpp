@@ -137,6 +137,16 @@ void rows() {
     sp = slot;
     sp.n_drawn = 1;
     check(disarmed(sp), "row beyond the drawn prefix");
+    // a draft a grammar took out of the window: its row, the segment's last or one before other tokens, is judged on its id
+    for (const int n : {3, 5}) for (int j = 0; j < n; ++j) {
+        sp = slot;
+        sp.n_drawn = 3;
+        sp.refused_draft = 77;
+        bind_batch_drawn_row(sp, 1 + j, j, n, tokens);
+        if (j > 2) check(cleared(sp) && sp.refused_draft == -1, "the rows behind the refused draft are plain draws");
+        else check(sp.n_drawn == 1 && sp.q_ids == ids + j * top && sp.refused_draft == (j == 2 ? 77 : -1),
+                   "the last judged row takes the refused draft, those before it the staged tokens");
+    }
 }
 }  // namespace
 

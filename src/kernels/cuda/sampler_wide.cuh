@@ -228,7 +228,7 @@ sampler_wide_search_kernel(const unsigned* __restrict__ keys, const int* __restr
             if (irow[i] == q) { r.qpos = i; break; }
     }
     if (t < p.n_drawn && p.drafts != nullptr && p.q_ids != nullptr && p.q_n > 0) {
-        const int d = p.drafts[t];
+        const int d = drawn_draft(p, t);
         const int* qi = p.q_ids + (size_t) t * p.q_n;
         const int qn = p.q_n < kWideMaxQ ? p.q_n : kWideMaxQ;
         const int* irow = ids + (size_t) t * n_vocab;
@@ -256,7 +256,7 @@ __global__ void sampler_wide_out_kernel(const unsigned* __restrict__ keys, const
     int pick_id = live && wide_value(kr[pi]) > ninf ? ids[(size_t) t * n_vocab + pi] : 0;
     if (live && t < p.n_drawn && r.n_keep > 0 && r.total2 > 0.0 &&
         p.drafts != nullptr && p.q_ids != nullptr && p.q_p != nullptr) {
-        const int d = p.drafts[t];
+        const int d = drawn_draft(p, t);
         const int qn = p.q_n < kWideMaxQ ? p.q_n : kWideMaxQ;
         const int* qi = p.q_ids + (size_t) t * p.q_n;
         const float* qp = p.q_p + (size_t) t * p.q_n;

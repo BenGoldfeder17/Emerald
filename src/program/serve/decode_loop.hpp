@@ -90,7 +90,7 @@ Flow Request::decode_loop(B& b) {
                         T = gr.n + 1;
                         from_grammar = true;
                         if (!from_sfx) n_neural = gr.kept;
-                        b.note_grammar_draft(gr.pruned, gr.added, from_sfx ? gr.kept : 0);
+                        b.note_grammar_draft(gr.pruned, gr.added, gr.kept, from_sfx);
                     }
                 }
             }

@@ -28,6 +28,11 @@ __device__ __forceinline__ float pick_uniform(const SamplerParams& p, int t) {
                           p.redraw > 0 ? kPhiloxRedraw + (uint32_t) (p.redraw - 1) : (uint32_t) kPhiloxPick);
 }
 
+// The draft row t < n_drawn is judged on.
+__device__ __forceinline__ int drawn_draft(const SamplerParams& p, int t) {
+    return p.refused_draft >= 0 && t == p.n_drawn - 1 ? p.refused_draft : p.drafts[t];
+}
+
 // `count_in_history` and the penalty application, transcribed from `llama_sampler_penalties_apply`.
 // The repeat penalty MULTIPLIES for non-positive logits and DIVIDES for positive ones - dividing
 // unconditionally is the natural reading of the source paper and it INVERTS the penalty on half the

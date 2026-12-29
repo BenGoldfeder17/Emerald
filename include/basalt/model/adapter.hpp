@@ -163,6 +163,11 @@ struct DecodeRequest {
     /// In a window of other drafts (copied ones): the leading ones that are also the drafter's own draws, and that a sampled
     /// window keeps by the drafter's proposal as above, because the window was chosen for beginning with them.
     int drawn_lead = 0;
+    /// The drafter's own drawn draft behind the last one of those the window feeds, when the window ends before it (or goes on
+    /// with other tokens) only because a grammar refused it, or its first one when the window feeds none: -1 none. The row
+    /// before it is judged on it as if it stood in the window. Left out, that row would be a plain draw exactly when a refused
+    /// token was drawn, or one no copy began with, and the reply would lean (basalt/spec/drawn_rows.hpp).
+    int32_t refused_draft = -1;
     /// Optional: if non-null and the session verified a draft tree, written with the accepted draft count (0..n_tokens-1),
     /// and row_tokens[0..*tree_accepted] holds the accepted tokens followed by the bonus token.
     int* tree_accepted = nullptr;

@@ -296,12 +296,14 @@ public:
     int64_t most_rows() const;
     void lookup_window(int& T, bool& from_sfx, int& sfx_match);
     void fill_drafts(int T, bool from_sfx);
+    void judge_drafts(bool from_sfx, int fed, bool cut);
     bool window_held() const { return false; }
     bool is_tree_draft() const { return n_draft_ > 0 && conf_[0] > 1.5f; }
     int grammar_extend_limit(int n_in, bool from_sfx, int sfx_match) const;
     // Sessions returning copy_drafts() == false are pruning-only under grammars by design (no forced appends).
     bool can_grammar_draft() const { return rt_.session().copy_drafts(); }
-    void note_grammar_draft(bool pruned, bool added, int copied_kept);
+    void note_grammar_draft(bool pruned, bool added, int kept, bool from_sfx);
+    bool draws() const { return req_sp.draw_drafts && !req_sp.greedy && req_sp.temperature > 0.0f && rt_.session().draws_drafts(); }   // the drafter draws its drafts
     bool can_continue_after_redraw(bool greedy) const { return tree_acc_ < 0 && (!own_drafts_ || greedy); }
     int before_window(int T, int64_t at);
     int32_t* history_stage();
@@ -477,7 +479,8 @@ private:
     basalt::spec::DraftPolicy::LookupTrust lookup_trust_;   // what this request's copied drafts are worth
     basalt::spec::SeriesWatch series_watch_;   // the series its last window did not take
     int copied_kept_ = 0;   // the copied drafts a grammar left in front of the window it changed
-    int drawn_lead_ = 0;    // DecodeRequest::drawn_lead of the window
+    int copy_lead_ = 0;     // the drafter's draws the copied window was chosen for (CopyChoice::lead)
+    basalt::spec::WindowDraws judged_;   // the window's DecodeRequest::drawn_lead and refused_draft
     int copied_ = 1;   // the last copied window's source (CopiedDrafts::source)
     bool hybrid_drafts_ = false;   // the window's drafts are the drafter's (fill_drafts), not a lookup proposal
     bool drafter_before_ = false, drafter_after_ = false;   // the drafter ran before this round's window, after it

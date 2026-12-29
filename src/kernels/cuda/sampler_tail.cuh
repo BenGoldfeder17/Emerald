@@ -54,7 +54,7 @@ __device__ __forceinline__ void warp_first(float& bv, int& bi) {
 /// residual means p <= q everywhere, which keeps the draft).
 template <class Prob>
 __device__ int drawn_pick(const int* ids, Prob prob, int n, const SamplerParams& p, int t, int pick) {
-    const int d = p.drafts[t];
+    const int d = drawn_draft(p, t);
     const int* qi = p.q_ids + (size_t) t * p.q_n;
     const float* qp = p.q_p + (size_t) t * p.q_n;
     const auto q_of = [&](int v) {
