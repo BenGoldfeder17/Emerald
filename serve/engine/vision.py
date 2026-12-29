@@ -394,7 +394,7 @@ class Vision:
         """The image through Pillow, as a PNG."""
         try:
             import io
-            from PIL import Image, UnidentifiedImageError
+            from PIL import Image, ImageOps, UnidentifiedImageError
         except ImportError:
             raise ValueError("this image format needs Pillow (`uv sync` in the Basalt folder); JPEG, PNG, BMP and "
                              "GIF work without it") from None
@@ -406,8 +406,8 @@ class Vision:
                 raise ValueError(f"the image is {width}x{height} pixels; the limit is "
                                  f"{IMAGE_MAX_PIXELS >> 20} megapixels")
             im.load()
-            from PIL import ImageOps
-            im = ImageOps.exif_transpose(im)             # the camera's orientation tag, applied
+            from serve.engine.picture_depth import eight_bit
+            im = eight_bit(ImageOps.exif_transpose(im), getattr(im, "tag_v2", {}))   # the camera's orientation tag, applied
         except ValueError:
             raise                                        # the pixel budget's own message
         except Image.DecompressionBombError:

@@ -12,6 +12,12 @@ from this machine. A [document](documents.md) named by URL or path follows the s
 Limits for every source: 32 MiB and 64 megapixels per image, 60 s per read, regular files only, 1 GiB of files per request.
 Videos follow the same rules, with 1 GiB per video and per request.
 
+**Gray pictures with more than 8 bits a pixel** (TIFF, PGM): the model gets 8 bits, with the shades a screen shows. White is the end
+of the file's scale: 65535 with 16 bits, 4095 with 12, 1.0 in floating point. Values that stay between 0 and 255 are taken as they are. Where
+values begin below zero, go beyond 1.0 in floating point or fill less than a sixteenth of the scale (a camera's 12 bits stored in 16), the
+brightest value of the picture is white, because most of it would be black otherwise. A single value far away from all others (a hot
+pixel, the -9999 of a map without data there, what GDAL's tag names) does not count for this; it becomes black or white itself.
+
 **Earlier pictures, videos and documents:** chat programs send the whole conversation with each request. What an earlier turn holds
 and can no longer be read (a deleted file, an expired link, bytes that do not decode) is replaced in the prompt by a note, and the
 server logs a warning: `[image omitted: it could not be read]`, `[video omitted: ...]` or `[document "NAME" omitted: ...]`. A chat that
