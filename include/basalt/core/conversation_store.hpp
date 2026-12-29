@@ -108,6 +108,9 @@ public:
     /// model wrote it is respelled against these before `best` matches it by ids (Request::respell_prompt).
     void each_live_ids(uint64_t adapter, const std::function<void(const std::vector<int32_t>&)>& f) const;
 
+    /// The same conversations, each with where its last turn end lies (0: it holds none), under the store's lock too.
+    void each_last_turn(uint64_t adapter, const std::function<void(const std::vector<int32_t>&, size_t)>& f) const;
+
     /// Bytes `load` allocates for `m` (the RAM admission's figure); with `kv` false, those of a load that leaves the
     /// K/V in its files.
     uint64_t load_bytes(const Match& m, bool kv = true) const;

@@ -293,6 +293,9 @@ public:
     /// kMaxKeep positions at most. For a model whose read costs more when it stops. 0: every checkpoint is a stop.
     virtual int64_t prefill_keep_rows() const { return 0; }
     static constexpr int kMaxKeep = 3;
+    /// Whether a read keeps the states at PrefillRequest::keep's positions on its way, each there or up to kKeepShort - 1 tokens before.
+    virtual bool keeps_states_inside() const { return prefill_keep_rows() > 0; }
+    static constexpr int kKeepShort = 16;
     /// The tail checkpoints of a model whose read costs more when it stops: the read runs through and keeps a copy of the
     /// running state at points of its own choice (PrefillRequest::tail_keep). The positions kept by the read in hand,
     /// shortest first, until the state at its end is saved or a window runs. Such a model has no grid for that read.

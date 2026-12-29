@@ -11,6 +11,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -35,11 +36,16 @@ struct FakeSession final : basalt::model::ModelSession {
     std::vector<int64_t> kept, saved;     // the checkpoints saved from a kept state, and from the session's own
     std::vector<int64_t> now;             // what the last read kept
     std::vector<int64_t> own;             // points of its own choice, kept as a read passes them (Qwen4's tail checkpoints)
+    int grid = 0;                         // where a read is cut without another result (Muse, Cascade-3)
+    int64_t before = -1;                  // from 0 on: it keeps states on its way, each this many tokens before the asked one (Qwen4)
+    bool state = false;                   // its states can be saved
 
     bool prefill_mixed_images() const override { return true; }
     int prefill_mixed_part_rows() const override { return part_rows; }
     int prefill_rest_rows() const override { return rest_rows; }
     int64_t prefill_keep_rows() const override { return keep_rows; }
+    bool keeps_states_inside() const override { return keep_rows > 0 || before >= 0; }
+    int tail_checkpoint_grid(int64_t) const override { return grid; }
     size_t running_bytes() const override { return 16; }
     basalt::model::Result set_logit_bias(const float*) override { return {}; }
     basalt::model::Result prefill_embeddings(const float*, int n_rows, int64_t pos, basalt::model::ImageGrid,
@@ -53,19 +59,21 @@ struct FakeSession final : basalt::model::ModelSession {
         asked.insert(asked.end(), r.keep, r.keep + r.n_keep);
         now.clear();
         for (int i = 0; i < r.n_keep; ++i)
-            if (r.keep[i] <= r.pos + r.n_tokens) now.push_back(r.keep[i]);
+            if (r.keep[i] <= r.pos + r.n_tokens) now.push_back(r.keep[i] - std::max<int64_t>(before, 0));
         for (const int64_t p : own)
             if (p > r.pos && p <= r.pos + r.n_tokens) now.push_back(p);
         return {};
     }
     std::vector<int64_t> tail_kept() const override { return now; }
     // refused, so that no device memory is touched: the read goes on without the checkpoint
-    basalt::model::Result tail_state(int64_t pos, basalt::core::RunningState&) override {
+    basalt::model::Result tail_state(int64_t pos, basalt::core::RunningState& s) override {
         kept.push_back(pos);
+        if (state) return s.head = {1}, basalt::model::Result{};
         return {basalt::model::Status::NotImplemented, "a test keeps no state"};
     }
-    basalt::model::Result running_state(int64_t pos, bool save, basalt::core::RunningState&) override {
+    basalt::model::Result running_state(int64_t pos, bool save, basalt::core::RunningState& s) override {
         if (save) saved.push_back(pos);
+        if (state) return s.head = {1}, basalt::model::Result{};
         return {basalt::model::Status::NotImplemented, "a test keeps no state"};
     }
     basalt::model::Result decode_window(const basalt::model::DecodeRequest& r) override {
@@ -134,7 +142,10 @@ struct Harness {
         out.close();
         ids.insert(ids.end(), (size_t) text, 32);
         ids.push_back(kUserEnd);
-        std::string line = pads.empty() ? "GEN 1 " : "GENI 1 " + path.string() + " ";
+        return ask(ids, pads.empty() ? "GEN 1 " : "GENI 1 " + path.string() + " ");
+    }
+
+    Flow ask(const std::vector<int>& ids, std::string line = "GEN 1 ") {
         for (size_t i = 0; i < ids.size(); ++i) line += (i ? "," : "") + std::to_string(ids[i]);
         rt->line = std::move(line);
         SessionRequest req(*rt);
@@ -213,6 +224,41 @@ int main() {
         CHECK(h.run(dir, 0, {}, 2600) == Flow::next);
         CHECK(h.s->calls == Spans({{0, 20}, {20, 2300}, {2300, 2621}}));
         CHECK(h.s->kept == At({2200, 2500}) && h.s->saved == At({20, 2300, 2621}));
+    }
+    {   // A client shortens an older message of the held chat: the read also keeps the state at the change, as a turn end. A model with
+        // a grid stops at the grid point before it; one that keeps states on its way is asked for the change and never stops there,
+        // and what it kept up to 15 tokens earlier is saved, not what lies further back.
+        const auto chat = [](int tool, int mark) {   // the message at 1501 is `tool` tokens long
+            std::vector<int> ids(1500, 31);
+            ids[0] = 1;
+            for (const auto [n, token] : {std::pair{tool, mark}, std::pair{1500, 33}}) {
+                ids.push_back(kUser);
+                ids.insert(ids.end(), (size_t) n, token);
+            }
+            ids.push_back(kUserEnd);
+            return ids;
+        };
+        const auto changed = [&](int grid, int64_t before, bool change = true) {
+            Harness h(0);
+            h.opts.max_context = 8192;
+            h.opts.prompt_cache_root = 0;
+            h.s->grid = grid, h.s->before = before, h.s->state = true;
+            CHECK(h.ask(chat(600, 32)) == Flow::next);
+            CHECK(h.s->saved == At({3602}) && h.s->kept.empty());   // (nothing was changed yet)
+            h.s->calls.clear(), h.s->asked.clear(), h.s->saved.clear();
+            CHECK(h.ask(change ? chat(6, 34) : chat(600, 32)) == Flow::next);
+            At turns;
+            for (const ConvCheckpoint& c : h.rt->checks)
+                if (c.source == ConvCheckpoint::kTurnEnd) turns.push_back((int64_t) c.ids.size());
+            std::sort(turns.begin(), turns.end());
+            return std::tuple{h.s->calls, h.s->asked, turns};
+        };
+        CHECK(changed(256, -1) == std::tuple(Spans({{0, 1280}, {1280, 3008}}), At{}, At({1280, 3008})));
+        CHECK(changed(0, 0) == std::tuple(Spans({{0, 3008}}), At({1501}), At({1501, 3008})));
+        CHECK(changed(0, 15) == std::tuple(Spans({{0, 3008}}), At({1501}), At({1486, 3008})));
+        CHECK(changed(0, 16) == std::tuple(Spans({{0, 3008}}), At({1501}), At({3008})));
+        CHECK(changed(0, -1) == std::tuple(Spans({{0, 3008}}), At{}, At({3008})));   // a model that can do neither
+        CHECK(std::get<1>(changed(0, 0, false)).empty() && std::get<2>(changed(256, -1, false)) == At({3602}));
     }
 
     if (g_fail) {

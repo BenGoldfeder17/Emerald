@@ -54,12 +54,21 @@ last bits between runs and between alone and batched ([batching](architecture/ba
 GLM and ERNIE run one slot and take no slot flag. Every slot can reach the whole `--max-context`; a request longer than that is refused
 with a 400 that names the length.
 
-Each slot normally keeps up to three checkpoints (end of the system prompt, last two turns), so requests that share a long system prompt read it once,
+Each slot keeps the end of the system prompt and its last two turns as checkpoints, so requests that share a long system prompt read it once,
 and a turn that follows a client's side request in the same slot (a guess at the next message, sent with the chat so far) resumes
-from the turn before it. The slots share a pool of page-locked RAM. One block is set aside for a save. If the remaining
+from the turn before it. While the pool has free places a slot keeps earlier turns too, up to `--prompt-cache` checkpoints (6), for a
+client that changes a message some turns back. These go first when the pool is full, and stay behind when the conversation is parked. The slots share a pool of page-locked RAM. One block is set aside for a save. If the remaining
 blocks hold at most one checkpoint per slot, the server warns at startup. The first checkpoint of each chain
 is evicted last. Together they can fill the pool and leave no room for even the newest turn.
 Use fewer slots, or raise `--checkpoint-pool-mib` if the pool limit is binding and host RAM permits.
+
+A coding agent may shorten the tool output of some turns ago in every request. The first such request resumes at the last
+checkpoint before the change. Its read also keeps the state at the change, and the next request resumes there: it reads what
+follows the change and up to about 2,000 tokens more, not the whole chat. This needs no setting. It works in text chats of all four
+models Emerald is built for, on one card, also when the chat left its slot for RAM or the disk between two requests. The messages after
+the change have to come again as they were, the last one included: a client that ends each request with a changing status line and
+leaves it out of the next one gets no such state. A reply that resumes from a kept state can be worded differently on Qwen4 and
+Mistral 5 when two tokens are nearly tied.
 
 On one card, `--prompt-cache-every N` (off by default) keeps up to four checkpoints inside a long message at multiples of N.
 If a client shortens an earlier tool result or changes a question after a long document, the next read can resume at the last

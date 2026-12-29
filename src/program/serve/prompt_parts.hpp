@@ -332,6 +332,35 @@ inline int64_t mixed_part_end(int64_t at, int64_t to, int64_t pictures_end, int6
     return to - end <= rest ? to : end;
 }
 
+/// How far `prompt` goes along with a held conversation (`held`, its last turn end at `last`) in which it changes an older message:
+/// the two part before that turn end, and what stands before it comes again later in the prompt. 0 otherwise: a prompt that goes
+/// on from the held conversation, another one, or the same with another last message; and where they part no later than `past`.
+inline int64_t edited_from(const std::vector<int32_t>& held, size_t last, const std::vector<int32_t>& prompt, int64_t past = 0) {
+    constexpr size_t kAgain = 48;
+    last = std::min(last, held.size());
+    const size_t most = std::min(last, prompt.size());
+    const auto end = held.begin() + (std::ptrdiff_t) last;
+    const size_t same = (size_t) (std::mismatch(held.begin(), held.begin() + (std::ptrdiff_t) most, prompt.begin()).first - held.begin());
+    if ((int64_t) same <= past || same + kAgain > last) return 0;
+    return std::search(prompt.begin() + (std::ptrdiff_t) same, prompt.end(), end - (std::ptrdiff_t) kAgain, end) != prompt.end()
+               ? (int64_t) same : 0;
+}
+inline int64_t edited_from(const std::vector<int32_t>& held, const std::vector<basalt::core::ConversationCheckpoint>& chain,
+                           const std::vector<int32_t>& prompt) {
+    return edited_from(held, basalt::core::conversation_last_turn(chain), prompt);
+}
+
+/// A client that shortens old messages (a coding agent clears a tool's output of some turns ago) changes the message after it in
+/// its next request. No turn end lies between the two: the turns after a change are read in one go. So a read of a prompt changed
+/// at `parted` (edited_from) also keeps the state there, or at the last multiple of the model's `grid` before it, and the next request
+/// reads on from there. -1 where that spares less than kEditedLeast tokens: that few lie before it (from `from`, where the
+/// read starts) or between it and the turn at `turn`.
+constexpr int64_t kEditedLeast = 1024;
+inline int64_t edited_point(int64_t parted, int64_t from, int64_t turn, int64_t grid) {
+    const int64_t at = grid > 0 ? parted / grid * grid : parted;
+    return parted > 0 && at - from >= kEditedLeast && turn - at >= kEditedLeast ? at : -1;
+}
+
 /// Where a text read of [at, end) also stops for a stride checkpoint: the deepest `most` multiples of `stride`,
 /// ascending. Multiples of the position, not of the read's start, so a prompt resumed at one stops where its fresh read
 /// does. None within half a stride of either end of the read or of the root at `root` (-1: none).

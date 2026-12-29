@@ -98,6 +98,7 @@ public:
     basalt::model::Result running_state(int64_t pos, bool save, basalt::core::RunningState& s) override;
     basalt::model::Result running_restored(int64_t pos, const uint8_t* head) override;
     std::vector<int64_t> tail_kept() const override { return e_.kept_at(b_); }
+    bool keeps_states_inside() const override { return e_.keeps_states(); }
     basalt::model::Result tail_state(int64_t pos, basalt::core::RunningState& s) override;
     size_t cells_bytes(int64_t positions) const override;
     bool reuses_restored_cells() const override { return true; }

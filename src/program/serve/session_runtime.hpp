@@ -460,6 +460,7 @@ private:
     Flow prompt_end() override;
     bool turn_checkpoint_at_last_token() const override { return true; }
     int64_t keep_rows() const override { return rt_.session().prefill_keep_rows(); }
+    bool keeps_inside() const override { return rt_.session().keeps_states_inside(); }
     int64_t tail_grid(int64_t rows) const override { return rt_.session().tail_checkpoint_grid(rows); }
     int64_t prompt_checkpoint_rows() const override { return rt_.check_pool > 0 ? rt_.session().prompt_checkpoint_rows() : 0; }
     DoneCounts done_counts() override;

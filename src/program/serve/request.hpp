@@ -99,6 +99,7 @@ protected:
     bool own_partial{};
     int64_t own_partial_begin{};
     int64_t own_partial_chunk{};
+    int64_t own_partial_parted{};
     int64_t resume{};
     bool from_live{};
     int slot_source{};
@@ -174,6 +175,10 @@ protected:
     bool turn_anchor{};
     int64_t root_at{};
     int64_t document_at{-1};
+    /// How far this prompt goes along with a held conversation in which it changes an older message (edited_from; 0: with none),
+    /// and the checkpoint its read keeps there for the next change (edited_point; -1: none).
+    int64_t parted_at{};
+    int64_t edited_at{-1};
     int64_t media_at{};
     int64_t media_prefix_at{};
     /// The tail checkpoints before the turn's (--prompt-cache-tail, prompt_parts.hpp tail_boundaries), shortest first.
@@ -186,6 +191,8 @@ protected:
     int64_t pictures_end{};
     /// The model's fewest rows for that (ModelSession::prefill_keep_rows; 0: it stops at every checkpoint).
     virtual int64_t keep_rows() const { return 0; }
+    /// Whether it can keep a state on its way at all, also where it stops at the root (ModelSession::keeps_states_inside).
+    virtual bool keeps_inside() const { return false; }
     /// The starts that other held prompts share (Runtime::shared_prompt_cuts), ascending.
     std::vector<int64_t> shared_at;
     bool shares_start{};   ///< there is one, also where the read keeps its state on its way (keep_at)
@@ -195,9 +202,10 @@ protected:
     int64_t part_from{};
     int64_t part_end{};
     bool stride_checkpoint(int64_t to) const { return std::binary_search(stride_at.begin(), stride_at.end(), to); }
-    /// A checkpoint of the conversation's own: the turn, the root, a document's question, either edge of the last picture.
+    /// A checkpoint of the conversation's own: the turn, the root, a document's question, a changed message,
+    /// either edge of the last picture.
     bool named_checkpoint(int64_t to) const {
-        return to == turn_at || to == root_at || to == document_at || to == media_at || to == media_prefix_at;
+        return to == turn_at || to == root_at || to == document_at || to == edited_at || to == media_at || to == media_prefix_at;
     }
     /// Whether the read stops at `to` to save a conversation checkpoint.
     bool part_checkpoint(int64_t to) const {

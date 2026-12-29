@@ -101,6 +101,11 @@ Flow Request::read_prompt() {
         else if (read_from >= 256 && read_from == system_root(turn_at))
             document_at = repeated_document_boundary(runtime_.live, ids32, read_from, turn_at);
     }
+    // A changed history: the state at the change, for a client that changes the message after it next
+    edited_at = -1;
+    if (parted_at > 0 && turn_at > 0 && document_at < 0 && !ppl && !runtime_.o.reproducible)
+        if (const int64_t grid = tail_grid(turn_at - read_from); grid > 0 || keeps_inside())
+            edited_at = edited_point(parted_at, std::max(read_began(), root_at), turn_at, grid);
     // A prompt with pictures also stops right after the last picture's rows before the new turn: another question
     // about the same pictures (a new chat, or the turn asked again) then finds them read, in a checkpoint that
     // ends where the question begins.
@@ -145,6 +150,8 @@ Flow Request::read_prompt() {
         constexpr size_t kMost = basalt::model::ModelSession::kMaxKeep;
         const size_t room = kMost - std::min(kMost, keep_at.size());
         keep_at.insert(keep_at.end(), more.end() - (std::ptrdiff_t) std::min(more.size(), room), more.end());
+        if (edited_at > 0 && keeps_inside() && keep_at.size() < kMost) keep_at.push_back(edited_at);   // (the read is never cut there)
+        else if (keeps_inside()) edited_at = -1;
         std::sort(keep_at.begin(), keep_at.end());
     }
     // A long read of fresh text also stops at the last grid points of the model's prompt chunk before the turn checkpoint
@@ -172,7 +179,7 @@ Flow Request::read_prompt() {
         const int64_t from = std::max(at, pictures);
         stride_at = stride_stops(from, last, root_at, prompt_checkpoint_rows(), basalt::program::conv_cache::kStrides);
     }
-    std::vector<int64_t> stops{root_at, document_at, media_prefix_at, media_at, turn_at, n - 1};
+    std::vector<int64_t> stops{root_at, document_at, edited_at, media_prefix_at, media_at, turn_at, n - 1};
     stops.insert(stops.end(), stride_at.begin(), stride_at.end());
     stops.insert(stops.end(), shared_at.begin(), shared_at.end());
     stops.insert(stops.end(), tail_at.begin(), tail_at.end());   // (they may fall on either side of a picture's)

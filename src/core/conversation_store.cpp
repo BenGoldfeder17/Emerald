@@ -278,6 +278,18 @@ void ConversationStore::each_live_ids(uint64_t adapter, const std::function<void
         if (e->mine && e->adapter == adapter && e->imgs.empty() && !e->ids.empty()) f(e->ids);
 }
 
+void ConversationStore::each_last_turn(uint64_t adapter, const std::function<void(const std::vector<int32_t>&, size_t)>& f) const {
+    if (!open_) return;
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& e : entries_) {
+        if (!e->mine || e->adapter != adapter || !e->imgs.empty() || e->ids.empty()) continue;
+        int64_t last = 0;
+        for (size_t i = 0; i < std::min(e->checks.size(), e->sources.size()); ++i)
+            if (e->sources[i] == ConversationCheckpoint::kTurnEnd) last = std::max(last, e->checks[i]);
+        f(e->ids, (size_t) last);
+    }
+}
+
 ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n,
                                                  const std::vector<ConversationImageKey>& images, uint64_t adapter) {
     Match best;

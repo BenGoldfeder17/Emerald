@@ -794,6 +794,7 @@ private:
     void running_head(int b, int64_t pos, const int32_t* ple_prev, std::vector<uint8_t>& head) const;
     // the states a read keeps on its way for the tail checkpoints (kept.cpp)
     void kept_plan(int b, const basalt::model::PrefillRequest& r);
+    bool keeps_states() const;
     void kept_take(int64_t a, int64_t n);
     void kept_drop();
     std::vector<int64_t> kept_at(int b) const;

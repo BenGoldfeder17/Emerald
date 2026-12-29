@@ -237,6 +237,74 @@ int run_conv_cache_test() {
         check(tight[0].size() + tight[1].size() == tight_cap && tight[1].size() == 4,
               "under a capped pool the slot uses spare room without exceeding the cap");
     }
+    {
+        // A client that shortens old messages (issue 4371): a chat of 40 tool calls, 460 tokens each, their outputs 600; at every
+        // turn one call more, and the output of eight turns ago becomes one line.
+        using basalt::program::serve::edited_from;
+        using basalt::program::serve::edited_point;
+        using Ck = basalt::core::ConversationCheckpoint;
+        constexpr int32_t kTurn = 9;
+        const auto prompt = [&](int calls) {
+            std::vector<int32_t> ids(2400, 1);   // the system prompt
+            for (int i = 0; i < calls; ++i) {
+                ids.push_back(kTurn);
+                ids.insert(ids.end(), 460, 1000 + i);
+                ids.push_back(kTurn);
+                ids.insert(ids.end(), i < calls - 8 ? 6 : 600, i < calls - 8 ? 2 : 5000 + i);
+            }
+            ids.push_back(kTurn);   // the reply's header
+            return ids;
+        };
+        const auto ck = [](const std::vector<int32_t>& ids, int64_t n, Ck::Source source) {
+            Ck c;
+            c.source = source;
+            c.ids.assign(ids.begin(), ids.begin() + n);
+            return c;
+        };
+        const auto replay = [&](bool keep, int64_t grid) {   // the most tokens a turn reads again, the first two aside
+            std::vector<Ck> chain;
+            std::vector<int32_t> held;
+            int64_t most = 0;
+            for (int t = 0; t < 14; ++t) {
+                const std::vector<int32_t> ids = prompt(40 + t);
+                const int64_t turn = (int64_t) ids.size() - 1, parted = keep ? edited_from(held, chain, ids) : 0;
+                std::erase_if(chain, [&](const Ck& c) { return !std::equal(c.ids.begin(), c.ids.end(), ids.begin()); });
+                int64_t from = 0;
+                for (const Ck& c : chain) from = std::max(from, (int64_t) c.ids.size());
+                if (from == 0) chain.push_back(ck(ids, 2400, Ck::kRoot));
+                const int64_t at = edited_point(parted, std::max<int64_t>(from, 2400), turn, grid);
+                if (at > 0) chain.push_back(ck(ids, at, Ck::kTurnEnd));
+                while (chain.size() >= slot_checkpoints(6))
+                    chain.erase(chain.begin() + (std::ptrdiff_t) basalt::program::serve::slot_checkpoint_victim(chain));
+                chain.push_back(ck(ids, turn, Ck::kTurnEnd));
+                if (t > 1) most = std::max(most, turn - from);
+                held = ids;
+                held.insert(held.end(), 30, 3);   // the reply
+            }
+            return most;
+        };
+        check(replay(false, 0) > 26000, "without a point past the change every turn reads the chat again from its system prompt");
+        check(replay(true, 0) < 11000, "with it a turn reads what follows the change, and up to about 2,000 tokens more");
+        check(replay(true, 2048) < 12500, "on a grid of 2,048 tokens up to a grid step more");
+        const std::vector<int32_t> a = prompt(40), b = prompt(41);
+        std::vector<Ck> chain{ck(a, 2400, Ck::kRoot), ck(a, (int64_t) a.size() - 1, Ck::kTurnEnd)};
+        const int64_t parted = 2400 + 32 * 468 + 462;   // where the output of call 32 stood
+        check(edited_from(a, chain, b) == parted && edited_point(parted, 2400, (int64_t) b.size() - 1, 0) == parted &&
+                  edited_point(parted, 2400, (int64_t) b.size() - 1, 2048) == parted / 2048 * 2048,
+              "parted at the shortened output: the state is kept there, or at the grid point before it");
+        std::vector<int32_t> live = a, on = a;
+        live.insert(live.end(), 50, 3);
+        on.insert(on.end(), 900, 4);
+        check(edited_from(live, chain, on) == 0 && edited_from(live, std::vector<Ck>{}, b) == 0 && edited_from({}, chain, b) == 0,
+              "a chat that goes on from its last turn end, whatever its reply became, was not changed");
+        std::vector<int32_t> doc(6000, 1), other(6000, 1);   // the same document, and two questions of 3,000 tokens
+        doc.insert(doc.end(), 3000, 7);
+        other.insert(other.end(), 3000, 8);
+        check(edited_from(doc, std::vector<Ck>{ck(doc, 9000, Ck::kTurnEnd)}, other) == 0,
+              "nor is another question about the same document a changed history");
+        check(edited_point(parted, parted - 900, (int64_t) b.size() - 1, 0) == -1 && edited_point(parted, 2400, parted + 1000, 0) == -1 &&
+                  edited_point(0, 0, 9000, 0) == -1, "none close to the read's start or to the turn, nor without a change");
+    }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;
 }

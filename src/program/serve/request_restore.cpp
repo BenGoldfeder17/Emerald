@@ -222,6 +222,7 @@ Flow Request::restore() {
     own_partial = false;   // the slot holds a read that gave way (BYIELD)
     own_partial_begin = 0;
     own_partial_chunk = 0;
+    own_partial_parted = 0;
     std::vector<int32_t> partial_prompt;
     std::vector<ImgKey> partial_imgs;
     const auto take_partial = [&](BSlot& slot) {
@@ -234,6 +235,7 @@ Flow Request::restore() {
         }
         own_partial_begin = slot.partial_begin;
         own_partial_chunk = slot.partial_chunk;
+        own_partial_parted = slot.partial_parted;
     };
     if (in_slot) {
         slot_draft_out();
@@ -285,6 +287,21 @@ Flow Request::restore() {
     // every source checks its own adapter: a parked conversation may hold the wanted one when the live
     // conversation does not
     if (runtime_.o.prompt_cache > 0) respell_prompt();
+    // before a source is copied over them: whether this prompt is a held conversation with an older message changed
+    parted_at = 0;
+    if (runtime_.o.prompt_cache > 0 && runtime_.req_imgs.empty()) {
+        parted_at = std::max(edited_from(runtime_.live, runtime_.checks, ids32), edited_from(solo_book.live, solo_book.checks, ids32));
+        for (const BSlot& sl : runtime_.bs) parted_at = std::max(parted_at, edited_from(sl.ids, sl.checks, ids32));
+    }
+    const bool parted_in_slot = parted_at > 0;
+    // with more long chats than slots each one is parked when its next request comes, and after a restart all of them are
+    if (runtime_.o.prompt_cache > 0 && runtime_.req_imgs.empty()) {
+        const auto offer = [&](const std::vector<int32_t>& held, size_t last) {
+            parted_at = std::max(parted_at, edited_from(held, last, ids32, parted_at));
+        };
+        runtime_.conversations->each_last_turn(want_adapter, offer);
+        if (runtime_.disk.enabled()) runtime_.disk.each_last_turn(want_adapter, offer);
+    }
     // Compare against the post-respell prompt and media positions so a yielded read before the first image resumes.
     if (!partial_prompt.empty()) own_partial = partial_prompt == ids32 && partial_imgs == runtime_.req_imgs;
     resumed_partial = false;
@@ -436,6 +453,7 @@ Flow Request::restore() {
         resumed_partial = true;
         resumed_begin = own_partial_begin;
         resumed_chunk = own_partial_chunk;
+        parted_at = own_partial_parted;
     }
     // Reject the entire image before parking/overwriting the outgoing
     // state. Invalid entries can safely fall back to its existing prefix.
@@ -447,10 +465,16 @@ Flow Request::restore() {
     const bool untiered = runtime_.bs.size() == 1 && !runtime_.conversations->enabled() && !runtime_.disk.enabled();
     const bool skip_untiered = untiered && incoming && runtime_.live_ok && incoming->adapter == runtime_.adapter_cached &&
         basalt::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens);
-    if (!skip_untiered && (!from_live || incoming || slot_source >= 0) &&
-        !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 ? 0 : resume)) {
-        std::printf("ERR %s\n", runtime_.err.c_str());
-        return Flow::error;
+    if (!skip_untiered && (!from_live || incoming || slot_source >= 0)) {
+        // a slot's older turn ends take none of the tiers' room, nor do those of a chat whose old messages change at every turn
+        // and leave a copy behind each time (one that was parked itself leaves none here); this request may resume at one, so
+        // they come back
+        std::optional<TurnsAside<ConvCheckpoint>> spare;
+        if (in_slot || parted_in_slot) (void) basalt::platform::with_host_memory([&] { spare.emplace(runtime_.checks); });
+        if (!runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 ? 0 : resume)) {
+            std::printf("ERR %s\n", runtime_.err.c_str());
+            return Flow::error;
+        }
     }
     mark_first_phase(FirstTokenTiming::Park);
     if (slot_source >= 0) {
@@ -495,6 +519,7 @@ Flow Request::restore() {
             if (slot_ck == nullptr && runtime_.bs[(size_t) slot_source].partial && runtime_.admit_slot == slot_source) {
                 resumed_begin = runtime_.bs[(size_t) slot_source].partial_begin;
                 resumed_chunk = runtime_.bs[(size_t) slot_source].partial_chunk;
+                parted_at = runtime_.bs[(size_t) slot_source].partial_parted;
                 runtime_.checks = share_chain(runtime_.bs[(size_t) slot_source].checks, Runtime::copy_check);
                 runtime_.bs[(size_t) slot_source].end_partial();
             }

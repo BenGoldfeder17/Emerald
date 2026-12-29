@@ -7,11 +7,18 @@
 
 namespace basalt::models::qwen4exp::serve {
 
-// The points the request's read keeps. One card reads the prompt here: across cards each stage passes a point at a time of its own.
+// One card reads the prompt here: across cards each stage passes a point at a time of its own.
+bool Engine::keeps_states() const { return stages.empty() && !peer.valid() && xpeers.empty() && !split_ready; }
+
+// The points the request's read keeps.
 void Engine::kept_plan(int b, const basalt::model::PrefillRequest& r) {
+    static_assert(basalt::prefill::kKeptRowGrid == basalt::model::ModelSession::kKeepShort);
     kept_drop();
-    if (r.tail_turn <= 0 || !stages.empty() || peer.valid() || !xpeers.empty() || split_ready) return;
+    if (r.tail_turn <= 0 || !keeps_states()) return;
     kept_wanted_ = tail_points(r.tail_from, r.tail_turn, r.tail_keep, o.prompt_cache_every);
+    kept_wanted_.insert(kept_wanted_.end(), r.keep, r.keep + r.n_keep);   // and those the server asks for (a changed message)
+    std::sort(kept_wanted_.begin(), kept_wanted_.end());
+    kept_wanted_.erase(std::unique(kept_wanted_.begin(), kept_wanted_.end()), kept_wanted_.end());
     kept_from_ = r.tail_from;
     kept_slot_ = b;
     // no state inside a picture's rows: it could be continued only with the rest of them

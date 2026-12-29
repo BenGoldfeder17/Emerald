@@ -7,6 +7,7 @@
 #include "basalt/core/conversation_cache.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -41,7 +42,8 @@ struct TestRuntime final : Runtime {
     bool vram_command(const std::string&, std::string&, bool, std::string*) override { return false; }
     void sleep_command(bool, std::string&, std::string&) override {}
     Flow run_request() override { return Flow::quit; }
-    bool park_current(size_t, int64_t) override { return true; }
+    size_t checks_at_park = 0;   // the outgoing conversation's checkpoints as park_current finds them
+    bool park_current(size_t, int64_t) override { checks_at_park = checks.size(); return true; }
     int64_t slot_ctx = 4096;
     std::function<bool(int, const ConvCheckpoint*, std::string&)> on_copy;
     bool copy_from_slot(int s, const ConvCheckpoint* ck, std::string& e) override { return on_copy ? on_copy(s, ck, e) : false; }
@@ -74,6 +76,7 @@ struct TestRequest final : Request {
     using Request::resumed_partial;
     using Request::resumed_begin;
     using Request::resumed_chunk;
+    using Request::parted_at;
     int shift_calls = 0;
     int64_t shift_delta = 0;
     void shift_media(int64_t delta) override { ++shift_calls; shift_delta = delta; }
@@ -333,6 +336,78 @@ int main() {
         CHECK(h.req.resumed_chunk == 2);
         CHECK(h.rt.req_imgs == std::vector<ImgKey>({{4, 42}}));
         CHECK(h.req.shift_calls == 1 && h.req.shift_delta == 1);
+    }
+    {   // A prompt that changes an older message of the held conversation parts from it there (edited_from), and still does when
+        // its read gave way to a shorter request and goes on: by then the slot holds only the part read so far.
+        std::vector<int32_t> prompt(100, 1), held(100, 1);
+        prompt.insert(prompt.end(), 5, 2);     // the shortened message
+        held.insert(held.end(), 80, 3);        // and as it was
+        for (int32_t t = 1000; t < 1100; ++t) prompt.push_back(t), held.push_back(t);
+        prompt.push_back(7);
+        ConvCheckpoint end;
+        end.source = ConvCheckpoint::kTurnEnd;
+        end.ids = held;
+        {
+            Harness h(prompt, -1);
+            h.opts.prompt_cache = 6;
+            h.rt.live = held;
+            h.rt.checks = {end};
+            CHECK(h.req.restore() == Flow::proceed);
+            CHECK(h.req.parted_at == 100);
+        }
+        Harness h(prompt, -1);
+        h.opts.prompt_cache = 6;
+        h.rt.solo0 = true;
+        h.rt.bs.resize(1);
+        h.rt.bs[0].cached = h.rt.bs[0].partial = true;
+        h.rt.bs[0].ids.assign(prompt.begin(), prompt.begin() + 50);
+        h.rt.bs[0].partial_prompt = prompt;
+        h.rt.bs[0].partial_parted = 100;
+        CHECK(h.req.restore() == Flow::proceed);
+        CHECK(h.req.resumed_partial && h.req.resume == 50 && h.req.parted_at == 100);
+        CHECK(h.rt.bs[0].partial_parted == 0);
+        // The same with the held conversation parked: more long chats than slots, so each has left its slot when its next request
+        // comes. It is found in the RAM tier and on disk; one read with another adapter, or without a turn end, is not it.
+        // The conversation that makes room is another one, and keeps every turn end it holds.
+        const auto parked = [&](bool on_disk, uint64_t adapter, ConvCheckpoint::Source source) {
+            basalt::core::SavedConversation s;
+            s.live.ids = held;
+            s.live.ids.insert(s.live.ids.end(), 30, 4);   // the reply
+            s.live.state_a.resize(64, 7);
+            s.adapter = adapter;
+            s.checkpoints = {end};
+            s.checkpoints[0].source = source;
+            s.checkpoints[0].state_a.resize(64, 7);
+            struct Folder {
+                std::filesystem::path p = std::filesystem::temp_directory_path() / "basalt_respell_bound_test";
+                ~Folder() { std::error_code ec; std::filesystem::remove_all(p, ec); }
+            } folder;
+            Harness r(prompt, -1);
+            r.opts.prompt_cache = 6;
+            r.rt.live.assign(400, 9);
+            for (size_t len = 50; len <= 300; len += 50) {
+                ConvCheckpoint turn;
+                turn.ids.assign(len, 9);
+                r.rt.checks.push_back(turn);
+            }
+            std::string e;
+            if (on_disk) {
+                CHECK(r.rt.disk.open(folder.p.string(), 7, 1ull << 30, e));
+                CHECK(r.rt.disk.put(std::move(s), 1ull << 30));
+                r.rt.disk.flush();
+                CHECK(r.rt.disk.stats().files == 1);
+            } else {
+                CHECK(r.rt.conversations->put(std::move(s)));
+            }
+            CHECK(r.req.restore() == Flow::proceed);
+            CHECK(r.req.resume == 0 && r.rt.checks_at_park == 6);
+            return r.req.parted_at;
+        };
+        for (const bool on_disk : {false, true}) {
+            CHECK(parked(on_disk, 0, ConvCheckpoint::kTurnEnd) == 100);
+            CHECK(parked(on_disk, 3, ConvCheckpoint::kTurnEnd) == 0);
+            CHECK(parked(on_disk, 0, ConvCheckpoint::kPeriodic) == 0);
+        }
     }
     auto make_parked = [](std::vector<int32_t> toks) {
         basalt::core::SavedConversation s;

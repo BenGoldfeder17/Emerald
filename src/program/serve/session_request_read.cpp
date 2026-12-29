@@ -282,6 +282,7 @@ Flow SessionRequest::read_to(int64_t to) {
         sl.cached = true;
         sl.partial = true;
         sl.partial_begin = read_began();
+        sl.partial_parted = parted_at;
         sl.partial_chunk = chunk_rows;
         sl.partial_prompt = ids32;
         sl.partial_imgs = runtime_.req_imgs;
@@ -325,15 +326,16 @@ Flow SessionRequest::read_to(int64_t to) {
         // (also in a part that ends before the turn, at a start shared with a waiting prompt: the next part's read drops them)
         if (turn_at <= 0 || to > turn_at || runtime_.o.prompt_cache <= 0) return true;
         for (const int64_t k : rt_.session().tail_kept()) {
-            const bool asked = std::find(keep_at.begin(), keep_at.end(), k) != keep_at.end();   // the root, a picture's edge, a shared start
+            const bool edited = k <= edited_at && edited_at - k < basalt::model::ModelSession::kKeepShort;
+            const bool asked = edited || std::find(keep_at.begin(), keep_at.end(), k) != keep_at.end();   // the root, a picture's edge, a shared start
             if (k <= read_from || k >= to || (!asked && (runtime_.inside_places() == 0 || k <= root_at))) continue;
-            const ConvCheckpoint::Source source = asked ? checkpoint_source(k) : ConvCheckpoint::kPeriodic;
+            const ConvCheckpoint::Source source = edited ? ConvCheckpoint::kTurnEnd : asked ? checkpoint_source(k) : ConvCheckpoint::kPeriodic;
             if (!rt_.checkpoint_at(k, source, ids, true, read_rows(source, k))) {
                 std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
                 return false;
             }
             basalt::log::info("basalt serve", "prompt %scheckpoint at %lld, inside the read (turn at %lld)",
-                              !asked ? "tail " : k == root_at ? "root " : k == document_at ? "document " :
+                              !asked ? "tail " : k == root_at ? "root " : k == document_at ? "document " : edited ? "changed-history " :
                               source == ConvCheckpoint::kPeriodic ? "shared " : "picture ", (long long) k, (long long) turn_at);
             mark_first_phase(FirstTokenTiming::Checkpoint);
         }
@@ -767,6 +769,7 @@ bool SessionRequest::yield_admission() {
     sb.cached = true;
     sb.partial = true;
     sb.partial_begin = read_began();
+    sb.partial_parted = parted_at;
     sb.partial_prompt = ids32;
     sb.partial_imgs = runtime_.req_imgs;
     sb.partial_owner = held_handle;

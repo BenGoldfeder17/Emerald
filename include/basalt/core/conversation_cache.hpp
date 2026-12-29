@@ -78,6 +78,14 @@ struct ConversationCheckpoint {
     }
 };
 
+/// Where the chain's last turn end lies; 0: it holds none.
+inline size_t conversation_last_turn(const std::vector<ConversationCheckpoint>& checkpoints) {
+    size_t last = 0;
+    for (const auto& c : checkpoints)
+        if (c.source == ConversationCheckpoint::kTurnEnd) last = std::max(last, c.ids.size());
+    return last;
+}
+
 // A shared root alone is not a continuation of the outgoing turn.
 inline bool conversation_keeps_latest_turn(const std::vector<ConversationCheckpoint>& checkpoints, int64_t kept) {
     int64_t root = 0, turn = 0;
@@ -450,6 +458,14 @@ public:
     void each_live_ids(uint64_t adapter, F&& f) const {
         for (const auto& e : entries_)
             if (e.adapter == adapter && e.live.imgs.empty() && !e.live.ids.empty()) f(e.live.ids);
+    }
+
+    /// The same conversations, each with where its last turn end lies (conversation_last_turn): a prompt may change an older
+    /// message of one (Request::restore).
+    template <class F>
+    void each_last_turn(uint64_t adapter, F&& f) const {
+        for (const auto& e : entries_)
+            if (e.adapter == adapter && e.live.imgs.empty() && !e.live.ids.empty()) f(e.live.ids, conversation_last_turn(e.checkpoints));
     }
 
     /// True when `m` matches a shallower checkpoint than the entry's deepest (shared start, another conversation).

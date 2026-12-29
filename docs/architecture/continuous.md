@@ -227,7 +227,8 @@ SSD) sets `prefill_rest_rows` instead: parts of the grid's size from where the r
 most that many rows with the part before it. Such a model also names the fewest rows from which a read stops at no checkpoint
 inside it (`prefill_keep_rows`, Mistral 5): the server lists the end of the system prompt and the last picture's edges
 (`PrefillRequest::keep`), the model keeps the running states there as it passes them, and the server saves them after the part
-(`tail_kept`, `tail_state`). Its pictures are read with the text around them (`prefill_mixed_images`), in parts of at most
+(`tail_kept`, `tail_state`). A model that stops at those and can still keep a state on its way (`keeps_states_inside`, Qwen4) gets
+only the point where an older message was changed (`Request::edited_at`) that way. Mistral 5's pictures are read with the text around them (`prefill_mixed_images`), in parts of at most
 `prefill_mixed_part_rows`. The two Qwen models only advertise the alone grid on one card when the current residency table and verifier
 hold every expert, and the prompt can keep its buffers in its own memory. A partial-residency or loaned read retains its
 one-part behavior.

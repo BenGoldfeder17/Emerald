@@ -676,6 +676,7 @@ public:
         // `chunk`: the chunk of a read beside decoding slots, whose rest is read beside them in it, else 0)
         bool partial = false;
         int64_t partial_begin = 0, partial_chunk = 0;
+        int64_t partial_parted = 0;   ///< its Request::parted_at: the conversation it changes is no longer held when it goes on
         // A resumable partition belongs to the exact prompt, including the image rows behind its pad tokens.
         std::vector<int32_t> partial_prompt;
         std::vector<ImgKey> partial_imgs;
@@ -683,7 +684,7 @@ public:
         /// The read no longer waits for its request: `ids` stay as the slot's conversation.
         void end_partial() {
             partial = false;
-            partial_begin = partial_chunk = 0;
+            partial_begin = partial_chunk = partial_parted = 0;
             partial_prompt.clear();
             partial_imgs.clear();
             partial_owner = 0;
