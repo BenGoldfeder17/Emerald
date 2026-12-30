@@ -277,12 +277,21 @@ def _read(data: bytes, media: str, name: str, context: str | None, want=None) ->
         key = f"pdf:{hashlib.sha256(data).hexdigest()}:{want!r}:{draws}"
         hit = _kept(key, most)
         if hit is None or _now() >= hit.again:
-            with _Parse() as parse, pdf_draw.Drawer(data, getattr(_request, "client", None), most, parse) as drawer:
-                read = _read_pdf(data, name, want, drawer if draws else None)
-            tries = (hit.tries if hit else 0) + 1
-            again = _now() + _AGAIN_SECONDS * 10 ** min(tries - 1, 9) if drawer.unlucky else math.inf
-            hit = _Kept(read, drawer.asked, again, tries)
-            _keep(f"{key}:{most}" if drawer.over else key, hit, drop=key if drawer.over else None)
+            tries, read = (hit.tries if hit else 0) + 1, None
+            try:
+                with _Parse() as parse, pdf_draw.Drawer(data, getattr(_request, "client", None), most, parse) as drawer:
+                    read = _read_pdf(data, name, want, drawer if draws else None)
+            except ValueError as e:
+                if hit is None:
+                    raise
+                print(f"[server] warning: a document is kept as it was read before: {e}", flush=True)
+            again = _now() + _AGAIN_SECONDS * 10 ** min(tries - 1, 9) if read is None or drawer.unlucky else math.inf
+            old = _kept(key, most) or hit                   # another request may have read it meanwhile
+            new = read and _Kept(read, drawer.asked, again, tries, f"{key}:{most}" if drawer.over else key,
+                                 (sum(item["type"] != "text" for item in read[2]), drawer.drawn))
+            # a worse try leaves the better reading, and puts off the next one
+            hit = old._replace(again=max(old.again, again), tries=tries) if old and (not new or new.worth < old.worth) else new
+            _keep(hit.key, hit)
         if most is not None:
             _request.pages = most - hit.drawn
         pages, read, items = hit.read
@@ -334,6 +343,8 @@ class _Kept(NamedTuple):
     drawn: int                      # how many of its pages count as drawn
     again: float                    # when it is read again: a crash or a busy machine need not last. Its chat gets another prompt then
     tries: int                      # how many times it was read
+    key: str                        # its place in the cache
+    worth: tuple[int, int]          # its pictures, and how many pages were drawn: one that was not may give a piece of itself
 
 
 def _now() -> float:
@@ -353,7 +364,7 @@ def _kept(key: str, most: int | None) -> _Kept | None:
     return None
 
 
-def _keep(key: str, hit: _Kept, drop: str | None = None) -> None:
+def _keep(key: str, hit: _Kept) -> None:
     """Over the limit the oldest goes: first of the files that are read again in no time, then of other chats' files with drawn
     pages, those of the running request last, for its next message has all of them again."""
     held = getattr(_request, "held", None)
@@ -362,10 +373,6 @@ def _keep(key: str, hit: _Kept, drop: str | None = None) -> None:
     def last(name: str) -> int:
         return 2 if name in held else 1 if _cache[name].drawn else 0
     with _cache_lock:
-        if drop is not None and drop != key:
-            stale = _cache.get(drop)
-            if stale is not None and stale.again < math.inf:
-                del _cache[drop]
         held.add(key)
         _cache[key] = hit
         _cache.move_to_end(key)

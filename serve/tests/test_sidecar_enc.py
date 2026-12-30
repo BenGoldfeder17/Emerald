@@ -3,7 +3,6 @@ that ends it or that it does not finish costs that picture, in a later turn of t
 import base64
 import io
 import json
-import math
 import sys
 import tempfile
 import threading
@@ -13,7 +12,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from serve.api import documents
 from serve.engine import lifeline, vision
 from serve.engine.beat import Wait
 from serve.engine.encode_groups import EncodeTurns
@@ -115,26 +113,6 @@ class Wave3PythonFixes(unittest.TestCase):
         self.assertIn("not json text", text)
         self.assertFalse(p._bare)
         self.assertFalse(p._bare_args)
-
-    def test_documents_keep_drops_stale_unlucky_key_when_capped_succeeds(self):
-        key = "pdf:test-stale-drop:None:True"
-        capped = f"{key}:4"
-        stale_hit = documents._Kept((2, None, ({"type": "text", "text": "old"},)), 0, 1.0, 1)
-        good_hit = documents._Kept((2, None, ({"type": "text", "text": "new"},)), 4, math.inf, 2)
-        with documents._cache_lock:
-            documents._cache.pop(key, None)
-            documents._cache.pop(capped, None)
-        try:
-            documents._keep(key, stale_hit)
-            documents._keep(capped, good_hit, drop=key)
-            hit = documents._kept(key, 4)
-            self.assertEqual(hit, good_hit)
-            with documents._cache_lock:
-                self.assertNotIn(key, documents._cache)
-        finally:
-            with documents._cache_lock:
-                documents._cache.pop(key, None)
-                documents._cache.pop(capped, None)
 
     def test_totals_reads_utf8_with_bom(self):
         with tempfile.TemporaryDirectory() as td:
