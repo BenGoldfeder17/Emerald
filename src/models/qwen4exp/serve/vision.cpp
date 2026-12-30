@@ -13,6 +13,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/models/qwen4exp/vision_geometry.hpp"
+#include "basalt/platform/refused.hpp"
 #include "image_refusal.hpp"
 #include "session.hpp"
 
@@ -495,8 +496,10 @@ Result Session::encode_patches(const std::vector<float>& patches, int w, int h, 
     return {};
 }
 
+// It runs between two pictures and at a command's end, in no request's scope: a host allocation refused on the way (the refill asks for
+// thousands of small ones) would end the engine and every running reply. So it is done once more: what is still lent is on the list.
 void Session::images_done() {
-    e_.vis_detach();
+    if (!basalt::platform::with_host_memory([&] { e_.vis_detach(); })) e_.vis_detach();
     e_.vis_kv_holds.clear();
 }
 
