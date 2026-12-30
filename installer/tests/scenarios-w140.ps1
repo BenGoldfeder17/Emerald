@@ -181,9 +181,9 @@ Scenario "w140-vision-gpu-number" {
         $now = (Get-Entry "qwen4").vision
         Check "$($v.GetType().Name) ${v}: the GPU's number stands in the written file" ($code -eq 0 -and $null -ne $now -and $now.GetType() -eq $v.GetType() -and "$now" -ceq "$v" -and (Test-ServerReads))
     }
-    foreach ($v in "", "off", $false, $null) {
+    foreach ($v in "", "off", $false, $true, $null) {
         Edit-Cfg { param($c) if ($null -eq $v) { $c.models[0].PSObject.Properties.Remove("vision") } else { $c.models[0].vision = $v } }
         Install @("-SkipModel", "-NonInteractive")
-        Check "$(if ($null -eq $v) { 'no value' } else { "$($v.GetType().Name) '$v'" }): switched on for DeskDive" ($code -eq 0 -and (Get-Entry "qwen4").vision -ceq "dynamic")
+        Check "$(if ($null -eq $v) { 'no value' } else { "$($v.GetType().Name) '$v'" }): switched on for DeskDive" ($code -eq 0 -and "dynamic" -ceq (Get-Entry "qwen4").vision)      # this way round: $true -ceq "dynamic" is true
     }
 }
