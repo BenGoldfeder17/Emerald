@@ -24,6 +24,8 @@ bool cells_copy(uint8_t* host, uint8_t* dev, size_t at, size_t n, size_t row, in
         const cudaError_t e = to_host ? cudaMemcpy2D(host, row, addr(at), (size_t) cs, row, rows, cudaMemcpyDeviceToHost)
                                       : cudaMemcpy2D(addr(at), (size_t) cs, host, row, row, rows, cudaMemcpyHostToDevice);
         if (e != cudaSuccess) return false;
+        // (as device_copy does: on an integrated GPU the bytes have not landed yet when the copy returns)
+        if (!to_host && any_integrated_device() && cudaStreamSynchronize(nullptr) != cudaSuccess) return false;
         host += rows * row, at += rows * row, n -= rows * row;
     }
     return n == 0 || one(host, addr(at), n);

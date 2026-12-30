@@ -356,7 +356,8 @@ rows.
 - **A request alone in its slot** runs the solo path: one busy slot is a group of one, which runs `decode_window`, the same
   code as one slot. Its tokens are bitwise those of one slot.
 - **Concurrent requests** each give the tokens they give alone, greedy: their rows' logits are bitwise the same, and verify
-  keeps exactly the greedy tokens, whatever drafts a smaller row share left in the window.
+  keeps exactly the greedy tokens, whatever drafts a smaller row share left in the window. On Cascade-3 a prompt read behind a
+  kept start can end in another kernel path than one read whole: the reply can then be worded differently, alone too.
 - **Sampling:** each session draws with its own sampler, counter and history, so a seeded request draws the same alone or
   beside others; in one wide call each row still takes its own seed and draw index, and its pick is the one its own call makes.
 - **No new defaults:** KV formats (fp8, 4-bit) stay opt-in; batching changes no flag's default.
