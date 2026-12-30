@@ -774,6 +774,8 @@ def _xml(z: zipfile.ZipFile, path: str, state: list[int] | None = None):
         raise ValueError(f"an Office file is larger than {MAX_OFFICE_BYTES >> 20} MiB unpacked")
     if state is not None:
         state[0] += len(raw)
+    if office_formats.has_doctype(raw):
+        raise ElementTree.ParseError(f"{path} has a document type declaration, which no Office file has")
     return office_formats.usual_names(ElementTree.fromstring(raw))
 
 

@@ -7,6 +7,7 @@ import time
 import unittest
 import zipfile
 from unittest import mock
+from xml.etree import ElementTree
 
 from serve.api import documents
 from serve.tests.test_documents import PR, A, R, S, W, anthropic_doc, office
@@ -61,6 +62,72 @@ class ReadingHints(unittest.TestCase):
         took = time.process_time() - began
         self.assertTrue(text == "[sheet S]\n" + "a" * many, len(text))
         self.assertLess(took, 5)
+
+
+class OwnAbbreviations(unittest.TestCase):
+    """A document type declaration can give a few bytes the text of a book. No Office program writes one."""
+    HEAD, DTD = '<?xml version="1.0" encoding="{}"?>', '<!DOCTYPE d [<!ENTITY a "Spec">]>'
+    BODY = f'<w:document {W}><w:body><w:p><w:r><w:t>{{}}</w:t></w:r></w:p></w:body></w:document>'
+
+    def docx(self, part: str | bytes) -> bytes:
+        return office({"word/document.xml": part})
+
+    def assertRefused(self, data: bytes, name: str, part: str):
+        with self.assertRaises(ValueError) as cm:
+            read(data, name)
+        self.assertEqual(str(cm.exception), f"document {name!r} could not be read as a {name.partition('.')[2]} file: "
+                                            f"{part} has a document type declaration, which no Office file has")
+
+    def test_a_part_with_a_declaration_is_refused(self):
+        body, long = self.BODY.format("&a;"), "x" * (1 << 20)
+        for name, before in (("at once", ""), ("behind a comment", "<!-- a > b --><?x y?>\n"), ("behind a long comment", f"<!--{long}-->"),
+                             ("behind a longer one", f"<!--{long * 3}-->"), ("behind many", "<!--x-->" * 200_000)):
+            for code in ("utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "iso-8859-1", "windows-1252", "cp866"):
+                if len(before) > 99 and code not in ("utf-8", "utf-16"):
+                    continue
+                with self.subTest(name, code=code):
+                    said = {"utf-8-sig": "utf-8", "utf-16-le": "utf-16", "utf-16-be": "utf-16"}.get(code, code)
+                    text = (self.HEAD.format(said) + before + self.DTD + body).encode(code)
+                    if code in ("utf-16-le", "utf-16-be"):
+                        text = "\ufeff".encode(code) + text
+                    self.assertRefused(self.docx(text), "d.docx", "word/document.xml")
+        for name, dtd in (("without a set of its own", "<!DOCTYPE d>"), ("of a file elsewhere", '<!DOCTYPE d SYSTEM "http://127.0.0.1/d.dtd">')):
+            with self.subTest(name):
+                self.assertRefused(self.docx(dtd + self.BODY.format("x")), "d.docx", "word/document.xml")
+
+    def test_in_any_part_that_is_read(self):
+        shared = f'{self.DTD}<sst {S}><si><t>&a;</t></si></sst>'
+        rows = '<row><c t="s"><v>0</v></c></row>'
+        self.assertRefused(workbook(rows, more={"xl/sharedStrings.xml": shared}), "d.xlsx", "xl/sharedStrings.xml")
+        # a style sheet that cannot be read leaves the numbers as they are stored, whatever is wrong with it
+        self.assertEqual(read(workbook('<row><c s="1"><v>46016</v></c></row>', self.DTD + styles(14)), "d.xlsx"), "[sheet S]\n46016")
+
+    def test_what_it_stands_for_is_never_written_out(self):
+        """2.4 KB, two hundred million characters."""
+        part = f'<!DOCTYPE d [<!ENTITY a "{"x" * 290}">]>' + self.BODY.format("&a;" * ((2 << 20) // 3))
+        data = self.docx(part)
+        began = time.process_time()
+        self.assertRefused(data, "d.docx", "word/document.xml")
+        self.assertLess(time.process_time() - began, 1)
+
+    def test_a_text_that_shows_the_words_is_read(self):
+        said = '<!DOCTYPE html [<!ENTITY a "b">]>'
+        shown = said.replace("<", "&lt;")
+        for name, before, inner in (("escaped", "", shown), ("as it is", "", f"<![CDATA[{said}]]>"), ("in a comment", f"<!--{said}-->", shown),
+                                    ("in a comment of the text", "", f"<!--{said}-->{shown}"), ("in an instruction", f"<?x {said}?>", shown)):
+            for code in ("utf-8", "utf-16"):
+                with self.subTest(name, code=code):
+                    text = (self.HEAD.format(code) + before + self.BODY.format(inner)).encode(code)
+                    self.assertEqual(read(self.docx(text), "d.docx"), said)
+
+    def test_a_part_that_is_no_xml_keeps_its_message(self):
+        for part in ("", "no xml", "<!--", "<a>", self.BODY.format("&b;"), self.BODY.format("x")[:-3]):
+            with self.subTest(part=part[:9]):
+                with self.assertRaises(ElementTree.ParseError) as wrong:
+                    ElementTree.fromstring(part)
+                with self.assertRaises(ValueError) as cm:
+                    read(self.docx(part), "d.docx")
+                self.assertEqual(str(cm.exception), f"document 'd.docx' could not be read as a docx file: {wrong.exception}")
 
 
 class WordTabStops(unittest.TestCase):
