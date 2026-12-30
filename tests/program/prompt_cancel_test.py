@@ -50,9 +50,12 @@ def main() -> int:
     args, extra = parser.parse_known_args()
     if extra and extra[0] == "--":
         extra = extra[1:]
-    if not Path(args.model).is_file():
+    if not args.model:
         print("SKIP: no Qwen4 pack (MODEL or BASALT_QWEN4_PACK)")
         return 77
+    if not Path(args.model).is_file():
+        print(f"prompt_cancel_test: FAIL: there is no pack {args.model!r} (engine arguments go behind MODEL)")
+        return 1
     root = 4096
     # 9 opens a turn; the first marker after the system part establishes the root.
     prompt = [5] * root + [9, 12] + [6] * 65536 + [9, 13, 5]
