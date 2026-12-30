@@ -810,7 +810,7 @@ if ($served.Count -eq 0) {
         $forced = @($s.Forced)
         $wrong = if ($s.Now -ne $null) { Get-WrongGpu $s.Now["gpu"] }
         if ($wrong -ne $null) { $forced += "gpu"; Say-Warn "`"gpu`" of $(Get-ServedName $s) named GPU $($wrong.Index), $($wrong.Name), which cannot run Emerald. It is $(Get-GpuNumber) now." }
-        if ($s -eq $deskDiveItem -and ($s.Now -eq $null -or $null -eq $s.Now["vision"] -or $s.Now["vision"] -eq "" -or $s.Now["vision"] -eq "off")) { $forced += Get-VisionKeys $s }
+        if ($s -eq $deskDiveItem -and ($s.Now -eq $null -or "$($s.Now["vision"])".Trim() -in "", "off", "False")) { $forced += Get-VisionKeys $s }
         if ($s.Now -ne $null -and -not $s.Now["alias"]) { $forced += "alias" }
         if ($isHome -and ($idle.Given -or ($homeNow -and (Get-ServedName $s) -cne $homeNow))) { $forced += "idle-unload" }
         $now = if ($ResetConfig) { $null } else { $s.Now }

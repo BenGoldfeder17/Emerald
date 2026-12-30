@@ -170,3 +170,20 @@ Scenario "w140-totals-name-fails" {
         Check "nothing is left beside it" (@(Get-ChildItem -LiteralPath $root -File -Filter "basalt_config.totals*").Count -eq 1)
     } finally { & $clear }
 }
+
+# ---- "vision": 0 is GPU number 0, on as "dynamic" is. Values that mean off are switched on for DeskDive, which needs to see the screen.
+Scenario "w140-vision-gpu-number" {
+    Install (@("-Models", "qwen4", "-DeskDive") + $link)
+    Check "with DeskDive image input is on" ($code -eq 0 -and (Get-Entry "qwen4").vision -ceq "dynamic")
+    foreach ($v in 0, 1, "0") {
+        Edit-Cfg { param($c) $c.models[0].vision = $v }
+        Install @("-SkipModel", "-NonInteractive")
+        $now = (Get-Entry "qwen4").vision
+        Check "$($v.GetType().Name) ${v}: the GPU's number stands in the written file" ($code -eq 0 -and $null -ne $now -and $now.GetType() -eq $v.GetType() -and "$now" -ceq "$v" -and (Test-ServerReads))
+    }
+    foreach ($v in "", "off", $false, $null) {
+        Edit-Cfg { param($c) if ($null -eq $v) { $c.models[0].PSObject.Properties.Remove("vision") } else { $c.models[0].vision = $v } }
+        Install @("-SkipModel", "-NonInteractive")
+        Check "$(if ($null -eq $v) { 'no value' } else { "$($v.GetType().Name) '$v'" }): switched on for DeskDive" ($code -eq 0 -and (Get-Entry "qwen4").vision -ceq "dynamic")
+    }
+}
