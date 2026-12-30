@@ -180,6 +180,26 @@ void share_beside_commands_of_one_picture() {
     s.reply_right();
 }
 
+// The same where a picture takes long: a limit on what one command leaves owing to the next would leave the replies next to nothing.
+void share_beside_long_pictures() {
+    Server s;
+    s.pics.each = 5s;
+    double in_windows = 0;
+    s.pics.on_window = [&] {
+        const auto a = Clock::now();
+        std::this_thread::sleep_for(2ms);
+        in_windows += std::chrono::duration<double, std::milli>(Clock::now() - a).count();
+        return Result{};
+    };
+    const auto t0 = Clock::now();
+    for (int i = 0; i < 3; ++i) check(s.pictures(1) == Flow::next && count(s.said, "ENC OK ") == 1, "one long picture is read");
+    const double all = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    // two turns of half a picture beside three pictures: a quarter
+    check(in_windows > 0.20 * all && in_windows < 0.40 * all,
+          ("the replies get at least a fifth of the time beside long pictures, got " + std::to_string(in_windows / all)).c_str());
+    s.reply_right();
+}
+
 // What was owed to a reply is not paid to another one: that would only hold up the next picture.
 void share_of_a_reply_that_ended() {
     Server s;
@@ -387,6 +407,7 @@ int main(int argc, char** argv) {
     pictures_beside_a_reply();
     share_of_the_time();
     share_beside_commands_of_one_picture();
+    share_beside_long_pictures();
     share_of_a_reply_that_ended();
     a_give_back_that_takes_long();
     video_beside_a_reply();

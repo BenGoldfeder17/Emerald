@@ -421,8 +421,7 @@ Flow SessionRuntime::enc_command(const std::string& cmd) {
     // share, and have not written since, comes before this one's first picture, as long as one of them still runs
     const auto owed = [&](const BSlot& b) { return b.active && last_picture && b.t0 < *last_picture; };
     if (std::any_of(bs.begin(), bs.end(), owed))
-        en.turns.owe(std::clamp<Clock::duration>(enc_owed_.windows - (windows_time_ - enc_owed_.at),
-                                                 Clock::duration::zero(), kEncodeTurnLatest));
+        en.turns.owe(enc_owed_.windows - (windows_time_ - enc_owed_.at));
     const InRead in_read(*this);
     const RestoreActive restore{*this};
     const struct Encoding {
@@ -439,10 +438,7 @@ Flow SessionRuntime::enc_command(const std::string& cmd) {
     if (en.failed) return Flow::error;
     en.ses.images_done();
     last_picture = Clock::now();
-    enc_owed_ = {batch_on() ? std::clamp<Clock::duration>(en.turns.budget(last_picture.value()),
-                                                          Clock::duration::zero(), kEncodeTurnLatest)
-                            : Clock::duration::zero(),
-                 windows_time_};
+    enc_owed_ = {batch_on() ? en.turns.budget(last_picture.value()) : Clock::duration::zero(), windows_time_};
     if (en.ses.images_lost()) {   // the model said why: the engine ends in order, and the server starts it again
         std::printf("ERR the memory lent to the image encoder did not come back\n");
         std::fflush(stdout);

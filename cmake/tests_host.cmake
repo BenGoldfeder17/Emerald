@@ -585,7 +585,7 @@ target_include_directories(encode_turns_test PRIVATE src ${CMAKE_BINARY_DIR}/gen
 target_link_libraries(encode_turns_test PRIVATE serve_shared warnings)
 basalt_embed_manifest(encode_turns_test)
 basalt_cpu_test(NAME encode_turns_test COMMAND encode_turns_test)
-set_tests_properties(encode_turns_test PROPERTIES TIMEOUT 60)
+set_tests_properties(encode_turns_test PROPERTIES TIMEOUT 180)
 # the same with real refusals: child processes that Windows gives no more memory (CPU only; Windows only)
 add_executable(no_memory_left_test tests/platform/no_memory_left_test.cpp tests/platform/no_memory_left_video.cpp
                src/ngram/ple_reader.cpp)
