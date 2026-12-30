@@ -282,6 +282,10 @@ if(Python3_Interpreter_FOUND)
                   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/session_copy_test.py
                           --engine $<TARGET_FILE:basalt>)
   set_tests_properties(session_copy_test PROPERTIES TIMEOUT 900 SKIP_RETURN_CODE 77)
+  # a STOP ends a request's prompt read, in a slot's admission too, and the retry goes on from what was read (BASALT_QWEN4_PACK)
+  basalt_gpu_test(NAME prompt_cancel_test
+                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/prompt_cancel_test.py $<TARGET_FILE:basalt>)
+  set_tests_properties(prompt_cancel_test PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77)
   endif()
   if(BASALT_MODEL_HY4FLASH)
   # a long prompt's last-row logits in one chunk and in chunks of one attention step each
