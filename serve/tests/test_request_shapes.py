@@ -193,7 +193,6 @@ class ClientShapes(unittest.TestCase):
 
     def test_vision_temp_image_removed_when_the_pipe_fails(self):
         # the temporary image goes even when the encoder's pipe raises
-        from serve.engine.errors import EngineDied
         from serve.engine.vision import Vision
 
         class Gone:
@@ -204,7 +203,7 @@ class ClientShapes(unittest.TestCase):
         v._init_workdir("basalt-vision")
         v.work, v.lock, v.cache, v.cache_bytes, v.pinned = Turn(), threading.Lock(), {}, 0, {}
         v.proc = mock.Mock(stdin=Gone())
-        with self.assertRaisesRegex(EngineDied, "the vision encoder stopped"):
+        with self.assertRaisesRegex(ValueError, "the vision encoder stopped"):
             v.encode([b"png"])
         self.assertTrue(v.stopped)
         self.assertEqual([p.name for p in v.dir.iterdir() if p.name != workdir.LOCK], [])
