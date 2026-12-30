@@ -55,7 +55,10 @@ itself. Serve it with an Arm64 Python.
   `load_fence`, `prefetch` and `cpu_relax` (`isb`); a host thread that polls a word the GPU or another thread wrote takes a load
   fence before it reads what the word covers, and one that publishes takes a store fence first.
 - **Synchronous copies.** On an integrated GPU a `cudaMemcpy` from pageable memory can return before the bytes reach the device, so
-  every synchronous copy of the engine goes through `core/device_copy.hpp`, which synchronizes the default stream after it.
+  the engine's plain copies go through `core/device_copy.hpp`, which synchronizes the default stream after them. One that does not
+  is `core::cells_copy`, which writes a conversation's cells back with `cudaMemcpy2D`: it synchronizes the default stream itself,
+  since without that the next window read the cells its slot held before (`cells_copy_test`). Qwen4's 2-D copies wait for the whole
+  card instead (`cards_idle`). Copies of weights and tables while a model starts have no such wait everywhere.
 
 ## Memory
 

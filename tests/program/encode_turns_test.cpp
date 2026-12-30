@@ -167,16 +167,41 @@ void share_beside_commands_of_one_picture() {
         return Result{};
     };
     const auto t0 = Clock::now();
-    for (int i = 0; i < 8; ++i) check(s.pictures(1) == Flow::next && count(s.said, "ENC OK ") == 1, "one picture is read");
+    auto last = t0;   // when the last of them began
+    for (int i = 0; i < 8; ++i) {
+        last = Clock::now();
+        check(s.pictures(1) == Flow::next && count(s.said, "ENC OK ") == 1, "one picture is read");
+    }
+    const double owed = std::chrono::duration<double, std::milli>(Clock::now() - last).count() / 2 + 30;   // (30: too little for a turn before)
     const double all = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     check(in_windows > 0.15 * all && in_windows < 0.40 * all,
           ("the replies get about a third of the time here too, got " + std::to_string(in_windows / all)).c_str());
     check(!between.count(0), "and nothing before the first picture");
-    // what they write between two commands counts
-    for (const auto t = Clock::now(); Clock::now() - t < 80ms;) check(s.f.runtime->next_batch_window(), "a window between two commands");
+    // what they write between two commands counts: half of the time the last one really took is the most it left owing
+    for (const double before = in_windows; in_windows - before < owed;) check(s.f.runtime->next_batch_window(), "a window between two commands");
     const int windows = s.pics.windows;
     s.pics.on_picture = [&](int) { check(s.pics.windows == windows, "then the next command begins at once"); };
     check(s.pictures(1) == Flow::next, "another picture is read");
+    s.reply_right();
+}
+
+// The same where a picture takes long: a limit on what one command leaves owing to the next would leave the replies next to nothing.
+void share_beside_long_pictures() {
+    Server s;
+    s.pics.each = 5s;
+    double in_windows = 0;
+    s.pics.on_window = [&] {
+        const auto a = Clock::now();
+        std::this_thread::sleep_for(2ms);
+        in_windows += std::chrono::duration<double, std::milli>(Clock::now() - a).count();
+        return Result{};
+    };
+    const auto t0 = Clock::now();
+    for (int i = 0; i < 3; ++i) check(s.pictures(1) == Flow::next && count(s.said, "ENC OK ") == 1, "one long picture is read");
+    const double all = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    // two turns of half a picture beside three pictures: a quarter
+    check(in_windows > 0.20 * all && in_windows < 0.40 * all,
+          ("the replies get at least a fifth of the time beside long pictures, got " + std::to_string(in_windows / all)).c_str());
     s.reply_right();
 }
 
@@ -201,9 +226,22 @@ void share_of_a_reply_that_ended() {
 void a_give_back_that_takes_long() {
     Server s;
     s.pics.each = 10ms, s.pics.give_back = 50ms;
+    // The rule, against the times really measured (a busy machine stretches them): after a turn the encoder works at least three times
+    // as long as its last give-back took, 60 ms at the least and 400 ms at the most.
+    Clock::time_point wrote;   // the end of the last window
+    Clock::duration took{};    // the last give-back, 0 before the first
+    std::string early;
+    s.pics.on_window = [&] { std::this_thread::sleep_for(1ms); wrote = Clock::now(); return Result{}; };
+    s.pics.on_give_back = [&](Clock::time_point began, Clock::time_point ended) {
+        const auto rest = std::clamp<Clock::duration>(took * 3, 60ms, 400ms);
+        if (s.pics.encoded < 60 && took > Clock::duration::zero() && began - wrote < rest)   // (the last one is the command's end)
+            early += " " + std::to_string((began - wrote) / 1ms) + " of " + std::to_string(rest / 1ms) + " ms";
+        took = ended - began;
+    };
     check(s.video(0, 60) == Flow::next && count(s.said, "ENC OK 60 ") == 1, "the video is read");
-    // 600 ms of encoding: a turn after each 60 ms gives back ten times, one after three times its cost four times
-    check(s.pics.done >= 3 && s.pics.done <= 7, ("the encoder gave its memory back " + std::to_string(s.pics.done) + " times").c_str());
+    check(early.empty(), ("the encoder gave its memory back too early:" + early).c_str());
+    // sixty steps of 10 ms or more: the first turn after 60 ms, the second at most 400 ms later, then the end
+    check(s.pics.done >= 3, ("the encoder gave its memory back " + std::to_string(s.pics.done) + " times").c_str());
     s.reply_right();
 }
 
@@ -267,9 +305,13 @@ void slot_without_room() {
 void last_reply_ends_beside() {
     Server s(true, 2);   // (its last window is the first turn's first)
     const int before = s.f.sessions[0]->between;
-    check(s.pictures(4) == Flow::next && !s.slot().active && s.said.find("BDONE 1 2 ") != std::string::npos, "the reply ends between two pictures");
+    std::set<int> between;   // the pictures after which windows ran: a second turn when the first one's window took the turn's whole time
+    s.pics.on_window = [&] { between.insert(s.pics.encoded); std::this_thread::sleep_for(1ms); return Result{}; };
+    // (a second turn comes at most 400 ms after the first: nine pictures leave some to read with nobody writing)
+    check(s.pictures(9) == Flow::next && !s.slot().active && s.said.find("BDONE 1 2 ") != std::string::npos, "the reply ends between two pictures");
     check(s.f.sessions[0]->between == before + 1, "what is due once nobody writes is done after the command");
-    check(s.pics.done == 2, "with nobody left the encoder keeps its memory again");
+    check(!between.empty() && between.size() <= 2 && *between.rbegin() < 8, "the reply ends early");
+    check(s.pics.done == (int) between.size() + 1, "with nobody left the encoder keeps its memory again");
 }
 
 void failing_window() {
@@ -323,7 +365,7 @@ int input_of_a_child() {
             continue;
         }
         rt.trace_state_ = 0;
-        std::printf("%s %d\n", l.c_str(), (int) rt.stop_requested());
+        std::printf("%s %d\n", l.c_str(), (int) (rt.stop_req.load() || rt.stdin_lost.load()));
         std::fflush(stdout);
     }
     return 1;
@@ -344,12 +386,11 @@ void stop_and_the_input(const std::string& self) {
         check(answer("STOP\n" + command + "\n", 1) == command + " 0\n", "an older stop is not the encode's");
         check(answer("STOP\nTRACE\n", 1) == "TRACE 1\n", "one that comes behind it is");
     }
-    check(answer("WAIT2\nENC a b\nSTOP\nENC c d\n", 2) == "ENC a b 1\nENC c d 0\n",
-          "pipelined ENC2 does not swallow STOP meant for ENC1");
-    check(answer("WAIT2\nGEN 1 1\nSTOP\nENC c d\n", 2) == "GEN 1 1 1\nENC c d 0\n",
-          "pipelined ENC does not swallow STOP meant for active GEN");
-    check(answer("WAIT3\nENC a b\nBGEN 0 1 1\nSTOP\nTRACE\n", 3) == "ENC a b 1\nBGEN 0 1 1 0\nTRACE 0\n",
-          "STOP for ENC does not leak into queued BGEN");
+    for (const std::string verb : {"BGEN", "BGENI", "SGEN", "SGENI", "GEN", "GENI"}) {
+        const std::string run = verb + " 0 1 1";
+        check(answer("ENC a b\n", 1) == "ENC a b 0\n" && answer("WAIT2\n" + run + "\nSTOP\nTRACE\n", 2) == run + " 1\nTRACE 1\n",
+              ("a STOP behind a " + verb + " is its own").c_str());
+    }
     (void) answer("QUIT\n", 0);
     check(basalt::platform::child_wait(child.child, 20000) == 0, "the child ends");
     basalt::platform::child_close(child.child);
@@ -387,6 +428,7 @@ int main(int argc, char** argv) {
     pictures_beside_a_reply();
     share_of_the_time();
     share_beside_commands_of_one_picture();
+    share_beside_long_pictures();
     share_of_a_reply_that_ended();
     a_give_back_that_takes_long();
     video_beside_a_reply();

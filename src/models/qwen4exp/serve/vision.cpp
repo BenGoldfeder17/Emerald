@@ -408,27 +408,23 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
         return false;
     }
     const int32_t first = (int32_t) (p.cache->slots() - k);
-    bool attached = false;
-    basalt::platform::shared_work([&] {
-        for (int64_t l = p.lb; l < p.le; ++l)
-            for (int64_t ex = 0; ex < g.n_expert; ++ex) {
-                const size_t i = (size_t) (l * g.n_expert + ex);
-                if (host_res[i] >= first) {
-                    p.lent.emplace_back((int32_t) i, host_res[i]);
-                    host_res[i] = basalt::core::kNotResident;
-                }
+    for (int64_t l = p.lb; l < p.le; ++l)
+        for (int64_t ex = 0; ex < g.n_expert; ++ex) {
+            const size_t i = (size_t) (l * g.n_expert + ex);
+            if (host_res[i] >= first) {
+                p.lent.emplace_back((int32_t) i, host_res[i]);
+                host_res[i] = basalt::core::kNotResident;
             }
-        res_upload();
-        std::string eerr;
-        if (!vis_enc.attach(p.cache->device_slot(first), part_bytes(p, first), (int) tokens, eerr)) {
-            e = eerr.empty() ? "the encoder could not be placed" : eerr;
-            vis_detach();
-            return;
         }
-        vis_attached_tokens = tokens;
-        attached = true;
-    });
-    return attached;
+    res_upload();
+    std::string eerr;
+    if (!vis_enc.attach(p.cache->device_slot(first), part_bytes(p, first), (int) tokens, eerr)) {
+        e = eerr.empty() ? "the encoder could not be placed" : eerr;
+        vis_detach();
+        return false;
+    }
+    vis_attached_tokens = tokens;
+    return true;
 }
 
 // the lent slots get their experts back from RAM or the mapped file, in the same slots, then the table goes up again
@@ -447,21 +443,19 @@ void Engine::vis_detach() {
     // the refill targets the main card's cache: its own device must be current while the copies are queued
     const basalt::core::OnDevice on_main(0);
     PfPart& p = pf_parts[0];
-    basalt::platform::shared_work([&] {
-        if (vis_attached_tokens > 0) vis_enc.detach();
-        vis_attached_tokens = 0;
-        std::string e;
-        if (!p.lent.empty() && !(p.cache->refill_queued(*srcp, p.lent, e) && p.cache->sync_queued(e))) {
-            vis_loan_lost_.store(true, std::memory_order_release);
-            basalt::log::error("basalt serve", "image encoder: refilling the expert cache failed: %s", e.c_str());
-            return;
-        }
-        for (const auto& [i, slot] : p.lent) host_res[(size_t) i] = slot;
-        p.lent.clear();
-        p.lent_chunk = 0;
-        p.first_now = -1;   // the prompt path lays its buffers out again at its next loan
-        res_upload();
-    });
+    if (vis_attached_tokens > 0) vis_enc.detach();
+    vis_attached_tokens = 0;
+    std::string e;
+    if (!p.lent.empty() && !(p.cache->refill_queued(*srcp, p.lent, e) && p.cache->sync_queued(e))) {
+        vis_loan_lost_.store(true, std::memory_order_release);
+        basalt::log::error("basalt serve", "image encoder: refilling the expert cache failed: %s", e.c_str());
+        return;
+    }
+    for (const auto& [i, slot] : p.lent) host_res[(size_t) i] = slot;
+    p.lent.clear();
+    p.lent_chunk = 0;
+    p.first_now = -1;   // the prompt path lays its buffers out again at its next loan
+    res_upload();
 }
 
 bool Engine::vis_encode(const std::vector<float>& patches, basalt::vision::Size sz, std::vector<float>& rows, std::string& e) {
@@ -502,8 +496,10 @@ Result Session::encode_patches(const std::vector<float>& patches, int w, int h, 
     return {};
 }
 
+// It runs between two pictures and at a command's end, in no request's scope: a host allocation refused on the way (the refill asks for
+// thousands of small ones) would end the engine and every running reply. So it is done once more: what is still lent is on the list.
 void Session::images_done() {
-    e_.vis_detach();
+    if (!basalt::platform::with_host_memory([&] { e_.vis_detach(); })) e_.vis_detach();
     e_.vis_kv_holds.clear();
 }
 

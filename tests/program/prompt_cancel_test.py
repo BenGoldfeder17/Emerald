@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A cancelled slot retains completed prompt parts, without retaining an unread tail.
 
-    prompt_cancel_test.py ENGINE MODEL.basalt [ENGINE ARGS...]
+    prompt_cancel_test.py ENGINE [MODEL.basalt | BASALT_QWEN4_PACK] [ENGINE ARGS...]
 
 Uses synthetic in-vocabulary token ids and an explicit turn marker to put a root checkpoint before a long
 private turn. STOP follows progress inside that turn. The retry must reuse the root, finish the unread tail,
@@ -11,6 +11,7 @@ its root in its slot as well, as a conversation the slot holds (#1572). Requires
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -45,10 +46,16 @@ def generate(eng: Engine, slot: int, ids: list[int], cancel_after: int = -1, ver
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("engine")
-    parser.add_argument("model")
+    parser.add_argument("model", nargs="?", default=os.environ.get("BASALT_QWEN4_PACK", ""))
     args, extra = parser.parse_known_args()
     if extra and extra[0] == "--":
         extra = extra[1:]
+    if not args.model:
+        print("SKIP: no Qwen4 pack (MODEL or BASALT_QWEN4_PACK)")
+        return 77
+    if not Path(args.model).is_file():
+        print(f"prompt_cancel_test: FAIL: there is no pack {args.model!r} (engine arguments go behind MODEL)")
+        return 1
     root = 4096
     # 9 opens a turn; the first marker after the system part establishes the root.
     prompt = [5] * root + [9, 12] + [6] * 65536 + [9, 13, 5]
