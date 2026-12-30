@@ -152,3 +152,21 @@ Scenario "w140-totals-name" {
         Check "nothing is left beside it" (@(Get-ChildItem -LiteralPath $root -File -Filter "basalt_config.totals*").Count -eq 1)
     } finally { Get-ChildItem -LiteralPath $root -File -Filter "basalt_config.totals*" | Remove-Item -Force }
 }
+# A name that could not be written: the counts are there all the same, and the warning says what follows. The file is write-protected,
+# and so is its copy from an old folder.
+Scenario "w140-totals-name-fails" {
+    $one = "basalt_config.totals.json"; $f = Join-Path $root $one; $counts = "{`"requests`": 812}"; $follows = "the counts start at zero when a second model comes"
+    $clear = { Get-ChildItem -LiteralPath $root -File -Filter "basalt_config.totals*" | Remove-Item -Force }
+    try {
+        Install (@("-Models", "qwen4", "-NoDeskDive") + $link)
+        [IO.File]::WriteAllText($f, $counts); [IO.File]::SetAttributes($f, "ReadOnly")
+        Install (@("-Models", "qwen4,muse", "-NoDeskDive") + $link)
+        Check "in this folder: a warning with what follows, and the installation goes on" ($code -eq 0 -and $text -match "\[WARN\] [^\n]*$([regex]::Escape($one)) could not be updated with its model name[^\n]*$follows" -and [IO.File]::ReadAllText($f) -ceq $counts)
+        & $clear; Reset-Tree
+        Install (@("-Models", "qwen4", "-NoDeskDive") + $link); Save-AsOld
+        $was = Join-Path $oldDir $one; [IO.File]::WriteAllText($was, $counts); [IO.File]::SetAttributes($was, "ReadOnly")
+        try { Install ((& $takeOld) + "-NonInteractive") } finally { [IO.File]::SetAttributes($was, "Normal"); Remove-Item -LiteralPath $was -Force }
+        Check "from an old folder: the warning, and the line that the counts came along" ($code -eq 0 -and $text -match "\[WARN\] [^\n]*could not be updated with its model name[^\n]*$follows" -and [regex]::Matches($text, "(?m)^\[ok  \] [^\n]*counts and prices[^\n]*come from [^\n]*Emerald before").Count -eq 1 -and [IO.File]::ReadAllText($f) -ceq $counts)
+        Check "nothing is left beside it" (@(Get-ChildItem -LiteralPath $root -File -Filter "basalt_config.totals*").Count -eq 1)
+    } finally { & $clear }
+}
