@@ -444,6 +444,13 @@ def test_no_development_figure_is_said_to_come_from_the_finished_version():
     assert "finished version" not in _new_in_1_4_0()
 
 
+def test_figures_of_an_earlier_build_of_1_4_0_say_so():
+    # the section compares with 1.3.2, which was not measured for these two faults
+    for figure in (r"21 of 34", r"4 of 12"):
+        sentence = re.search(rf"[^.:]*(?:1\.4\.0[^.:]*)?{figure}", _new_in_1_4_0())[0]
+        assert "earlier build of 1.4.0" in sentence, sentence
+
+
 def test_the_page_of_the_known_issues_shows_no_markdown():
     # the site's list turns only links that begin with https:// into links; any other would stand there as it is typed
     for name in ("site/index.html", "site/known-issues/index.html"):
