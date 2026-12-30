@@ -732,7 +732,7 @@ differences only. How often the repaired faults happened to people was not measu
 - Coding agents that shorten the output of earlier tool calls in every request no longer wait for nearly the whole chat to be read again. In
   a chat of 30,000 tokens whose tool output of eight turns ago is shortened at every turn, Muse reads about 10,000 tokens a turn instead of
   26,000, and the first word comes after 4.0 seconds instead of 9.4. Qwen4 reads 9,700 instead of 28,400, and its first
-  word comes after 1.5 seconds instead of 4.1 (the finished version, one run each). This also holds when more agents take turns than there are places. The first
+  word comes after 1.5 seconds instead of 4.1 (one run each). This also holds when more agents take turns than there are places. The first
   shortening still reads the chat from the system prompt on, and chats with pictures gain nothing. Nothing has to be set, but the
   messages after the change have to come again as they were: an agent that ends each request with a line that changes, such as the time, and
   leaves it out of the next one gains nothing. A script played the agent in these tests, not a real program. On Muse the engine took about

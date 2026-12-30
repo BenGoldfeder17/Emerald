@@ -439,6 +439,11 @@ def test_wrong_answers_before_and_after_a_repair_are_counted_over_the_same_reque
     assert re.search(r"\b4 of 12\b", row) and re.search(r"none of (?:the|these) 12\b", row), row
 
 
+def test_no_development_figure_is_said_to_come_from_the_finished_version():
+    # the archive that holds this README is built after it was written
+    assert "finished version" not in _new_in_1_4_0()
+
+
 def test_the_page_of_the_known_issues_shows_no_markdown():
     # the site's list turns only links that begin with https:// into links; any other would stand there as it is typed
     for name in ("site/index.html", "site/known-issues/index.html"):
