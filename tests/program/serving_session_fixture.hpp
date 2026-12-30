@@ -33,6 +33,8 @@ struct Pictures {
     int frames = 0, pairs = 0;                       ///< a video's: decoded one after the other, then encoded
     std::function<void(int)> on_picture;             ///< as picture or pair n begins, from 1
     std::function<Result()> on_window;
+    using Clock = std::chrono::steady_clock;
+    std::function<void(Clock::time_point, Clock::time_point)> on_give_back;   ///< when images_done began and ended
     bool lent = false, lost = false;
     int encoded = 0, done = 0, decoded = 0, windows = 0, lent_windows = 0;
     uint64_t weights = 0;
@@ -257,9 +259,11 @@ struct Session final : basalt::model::ModelSession {
     }
     void images_done() override {
         if (pictures == nullptr) return;
+        const auto began = Pictures::Clock::now();
         if (pictures->lent) std::this_thread::sleep_for(pictures->give_back);
         pictures->lent = false;
         ++pictures->done;
+        if (pictures->on_give_back) pictures->on_give_back(began, Pictures::Clock::now());
     }
     bool images_lost() const override { return pictures != nullptr && pictures->lost; }
     uint64_t image_weights_held() const override { return pictures != nullptr ? pictures->weights : 0; }

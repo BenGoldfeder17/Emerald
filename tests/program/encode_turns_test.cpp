@@ -221,9 +221,22 @@ void share_of_a_reply_that_ended() {
 void a_give_back_that_takes_long() {
     Server s;
     s.pics.each = 10ms, s.pics.give_back = 50ms;
+    // The rule, against the times really measured (a busy machine stretches them): after a turn the encoder works at least three times
+    // as long as its last give-back took, 60 ms at the least and 400 ms at the most.
+    Clock::time_point wrote;   // the end of the last window
+    Clock::duration took{};    // the last give-back, 0 before the first
+    std::string early;
+    s.pics.on_window = [&] { std::this_thread::sleep_for(1ms); wrote = Clock::now(); return Result{}; };
+    s.pics.on_give_back = [&](Clock::time_point began, Clock::time_point ended) {
+        const auto rest = std::clamp<Clock::duration>(took * 3, 60ms, 400ms);
+        if (s.pics.encoded < 60 && took > Clock::duration::zero() && began - wrote < rest)   // (the last one is the command's end)
+            early += " " + std::to_string((began - wrote) / 1ms) + " of " + std::to_string(rest / 1ms) + " ms";
+        took = ended - began;
+    };
     check(s.video(0, 60) == Flow::next && count(s.said, "ENC OK 60 ") == 1, "the video is read");
-    // 600 ms of encoding: a turn after each 60 ms gives back ten times, one after three times its cost four times
-    check(s.pics.done >= 3 && s.pics.done <= 7, ("the encoder gave its memory back " + std::to_string(s.pics.done) + " times").c_str());
+    check(early.empty(), ("the encoder gave its memory back too early:" + early).c_str());
+    // sixty steps of 10 ms or more: the first turn after 60 ms, the second at most 400 ms later, then the end
+    check(s.pics.done >= 3, ("the encoder gave its memory back " + std::to_string(s.pics.done) + " times").c_str());
     s.reply_right();
 }
 
@@ -287,9 +300,13 @@ void slot_without_room() {
 void last_reply_ends_beside() {
     Server s(true, 2);   // (its last window is the first turn's first)
     const int before = s.f.sessions[0]->between;
-    check(s.pictures(4) == Flow::next && !s.slot().active && s.said.find("BDONE 1 2 ") != std::string::npos, "the reply ends between two pictures");
+    std::set<int> between;   // the pictures after which windows ran: a second turn when the first one's window took the turn's whole time
+    s.pics.on_window = [&] { between.insert(s.pics.encoded); std::this_thread::sleep_for(1ms); return Result{}; };
+    // (a second turn comes at most 400 ms after the first: nine pictures leave some to read with nobody writing)
+    check(s.pictures(9) == Flow::next && !s.slot().active && s.said.find("BDONE 1 2 ") != std::string::npos, "the reply ends between two pictures");
     check(s.f.sessions[0]->between == before + 1, "what is due once nobody writes is done after the command");
-    check(s.pics.done == 2, "with nobody left the encoder keeps its memory again");
+    check(!between.empty() && between.size() <= 2 && *between.rbegin() < 8, "the reply ends early");
+    check(s.pics.done == (int) between.size() + 1, "with nobody left the encoder keeps its memory again");
 }
 
 void failing_window() {
