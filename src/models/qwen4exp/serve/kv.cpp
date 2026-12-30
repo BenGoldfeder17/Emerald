@@ -384,78 +384,75 @@ bool Engine::cache_regrow_side(const KvSide& sd, std::string& e) {
         read_kv_vram_room(sd.idx, ((int64_t) o.vram_reserve_mib << 20) + pool_headroom() + cushion);
     if (room <= 0 && !owed) return true;
     if (!pipe_land(e)) return false;
-    bool ok = true;
-    basalt::platform::shared_work([&] {
-        const int64_t before = xc.slots();
-        std::string gerr;
-        if (room > 0 && !xc.grow(xc.mapped_bytes() + room, gerr) && repro_budget(sd.idx)) {
-            static std::atomic<bool> noted{false};
-            if (!noted.exchange(true, std::memory_order_relaxed))
-                basalt::log::warn("basalt serve", "reproducible elastic KV: expert-cache regrow limited by driver: %s", gerr.c_str());
+    const int64_t before = xc.slots();
+    std::string gerr;
+    if (room > 0 && !xc.grow(xc.mapped_bytes() + room, gerr) && repro_budget(sd.idx)) {
+        static std::atomic<bool> noted{false};
+        if (!noted.exchange(true, std::memory_order_relaxed))
+            basalt::log::warn("basalt serve", "reproducible elastic KV: expert-cache regrow limited by driver: %s", gerr.c_str());
+    }
+    const int64_t live = xc.slots();
+    // an expert a peer also holds is as good a refill as any: the main card beats a peer's hop, and the peer's copy
+    // becomes the first thing its adaptive rounds replace
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const uint64_t* soff = xc.slot_offsets();
+    auto fits_slot = [&](int32_t sl, int64_t l, int64_t ex) {
+        if (soff == nullptr) return true;
+        const uint64_t end = sl + 1 < xc.full_slots() ? soff[sl + 1] : (uint64_t) xc.full_bytes();
+        return lay.blob_size(l, ex) <= end - soff[sl];
+    };
+    // what a slot of the main card gains from an expert: its routing, less where a peer already serves it
+    auto gain = [&](int64_t j) {
+        const float u = drive.d.usage.empty() ? 0.0f : drive.d.usage[(size_t) j];
+        return peer.valid() && peer.has(j / g.n_expert, j % g.n_expert) ? u * kPeerHeldWeight : u;
+    };
+    auto choose = [&](int32_t i, int32_t slot, const std::vector<char>& queued) -> int64_t {
+        // no GPU holds it, no refill of this pass takes it already, and RAM has it
+        auto usable = [&](int64_t j) {
+            const int64_t l = j / g.n_expert, ex = j % g.n_expert;
+            return host_res[(size_t) j] < 0 && !queued[(size_t) j] && (!src.complement_ready() || src.has_resident(l, ex));
+        };
+        const int64_t layer = i / g.n_expert;
+        // A slot's own evicted expert may refill its slot from RAM or the mapped pack (matching memory.cpp).
+        const bool self_ok = host_res[(size_t) i] < 0 && !queued[(size_t) i];
+        if (self_ok && fits_slot(slot, layer, i % g.n_expert)) return i;
+        // Below the victim quota's floor, only the slot's own expert may refill it: a backed
+        // substitute would spend the reserve, and the reserved (unbacked) occupants cannot regrow.
+        if (slot < src.quota_floor_slots()) return kRefillKeep;
+        int64_t pick = kRefillDrop;
+        float best = -1.0f;
+        for (int64_t ex = 0; ex < g.n_expert; ++ex) {
+            const int64_t j = layer * g.n_expert + ex;
+            if (!usable(j) || !fits_slot(slot, layer, ex)) continue;
+            const float u = gain(j);
+            if (u > best) { best = u; pick = j; }
         }
-        const int64_t live = xc.slots();
-        // an expert a peer also holds is as good a refill as any: the main card beats a peer's hop, and the peer's copy
-        // becomes the first thing its adaptive rounds replace
-        const auto& lay = basalt::kernels::cpu::expert_layout();
-        const uint64_t* soff = xc.slot_offsets();
-        auto fits_slot = [&](int32_t sl, int64_t l, int64_t ex) {
-            if (soff == nullptr) return true;
-            const uint64_t end = sl + 1 < xc.full_slots() ? soff[sl + 1] : (uint64_t) xc.full_bytes();
-            return lay.blob_size(l, ex) <= end - soff[sl];
-        };
-        // what a slot of the main card gains from an expert: its routing, less where a peer already serves it
-        auto gain = [&](int64_t j) {
-            const float u = drive.d.usage.empty() ? 0.0f : drive.d.usage[(size_t) j];
-            return peer.valid() && peer.has(j / g.n_expert, j % g.n_expert) ? u * kPeerHeldWeight : u;
-        };
-        auto choose = [&](int32_t i, int32_t slot, const std::vector<char>& queued) -> int64_t {
-            // no GPU holds it, no refill of this pass takes it already, and RAM has it
-            auto usable = [&](int64_t j) {
-                const int64_t l = j / g.n_expert, ex = j % g.n_expert;
-                return host_res[(size_t) j] < 0 && !queued[(size_t) j] && (!src.complement_ready() || src.has_resident(l, ex));
-            };
-            const int64_t layer = i / g.n_expert;
-            // A slot's own evicted expert may refill its slot from RAM or the mapped pack (matching memory.cpp).
-            const bool self_ok = host_res[(size_t) i] < 0 && !queued[(size_t) i];
-            if (self_ok && fits_slot(slot, layer, i % g.n_expert)) return i;
-            // Below the victim quota's floor, only the slot's own expert may refill it: a backed
-            // substitute would spend the reserve, and the reserved (unbacked) occupants cannot regrow.
-            if (slot < src.quota_floor_slots()) return kRefillKeep;
-            int64_t pick = kRefillDrop;
-            float best = -1.0f;
+        if (pick == kRefillDrop && src.complement_ready()) {
+            // No RAM-backed substitute exists in this layer (e.g. every expert started in VRAM): refill from the pack.
             for (int64_t ex = 0; ex < g.n_expert; ++ex) {
                 const int64_t j = layer * g.n_expert + ex;
-                if (!usable(j) || !fits_slot(slot, layer, ex)) continue;
+                if (host_res[(size_t) j] >= 0 || queued[(size_t) j] || !fits_slot(slot, layer, ex)) continue;
                 const float u = gain(j);
                 if (u > best) { best = u; pick = j; }
             }
-            if (pick == kRefillDrop && src.complement_ready()) {
-                // No RAM-backed substitute exists in this layer (e.g. every expert started in VRAM): refill from the pack.
-                for (int64_t ex = 0; ex < g.n_expert; ++ex) {
-                    const int64_t j = layer * g.n_expert + ex;
-                    if (host_res[(size_t) j] >= 0 || queued[(size_t) j] || !fits_slot(slot, layer, ex)) continue;
-                    const float u = gain(j);
-                    if (u > best) { best = u; pick = j; }
-                }
-            }
-            return pick;
-        };
-        auto queue = [&](const RegrowFills& fills, std::string& ferr) { return xc.refill_queued(*srcp, fills, ferr); };
-        auto sync = [&](std::string& ferr) { return xc.sync_queued(ferr); };
-        RegrowFills refilled;
-        // a failure publishes nothing: host_res and the eviction list stay as they were, and the next regrow (the cache is
-        // grown by then, `owed` above) refills the same slots
-        if (!regrow_refill(*sd.evicted, host_res, live, choose, queue, sync, refilled, e)) { ok = false; return; }
-        if (live == before && refilled.empty()) return;   // nothing mapped, nothing refilled: no table moved
-        // the copies are in: the cache's own table names the refilled experts again (the shrink retired their entries)
-        for (const auto& [pick, slot] : refilled) xc.restore(pick / g.n_expert, pick % g.n_expert, slot);
-        {   // res_upload() and relend() work on CUDA0
-            const basalt::core::OnDevice on0(home_dev());
-            res_upload();
-            relend();
         }
-    });
-    return ok;
+        return pick;
+    };
+    auto queue = [&](const RegrowFills& fills, std::string& ferr) { return xc.refill_queued(*srcp, fills, ferr); };
+    auto sync = [&](std::string& ferr) { return xc.sync_queued(ferr); };
+    RegrowFills refilled;
+    // a failure publishes nothing: host_res and the eviction list stay as they were, and the next regrow (the cache is
+    // grown by then, `owed` above) refills the same slots
+    if (!regrow_refill(*sd.evicted, host_res, live, choose, queue, sync, refilled, e)) return false;
+    if (live == before && refilled.empty()) return true;   // nothing mapped, nothing refilled: no table moved
+    // the copies are in: the cache's own table names the refilled experts again (the shrink retired their entries)
+    for (const auto& [pick, slot] : refilled) xc.restore(pick / g.n_expert, pick % g.n_expert, slot);
+    {   // res_upload() and relend() work on CUDA0
+        const basalt::core::OnDevice on0(home_dev());
+        res_upload();
+        relend();
+    }
+    return true;
 }
 
 // The experts the KV just took CUDA0's slots from stay on a GPU: the peer already holds the ones it has copies of, and

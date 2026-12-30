@@ -124,10 +124,7 @@ model::Result Session::lend_encoder() {
                         core::gpu_mem_info(&free_b, &total_b);
                         if (free_b >= want + spare) return true;
                         std::string ue;
-                        if (!sh->prompt.unpark(ue)) {
-                            sh->images_lost.store(true, std::memory_order_release);
-                            basalt::log::error("basalt museglimmer", "the prompt path's buffers: %s", ue.c_str());
-                        }
+                        if (!sh->prompt.unpark(ue)) basalt::log::error("basalt museglimmer", "the prompt path's buffers: %s", ue.c_str());
                         e = "no device memory for the image encoder (" + std::to_string((unsigned long long) (want >> 20)) +
                             " MiB beside the card's " + std::to_string((unsigned long long) (spare >> 20)) + " MiB spare; " +
                             std::to_string((unsigned long long) (free_b >> 20)) + " MiB free with the prompt path's buffers lent)";
