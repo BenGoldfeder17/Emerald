@@ -133,7 +133,7 @@ function turns(d) {
 }
 
 // a text with a word this long is drawn without kerning, as in the chat (chatLong): Edge could take minutes to lay it out
-const longWord = s => /[!-\u024f]{1001}/.test(String(s || "")) ? " nk" : "";
+const longWord = s => s.split(/[^!-\u024f]+/).some(w => w.length > 1000) ? " nk" : "";
 function turn(role, text, key, opts = {}) {
   const fold = !opts.keep && text.length > FOLD && !unfolded.has(key);
   return `<div class="mon-turn"><div class="role${opts.cls ? " " + opts.cls : ""}">${esc(roleLabel(role))}${opts.sub ? `<small>${esc(opts.sub)}</small>` : ""}</div>
