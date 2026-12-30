@@ -167,13 +167,18 @@ void share_beside_commands_of_one_picture() {
         return Result{};
     };
     const auto t0 = Clock::now();
-    for (int i = 0; i < 8; ++i) check(s.pictures(1) == Flow::next && count(s.said, "ENC OK ") == 1, "one picture is read");
+    auto last = t0;   // when the last of them began
+    for (int i = 0; i < 8; ++i) {
+        last = Clock::now();
+        check(s.pictures(1) == Flow::next && count(s.said, "ENC OK ") == 1, "one picture is read");
+    }
+    const double owed = std::chrono::duration<double, std::milli>(Clock::now() - last).count() / 2 + 30;   // (30: too little for a turn before)
     const double all = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     check(in_windows > 0.15 * all && in_windows < 0.40 * all,
           ("the replies get about a third of the time here too, got " + std::to_string(in_windows / all)).c_str());
     check(!between.count(0), "and nothing before the first picture");
-    // what they write between two commands counts
-    for (const auto t = Clock::now(); Clock::now() - t < 80ms;) check(s.f.runtime->next_batch_window(), "a window between two commands");
+    // what they write between two commands counts: half of the time the last one really took is the most it left owing
+    for (const double before = in_windows; in_windows - before < owed;) check(s.f.runtime->next_batch_window(), "a window between two commands");
     const int windows = s.pics.windows;
     s.pics.on_picture = [&](int) { check(s.pics.windows == windows, "then the next command begins at once"); };
     check(s.pictures(1) == Flow::next, "another picture is read");
