@@ -397,7 +397,7 @@ Flow Request::restore() {
             auto waited = [&] {
                 return (uint64_t) std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - w0).count();
             };
-            while (!runtime_.stop_requested() &&
+            while (!runtime_.stop_req.load() && !runtime_.stdin_lost.load() &&
                    basalt::platform::ram_admit_waits(basalt::platform::ram_guard_level(), waited())) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 basalt::core::progress_beat();
@@ -405,7 +405,7 @@ Flow Request::restore() {
             // a STOP during the wait ends the request here, before anything moves for it: the conversation it
             // would continue goes back to the cache, the live one stays as it is (a batch slot's request ends
             // in its prompt read, which hands the slot back)
-            if (runtime_.stop_requested() && !in_slot && runtime_.admit_slot < 0) {
+            if ((runtime_.stop_req.load() || runtime_.stdin_lost.load()) && !in_slot && runtime_.admit_slot < 0) {
                 if (incoming_lent) return_incoming();
                 else if (incoming && incoming->from_slot) runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
                 else if (incoming) (void) runtime_.conversations->put(std::move(*incoming));
@@ -426,7 +426,7 @@ Flow Request::restore() {
             if (level == basalt::platform::RamLevel::Ok)
                 basalt::log::info("basalt serve", "RAM back after %.1f s (%llu MiB free): the request starts",
                                   waited() / 1000.0, (unsigned long long) (avail >> 20));
-            else if (!runtime_.stop_requested()) {
+            else if (!runtime_.stop_req.load() && !runtime_.stdin_lost.load()) {
                 runtime_.ram_low_steady = true;
                 basalt::log::warn("basalt serve", "%s, still after %.1f s: the request starts, and the next ones start "
                                   "without waiting while it stays low",
@@ -588,7 +588,7 @@ Flow Request::restore() {
     // The loan of a conversation that goes on here alone ends: it leaves the RAM tier with all its checkpoints. A copy left
     // there would hold its bytes twice until its next park supersedes it. One that other requests start with goes back, and so
     // does the image of a request that is stopped.
-    if (incoming && incoming_lent && !incoming_start_only && !runtime_.stop_requested() &&
+    if (incoming && incoming_lent && !incoming_start_only && !runtime_.stop_req.load() &&
         !runtime_.start_held(ids32, in_tokens, held_handle))
         incoming_lent = false;
     if (incoming && incoming_lent) {

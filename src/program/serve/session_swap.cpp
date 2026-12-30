@@ -365,7 +365,7 @@ bool SessionRuntime::enc_turn(Encode& en, int64_t done, int64_t total) {
         std::printf("ENC AT %lld %lld\n", (long long) done, (long long) total);
         std::fflush(stdout);
     }
-    const auto stopped = [&] { return stop_requested(); };
+    const auto stopped = [&] { return stop_req.load() || stdin_lost.load(); };
     if ((en.stopped = stopped())) return false;
     const auto ready = [&] {
         if (stopped() || !batch_on()) return false;

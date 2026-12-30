@@ -343,7 +343,7 @@ int input_of_a_child() {
             continue;
         }
         rt.trace_state_ = 0;
-        std::printf("%s %d\n", l.c_str(), (int) rt.stop_requested());
+        std::printf("%s %d\n", l.c_str(), (int) (rt.stop_req.load() || rt.stdin_lost.load()));
         std::fflush(stdout);
     }
     return 1;
@@ -364,12 +364,11 @@ void stop_and_the_input(const std::string& self) {
         check(answer("STOP\n" + command + "\n", 1) == command + " 0\n", "an older stop is not the encode's");
         check(answer("STOP\nTRACE\n", 1) == "TRACE 1\n", "one that comes behind it is");
     }
-    check(answer("WAIT2\nENC a b\nSTOP\nENC c d\n", 2) == "ENC a b 1\nENC c d 0\n",
-          "pipelined ENC2 does not swallow STOP meant for ENC1");
-    check(answer("WAIT2\nGEN 1 1\nSTOP\nENC c d\n", 2) == "GEN 1 1 1\nENC c d 0\n",
-          "pipelined ENC does not swallow STOP meant for active GEN");
-    check(answer("WAIT3\nENC a b\nBGEN 0 1 1\nSTOP\nTRACE\n", 3) == "ENC a b 1\nBGEN 0 1 1 0\nTRACE 0\n",
-          "STOP for ENC does not leak into queued BGEN");
+    for (const std::string verb : {"BGEN", "BGENI", "SGEN", "SGENI", "GEN", "GENI"}) {
+        const std::string run = verb + " 0 1 1";
+        check(answer("ENC a b\n", 1) == "ENC a b 0\n" && answer("WAIT2\n" + run + "\nSTOP\nTRACE\n", 2) == run + " 1\nTRACE 1\n",
+              ("a STOP behind a " + verb + " is its own").c_str());
+    }
     (void) answer("QUIT\n", 0);
     check(basalt::platform::child_wait(child.child, 20000) == 0, "the child ends");
     basalt::platform::child_close(child.child);

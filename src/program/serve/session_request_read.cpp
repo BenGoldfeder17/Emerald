@@ -599,7 +599,7 @@ Flow SessionRequest::read_to(int64_t to) {
         if (runtime_.halted()) {
             // STOP, EOF and critical RAM are otherwise silent: say which one ended the read
             basalt::log::info("basalt serve", "a prompt read was halted: stop %d, stdin lost %d, ram %d",
-                              (int) runtime_.stop_requested(), (int) runtime_.stdin_lost.load(), (int) runtime_.ram_stopped());
+                              (int) runtime_.stop_req.load(), (int) runtime_.stdin_lost.load(), (int) runtime_.ram_stopped());
             cancelled = true;
             return Flow::quit;
         }
@@ -756,9 +756,7 @@ bool SessionRequest::yield_admission() {
         const std::string want = "BYIELD " + std::to_string(b);
         auto it = std::find(runtime_.in_lines.begin(), runtime_.in_lines.end(), want);
         if (it == runtime_.in_lines.end()) return false;
-        const size_t idx = (size_t) (it - runtime_.in_lines.begin());
         runtime_.in_lines.erase(it);
-        if (idx < runtime_.in_seqs.size()) runtime_.in_seqs.erase(runtime_.in_seqs.begin() + (ptrdiff_t) idx);
     }
     runtime_.ckd_finish();
     BSlot& sb = runtime_.bs[(size_t) b];

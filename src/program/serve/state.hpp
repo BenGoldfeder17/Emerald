@@ -621,21 +621,11 @@ public:
     static constexpr size_t kFreedReady = 256;   ///< places taken at the start, so a PFREE asks for no memory
     std::atomic<bool> stop_req{};
     std::atomic<bool> stdin_lost{};
-    std::atomic<uint64_t> stop_seq_{0};
-    uint64_t in_seq_next_ = 0;      ///< reader-thread monotonic seq for stoppable commands (guarded by in_mu)
-    uint64_t active_cmd_seq_ = 0;   ///< main-thread seq of the active stoppable command
-    static constexpr uint64_t kClearStopSeq = ~uint64_t{0};   ///< BGEN: clears active_cmd_seq_ on pop without bumping in_seq_next_
     std::thread reader_{};
     std::atomic<bool> reader_stop_{};
     std::mutex in_mu{};
     std::condition_variable in_cv{};
     std::deque<std::string> in_lines{};
-    std::deque<uint64_t> in_seqs{};   ///< parallel to in_lines (guarded by in_mu); 0 keeps active_cmd_seq_ unchanged
-    bool stop_requested() const {
-        return stop_req.load() || stdin_lost.load() ||
-               (active_cmd_seq_ > 0 && stop_seq_.load(std::memory_order_acquire) >= active_cmd_seq_);
-    }
-    void pop_front_locked(std::string& out);
     /// `to_main` to the main loop, in the order of the input. Without memory for its place it waits until the main loop has
     /// taken a line out, and is lost only when the runtime ends meanwhile.
     void hand_over(std::string&& to_main);
