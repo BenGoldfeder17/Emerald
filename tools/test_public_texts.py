@@ -385,10 +385,14 @@ def test_every_count_of_the_known_issues_is_right():
 SHOWN = {
     "memory-limit": (("Qwen4's engine ended at all five moments", "Muse's at two of five"), ("a refusal usually costs only",)),
     "full-gpu": (("mostly GPU memory that was refused first",), ("We read this in the code and never saw it",)),
-    "video-holds-others": (("0.5 with Qwen4", "2.3 with Muse", "3 seconds with Muse", "also while their own files are fetched"), ("0.2 with Qwen4", "1.9 with Muse")),
+    "video-holds-others": (("0.5 with Qwen4", "2.3 with Muse", "3 seconds with Muse", "also while their own files are fetched", "0.9 seconds with Qwen4", "5 to 9 seconds for each"),
+                           ("0.2 with Qwen4", "1.9 with Muse", "0.8 seconds with Qwen4")),
     "changed-replies": (("On Qwen4 and Mistral 5 a chat that now goes on from a kept place", "`script-filter` switched on"), ()),
     "pdf-drawings": (("the letters themselves are drawn as lines", "such as a logo"), ()),
     "slow-gpu-clock": (("nothing on battery and in the first minute",), ()),
+    "office-files": (("Footnotes, endnotes, comments, page headers and footers of a Word file",), ()),
+    "mistral5-repeat": (("Cascade-3",), ()),
+    "tool-tags-in-files": (("misspelled",), ()),
 }
 
 
@@ -397,6 +401,54 @@ def test_an_entry_says_what_our_own_tests_showed(name):
     entry, (needed, refused) = _entries()[name], SHOWN[name]
     assert not [words for words in needed if words not in entry]
     assert not [words for words in refused if words in entry]
+
+
+# Two repairs of 1.4.0 that people meet in everyday use, and sentences that the finished archive does not keep.
+def test_the_changes_of_1_4_0_name_the_two_repairs_of_wrong_texts():
+    row = next(line for line in (ROOT / "README.md").read_text(encoding="utf-8").splitlines() if line.startswith("| Changed in 1.4.0 |"))
+    home = (ROOT / "site/index.html").read_text(encoding="utf-8").split('id="since"')[1].split('id="since-132"')[0]
+    for name, text in (("README.md", row), ("site/index.html", home)):
+        assert re.search(r"empty value", text), f"{name}: Qwen4's calls with an empty value"
+        assert re.search(r"Cascade-3[^.]*sent again", text), f"{name}: Cascade-3 and a question that is sent again"
+
+
+def test_no_figure_that_only_the_finished_archive_or_the_day_can_give():
+    # Muse is told the day's date: its count of right calls moves by one or two, so the sum of the five models does too
+    row = next(line for line in (ROOT / "README.md").read_text(encoding="utf-8").splitlines() if line.startswith("| Tested on ARM64, 1.4.0 |"))
+    home = (ROOT / "site/index.html").read_text(encoding="utf-8").split("Tests of 1.4.0")[1].split("</ul>")[0]
+    for name, text in (("README.md", row), ("site/index.html", home)):
+        assert re.search(r"about 565", text) and "date" in text, name
+        assert "faster on average" not in text, name
+
+
+def test_a_saved_chat_names_basalts_version_not_emeralds():
+    # the page knows Basalt's number only, and the saved file says so
+    for page in [ROOT / "README.md", *site_pages()]:
+        text = re.sub(r"\s+", " ", page.read_text(encoding="utf-8"))
+        assert not re.search(r"the date and the Emerald version", text), page.relative_to(ROOT).as_posix()
+
+
+def _new_in_1_4_0() -> str:
+    text = (ROOT / "README.md").read_text(encoding="utf-8").split("### What is new (1.4.0)")[1].split("\n### ")[0]
+    return re.sub(r"\s+", " ", text)
+
+
+def test_wrong_answers_before_and_after_a_repair_are_counted_over_the_same_requests():
+    # 4 of 12 lists were wrong before; the 20 of the run after it are these 12 and 8 short prompts that were right before too
+    row = re.search(r"Cascade-3 mixed up details.*?(?= - )", _new_in_1_4_0())[0]
+    assert re.search(r"\b4 of 12\b", row) and re.search(r"none of (?:the|these) 12\b", row), row
+
+
+def test_no_development_figure_is_said_to_come_from_the_finished_version():
+    # the archive that holds this README is built after it was written
+    assert "finished version" not in _new_in_1_4_0()
+
+
+@pytest.mark.parametrize("figure", ("21 of 34", "4 of 12"))
+def test_figures_of_an_earlier_build_of_1_4_0_say_so(figure):
+    # the section compares with 1.3.2, which was not measured for these two faults
+    sentence = next(part for part in _new_in_1_4_0().split(". ") if figure in part)
+    assert "earlier build of 1.4.0" in sentence, sentence
 
 
 def test_the_page_of_the_known_issues_shows_no_markdown():
