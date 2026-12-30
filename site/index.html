@@ -225,7 +225,7 @@ SuffixDrafter::SuffixDrafter(int min_match, int max_match, size_t capacity_token
       </div>
       <div>
         <h3>Tools and formats</h3>
-        <p>Muse no longer takes one tool's result for that of another. Mistral&nbsp;5 loses fewer tool calls in agent programs. Answers held to a format, at a temperature above&nbsp;0, come as often as the model's own odds say; before, some values were favored, as we saw in requests with a fixed seed.</p>
+        <p>Qwen4's tool calls with an empty value arrive whole; before, also in 1.3.0, the next field could end up in that value. Muse no longer takes one tool's result for that of another, and Mistral&nbsp;5 loses fewer calls. Cascade-3 no longer mixes up a short question that is sent again while another reply is running. Answers held to a format, at a temperature above&nbsp;0, come as often as the model's own odds say.</p>
       </div>
       <div>
         <h3>Less waiting</h3>
@@ -635,8 +635,8 @@ for part in answer:
       <h2>Tests of 1.4.0</h2>
       <p>All on the laptop of the measurements.</p>
       <ul class="tests">
-        <li><b>The text.</b> 13 requests on each of the five models, at temperature 0 and with fixed seeds: all 65 replies are those of 1.3.2. Of 580 requests with tools 565 were answered right, and every call was valid.</li>
-        <li><b>The programs and the installer.</b> 4,131 tests of the server, 1,069 of the tools, 488 C++ tests and 1,444 checks of the installer passed, none failed. 95 tests were skipped: they need another system, a second graphics card, more rights in Windows, or files that are not part of Emerald.</li>
+        <li><b>The text.</b> 13 requests on each of the five models, at temperature 0 and with fixed seeds: all 65 replies are those of 1.3.2. Of 580 requests with tools about 565 were answered right, and every call was valid. (Muse is told the day's date, so its count moves by one or two from day to day.)</li>
+        <li><b>The programs and the installer.</b> [[SERVER_PASSED]] tests of the server, [[TOOL_TESTS_PASSED]] of the tools, [[CPP_PASSED]] C++ tests and [[SCENARIO_CHECKS]] checks of the installer passed, none failed. [[ALL_SKIPPED]] tests were skipped: they need another system, a second graphics card, more rights in Windows, or files that are not part of Emerald.</li>
         <li><b>Four at once (tested with 1.3.0).</b> At temperature&nbsp;0, four requests gave the text each gives alone, on all five models, also while other programs kept the CPU busy.</li>
         <li><b>Long documents (tested with 1.3.0).</b> Three conversations of 193,000&nbsp;tokens answered together with Qwen4 in 5.5&nbsp;s. With the 1M setting it read 949,417&nbsp;tokens in 194&nbsp;s. These long texts are copies of one document.</li>
       </ul>
