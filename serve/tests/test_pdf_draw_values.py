@@ -16,9 +16,10 @@ from serve.engine.beat import Beat, Wait
 from serve.engine.errors import ClientGone
 from serve.engine.image_source import ImageRefused, ImageSources
 from serve.frontend import anthropic_to_messages, openai_to_messages
+from serve.tests import test_pdf_draw
 from serve.tests.test_documents import FormPdf, anthropic_doc
 from serve.tests.test_earlier_media import document_part
-from serve.tests.test_pdf_draw import A4, Drawing, jbig2
+from serve.tests.test_pdf_draw import A4, LINES, Drawing, jbig2
 from serve.tests.test_pdf_scans import RED, Pdf, as_jpeg, opened, picture
 
 
@@ -211,6 +212,92 @@ class Values(Drawing):
                         (contextlib.nullcontext() if stays else self.assertRaises(ClientGone)):
                     pdf.read()
                 self.assertTrue(said, (name, stays))
+
+
+class SecondTry(Drawing):
+    """A file with a page that could not be drawn is read again a minute later, then after ten and a hundred."""
+    child = test_pdf_draw.Contained.child
+    PAGE = "    out.write(struct.pack('<IIQ', 64, 64, 0) + bytes(range(256)) * 48); out.flush()\n"
+    ASKED = "pages({0})\nwhile True:\n    k, _ = ask()\n"
+
+    def setUp(self):
+        super().setUp()
+        self.now = 1000.0
+        self.enterContext(mock.patch.object(documents, "_now", lambda: self.now))
+        self.enterContext(mock.patch.object(pdf_draw, "PAGE_SECONDS", 1))
+        self.enterContext(mock.patch.object(pdf_draw, "START_SECONDS", 20))
+
+    def drawing(self, count: int, fault: str = "") -> object:
+        """A process that draws the pages of a file of `count`, but for its `fault`."""
+        return self.child(self.ASKED.format(count) + (f"    {fault}\n" if fault else "") + self.PAGE)
+
+    def at(self, later: float, pdf: Pdf, child, most: int | None = None) -> tuple[int, int]:
+        """(processes started, pictures) of a request `later` seconds after the last one, which may have `most` pages drawn."""
+        self.now += later
+        before = len(self.started)
+        with mock.patch.object(pdf_draw, "_CHILD", child), documents.sources(ImageSources(), None, most):
+            self.pictures = pdf.read()[1]
+        return len(self.started) - before, len(self.pictures)
+
+    def test_a_worse_second_try_leaves_the_first_reading(self):
+        lines, scans = Pdf(), Pdf()
+        for _ in range(6):
+            lines.page(None, LINES)
+            scans.page({"I": scans.jbig2()})
+        good, first = self.drawing(6), self.drawing(6, "if k == 2: os._exit(1)")
+        hangs, hangs_later = self.child("pages(6); ask(); time.sleep(60)"), self.drawing(6, "if k == 1: time.sleep(60)")
+        for name, pdf, worse in (("no picture", lines, hangs), ("fewer pictures", lines, hangs_later), ("it raises", scans, hangs)):
+            for most in (None, 6, 4):                               # 4: the others are not drawn, and that reading has a place of its own
+                with self.subTest(name, most=most):
+                    documents._cache.clear()
+                    drawn = most or 6
+                    self.assertEqual(self.at(0, pdf, first, most), (2, drawn - 1))
+                    self.assertEqual(self.at(61, pdf, worse, most), (1, drawn - 1))
+                    self.assertEqual(self.at(500, pdf, worse, most), (0, drawn - 1))        # not at every message now
+                    self.assertEqual(self.at(101, pdf, worse, most), (1, drawn - 1))
+                    self.assertEqual(self.at(5999, pdf, worse, most), (0, drawn - 1))
+                    self.assertEqual(self.at(2, pdf, good, most), (1, drawn))
+                    self.assertEqual(self.at(1e6, pdf, worse, most), (0, drawn))
+                    self.assertEqual(len(documents._cache), 1)
+
+    def test_a_piece_of_a_page_is_no_drawing_of_it(self):
+        """Undrawn, a scan in strips gives its largest strip: as many pictures as before, and less of the page."""
+        pdf, scan = Pdf(), picture(1760, 2200)
+        strips = {f"I{k}": pdf.jpeg(scan.crop((0, k * 440, 1760, (k + 1) * 440))) for k in range(5)}
+        pdf.page(strips, "".join(f"q 612 0 0 158.4 0 {792 - 158.4 * (k + 1)} cm /I{k} Do Q " for k in range(5))).page(None, LINES)
+        self.assertEqual(self.at(0, pdf, self.drawing(2, "if k == 1: os._exit(1)")), (1, 1))
+        whole = self.pictures
+        self.assertEqual(opened(whole[0]).size, (64, 64))
+        self.assertEqual(self.at(61, pdf, self.child("pages(2); ask(); time.sleep(60)")), (1, 1))
+        self.assertTrue(self.pictures == whole)
+
+    def test_a_request_beside_it_that_reads_the_file_well_counts(self):
+        """Two chats send the file when its time has come: the one that fails ends last."""
+        pdf, real = Pdf(), documents._read_pdf
+        for _ in range(3):
+            pdf.page(None, LINES)
+        good = self.drawing(3)
+        self.assertEqual(self.at(0, pdf, self.drawing(3, "if k == 2: os._exit(1)")), (1, 2))
+
+        def beside(*of):
+            with mock.patch.object(documents, "_read_pdf", real):
+                pdf.read()
+            raise ValueError("it takes longer than 300 s to read")
+        with mock.patch.object(documents, "_read_pdf", beside):
+            self.assertEqual(self.at(61, pdf, good), (1, 3))
+        self.assertEqual(self.at(1e6, pdf, good), (0, 3))
+
+    def test_a_smaller_request_does_not_have_the_whole_file_tried_early(self):
+        """The same scan in a chat that may have fewer pages drawn. A page that hangs costs twenty seconds each time."""
+        pdf = Pdf()
+        for _ in range(6):
+            pdf.page(None, LINES)
+        good, hangs = self.drawing(6), self.drawing(6, "if k == 2: time.sleep(60)")
+        self.assertEqual(self.at(0, pdf, hangs, 6), (1, 2))
+        self.assertEqual(self.at(10, pdf, hangs, 4), (1, 2))
+        self.assertEqual(self.at(10, pdf, hangs, 6), (0, 2))
+        self.assertEqual(self.at(41, pdf, good, 6), (1, 6))         # the failure has passed: at its next try the file is whole
+        self.assertEqual(self.at(10, pdf, good, 4), (1, 4))
 
 
 if __name__ == "__main__":

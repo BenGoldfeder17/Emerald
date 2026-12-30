@@ -3,14 +3,31 @@ the line breaks of a PowerPoint paragraph, and Word's symbols and formulas. And 
 Open XML" file give the same elements."""
 from __future__ import annotations
 
+import contextlib
 import datetime
 import re
 import unicodedata
 from typing import NamedTuple
+from xml.parsers import expat
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+
+
+def has_doctype(part: bytes) -> bool:
+    """Whether an XML part has a document type declaration: a few bytes can stand for a book there, and the limits count what
+    is unpacked. The parser itself looks, so it is found in any encoding and behind any comment, and not in a text that shows
+    the words. It reads up to the first element only, in pieces: what a declaration stands for is not written out."""
+    found, at, size = [], 0, 1 << 12
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = lambda *_: found.append(True)
+    parser.StartElementHandler = lambda *_: found.append(False)
+    with contextlib.suppress(expat.ExpatError):         # the reading itself says what is wrong
+        while not found and at < len(part):
+            parser.Parse(part[at:at + size], at + size >= len(part))
+            at, size = at + size, 1 << 20
+    return found[:1] == [True]
 
 
 # ------------------------------------------------------------------------------------------------ Strict Open XML

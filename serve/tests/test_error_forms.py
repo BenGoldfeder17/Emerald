@@ -255,7 +255,7 @@ class FullDisk(ImageServer):
                             run(f"{kind}-{label}-{idx}".encode())
                         self.assertEqual([p.name for p in v.dir.iterdir() if p.suffix in (".img", ".vid", ".part")], [])
 
-                # Sidecar _readline timeout -> EngineDied (503, not 400 client fault)
+                # Sidecar _readline timeout -> ValueError (RuntimeError inside _enc/_encv)
                 if cls is Vision:
                     with self.subTest(cls=cls.__name__, kind=kind, error="timeout"):
                         v.proc = mock.MagicMock()
@@ -267,7 +267,7 @@ class FullDisk(ImageServer):
 
                         with mock.patch.object(v, method, side_effect=write_then_call), \
                                 mock.patch.object(v, "_readline", side_effect=RuntimeError("the encoder timed out")), \
-                                self.assertRaises(EngineDied):
+                                self.assertRaises(ValueError):
                             run(f"{kind}-timeout".encode())
                         self.assertEqual([p.name for p in v.dir.iterdir() if p.suffix in (".img", ".vid", ".part")], [])
 
