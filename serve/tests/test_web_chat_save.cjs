@@ -8,7 +8,7 @@ const ctx = { console };
 for (const f of ["marked.js", "chat.js", "chat-save.js"]) vm.runInNewContext(web(f), ctx);
 const { chatMarkdown, chatFileName, marked } = vm.runInNewContext("({ chatMarkdown, chatFileName, marked })", ctx);
 const t = k => { assert.ok(words[k], k); return words[k]; };
-const saved = (msgs, opts = {}) => chatMarkdown(msgs, { t, tool: (c, res) => `${c.function.name}: ${c.function.arguments} -> ${res.content.length}`, version: "1.4.0", date: "28 December 2026", ...opts });
+const saved = (msgs, opts = {}) => chatMarkdown(msgs, { t, tool: (c, res) => `${c.function.name}: ${c.function.arguments} -> ${res.content.length}`, version: "0.11.0", date: "28 December 2026", ...opts });
 const TICK = "```";
 
 /* ---- the whole file: a question, thinking, a tool round, code ---- */
@@ -23,7 +23,7 @@ const chat = () => [
   { role: "assistant", content: "<think>more</think>\n\nDone.", model: "Muse", cut: true }];
 assert.equal(saved(chat()), `# Chat
 
-Emerald 1.4.0 · \`Muse\` · 28 December 2026
+Emerald (Basalt 0.11.0) · \`Muse\` · 28 December 2026
 
 ## User
 

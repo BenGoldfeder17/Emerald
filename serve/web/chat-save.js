@@ -30,10 +30,10 @@ function chatShut(src) {
   const f = "`".repeat(Math.max(3, chatTicks(text) + 1));
   return `${f}\n${text}\n${f}`;
 }
-// `t`: the page's words; `tool(call, result)`: a call as the drawer names it; `version` and `date` as text
+// `t`: the page's words; `tool(call, result)`: a call as the drawer names it; `version` (the engine's, which is Basalt's) and `date` as text
 function chatMarkdown(msgs, { t, tool, version, date }) {
   const models = [...new Set(msgs.map(m => m.model).filter(Boolean))];
-  const out = [`# ${t("chat.title")}`, [version && `Emerald ${version}`, ...models.map(chatLine), date].filter(Boolean).join(" · ")];
+  const out = [`# ${t("chat.title")}`, [version && `Emerald (Basalt ${version})`, ...models.map(chatLine), date].filter(Boolean).join(" · ")];
   let first = null, folded = false;            // the turn's first reply, and whether its steps lie in a Worked block that is shut
   msgs.forEach((m, i) => {
     if (m.role === "user") { first = null; out.push(`## ${t("roles.user")}`, chatShut(m.content)); }

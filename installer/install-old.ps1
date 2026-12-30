@@ -487,7 +487,7 @@ function Save-TotalsModel([string]$Config) {
         [IO.File]::Replace($new, $f, [NullString]::Value)      # whole or not at all
         return $true
     } catch {
-        Say-Warn "$f could not be updated with its model name: $($_.Exception.GetBaseException().Message)"
+        Say-Warn "$f could not be updated with its model name: $($_.Exception.GetBaseException().Message) Without the name the counts start at zero when a second model comes."
         return $false
     } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue } }
 }
@@ -506,8 +506,8 @@ function Copy-OldTotals {
         catch { Say-Warn "$($f.FullName), with counts and prices of Emerald's page, could not be copied: $($_.Exception.GetBaseException().Message) Before you start Emerald, copy it into $root yourself if you want to keep them." }
     }
     if ($n -gt 0) {
-        $ok = if ($copiedSingle) { Save-TotalsModel (Join-Path $oldFolder "basalt_config.json") } else { $true }
-        if ($ok) { Say-Ok "the counts and prices of `"Pricing and totals`" come from $oldFolder" }
+        if ($copiedSingle) { [void](Save-TotalsModel (Join-Path $oldFolder "basalt_config.json")) }      # it warns by itself; the file has come along all the same
+        Say-Ok "the counts and prices of `"Pricing and totals`" come from $oldFolder"
     }
 }
 function Copy-OldDeskDive {

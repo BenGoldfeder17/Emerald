@@ -101,7 +101,7 @@ function bootMonitor({ fetchImpl, i18nOverride, bar } = {}) {
   // Expose the reader inside its closure only in this test context.
   const source = web("monitor.js").replace("return { start, stop, unlocked, state };", `
     globalThis.reader = { turns, counts, plain, call, turn, readView, toolsView, rawView, colophon, side,
-                          unfolded, setView: v => { view = v; } };
+                          unfolded, longWord, setView: v => { view = v; } };
     return { start, stop, unlocked, state };`);
   vm.runInNewContext(source, ctx);
   const view = ctx.BTViews.requests;
@@ -199,6 +199,10 @@ function checkPayloads() {
   api.unfolded.delete("k2");
   // a word Edge takes minutes to lay out with kerning goes without it
   assert.ok(api.turn("user", "x".repeat(5000), "k3").includes('class="txt nk fold"') && !api.turn("user", "word ".repeat(1000), "k4").includes("nk"));
+  // looking for one takes no time to speak of where every line is long: a page of an open request is drawn again at each refresh
+  const wide = `${"x".repeat(999)}\n`.repeat(1000);
+  const took = Math.min(...[1, 2, 3].map(() => { const t0 = performance.now(); assert.equal(api.longWord(wide), ""); return performance.now() - t0; }));
+  assert.ok(took < 200, `longWord on 1 MB with long lines: ${Math.round(took)} ms`);
 
   // ---- the panes ----
   const request = { id: "r1", path: "/v1/chat/completions", model: "m", started_at: 0, state: "completed",

@@ -94,7 +94,7 @@ Scenario "script-policy" {
     $cmd = Join-Path $root "installer\Install Emerald.cmd"
     $was = [IO.File]::ReadAllText($cmd)
     function Start-Cmd {
-        $o = Join-Path $out "policy.txt"
+        $o = Join-Path $out ("{0:000}.txt" -f (++$script:runNo))
         [IO.File]::WriteAllText((Join-Path $out "none.in"), "`r`n")
         & cmd.exe /c "`"$cmd`" -Models gpt-4o -NonInteractive > `"$o`" 2>&1 < `"$(Join-Path $out 'none.in')`""
         $script:code = $LASTEXITCODE; $script:text = [IO.File]::ReadAllText($o)

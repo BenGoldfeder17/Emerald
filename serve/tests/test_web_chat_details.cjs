@@ -227,7 +227,11 @@ const part = (delta, finish_reason = null) => ({ choices: [{ delta, finish_reaso
 /* ---- Save: the chat as a file, with the model that wrote each reply; off while there is nothing to save or a reply is under way ---- */
 {
   let during;
-  const bar = { build: { version: "1.4.0", commit: "abc" } };
+  // the server's own state as test_web_node.py hands it over: its build is what the engine's --version prints, and that is Basalt's
+  // number. Without it the number from where the engine has it, CMakeLists.txt
+  const bar = process.argv[2] ? JSON.parse(process.argv[2])
+    : { build: { version: /^project\(basalt VERSION ([\d.]+)/m.exec(fs.readFileSync(path.join(__dirname, "../../CMakeLists.txt"), "utf8"))[1], commit: "abc" } };
+  assert.match(bar.build.version, /^\d+\.\d+/);
   const card = { state: "saved", p: { op: "set", block: "engine", name: "engine", changes: [{ key: "gpu", from: 0, to: 1 }, { key: "kv", from: "fp8", to: null }], notes: [], paste: "" } };
   const h = open({ bar, answer: () => { during = h.$("[data-save]").disabled; return [part({ content: "```\nhalf" }), part({}, "length")]; } });
   assert.equal(h.$("[data-save]").disabled, true, "an empty chat");
@@ -237,7 +241,7 @@ const part = (delta, finish_reason = null) => ({ choices: [{ delta, finish_reaso
   assert.equal(h.files.length, 1);
   const { name, text } = h.files[0];
   assert.match(name, /^emerald-chat-\d{4}-\d\d-\d\d-\d{4}\.md$/);
-  assert.ok(text.startsWith("# Chat\n\nEmerald 1.4.0 · `m` · ") && text.endsWith(`## User\n\nprivate words\n\n## Assistant\n\n\`\`\`\nhalf\n\`\`\`\n\n*${CUT}*\n`), text);
+  assert.ok(text.startsWith(`# Chat\n\nEmerald (Basalt ${bar.build.version}) · \`m\` · `) && text.endsWith(`## User\n\nprivate words\n\n## Assistant\n\n\`\`\`\nhalf\n\`\`\`\n\n*${CUT}*\n`), text);
   const again = open({ store: h.store, bar });
   assert.equal(again.$("[data-save]").disabled, false, "after a reload");
   again.$("[data-save]").click();
@@ -261,6 +265,10 @@ const part = (delta, finish_reason = null) => ({ choices: [{ delta, finish_reaso
   assert.deepEqual(h.root.querySelectorAll(".bb").map(b => b.classList.contains("nk")), [false, false, true, true], "only where a word is that long");
   const field = text => { h.$("textarea").value = text; for (const fn of h.$("textarea").on.input) fn(); return h.$("textarea").classList.contains("nk"); };
   assert.deepEqual([field(word), field(words)], [true, false]);
+  // every key pressed looks for one in the whole field: no time to speak of, also where every line is long (a table, base64)
+  const wide = `${"x".repeat(999)}\n`.repeat(1000);
+  const took = Math.min(...[1, 2, 3].map(() => { const t0 = performance.now(); assert.equal(field(wide), false); return performance.now() - t0; }));
+  assert.ok(took < 200, `a key pressed beside 1 MB with long lines: ${Math.round(took)} ms`);
 }
 console.log("ok");
 })().catch(e => { console.error(e); process.exit(1); });

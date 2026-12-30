@@ -34,8 +34,8 @@ Chat in the top bar opens a drawer on the right, a test bench for the loaded mod
 closes the drawer. The conversation and both toggles are kept for the browser tab, so a reload keeps them and a new tab starts
 fresh. To keep a chat longer, save it as a file.
 
-- **Save a chat:** the arrow beside `+` downloads the conversation as a Markdown file with the Emerald version, the model of
-  the replies and the date. Messages and code go in as they were written. Thinking goes in only where its row is open,
+- **Save a chat:** the arrow beside `+` downloads the conversation as a Markdown file with the version of Basalt that Emerald builds on,
+  the model of the replies and the date. Messages and code go in as they were written. Thinking goes in only where its row is open,
   and each tool call is one line without its result. The browser makes the file, and its name holds only the date and time.
 - **A message that fails:** a request the server refuses or cannot finish before any reply text, for example one that is
   too long for the context, is left out of what is sent from then on, with its tool rounds. It stays on the page, greyed,
