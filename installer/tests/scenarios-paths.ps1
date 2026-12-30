@@ -1,7 +1,7 @@
 # scenarios-paths.ps1 - scenarios about terminals, drives and folders. Dot-sourced by run-scenarios.ps1.
 
 Scenario "x64-terminal" {
-    $o = Join-Path $out "x64.txt"
+    $o = Join-Path $out ("{0:000}.txt" -f (++$script:runNo))
     # a terminal that runs as x64 under Prism (Git Bash, some editors) hands that on to its children
     & cmd.exe /c "start `"`" /b /wait /machine amd64 `"$psExe`" -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'installer\install.ps1')`" -SkipModel -NonInteractive -DryRun -StartMenuName `"$StartMenuName`" > `"$o`" 2>&1"
     $t = [IO.File]::ReadAllText($o)

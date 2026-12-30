@@ -131,7 +131,7 @@ Scenario "last-screen-damaged-pack" {
     Check "an installed pack of the wrong size is on the last screen" ($code -eq 2 -and (Get-LastScreen) -match "Muse" -and (Get-LastScreen) -match "-Models muse" -and $text -notmatch "(?m)^Emerald is installed\.")
 }
 Scenario "double-click-exit-code" {
-    $o = Join-Path $out "cmd.txt"
+    $o = Join-Path $out ("{0:000}.txt" -f (++$script:runNo))
     [IO.File]::WriteAllText((Join-Path $out "none.in"), "`r`n")
     & cmd.exe /c "`"$(Join-Path $root 'installer\Install Emerald.cmd')`" -Models gpt-4o -NonInteractive > `"$o`" 2>&1 < `"$(Join-Path $out 'none.in')`""
     Check "Install Emerald.cmd hands on the installer's exit code" ($LASTEXITCODE -eq 1)

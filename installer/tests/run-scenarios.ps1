@@ -977,12 +977,12 @@ try {
 
     foreach ($name in $script:scenarios.Keys) {
         if ($Only.Count -gt 0 -and -not ($Only | Where-Object { $name -like $_ })) { continue }
-        $script:current = $name; $first = "{0:000}" -f ($script:runNo + 1)
+        $script:current = $name; $first = $script:runNo + 1
         Write-Host ("  {0} (runs from {1:000})" -f $name, ($script:runNo + 1)) -ForegroundColor Cyan
         try { Reset-Tree; & $script:scenarios[$name] }
         catch { Check "no error: $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" $false }
         # what a function returns and nobody takes is printed: a line that is only True or False, in any run of any scenario
-        $stray = @(Get-ChildItem -LiteralPath $out -Filter "*.txt" | Where-Object { $_.BaseName -match '^\d{3,}$' -and $_.BaseName -ge $first -and (Read-Shared $_.FullName) -match '(?m)^[ \t]*(True|False)[ \t]*\r?$' })
+        $stray = @(Get-ChildItem -LiteralPath $out -Filter "*.txt" | Where-Object { $_.BaseName -match '^\d{3,}$' -and [int]$_.BaseName -ge $first -and (Read-Shared $_.FullName) -match '(?m)^[ \t]*(True|False)[ \t]*\r?$' })
         if ($stray.Count) { Check "no line of the output is only True or False (transcript $($stray.BaseName -join ', '))" $false }
     }
 } finally {
