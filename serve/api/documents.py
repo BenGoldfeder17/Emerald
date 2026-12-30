@@ -817,9 +817,7 @@ def _text_of_node(node, tag: str) -> str:
 def _cell_string(node) -> str:
     """The text of a shared or an inline string. Japanese Excel keeps how a word is read (rPh) beside the word; Excel shows
     that above it, so it is no part of the text."""
-    for hint in node.findall(f"{_S}rPh"):
-        node.remove(hint)
-    return _text_of_node(node, f"{_S}t")
+    return "".join(_text_of_node(part, f"{_S}t") for part in node if part.tag != f"{_S}rPh")
 
 
 def _paragraphs(root, p_tag: str, t_tag: str, br_tag: str) -> str:

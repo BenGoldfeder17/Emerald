@@ -3,6 +3,7 @@ XML" (other names for the same elements, and Excel's dates written out), and a f
 from __future__ import annotations
 
 import io
+import time
 import unittest
 import zipfile
 from unittest import mock
@@ -40,6 +41,26 @@ class ReadingHints(unittest.TestCase):
                 f'<c t="inlineStr"><is><t>東京</t>{HINT}</is></c></row>')
         data = workbook(rows, more={"xl/sharedStrings.xml": shared})
         self.assertEqual(read(data, "j.xlsx"), "[sheet S]\n東京 | 東京都 | 東京")
+
+    def test_hints_between_the_runs_of_a_string(self):
+        """A hint may stand anywhere among them, and the string may have nothing beside it."""
+        for name, inner, want in (("between", f"<r><t>東</t></r>{HINT}<r><t>京</t></r>{HINT}<r><t>都</t></r>", "東京都"),
+                                  ("before", f"{HINT}<t>東京</t>", "東京"), ("only a hint", HINT, "")):
+            with self.subTest(name):
+                row = f'<row><c t="s"><v>0</v></c><c t="inlineStr"><is>{inner}</is></c><c><v>7</v></c></row>'
+                data = workbook(row, more={"xl/sharedStrings.xml": f"<sst {S}><si>{inner}</si></sst>"})
+                self.assertEqual(read(data, "j.xlsx"), f"[sheet S]\n{want} | {want} | 7")
+
+    def test_a_cell_of_very_many_hints_does_not_hold_the_server(self):
+        """Taking them out one by one searched the string again for each: 20,000 took 4 s, twice as many four times as long."""
+        many = 60_000
+        inner = "<t>a</t>" * many + "<rPh><t>b</t></rPh>" * many
+        data = workbook('<row><c t="s"><v>0</v></c></row>', more={"xl/sharedStrings.xml": f"<sst {S}><si>{inner}</si></sst>"})
+        began = time.process_time()
+        text = read(data, "h.xlsx")
+        took = time.process_time() - began
+        self.assertTrue(text == "[sheet S]\n" + "a" * many, len(text))
+        self.assertLess(took, 5)
 
 
 class WordTabStops(unittest.TestCase):
