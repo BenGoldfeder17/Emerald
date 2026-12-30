@@ -760,7 +760,7 @@ differences only. How often the repaired faults happened to people was not measu
   Creating a file with an edit tool then failed, and an edit that removes every match of a text could write tag lines into the file instead. In our tests 21 of 34 calls that create
   a file and 9 of 10 that remove every match were damaged. With the repair the same requests gave no damaged call.
 - Cascade-3 mixed up details of a short question that was sent again while another reply was running, for example with Regenerate: 4 of 12 answers in our test were wrong.
-  With the repair none of 20 was. 1.3.0 has the same code, but we saw no wrong answer there.
+  With the repair none of the 12 was. 1.3.0 has the same code, but we saw no wrong answer there.
 - Muse no longer takes one tool's result for that of another. When one of several calls had no result, or a message stood between two
   results, the results after it carried the wrong tool's name or none. The same holds for a result that comes a round late.
 - Over the Responses API, the results of several calls follow the order of the calls, with every model. When the model had thought or written

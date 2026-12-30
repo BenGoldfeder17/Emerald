@@ -428,6 +428,17 @@ def test_a_saved_chat_names_basalts_version_not_emeralds():
         assert not re.search(r"the date and the Emerald version", text), page.relative_to(ROOT).as_posix()
 
 
+def _new_in_1_4_0() -> str:
+    text = (ROOT / "README.md").read_text(encoding="utf-8").split("### What is new (1.4.0)")[1].split("\n### ")[0]
+    return re.sub(r"\s+", " ", text)
+
+
+def test_wrong_answers_before_and_after_a_repair_are_counted_over_the_same_requests():
+    # 4 of 12 lists were wrong before; the 20 of the run after it are these 12 and 8 short prompts that were right before too
+    row = re.search(r"Cascade-3 mixed up details.*?(?= - )", _new_in_1_4_0())[0]
+    assert re.search(r"\b4 of 12\b", row) and re.search(r"none of (?:the|these) 12\b", row), row
+
+
 def test_the_page_of_the_known_issues_shows_no_markdown():
     # the site's list turns only links that begin with https:// into links; any other would stand there as it is typed
     for name in ("site/index.html", "site/known-issues/index.html"):
