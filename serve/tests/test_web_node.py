@@ -23,6 +23,12 @@ class PageScripts(unittest.TestCase):
                 r = subprocess.run([NODE, str(script)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
                 self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-3000:])
 
+    def test_the_manual_says_whose_number_a_saved_chat_names(self):
+        manual = (Path(__file__).parents[2] / "docs" / "console.md").read_text(encoding="utf-8")
+        save = " ".join(manual.split("- **Save a chat:**")[1].split("\n- **")[0].split())
+        self.assertIn("the version of Basalt", save)
+        self.assertNotIn("the Emerald version", save)
+
     def test_a_saved_chat_names_the_number_of_the_engine_as_basalts(self):
         binary = built_program("basalt")
         if not binary.exists():
