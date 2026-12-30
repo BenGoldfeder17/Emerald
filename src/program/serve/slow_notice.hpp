@@ -52,7 +52,6 @@ public:
     static constexpr double kUsualTimes = 1.5;  ///< under it the speed is usual: it teaches, and ends the notice
     static constexpr double kSlowTimes = 4;
     static constexpr double kRowsStep = 8;      ///< so many rows more cost at most one more one-row window (64 take 2 to 8)
-    static constexpr double kDepthStep = 32;    ///< ~128k depth class: below it weights dominate; above it KV bandwidth scales linearly
     static constexpr double kGpuBusy = 0.5;     ///< the least share of the block the GPU worked for the engine
     static constexpr uint64_t kMovedBytes = 256ull << 20;
 
@@ -60,7 +59,7 @@ public:
     template <class Usage>
     bool on_window(const SlowWindow& w, Usage&& usage) {
         if (!started_) started_ = true, first_ = w.end;
-        if (!w.alone || w.cold || ms(last_, w.end) > kPauseMs) block_.clear();
+        if (!w.alone || ms(last_, w.end) > kPauseMs) block_.clear();
         last_ = w.end;
         if (!w.alone || w.cold || !(w.ms > 0) || ms(first_, w.end) < kStartMs) return false;
         if (block_.empty()) {
@@ -70,20 +69,14 @@ public:
         const Kind kind{w.rows, depth_class(w.depth)};
         block_.push_back({kind, w.ms});
         const int was = times_slower_;
-        bool judged = false;
-        basalt::platform::GpuUsage end_usage{};
-        bool end_known = false;
         if ((int) block_.size() >= kBlockWindows && ms(begin_, w.end) >= kBlockMs) {
-            end_known = usage(end_usage);
-            judge(end_usage, end_known && begin_known_, ms(begin_, w.end));
+            basalt::platform::GpuUsage end;
+            const bool known = usage(end) && begin_known_;
+            judge(end, known, ms(begin_, w.end));
             block_.clear();
-            judged = true;
-            if (was != times_slower_) {
-                lesson_.clear();
-                return (was > 0) != (times_slower_ > 0);
-            }
+            if (was != times_slower_) lesson_.clear();
         }
-        take_lesson(kind, w.ms, judged ? end_usage.host_bytes : begin_usage_.host_bytes, judged ? end_known : begin_known_);
+        take_lesson(kind, w.ms);
         return (was > 0) != (times_slower_ > 0);
     }
 
@@ -156,18 +149,15 @@ private:
         const Kind* o = usual(k) > 0 ? nullptr : nearest(k);
         if (o == nullptr) return 0;
         if (o->first >= k.first && o->second >= k.second) return usual(*o) * kUsualTimes;   // it costs no less than this one
-        const double row_scale = std::max(1.0, (kRowsStep + k.first) / (kRowsStep + o->first));
-        const double depth_scale = std::max(1.0, (kDepthStep + (1 << std::min(k.second, 12))) /
-                                                 (kDepthStep + (1 << std::min(o->second, 12))));
-        return usual(*o) * kSlowTimes * row_scale * depth_scale;
+        return usual(*o) * kSlowTimes * std::max(1.0, (kRowsStep + k.first) / (kRowsStep + o->first));
     }
 
-    void take_lesson(const Kind& k, double t, uint64_t host_bytes, bool host_known) {
+    void take_lesson(const Kind& k, double t) {
         if (lesson_.empty()) {
             // as the lesson began: what moves while it runs may be what slows the next block
             lesson_ms_ = 0;
-            lesson_host_bytes_ = host_bytes;
-            lesson_host_known_ = host_known;
+            lesson_host_bytes_ = begin_usage_.host_bytes;
+            lesson_host_known_ = begin_known_;
         }
         lesson_.push_back({k, t});
         lesson_ms_ += t;
