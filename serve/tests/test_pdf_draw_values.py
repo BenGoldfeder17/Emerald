@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import io
+import json
 import threading
 import time
 import unittest
@@ -14,9 +16,10 @@ from pypdf.generic import ByteStringObject
 from serve.api import documents, pdf_draw, pdf_scans
 from serve.engine.beat import Beat, Wait
 from serve.engine.errors import ClientGone
-from serve.engine.image_source import ImageRefused, ImageSources
+from serve.engine.image_source import ImageRefused, ImageSources, load_image
 from serve.frontend import anthropic_to_messages, openai_to_messages
-from serve.tests import test_pdf_draw
+from serve.handler import serve
+from serve.tests import test_encode_groups, test_pdf_draw
 from serve.tests.test_documents import FormPdf, anthropic_doc
 from serve.tests.test_earlier_media import document_part
 from serve.tests.test_pdf_draw import A4, LINES, Drawing, jbig2
@@ -234,6 +237,44 @@ class Values(Drawing):
                         (contextlib.nullcontext() if stays else self.assertRaises(ClientGone)):
                     pdf.read()
                 self.assertTrue(said, (name, stays))
+
+
+class BeforeTheLoad(Drawing):
+    def test_the_first_message_draws_what_the_later_ones_draw(self):
+        """A model without max-context in its settings that its first message loads: nobody has said yet how long its context is, and the
+        engine will take its own 8,192. Half of that is one page with Qwen4 and none with Muse."""
+        ask, held = {"type": "text", "text": "What does it say?"}, test_encode_groups.Pictures()
+        self.addCleanup(held.doCleanups)
+        for model, rows, drawn in (("qwen4exp", 3969, 1), ("museglimmer", 4096, 0)):
+            for pages in (1, 3):
+                with self.subTest(model, pages=pages), mock.patch.object(test_encode_groups, "rows_of", lambda data: rows):
+                    pdf = Pdf()
+                    scan = pdf.image(jbig2(picture(850, 1100)), 850, 1100, "/JBIG2Decode", "/DeviceGray", 1)
+                    for k in range(pages):
+                        pdf.page({"I": scan}, text=f"Page {k + 1}")
+                    service, dialect = held.service(0), test_pdf_draw.Share.service(self, model, 0).dialect
+                    service.dialect.picture_rows, service.dialect.picture_cell = dialect.picture_rows, dialect.picture_cell
+                    self.enterContext(mock.patch("serve.engine.vision.load_image", load_image))     # not the pictures of that test
+                    engine = service.engine
+                    engine.up, engine.alive = False, lambda: engine.up
+                    engine.restart = lambda: vars(engine).update(up=True, max_context=8192, known_ctx=8192)
+                    server = serve(service, port=0)
+                    self.addCleanup(server.server_close)
+                    self.addCleanup(server.shutdown)
+                    prompts, turns = [], [{"role": "user", "content": [anthropic_doc(pdf.bytes(), "book.pdf"), ask]}]
+                    for _ in range(2):
+                        client = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=100)
+                        self.addCleanup(client.close)
+                        client.request("POST", "/v1/messages", json.dumps({"model": service.model, "max_tokens": 16, "messages": turns}),
+                                       {"Content-Type": "application/json"})
+                        reply = client.getresponse()
+                        self.assertEqual(reply.status, 200, reply.read()[:300])
+                        prompts.append(list(engine.last_prompt))
+                        turns += [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "And then?"}]
+                    self.assertTrue(engine.up)
+                    self.assertEqual([len(p) // rows for p in prompts], [drawn, drawn])
+                    same = next((k for k, (a, b) in enumerate(zip(*prompts)) if a != b), len(prompts[0]))
+                    self.assertGreater(same, len(prompts[0]) - 100)
 
 
 class SecondTry(Drawing):

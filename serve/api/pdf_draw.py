@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from serve import flag_table
 from serve.api.pdf_draw_child import ANSWER, ASKED, LENGTH, LONG_SIDE, LONGEST, PAGES, PIXELS
 from serve.engine import lifeline
 from serve.engine.beat import Wait
@@ -33,6 +34,7 @@ MOST_FAILURES = 3                   # processes that crashed; the file's other p
 WAIT_SECONDS = 300                  # for one of the places, two files at a time that are drawn: each ends within FILE_SECONDS and some
 _places = threading.Semaphore(2)
 _CHILD = Path(__file__).with_name("pdf_draw_child.py")
+_ENGINE_CONTEXT = flag_table.facts(flag_table.load()["engine"]["max-context"])["default"]      # what an engine takes that is told none
 _LIBRARIES = {"win32": "pdfium.dll", "darwin": "libpdfium.dylib"}
 
 
@@ -61,7 +63,7 @@ def library() -> str | None:
     return None
 
 
-def most_pages(svc) -> int | None:
+def most_pages(svc) -> int:
     """How many pages one request may have drawn: at most half of the model's context, each counted as the most a page can
     cost it. A long scan that the server could only name was cheap, and a chat that holds one must go on. They are counted
     from the beginning of the request (documents.sources), as asked for and not as drawn, and by nothing else: so a chat
@@ -69,9 +71,8 @@ def most_pages(svc) -> int | None:
     if svc.vision is None:
         return 0                    # the picture would be refused
     engine, dialect = svc.engine, svc.dialect
-    context = engine.max_context or getattr(engine, "known_ctx", 0) or getattr(engine, "configured_ctx", 0)
-    if not context:
-        return None                 # not loaded yet and no explicit --max-context: do not disable drawing
+    # the last: not loaded yet, and no max-context in the settings. So the first message gets what the later ones get
+    context = engine.max_context or getattr(engine, "known_ctx", 0) or getattr(engine, "configured_ctx", 0) or _ENGINE_CONTEXT
     # 2,000 x 2,000 pixels is the largest page (pdf_draw_child.size_of); a mark stands before and after each picture
     page = min(dialect.picture_rows, math.ceil(LONG_SIDE / dialect.picture_cell) ** 2) + 2
     return max(0, context // 2 // page)

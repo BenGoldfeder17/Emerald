@@ -842,10 +842,9 @@ class Share(Drawing):
                 self.assertEqual(pdf_draw.most_pages(service), most)
                 service.vision = None
                 self.assertEqual(pdf_draw.most_pages(service), 0)
-        # Lazy/unloaded model with no known or configured context yet: do not disable drawing (returns None, not 0).
-        unloaded = self.service("qwen4exp", 0)
-        unloaded.engine.known_ctx = unloaded.engine.configured_ctx = 0
-        self.assertIsNone(pdf_draw.most_pages(unloaded))
+        for dialect, most in (("qwen4exp", 1), ("museglimmer", 0), ("mistral5", 1)):     # nor loaded, nor told: the engine's own 8,192
+            with self.subTest(dialect=dialect, context=None):
+                self.assertEqual(pdf_draw.most_pages(self.service(dialect, 0)), most)
 
     def test_the_pages_past_it_keep_their_note(self):
         content, = self.ask(7, [self.book(10)])
