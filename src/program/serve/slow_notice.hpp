@@ -5,14 +5,16 @@
 //
 // It compares a decode window only with windows of as many rows at a like depth of the conversation, by their median since the
 // start, and it judges blocks: windows in a row, kBlockMs long, of a reply that runs alone.  A window beside anything else (a
-// second reply, a prompt being read, a picture) ends the block and enters no median.  What is usual is learned from lessons:
-// as many windows of replies that ran alone, but over as many replies as it takes, for most replies are shorter than a block.
+// second reply, a prompt being read, a picture) ends the block and enters no median.  One that captured a graph, or that has no
+// time of its own, enters none either: the block goes on, and is longer by the time it took.  What is usual is learned from
+// lessons: as many windows of replies that ran alone, but over as many replies as it takes, for most replies are shorter than a
+// block.
 // The notice begins with a block in which
 //   - nine windows of ten are over kSlowTimes slower, after the share of the time the GPU worked for other programs is taken off
 //     (a game),
 //   - the GPU worked for the engine most of the time (else the CPU or the disk is what is slow),
-//   - no more of the engine's GPU memory lies in Windows' RAM than when the last lesson of usual speed began (else that
-//     may be the reason), and
+//   - no more of the engine's GPU memory lies in Windows' RAM than when the last lesson of usual speed began, or up to a block
+//     before that, when it was last read (else that may be the reason), and
 //   - the laptop is plugged in (on battery the GPU is slower on purpose),
 // and it ends with the first block or lesson of usual speed.  A kind of window that was not seen before is learned only when
 // it is not several times slower than the nearest known kind makes likely: the clock may have been stuck before it came.
@@ -38,7 +40,7 @@ struct SlowWindow {
     int rows = 1;
     int64_t depth = 0;     ///< the conversation's position
     bool alone = false;    ///< of a reply that runs alone, as the window before it
-    bool cold = false;     ///< it captured a graph or loaded experts: not judged, but no company either
+    bool cold = false;     ///< it captured a graph or loaded experts: not judged, but no company either: the block goes on without it
 };
 
 class SlowNotice {
@@ -59,11 +61,14 @@ public:
     template <class Usage>
     bool on_window(const SlowWindow& w, Usage&& usage) {
         if (!started_) started_ = true, first_ = w.end;
-        if (!w.alone || w.cold || !(w.ms > 0) || ms(last_, w.end) > kPauseMs) block_.clear();
+        if (!w.alone || ms(last_, w.end) > kPauseMs) block_.clear();
+        const bool unjudged = w.cold || !(w.ms > 0);
+        if (unjudged) left_out_ += w.end - last_;
         last_ = w.end;
-        if (!w.alone || w.cold || !(w.ms > 0) || ms(first_, w.end) < kStartMs) return false;
+        if (!w.alone || unjudged || ms(first_, w.end) < kStartMs) return false;
         if (block_.empty()) {
             begin_ = w.end;
+            left_out_ = {};
             begin_known_ = usage(begin_usage_);
         }
         const Kind kind{w.rows, depth_class(w.depth)};
@@ -72,7 +77,7 @@ public:
         bool judged = false;
         basalt::platform::GpuUsage end_usage{};
         bool end_known = false;
-        if ((int) block_.size() >= kBlockWindows && ms(begin_, w.end) >= kBlockMs) {
+        if ((int) block_.size() >= kBlockWindows && ms(begin_ + left_out_, w.end) >= kBlockMs) {
             end_known = usage(end_usage);
             judge(end_usage, end_known && begin_known_, ms(begin_, w.end));
             block_.clear();
@@ -209,8 +214,9 @@ private:
     double lesson_ms_ = 0;
     bool started_ = false, begin_known_ = false, host_known_ = false, slow_ = false;
     Time first_{}, last_{}, begin_{};
+    Time::duration left_out_{};        ///< the time of the block's windows that are not judged
     basalt::platform::GpuUsage begin_usage_;
-    uint64_t host_bytes_ = 0;          ///< GpuUsage::host_bytes as the last lesson of usual speed began
+    uint64_t host_bytes_ = 0;          ///< GpuUsage::host_bytes as last read when the last lesson of usual speed began
     uint64_t lesson_host_bytes_ = 0;   ///< ... and as this one began
     bool lesson_host_known_ = false;
     int times_slower_ = 0;

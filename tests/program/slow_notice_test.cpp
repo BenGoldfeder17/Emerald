@@ -331,18 +331,37 @@ void it_costs_little() {
     CHECK(l.readings - before <= 22);          // two readings a block, not one a window
 }
 
-/// Cold or zero-ms windows break the active block so a short burst cannot borrow an older start time.
-void cold_and_zero_windows_clear_block() {
-    Laptop l = used();
-    l.window(150);                             // starts a block at t=0
-    l.pass(4500);
-    l.window(50, 1, 1000, true, true);         // cold window resets block_
-    l.pass(4500);
-    l.window(0, 1, 1000, true, false);         // zero-ms window resets block_
-    for (int i = 0; i < 20; ++i) l.window(75); // 1.5 s burst (< 10 s): must not fire
-    CHECK(!l.said() && l.changes == 0);
-    l.reply(12, 75);                           // a real 10 s slow block still fires
-    CHECK(l.said() && l.changes == 1);
+/// Windows that capture a graph, or that have no time of their own, fill no block: a second and a half of slow ones among them is no notice.
+void cold_windows_do_not_fill_a_block() {
+    for (const double own : {400.0, 0.0}) {
+        Laptop l = used();
+        l.pass(6000);
+        for (int i = 0; i < 100; ++i) {            // 7.5 s of slow windows in 47.5 s
+            l.window(75);
+            if (own > 0) {
+                l.window(own, 1, 1000, true, true);
+            } else {
+                l.gpu.own_ms += 400 * l.busy, l.gpu.all_ms += 400 * l.busy;
+                l.pass(400);
+                l.window(0);
+            }
+        }
+        CHECK(!l.said() && l.changes == 0);
+        l.reply(3, 75);                            // with these it is ten seconds
+        CHECK(l.said() && l.changes == 1);
+    }
+}
+
+/// Nor do they end one: on Cascade-3 a new number of rows captures a graph every few seconds, also while the clock is stuck.
+void cold_windows_do_not_end_a_block() {
+    for (const double seconds : {0.3, 3.0, 9.0}) {
+        Laptop l = used();
+        for (double t = 0; t < 30; t += seconds) {
+            l.reply(seconds, 75);
+            l.window(75, 1, 1000, true, true);
+        }
+        CHECK(l.said() && l.changes == 1);
+    }
 }
 
 /// A lesson that starts right after judge() records the block's end host_bytes, not the stale start-of-block reading.
@@ -388,7 +407,8 @@ int main() {
     short_slow_spells();
     no_figures();
     it_costs_little();
-    cold_and_zero_windows_clear_block();
+    cold_windows_do_not_fill_a_block();
+    cold_windows_do_not_end_a_block();
     lesson_takes_end_host_bytes_after_judge();
     if (g_fail == 0) std::printf("slow_notice_test: ok\n");
     return g_fail == 0 ? 0 : 1;
