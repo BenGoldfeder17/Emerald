@@ -5,10 +5,10 @@
 //
 // It compares a decode window only with windows of as many rows at a like depth of the conversation, by their median since the
 // start, and it judges blocks: windows in a row, kBlockMs long, of a reply that runs alone.  A window beside anything else (a
-// second reply, a prompt being read, a picture) ends the block and enters no median.  One that captured a graph, or that has no
-// time of its own, enters none either: the block goes on, and is longer by the time it took.  What is usual is learned from
-// lessons: as many windows of replies that ran alone, but over as many replies as it takes, for most replies are shorter than a
-// block.
+// second reply, a prompt being read, a picture) ends the block and enters no median.  A cold one (a shape's first, before it has
+// a graph), or one without a time of its own, enters none either: the block goes on, and is longer by the time it took.  What is
+// usual is learned from lessons: as many windows of replies that ran alone, but over as many replies as it takes, for most
+// replies are shorter than a block.
 // The notice begins with a block in which
 //   - nine windows of ten are over kSlowTimes slower, after the share of the time the GPU worked for other programs is taken off
 //     (a game),
@@ -40,7 +40,7 @@ struct SlowWindow {
     int rows = 1;
     int64_t depth = 0;     ///< the conversation's position
     bool alone = false;    ///< of a reply that runs alone, as the window before it
-    bool cold = false;     ///< it captured a graph or loaded experts: not judged, but no company either: the block goes on without it
+    bool cold = false;     ///< a shape's first window, before it has a graph: not judged, but it does not end the block
 };
 
 class SlowNotice {

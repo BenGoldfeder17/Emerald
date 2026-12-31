@@ -356,6 +356,8 @@ void cold_windows_do_not_fill_a_block() {
 void cold_windows_do_not_end_a_block() {
     for (const double seconds : {0.3, 3.0, 9.0}) {
         Laptop l = used();
+        l.pass(60000);
+        l.window(75, 1, 1000, true, true);     // a reply's first window: the pause before it is not the next block's
         for (double t = 0; t < 30; t += seconds) {
             l.reply(seconds, 75);
             l.window(75, 1, 1000, true, true);
