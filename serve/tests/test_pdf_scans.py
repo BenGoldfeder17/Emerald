@@ -11,7 +11,8 @@ import unittest
 import zlib
 from unittest import mock
 
-from serve.api import documents, pdf_draw
+from serve.api import documents, pdf_draw, pdf_scans
+from serve.engine.errors import ClientGone
 from serve.engine.image_source import ImageSources
 from serve.frontend import anthropic_to_messages
 from serve.tests.test_documents import anthropic_doc, pdf_object
@@ -510,23 +511,29 @@ class Memory(PdfScans):
                 self.assertGreater(read(files), 3)                  # and a request's own have a limit too
                 self.assertLessEqual(len(documents._cache), 2)
 
-    def test_flate_value_check_respects_size_cap_and_look_deadline(self):
-        import zlib
-        from serve.api import pdf_scans
-        # Huge claimed dimensions skip decompression cleanly (None) instead of inflating gigabytes.
-        pdf = Pdf()
-        huge = pdf.image(zlib.compress(b"\x00" * 65536, 9), 50000, 50000, "/FlateDecode", "/DeviceRGB", 8).get_object()
-        self.assertIsNone(pdf_scans._has_all_values(huge))
-        # Normal size inside the cap checks look() on each bounded decompression step so timeouts/cancels propagate.
-        med = pdf.image(zlib.compress(b"\x00" * (4 << 20), 9), 2048, 2048, "/FlateDecode", "/DeviceGray", 8).get_object()
-        ticks = 0
-        def look():
-            nonlocal ticks
-            ticks += 1
-            if ticks >= 2:
-                raise ValueError("deadline hit")
-        with self.assertRaisesRegex(ValueError, "deadline hit"):
-            pdf_scans._has_all_values(med, look)
+    def values(self, data: bytes, w: int, h: int, *look) -> bool:
+        return pdf_scans._has_all_values(Pdf().image(data, w, h, "/FlateDecode", "/DeviceGray").get_object(), *look)
+
+    def test_one_wrong_bit_in_the_values_of_a_picture(self):
+        """The values are often as many as before, and only the end of the stream tells."""
+        some = random.Random(7)
+        rows = b"".join(b"\xff" * some.randint(5, 60) + some.randbytes(some.randint(1, 20)) for _ in range(4000))[:200 * 200]
+        data = zlib.compress(rows, 6)
+        self.assertTrue(self.values(data, 200, 200))
+        for at in range(100, len(data) - 100, len(data) // 60):
+            with self.subTest(at=at):
+                self.assertFalse(self.values(data[:at] + bytes([data[at] ^ 16]) + data[at + 1:], 200, 200))
+
+    def test_a_stream_without_an_end_is_counted_in_pieces(self):
+        """4 MB that unpack to 4 GB: the time and the client are looked at before each MiB."""
+        pack = zlib.compressobj(9)
+        start, piece = (pack.compress(bytes(1 << 20)) + pack.flush(zlib.Z_FULL_FLUSH) for _ in range(2))
+        data = start + piece * (4_000_000 // len(piece))
+        for ends in (ValueError("the time is up"), ClientGone()):
+            looks = mock.Mock(side_effect=[None] * 20 + [ends])
+            with self.subTest(ends), self.assertRaises(type(ends)):
+                self.values(data, 60_000, 60_000, looks)
+            self.assertEqual(looks.call_count, 21)
 
 
 if __name__ == "__main__":

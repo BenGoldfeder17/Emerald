@@ -106,6 +106,28 @@ class Values(Drawing):
         self.assertIn("[page 1: scanned, as an image]", items[0]["text"])
         self.assertMarked(next(i["image_url"] for i in items if i["type"] == "image_url"))
 
+    def test_a_large_scan_is_whole_or_not_whatever_its_size(self):
+        """An A1 page in colour at 300 dpi, stored without loss, unpacks to 209 MB."""
+        def scan(pdf: Pdf, mark: tuple = RED, rows: int = 9933):
+            pack = zlib.compressobj(1)
+            top, rest = bytes(mark) * 877 + b"\xff" * 3 * 6139, b"\xff" * 3 * 7016
+            data = b"".join(pack.compress(top if y < 1242 else rest) for y in range(rows)) + pack.flush()
+            return {"I": pdf.image(data, 7016, 9933, "/FlateDecode")}
+        pdf = Pdf()
+        text, pictures = pdf.page(scan(pdf)).page(scan(pdf, (255, 255, 255))).page(scan(pdf, rows=5000)).read()
+        self.assertEqual(text, "[page 1: scanned, as an image]\n[page 2: no text]\n\n[page 3: a scan; one of its layers (too large) cannot "
+                         "be read by this server, only the rest follows as an image]\n")
+        self.assertMarked(pictures[0])
+        self.assertEqual(len(pictures), 2)
+
+    def test_a_client_that_leaves_while_a_picture_is_counted(self):
+        pdf, left, counted = Pdf(), threading.Event(), pdf_scans._has_all_values
+        pdf.page({"I": pdf.flate(picture(5000, 6000))})
+        with mock.patch.object(pdf_scans, "_has_all_values", lambda *of: left.set() or counted(*of)), \
+                Wait(lambda: left).as_current(), self.assertRaises(ClientGone):
+            pdf.read()
+        self.assertEqual(len(documents._cache), 0)
+
     def test_a_mask_is_looked_through_once_for_the_file(self):
         """600 pages with one picture whose mask unpacks to 70 MB, a file of 0.3 MiB, took minutes. Pictures may share one too."""
         pdf, scan, hides = Pdf(), as_jpeg(picture(850, 1100)), pdf_scans._hides

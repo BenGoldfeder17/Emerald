@@ -278,8 +278,9 @@ def _bytes_of(stream) -> int:
     return (int(stream["/Width"]) * values * bits + 7) // 8 * int(stream["/Height"])
 
 
-def _has_all_values(stream, look=None) -> bool | None:
-    """Whether a Flate picture unpacks to as many bytes as its size needs. They are counted in bounded pieces, not kept."""
+def _has_all_values(stream, look=None) -> bool:
+    """Whether a Flate picture unpacks to as many bytes as its size needs. They are counted, 1 MiB at a time, and not kept. The piece
+    of the stream with the last value is unpacked to its end: damage often shows only behind the values."""
     try:
         left = _bytes_of(stream)
         raw = stream._data
@@ -287,8 +288,6 @@ def _has_all_values(stream, look=None) -> bool | None:
         return False
     if left <= 0 or not isinstance(raw, (bytes, bytearray, memoryview)):
         return False
-    if left > UNPACKED_BYTES:
-        return None
     unpack = zlib.decompressobj()
     try:
         for at in range(0, len(raw), 1 << 14):
@@ -296,17 +295,12 @@ def _has_all_values(stream, look=None) -> bool | None:
             while buf:
                 if look is not None:
                     look()
-                got = len(unpack.decompress(buf, min(1 << 20, left)))
-                left -= got
-                if left <= 0:
-                    return True
+                left -= len(unpack.decompress(buf, 1 << 20))
                 buf = unpack.unconsumed_tail
-                if not got:
-                    break
+            if left <= 0:
+                return True
             if unpack.eof:
                 return False
-        if look is not None:
-            look()
         left -= len(unpack.flush())
     except zlib.error:
         return False
