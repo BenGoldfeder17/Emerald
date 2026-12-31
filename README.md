@@ -691,8 +691,8 @@ differences only. How often the repaired faults happened to people was not measu
   it reached its thinking limit while a group of pages was read ([what is left](docs/known-issues.md#video-holds-others)).
   Beside a video with Muse one pause was 1.1 seconds while other programs kept the CPU busy. When many requests bring one or a few pictures each,
   the replies get less than a third: with about 20 of them the longest pause was about 3 seconds with Muse and 1.5 with Qwen4.
-  The pages were A4 at 150 dpi. With Qwen4 a reply stands still for 5 to 9 seconds for each A4 page scanned at 300 dpi or photo of up to 10 megapixels, and longer for
-  larger ones, in older versions too. We estimate up to about 30 seconds for a photo of 17 megapixels or more. Over a request with four pictures of 10 megapixels the
+  The scanned pages in the table were A4 at 150 dpi. With Qwen4 a reply stands still for 5 to 9 seconds for each A4 page scanned at 300 dpi or photo of about 9 to 10
+  megapixels, less for smaller ones and longer for larger ones, in older versions too. We estimate up to about 30 seconds for a photo of 17 megapixels or more. Over a request with four pictures of 10 megapixels the
   reply kept 27% of its speed.
 - What it costs: a clip that is read alone takes Muse as long as before. The clip of one minute took 26 seconds to convert, and 41 with one
   reply beside it. Scanned pages take longer too: 14 pages took Muse 29 seconds beside one reply instead of 19. Qwen4 took 14 seconds beside
@@ -702,7 +702,7 @@ differences only. How often the repaired faults happened to people was not measu
   drawn. Beside 24 scanned pages on Muse a short question had its first word after 16
   seconds instead of 47. A chat whose pictures were read before no longer waits for other people's pictures.
 - Stop works while a video or pictures are read. The next question had its first word within 2 seconds of the stop with Qwen4 and
-  Muse, and after 2.5 seconds with Mistral 5 (a clip, and pages of 150 dpi). A large picture is read to its end first. A client that leaves frees its place in the same way.
+  Muse, and after 2.5 seconds with Mistral 5 (a clip and pages of 150 dpi; with Mistral 5 pages only). A large picture is read to its end first. A client that leaves frees its place in the same way.
 - Muse reads long clips in large pictures. We tried 4K of 70 seconds, full HD of 5 minutes, and 4K of 10 minutes at 60 frames a second in
   10-bit HEVC, all made for the test: it named every word shown in the clips in the right order. The first word about the clip of 5 minutes came
   after 4 minutes. Beside the clip of 10 minutes a running reply wrote on; its longest pause was 0.8 seconds.
