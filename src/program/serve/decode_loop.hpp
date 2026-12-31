@@ -179,7 +179,9 @@ Flow Request::decode_loop(B& b) {
                                            ? g_bias_ptr->data()
                                            : nullptr;
             bool cont_ok = false;
-            if constexpr (kSpec) cont_ok = e0 == 0 && b.can_continue_after_redraw(req_sp.greedy || req_temperature <= 0.0f);
+            if constexpr (kSpec)
+                cont_ok = e0 == 0 && !script_guard.on && !drift_guard.active() &&
+                          b.can_continue_after_redraw(req_sp.greedy || req_temperature <= 0.0f);
             int scan_from = e0;
             bool first_scan = true;
             while (scan_from <= a) {

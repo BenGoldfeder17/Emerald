@@ -331,6 +331,42 @@ void it_costs_little() {
     CHECK(l.readings - before <= 22);          // two readings a block, not one a window
 }
 
+/// Cold or zero-ms windows break the active block so a short burst cannot borrow an older start time.
+void cold_and_zero_windows_clear_block() {
+    Laptop l = used();
+    l.window(150);                             // starts a block at t=0
+    l.pass(4500);
+    l.window(50, 1, 1000, true, true);         // cold window resets block_
+    l.pass(4500);
+    l.window(0, 1, 1000, true, false);         // zero-ms window resets block_
+    for (int i = 0; i < 20; ++i) l.window(75); // 1.5 s burst (< 10 s): must not fire
+    CHECK(!l.said() && l.changes == 0);
+    l.reply(12, 75);                           // a real 10 s slow block still fires
+    CHECK(l.said() && l.changes == 1);
+}
+
+/// A lesson that starts right after judge() records the block's end host_bytes, not the stale start-of-block reading.
+void lesson_takes_end_host_bytes_after_judge() {
+    Laptop l;
+    l.gpu.host_bytes = 2200 * MiB;             // encoder weights sitting in RAM at the start
+    l.reply(180, 15);                          // learns 15 ms, host_bytes_ = 2200 MiB
+    while (!l.said()) l.window(150);           // fire notice -> clears block_ and lesson_
+    while (l.said()) l.window(15);             // end notice -> take_lesson clears lesson_ (block_ still has 667 windows)
+    l.pass(6000);                              // > kPauseMs -> next window clears block_ so block_ and lesson_ start aligned
+    // Start a fresh 10 s block while host_bytes is still 2200 MiB, then release weights mid-block.
+    l.window(15);                              // window #1: block_ begins at 2200 MiB, lesson_ begins at 2200 MiB
+    l.gpu.host_bytes = 400 * MiB;
+    for (int i = 0; i < 666; ++i) l.window(15); // window #667: lesson_ finishes (10005 ms) and clears; block_ is at 9990 ms
+    l.window(15);                              // window #668: block_ judges (end=400 MiB) and starts the new lesson here!
+    for (int i = 0; i < 666; ++i) l.window(15); // complete ONLY that single post-judge lesson (host_bytes_ -> 400 MiB)
+    // Now another program pushes 1,800 MiB of model memory into shared RAM (400 -> 2200 MiB) and slows replies >4x.
+    // Without the end_usage fix, the post-judge lesson kept stale 2200 MiB and this fires a false stuck-clock alert.
+    const int before = l.changes;
+    l.gpu.host_bytes = 2200 * MiB;
+    l.reply(30, 150);                          // moved memory, NOT a stuck clock -> must stay silent
+    CHECK(!l.said() && l.changes == before);
+}
+
 }  // namespace
 
 int main() {
@@ -352,6 +388,8 @@ int main() {
     short_slow_spells();
     no_figures();
     it_costs_little();
+    cold_and_zero_windows_clear_block();
+    lesson_takes_end_host_bytes_after_judge();
     if (g_fail == 0) std::printf("slow_notice_test: ok\n");
     return g_fail == 0 ? 0 : 1;
 }

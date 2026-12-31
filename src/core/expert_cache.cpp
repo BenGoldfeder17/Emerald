@@ -595,6 +595,12 @@ bool ExpertCache::refill_queued(ExpertSource& src, const std::vector<std::pair<i
                                 std::string& err) {
     constexpr uint64_t kBatch = 256ull << 20;   // a batch is copied before the next pages come in and can push it out
     const auto& lay = kernels::cpu::expert_layout();
+    bool queued = false;
+    struct SyncOnError {
+        bool& queued;
+        bool ok = false;
+        ~SyncOnError() { if (queued && !ok) (void) cudaStreamSynchronize((cudaStream_t) 0); }
+    } sync_guard{queued};
     for (size_t from = 0, to = 0; from < fills.size(); from = to) {
         std::vector<platform::ViewRange> blobs, mapped;
         for (uint64_t bytes = 0; to < fills.size() && bytes < kBatch; ++to) {
@@ -608,8 +614,10 @@ bool ExpertCache::refill_queued(ExpertSource& src, const std::vector<std::pair<i
         for (size_t k = from; k < to; ++k) {
             const platform::ViewRange& b = blobs[k - from];
             if (!fill_slot_queued(fills[k].second, (const uint8_t*) b.p, err, (int64_t) b.bytes)) return false;
+            queued = true;
         }
     }
+    sync_guard.ok = true;
     return true;
 }
 

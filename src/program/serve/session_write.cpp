@@ -161,6 +161,7 @@ bool SessionRuntime::writes_beside(const basalt::core::ConversationSource& src) 
 /// (pool_idle), whose park would wait for this write.  `failed`: a window failed, which ends the write.
 bool SessionRuntime::write_beside(basalt::core::ConversationSource& src, std::string& e, bool& failed) {
     failed = false;
+    bool refused = false;
     auto seg = Clock::now();
     int64_t windows = 0;
     double window_ms = 0;
@@ -176,10 +177,13 @@ bool SessionRuntime::write_beside(basalt::core::ConversationSource& src, std::st
             }, [&] { return round_stalled(); });
         } catch (const std::bad_alloc&) {
             failed = true;
-        } catch (const std::system_error&) {
+            refused = true;
+        } catch (const std::system_error& se) {
             failed = true;
+            if (basalt::platform::host_refused(se)) refused = true;
         } catch (const basalt::platform::SharedRefusal&) {
             failed = true;
+            refused = true;
         }
         window_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         seg = Clock::now();
@@ -196,6 +200,10 @@ bool SessionRuntime::write_beside(basalt::core::ConversationSource& src, std::st
     for (auto& k : src.kv)
         for (auto& b : k.parts) stop(b);
     checks_read = true;   // `src` points at the checkpoints: a turn end a window saves waits with its trim
+    struct ClearChecksRead {
+        bool& flag;
+        ~ClearChecksRead() { flag = false; }
+    } clear_checks_read{checks_read};
     const uint64_t bytes = src.bytes();
     const bool ok = disk.write(src, e, tick);
     checks_read = false;
@@ -203,6 +211,7 @@ bool SessionRuntime::write_beside(basalt::core::ConversationSource& src, std::st
     if (windows > 0)
         basalt::log::info("basalt batch", "%lld windows (%.0f ms) beside a disk-tier write of %.2f GB", (long long) windows,
                           window_ms, (double) bytes / 1e9);
+    if (refused) throw basalt::platform::SharedRefusal{};
     if (failed) e = kBesideFailed;
     return ok && !failed;
 }

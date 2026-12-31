@@ -337,6 +337,24 @@ void guard_forms_cases(const std::string& jo, std::string& err) {
                 CHECK(ok == (body == "auto\n" || (allow_empty && (body.empty() || body == "\n"))));
             }
         }
+        // A mixed_split union parameter (string | structured object, bypassing bare_type_union) accepts the short
+        // one-newline empty text spelling while still enforcing the structured object schema.
+        const std::string mixed_tools =
+            R"({"kind":"tools","tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object",)"
+            R"("properties":{"v":{"anyOf":[{"type":"string"},{"type":"object","properties":{"a":{"type":"integer"}},"required":["a"]}]},)"
+            R"("next":{"type":"string"}},"required":["v","next"]}}}],"tool_choice":"auto"})";
+        for (const std::string body : {"", "\n", "hello\n", "{\"a\":1}\n"}) {
+            Guard g(cv);
+            CHECK(g.begin(mixed_tools, nullptr, 0, err));
+            CHECK(scan_text(g, "<tool_call>\n<function=f>\n<parameter=v>\n" + body +
+                               "</parameter>\n<parameter=next>\nok\n</parameter>\n</function>\n</tool_call>") == -1);
+        }
+        {
+            Guard g(cv);
+            CHECK(g.begin(mixed_tools, nullptr, 0, err));
+            CHECK(scan_text(g, "<tool_call>\n<function=f>\n<parameter=v>\n{\"a\":\"bad\"}\n"
+                               "</parameter>\n<parameter=next>\nok\n</parameter>\n</function>\n</tool_call>") != -1);
+        }
         set_tool_form(saved_tf);
     }
     {   // Reply-opened thinking (<|channel>thought\n ... <channel|>): the prompt ends at <|turn>model\n without

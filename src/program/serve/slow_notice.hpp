@@ -59,7 +59,7 @@ public:
     template <class Usage>
     bool on_window(const SlowWindow& w, Usage&& usage) {
         if (!started_) started_ = true, first_ = w.end;
-        if (!w.alone || ms(last_, w.end) > kPauseMs) block_.clear();
+        if (!w.alone || w.cold || !(w.ms > 0) || ms(last_, w.end) > kPauseMs) block_.clear();
         last_ = w.end;
         if (!w.alone || w.cold || !(w.ms > 0) || ms(first_, w.end) < kStartMs) return false;
         if (block_.empty()) {
@@ -69,14 +69,21 @@ public:
         const Kind kind{w.rows, depth_class(w.depth)};
         block_.push_back({kind, w.ms});
         const int was = times_slower_;
+        bool judged = false;
+        basalt::platform::GpuUsage end_usage{};
+        bool end_known = false;
         if ((int) block_.size() >= kBlockWindows && ms(begin_, w.end) >= kBlockMs) {
-            basalt::platform::GpuUsage end;
-            const bool known = usage(end) && begin_known_;
-            judge(end, known, ms(begin_, w.end));
+            end_known = usage(end_usage);
+            judge(end_usage, end_known && begin_known_, ms(begin_, w.end));
             block_.clear();
-            if (was != times_slower_) lesson_.clear();
+            judged = true;
+            if (was != times_slower_) {
+                lesson_.clear();
+                return (was > 0) != (times_slower_ > 0);
+            }
         }
-        take_lesson(kind, w.ms);
+        take_lesson(kind, w.ms, judged ? end_usage.host_bytes : begin_usage_.host_bytes,
+                    judged ? end_known : begin_known_);
         return (was > 0) != (times_slower_ > 0);
     }
 
@@ -152,12 +159,12 @@ private:
         return usual(*o) * kSlowTimes * std::max(1.0, (kRowsStep + k.first) / (kRowsStep + o->first));
     }
 
-    void take_lesson(const Kind& k, double t) {
+    void take_lesson(const Kind& k, double t, uint64_t host_bytes, bool host_known) {
         if (lesson_.empty()) {
             // as the lesson began: what moves while it runs may be what slows the next block
             lesson_ms_ = 0;
-            lesson_host_bytes_ = begin_usage_.host_bytes;
-            lesson_host_known_ = begin_known_;
+            lesson_host_bytes_ = host_bytes;
+            lesson_host_known_ = host_known;
         }
         lesson_.push_back({k, t});
         lesson_ms_ += t;

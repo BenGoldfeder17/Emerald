@@ -196,12 +196,13 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
             // (without memory for the tier's own books the conversation leaves by the ways below, its checkpoints with it)
             basalt::core::ConversationCache::LockFigures lock;
             to_ram = put_parked_slot(image, ids, imgs, cks, merge_solo, bs.size(), bytes, &lock);
+            if (to_ram && spare) spare->turns.clear();
             if (lock.skipped)
                 basalt::log::warn("basalt serve", "KV pool: %s's parked conversation page-locked %llu MiB of the %llu MiB asked; %llu MiB skipped (the lock cap or the OS refused it)",
                                   who.c_str(), (unsigned long long) (lock.locked >> 20),
                                   (unsigned long long) ((lock.locked + lock.skipped) >> 20),
                                   (unsigned long long) (lock.skipped >> 20));
-            (void) hand_spilled();
+            (void) basalt::platform::with_host_memory([&] { (void) hand_spilled(); });
             if (!to_ram)
                 basalt::log::warn("basalt serve", "KV pool: %s's idle conversation is not kept in RAM: %s", who.c_str(), kHostRefused);
             release_park_heap();

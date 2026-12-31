@@ -219,7 +219,8 @@ std::string tool_call_gbnf(const std::string& tools_json, const ToolGrammarOptio
                 // a model writes an empty text value with one newline as often as with two: without this branch its close
                 // is read as the value, and the next parameter's tag is masked into that text
                 const std::string empty_item =
-                    raw && (value == text_rule || enum_allows_empty) && !form.text_end.empty() && pclose == "\n" + form.text_end + "\n"
+                    ((raw && (value == text_rule || enum_allows_empty)) || mixed_split) &&
+                            !form.text_end.empty() && tclose == "\n" + form.text_end + "\n"
                         ? literal(form.param_open + m.first + form.param_mid_text + form.text_end + "\n") : std::string();
                 const auto or_empty = [&](const std::string& rule) {
                     return empty_item.empty() ? rule : "(" + empty_item + " | " + rule + ")";

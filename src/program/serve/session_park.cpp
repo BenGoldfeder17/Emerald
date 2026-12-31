@@ -257,7 +257,9 @@ bool SessionRuntime::park_idle_slot(int b) {
             }
             if (!slot_park_fits(image.bytes(), cks, merge_solo)) return RamPark::Refused;
             if (!put_parked_slot(image, ids, imgs, cks, merge_solo, std::max<size_t>(bs.size(), 1), bytes)) return no_memory();
-            (void) hand_spilled();
+            // `cks` now belongs to the parked image; clear `spare` before anything else can fail so ~TurnsAside won't re-insert
+            if (spare) spare->turns.clear();
+            (void) basalt::platform::with_host_memory([&] { (void) hand_spilled(); });
             // the park's evictions and sheds freed host memory the allocator holds; hand it to the OS once
             // for the round, so an idle engine's RSS follows the parked set down without waiting for the
             // RAM guard's shed to notice (#2568)

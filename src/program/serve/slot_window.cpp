@@ -50,7 +50,15 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     const int most = std::min({slot_most(s), room, (int) std::size(sl.dr) + 1});
     const int own = s.own_window(sl.dprob, sl.n_dr);
     const bool is_tree = sl.n_dr > 0 && sl.dprob[0] > 1.5f;
-    w.T = std::max(1, std::min(is_tree || w.cost_planned ? sl.n_dr + 1 : own > 0 ? own : w.confident ? sl.n_dr + 1 : bpolicy->window(sl.dprob, sl.n_dr), most));
+    const bool drawn = sp.draw_drafts && !sp.greedy && sp.temperature > 0.0f && s.draws_drafts();   // the drafter drew its drafts
+    const auto policy_window = [&] {
+        if (!drawn) return bpolicy->window(sl.dprob, sl.n_dr);
+        const int n_own = std::min(sl.n_dr, sl.n_dr_own);
+        int t = bpolicy->window_drawn(sl.dprob, n_own);
+        if (t == n_own + 1) t = std::max(t, bpolicy->window(sl.dprob, sl.n_dr));
+        return t;
+    };
+    w.T = std::max(1, std::min(is_tree || w.cost_planned ? sl.n_dr + 1 : own > 0 ? own : w.confident ? sl.n_dr + 1 : policy_window(), most));
     if (!is_tree) w.T = s.window_rows_fit(w.T);   // (a row count the session holds a graph for; the rest wait a window)
     w.from_sfx = false;
     w.source = 0;
@@ -58,7 +66,6 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     w.n_neural = 0;
     w.match = 0;
     w.copied_kept = 0;
-    const bool drawn = sp.draw_drafts && !sp.greedy && sp.temperature > 0.0f && s.draws_drafts();   // the drafter drew its drafts
     int judged = drawn && !is_tree ? sl.n_dr_own : 0;   // the drafter's draws a row of the window keeps by their proposal
     // copied drafts (copied_drafts.hpp), as in the solo loop; a lone slot's sure ones may take the window from the drafter's
     const int available = (int) std::min<int64_t>(room, sl.max_new - sl.produced);   // no copy past the reply's end
@@ -260,7 +267,8 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
                                        ? g_bias_ptr->data()
                                        : nullptr;
         const basalt::kernels::SamplerParams& sp = slot_sampling[(size_t) b];
-        const bool cont_ok = w.tree_acc < 0 && (!w.d.drawn_drafts || sp.greedy || sp.temperature <= 0.0f);
+        const bool cont_ok = w.tree_acc < 0 && !sl.script_guard.on && !sl.drift_guard.active() &&
+                             (!w.d.drawn_drafts || sp.greedy || sp.temperature <= 0.0f);
         int scan_from = 0;
         bool first_scan = true;
         while (scan_from <= a) {
