@@ -419,6 +419,7 @@ def test_no_figure_that_only_the_finished_archive_or_the_day_can_give():
     for name, text in (("README.md", row), ("site/index.html", home)):
         assert re.search(r"about 565", text) and "date" in text, name
         assert "faster on average" not in text, name
+        assert not re.search(r"within \d+%", text), f"{name}: a limit of speed that this archive's own test has not shown yet"
 
 
 def test_a_saved_chat_names_basalts_version_not_emeralds():
@@ -442,6 +443,14 @@ def test_wrong_answers_before_and_after_a_repair_are_counted_over_the_same_reque
 def test_no_development_figure_is_said_to_come_from_the_finished_version():
     # the archive that holds this README is built after it was written
     assert "finished version" not in _new_in_1_4_0()
+
+
+def test_a_large_photo_is_not_promised_the_pause_of_a_page():
+    # measured on Qwen4: 8.7 and 9.8 megapixels, 5 to 9 seconds; a plan in A1, 32. It takes up to 16.8 megapixels, and the time grows faster than the
+    # picture, so the photo of a newer phone is as much work as the plan
+    for name, text in (("README.md", _new_in_1_4_0()), ("docs/known-issues.md", _entries()["video-holds-others"])):
+        assert "each large photo" not in text, name
+        assert re.search(r"up to about 30 seconds[^.]*17 megapixels", text), name
 
 
 @pytest.mark.parametrize("figure", ("21 of 34", "4 of 12"))
