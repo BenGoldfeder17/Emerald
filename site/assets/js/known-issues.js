@@ -3,7 +3,7 @@
 
 const MODELS = { "Qwen4": /\bQwen4\b/, "Muse": /\bMuse\b/, "Mistral 5": /\bMistral 5\b/, "Cascade-3": /\bCascade-3\b/ };
 const EVERY_MODEL = /\b(all|every|any)\b[^,;.]{0,20}\bmodels?\b|^models with\b/i;
-const IMAGE_ONLY = /\b(?:all|every|any)\b[^,;.]{0,20}\bmodels?\s+that\s+read\s+images\b|\bDeskDive\b/i;
+const IMAGE_ONLY = /\b(?:all|every|any)\b[^,;.]{0,20}\bmodels?\s+that\s+reads?\s+images\b|\bDeskDive\b/i;
 const EXCEPT = /\b(except|but not|other than|but(?= (?:Qwen4|Muse|Mistral|Cascade)))\b[^;.]*/i;
 const REST = "Everything else";
 

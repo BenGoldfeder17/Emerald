@@ -104,6 +104,14 @@ class RealList(unittest.TestCase):
         self.assertIn("old-uninstaller", titles)
         self.assertEqual([key for key, title in titles.items() if not re.search(word, f"{title} {self.rows[key]['Affects']}", re.I)], [])
 
+    def test_the_filter_for_cascade_3_leaves_out_what_needs_image_input(self):
+        """It reads no pictures, so an entry about "every model that reads images" is not about it."""
+        script = (ki.ROOT / "site/assets/js/known-issues.js").read_text(encoding="utf-8")
+        images = re.compile(re.search(r"const IMAGE_ONLY = /(.+)/i;", script)[1], re.I)
+        left_out = {key for key, rows in self.rows.items() if images.search(rows["Affects"])}
+        self.assertLessEqual({"video-holds-others", "pdf-drawings", "deskdive"}, left_out)
+        self.assertEqual([key for key in left_out if "Cascade-3" in self.rows[key]["Affects"]], [])
+
     def test_every_entry_says_what_to_do_until_then(self):
         self.assertEqual([key for key, rows in self.rows.items() if not rows.get("Until then")], [])
 

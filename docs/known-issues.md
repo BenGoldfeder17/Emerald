@@ -70,6 +70,11 @@ How this version works. Some of it will get better, some comes with the model or
 - **What happens:** the first word comes after about 3.9 seconds for 600 to 1,000 tokens, 4.6 for 2,000, 6.3 for 8,500 and 17.6 for 57,000, because a large part of the model is read from RAM and the SSD. Another question about the same document in a new chat takes 0.6 to 1.2 seconds when it is short (under 64 tokens); a longer one took about 3 seconds during development.
 - **Until then:** ask further questions in the same chat. For prompts that change often, use another model.
 
+### <a id="mistral5-reread"></a>Mistral 5 can read a document again for each question when RAM was short at its start
+- **Affects:** Mistral 5, when little RAM is free before it is loaded (in our test 13.4 GB)
+- **What happens:** the engine keeps places in the text it has read, from which it can go on. How many it may keep is decided when the model is loaded, by the RAM that is free then. With 13.4 GB it was 3 instead of the usual 24, too few for the four conversations it holds. Another question about a document of 660 to 8,400 tokens then had all of it read again: the first word came after 3.1 to 5.9 seconds instead of about 1. As we read the code, that stays so until the model is loaded again, also when more RAM is free later. Of our last 193 starts of Mistral 5 three got fewer places than usual. 1.3.2 does the same.
+- **Until then:** close large programs, then stop and start Emerald. You can see it on the Logs page: at the start stands a warning such as `3 checkpoints for 4 slots (limited by host RAM)`.
+
 ### <a id="mistral5-pictures"></a>Mistral 5 needs some seconds for each picture
 - **Affects:** Mistral 5 with image input or DeskDive
 - **What happens:** a new picture of 1,024 x 640 takes 3.5 seconds to the first word, one of 1,920 x 1,200 takes 5.1 to 5.5. The first request after a start, with a long system prompt and a picture, takes 7.5 to 7.6.
