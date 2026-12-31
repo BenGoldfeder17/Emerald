@@ -8,8 +8,9 @@ import unittest
 import zipfile
 from unittest import mock
 from xml.etree import ElementTree
+from xml.parsers import expat
 
-from serve.api import documents
+from serve.api import documents, office_formats
 from serve.tests.test_documents import PR, A, R, S, W, anthropic_doc, office
 from serve.tests.test_office_formats import M, read, styles, workbook, word
 
@@ -298,20 +299,18 @@ class NoText(unittest.TestCase):
             with self.subTest(name):
                 self.assertNotIn(self.NOTE, documents.expand_documents([anthropic_doc(data, name, "")])[0]["text"])
 
-    def test_doctype_aborts_before_entity_expansion_in_any_chunk(self):
-        from serve.api.office_formats import has_doctype
-        bomb = (b'<?xml version="1.0"?>'
-                b'<!DOCTYPE d [<!ENTITY a "' + b"A" * 1000 + b'">'
-                b'<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">'
-                b'<!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">'
-                b'<!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;">'
-                b'<!ENTITY e "&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;">]>'
-                b'<r>&e;&e;&e;&e;&e;</r>')
-        for pad in (b"", b"<!-- " + b"x" * 5000 + b" -->"):
-            with self.subTest(padded=bool(pad)):
-                t0 = time.perf_counter()
-                self.assertTrue(has_doctype(b'<?xml version="1.0"?>' + pad + bomb[21:]))
-                self.assertLess(time.perf_counter() - t0, 1.0)
+    def test_the_look_for_a_document_type_stops_there(self):
+        """An entity that stands for 1,000 elements, named 25,000 times, in one piece with the declaration: a file of 2 KB. Read on, it
+        cost 3 seconds and 350 MB before the file was refused."""
+        real, made = expat.ParserCreate, []
+        named = b"<r><!--" + b"x" * 900_000 + b"-->" + b"&a;" * 25_000 + b"</r>"
+        for name, pad in (("first piece", b""), ("a later one", b"<!--" + b"x" * 4100 + b"-->")):
+            part = b'<?xml version="1.0"?>' + pad + b'<!DOCTYPE d [<!ENTITY a "' + b"<b/>" * 1000 + b'">]>' + named
+            with self.subTest(name), mock.patch.object(expat, "ParserCreate", lambda: made.append(real()) or made[-1]):
+                began = time.perf_counter()
+                self.assertTrue(office_formats.has_doctype(part))
+                self.assertLess(time.perf_counter() - began, 1.0)
+                self.assertLess(made[-1].CurrentByteIndex, part.index(b"<r>"))
 
 
 if __name__ == "__main__":
