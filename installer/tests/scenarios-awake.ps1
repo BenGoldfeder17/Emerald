@@ -97,7 +97,7 @@ Scenario "awake-python" {
     Remove-Item -LiteralPath $stamp -Force
     $h = Get-AwakeHook "function script:Invoke-Uv { Note 'uv'; `$global:LASTEXITCODE = 1 }`r`nfunction script:Invoke-UvWithOtherPython { }"
     try { Install-On $h.Change @("-SkipModel", "-NonInteractive") } finally { [IO.File]::WriteAllText($stamp, $kept) }
-    Check "asked for before uv fetches Python, taken back when that fails ($(Get-Awake $h))" ($code -eq 1 -and (Get-Awake $h) -match "^on 0, uv, off 0$")
+    Check "asked for before uv fetches Python, taken back when that fails ($(Get-Awake $h))" ($code -eq 1 -and (Get-Awake $h) -match "^on 0, uv, uv, off 0$")      # the second one is the try without a network
 }
 Scenario "awake-conversion" {
     $h = Get-AwakeHook "function script:Invoke-ThroughProxy { Note 'fetch and convert'; `$global:LASTEXITCODE = 1 }"

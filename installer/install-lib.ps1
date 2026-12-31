@@ -332,7 +332,7 @@ function Get-VenvKind([string]$Python) {
 # server and the installer need.
 function Test-Venv([string]$Python) {
     $global:LASTEXITCODE = 1      # the global one: from a prompt install.ps1 has a scope of its own, and a local one would hide it
-    try { & $Python -I -c "import os, sys, numpy, jinja2, psutil, huggingface_hub; sys.excepthook = lambda *e: os._exit(3); import pypdfium2_raw" 2>$null | Out-Null } catch { }
+    try { & $Python -I -c "import os, sys, numpy, jinja2, psutil, huggingface_hub; sys.excepthook = lambda *e: os._exit(3); from pypdfium2_raw import FPDF_InitLibrary" 2>$null | Out-Null } catch { }
     return $LASTEXITCODE
 }
 # Puts PDFium back: $true, or a warning, because Emerald runs without it. uv goes by its record of a package and does not see that a

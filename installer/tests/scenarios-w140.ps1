@@ -222,12 +222,17 @@ Scenario "w140-pdfium" {
     $kept = Join-Path (New-FakeUv "pdfium" "") "kept.dll"; Copy-Item -LiteralPath $script:pdfium -Destination $kept
     $stampFile = Join-Path $root ".emerald\venv.stamp"; $stamp = [IO.File]::ReadAllText($stampFile); $warned = "\[WARN\] PDFium [^\n]*could not be put back\. Emerald runs without it"
     $again = "--python `"?$([regex]::Escape((Join-Path $root ".venv\Scripts\python.exe")))`"? --locked --group installer --reinstall-package pypdfium2"
-    $numpy = Join-Path $root ".venv\Lib\site-packages\numpy"
+    $numpy = Join-Path $root ".venv\Lib\site-packages\numpy"; $raw = Split-Path -Parent $script:pdfium; $init = Join-Path $raw "__init__.py"
     try {
         Install-WithoutPdfium "--offline"
         Check "uv's cache has the file: it is put back from there, without a download, into the environment as it is" ($code -eq 0 -and $script:ready -and $text -notmatch $warned -and (Test-Path -LiteralPath $script:pdfium) -and $script:asked.Count -eq 1 -and $script:asked[0] -match "$again --offline")
         Install @("-SkipModel", "-NonInteractive") @() @{ PATH = "$(New-PdfiumUv 'never');$env:PATH" }
         Check "the next run asks uv for nothing" ($code -eq 0 -and $text -match "already done: \.venv matches" -and @([IO.File]::ReadAllLines((Join-Path $Work "uv-fake-pdfium\asked.txt"))).Count -eq 1)
+        # another program holds the DLL while uv takes the package out: the folder stays, with the DLL and without the rest
+        Rename-Item -LiteralPath $init "init-gone"
+        Install @("-SkipModel", "-NonInteractive") @() @{ PATH = "$(New-PdfiumUv 'never');$env:PATH" }
+        Check "a package that uv could only half remove does not pass for a whole one" ($code -eq 0 -and $text -match $warned)
+        Rename-Item -LiteralPath "$raw\init-gone" "__init__.py"
         Install-WithoutPdfium "--no-cache"
         Check "it is gone there too: the package is downloaded again" ($code -eq 0 -and $script:ready -and $text -notmatch $warned -and (Test-Path -LiteralPath $script:pdfium) -and $script:asked.Count -eq 2 -and $script:asked[1] -match "$again --no-cache")
         Install-WithoutPdfium "never" "--offline"
@@ -244,5 +249,5 @@ Scenario "w140-pdfium" {
         [IO.File]::WriteAllText($stampFile, "of another version")
         Install-WithoutPdfium "never" "nothing"
         Check "nothing can be installed: the run stops, with uv's reason and not that of the try without a network" ($code -eq 1 -and $text -match "error: asked for sync" -and $text -notmatch "error: [^\n]*--offline" -and $script:asked[-1] -match "--offline --no-install-package pypdfium2")
-    } finally { if (Test-Path -LiteralPath "$numpy-gone") { Rename-Item -LiteralPath "$numpy-gone" "numpy" }; if (-not (Test-Path -LiteralPath $script:pdfium)) { Copy-Item -LiteralPath $kept -Destination $script:pdfium }; [IO.File]::WriteAllText($stampFile, $stamp) }
+    } finally { if (Test-Path -LiteralPath "$numpy-gone") { Rename-Item -LiteralPath "$numpy-gone" "numpy" }; if (Test-Path -LiteralPath "$raw\init-gone") { Rename-Item -LiteralPath "$raw\init-gone" "__init__.py" }; if (-not (Test-Path -LiteralPath $script:pdfium)) { Copy-Item -LiteralPath $kept -Destination $script:pdfium }; [IO.File]::WriteAllText($stampFile, $stamp) }
 }

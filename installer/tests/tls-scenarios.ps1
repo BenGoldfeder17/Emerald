@@ -63,7 +63,7 @@ Scenario "tls-uv" {
         Check "and the site that answered with it" ($asked -and (Get-Proxied) -match "TLS $([regex]::Escape($asked)) refused")
     }
     Install-Python "other-failure" (New-UvStandIn "" "error: no route to host") @{ HTTPS_PROXY = ""; HTTP_PROXY = "" }
-    Check "another failure is not tried again and does not speak of certificates" ($code -eq 1 -and (Get-UvAsked).Count -eq 1 -and $text -match "no route to host" -and $text -match "Check your internet connection" -and $text -notmatch "certificate" -and (Test-Plain))
+    Check "another failure is tried once more, without a network, and does not speak of certificates" ($code -eq 1 -and (Get-UvAsked).Count -eq 2 -and $text -match "no route to host" -and $text -match "Check your internet connection" -and $text -notmatch "certificate" -and (Test-Plain))
 }
 
 # uv fetches from more than one site: the advice names the one that uv named, not always the package server.
