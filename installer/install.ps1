@@ -601,11 +601,9 @@ elseif ((Test-Path -LiteralPath $localUv) -and ((& $localUv --version) -match [r
 
 $stampFile = Join-Path $script:StateDir "venv.stamp"
 $stamp = ((Get-FileHash -LiteralPath (Join-Path $root "pyproject.toml") -Algorithm SHA256).Hash + (Get-FileHash -LiteralPath (Join-Path $root "uv.lock") -Algorithm SHA256).Hash)
-$venvOk = $false
+$venvOk = $false; $noPdfium = $false
 if ((Test-Path -LiteralPath $venvPy) -and (Test-Path -LiteralPath $stampFile) -and ((Get-Content -LiteralPath $stampFile -Raw).Trim() -eq $stamp)) {
-    $global:LASTEXITCODE = 1      # the global one: from a prompt this script has a scope of its own, and a local one would hide it
-    try { & $venvPy -I -c "import pathlib, numpy, jinja2, psutil, huggingface_hub, pypdfium2_raw; assert any((pathlib.Path(p)/'pdfium.dll').is_file() for p in pypdfium2_raw.__path__)" 2>$null } catch { }
-    if ($LASTEXITCODE -eq 0) { $venvOk = $true }
+    $has = Test-Venv $venvPy; $venvOk = $has -in 0, 3; $noPdfium = $has -eq 3
 }
 # Another kind of environment makes uv delete .venv first. While Emerald runs from it that would stop half way.
 $venvKind = Get-VenvKind $venvPy
@@ -615,7 +613,11 @@ if ($venvOk -and $venvKind -notlike "win-arm64*") {
     else { Say-Do "the Python environment is one for x64, which Windows has to emulate; it is built again for Arm"; $venvOk = $false }
 }
 $uvArgs = @("sync", "--python", $script:UvPython, "--locked", "--group", "installer")
-if ($venvOk) { Say-Ok "already done: .venv matches uv.lock (with locked huggingface_hub)" }
+if ($venvOk -and $noPdfium) {
+    if ($DryRun) { Say-Dry "put PDFium, which draws scanned PDF pages, back into .venv" }
+    elseif (Restore-Pdfium $uv $venvPy $root) { Say-Ok "Python environment ready" }
+}
+elseif ($venvOk) { Say-Ok "already done: .venv matches uv.lock (with locked huggingface_hub)" }
 elseif ($DryRun) { Say-Dry "run '$uv $uvArgs' in $root" }
 else {
     if ($venvBusy) { Stop-Install "The Python environment (.venv, $venvKind) has to be replaced, and it is in use. Stop Emerald and run the installer again." }
@@ -626,11 +628,13 @@ else {
         Invoke-Uv $uv $uvArgs
         # not after a proxy or a certificate refused: a second try signs in again, and too many wrong passwords lock an account
         if ($LASTEXITCODE -ne 0 -and -not $script:ProxyRefused -and -not $script:CertRefused) { Invoke-UvWithOtherPython $uv $uvArgs }
+        # an update without a network: when only the package with PDFium is new, Emerald runs without it. Without a word: the reason is above
+        if ($LASTEXITCODE -ne 0 -and -not $script:ProxyRefused -and -not $script:CertRefused) { Invoke-Uv $uv ($uvArgs + "--offline" + "--no-install-package" + "pypdfium2") 6>$null }
         if ($LASTEXITCODE -ne 0) { Stop-Install $(if ($script:ProxyRefused) { Get-ProxyAdvice "https://pypi.org/" } elseif ($script:CertRefused) { Get-CertificateAdvice $script:CertUrl } else { "uv sync --locked --group installer failed (exit $LASTEXITCODE). Check your internet connection and run the installer again.$(Get-UnusedProxyHint)$UvHint" }) }
     } finally { Pop-Location }
     [void][IO.Directory]::CreateDirectory($script:StateDir)
     [IO.File]::WriteAllText($stampFile, $stamp)
-    Say-Ok "Python environment ready"
+    if ((Test-Venv $venvPy) -ne 3 -or (Restore-Pdfium $uv $venvPy $root)) { Say-Ok "Python environment ready" }
 }
 
 # ---------------------------------------------------------------- 4. model packs

@@ -200,3 +200,49 @@ Scenario "w140-vision-gpu-number" {
     $cfgNow = Get-Cfg
     Check "engine.vision=0 stays intact with DeskDive" ($code -eq 0 -and $null -eq (Get-Entry "qwen4").vision -and "$($cfgNow.engine.vision)" -ceq "0" -and (Test-ServerReads))
 }
+
+# ---- PDFium's file is gone from .venv, as after a virus scanner. uv goes by its record of the package, so a plain `uv sync` changes nothing.
+# A stand-in for uv writes down what it is asked for, puts the file back when $PutsBack is among it, and fails when $Needs is not. $Does: a
+# command it runs each time.
+function New-PdfiumUv([string]$PutsBack, [string]$Needs = "sync", [string]$Does = "rem") {
+    $d = New-FakeUv "pdfium" "0.13.8 $($script:arm)"
+    [IO.File]::WriteAllText("$d\uv.cmd", (@("@echo off", "if `"%~1`"==`"--version`" (echo uv 0.13.8 $($script:arm)& exit /b 0)", "echo %*>>`"$d\asked.txt`"", $Does,
+        "echo %*| findstr /c:`"$Needs`" >nul || (echo error: asked for %*& exit /b 2)", "echo %*| findstr /c:`"$PutsBack`" >nul && copy /y `"$d\kept.dll`" `"$($script:pdfium)`" >nul", "exit /b 0") -join "`r`n") + "`r`n")
+    return $d
+}
+function Install-WithoutPdfium([string]$PutsBack, [string]$Needs = "sync", [string[]]$More = @()) {
+    $d = New-PdfiumUv $PutsBack $Needs; [IO.File]::WriteAllText("$d\asked.txt", "")
+    if (Test-Path -LiteralPath $script:pdfium) { Remove-Item -LiteralPath $script:pdfium }
+    Install (@("-SkipModel", "-NonInteractive") + $More) @() @{ PATH = "$d;$env:PATH" }
+    $script:asked = @([IO.File]::ReadAllLines("$d\asked.txt") | Where-Object { $_ -match "^sync" })
+    $script:ready = $text -match "Python environment ready|already done: \.venv matches"
+}
+Scenario "w140-pdfium" {
+    $script:pdfium = Join-Path $root ".venv\Lib\site-packages\pypdfium2_raw\pdfium.dll"
+    $kept = Join-Path (New-FakeUv "pdfium" "") "kept.dll"; Copy-Item -LiteralPath $script:pdfium -Destination $kept
+    $stampFile = Join-Path $root ".emerald\venv.stamp"; $stamp = [IO.File]::ReadAllText($stampFile); $warned = "\[WARN\] PDFium [^\n]*could not be put back\. Emerald runs without it"
+    $again = "--python `"?$([regex]::Escape((Join-Path $root ".venv\Scripts\python.exe")))`"? --locked --group installer --reinstall-package pypdfium2"
+    $numpy = Join-Path $root ".venv\Lib\site-packages\numpy"
+    try {
+        Install-WithoutPdfium "--offline"
+        Check "uv's cache has the file: it is put back from there, without a download, into the environment as it is" ($code -eq 0 -and $script:ready -and $text -notmatch $warned -and (Test-Path -LiteralPath $script:pdfium) -and $script:asked.Count -eq 1 -and $script:asked[0] -match "$again --offline")
+        Install @("-SkipModel", "-NonInteractive") @() @{ PATH = "$(New-PdfiumUv 'never');$env:PATH" }
+        Check "the next run asks uv for nothing" ($code -eq 0 -and $text -match "already done: \.venv matches" -and @([IO.File]::ReadAllLines((Join-Path $Work "uv-fake-pdfium\asked.txt"))).Count -eq 1)
+        Install-WithoutPdfium "--no-cache"
+        Check "it is gone there too: the package is downloaded again" ($code -eq 0 -and $script:ready -and $text -notmatch $warned -and (Test-Path -LiteralPath $script:pdfium) -and $script:asked.Count -eq 2 -and $script:asked[1] -match "$again --no-cache")
+        Install-WithoutPdfium "never" "--offline"
+        Check "without a network: a warning, the run goes on, and nothing says that the environment is ready" ($code -eq 0 -and -not $script:ready -and $text -match $warned -and $text -match "(?m)^Step 6")
+        $d = New-PdfiumUv "never" "sync" "if exist `"$numpy`" ren `"$numpy`" numpy-gone"
+        Install @("-SkipModel", "-NonInteractive") @() @{ PATH = "$d;$env:PATH" }
+        Check "uv left the environment broken: the run stops, and does not say that Emerald runs without it" ($code -eq 1 -and $text -match "\[FAIL\] The Python environment \(\.venv\) does not work any more\." -and $text -notmatch "Emerald runs without it|Python environment ready")
+        if (Test-Path -LiteralPath "$numpy-gone") { Rename-Item -LiteralPath "$numpy-gone" "numpy" }
+        Install-WithoutPdfium "never" "sync" @("-DryRun")
+        Check "a dry run says what it would do" ($code -eq 0 -and -not $script:ready -and $text -match "would: put PDFium" -and $script:asked.Count -eq 0)
+        [IO.File]::WriteAllText($stampFile, "of another version")
+        Install-WithoutPdfium "never" "--no-install-package pypdfium2"
+        Check "an update without a network, where only this package is new, goes on as well" ($code -eq 0 -and -not $script:ready -and $text -match $warned -and [IO.File]::ReadAllText($stampFile) -ceq $stamp)
+        [IO.File]::WriteAllText($stampFile, "of another version")
+        Install-WithoutPdfium "never" "nothing"
+        Check "nothing can be installed: the run stops, with uv's reason and not that of the try without a network" ($code -eq 1 -and $text -match "error: asked for sync" -and $text -notmatch "error: [^\n]*--offline" -and $script:asked[-1] -match "--offline --no-install-package pypdfium2")
+    } finally { if (Test-Path -LiteralPath "$numpy-gone") { Rename-Item -LiteralPath "$numpy-gone" "numpy" }; if (-not (Test-Path -LiteralPath $script:pdfium)) { Copy-Item -LiteralPath $kept -Destination $script:pdfium }; [IO.File]::WriteAllText($stampFile, $stamp) }
+}

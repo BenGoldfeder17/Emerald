@@ -116,6 +116,7 @@ class Packages(unittest.TestCase):
             checks2, _ = doctor.python_checks(["--port", str(free_port())], None)
         self.assertEqual(checks2[0]["status"], "warn")
         self.assertIn("pypdfium2 is missing its PDFium library", checks2[0]["message"])
+        self.assertRegex(checks2[0]["message"], "run `uv sync[^`]* --reinstall-package pypdfium2 --no-cache` in ")     # the plain one does nothing
 
     def test_a_virtual_environment_is_not_externally_managed(self):
         with mock.patch.object(doctor.sys, "prefix", "/somewhere/.venv"), \

@@ -53,8 +53,8 @@ def sync_command() -> str:
     return "uv sync --python cpython-3.13-windows-aarch64 --locked --group installer" if windows_on_arm() else "uv sync"
 
 
-def sync_fix(root: Path = ROOT) -> str:
-    return f"run `{sync_command()}` in {root} (uv: {UV_URL})"
+def sync_fix(root: Path = ROOT, more: str = "") -> str:
+    return f"run `{sync_command()}{more}` in {root} (uv: {UV_URL})"
 
 
 def emulated_python() -> str | None:
@@ -75,7 +75,9 @@ def left_out(installed) -> str | None:
         elif name == "pypdfium2":
             from serve.api import pdf_draw
             if pdf_draw.library() is None:
-                lacks.append(f"{name} is missing its PDFium library, so {what}: {sync_fix()}")
+                # uv does not see that a file of a package is gone, and it may be gone from uv's cache too
+                again = sync_fix(more=" --reinstall-package pypdfium2 --no-cache")
+                lacks.append(f"{name} is missing its PDFium library, so {what}: with an internet connection {again}")
     return "; ".join(lacks) or None
 
 

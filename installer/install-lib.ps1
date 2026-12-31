@@ -328,6 +328,31 @@ function Get-VenvKind([string]$Python) {
     $old = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     try { return "$(& $Python -I -c 'import sysconfig; print(sysconfig.get_platform(), sysconfig.get_python_version())' 2>$null)".Trim() } catch { return "" } finally { $ErrorActionPreference = $old }
 }
+# What an environment can do: 0 all of it, 3 all but draw scanned PDF pages (PDFium is not there or does not load), others: not what the
+# server and the installer need.
+function Test-Venv([string]$Python) {
+    $global:LASTEXITCODE = 1      # the global one: from a prompt install.ps1 has a scope of its own, and a local one would hide it
+    try { & $Python -I -c "import os, sys, numpy, jinja2, psutil, huggingface_hub; sys.excepthook = lambda *e: os._exit(3); import pypdfium2_raw" 2>$null | Out-Null } catch { }
+    return $LASTEXITCODE
+}
+# Puts PDFium back: $true, or a warning, because Emerald runs without it. uv goes by its record of a package and does not see that a
+# file of it is gone. Its cache holds the same file (a hard link), so what took one may have taken both: then the package (4 MB) is
+# downloaded once more. --python names the environment's own: with another one that the user has pinned uv would build .venv anew.
+function Restore-Pdfium([string]$Uv, [string]$Python, [string]$Root) {
+    Say-Do "putting PDFium, which draws scanned PDF pages, back into .venv"
+    Push-Location -LiteralPath $Root
+    try {
+        $again = @("sync", "--python", $Python, "--locked", "--group", "installer", "--reinstall-package", "pypdfium2")
+        Invoke-Uv $Uv ($again + "--offline") 6>$null | Out-Null      # without a word: when it fails, the next one says why
+        if ((Test-Venv $Python) -eq 0) { return $true }
+        Invoke-Uv $Uv ($again + "--no-cache") | Out-Null
+        $has = Test-Venv $Python; if ($has -eq 0) { return $true }
+    } finally { Pop-Location }
+    if ($has -ne 3) { Stop-Install "The Python environment (.venv) does not work any more. Stop Emerald, delete the folder .venv in $Root and run the installer again." }
+    $script:ProxyRefused = $false; $script:CertRefused = $false      # the run goes on, and a later step reads them as its own
+    Say-Warn "PDFium (pdfium.dll in .venv) is missing or does not load, and it could not be put back. Emerald runs without it, but scanned PDF pages that have to be drawn are only named to the model. Run the installer again with an internet connection. If the file goes again, a virus scanner may be taking it."
+    return $false
+}
 # Creates a hard link directly through kernel32 so [ ] and backticks in either path are never treated as patterns. Throws Windows' own
 # sentence when it refuses, without PowerShell's words around it: install.ps1 prints it.
 function New-HardLink([string]$Path, [string]$Target) {
