@@ -240,9 +240,8 @@ NVIDIA driver (616.41 or newer, Emerald does not start with an older one; tested
 space for whichever models you select below. The installer sets up Python.
 
 Windows counts the GPU's memory against RAM plus page file, so leave the size of the page file to Windows and keep free space on its
-drive. On our laptop a loaded model took 21 to 34 GB of the two together with 1.2.0: Cascade-3 21, Muse 22, Qwen4 27, Mistral 5 34.
-With 1.3.0 Mistral 5 takes about 3 GiB more where there is room, Cascade-3 about 0.7 for its helper model, and Qwen4 up to 10.7 for its table while nobody else uses
-that GPU memory.
+drive. On our laptop a loaded model takes 22 to 43 GB of the two together: Cascade-3 and Muse 22, Qwen4 25, or 36 while GPU memory that
+nobody else uses holds its lookup table, and Mistral 5 up to 43.
 
 ### Tested models and DeskDive compatibility
 

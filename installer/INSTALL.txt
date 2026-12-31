@@ -395,9 +395,9 @@ If something goes wrong:
    Step 1 of the installer warns when the page file is off, set too small, or on
    a drive too full for it. On a 64 GB laptop whose GPU has 36.5 GB of it, a
    loaded model took this much of RAM plus page file: Cascade-3 22 GB, Muse 22 GB,
-   Qwen4 27 GB (up to 38 GB while free GPU memory holds its lookup table), Mistral 5 37 GB;
-   conversations that wait take up to 2 GB more, and Windows and your other programs need
-   their share.
+   Qwen4 25 GB (36 GB while free GPU memory holds its lookup table), Mistral 5 up to
+   43 GB; conversations that wait take up to 2 GB more, and Windows and your other
+   programs need their share.
  - "Moved aside as ....bad-...": a model file in models\ was damaged. Run the installer
    again: the list says so, and Enter (or -NonInteractive) downloads the right one. The
    settings of the model stay. If you do not want it any more, type none or other
