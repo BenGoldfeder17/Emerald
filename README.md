@@ -329,7 +329,7 @@ stays loaded, so the installer asks once after how many minutes to unload it (En
 **To go back**, if you updated into a new folder, stop Emerald and run the installer in the old folder again. Nothing was changed there, and **Start Emerald** is the old
 version's again. If Emerald starts with Windows, run it there from Terminal instead:
 `powershell -ExecutionPolicy Bypass -File installer\install.ps1 -SkipModel -Autostart`. Settings and counts from the time since the update stay in the 1.4.0 folder (to take
-them along, do steps 3 and 4 below first); when you update again later, unzip into a fresh one. The installer and **Start Emerald** of 1.3.0 stop at a separate adapter entry (one with `"base"` instead of `"model"`) in
+them along, first copy them into the old folder as in steps 3 and 4 below); when you update again later, unzip into a fresh one. The installer and **Start Emerald** of 1.3.0 stop at a separate adapter entry (one with `"base"` instead of `"model"`) in
 `basalt_config.json`: take that entry out first (not `-ResetConfig`, which begins a new file).
 
 **To go back after an update over the old folder** (it is the 1.4.0 folder now):
@@ -338,8 +338,8 @@ them along, do steps 3 and 4 below first); when you update again later, unzip in
 2. Move the folder `models` from the 1.4.0 folder into it. (If `models` is a link to another drive, make the same link there instead.)
 3. Copy `basalt_config.json` from the 1.4.0 folder into it as well, over the one that is there. In this copy delete what 1.3.0 does not
    know: the `"network-control"` line under `"server"` (and, if it is the last line of its block, the comma at the end of the line above
-   it), every entry with `"base"` instead of `"model"`, and any `//` comments. If you had turned image input off for a Qwen4, add the
-   line `"vision": "off",` below `"model"` in its entry, or 1.3.0 turns it on again.
+   it), every entry with `"base"` instead of `"model"` and the comma before it, and any `//` comments. If you had turned image input off
+   for a Qwen4, add the line `"vision": "off",` below `"model"` in its entry, or 1.3.0 turns it on again.
 4. Copy `basalt_config.totals*.json`, the counts and prices of "Pricing and totals", and, if you use DeskDive, `deskdive.toml` into it too.
 5. Run the installer in the 1.3.0 folder and press Enter at the list of models and at the questions. If Emerald starts with Windows, run it
    there from Terminal instead, or Windows goes on starting the 1.4.0 folder:
