@@ -234,7 +234,7 @@ How this version works. Some of it will get better, some comes with the model or
 It may work. We have not seen it.
 
 ### <a id="deskdive"></a>DeskDive controlling a desktop
-- **Affects:** DeskDive with every model
+- **Affects:** DeskDive with every model that reads images
 - **What happens:** its self-check and its connection to Emerald were tested, but no click or keystroke. What each mode asks you to confirm was read in its source; in the mode `standard` it does not ask before a click aimed by position on the screen.
 - **Until then:** keep the mode the installer sets (`step_confirm`: every action waits for you), and try it first where nothing important is open. Esc twice stops it.
 

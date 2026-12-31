@@ -478,9 +478,10 @@ function Save-TotalsModel([string]$Config) {
             return $false
         }
         $file = { ([string]$args[0]["model"] -split '[\\/]')[-1] }; $named = @(@($m[0]) + @($finalCfg.models | Where-Object { (& $file $_) -ieq (& $file $m[0]) }) | Where-Object { $_["alias"] })
-        if ($named.Count -eq 0) { return $true }
+        $alias = if ($named.Count -gt 0) { [string]$named[0]["alias"] } else { $cat = Get-ModelByFile ([string]$m[0]["model"]); if ($cat -ne $null) { $cat.Alias } else { "" } }
+        if (-not $alias) { return $true }
         $parts = @()
-        if ($text -notmatch '"model"\s*:') { $parts += "`r`n  `"model`": $(ConvertTo-JsonString ([string]$named[0]["alias"]))," }
+        if ($text -notmatch '"model"\s*:') { $parts += "`r`n  `"model`": $(ConvertTo-JsonString $alias)," }
         if ($text -notmatch '"pack"\s*:') { $parts += "`r`n  `"pack`": $(ConvertTo-JsonString (& $file $m[0]))," }
         if ($parts.Count -eq 0) { return $true }
         [IO.File]::WriteAllText($new, $text.Insert($brace + 1, ($parts -join "")))

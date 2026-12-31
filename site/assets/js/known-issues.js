@@ -3,6 +3,7 @@
 
 const MODELS = { "Qwen4": /\bQwen4\b/, "Muse": /\bMuse\b/, "Mistral 5": /\bMistral 5\b/, "Cascade-3": /\bCascade-3\b/ };
 const EVERY_MODEL = /\b(all|every|any)\b[^,;.]{0,20}\bmodels?\b|^models with\b/i;
+const IMAGE_ONLY = /\b(?:all|every|any)\b[^,;.]{0,20}\bmodels?\s+that\s+read\s+images\b|\bDeskDive\b/i;
 const EXCEPT = /\b(except|but not|other than|but(?= (?:Qwen4|Muse|Mistral|Cascade)))\b[^;.]*/i;
 const REST = "Everything else";
 
@@ -14,8 +15,8 @@ const key = (topic) => topic.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
 function topicsOf(el) {
   const affects = el.querySelector("dd").textContent, title = el.querySelector("h3").textContent, found = new Set();
-  const without = affects.match(EXCEPT)?.[0] ?? "", rest = affects.replace(without, ""), every = EVERY_MODEL.test(rest);
-  for (const [name, word] of Object.entries(MODELS)) if (word.test(rest) || (every && !word.test(without))) found.add(name);
+  const without = affects.match(EXCEPT)?.[0] ?? "", rest = affects.replace(without, ""), every = EVERY_MODEL.test(rest), visionOnly = IMAGE_ONLY.test(rest);
+  for (const [name, word] of Object.entries(MODELS)) if (word.test(rest) || (every && !word.test(without) && !(visionOnly && name === "Cascade-3"))) found.add(name);
   const named = Object.values(MODELS).some((word) => word.test(rest));
   // The title counts here as well: "Installing can fail behind a proxy" affects "company networks".
   if (/\b(un)?install(er|ing)\b/i.test(`${title} ${rest}`)) found.add("Installer");

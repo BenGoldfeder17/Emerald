@@ -97,7 +97,7 @@ function Get-LeftContext($Item) {
 }
 
 # Whether Enter leaves a model with image input: "dynamic", "cpu" or the number of a GPU, 0 too, which PowerShell takes for false.
-function Test-LeftSees($Item) { $v = Get-LeftSetting $Item "vision"; return ($v -ne $null -and "$v".Trim() -notin "", "off", "False") }
+function Test-LeftSees($Item) { $v = Get-LeftSetting $Item "vision"; return ($v -ne $null -and "$v".Trim() -notin "", "off", "False", "True") }
 
 # "Advanced settings": context size, image input, cache size. Enter leaves what there is.
 function Read-AdvancedSettings {

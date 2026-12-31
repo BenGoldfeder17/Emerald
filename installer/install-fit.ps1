@@ -149,12 +149,21 @@ function Show-ShareSettings {
 # `basalt.exe --gpu-plan` lays out a start and loads nothing: the memory section of its answer, or $null when it has none.
 function Get-MemoryPlan($Entry, $Engine) {
     $ErrorActionPreference = "Continue"
+    $m = Get-ModelByFile ([string]$Entry["model"])
     $a = @("--model", (Resolve-ModelPath ([string]$Entry["model"])), "--serve")
     foreach ($k in "gpu", "max-context", "max-running", "kv", "spec", "embedding-gpu", "ple-io", "prompt-a16", "vision", "resident-budget-gib", "vram-reserve-mib", "ram-reserve-mib") {
-        $v = if ($Entry.Contains($k)) { $Entry[$k] } elseif ($k -like "*-reserve-mib" -and $Engine -ne $null) { $Engine[$k] } else { $null }
-        if ($v -eq $null -or $v -eq $false -or "$v" -in "", "off") { continue }
+        $v = if ($Entry.Contains($k)) { $Entry[$k] } `
+             elseif ($Engine -ne $null -and $Engine.Contains($k) -and (-not $script:OnlyFor[$k] -or ($m -ne $null -and $m.Key -like $script:OnlyFor[$k])) -and ($k -ne "vision" -or $m -eq $null -or $m.DeskDive)) { $Engine[$k] } `
+             else { $null }
+        if ($v -eq $null -or ($v -is [bool] -and -not $v) -or "$v" -in "", "off") { continue }
+        if ($k -eq "vision") {
+            $vt = "$v".Trim()
+            if ($vt -ieq "dynamic") { $a += "--vision" }
+            elseif ($vt -ieq "cpu" -or $vt -match '^\d+$') { $a += "--vision-external" }
+            continue
+        }
         $a += "--$k"
-        if ($v -ne $true -or $v -isnot [bool]) { if ($k -ne "vision") { $a += "$v" } }
+        if ($v -isnot [bool]) { $a += "$v" }
     }
     try {
         $out = @(& $exe @a "--gpu-plan" 2>$null | ForEach-Object { "$_" } | Where-Object { $_.StartsWith("{") })

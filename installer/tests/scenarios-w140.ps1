@@ -140,6 +140,14 @@ Scenario "w140-totals-name" {
         Install (@("-Models", "qwen4,muse", "-NoDeskDive") + $link)
         $now = (& $read) | ConvertFrom-Json
         Check "nor is a name needed for it: the one this run gives the entry is taken" ($code -eq 0 -and $now.model -ceq (Get-Cfg).models[0].alias -and $now.model -ceq $alias -and $now.requests -eq 300)
+        # replacing an alias-less single model with another model still stamps the replaced model's catalog alias
+        Install @("-RemoveModel", "muse", "-NonInteractive")
+        Edit-Cfg { param($c) $c.models[0].PSObject.Properties.Remove("alias") }
+        [IO.File]::WriteAllText($f, "{`"requests`": 410}")
+        Install (@("-RemoveModel", "qwen4", "-Models", "muse", "-NoDeskDive") + $link)
+        $now = (& $read) | ConvertFrom-Json
+        Check "replacing an alias-less model stamps the old model's name onto its totals" ($code -eq 0 -and $now.model -ceq $alias -and $now.requests -eq 410)
+        Install (@("-Models", "qwen4,muse", "-NoDeskDive") + $link)
         [IO.File]::WriteAllText($f, "{`"requests`": 5}")
         Install @("-RemoveModel", "muse", "-NonInteractive")
         Check "two models before: nobody knows whose counts these are, the file stays" ($code -eq 0 -and (& $read) -ceq "{`"requests`": 5}")
@@ -186,4 +194,9 @@ Scenario "w140-vision-gpu-number" {
         Install @("-SkipModel", "-NonInteractive")
         Check "$(if ($null -eq $v) { 'no value' } else { "$($v.GetType().Name) '$v'" }): switched on for DeskDive" ($code -eq 0 -and "dynamic" -ceq (Get-Entry "qwen4").vision)      # this way round: $true -ceq "dynamic" is true
     }
+    # vision set under "engine" stays respected by DeskDive instead of being overwritten with "dynamic"
+    Edit-Cfg { param($c) $c.models[0].PSObject.Properties.Remove("vision"); $c.engine | Add-Member -NotePropertyName vision -NotePropertyValue 0 -Force }
+    Install @("-SkipModel", "-NonInteractive")
+    $cfgNow = Get-Cfg
+    Check "engine.vision=0 stays intact with DeskDive" ($code -eq 0 -and $null -eq (Get-Entry "qwen4").vision -and "$($cfgNow.engine.vision)" -ceq "0" -and (Test-ServerReads))
 }

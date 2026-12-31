@@ -604,7 +604,7 @@ $stamp = ((Get-FileHash -LiteralPath (Join-Path $root "pyproject.toml") -Algorit
 $venvOk = $false
 if ((Test-Path -LiteralPath $venvPy) -and (Test-Path -LiteralPath $stampFile) -and ((Get-Content -LiteralPath $stampFile -Raw).Trim() -eq $stamp)) {
     $global:LASTEXITCODE = 1      # the global one: from a prompt this script has a scope of its own, and a local one would hide it
-    try { & $venvPy -I -c "import numpy, jinja2, psutil, huggingface_hub" 2>$null } catch { }
+    try { & $venvPy -I -c "import pathlib, numpy, jinja2, psutil, huggingface_hub, pypdfium2_raw; assert any((pathlib.Path(p)/'pdfium.dll').is_file() for p in pypdfium2_raw.__path__)" 2>$null } catch { }
     if ($LASTEXITCODE -eq 0) { $venvOk = $true }
 }
 # Another kind of environment makes uv delete .venv first. While Emerald runs from it that would stop half way.
@@ -810,7 +810,8 @@ if ($served.Count -eq 0) {
         $forced = @($s.Forced)
         $wrong = if ($s.Now -ne $null) { Get-WrongGpu $s.Now["gpu"] }
         if ($wrong -ne $null) { $forced += "gpu"; Say-Warn "`"gpu`" of $(Get-ServedName $s) named GPU $($wrong.Index), $($wrong.Name), which cannot run Emerald. It is $(Get-GpuNumber) now." }
-        if ($s -eq $deskDiveItem -and ($s.Now -eq $null -or "$($s.Now["vision"])".Trim() -in "", "off", "False", "True")) { $forced += Get-VisionKeys $s }
+        $curVision = if ($s.Now -ne $null -and $s.Now.Contains("vision")) { $s.Now["vision"] } elseif (-not $ResetConfig -and $current -ne $null -and $current["engine"].Contains("vision")) { $current["engine"]["vision"] } else { $null }
+        if ($s -eq $deskDiveItem -and ("$curVision".Trim() -in "", "off", "False", "True")) { $forced += Get-VisionKeys $s }
         if ($s.Now -ne $null -and -not $s.Now["alias"]) { $forced += "alias" }
         if ($isHome -and ($idle.Given -or ($homeNow -and (Get-ServedName $s) -cne $homeNow))) { $forced += "idle-unload" }
         $now = if ($ResetConfig) { $null } else { $s.Now }
@@ -854,10 +855,11 @@ if ($served.Count -eq 0) {
     $newText = (ConvertTo-PlainJson $finalCfg) + "`r`n"
     $nowText = $onDiskText + "`r`n"
     $what = "{0} model(s){1}{2}" -f $served.Count, $(if ($served.Count -gt 1) { ", home model $homeName" } else { ": $homeName" }), $(if ($adapters.Count -gt 0) { ", $($adapters.Count) adapter(s)" })
+    if (-not $DryRun) { [void](Save-TotalsModel $cfgPath) }
     if ($newText -ceq $nowText) { Say-Ok "already right: basalt_config.json ($what)" }
     elseif ($DryRun) { Say-Dry "write basalt_config.json ($what)$(if ($current -ne $null) { ", with what you changed in it" })$(if (Test-Path -LiteralPath $cfgPath) { "; the present file is kept as a .bak file" })" }
     else {
-        [void](Save-TotalsModel $cfgPath); $kept = if (Test-Path -LiteralPath $cfgPath) { "; the file before it is $(Backup-File $cfgPath)" } else { "" }
+        $kept = if (Test-Path -LiteralPath $cfgPath) { "; the file before it is $(Backup-File $cfgPath)" } else { "" }
         [IO.File]::WriteAllText($cfgPath, $newText)
         Say-Ok "wrote basalt_config.json ($what)$kept"
     }

@@ -67,7 +67,7 @@ its cached prefix and parses it once.
 PDFium, the PDF part of the Chromium browser, draws the pages. It comes with the Python package `pypdfium2`, which `uv sync` installs.
 It reads files from strangers, so it runs in a process of its own: without a window, without PDFium's code for forms (this build has
 no script engine), with at most 1 GiB of memory, a minute to start, 20 seconds for a page and two minutes for a file. On Windows it
-also gives up the right to read or change the memory of other programs before it gets the file; it could still read the user's files.
+also gives up the right to read or change the memory of other programs before it gets the file; it could still read the user's files and open network connections.
 The process starts when a file has a page that needs it, and ends with the file, when the client leaves and when the server stops.
 Two files are drawn at a time, and others that need no drawing do not wait for them. Nothing is written to the disk.
 
