@@ -298,6 +298,21 @@ class NoText(unittest.TestCase):
             with self.subTest(name):
                 self.assertNotIn(self.NOTE, documents.expand_documents([anthropic_doc(data, name, "")])[0]["text"])
 
+    def test_doctype_aborts_before_entity_expansion_in_any_chunk(self):
+        from serve.api.office_formats import has_doctype
+        bomb = (b'<?xml version="1.0"?>'
+                b'<!DOCTYPE d [<!ENTITY a "' + b"A" * 1000 + b'">'
+                b'<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">'
+                b'<!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">'
+                b'<!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;">'
+                b'<!ENTITY e "&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;">]>'
+                b'<r>&e;&e;&e;&e;&e;</r>')
+        for pad in (b"", b"<!-- " + b"x" * 5000 + b" -->"):
+            with self.subTest(padded=bool(pad)):
+                t0 = time.perf_counter()
+                self.assertTrue(has_doctype(b'<?xml version="1.0"?>' + pad + bomb[21:]))
+                self.assertLess(time.perf_counter() - t0, 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

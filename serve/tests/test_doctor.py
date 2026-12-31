@@ -110,6 +110,12 @@ class Packages(unittest.TestCase):
         self.assertEqual(checks[0]["status"], "warn")
         self.assertIn("pypdfium2 is not installed, so scanned PDF pages that have to be drawn are only named to the model: run `uv sync",
                       checks[0]["message"])
+        # Installed package whose PDFium DLL was removed/quarantined also warns cleanly without blocking startup.
+        with mock.patch.object(doctor, "installed_version", lambda name: "5.16.1" if name == "pypdfium2" else real(name)), \
+                mock.patch("serve.api.pdf_draw.library", return_value=None):
+            checks2, _ = doctor.python_checks(["--port", str(free_port())], None)
+        self.assertEqual(checks2[0]["status"], "warn")
+        self.assertIn("pypdfium2 is missing its PDFium library", checks2[0]["message"])
 
     def test_a_virtual_environment_is_not_externally_managed(self):
         with mock.patch.object(doctor.sys, "prefix", "/somewhere/.venv"), \
@@ -183,6 +189,9 @@ class Settings(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         patch = mock.patch.object(doctor, "emulated_python", return_value=None)      # nor on its architecture
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch("serve.api.pdf_draw.library", return_value="pdfium.dll")  # nor on pypdfium2 in the runner
         patch.start()
         self.addCleanup(patch.stop)
 

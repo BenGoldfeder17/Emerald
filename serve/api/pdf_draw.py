@@ -61,7 +61,7 @@ def library() -> str | None:
     return None
 
 
-def most_pages(svc) -> int:
+def most_pages(svc) -> int | None:
     """How many pages one request may have drawn: at most half of the model's context, each counted as the most a page can
     cost it. A long scan that the server could only name was cheap, and a chat that holds one must go on. They are counted
     from the beginning of the request (documents.sources), as asked for and not as drawn, and by nothing else: so a chat
@@ -70,6 +70,8 @@ def most_pages(svc) -> int:
         return 0                    # the picture would be refused
     engine, dialect = svc.engine, svc.dialect
     context = engine.max_context or getattr(engine, "known_ctx", 0) or getattr(engine, "configured_ctx", 0)
+    if not context:
+        return None                 # not loaded yet and no explicit --max-context: do not disable drawing
     # 2,000 x 2,000 pixels is the largest page (pdf_draw_child.size_of); a mark stands before and after each picture
     page = min(dialect.picture_rows, math.ceil(LONG_SIDE / dialect.picture_cell) ** 2) + 2
     return max(0, context // 2 // page)

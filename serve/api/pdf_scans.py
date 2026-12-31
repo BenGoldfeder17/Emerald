@@ -134,7 +134,7 @@ def _scan_of(page, has_text: bool, look, known: dict, draw) -> Scan:
     if draw is not None and (why or (_partly(page, best[1], best_size, len(beside), has_text, known) or _in_pieces(page, best[1], drawn) if main else
                                      _in_strips(page, beside, least) or not has_text and _has_content(page, look, known))):
         look()
-        sheet = _sheet(draw, lost if why else [], why, len(beside) if main else 0, best_size >= MIN_SCAN_PIXELS)
+        sheet = _sheet(draw, lost if why else [], why, len(beside) if main else 0, best_size >= MIN_SCAN_PIXELS, look)
         if sheet is not None:
             return sheet
     if not main:
@@ -201,7 +201,7 @@ def _covers(page, boxes, share: float) -> bool:
     return sum((right - left) * (top - bottom) for left, bottom, right, top in boxes) >= share * paper > 0
 
 
-def _sheet(draw, lost: list[_Lost], why: str, main: int, scanned: bool) -> Scan | None:
+def _sheet(draw, lost: list[_Lost], why: str, main: int, scanned: bool, look=None) -> Scan | None:
     """The page as it is drawn; None when what can be done without that is no worse. `why` is what the page's note says of
     `lost`; the note stays when the drawing does not show that either. `main`: how many main pictures pypdf can read."""
     sheet = draw(CHECK_MASKS if any(_masks(x.stream) for x in lost) else CHECK_PICTURES if why or main else CHECK_NOTHING)
@@ -211,7 +211,7 @@ def _sheet(draw, lost: list[_Lost], why: str, main: int, scanned: bool) -> Scan 
         return None
     doubt = False
     if why and not sheet.failed:
-        whole = [_is_whole(x) for x in lost]
+        whole = [_is_whole(x, look) for x in lost]
         if False not in whole:
             why, doubt = "", None in whole
     pil = sheet.picture()
@@ -221,7 +221,7 @@ def _sheet(draw, lost: list[_Lost], why: str, main: int, scanned: bool) -> Scan 
     return Scan() if empty else Scan(_drawn_url(pil), why, bare=not scanned and not lost, doubt=doubt)
 
 
-def _is_whole(x: _Lost) -> bool | None:
+def _is_whole(x: _Lost, look=None) -> bool | None:
     """Whether a picture pypdf could not read is all there; None when nobody can tell. PDFium says whether it could read
     one, but not that a JPEG or the values of a picture end too early: those it draws as far as they go."""
     if x.there:
@@ -237,7 +237,7 @@ def _is_whole(x: _Lost) -> bool | None:
     if kind == "/FlateDecode":
         raw_filter = x.stream["/Filter"] if "/Filter" in x.stream else x.stream["/F"] if "/F" in x.stream else None
         if not isinstance(raw_filter, list) or len(raw_filter) == 1:
-            return _has_all_values(x.stream)
+            return _has_all_values(x.stream, look)
     if x.why in ("too large", "JBIG2", DEPTH.format(16)):
         return True
     if x.stream is None or kind not in ("/FlateDecode", "/LZWDecode", "/RunLengthDecode", "/ASCIIHexDecode", "/ASCII85Decode", ""):
@@ -278,18 +278,39 @@ def _bytes_of(stream) -> int:
     return (int(stream["/Width"]) * values * bits + 7) // 8 * int(stream["/Height"])
 
 
-def _has_all_values(stream) -> bool:
-    """Whether a Flate picture unpacks to as many bytes as its size needs. They are counted, not kept."""
+def _has_all_values(stream, look=None) -> bool | None:
+    """Whether a Flate picture unpacks to as many bytes as its size needs. They are counted in bounded pieces, not kept."""
     try:
         left = _bytes_of(stream)
-        unpack = zlib.decompressobj()
-        for at in range(0, len(stream._data), 1 << 14):
-            left -= len(unpack.decompress(stream._data[at:at + (1 << 14)]))
-            if left <= 0:
-                return True
+        raw = stream._data
     except Exception:  # noqa: BLE001  damaged
-        pass
-    return False
+        return False
+    if left <= 0 or not isinstance(raw, (bytes, bytearray, memoryview)):
+        return False
+    if left > UNPACKED_BYTES:
+        return None
+    unpack = zlib.decompressobj()
+    try:
+        for at in range(0, len(raw), 1 << 14):
+            buf = raw[at:at + (1 << 14)]
+            while buf:
+                if look is not None:
+                    look()
+                got = len(unpack.decompress(buf, min(1 << 20, left)))
+                left -= got
+                if left <= 0:
+                    return True
+                buf = unpack.unconsumed_tail
+                if not got:
+                    break
+            if unpack.eof:
+                return False
+        if look is not None:
+            look()
+        left -= len(unpack.flush())
+    except zlib.error:
+        return False
+    return left <= 0
 
 
 def _has_content(page, look, known: dict) -> bool:

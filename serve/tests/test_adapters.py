@@ -159,6 +159,19 @@ class Page(Files):
             self.assertFalse(ask.called)
             self.editor.propose("tone", {"adapter": "m.basalt"}, True)
             self.assertEqual(Path(ask.call_args[0][1]).name, "q.basalt")
+            # Multi-file adapter lists and scaled adapter dicts also work in ConfigEditor proposals.
+            (self.here / "b").touch()
+            self.editor.propose("tone", {"adapter": ["a", "b"]}, True)
+            self.assertEqual(Path(ask.call_args[0][1]).name, "q.basalt")
+            self.editor.propose("tone", {"adapter": {"file": "a", "scale": 0.5}}, True)
+            self.assertEqual(Path(ask.call_args[0][1]).name, "q.basalt")
+            self.editor.propose("tone", {"adapter": [{"file": "a", "scale": 0.5}, "b"]}, True)
+            self.assertEqual(Path(ask.call_args[0][1]).name, "q.basalt")
+            # No-config-file command-line proposals also support list and scaled dict adapters.
+            cli_ed = ConfigEditor(None, ["--model", str(self.here / "q.basalt"), "--engine-bin", "basalt"], "basalt")
+            prop = cli_ed.propose("engine", {"adapter": [{"file": str(self.here / "a"), "scale": 0.5}, str(self.here / "b")]}, False)
+            self.assertIn("--adapter", prop["add"])
+            self.assertIn("scale=0.5", prop["add"])
             self.editor.propose("other", {"spec": 6}, True)
             self.assertEqual(Path(ask.call_args[0][1]).name, "m.basalt")
 

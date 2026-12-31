@@ -15,19 +15,32 @@ _S = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
 
 
+class _XmlStop(Exception):
+    pass
+
+
 def has_doctype(part: bytes) -> bool:
     """Whether an XML part has a document type declaration: a few bytes can stand for a book there, and the limits count what
     is unpacked. The parser itself looks, so it is found in any encoding and behind any comment, and not in a text that shows
-    the words. It reads up to the first element only, in pieces: what a declaration stands for is not written out."""
-    found, at, size = [], 0, 1 << 12
+    the words. It stops on the declaration or the first element, so what a declaration stands for is never expanded."""
+    found, at, size = False, 0, 1 << 12
     parser = expat.ParserCreate()
-    parser.StartDoctypeDeclHandler = lambda *_: found.append(True)
-    parser.StartElementHandler = lambda *_: found.append(False)
-    with contextlib.suppress(expat.ExpatError):         # the reading itself says what is wrong
-        while not found and at < len(part):
+
+    def on_doctype(*_):
+        nonlocal found
+        found = True
+        raise _XmlStop
+
+    def on_element(*_):
+        raise _XmlStop
+
+    parser.StartDoctypeDeclHandler = on_doctype
+    parser.StartElementHandler = on_element
+    with contextlib.suppress(_XmlStop, expat.ExpatError):         # the reading itself says what is wrong
+        while at < len(part):
             parser.Parse(part[at:at + size], at + size >= len(part))
             at, size = at + size, 1 << 20
-    return found[:1] == [True]
+    return found
 
 
 # ------------------------------------------------------------------------------------------------ Strict Open XML

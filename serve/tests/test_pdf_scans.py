@@ -510,6 +510,24 @@ class Memory(PdfScans):
                 self.assertGreater(read(files), 3)                  # and a request's own have a limit too
                 self.assertLessEqual(len(documents._cache), 2)
 
+    def test_flate_value_check_respects_size_cap_and_look_deadline(self):
+        import zlib
+        from serve.api import pdf_scans
+        # Huge claimed dimensions skip decompression cleanly (None) instead of inflating gigabytes.
+        pdf = Pdf()
+        huge = pdf.image(zlib.compress(b"\x00" * 65536, 9), 50000, 50000, "/FlateDecode", "/DeviceRGB", 8).get_object()
+        self.assertIsNone(pdf_scans._has_all_values(huge))
+        # Normal size inside the cap checks look() on each bounded decompression step so timeouts/cancels propagate.
+        med = pdf.image(zlib.compress(b"\x00" * (4 << 20), 9), 2048, 2048, "/FlateDecode", "/DeviceGray", 8).get_object()
+        ticks = 0
+        def look():
+            nonlocal ticks
+            ticks += 1
+            if ticks >= 2:
+                raise ValueError("deadline hit")
+        with self.assertRaisesRegex(ValueError, "deadline hit"):
+            pdf_scans._has_all_values(med, look)
+
 
 if __name__ == "__main__":
     unittest.main()

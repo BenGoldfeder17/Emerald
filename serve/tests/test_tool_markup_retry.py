@@ -630,6 +630,23 @@ class Retry(unittest.TestCase):
                     self.assertIn("Done.", text)
                     self.assertEqual(done["tool_markup_retry"]["reason"], "unreadable" if close else "cut_off")
 
+    def test_retry_after_resumed_thinking_temperature_drops_stale_gprompt(self):
+        """When a thinking_temperature split sets GPROMPT_KEY and the answer triggers a markup retry, the retry pass
+        starts a fresh turn and must not send the stale GPROMPT_KEY from the earlier pass."""
+        from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
+        tok = ByteTokenizer()
+        # Pass 1 closes thinking with a trailing token (resumed=True -> sets GPROMPT_KEY); Pass 2 emits dead tool markup -> retry; Pass 3 succeeds.
+        engine = MockEngine(tok, ["plan</think>wrong", "Look.\n" + DEAD, CALL], max_context=200000)
+        svc = Service(engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        base_sampling = {"temperature": 0.7, "thinking_temperature": 0.2,
+                         GRAMMAR_KEY: {"kind": "tools", "tools": TOOLS, "tool_choice": "auto"}}
+        evs = [x for kind, x in svc.run(tok.encode("<think>\n"), True, TOOLS, 2000, base_sampling, threading.Event())
+               if kind == "event"]
+        self.assertEqual(len(engine.requests), 3)
+        self.assertIn(GPROMPT_KEY, engine.requests[1][1])
+        self.assertNotIn(GPROMPT_KEY, engine.requests[2][1])
+        self.assertTrue(any(e.kind == "tool_call" for e in evs))
+
 
 if __name__ == "__main__":
     unittest.main()

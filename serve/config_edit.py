@@ -22,6 +22,7 @@ import threading
 import unicodedata
 from pathlib import Path
 
+from serve import adapters
 from serve.config import (ENGINE_FLAGS, ENTRY_OPTIONS, MODEL_OPTIONS, SERVER_FLAGS, check_engine_values, config_dir,
                           config_name, engine_words, model_settings, option_words, read_config, server_options, without_secrets)
 from serve.config_check import problems, raising_parser
@@ -226,6 +227,11 @@ def _checked_text(key: str, text: str) -> None:
 
 
 def _checked_value(key: str, value) -> None:
+    if key == "adapter":
+        adapters.read(key, value, Path("."))
+        for item in (value if isinstance(value, list) else [value]):
+            _checked_text(key, item["file"] if isinstance(item, dict) else item)
+        return
     items = value if isinstance(value, list) else [value]
     for x in items or [None]:
         if not isinstance(x, (bool, int, float, str)) or isinstance(x, float) and not math.isfinite(x) \
@@ -570,7 +576,10 @@ class ConfigEditor:
                     if at in (a.entry_index, *(e.index for e, _ in a.adapters)))
         for key, value in changes.items():
             if key not in SERVER_FLAGS and value is not None:
-                words = engine_words(key, value)
+                if key == "adapter":
+                    words = adapters.read(key, value, config_dir(self.path))[0][:2]
+                else:
+                    words = engine_words(key, value)
                 if words and flag_refused(self.engine_bin, path, words):
                     raise ValueError(f"this model has no setting {key}")
 
@@ -615,6 +624,8 @@ class ConfigEditor:
         for key, value in want.items():
             if key in SERVER_FLAGS:
                 words += option_words("command line", key, value, known[key], Path.cwd())
+            elif key == "adapter":
+                words += adapters.read(key, value, Path("."))[0]
             else:
                 words += (flag := engine_words(key, value))
                 check_engine_values(flag, "command line")

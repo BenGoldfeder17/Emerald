@@ -203,6 +203,10 @@ function checkPayloads() {
   const wide = `${"x".repeat(999)}\n`.repeat(1000);
   const took = Math.min(...[1, 2, 3].map(() => { const t0 = performance.now(); assert.equal(api.longWord(wide), ""); return performance.now() - t0; }));
   assert.ok(took < 200, `longWord on 1 MB with long lines: ${Math.round(took)} ms`);
+  assert.equal(api.longWord(undefined), "");
+  assert.equal(api.longWord(null), "");
+  const errHtml = api.readView({ id: "r0", state: "failed", error: {} });
+  assert.ok(errHtml.includes("mon-turn") && !errHtml.includes("undefined"));
 
   // ---- the panes ----
   const request = { id: "r1", path: "/v1/chat/completions", model: "m", started_at: 0, state: "completed",

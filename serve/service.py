@@ -678,7 +678,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceStre
                                     # A whole call without its opener has no `call_start`: the note speaks of it, so it stays.
                                     base_len = len(ids.ids()) if isinstance(ids, PromptText) else len(ids)
                                     reply_at = base_len if reply_at is None else reply_at
-                                    sampling = {**(sampling or {}), REPLY_KEY: reply_at}
+                                    gprompt0 = None
+                                    sampling = {k: v for k, v in (sampling or {}).items() if k != GPROMPT_KEY}
+                                    sampling[REPLY_KEY] = reply_at
                                     if rewrite and call_start is not None:
                                         prompt = ids + raw_ids[:call_start] + extra
                                     else:

@@ -68,7 +68,14 @@ def emulated_python() -> str | None:
 
 def left_out(installed) -> str | None:
     """What to say of a package that the server starts without, or None: an environment that could not be renewed offline."""
-    lacks = [f"{name} is not installed, so {what}: {sync_fix()}" for name, what in NOT_NEEDED.items() if installed(name) is None]
+    lacks = []
+    for name, what in NOT_NEEDED.items():
+        if installed(name) is None:
+            lacks.append(f"{name} is not installed, so {what}: {sync_fix()}")
+        elif name == "pypdfium2":
+            from serve.api import pdf_draw
+            if pdf_draw.library() is None:
+                lacks.append(f"{name} is missing its PDFium library, so {what}: {sync_fix()}")
     return "; ".join(lacks) or None
 
 
